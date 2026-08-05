@@ -3,16 +3,13 @@
 import bisect
 import re
 from collections.abc import Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 
+from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import CoordinateMap, RefPos, SupportsRefLookup
 from kaleidoscope.orf import Orf, OrfLocus, revcomp
 from kaleidoscope.translate import is_mitochondrial_contig, iter_orfs, translate_frame
-from kaleidoscope.variant_paths import (
-    PositionMap,
-    SequenceVariant,
-    enumerate_variant_paths,
-)
+from kaleidoscope.variant_paths import SequenceVariant, enumerate_variant_paths
 from kaleidoscope.variants import SmallVariant
 
 _TX = re.compile(r'transcript_id "([^"]+)"')
@@ -26,43 +23,40 @@ class Exon:
     strand: str
 
 
-def read_exons(path: str) -> dict[str, list[Exon]]:  # noqa: C901
-    """Read and validate exon features keyed by transcript ID."""
+def exons_from_index(index: GtfIndex) -> dict[str, list[Exon]]:
+    """Group the annotation index's exon features by transcript.
+
+    ``GtfIndex.from_file`` has already parsed, validated and start-sorted every exon,
+    including the strand, coordinate and ``transcript_id`` checks and the invariant that a
+    transcript occupies exactly one contig and strand. Re-reading the 1.4 GiB GTF a second
+    time to rebuild the same records cost 16 s of single-threaded startup per sample and
+    duplicated every ``Exon``; regrouping the index costs a single pass over features we
+    already hold.
+
+    Parameters
+    ----------
+    index : GtfIndex
+        Annotation index built by :meth:`GtfIndex.from_file`.
+
+    Returns
+    -------
+    dict[str, list[Exon]]
+        Distinct exons per transcript, ordered by start.
+    """
     out: dict[str, list[Exon]] = {}
-    transcript_axes: dict[str, tuple[str, str]] = {}
     seen: dict[str, set[Exon]] = {}
-    with open(path) as fh:
-        for line_number, line in enumerate(fh, start=1):
-            if line.startswith("#"):
+    for chrom, features in index.exons.items():
+        for feature in features:
+            assert feature.transcript_id is not None, "GtfIndex rejects an exon without a transcript_id"
+            exon = Exon(chrom, feature.start, feature.end, feature.strand)
+            bucket = seen.setdefault(feature.transcript_id, set())
+            if exon in bucket:
                 continue
-            fields = line.rstrip("\n").split("\t")
-            if len(fields) < 9 or fields[2] != "exon":
-                continue
-            match = _TX.search(fields[8])
-            if not match:
-                raise ValueError(f"GTF exon at line {line_number} has no transcript_id")
-            transcript_id = match.group(1)
-            chrom, strand = fields[0], fields[6]
-            if strand not in {"+", "-"}:
-                raise ValueError(f"GTF exon at line {line_number} has invalid strand {strand!r}")
-            try:
-                start, end = int(fields[3]) - 1, int(fields[4])
-            except ValueError as error:
-                raise ValueError(f"GTF exon at line {line_number} has invalid coordinates") from error
-            if start < 0 or end <= start:
-                raise ValueError(f"GTF exon at line {line_number} has invalid coordinates")
-            axis = (chrom, strand)
-            previous_axis = transcript_axes.setdefault(transcript_id, axis)
-            if previous_axis != axis:
-                raise ValueError(
-                    f"transcript {transcript_id!r} spans multiple contigs or strands: {previous_axis} and {axis}"
-                )
-            exon = Exon(chrom, start, end, strand)
-            if exon not in seen.setdefault(transcript_id, set()):
-                seen[transcript_id].add(exon)
-                out.setdefault(transcript_id, []).append(exon)
+            bucket.add(exon)
+            out.setdefault(feature.transcript_id, []).append(exon)
     for transcript_exons in out.values():
         transcript_exons.sort(key=lambda exon: exon.start)
+    assert len(out) == len(seen)
     return out
 
 
@@ -108,8 +102,7 @@ class _TranscriptMap:
     def personalized_to_ref(self, tx_pos: int) -> RefPos:
         genome_pos = self._gp[tx_pos]
         ref_pos = self._gmap.personalized_to_ref(genome_pos)
-        return replace(
-            ref_pos,
+        return ref_pos._replace(
             deletion_spans=self._deletion_spans_by_position.get(genome_pos, ()),
         )
 
@@ -342,14 +335,17 @@ def iter_variant_transcript_orfs(  # noqa: PLR0913 (pre-indexed positions avoid 
         variant_positions = variant_positions_by_chrom[chrom]
         first = bisect.bisect_left(variant_positions, tx_start)
         last = bisect.bisect_left(variant_positions, tx_end)
-        sequence, positions, strand = _reference_transcript(exons, reference)
+        transcript_length = sum(exon.end - exon.start for exon in exons)
         projected = [
             tx_variant
             for variant in chrom_variants[first:last]
-            if (tx_variant := _project_variant_to_transcript(variant, exons, len(sequence))) is not None
+            if (tx_variant := _project_variant_to_transcript(variant, exons, transcript_length)) is not None
         ]
         if not projected:
             continue
+        sequence, positions, strand = _reference_transcript(exons, reference)
+        assert len(sequence) == transcript_length
+        assert len(positions) == transcript_length
         for path in enumerate_variant_paths(
             sequence,
             projected,
@@ -365,7 +361,7 @@ def iter_variant_transcript_orfs(  # noqa: PLR0913 (pre-indexed positions avoid 
                 is_decoy=False,
                 mitochondrial=is_mitochondrial_contig(chrom),
             )
-            decoy_map = PositionMap(path.coordinate_map.positions[::-1])
+            decoy_map = path.coordinate_map.reversed()
             decoy_orfs = _sequence_orfs(
                 path.sequence[::-1],
                 decoy_map,

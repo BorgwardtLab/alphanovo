@@ -1,29 +1,23 @@
-"""Parallel peptide search that scales to hardware via a copy-on-write fork pool.
+"""Exact peptide search over canonical bounded work units.
 
-Work is split into independent units — fixed genomic windows, variant-count-bounded genomic
-batches, and bounded transcript batches — and processed by a ``multiprocessing`` fork pool.
-This lets a single large chromosome run across workers without leaving dense variant windows
-as end-of-run stragglers. The reference genome, annotation, and the
-Aho-Corasick automaton are loaded once in the parent and inherited read-only by every worker
-(copy-on-write), so memory stays ~constant in the worker count rather than multiplying.
-
-Each worker reduces its unit to lightweight per-locus records and realization annotations; the
-parent merges them into a per-locus provenance table and a deduped realizations frame. Because
-per-locus rows are deduplicated on the (peptide, resolved_seq, locus) grain, the merged result
-is identical to a single-threaded pass regardless of how the genome is windowed or how many
-workers run.
+Reference windows, single transcripts, and positional variant-anchor groups
+remain independent scientific boundaries. Worker processes inherit the
+reference, annotation, and Aho-Corasick automaton through a copy-on-write fork
+pool, and the parent reduces every unit result into one global row identity, so
+worker count and completion order cannot change final outputs.
 """
 
 import bisect
+import gc
 import hashlib
 import importlib.util
-import json
 import multiprocessing as mp
+import operator
 import os
 from collections import Counter
-from collections.abc import Iterable, Iterator
-from dataclasses import asdict, dataclass
-from itertools import batched, chain
+from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
+from itertools import chain
 from multiprocessing.pool import Pool
 from pathlib import Path
 from time import monotonic
@@ -42,19 +36,24 @@ from kaleidoscope.coordinate_map import (
 from kaleidoscope.deliverables import (
     PROVENANCE_COLUMNS,
     REALIZATION_COLUMNS,
-    build_provenance_table,
+    _HitProjection,
+    _project_hit,
+    _provenance_row,
+    _realization_row,
+    _resolve_hit_positions,
 )
-from kaleidoscope.orf import six_frame_orfs
-from kaleidoscope.result_io import write_atomic_json
-from kaleidoscope.search import Hit, PeptideSearcher, normalize_il
+from kaleidoscope.orf import iter_six_frame_orfs
+from kaleidoscope.search import Hit, PeptideSearcher
 from kaleidoscope.transcriptome import (
     Exon,
+    _project_variant_to_transcript,
     build_transcript_orfs,
     iter_variant_transcript_orfs,
 )
 from kaleidoscope.translate import is_mitochondrial_contig
 from kaleidoscope.variant_paths import (
-    PositionMap,
+    MAX_PATHS_PER_ANCHOR,
+    SequenceVariant,
     enumerate_variant_paths,
     genome_sequence_variants,
 )
@@ -62,15 +61,41 @@ from kaleidoscope.variants import SmallVariant
 
 # Read-only state shared with fork-pool workers (set in the parent before the pool is created).
 _STATE: dict = {}
-_TRANSCRIPT_BATCH_SIZE = 16
-_VARIANT_GENOME_BATCH_SIZE = 512
+# Unit granularity is a pure scheduling knob: ownership is by anchor and by transcript, so
+# result identity is independent of it (asserted by the window/worker invariance tests).
+# It exists to keep the parent's serialized dispatch cost far below worker compute. At one
+# unit per transcript and four anchors per unit the plan was 1,051,133 tasks at ~25 us of
+# GIL-bound parent time each, roughly 26 s of strictly serial coordination that capped useful
+# scaling near 137 workers. These values give ~16k tasks and ~0.4 s.
+DEFAULT_WINDOW_SIZE = 375_000
+# Transcripts are batched to this cost rather than to a fixed count, so every unit kind is
+# priced in the same currency as one reference window and none can dominate the tail. A fixed
+# 128-transcript batch left two of 16,595 units running 72 s alone at the end of a real run.
+TARGET_UNIT_COST = DEFAULT_WINDOW_SIZE
+# `iter_variant_transcript_orfs` bisects and attempts a projection for every transcript it is
+# handed, whether or not any variant projects into it, so a transcript whose ALT cost is zero
+# is not free to carry. Measured at 0.1521 s for 128 transcripts on chr21, that floor is
+# ~1.2 ms each; expressed in the translated-base currency the cost model uses (a 375,000-base
+# reference window runs in ~0.3 s) it is about 1,500. Omitting it let the batcher pack ~1,450
+# zero-priced transcripts into one unit, collapsing this track to 174 units over 48 workers.
+TRANSCRIPT_FLOOR_COST = 1_500
+VARIANT_ANCHORS_PER_UNIT = 512
+# `enumerate_variant_paths` stops at MAX_PATHS_PER_ANCHOR emitted paths per anchor, so the
+# schedule saturates on exactly that bound and estimated work can never outrun enforced work.
+# Measured on the production callset (2,083,523 PASS variants, flank 122) 84.5% of anchors have
+# no reachable downstream variant and the genome-wide maximum is three, i.e. eight paths; the
+# ceiling is a never-fires safety net against a pathological cluster, not the common case.
+_MAX_BRANCH_EXPONENT = MAX_PATHS_PER_ANCHOR.bit_length() - 1
+# `estimated_cost` is a heuristic in translated bases. A unit within two binary orders of
+# magnitude of the signed 64-bit ceiling means the estimator has run away, not that the unit is
+# genuinely that expensive, so refuse to plan it.
+_MAX_ESTIMATED_COST = 1 << 62
 _PROGRESS_LOG_INTERVAL_SECONDS = 60.0
-_CHECKPOINT_VERSION = 2
-_CHECKPOINT_BATCH_SIZE = 256
 _SEARCH_IMPLEMENTATION_MODULES = (
     "alphanovo.utils.anchor_bag_matcher",
     "alphanovo.utils.mass_equivalent",
     "kaleidoscope.annotate",
+    "kaleidoscope.cli",
     "kaleidoscope.coordinate_map",
     "kaleidoscope.deliverables",
     "kaleidoscope.orf",
@@ -79,6 +104,7 @@ _SEARCH_IMPLEMENTATION_MODULES = (
     "kaleidoscope.transcriptome",
     "kaleidoscope.translate",
     "kaleidoscope.variant_paths",
+    "kaleidoscope.variant_preparation",
     "kaleidoscope.variants",
 )
 _MATCH_MODE_BITS = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
@@ -86,7 +112,6 @@ _MATCH_MODE_FROM_BITS = {1: "resolved_sequence", 2: "bag_resolved", 3: "both"}
 _MISSING_SCORE = object()
 _CompactRow = tuple[object, ...]
 _UnitResult = tuple[list[_CompactRow], list[_CompactRow]]
-_IndexedResult = tuple[int, _UnitResult]
 _PROVENANCE_MODE_INDEX = PROVENANCE_COLUMNS.index("match_mode")
 _REALIZATION_MODE_INDEX = REALIZATION_COLUMNS.index("match_mode")
 _PROVENANCE_SCORE_INDEX = PROVENANCE_COLUMNS.index("max_source_score")
@@ -101,6 +126,7 @@ class _Unit:
     start: int = 0
     end: int = 0
     transcript_ids: tuple[str, ...] = ()
+    estimated_cost: int = 1
 
 
 class _RowAccumulator:
@@ -178,40 +204,22 @@ class _RowAccumulator:
         return self.drain_provenance(), self.drain_realizations()
 
 
-def _reduce(hits: list[Hit], rows: _RowAccumulator) -> None:
-    """Reduce hits into compact, deduplicated provenance and realization rows."""
+def _project_hits(hits: Iterable[Hit]) -> Iterator[_HitProjection]:
+    """Project hits lazily so every hit is resolved and categorized exactly once."""
     gtf: GtfIndex = _STATE["gtf"]
-    by_pat: dict[str, list[Hit]] = {}
-    for h in hits:
-        by_pat.setdefault(h.pattern, []).append(h)
-    provenance = build_provenance_table(
-        by_pat,
-        _STATE["query_scores"],
-        gtf,
-        _STATE["ref"],
-        _STATE["sample"],
-    )
-    for record in provenance.itertuples(index=False, name=None):
-        rows.add_provenance(record)
-    del provenance, by_pat
-    for h in hits:
-        abs_start = h.orf.aa_offset + h.aa_start
-        ref_positions = h.orf.locus.resolve(abs_start, h.match_len)
-        gstrand = h.orf.locus.genomic_strand or h.orf.locus.strand
-        rows.add_realization(
-            (
-                h.pattern,
-                h.query_sequence,
-                normalize_il(h.resolved_seq),
-                h.match_mode,
-                "fragment_exact" in h.search_routes,
-                "bag_seeded" in h.search_routes,
-                gtf.categorize_path(ref_positions, gstrand),
-                h.orf.locus.is_decoy,
-                h.orf.locus.track,
-                "alternate" if overlapping_variant_ids(ref_positions) else "reference",
-            )
-        )
+    for hit in hits:
+        yield _project_hit(hit, gtf)
+
+
+def _reduce(projections: Iterable[_HitProjection], rows: _RowAccumulator) -> None:
+    """Reduce projected hits directly into compact provenance and realization rows."""
+    query_scores = _STATE["query_scores"]
+    ref = _STATE["ref"]
+    sample = _STATE["sample"]
+    for projection in projections:
+        if not projection.hit.orf.locus.is_decoy:
+            rows.add_provenance(_provenance_row(projection, query_scores, ref, sample))
+        rows.add_realization(_realization_row(projection))
 
 
 def _genome_unit(unit: _Unit) -> _UnitResult:
@@ -226,7 +234,7 @@ def _genome_unit(unit: _Unit) -> _UnitResult:
 
     target_seq = sequence[start:search_end]
     target_map = CoordinateView(coordinate_map, start, len(target_seq))
-    target_orfs = six_frame_orfs(
+    target_orfs = iter_six_frame_orfs(
         target_seq,
         target_map,
         min_len,
@@ -243,7 +251,7 @@ def _genome_unit(unit: _Unit) -> _UnitResult:
         len(decoy_seq),
         reverse=True,
     )
-    decoy_orfs = six_frame_orfs(
+    decoy_orfs = iter_six_frame_orfs(
         decoy_seq,
         decoy_map,
         min_len,
@@ -253,18 +261,25 @@ def _genome_unit(unit: _Unit) -> _UnitResult:
         mapping_reversed=True,
         mitochondrial=is_mitochondrial_contig(unit.chrom),
     )
-    _reduce(searcher.search(target_orfs) + searcher.search(decoy_orfs), rows)
+    hits = searcher.iter_search(chain(target_orfs, decoy_orfs))
+    _reduce(_project_hits(hits), rows)
     return rows.drain()
 
 
-def _anchor_hits(hits: list[Hit], anchor_id: str) -> list[Hit]:
-    retained: list[Hit] = []
+def _anchor_hits(hits: Iterable[Hit], anchor_id: str) -> Iterator[_HitProjection]:
+    """Resolve candidates once and fully project only hits owned by a variant anchor."""
+    gtf: GtfIndex = _STATE["gtf"]
     for hit in hits:
-        start = hit.orf.aa_offset + hit.aa_start
-        ref_positions = hit.orf.locus.resolve(start, hit.match_len)
-        if anchor_id in overlapping_variant_ids(ref_positions):
-            retained.append(hit)
-    return retained
+        resolved_positions = _resolve_hit_positions(hit)
+        variant_ids = overlapping_variant_ids(resolved_positions)
+        if anchor_id not in variant_ids:
+            continue
+        yield _project_hit(
+            hit,
+            gtf,
+            resolved_positions=resolved_positions,
+            variant_ids=variant_ids,
+        )
 
 
 def _variant_genome_unit(unit: _Unit) -> _UnitResult:
@@ -303,7 +318,7 @@ def _variant_genome_unit(unit: _Unit) -> _UnitResult:
         owned_start=unit.start,
         owned_end=unit.end,
     ):
-        target_orfs = six_frame_orfs(
+        target_orfs = iter_six_frame_orfs(
             path.sequence,
             path.coordinate_map,
             min_len,
@@ -311,8 +326,8 @@ def _variant_genome_unit(unit: _Unit) -> _UnitResult:
             axis_length=path.axis_length,
             mitochondrial=is_mitochondrial_contig(unit.chrom),
         )
-        decoy_map = PositionMap(path.coordinate_map.positions[::-1])
-        decoy_orfs = six_frame_orfs(
+        decoy_map = path.coordinate_map.reversed()
+        decoy_orfs = iter_six_frame_orfs(
             path.sequence[::-1],
             decoy_map,
             min_len,
@@ -322,10 +337,8 @@ def _variant_genome_unit(unit: _Unit) -> _UnitResult:
             mapping_reversed=True,
             mitochondrial=is_mitochondrial_contig(unit.chrom),
         )
-        hits = _anchor_hits(searcher.search(target_orfs) + searcher.search(decoy_orfs), path.anchor_id)
-        if not hits:
-            continue
-        _reduce(hits, rows)
+        hits = searcher.iter_search(chain(target_orfs, decoy_orfs))
+        _reduce(_anchor_hits(hits, path.anchor_id), rows)
     return rows.drain()
 
 
@@ -342,7 +355,7 @@ def _transcript_unit(unit: _Unit) -> _UnitResult:
         min_len,
         include_decoys=True,
     )
-    _reduce(searcher.search(orfs), rows)
+    _reduce(_project_hits(searcher.iter_search(orfs)), rows)
     return rows.drain()
 
 
@@ -358,10 +371,7 @@ def _variant_transcript_unit(unit: _Unit) -> _UnitResult:
         _STATE["min_realized_len"],
         _STATE["overlap"],
     ):
-        hits = _anchor_hits(searcher.search(orfs), anchor_id)
-        if not hits:
-            continue
-        _reduce(hits, rows)
+        _reduce(_anchor_hits(searcher.iter_search(orfs), anchor_id), rows)
     return rows.drain()
 
 
@@ -375,35 +385,27 @@ def _run_unit(unit: _Unit) -> _UnitResult:
     return handlers[unit.kind](unit)
 
 
-def _run_indexed_unit(indexed: tuple[int, _Unit]) -> _IndexedResult:
-    index, unit = indexed
-    return index, _run_unit(unit)
-
-
 def _progress_results(
-    results: Iterable[_IndexedResult],
+    results: Iterable[_UnitResult],
     units: list[_Unit],
     worker_count: int,
-    *,
-    initial_completed: int = 0,
-) -> Iterator[_IndexedResult]:
-    """Yield indexed results while reporting parent-side work-unit completion."""
+) -> Iterator[_UnitResult]:
+    """Yield unit results while reporting parent-side work-unit completion."""
     total = len(units)
+    assert total >= 1
+    assert worker_count >= 1
     kind_counts = Counter(unit.kind for unit in units)
     kind_summary = ", ".join(f"{kind}={kind_counts[kind]}" for kind in sorted(kind_counts))
     logger.info(
         "scheduled {} search work units across {} workers: {}",
         total,
         worker_count,
-        kind_summary or "none",
+        kind_summary,
     )
-    if initial_completed:
-        logger.info("resuming with {}/{} search work units checkpointed", initial_completed, total)
 
     started = monotonic()
     last_report = started
-    for newly_completed, result in enumerate(results, start=1):
-        completed = initial_completed + newly_completed
+    for completed, result in enumerate(results, start=1):
         now = monotonic()
         if completed == total or now - last_report >= _PROGRESS_LOG_INTERVAL_SECONDS:
             logger.info(
@@ -417,26 +419,22 @@ def _progress_results(
         yield result
 
 
-def _pool_results(
-    pool: Pool,
-    indexed_units: list[tuple[int, _Unit]],
-    units: list[_Unit],
-    worker_count: int,
-    *,
-    initial_completed: int = 0,
-) -> Iterator[_IndexedResult]:
-    """Yield indexed results as units complete, without worker-batch barriers."""
-    results = pool.imap_unordered(_run_indexed_unit, indexed_units, chunksize=1)
-    yield from _progress_results(
-        results,
-        units,
-        worker_count,
-        initial_completed=initial_completed,
-    )
+def _pool_results(pool: Pool, units: list[_Unit], worker_count: int) -> Iterator[_UnitResult]:
+    """Yield unit results as they complete, without worker-batch barriers.
+
+    Units are dispatched most-expensive first because an unordered pool's makespan is bounded
+    by whichever unit starts last; the cost model exists to keep that unit cheap.
+    """
+    assert units
+    assert worker_count >= 1
+    dispatch_order = sorted(units, key=operator.attrgetter("estimated_cost"), reverse=True)
+    assert len(dispatch_order) == len(units)
+    results = pool.imap_unordered(_run_unit, dispatch_order, chunksize=1)
+    yield from _progress_results(results, units, worker_count)
 
 
 def search_implementation_identity() -> dict[str, object]:
-    """Return a deterministic identity for checkpoint-producing search code.
+    """Return a deterministic identity for the loaded search implementation.
 
     Returns
     -------
@@ -459,121 +457,6 @@ def search_implementation_identity() -> dict[str, object]:
         "sha256": digest.hexdigest(),
         "modules": list(_SEARCH_IMPLEMENTATION_MODULES),
     }
-
-
-def _checkpoint_plan(units: list[_Unit], checkpoint_key: str) -> dict[str, object]:
-    payload = {
-        "version": _CHECKPOINT_VERSION,
-        "checkpoint_key": checkpoint_key,
-        "units": [asdict(unit) for unit in units],
-    }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    normalized = json.loads(encoded)
-    return {**normalized, "sha256": hashlib.sha256(encoded).hexdigest()}
-
-
-def _load_checkpoints(
-    checkpoint_dir: Path,
-    units: list[_Unit],
-    checkpoint_key: str,
-) -> tuple[dict[int, _UnitResult], str, int]:
-    checkpoint_dir.mkdir(parents=True, exist_ok=True)
-    plan = _checkpoint_plan(units, checkpoint_key)
-    plan_path = checkpoint_dir / "plan.json"
-    if plan_path.exists():
-        try:
-            observed = json.loads(plan_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as error:
-            raise ValueError(f"search checkpoint plan is invalid: {plan_path}") from error
-        if observed != plan:
-            raise ValueError(f"search checkpoint plan does not match this run: {checkpoint_dir}")
-    else:
-        write_atomic_json(plan_path, plan)
-
-    completed: dict[int, _UnitResult] = {}
-    shard_numbers: list[int] = []
-    for shard in sorted(checkpoint_dir.glob("shard-*.json")):
-        try:
-            shard_number = int(shard.stem.removeprefix("shard-"))
-        except ValueError as error:
-            raise ValueError(f"search checkpoint has an invalid shard name: {shard}") from error
-        try:
-            payload = json.loads(shard.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as error:
-            raise ValueError(f"search checkpoint shard is unreadable: {shard}") from error
-        if (
-            not isinstance(payload, dict)
-            or set(payload) != {"plan_sha256", "results"}
-            or payload["plan_sha256"] != plan["sha256"]
-            or not isinstance(payload["results"], list)
-        ):
-            raise ValueError(f"search checkpoint shard has an invalid contract: {shard}")
-        for item in payload["results"]:
-            if (
-                not isinstance(item, list)
-                or len(item) != 2
-                or not isinstance(item[0], int)
-                or item[0] < 0
-                or item[0] >= len(units)
-                or not isinstance(item[1], list)
-                or len(item[1]) != 2
-                or not all(isinstance(rows, list) for rows in item[1])
-                or not all(isinstance(row, list) for rows in item[1] for row in rows)
-                or item[0] in completed
-            ):
-                raise ValueError(f"search checkpoint shard has an invalid or duplicate result: {shard}")
-            completed[item[0]] = (
-                [tuple(row) for row in item[1][0]],
-                [tuple(row) for row in item[1][1]],
-            )
-        shard_numbers.append(shard_number)
-    return completed, str(plan["sha256"]), max(shard_numbers, default=-1) + 1
-
-
-def _write_checkpoint_shard(
-    checkpoint_dir: Path,
-    shard_number: int,
-    plan_sha256: str,
-    results: list[_IndexedResult],
-) -> None:
-    destination = checkpoint_dir / f"shard-{shard_number:08d}.json"
-    temporary = checkpoint_dir / f".{destination.name}.tmp"
-    temporary.unlink(missing_ok=True)
-    payload = {
-        "plan_sha256": plan_sha256,
-        "results": results,
-    }
-    with temporary.open("x", encoding="utf-8") as handle:
-        json.dump(payload, handle, separators=(",", ":"))
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, destination)
-    descriptor = os.open(checkpoint_dir, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def _checkpoint_results(
-    results: Iterable[_IndexedResult],
-    checkpoint_dir: Path,
-    plan_sha256: str,
-    first_shard: int,
-) -> Iterator[_UnitResult]:
-    buffered: list[_IndexedResult] = []
-    shard_number = first_shard
-    for result in results:
-        buffered.append(result)
-        if len(buffered) < _CHECKPOINT_BATCH_SIZE:
-            continue
-        _write_checkpoint_shard(checkpoint_dir, shard_number, plan_sha256, buffered)
-        yield from (unit_result for _index, unit_result in buffered)
-        buffered = []
-        shard_number += 1
-    if buffered:
-        _write_checkpoint_shard(checkpoint_dir, shard_number, plan_sha256, buffered)
-        yield from (unit_result for _index, unit_result in buffered)
 
 
 def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -600,21 +483,271 @@ def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
     return prov, realizations
 
 
+def _tiles_exactly(units: Sequence[_Unit], sequence_length: int) -> bool:
+    """Report whether ``units`` tile ``[0, sequence_length]`` contiguously and without overlap."""
+    assert units
+    assert sequence_length >= 0
+    cursor = 0
+    for unit in units:
+        if unit.start != cursor:
+            return False
+        cursor = unit.end
+    return cursor == sequence_length
+
+
+def _variant_axis_cost(
+    positions: Sequence[int],
+    anchors: Sequence[SmallVariant] | Sequence[SequenceVariant],
+    first: int,
+    overlap: int,
+) -> int:
+    """Estimate the translated bases ``anchors`` make ``enumerate_variant_paths`` search.
+
+    The enumerator emits one path family per anchor; every path carries at most ``overlap``
+    bases either side of the owning ALT event and branches REF/ALT on each downstream variant
+    still reachable within that emitted-base budget.  Work is therefore anchors x branches x
+    flank.  Reference distance to the next unit buys no work whatsoever, which is why a
+    span-based estimate ranks the schedule backwards.  Real callsets branch barely at all (1.16
+    paths per anchor measured genome wide), and branching saturates at ``MAX_PATHS_PER_ANCHOR``,
+    the enumerator's own hard stop, so the value cannot run away even on a pathological cluster.
+
+    Parameters
+    ----------
+    positions : Sequence[int]
+        Every variant position on this sequence axis, ascending, used to count branch points.
+    anchors : Sequence[SmallVariant] or Sequence[SequenceVariant]
+        The contiguous ``positions`` slice this unit owns and will anchor paths on.
+    first : int
+        Index of ``anchors[0]`` within ``positions``.
+    overlap : int
+        Maximum peptide-sized flank emitted either side of an ALT event.
+
+    Returns
+    -------
+    int
+        Estimated translated bases, zero when the unit owns no anchor.
+    """
+    assert overlap >= 1
+    assert first >= 0
+    assert first + len(anchors) <= len(positions)
+    total = 0
+    for index, anchor in enumerate(anchors, start=first):
+        cursor = anchor.pos + len(anchor.ref)
+        branch_first = max(index + 1, bisect.bisect_left(positions, cursor))
+        reachable = max(0, bisect.bisect_left(positions, cursor + overlap) - branch_first)
+        paths = min(1 << min(reachable, _MAX_BRANCH_EXPONENT), MAX_PATHS_PER_ANCHOR)
+        total += paths * (2 * overlap + len(anchor.alt))
+    assert total >= 2 * overlap * len(anchors)
+    assert total < _MAX_ESTIMATED_COST
+    return total
+
+
 def _variant_genome_ranges(
     sequence_length: int,
     variants: list[SmallVariant],
-) -> Iterator[tuple[int, int]]:
-    """Partition variant ownership without splitting records at one position."""
+) -> Iterator[tuple[int, int, int, int]]:
+    """Partition four positional anchors per unit without splitting one position.
+
+    Parameters
+    ----------
+    sequence_length : int
+        Length of the contig being partitioned.
+    variants : list[SmallVariant]
+        That contig's variants, ascending by position.
+
+    Yields
+    ------
+    tuple[int, int, int, int]
+        Half-open sequence range plus the half-open ``variants`` index slice it owns.  The
+        slice is yielded instead of being re-derived by bisection because it is exactly the
+        anchor set the unit will search, and cost has to be priced from those anchors.
+    """
+    assert sequence_length >= 0
+    assert VARIANT_ANCHORS_PER_UNIT >= 1
     start = 0
     index = 0
     while index < len(variants):
-        next_index = min(index + _VARIANT_GENOME_BATCH_SIZE, len(variants))
-        while next_index < len(variants) and variants[next_index].pos == variants[next_index - 1].pos:
-            next_index += 1
+        next_index = index
+        for _anchor in range(VARIANT_ANCHORS_PER_UNIT):
+            if next_index >= len(variants):
+                break
+            anchor_position = variants[next_index].pos
+            while next_index < len(variants) and variants[next_index].pos == anchor_position:
+                next_index += 1
         end = variants[next_index].pos if next_index < len(variants) else sequence_length
-        yield start, end
+        assert next_index > index
+        assert end >= start  # equal only for a terminal insertion owned at ``sequence_length``
+        yield start, end, index, next_index
         start = end
         index = next_index
+
+
+def _variant_genome_units(
+    chrom: str,
+    sequence_length: int,
+    chrom_variants: list[SmallVariant],
+    overlap: int,
+) -> list[_Unit]:
+    """Build one contig's variant-anchor units, priced by the anchors each one owns."""
+    assert sequence_length >= 0
+    assert overlap >= 1
+    if not chrom_variants:
+        return []
+    positions = [variant.pos for variant in chrom_variants]
+    units = [
+        _Unit(
+            "variant_genome",
+            chrom,
+            "alternate",
+            start,
+            end,
+            estimated_cost=max(1, _variant_axis_cost(positions, chrom_variants[first:last], first, overlap)),
+        )
+        for start, end, first, last in _variant_genome_ranges(sequence_length, chrom_variants)
+    ]
+    assert all(unit.estimated_cost >= 1 for unit in units)
+    assert _tiles_exactly(units, sequence_length)
+    return units
+
+
+def _genome_units(chrom: str, sequence_length: int, window_size: int) -> list[_Unit]:
+    """Tile one contig into reference windows priced by the bases they translate."""
+    assert sequence_length >= 0
+    assert window_size >= 1
+    units = [
+        _Unit(
+            "genome",
+            chrom,
+            "reference",
+            start,
+            min(start + window_size, sequence_length),
+            estimated_cost=max(1, min(window_size, sequence_length - start)),
+        )
+        for start in range(0, max(sequence_length, 1), window_size)
+    ]
+    assert all(unit.estimated_cost >= 1 for unit in units)
+    assert _tiles_exactly(units, sequence_length)
+    return units
+
+
+def _variant_transcript_cost(
+    transcript_exons: list[Exon],
+    chrom_variants: list[SmallVariant],
+    positions: Sequence[int],
+    overlap: int,
+) -> int:
+    """Estimate the translated bases one transcript's ALT paths search.
+
+    ``iter_variant_transcript_orfs`` anchors a path family on every variant it can project into
+    spliced coordinates, so exon length buys no ALT work by itself: a long variant-free
+    transcript searches nothing on this track while a short exon carrying a variant cluster
+    searches combinatorially many paths.  Reachability is measured on the spliced axis because
+    splicing can make two variants a whole intron apart adjacent to each other.
+    """
+    assert overlap >= 1
+    assert len(positions) == len(chrom_variants)
+    if not transcript_exons:
+        return 0
+    transcript_length = sum(exon.end - exon.start for exon in transcript_exons)
+    first = bisect.bisect_left(positions, transcript_exons[0].start)
+    last = bisect.bisect_left(positions, transcript_exons[-1].end)
+    projected = sorted(
+        (
+            spliced
+            for variant in chrom_variants[first:last]
+            if (spliced := _project_variant_to_transcript(variant, transcript_exons, transcript_length)) is not None
+        ),
+        key=lambda spliced: spliced.pos,
+    )
+    return _variant_axis_cost([spliced.pos for spliced in projected], projected, 0, overlap)
+
+
+def _cost_batched(items: list[tuple[str, int]], target: int) -> Iterator[tuple[tuple[str, ...], int]]:
+    """Group items into batches whose summed cost reaches ``target``.
+
+    Fixed-count batching ignores cost, and transcript cost spans three orders of magnitude
+    (a few hundred spliced bases to over a hundred thousand), so a fixed 128-transcript batch
+    can be a hundred times the median. On a real run two of 16,595 units took 72 s after every
+    other unit had finished, which is 28% of search wall spent on 46 idle cores. Batching by
+    cost bounds a unit at ``target`` plus one item, so no unit can dominate the tail.
+
+    Parameters
+    ----------
+    items : list[tuple[str, int]]
+        ``(transcript_id, cost)`` pairs in the order they should be grouped.
+    target : int
+        Cost at which a batch closes.
+
+    Yields
+    ------
+    tuple[tuple[str, ...], int]
+        Each batch's transcript IDs and its summed cost.
+    """
+    assert target >= 1
+    batch: list[str] = []
+    accumulated = 0
+    for transcript_id, cost in items:
+        assert cost >= 0
+        batch.append(transcript_id)
+        accumulated += cost
+        if accumulated >= target:
+            yield tuple(batch), accumulated
+            batch = []
+            accumulated = 0
+    if batch:
+        yield tuple(batch), accumulated
+
+
+def _transcript_units(
+    chrom: str,
+    transcript_ids: list[str],
+    exons: dict[str, list[Exon]],
+    chrom_variants: list[SmallVariant],
+    overlap: int,
+) -> list[_Unit]:
+    """Build the reference and ALT transcript units for one contig's transcripts.
+
+    The two tracks are batched independently because their costs are unrelated: a long
+    variant-free transcript is expensive to translate but searches no ALT paths, while a short
+    exon carrying a variant cluster is the reverse. Batching each by its own cost keeps both
+    unit kinds near ``TARGET_UNIT_COST`` instead of letting one track's shape distort the other.
+    """
+    assert overlap >= 1
+    assert all(transcript_id in exons for transcript_id in transcript_ids)
+    positions = [variant.pos for variant in chrom_variants]
+    ordered = sorted(transcript_ids)
+    units: list[_Unit] = []
+
+    if chrom_variants:
+        alternate_costs = [
+            (
+                transcript_id,
+                TRANSCRIPT_FLOOR_COST
+                + _variant_transcript_cost(exons[transcript_id], chrom_variants, positions, overlap),
+            )
+            for transcript_id in ordered
+        ]
+        units.extend(
+            _Unit("variant_transcript", chrom, "alternate", transcript_ids=batch, estimated_cost=max(1, cost))
+            for batch, cost in _cost_batched(alternate_costs, TARGET_UNIT_COST)
+        )
+
+    reference_costs = [
+        (transcript_id, sum(exon.end - exon.start for exon in exons[transcript_id])) for transcript_id in ordered
+    ]
+    units.extend(
+        _Unit("transcript", chrom, "reference", transcript_ids=batch, estimated_cost=max(1, cost))
+        for batch, cost in _cost_batched(reference_costs, TARGET_UNIT_COST)
+    )
+
+    assert all(unit.estimated_cost >= 1 for unit in units)
+    searched = [transcript_id for unit in units if unit.kind == "transcript" for transcript_id in unit.transcript_ids]
+    assert sorted(searched) == sorted(transcript_ids)
+    alternate_searched = [
+        transcript_id for unit in units if unit.kind == "variant_transcript" for transcript_id in unit.transcript_ids
+    ]
+    assert not chrom_variants or sorted(alternate_searched) == sorted(transcript_ids)
+    return units
 
 
 def _build_work_units(
@@ -622,8 +755,38 @@ def _build_work_units(
     variants: dict[str, list[SmallVariant]],
     exons: dict[str, list[Exon]],
     window_size: int,
+    overlap: int,
 ) -> tuple[dict[tuple[str, str], tuple[str, CoordinateMap]], list[_Unit]]:
-    """Build shared reference paths and bounded search units, expensive tracks first."""
+    """Build shared reference paths and canonical bounded search units.
+
+    Every ``estimated_cost`` is stated in translated bases so the fork pool's descending
+    dispatch order starts the genuinely expensive work first.  Reference units cost their span
+    because they translate it end to end.  Variant units cost anchors x branches x flank
+    instead, because the variant tracks only ever search a peptide-sized window around each ALT
+    event.  Pricing a variant unit by its span is the intuitive answer and it is backwards: it
+    pays for the empty reference gap between clusters, so sparse regions are claimed first and
+    dense clusters, which dominate real runtime, are left for the tail.
+
+    Parameters
+    ----------
+    ref : dict[str, str]
+        Reference contig sequences.
+    variants : dict[str, list[SmallVariant]]
+        Ascending small variants keyed by contig.
+    exons : dict[str, list[Exon]]
+        Exons keyed by transcript.
+    window_size : int
+        Genomic bases per canonical reference work unit.
+    overlap : int
+        Maximum peptide-sized flank emitted either side of an ALT event.
+
+    Returns
+    -------
+    tuple[dict, list[_Unit]]
+        Shared reference paths and every canonical work unit.
+    """
+    assert window_size >= 1
+    assert overlap >= 1
     paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = {}
     for chrom, sequence in ref.items():
         paths[(chrom, "reference")] = (
@@ -642,26 +805,44 @@ def _build_work_units(
 
     units: list[_Unit] = []
     for chrom in sorted(transcript_ids_by_chrom):
-        for transcript_batch in batched(sorted(transcript_ids_by_chrom[chrom]), _TRANSCRIPT_BATCH_SIZE, strict=False):
-            transcript_ids = tuple(transcript_batch)
-            if variants.get(chrom):
-                units.append(_Unit("variant_transcript", chrom, "alternate", transcript_ids=transcript_ids))
-            units.append(_Unit("transcript", chrom, "reference", transcript_ids=transcript_ids))
-
+        units.extend(_transcript_units(chrom, transcript_ids_by_chrom[chrom], exons, variants.get(chrom, []), overlap))
     for chrom, sequence in ref.items():
-        chrom_variants = variants.get(chrom, [])
-        units.extend(
-            _Unit("variant_genome", chrom, "alternate", start, end)
-            for start, end in _variant_genome_ranges(len(sequence), chrom_variants)
-        )
-        units.extend(
-            _Unit("genome", chrom, "reference", start, min(start + window_size, len(sequence)))
-            for start in range(0, max(len(sequence), 1), window_size)
-        )
+        units.extend(_variant_genome_units(chrom, len(sequence), variants.get(chrom, []), overlap))
+        units.extend(_genome_units(chrom, len(sequence), window_size))
+    assert all(unit.estimated_cost >= 1 for unit in units)
+    assert all(unit.estimated_cost < _MAX_ESTIMATED_COST for unit in units)
     return paths, units
 
 
-def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data source)
+def _pooled_search(units: list[_Unit], n_workers: int) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """Size one fork pool to the plan, search every unit, and reduce to global row identities."""
+    assert units
+    assert n_workers >= 1
+    worker_count = min(n_workers, len(units))
+    assert worker_count >= 1
+    assert worker_count <= n_workers
+    # Every worker inherits the reference, GTF index, exons and variants by copy-on-write, but
+    # CPython dirties an object's page whenever it touches its refcount, and the cyclic
+    # collector walks all tracked objects periodically. Those two together privatise ~1.4 GB
+    # of the ~7.3 M shared records per worker, which is the historical OOM signature on this
+    # job. Freezing moves everything allocated so far into a permanent generation the collector
+    # never scans or writes to, so the pages stay shared.
+    gc.freeze()
+    pool = mp.get_context("fork").Pool(worker_count)
+    try:
+        merged = _merge(_pool_results(pool, units, worker_count))
+    except BaseException:
+        pool.terminate()
+        pool.join()
+        raise
+    pool.close()
+    pool.join()
+    assert list(merged[0].columns) == list(PROVENANCE_COLUMNS)
+    assert list(merged[1].columns) == list(REALIZATION_COLUMNS)
+    return merged
+
+
+def map_peptides(  # noqa: PLR0913
     ref: dict[str, str],
     variants: dict[str, list[SmallVariant]],
     exons: dict[str, list[Exon]],
@@ -672,12 +853,10 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     *,
     min_len: int = 8,
     max_len: int = 40,
-    window_size: int = 20_000_000,
+    window_size: int = DEFAULT_WINDOW_SIZE,
     n_workers: int | None = None,
-    checkpoint_dir: Path | None = None,
-    checkpoint_key: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Search all peptides against every track in parallel and merge to per-locus results.
+    """Search every canonical work unit in one in-memory fork pool.
 
     Parameters
     ----------
@@ -688,95 +867,53 @@ def map_peptides(  # noqa: PLR0913  (search entry point: one parameter per data 
     min_len, max_len : int
         Input peptide length bounds used before searcher construction.
     window_size : int
-        Genomic window size (bp) per work unit; smaller windows give finer within-chromosome
-        parallelism at the cost of more overlap recomputation.
-    n_workers : int | None
-        Worker processes, capped at the number of pending work units; ``None`` or 1 runs serially in-process.
-    checkpoint_dir : pathlib.Path or None
-        Hidden scratch directory for durable work-unit shards.
-    checkpoint_key : str or None
-        Exact run fingerprint required when checkpointing is enabled.
+        Genomic bases per canonical reference work unit.
+    n_workers : int or None
+        Bounded local worker processes; ``None`` runs one worker.
 
     Returns
     -------
-    tuple[pd.DataFrame, pd.DataFrame]
-        (per-locus provenance table of target peptides,
-         realization records for every target and decoy hit, deduplicated by
-         pattern, query sequence, resolved sequence, category, track, and allele path).
+    tuple[pandas.DataFrame, pandas.DataFrame]
+        Final provenance and realization tables.
     """
-    n_workers = n_workers or 1
-    unknown_variant_contigs = set(variants) - set(ref)
-    if unknown_variant_contigs:
-        raise ValueError(
-            f"small-variant contigs are absent from the reference FASTA: {sorted(unknown_variant_contigs)}"
-        )
+    if not isinstance(window_size, int) or isinstance(window_size, bool) or window_size < 1:
+        raise ValueError("window_size must be a positive integer")
+    if n_workers is None:
+        n_workers = 1
+    elif not isinstance(n_workers, int) or isinstance(n_workers, bool) or n_workers < 1:
+        raise ValueError("n_workers must be a positive integer or None")
+    unknown_contigs = set(variants) - set(ref)
+    if unknown_contigs:
+        raise ValueError(f"small-variant contigs are absent from the reference FASTA: {sorted(unknown_contigs)}")
     ordered_variants = {
         chrom: sorted(chrom_variants, key=lambda variant: (variant.pos, variant.event_id))
         for chrom, chrom_variants in variants.items()
     }
-    paths, units = _build_work_units(ref, ordered_variants, exons, window_size)
-
+    variant_positions = {
+        chrom: [variant.pos for variant in chrom_variants] for chrom, chrom_variants in ordered_variants.items()
+    }
+    # An empty searcher is legitimate operating state, not a programmer error: a sample whose
+    # predictions are all filtered out still has to publish empty tables with a stable schema.
+    overlap = searcher.max_realized_len * 3 + 2
+    assert overlap >= 2
+    paths, units = _build_work_units(ref, ordered_variants, exons, window_size, overlap)
+    assert len(paths) == len(ref)
+    assert units, "every searchable reference yields at least one work unit"
     _STATE.clear()
     _STATE.update(
         ref=ref,
         paths=paths,
         variants=ordered_variants,
-        variant_positions={
-            chrom: [variant.pos for variant in chrom_variants] for chrom, chrom_variants in ordered_variants.items()
-        },
+        variant_positions=variant_positions,
         exons=exons,
         gtf=gtf,
         searcher=searcher,
         query_scores=query_scores,
         sample=sample,
         min_realized_len=searcher.min_realized_len,
-        overlap=searcher.max_realized_len * 3 + 2,
+        overlap=overlap,
     )
-    if (checkpoint_dir is None) != (checkpoint_key is None):
-        raise ValueError("checkpoint_dir and checkpoint_key must be supplied together")
-    completed: dict[int, _UnitResult] = {}
-    plan_sha256 = ""
-    first_shard = 0
-    if checkpoint_dir is not None and checkpoint_key is not None:
-        completed, plan_sha256, first_shard = _load_checkpoints(checkpoint_dir, units, checkpoint_key)
-    pending = [(index, unit) for index, unit in enumerate(units) if index not in completed]
-    worker_count = max(1, min(n_workers, len(pending))) if pending else 1
-    if worker_count == 1:
-        new_results = _progress_results(
-            map(_run_indexed_unit, pending),
-            units,
-            worker_count,
-            initial_completed=len(completed),
-        )
-    else:
-        pool = mp.get_context("fork").Pool(worker_count)
-        new_results = _pool_results(
-            pool,
-            pending,
-            units,
-            worker_count,
-            initial_completed=len(completed),
-        )
-    try:
-        if checkpoint_dir is not None:
-            checkpointed = _checkpoint_results(new_results, checkpoint_dir, plan_sha256, first_shard)
-            merged_results: Iterable[_UnitResult] = chain(
-                (completed[index] for index in sorted(completed)),
-                checkpointed,
-            )
-        else:
-            merged_results = (result for _index, result in new_results)
-        merged = _merge(merged_results)
-    except BaseException:
-        if worker_count > 1:
-            pool.terminate()
-            pool.join()
-        raise
-    else:
-        if worker_count > 1:
-            pool.close()
-            pool.join()
-        return merged
+    return _pooled_search(units, n_workers)
 
 
 def default_workers() -> int:

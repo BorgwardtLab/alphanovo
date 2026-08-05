@@ -2,12 +2,14 @@
 
 import hashlib
 import json
+import multiprocessing as mp
 import os
 import shutil
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from time import monotonic
 from typing import BinaryIO
 
 import numpy as np
@@ -48,10 +50,19 @@ from kaleidoscope.ig import (
     map_airr_records,
     read_airr_with_selection,
 )
-from kaleidoscope.parallel import default_workers, map_peptides, search_implementation_identity
+from kaleidoscope.parallel import (
+    DEFAULT_WINDOW_SIZE,
+    TARGET_UNIT_COST,
+    VARIANT_ANCHORS_PER_UNIT,
+    default_workers,
+    map_peptides,
+    search_implementation_identity,
+)
+from kaleidoscope.precursor import precursor_ppm_abs
 from kaleidoscope.prediction_validation import certify_prediction_population
 from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
+    RUN_CONTRACT_VERSION,
     contract_digest,
     publish_result_directory,
     result_workspace,
@@ -59,11 +70,19 @@ from kaleidoscope.result_io import (
     write_parquet,
 )
 from kaleidoscope.search import PeptideSearcher, normalize_il
-from kaleidoscope.transcriptome import read_exons, validate_exons_against_reference
+from kaleidoscope.separation import feature_separation
+from kaleidoscope.transcriptome import exons_from_index, validate_exons_against_reference
 from kaleidoscope.variant_preparation import prepare_variants
 from kaleidoscope.variants import SmallVariant, read_small_variants
 
 app = typer.Typer(add_completion=False)
+
+BEAM_RANK_MAX = 64
+"""Sanity ceiling on beam width when deriving the rank-0 score margin.
+
+AlphaNovo runs a beam of ten. A file whose beam is wider than this is malformed rather than
+merely large, and accepting arbitrary fan-out would make the margin's cost unpredictable.
+"""
 
 
 @app.callback()
@@ -109,6 +128,25 @@ def content_file_identity(path: str | Path | None) -> dict[str, object] | None:
         return None
     identity["sha256"] = _sha256_file(Path(identity["path"]))
     return identity
+
+
+@contextmanager
+def _stage(name: str) -> Iterator[None]:
+    """Log how long one pipeline stage took.
+
+    The post-search stages are single-threaded and, on a real sample, cost several times
+    the parallel search they follow. Without per-stage timing a slow run is indistinguishable
+    from a stuck one, and there is no way to tell which stage regressed.
+
+    Parameters
+    ----------
+    name : str
+        Stage label written to the log.
+    """
+    assert name
+    started = monotonic()
+    yield
+    logger.info("stage {} finished in {:.1f} s", name, monotonic() - started)
 
 
 def _read_prediction_rows(source: str | BinaryIO) -> pd.DataFrame:
@@ -254,6 +292,94 @@ def _artifact_identity(path: Path) -> dict[str, int | str]:
     return {"sha256": _sha256_file(path), "size": path.stat().st_size}
 
 
+def _score_margins(raw: pd.DataFrame) -> pd.DataFrame:
+    """Return each spectrum's rank-0 minus rank-1 score margin.
+
+    The margin is how far the accepted call sits above its nearest rejected alternative. A
+    spectrum whose beam produced a single entry has no runner-up, which is a different state
+    from a margin of zero (a genuine tie between the top two candidates), so the two are
+    represented separately and never collapsed onto a sentinel.
+
+    Parameters
+    ----------
+    raw : pandas.DataFrame
+        Every parsed prediction row, before the rank-zero filter.
+
+    Returns
+    -------
+    pandas.DataFrame
+        One row per rank-zero spectrum with ``score_delta`` and ``has_score_delta``.
+    """
+    assert "spec_idx" in raw.columns, "a score margin is keyed by its spectrum"
+    assert "score" in raw.columns, "a score margin needs the score column"
+    if "beam_rank" not in raw:
+        # Every row is treated as rank zero, so no spectrum has a runner-up to measure against.
+        return pd.DataFrame(
+            {
+                "spec_idx": raw["spec_idx"].to_numpy(),
+                "score_delta": np.nan,
+                "has_score_delta": False,
+            }
+        )
+    ranks = raw["beam_rank"].to_numpy()
+    assert len(ranks) == len(raw), "every prediction row carries a rank"
+    assert ranks.min(initial=0) >= 0, "a beam rank cannot be negative"
+    observed_max = int(ranks.max(initial=0))
+    if observed_max > BEAM_RANK_MAX:
+        raise ValueError(f"prediction beam width exceeds {BEAM_RANK_MAX}: observed beam_rank {observed_max}")
+    top = _best_score_at_rank(raw, 0).rename(columns={"score": "_top"})
+    runner = _best_score_at_rank(raw, 1).rename(columns={"score": "_runner"})
+    margins = top.merge(runner, on="spec_idx", how="left", validate="one_to_one")
+    has_runner = margins["_runner"].notna().to_numpy()
+    margins["score_delta"] = np.where(has_runner, margins["_top"] - margins["_runner"], np.nan)
+    margins["has_score_delta"] = has_runner
+    assert len(margins) == len(top), "a left join cannot drop a rank-zero spectrum"
+    return margins[["spec_idx", "score_delta", "has_score_delta"]]
+
+
+def _attach_precursor_features(psms: pd.DataFrame, precursors: pd.DataFrame) -> pd.DataFrame:
+    """Join observed precursor charge and absolute ppm mass error onto the PSM table.
+
+    Parameters
+    ----------
+    psms : pandas.DataFrame
+        Rank-zero PSM candidates keyed by ``spec_idx``.
+    precursors : pandas.DataFrame
+        Precursor frame read from the spectrum HDF under its stability guard.
+
+    Returns
+    -------
+    pandas.DataFrame
+        ``psms`` with ``precursor_charge`` and ``precursor_ppm_abs`` appended.
+    """
+    assert "spec_idx" in psms.columns, "a precursor join is keyed by its spectrum"
+    assert not precursors["spec_idx"].duplicated().any(), "the precursor frame holds one row per spectrum"
+    joined = psms.merge(precursors, on="spec_idx", how="left", validate="one_to_one")
+    assert len(joined) == len(psms), "a left join cannot change the PSM population"
+    joined = joined.rename(columns={"charge": "precursor_charge"})
+    joined["precursor_ppm_abs"] = precursor_ppm_abs(
+        joined["Sequence"].to_numpy(),
+        joined["precursor_mz"].to_numpy(),
+        joined["precursor_charge"].to_numpy(),
+    )
+    return joined.drop(columns=["precursor_mz"])
+
+
+def _best_score_at_rank(raw: pd.DataFrame, rank: int) -> pd.DataFrame:
+    """Return one ``spec_idx``/``score`` row per spectrum at ``rank``.
+
+    Duplicate rows at one rank are resolved by keeping the highest score, matching the rule
+    ``canonicalize_predictions`` already applies when it deduplicates on ``(spec_idx, beam_rank)``.
+    """
+    assert rank >= 0, "a beam rank cannot be negative"
+    at_rank = raw.loc[raw["beam_rank"].eq(rank), ["spec_idx", "score"]]
+    resolved = at_rank.sort_values("score", ascending=False, kind="stable").drop_duplicates(
+        subset="spec_idx", keep="first"
+    )
+    assert len(resolved) <= len(at_rank), "deduplication cannot invent a spectrum"
+    return resolved.reset_index(drop=True)
+
+
 def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> pd.DataFrame:
     rank_zero = rank_zero.rename(columns={"peptide_prediction_detokenized_unmodified": "Sequence"})
     if rank_zero["Sequence"].isna().any() or not rank_zero["Sequence"].map(lambda value: isinstance(value, str)).all():
@@ -346,7 +472,7 @@ def load_psms(
     raw, prediction_snapshot = _prediction_snapshot(path)
     raw_n = len(raw)
     _validate_rank_zero_rows(raw)
-    spectrum_hdf_identity, prediction_integrity = certify_prediction_population(
+    spectrum_hdf_identity, prediction_integrity, precursors = certify_prediction_population(
         raw,
         path,
         spectrum_hdf,
@@ -354,6 +480,19 @@ def load_psms(
     rank_zero = canonicalize_predictions(raw, beam_zero_only=True)
     rank0_n = len(rank_zero)
     result = _format_psm_sequences(rank_zero, min_len, max_len)
+    # `merge` does not carry `attrs` across reliably, so the sequence-stage evidence is
+    # captured and restored explicitly rather than left to a pandas implementation detail.
+    sequence_attrs = dict(result.attrs)
+    # Features are inert: they ride along on the PSM table but calibration reads only the score
+    # named in `statistical_control_contract["calibration_score"]`.
+    result = result.merge(_score_margins(raw), on="spec_idx", how="left", validate="one_to_one")
+    result = _attach_precursor_features(result, precursors)
+    assert len(result) == len(result["spec_idx"].unique()), "a feature join cannot duplicate a spectrum"
+    # Every rank-zero spectrum has a margin row, so the left join cannot introduce a gap here.
+    # A NaN would mean the join key drifted, which must fail loudly rather than default to False.
+    assert result["has_score_delta"].notna().all(), "every PSM must carry a margin presence flag"
+    result["has_score_delta"] = result["has_score_delta"].astype(bool)
+    result.attrs.update(sequence_attrs)
     result.attrs.update(
         {
             "raw_prediction_rows": raw_n,
@@ -405,6 +544,52 @@ def _empty_airr_null_scores() -> pd.DataFrame:
     return pd.DataFrame({column: pd.Series(dtype=dtype) for column, dtype in AIRR_NULL_SCORE_DTYPES.items()})
 
 
+# Read-only state shared with the AIRR null fork pool, set before the pool is created so
+# children inherit the plan and the automaton by copy-on-write rather than through a pipe.
+_AIRR_NULL_STATE: dict[str, object] = {}
+
+
+def _airr_null_replicates(bounds: tuple[int, int]) -> tuple[list[tuple[int, object, object, float]], dict[int, int]]:
+    """Search one contiguous block of null replicates.
+
+    Every replicate is seeded from ``AIRR_NULL_SEED`` and its own index, so a replicate's
+    result depends only on that index. Blocks are therefore independent and the parent can
+    merge them in any order.
+
+    Parameters
+    ----------
+    bounds : tuple[int, int]
+        Half-open ``(start, stop)`` replicate range.
+
+    Returns
+    -------
+    tuple[list[tuple[int, object, object, float]], dict[int, int]]
+        Matched ``(replicate, spec_idx, sequence, score)`` rows and per-length match counts.
+    """
+    start, stop = bounds
+    assert start <= stop
+    plan = _AIRR_NULL_STATE["plan"]
+    searcher = _AIRR_NULL_STATE["searcher"]
+    eligible = _AIRR_NULL_STATE["eligible"]
+    min_len = _AIRR_NULL_STATE["min_len"]
+    rows: list[tuple[int, object, object, float]] = []
+    counts: dict[int, int] = {}
+    for replicate in range(start, stop):
+        realizations = airr_null_realizations(plan, searcher, replicate=replicate, seed=AIRR_NULL_SEED, min_len=min_len)
+        if realizations.empty:
+            continue
+        matched = compatible_realizations(eligible, realizations)[["spec_idx", "Sequence", "Score"]].drop_duplicates(
+            "spec_idx"
+        )
+        if matched.empty:
+            continue
+        for spec_idx, sequence, score in matched.itertuples(index=False, name=None):
+            rows.append((replicate, spec_idx, sequence, score))
+            length = len(sequence)
+            counts[length] = counts.get(length, 0) + 1
+    return rows, counts
+
+
 def _build_airr_null_scores(  # noqa: PLR0913
     records: list[AirrRecord],
     searcher: PeptideSearcher,
@@ -414,6 +599,7 @@ def _build_airr_null_scores(  # noqa: PLR0913
     sample: str,
     *,
     min_len: int,
+    n_workers: int = 1,
 ) -> tuple[pd.DataFrame, dict[str, object]]:
     airr_targets = competitions.loc[
         competitions["competition_state"].eq("target") & competitions["calibration_pool"].eq("airr")
@@ -444,36 +630,39 @@ def _build_airr_null_scores(  # noqa: PLR0913
     if not tested_lengths:
         return _empty_airr_null_scores(), summary
     null_plan = build_airr_null_plan(records)
-    chunks: list[pd.DataFrame] = []
+    # One thousand independent replicate searches, ~1.1 s each, were the last serial stage in
+    # the pipeline and dominated plasma wall time at 18.5 of 21.7 minutes per sample. Each
+    # replicate is a pure function of its index, so blocks parallelize with identical output.
+    workers = max(1, min(n_workers, AIRR_NULL_REPLICATES))
+    span = -(-AIRR_NULL_REPLICATES // workers)
+    bounds = [(start, min(start + span, AIRR_NULL_REPLICATES)) for start in range(0, AIRR_NULL_REPLICATES, span)]
+    _AIRR_NULL_STATE.update(plan=null_plan, searcher=searcher, eligible=eligible_psms, min_len=min_len)
+    try:
+        if workers == 1:
+            blocks = [_airr_null_replicates(pair) for pair in bounds]
+        else:
+            with mp.get_context("fork").Pool(workers) as pool:
+                blocks = pool.map(_airr_null_replicates, bounds)
+    finally:
+        _AIRR_NULL_STATE.clear()
     matches_by_length: dict[int, int] = {}
-    for replicate in range(AIRR_NULL_REPLICATES):
-        null_realizations = airr_null_realizations(
-            null_plan,
-            searcher,
-            replicate=replicate,
-            seed=AIRR_NULL_SEED,
-            min_len=min_len,
-        )
-        if not null_realizations.empty:
-            null_compatible = compatible_realizations(eligible_psms, null_realizations)
-            matched = null_compatible[["spec_idx", "Sequence", "Score"]].drop_duplicates("spec_idx").copy()
-            if not matched.empty:
-                matched.insert(0, "null_replicate", replicate)
-                matched.insert(0, "sample", sample)
-                chunks.append(matched)
-                for length, count in matched["Sequence"].str.len().value_counts().items():
-                    normalized_length = int(length)
-                    matches_by_length[normalized_length] = matches_by_length.get(normalized_length, 0) + int(count)
-        completed_replicates = replicate + 1
-        if completed_replicates % 200 == 0 or completed_replicates == AIRR_NULL_REPLICATES:
-            logger.info(
-                "AIRR null progress: {}/{} fixed replicates; tested-length matches {}",
-                completed_replicates,
-                AIRR_NULL_REPLICATES,
-                {length: matches_by_length.get(length, 0) for length in tested_lengths},
-            )
+    rows: list[tuple[int, object, object, float]] = []
+    for block_rows, block_counts in blocks:
+        rows.extend(block_rows)
+        for length, count in block_counts.items():
+            matches_by_length[length] = matches_by_length.get(length, 0) + count
+    logger.info(
+        "AIRR null: {} fixed replicates across {} workers; tested-length matches {}",
+        AIRR_NULL_REPLICATES,
+        workers,
+        {length: matches_by_length.get(length, 0) for length in tested_lengths},
+    )
 
-    null_scores = pd.concat(chunks, ignore_index=True) if chunks else _empty_airr_null_scores()
+    if rows:
+        null_scores = pd.DataFrame(rows, columns=["null_replicate", "spec_idx", "Sequence", "Score"])
+        null_scores.insert(0, "sample", sample)
+    else:
+        null_scores = _empty_airr_null_scores()
     null_scores = null_scores.astype(AIRR_NULL_SCORE_DTYPES)
     null_scores = null_scores.sort_values(
         ["null_replicate", "spec_idx"],
@@ -631,7 +820,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     min_len: int = 8,
     max_len: int = 40,
     q_cutoff: float = 0.01,
-    window_size: int = 20_000_000,
+    window_size: int = DEFAULT_WINDOW_SIZE,
     n_workers: int | None = None,
     bag_min_seed: int = 6,
 ) -> Path:
@@ -684,6 +873,8 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     pathlib.Path
         Published output directory.
     """
+    assert isinstance(sample, str)
+    assert sample
     if (
         not isinstance(min_len, int)
         or isinstance(min_len, bool)
@@ -745,6 +936,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
         workers = n_workers or default_workers()
         implementation_identity = search_implementation_identity()
         search_request = {
+            "version": RUN_CONTRACT_VERSION,
             "sample": sample,
             "inputs": request_inputs,
             "search_implementation": implementation_identity,
@@ -753,20 +945,27 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 "ig_min_len": ig_min_len,
                 "max_len": max_len,
                 "min_len": min_len,
+                "variant_sample": variant_sample,
                 "q_cutoff": q_cutoff,
-                "window_size": window_size,
+                "work_units": {
+                    "reference_bases": window_size,
+                    "transcript_target_cost": TARGET_UNIT_COST,
+                    "variant_anchors": VARIANT_ANCHORS_PER_UNIT,
+                    "same_position_variants_atomic": True,
+                },
             },
         }
+        request_digest = contract_digest(search_request)
         workspace = workspace_lease.enter_context(result_workspace(out, search_request, filenames=RUN_RESULT_FILES))
-        checkpoint_key = contract_digest(search_request)
-        logger.info("loading reference + annotation")
-        ref = {chrom: sequence.upper() for chrom, sequence in parse_fasta(ref_source).items()}
+        prepared_input_root = workspace / "inputs"
+        with _stage("load-reference-fasta"):
+            ref = {chrom: sequence.upper() for chrom, sequence in parse_fasta(ref_source).items()}
         preparation_summary: dict[str, object] | None = None
         if somatic_source is not None:
             assert somatic_identity is not None
             assert variant_sample is not None
             assert somatic_vcf is not None
-            prepared_vcf = workspace / "inputs" / "variants.vcf"
+            prepared_vcf = prepared_input_root / "variants.vcf"
             preparation_summary = prepare_variants(
                 variant_sample,
                 Path(somatic_source),
@@ -783,97 +982,113 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                     "reference_fasta": ref_identity,
                 },
             )
-            small = read_small_variants(prepared_vcf)
+            with _stage("prepare-and-read-variants"):
+                small = read_small_variants(prepared_vcf)
         else:
             small = {}
         input_contract = {
             **request_inputs,
             "variant_preparation": preparation_summary,
         }
-        gtf_idx = GtfIndex.from_file(gtf_source)
-        exons = read_exons(gtf_source)
-        validate_exons_against_reference(exons, ref)
-        queries, query_scores, fragment_sequences, protected_residues = search_inputs(psms)
-        searcher = PeptideSearcher(
-            queries,
-            fragment_sequences=fragment_sequences,
-            protected_residues=protected_residues,
-            bag_min_seed=bag_min_seed,
-        )
+        with _stage("build-gtf-index"):
+            gtf_idx = GtfIndex.from_file(gtf_source)
+        with _stage("group-exons-by-transcript"):
+            exons = exons_from_index(gtf_idx)
+            validate_exons_against_reference(exons, ref)
+        with _stage("build-searcher"):
+            queries, query_scores, fragment_sequences, protected_residues = search_inputs(psms)
+            searcher = PeptideSearcher(
+                queries,
+                fragment_sequences=fragment_sequences,
+                protected_residues=protected_residues,
+                bag_min_seed=bag_min_seed,
+            )
 
-        logger.info("searching {} patterns across the genome with {} workers", len(queries), workers)
-        provenance, realizations = map_peptides(
-            ref,
-            small,
-            exons,
-            gtf_idx,
-            searcher,
-            query_scores,
-            sample=sample,
-            min_len=min_len,
-            max_len=max_len,
-            window_size=window_size,
-            n_workers=workers,
-            checkpoint_dir=workspace / "search-checkpoints",
-            checkpoint_key=checkpoint_key,
+        logger.info(
+            "searching {} patterns across the genome with {} local workers",
+            len(queries),
+            workers,
         )
+        with _stage("genomic-search"):
+            provenance, realizations = map_peptides(
+                ref,
+                small,
+                exons,
+                gtf_idx,
+                searcher,
+                query_scores,
+                sample=sample,
+                min_len=min_len,
+                max_len=max_len,
+                window_size=window_size,
+                n_workers=workers,
+            )
         genomic_search_summary = asdict(searcher.summary)
         del exons, fragment_sequences, gtf_idx, protected_residues, queries, query_scores, ref, searcher
         if airr_source is not None:
-            logger.info("searching optional AIRR target track at source and realized length >= {}", ig_min_len)
-            airr_psms = psms.loc[psms["Sequence"].str.len().ge(max(min_len, ig_min_len))]
-            airr_queries, airr_scores, airr_fragments, airr_protected_residues = search_inputs(airr_psms)
-            airr_searcher = PeptideSearcher(
-                airr_queries,
-                fragment_sequences=airr_fragments,
-                protected_residues=airr_protected_residues,
-                bag_min_seed=bag_min_seed,
-            )
-            airr_records, parsed_airr_identity, airr_input_selection = read_airr_with_selection(airr_source)
-            if any(parsed_airr_identity[name] != airr_identity[name] for name in ("sha256", "size")):
-                raise RuntimeError("AIRR source changed between snapshot validation and parsing")
-            airr_provenance, airr_realizations = map_airr_records(
-                airr_records,
-                airr_searcher,
-                airr_scores,
-                sample,
-                min_len=ig_min_len,
-            )
-            airr_search_summary = asdict(airr_searcher.summary)
-            provenance = collapse_match_modes(pd.concat([provenance, airr_provenance], ignore_index=True))
-            realizations = collapse_match_modes(pd.concat([realizations, airr_realizations], ignore_index=True))
+            with _stage("airr-target-search"):
+                logger.info("searching optional AIRR target track at source and realized length >= {}", ig_min_len)
+                airr_psms = psms.loc[psms["Sequence"].str.len().ge(max(min_len, ig_min_len))]
+                airr_queries, airr_scores, airr_fragments, airr_protected_residues = search_inputs(airr_psms)
+                airr_searcher = PeptideSearcher(
+                    airr_queries,
+                    fragment_sequences=airr_fragments,
+                    protected_residues=airr_protected_residues,
+                    bag_min_seed=bag_min_seed,
+                )
+                airr_records, parsed_airr_identity, airr_input_selection = read_airr_with_selection(airr_source)
+                if any(parsed_airr_identity[name] != airr_identity[name] for name in ("sha256", "size")):
+                    raise RuntimeError("AIRR source changed between snapshot validation and parsing")
+                airr_provenance, airr_realizations = map_airr_records(
+                    airr_records,
+                    airr_searcher,
+                    airr_scores,
+                    sample,
+                    min_len=ig_min_len,
+                )
+                airr_search_summary = asdict(airr_searcher.summary)
+                provenance = collapse_match_modes(pd.concat([provenance, airr_provenance], ignore_index=True))
+                realizations = collapse_match_modes(pd.concat([realizations, airr_realizations], ignore_index=True))
 
-        _attach_variant_display_ids(provenance, small)
+        with _stage("attach-variant-display-ids"):
+            _attach_variant_display_ids(provenance, small)
         del small
-        provenance = add_mapping_ids(provenance)
+        with _stage("add-mapping-ids"):
+            provenance = add_mapping_ids(provenance)
         competition_psms = psms.drop(columns="ProtectedResidues")
-        competitions, compatible = build_competition_table(
-            competition_psms,
-            realizations,
-        )
+        with _stage("build-competition-table"):
+            competitions, compatible = build_competition_table(
+                competition_psms,
+                realizations,
+            )
         del realizations
         if airr_records is not None and airr_searcher is not None:
-            airr_null_scores, airr_null_summary = _build_airr_null_scores(
-                airr_records,
-                airr_searcher,
-                competition_psms,
+            with _stage("airr-null-scores"):
+                airr_null_scores, airr_null_summary = _build_airr_null_scores(
+                    airr_records,
+                    airr_searcher,
+                    competition_psms,
+                    competitions,
+                    compatible,
+                    sample,
+                    min_len=ig_min_len,
+                    n_workers=workers,
+                )
+        with _stage("calibrate-fdr"):
+            psm_results = calibrate_competition_table(
                 competitions,
-                compatible,
-                sample,
-                min_len=ig_min_len,
+                q_cutoff,
+                score_population_complete=score_population_complete,
+                airr_null_scores=airr_null_scores if airr_records is not None else None,
+                airr_null_replicates=(
+                    int(airr_null_summary["replicates_searched"]) if airr_null_summary is not None else 0
+                ),
             )
-        psm_results = calibrate_competition_table(
-            competitions,
-            q_cutoff,
-            score_population_complete=score_population_complete,
-            airr_null_scores=airr_null_scores if airr_records is not None else None,
-            airr_null_replicates=(
-                int(airr_null_summary["replicates_searched"]) if airr_null_summary is not None else 0
-            ),
-        )
-        psm_mappings = build_psm_mapping_links(compatible, provenance)
+        with _stage("build-psm-mapping-links"):
+            psm_mappings = build_psm_mapping_links(compatible, provenance)
         del compatible
-        psm_results = annotate_psm_locations(psm_results, psm_mappings, provenance)
+        with _stage("annotate-psm-locations"):
+            psm_results = annotate_psm_locations(psm_results, psm_mappings, provenance)
         psm_results.insert(0, "sample", sample)
         psm_results = cast_psm_result_schema(psm_results)
 
@@ -932,23 +1147,24 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
             search_contract,
             search_summary,
             q_cutoff,
-            request_digest=checkpoint_key,
+            request_digest=request_digest,
             search_implementation=implementation_identity,
             score_population_complete=score_population_complete,
             workers=workers,
             window_size=window_size,
         )
-        staged = _stage_run_result(
-            workspace,
-            psm_results=psm_results,
-            psm_mappings=psm_mappings,
-            provenance=provenance,
-            airr_null_scores=airr_null_scores,
-            summary=summary,
-            contract=contract,
-        )
-        snapshots.close()
-        publish_result_directory(staged, out, filenames=RUN_RESULT_FILES)
+        with _stage("write-and-publish"):
+            staged = _stage_run_result(
+                workspace,
+                psm_results=psm_results,
+                psm_mappings=psm_mappings,
+                provenance=provenance,
+                airr_null_scores=airr_null_scores,
+                summary=summary,
+                contract=contract,
+            )
+            snapshots.close()
+            publish_result_directory(staged, out, filenames=RUN_RESULT_FILES)
         logger.info(
             "wrote {} spectrum competitions ({} accepted) and {} target mappings to {}",
             len(psm_results),
@@ -989,12 +1205,18 @@ def run_cmd(  # noqa: PLR0913
     min_len: int = typer.Option(8),
     max_len: int = typer.Option(40),
     q_cutoff: float = typer.Option(0.01),
-    window_size: int = typer.Option(20_000_000),
+    window_size: int = typer.Option(
+        DEFAULT_WINDOW_SIZE,
+        min=1,
+        help="genomic bases per canonical work unit",
+    ),
     n_workers: int = typer.Option(0, help="0 = $SLURM_CPUS_PER_TASK or all local CPUs"),
     bag_min_seed: int = typer.Option(
         6,
         min=3,
-        help="minimum exact anchor for extra bag-order search; source and selected-fragment exact searches are retained",
+        help=(
+            "minimum exact anchor for extra bag-order search; source and selected-fragment exact searches are retained"
+        ),
     ),
 ) -> None:
     run_pipeline(
@@ -1016,6 +1238,40 @@ def run_cmd(  # noqa: PLR0913
         n_workers=n_workers or None,
         bag_min_seed=bag_min_seed,
     )
+
+
+DIAGNOSABLE_FEATURES = ("Score", "score_delta", "precursor_charge", "precursor_ppm_abs")
+
+
+@app.command("diagnose")
+def diagnose_cmd(
+    psm_results: str = typer.Option(..., help="psm_results.parquet from a published run"),
+    out_csv: str | None = typer.Option(None, help="write the separation report here instead of stdout"),
+) -> None:
+    """Report how well each candidate feature separates competed targets from decoys.
+
+    Answers whether the raw score is the weak discriminator that motivates rescoring, before
+    any feature is promoted into the calibration.
+    """
+    table = pd.read_parquet(psm_results)
+    available = tuple(name for name in DIAGNOSABLE_FEATURES if name in table.columns)
+    if not available:
+        raise ValueError(f"no diagnosable feature present; expected one of {list(DIAGNOSABLE_FEATURES)}")
+    missing = sorted(set(DIAGNOSABLE_FEATURES) - set(available))
+    if missing:
+        logger.warning("features absent from this run and not assessed: {}", missing)
+    report = feature_separation(table, available)
+    assert set(report["feature"]) <= set(available), "the report may only describe assessed features"
+    assert len(report) == len(report.drop_duplicates(["feature", "calibration_pool", "length"])), (
+        "each feature, pool, and length is reported once"
+    )
+    if out_csv is None:
+        logger.info("feature separation\n{}", report.to_string(index=False))
+        return
+    destination = Path(out_csv)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    report.to_csv(destination, index=False)
+    logger.info("wrote {} separation rows to {}", len(report), destination)
 
 
 def main() -> None:

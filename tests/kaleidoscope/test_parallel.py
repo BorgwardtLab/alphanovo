@@ -1,4 +1,4 @@
-import json
+from collections import Counter
 
 import numpy as np
 import pandas as pd
@@ -7,12 +7,13 @@ import pytest
 import kaleidoscope.parallel as parallel_module
 from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import build_personalized_chromosome
-from kaleidoscope.deliverables import add_mapping_ids
-from kaleidoscope.orf import revcomp
+from kaleidoscope.deliverables import PROVENANCE_COLUMNS, REALIZATION_COLUMNS, add_mapping_ids
+from kaleidoscope.orf import Orf, OrfLocus, revcomp
 from kaleidoscope.parallel import map_peptides
-from kaleidoscope.search import PeptideSearcher, normalize_il
+from kaleidoscope.search import Hit, PeptideSearcher, normalize_il
 from kaleidoscope.transcriptome import Exon, build_transcript_orfs
 from kaleidoscope.translate import CODON_TABLE, translate_frame
+from kaleidoscope.variant_paths import MAX_PATHS_PER_ANCHOR
 from kaleidoscope.variants import SmallVariant
 
 _INV = {v: k for k, v in CODON_TABLE.items()}
@@ -52,6 +53,249 @@ def _query_scores(scores):
     return {(pattern, normalize_il(pattern)): score for pattern, score in scores.items()}
 
 
+def test_projection_resolves_once_and_skips_annotation_for_rejected_anchor_hits(tmp_path, monkeypatch):
+    reference = "ATGGCTTGTAAA"  # MACK
+    alternate_variant = SmallVariant(3, "G", "A", "v1")  # MACK -> MTCK
+    reference_sequence, reference_map = build_personalized_chromosome("1", reference, [])
+    alternate_sequence, alternate_map = build_personalized_chromosome("1", reference, [alternate_variant])
+    _, rejected_map = build_personalized_chromosome("1", reference, [])
+    gtf = _coding_gtf(tmp_path, len(reference))
+
+    loci = {
+        "genome": OrfLocus("genome", "+", 0, len(reference), reference_map),
+        "decoy": OrfLocus("genome", "+", 0, len(reference), reference_map, is_decoy=True),
+        "transcript": OrfLocus(
+            "transcript",
+            "+",
+            0,
+            len(reference),
+            reference_map,
+            genomic_strand="+",
+        ),
+        "rejected": OrfLocus("genome", "+", 0, len(reference), rejected_map),
+        "variant": OrfLocus("genome", "+", 0, len(alternate_sequence), alternate_map),
+    }
+
+    def hit(peptide, locus):
+        return Hit(
+            pattern=peptide,
+            query_sequence=peptide,
+            orf=Orf(peptide, 0, locus),
+            aa_start=0,
+            match_len=len(peptide),
+            resolved_seq=peptide,
+            match_mode="resolved_sequence",
+            search_routes=frozenset({"fragment_exact"}),
+        )
+
+    ordinary_hits = (
+        hit("MACK", loci["genome"]),
+        hit("MACK", loci["decoy"]),
+        hit("MACK", loci["transcript"]),
+    )
+    variant_hit = hit("MTCK", loci["variant"])
+    rejected_hit = hit("MACK", loci["rejected"])
+
+    resolve_calls = Counter()
+    categorize_calls = Counter()
+    active_path = ""
+    original_resolve = OrfLocus.resolve
+    original_categorize = gtf.categorize_path
+
+    def counting_resolve(locus, aa_start, aa_len):
+        nonlocal active_path
+        if locus.coord_map is alternate_map:
+            active_path = "variant"
+        elif locus.coord_map is rejected_map:
+            active_path = "rejected"
+        elif locus.track == "transcript":
+            active_path = "transcript"
+        elif locus.is_decoy:
+            active_path = "decoy"
+        else:
+            active_path = "genome"
+        resolve_calls[active_path] += 1
+        return original_resolve(locus, aa_start, aa_len)
+
+    def counting_categorize(ref_positions, strand):
+        categorize_calls[active_path] += 1
+        return original_categorize(ref_positions, strand)
+
+    monkeypatch.setattr(OrfLocus, "resolve", counting_resolve)
+    monkeypatch.setattr(gtf, "categorize_path", counting_categorize)
+    for key, value in {
+        "gtf": gtf,
+        "ref": {"1": reference_sequence},
+        "query_scores": {("MACK", "MACK"): 0.9},
+        "sample": "sample-a",
+    }.items():
+        monkeypatch.setitem(parallel_module._STATE, key, value)
+
+    rows = parallel_module._RowAccumulator()
+    parallel_module._reduce(parallel_module._project_hits(ordinary_hits), rows)
+    parallel_module._reduce(parallel_module._anchor_hits((rejected_hit, variant_hit), "v1"), rows)
+    provenance, realizations = parallel_module._merge([rows.drain()])
+
+    expected_resolve_calls = Counter({"genome": 1, "decoy": 1, "transcript": 1, "rejected": 1, "variant": 1})
+    expected_categorize_calls = Counter({"genome": 1, "decoy": 1, "transcript": 1, "variant": 1})
+    assert resolve_calls == expected_resolve_calls
+    assert categorize_calls == expected_categorize_calls
+    assert categorize_calls["rejected"] == 0
+
+    segments = '[{"chrom":"1","start":0,"end":12}]'
+    expected_provenance = pd.DataFrame(
+        [
+            (
+                "sample-a",
+                "MACK",
+                "MACK",
+                "MACK",
+                "MACK",
+                "resolved_sequence",
+                4,
+                0.9,
+                "genome",
+                "reference",
+                "",
+                "",
+                "",
+                -1,
+                -1,
+                "1",
+                0,
+                12,
+                segments,
+                "+",
+                0,
+                "CDS",
+                "",
+                "",
+                False,
+            ),
+            (
+                "sample-a",
+                "MACK",
+                "MACK",
+                "MACK",
+                "MACK",
+                "resolved_sequence",
+                4,
+                0.9,
+                "transcript",
+                "reference",
+                "",
+                "",
+                "",
+                -1,
+                -1,
+                "1",
+                0,
+                12,
+                segments,
+                "+",
+                0,
+                "CDS",
+                "",
+                "",
+                False,
+            ),
+            (
+                "sample-a",
+                "MTCK",
+                "MTCK",
+                "MTCK",
+                "MTCK",
+                "resolved_sequence",
+                4,
+                float("nan"),
+                "genome",
+                "alternate",
+                "",
+                "",
+                "",
+                -1,
+                -1,
+                "1",
+                0,
+                12,
+                segments,
+                "+",
+                0,
+                "CDS",
+                "v1",
+                "",
+                True,
+            ),
+        ],
+        columns=PROVENANCE_COLUMNS,
+    )
+    expected_provenance = expected_provenance.sort_values(
+        [column for column in PROVENANCE_COLUMNS if column != "match_mode"],
+        kind="stable",
+    ).reset_index(drop=True)
+
+    expected_realizations = pd.DataFrame(
+        [
+            (
+                "MACK",
+                "MACK",
+                "MACK",
+                "resolved_sequence",
+                True,
+                False,
+                "CDS",
+                False,
+                "genome",
+                "reference",
+            ),
+            (
+                "MACK",
+                "MACK",
+                "MACK",
+                "resolved_sequence",
+                True,
+                False,
+                "CDS",
+                True,
+                "genome",
+                "reference",
+            ),
+            (
+                "MACK",
+                "MACK",
+                "MACK",
+                "resolved_sequence",
+                True,
+                False,
+                "CDS",
+                False,
+                "transcript",
+                "reference",
+            ),
+            (
+                "MTCK",
+                "MTCK",
+                "MTCK",
+                "resolved_sequence",
+                True,
+                False,
+                "CDS",
+                False,
+                "genome",
+                "alternate",
+            ),
+        ],
+        columns=REALIZATION_COLUMNS,
+    )
+    expected_realizations = expected_realizations.sort_values(
+        [column for column in REALIZATION_COLUMNS if column != "match_mode"],
+        kind="stable",
+    ).reset_index(drop=True)
+
+    pd.testing.assert_frame_equal(provenance, expected_provenance)
+    pd.testing.assert_frame_equal(realizations, expected_realizations)
+
+
 def test_progress_results_report_periodically_and_at_completion(monkeypatch):
     times = iter([0.0, 30.0, 61.0, 62.0])
     messages = []
@@ -70,13 +314,138 @@ def test_progress_results_report_periodically_and_at_completion(monkeypatch):
 
 
 def test_variant_genome_units_are_count_bounded_without_splitting_one_position(monkeypatch):
-    monkeypatch.setattr(parallel_module, "_VARIANT_GENOME_BATCH_SIZE", 3)
+    monkeypatch.setattr(parallel_module, "VARIANT_ANCHORS_PER_UNIT", 3)
     variants = [SmallVariant(position, "A", "C", f"v{index}") for index, position in enumerate((1, 2, 3, 3, 4, 9, 10))]
 
-    _paths, units = parallel_module._build_work_units({"1": "A" * 12}, {"1": variants}, {}, window_size=5)
+    _paths, units = parallel_module._build_work_units({"1": "A" * 12}, {"1": variants}, {}, window_size=5, overlap=8)
 
     variant_units = [unit for unit in units if unit.kind == "variant_genome"]
     assert [(unit.start, unit.end) for unit in variant_units] == [(0, 4), (4, 12)]
+
+
+def test_unit_boundaries_follow_the_configured_granularity(monkeypatch):
+    monkeypatch.setattr(parallel_module, "TARGET_UNIT_COST", 1)
+    monkeypatch.setattr(parallel_module, "VARIANT_ANCHORS_PER_UNIT", 4)
+    variants = [SmallVariant(position, "A", "C", f"v{index}") for index, position in enumerate((1, 2, 3, 4, 4, 5))]
+    exons = {
+        "tx-a": [Exon("1", 0, 30, "+")],
+        "tx-b": [Exon("1", 30, 60, "+")],
+    }
+
+    _paths, units = parallel_module._build_work_units(
+        {"1": "A" * 250_001},
+        {"1": variants},
+        exons,
+        window_size=125_000,
+        overlap=122,
+    )
+
+    assert [unit.transcript_ids for unit in units if unit.kind == "transcript"] == [("tx-a",), ("tx-b",)]
+    assert [(unit.start, unit.end) for unit in units if unit.kind == "variant_genome"] == [
+        (0, 5),
+        (5, 250_001),
+    ]
+    assert [(unit.start, unit.end) for unit in units if unit.kind == "genome"] == [
+        (0, 125_000),
+        (125_000, 250_000),
+        (250_000, 250_001),
+    ]
+    assert all(unit.estimated_cost > 0 for unit in units)
+
+
+def _variant_genome_costs(variants, sequence_length, overlap):
+    """Return ``(start, end, estimated_cost)`` for one contig's variant-anchor units."""
+    _paths, units = parallel_module._build_work_units(
+        {"1": "A" * sequence_length},
+        {"1": variants},
+        {},
+        window_size=sequence_length,
+        overlap=overlap,
+    )
+    return [(unit.start, unit.end, unit.estimated_cost) for unit in units if unit.kind == "variant_genome"]
+
+
+def test_dense_variant_unit_outranks_a_sparse_one_with_a_far_larger_span(monkeypatch):
+    monkeypatch.setattr(parallel_module, "VARIANT_ANCHORS_PER_UNIT", 1)
+    overlap = 8
+    variants = [SmallVariant(10, "A", "C", "sparse")] + [
+        SmallVariant(90_000 + offset, "A", "C", f"dense{offset}") for offset in range(5)
+    ]
+
+    costs = _variant_genome_costs(variants, 100_000, overlap)
+
+    spans = {start: end - start for start, end, _cost in costs}
+    by_start = {start: cost for start, _end, cost in costs}
+    assert spans[0] == 90_000  # the sparse unit spans 90_000x more reference than the dense one
+    assert spans[90_000] == 1
+    assert by_start[0] == 2 * overlap + 1  # one anchor, one path, one flank window
+    assert by_start[90_000] == 16 * (2 * overlap + 1)  # one anchor branching on four neighbours
+    assert by_start[90_000] > by_start[0]
+
+
+def test_variant_unit_cost_ignores_the_gap_between_anchor_clusters():
+    overlap = 8
+
+    def costs(gap):
+        variants = [SmallVariant(10 + offset, "A", "C", f"left{offset}") for offset in range(3)] + [
+            SmallVariant(10 + gap + offset, "A", "C", f"right{offset}") for offset in range(3)
+        ]
+        return _variant_genome_costs(variants, 10 + gap + 1_000, overlap)
+
+    near = costs(5_000)
+    far = costs(500_000)
+
+    assert [cost for _start, _end, cost in near] == [cost for _start, _end, cost in far]
+    assert [end - start for start, end, _cost in near] != [end - start for start, end, _cost in far]
+
+
+def test_dense_cluster_branching_saturates_at_the_shared_path_ceiling(monkeypatch):
+    monkeypatch.setattr(parallel_module, "VARIANT_ANCHORS_PER_UNIT", 1)
+    overlap = 64
+
+    def owner_cost(cluster_size):
+        variants = [SmallVariant(100 + offset, "A", "C", f"v{offset}") for offset in range(cluster_size)]
+        return _variant_genome_costs(variants, 10_000, overlap)[0][2]
+
+    assert owner_cost(40) == MAX_PATHS_PER_ANCHOR * (2 * overlap + 1)
+    assert owner_cost(60) == owner_cost(40)  # saturated: extra reachable branches add nothing
+    assert owner_cost(40) < parallel_module._MAX_ESTIMATED_COST
+
+
+def test_variant_transcript_cost_tracks_projected_anchors_not_exon_length():
+    overlap = 8
+    exons = {"long": [Exon("1", 0, 30_000, "+")], "short": [Exon("1", 30_000, 30_100, "+")]}
+    variants = [SmallVariant(30_010 + offset, "A", "C", f"v{offset}") for offset in range(3)]
+    positions = [variant.pos for variant in variants]
+
+    long_cost = parallel_module._variant_transcript_cost(exons["long"], variants, positions, overlap)
+    short_cost = parallel_module._variant_transcript_cost(exons["short"], variants, positions, overlap)
+
+    assert long_cost == 0  # 300x the exon length, no projected variant, no ALT work at all
+    assert short_cost == (4 + 2 + 1) * (2 * overlap + 1)
+    assert short_cost > long_cost
+
+
+def test_alternate_transcript_units_price_the_per_transcript_floor():
+    overlap = 8
+    exons = {"long": [Exon("1", 0, 30_000, "+")], "short": [Exon("1", 30_000, 30_100, "+")]}
+    variants = [SmallVariant(30_010 + offset, "A", "C", f"v{offset}") for offset in range(3)]
+
+    _paths, units = parallel_module._build_work_units(
+        {"1": "A" * 40_000},
+        {"1": variants},
+        exons,
+        window_size=40_000,
+        overlap=overlap,
+    )
+
+    alternate = [unit for unit in units if unit.kind == "variant_transcript"]
+    assert len(alternate) == 1
+    assert set(alternate[0].transcript_ids) == {"long", "short"}
+    # Both transcripts pay the iteration floor even though only "short" does any ALT work,
+    # because the searcher bisects and attempts a projection for every transcript handed to it.
+    anchor_work = (4 + 2 + 1) * (2 * overlap + 1)
+    assert alternate[0].estimated_cost == 2 * parallel_module.TRANSCRIPT_FLOOR_COST + anchor_work
 
 
 def test_rejects_variant_contigs_absent_from_reference():
@@ -108,7 +477,7 @@ def test_windowing_and_worker_count_are_equivalent(tmp_path):
         )
         return table
 
-    one_window = prov(10_000, 1)  # whole contig in one window, serial
+    one_window = prov(10_000, 1)  # whole contig in one window, one worker
     many_windows = prov(100, 1)  # peptide (nt 150) owned by a non-zero window
     forked = prov(100, 2)  # multi-window across a fork pool
 
@@ -397,7 +766,7 @@ def test_transcript_frames_have_distinct_mapping_ids_for_one_physical_locus(tmp_
 
 
 def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
-    monkeypatch.setattr(parallel_module, "_TRANSCRIPT_BATCH_SIZE", 2)
+    monkeypatch.setattr(parallel_module, "TARGET_UNIT_COST", 2 * 45)
     peptide = normalize_il("MACK")
     sequence = "GGG" * 10 + "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
     exons = {f"tx-{index}": [Exon("1", index, len(sequence), "+")] for index in range(5)}
@@ -406,7 +775,7 @@ def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
     scores = _query_scores({peptide: 0.9})
     gtf = _coding_gtf(tmp_path, len(sequence))
 
-    serial = map_peptides(
+    ordered = map_peptides(
         {"1": sequence},
         variants,
         exons,
@@ -418,13 +787,13 @@ def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
         n_workers=1,
     )
 
-    def reverse_unit_results(pool, indexed_units, units, worker_count, *, initial_completed=0):
-        del units, worker_count, initial_completed
-        return iter(reversed(pool.map(parallel_module._run_indexed_unit, indexed_units)))
+    def reverse_unit_results(pool, units, worker_count):
+        del worker_count
+        return iter(reversed(pool.map(parallel_module._run_unit, units)))
 
     monkeypatch.setattr(parallel_module, "_pool_results", reverse_unit_results)
 
-    forked = map_peptides(
+    reversed_completion = map_peptides(
         {"1": sequence},
         variants,
         exons,
@@ -436,8 +805,8 @@ def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
         n_workers=2,
     )
 
-    for serial_table, forked_table in zip(serial, forked, strict=True):
-        pd.testing.assert_frame_equal(serial_table, forked_table)
+    for ordered_table, reversed_table in zip(ordered, reversed_completion, strict=True):
+        pd.testing.assert_frame_equal(ordered_table, reversed_table)
 
 
 def test_intronic_deletion_does_not_mark_splice_peptide_alternate(tmp_path):
@@ -606,8 +975,15 @@ def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
         observed_batch_sizes.append(len(transcript_exons))
         return build_batch(transcript_exons, *args, **kwargs)
 
-    monkeypatch.setattr(parallel_module, "_TRANSCRIPT_BATCH_SIZE", 2)
+    # Run every unit in the parent: a forked child would record the batch sizes in its own
+    # copy of ``observed_batch_sizes`` and this process would never see them.
+    def in_process_results(pool, units, worker_count):
+        del pool, worker_count
+        return map(parallel_module._run_unit, units)
+
+    monkeypatch.setattr(parallel_module, "TARGET_UNIT_COST", 2 * 45)
     monkeypatch.setattr(parallel_module, "build_transcript_orfs", recording_build)
+    monkeypatch.setattr(parallel_module, "_pool_results", in_process_results)
     map_peptides(
         {"1": reference},
         {},
@@ -621,116 +997,6 @@ def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
     )
 
     assert observed_batch_sizes == [2, 2, 1]
-
-
-def _checkpoint_search(tmp_path, *, checkpoint_dir=None, checkpoint_key=None):
-    reference = {"1": "ATG" * 80}
-    gtf_path = tmp_path / "empty.gtf"
-    gtf_path.touch(exist_ok=True)
-    return map_peptides(
-        reference,
-        {},
-        {},
-        GtfIndex.from_file(str(gtf_path)),
-        PeptideSearcher(_queries("MMMM")),
-        _query_scores({"MMMM": 0.9}),
-        "sample-a",
-        min_len=4,
-        window_size=30,
-        n_workers=1,
-        checkpoint_dir=checkpoint_dir,
-        checkpoint_key=checkpoint_key,
-    )
-
-
-def test_checkpoint_resume_skips_durable_completed_units(tmp_path, monkeypatch):
-    checkpoint_dir = tmp_path / "checkpoints"
-    run_unit = parallel_module._run_indexed_unit
-    first_attempt = []
-
-    def interrupt_second_unit(indexed_unit):
-        index, _unit = indexed_unit
-        first_attempt.append(index)
-        if index == 1:
-            raise RuntimeError("simulated interruption")
-        return run_unit(indexed_unit)
-
-    monkeypatch.setattr(parallel_module, "_CHECKPOINT_BATCH_SIZE", 1)
-    monkeypatch.setattr(parallel_module, "_run_indexed_unit", interrupt_second_unit)
-    with pytest.raises(RuntimeError, match="simulated interruption"):
-        _checkpoint_search(
-            tmp_path,
-            checkpoint_dir=checkpoint_dir,
-            checkpoint_key="request-a",
-        )
-    assert first_attempt[:2] == [0, 1]
-    assert list(checkpoint_dir.glob("shard-*.json"))
-
-    resumed_units = []
-
-    def record_resumed_unit(indexed_unit):
-        resumed_units.append(indexed_unit[0])
-        return run_unit(indexed_unit)
-
-    monkeypatch.setattr(parallel_module, "_run_indexed_unit", record_resumed_unit)
-    resumed = _checkpoint_search(
-        tmp_path,
-        checkpoint_dir=checkpoint_dir,
-        checkpoint_key="request-a",
-    )
-    assert 0 not in resumed_units
-    baseline = _checkpoint_search(tmp_path)
-
-    for resumed_table, baseline_table in zip(resumed, baseline, strict=True):
-        pd.testing.assert_frame_equal(resumed_table, baseline_table)
-
-
-def test_checkpoint_rejects_a_different_request(tmp_path, monkeypatch):
-    monkeypatch.setattr(parallel_module, "_CHECKPOINT_BATCH_SIZE", 1)
-    checkpoint_dir = tmp_path / "checkpoints"
-    _checkpoint_search(
-        tmp_path,
-        checkpoint_dir=checkpoint_dir,
-        checkpoint_key="request-a",
-    )
-
-    with pytest.raises(ValueError, match="plan does not match this run"):
-        _checkpoint_search(
-            tmp_path,
-            checkpoint_dir=checkpoint_dir,
-            checkpoint_key="request-b",
-        )
-
-
-def test_checkpoint_rejects_malformed_plan(tmp_path):
-    checkpoint_dir = tmp_path / "checkpoints"
-    _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
-    (checkpoint_dir / "plan.json").write_text("{")
-
-    with pytest.raises(ValueError, match="checkpoint plan is invalid"):
-        _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
-
-
-@pytest.mark.parametrize(
-    ("mutation", "message"),
-    [
-        ("wrong-plan", "invalid contract"),
-        ("out-of-range-unit", "invalid or duplicate result"),
-    ],
-)
-def test_checkpoint_rejects_invalid_shards(tmp_path, mutation, message):
-    checkpoint_dir = tmp_path / "checkpoints"
-    _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
-    shard = next(checkpoint_dir.glob("shard-*.json"))
-    payload = json.loads(shard.read_text())
-    if mutation == "wrong-plan":
-        payload["plan_sha256"] = "0" * 64
-    else:
-        payload["results"][0][0] = 10_000
-    shard.write_text(json.dumps(payload))
-
-    with pytest.raises(ValueError, match=message):
-        _checkpoint_search(tmp_path, checkpoint_dir=checkpoint_dir, checkpoint_key="request-a")
 
 
 def test_worker_pool_terminates_immediately_on_result_failure(tmp_path, monkeypatch):
@@ -759,7 +1025,7 @@ def test_worker_pool_terminates_immediately_on_result_failure(tmp_path, monkeypa
     def fail_results(*_args, **_kwargs):
         if False:
             yield None
-        raise OSError("checkpoint disk full")
+        raise OSError("result stream failed")
 
     monkeypatch.setattr(parallel_module.mp, "get_context", lambda _method: FakeContext())
     monkeypatch.setattr(parallel_module, "_pool_results", fail_results)
@@ -767,7 +1033,7 @@ def test_worker_pool_terminates_immediately_on_result_failure(tmp_path, monkeypa
     gtf_path = tmp_path / "empty.gtf"
     gtf_path.touch()
 
-    with pytest.raises(OSError, match="checkpoint disk full"):
+    with pytest.raises(OSError, match="result stream failed"):
         map_peptides(
             reference,
             {},
@@ -785,10 +1051,12 @@ def test_worker_pool_terminates_immediately_on_result_failure(tmp_path, monkeypa
     assert not pool.closed
 
 
-def test_search_implementation_identity_binds_checkpoint_modules():
+def test_search_implementation_identity_binds_search_modules():
     identity = parallel_module.search_implementation_identity()
 
     assert identity["version"] == 1
     assert len(identity["sha256"]) == 64
     assert "kaleidoscope.parallel" in identity["modules"]
+    assert "kaleidoscope.cli" in identity["modules"]
+    assert "kaleidoscope.variant_preparation" in identity["modules"]
     assert "alphanovo.utils.mass_equivalent" in identity["modules"]

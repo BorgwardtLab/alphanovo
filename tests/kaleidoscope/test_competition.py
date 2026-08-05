@@ -261,3 +261,157 @@ def test_airr_routes_mixed_dark_target_to_airr_pool():
     assert result["calibration_pool"] == "airr"
     assert result["Annotation"] == result["primary_origin"] == "IG"
     assert json.loads(result["compatible_origins"]) == ["IG", "intergenic"]
+
+
+def _state_matrix_inputs() -> tuple[pd.DataFrame, pd.DataFrame]:
+    psms = pd.DataFrame(
+        {
+            "spec_idx": [5, 40, 11, 27, 3, 18],
+            "Sequence": ["AAAK", "BBBK", "CCCK", "DDDK", "EEEK", "FFFK"],
+            "FragmentSequence": ["AAAK", "BBBK", "CCCK", "DDDK", "EEEK", "FFFK"],
+            "Pattern": ["AAA[KR]", "BBB[KR]", "CCC[KR]", "DDD[KR]", "EEE[KR]", "FFF[KR]"],
+            "Score": [0.9, 0.8, 0.7, 0.6, 0.5, 0.4],
+        }
+    )
+    realizations = pd.DataFrame(
+        {
+            "pattern": [
+                "AAA[KR]",
+                "AAA[KR]",
+                "AAA[KR]",
+                "BBB[KR]",
+                "BBB[KR]",
+                "CCC[KR]",
+                "CCC[KR]",
+                "DDD[KR]",
+                "DDD[KR]",
+                "EEE[KR]",
+                "EEE[KR]",
+            ],
+            "query_sequence": ["AAAK"] * 3 + ["BBBK"] * 2 + ["CCCK"] * 2 + ["DDDK"] * 2 + ["EEEK"] * 2,
+            "resolved_seq": [
+                "AAAK",
+                "AAAR",
+                "AAAK",
+                "BBBK",
+                "BBBR",
+                "CCCK",
+                "CCCR",
+                "DDDK",
+                "DDDK",
+                "EEEK",
+                "EEER",
+            ],
+            "match_mode": ["resolved_sequence", "bag_resolved", "bag_resolved"] + ["resolved_sequence"] * 8,
+            "fragment_exact": [False, False, True] + [False] * 8,
+            "bag_seeded": [False, True, False] + [False] * 8,
+            "category": [
+                "CDS",
+                "ncRNA",
+                "off-frame-CDS",
+                "IG",
+                "intergenic",
+                "intronic",
+                "CDS",
+                "CDS",
+                "CDS",
+                "IG",
+                "antisense",
+            ],
+            "is_decoy": [False, False, False, False, False, True, True, False, True, True, True],
+            "locus_type": [
+                "genome",
+                "genome",
+                "genome",
+                "airr",
+                "genome",
+                "genome",
+                "genome",
+                "genome",
+                "genome",
+                "airr",
+                "genome",
+            ],
+            "allele_path": [
+                "reference",
+                "reference",
+                "reference",
+                "not_applicable",
+                "reference",
+                "reference",
+                "reference",
+                "reference",
+                "reference",
+                "not_applicable",
+                "reference",
+            ],
+        }
+    )
+    return psms, realizations
+
+
+def _state_matrix_expected() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "spec_idx": [5, 40, 11, 27, 3, 18],
+            "Sequence": ["AAAK", "BBBK", "CCCK", "DDDK", "EEEK", "FFFK"],
+            "FragmentSequence": ["AAAK", "BBBK", "CCCK", "DDDK", "EEEK", "FFFK"],
+            "Pattern": ["AAA[KR]", "BBB[KR]", "CCC[KR]", "DDD[KR]", "EEE[KR]", "FFF[KR]"],
+            "Score": [0.9, 0.8, 0.7, 0.6, 0.5, 0.4],
+            "candidate_set_id": [
+                "03d9622569229ff61306353c86554fb2647b9b56058dcb7f39a12c2a22546c4b",
+                "cd0741f2e0906b53bbca2471ecf5a79099e1d631d0a53f8673c4311c85e132d1",
+                "9f7fb1507e61212365195f33b6898d54dbba546a4f830781e62f37c378125c7f",
+                "124292e865d1aa38afceaa48ee37fe1a4fff474e1ed39f5019ba3b5cfb0f202d",
+                "d405e9a81e1e0713491c5562b6e575bcc819e8b113d6d680fe63048aa4bbcd2e",
+                "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+            ],
+            "competition_state": [
+                "target",
+                "target",
+                "decoy",
+                "target_decoy_collision",
+                "cross_pool_decoy",
+                "unmapped",
+            ],
+            "calibration_pool": ["genomic", "airr", "genomic", pd.NA, pd.NA, pd.NA],
+            "Annotation": ["CDS", "IG", "CDS", pd.NA, pd.NA, pd.NA],
+            "Decoy": ["T", "T", "D", pd.NA, pd.NA, pd.NA],
+            "has_target": [True, True, False, True, False, False],
+            "has_decoy": [False, False, True, True, True, False],
+            "n_target_realizations": [2, 2, 0, 1, 0, 0],
+            "n_decoy_realizations": [0, 0, 2, 1, 2, 0],
+            "compatible_origins": [
+                '["CDS", "off-frame-CDS", "ncRNA"]',
+                '["IG", "intergenic"]',
+                "[]",
+                '["CDS"]',
+                "[]",
+                "[]",
+            ],
+            "precursor_origins": ['["CDS"]', '["IG", "intergenic"]', "[]", '["CDS"]', "[]", "[]"],
+            "fragment_unresolved_origins": ['["off-frame-CDS", "ncRNA"]', "[]", "[]", "[]", "[]", "[]"],
+            "primary_origin": ["CDS", "IG", pd.NA, "CDS", pd.NA, pd.NA],
+        }
+    )
+
+
+def test_competition_table_publishes_every_state_with_stable_columns():
+    psms, realizations = _state_matrix_inputs()
+
+    competitions, compatible = build_competition_table(psms, realizations)
+
+    pd.testing.assert_frame_equal(competitions, _state_matrix_expected())
+    assert set(competitions["competition_state"]) == competition_module.COMPETITION_STATES
+    assert compatible["spec_idx"].tolist() == [5, 5, 5, 40, 40, 11, 11, 27, 27, 3, 3]
+
+
+def test_shuffled_candidate_rows_preserve_output_and_input_order(monkeypatch):
+    psms, realizations = _state_matrix_inputs()
+    shuffled = build_competition_table(psms, realizations)[1].sample(frac=1.0, random_state=11)
+    monkeypatch.setattr(competition_module, "compatible_realizations", lambda *_args, **_kwargs: shuffled)
+
+    competitions, compatible = build_competition_table(psms, realizations)
+
+    pd.testing.assert_frame_equal(competitions, _state_matrix_expected())
+    assert compatible is shuffled

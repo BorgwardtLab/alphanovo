@@ -2,11 +2,14 @@
 
 import hashlib
 import json
-from collections.abc import Mapping
-from typing import cast
+from collections.abc import Collection, Mapping
+from functools import lru_cache
+from itertools import compress
+from typing import NamedTuple, cast
 
 import numpy as np
 import pandas as pd
+from pandas.api.types import infer_dtype
 
 from kaleidoscope.annotate import CATEGORY_PRIORITY, collapse_priority
 from kaleidoscope.fdr import (
@@ -197,26 +200,127 @@ def _empty_competition_table(psms: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-def _ordered_json(values: pd.Series) -> str:
-    rank = {category: position for position, category in enumerate(CATEGORY_PRIORITY)}
-    ordered = sorted(set(values), key=lambda value: (rank.get(value, len(rank)), value))
+_CATEGORY_RANK = {category: position for position, category in enumerate(CATEGORY_PRIORITY)}
+_UNRANKED_CATEGORY = len(CATEGORY_PRIORITY)
+_MEMBER_KINDS = ("target", "decoy")
+_MEMBER_POOLS = ("genomic", "airr")
+
+
+@lru_cache(maxsize=4096)
+def _ordered_json(values: frozenset[object]) -> str:
+    """Serialise distinct origin categories in annotation-priority order.
+
+    Downstream consumers compare origin sets by string equality, so the encoding
+    has to be canonical rather than reflect candidate row order. Origins are
+    drawn from a closed vocabulary, so memoising collapses one serialisation per
+    spectrum into one per distinct origin set.
+    """
+    assert isinstance(values, frozenset), "an order-free hashable key keeps the cache sound"
+    ordered = sorted(values, key=lambda value: (_CATEGORY_RANK.get(value, _UNRANKED_CATEGORY), value))
+    assert len(ordered) == len(values), "ordering must not drop a category"
     return json.dumps(ordered)
 
 
-def _candidate_set_id(group: pd.DataFrame) -> str:
-    members = sorted(
-        {
-            (
-                str(row.resolved_seq),
-                "decoy" if row.is_decoy else "target",
-                "airr" if row.locus_type == "airr" else "genomic",
-                str(row.category),
-            )
-            for row in group.itertuples()
-        }
-    )
-    payload = json.dumps(members, separators=(",", ":"))
+def _candidate_set_id(members: Collection[tuple[str, str, str, str]]) -> str:
+    """Hash the distinct candidate identities backing one spectrum.
+
+    Spectra resolving to the same unresolved candidate set must share an id so
+    audits can group them without re-deriving membership from the search output.
+    """
+    assert not isinstance(members, str), "members must be candidate identity tuples"
+    ordered = sorted(set(members))
+    assert len(ordered) <= len(members), "deduplication cannot invent candidates"
+    payload = json.dumps(ordered, separators=(",", ":"))
     return hashlib.sha256(payload.encode()).hexdigest()
+
+
+def _as_text(values: np.ndarray, listed: list[object]) -> list[str]:
+    """Render a candidate column as text, reusing ``listed`` when it is already all strings.
+
+    ``str`` is idempotent on text, so the common all-string column skips a second
+    multi-million entry list while still matching the stringified identity that
+    the candidate-set hash is defined over.
+    """
+    assert values.ndim == 1, "a candidate column is one-dimensional"
+    assert len(values) == len(listed), "the rendered column must match its source"
+    if infer_dtype(values, skipna=False) == "string":
+        return cast("list[str]", listed)
+    return [value if type(value) is str else str(value) for value in listed]
+
+
+class _CandidateColumns(NamedTuple):
+    """Candidate evidence flattened so every spectrum occupies one contiguous range.
+
+    Constructing a DataFrame slice costs a few hundred microseconds of
+    block-manager overhead whatever its size, which is the entire cost of this
+    stage at spectrum scale. Every target/decoy split is precomputed here as a
+    row selector so the per-spectrum body reduces to C-level ``compress`` calls.
+    """
+
+    starts: list[int]
+    stops: list[int]
+    target: list[bool]
+    decoy: list[bool]
+    target_precursor: list[bool]
+    target_fragment: list[bool]
+    target_present: list[bool]
+    decoy_present: list[bool]
+    target_airr: list[bool]
+    decoy_airr: list[bool]
+    decoy_genomic: list[bool]
+    category: list[object]
+    resolved: list[object]
+    member_seq: list[str]
+    member_kind: list[str]
+    member_pool: list[str]
+    member_category: list[str]
+
+
+def _candidate_columns(psms: pd.DataFrame, compatible: pd.DataFrame) -> _CandidateColumns:
+    """Extract candidate columns once and group their rows by spectrum.
+
+    ``build_competition_table`` publishes ``compatible`` unchanged, so contiguity
+    comes from an argsort permutation applied to the extracted columns instead of
+    from sorting the frame itself.
+    """
+    assert "spec_idx" in compatible.columns, "candidate rows must carry their spectrum key"
+    positions = pd.Index(psms["spec_idx"]).get_indexer(compatible["spec_idx"])
+    assert positions.min(initial=0) >= 0, "no candidate row may reference an unknown spectrum"
+    counts = np.bincount(positions, minlength=len(psms))
+    stops = np.cumsum(counts)
+    order = np.argsort(positions, kind="stable")
+    decoy = compatible["is_decoy"].to_numpy(dtype=bool)
+    target = ~decoy
+    airr = compatible["locus_type"].to_numpy(dtype=object) == "airr"
+    raw_resolved = compatible["resolved_seq"].to_numpy(dtype=object)
+    present = ~pd.isna(raw_resolved)
+    precursor = compatible["source_supported"].to_numpy(dtype=bool)
+    fragment = compatible["fragment_exact"].to_numpy(dtype=bool) | compatible["bag_seeded"].to_numpy(dtype=bool)
+    ordered_decoy = decoy[order].tolist()
+    ordered_airr = airr[order].tolist()
+    ordered_category = compatible["category"].to_numpy(dtype=object)[order]
+    ordered_resolved = raw_resolved[order]
+    category = ordered_category.tolist()
+    resolved = ordered_resolved.tolist()
+    return _CandidateColumns(
+        starts=(stops - counts).tolist(),
+        stops=stops.tolist(),
+        target=target[order].tolist(),
+        decoy=ordered_decoy,
+        target_precursor=(target & precursor)[order].tolist(),
+        target_fragment=(target & fragment)[order].tolist(),
+        target_present=(target & present)[order].tolist(),
+        decoy_present=(decoy & present)[order].tolist(),
+        target_airr=(target & airr)[order].tolist(),
+        decoy_airr=(decoy & airr)[order].tolist(),
+        decoy_genomic=(decoy & ~airr)[order].tolist(),
+        category=category,
+        resolved=resolved,
+        member_seq=_as_text(ordered_resolved, resolved),
+        member_kind=[_MEMBER_KINDS[flag] for flag in ordered_decoy],
+        member_pool=[_MEMBER_POOLS[flag] for flag in ordered_airr],
+        member_category=_as_text(ordered_category, category),
+    )
 
 
 def compatible_realizations(psms: pd.DataFrame, realizations: pd.DataFrame) -> pd.DataFrame:
@@ -290,58 +394,137 @@ def compatible_realizations(psms: pd.DataFrame, realizations: pd.DataFrame) -> p
     return expanded.loc[supported].drop_duplicates(["spec_idx", *identity[2:]])
 
 
-def _competition_row(psm: pd.Series, group: pd.DataFrame) -> dict[str, object]:
-    targets = group.loc[~group["is_decoy"]]
-    decoys = group.loc[group["is_decoy"]]
-    target_pools = {"airr" if locus == "airr" else "genomic" for locus in targets["locus_type"]}
-    decoy_pools = {"airr" if locus == "airr" else "genomic" for locus in decoys["locus_type"]}
+class _GroupEvidence(NamedTuple):
+    """One spectrum's candidate aggregates, derived without constructing a pandas object."""
 
-    if targets.empty and decoys.empty:
-        state = "unmapped"
-    elif not targets.empty and not decoys.empty:
-        state = "target_decoy_collision"
-    elif not decoys.empty and len(decoy_pools) > 1:
-        state = "cross_pool_decoy"
-    elif not targets.empty:
-        state = "target"
-    else:
-        state = "decoy"
+    members: set[tuple[str, str, str, str]]
+    target_categories: frozenset[object]
+    decoy_categories: frozenset[object]
+    precursor_categories: frozenset[object]
+    fragment_categories: frozenset[object]
+    target_resolved: set[object]
+    decoy_resolved: set[object]
+    has_target: bool
+    has_decoy: bool
+    target_airr: bool
+    decoy_airr: bool
+    decoy_genomic: bool
 
+
+def _group_evidence(columns: _CandidateColumns, start: int, stop: int) -> _GroupEvidence:
+    """Aggregate one spectrum's candidate range into the sets the competition needs.
+
+    Materialising a frame per spectrum, and three more per target/decoy split, is
+    what pinned this stage to a single core. Selecting through precomputed row
+    masks keeps every aggregate inside a C loop over one contiguous range.
+    """
+    assert start >= 0, "a candidate range cannot start before the first row"
+    assert stop >= start, "a candidate range cannot end before it starts"
+    category = columns.category[start:stop]
+    resolved = columns.resolved[start:stop]
+    target = columns.target[start:stop]
+    decoy = columns.decoy[start:stop]
+    return _GroupEvidence(
+        members=set(
+            zip(
+                columns.member_seq[start:stop],
+                columns.member_kind[start:stop],
+                columns.member_pool[start:stop],
+                columns.member_category[start:stop],
+                strict=True,
+            )
+        ),
+        target_categories=frozenset(compress(category, target)),
+        decoy_categories=frozenset(compress(category, decoy)),
+        precursor_categories=frozenset(compress(category, columns.target_precursor[start:stop])),
+        fragment_categories=frozenset(compress(category, columns.target_fragment[start:stop])),
+        target_resolved=set(compress(resolved, columns.target_present[start:stop])),
+        decoy_resolved=set(compress(resolved, columns.decoy_present[start:stop])),
+        has_target=True in target,
+        has_decoy=True in decoy,
+        target_airr=True in columns.target_airr[start:stop],
+        decoy_airr=True in columns.decoy_airr[start:stop],
+        decoy_genomic=True in columns.decoy_genomic[start:stop],
+    )
+
+
+def _competition_state(evidence: _GroupEvidence) -> str:
+    """Resolve the five-way competition state in strict precedence order.
+
+    Target membership never silently wins: a candidate set carrying both labels
+    is an explicit no-call, so collisions are decided before any single-label
+    state can be assigned.
+    """
+    assert evidence.has_decoy or not evidence.decoy_airr, "a decoy pool requires a decoy"
+    assert evidence.has_target or not evidence.target_airr, "a target pool requires a target"
+    if not evidence.has_target and not evidence.has_decoy:
+        return "unmapped"
+    if evidence.has_target and evidence.has_decoy:
+        return "target_decoy_collision"
+    if evidence.decoy_airr and evidence.decoy_genomic:
+        return "cross_pool_decoy"
+    if evidence.has_target:
+        return "target"
+    return "decoy"
+
+
+def _competition_row(psm_fields: dict[str, object], evidence: _GroupEvidence) -> dict[str, object]:
+    """Publish one spectrum's competition record.
+
+    Prediction fields are splatted first so the competition columns extend the
+    prediction schema in a stable order instead of displacing part of it.
+    """
+    assert "spec_idx" in psm_fields, "a competition row is keyed by its spectrum"
+    state = _competition_state(evidence)
+    assert state in COMPETITION_STATES, "the state machine must only emit published states"
     pool: object = pd.NA
     label: object = pd.NA
     annotation: object = pd.NA
     if state == "target":
-        categories = set(targets["category"])
-        pool = "genomic" if "CDS" in categories or "airr" not in target_pools else "airr"
+        pool = "genomic" if "CDS" in evidence.target_categories or not evidence.target_airr else "airr"
         label = "T"
-        annotation = collapse_priority(categories)
+        annotation = collapse_priority(evidence.target_categories)
     elif state == "decoy":
-        pool = next(iter(decoy_pools))
+        pool = "airr" if evidence.decoy_airr else "genomic"
         label = "D"
-        annotation = collapse_priority(decoys["category"])
-
-    primary_origin: object = pd.NA
-    if not targets.empty:
-        primary_origin = collapse_priority(targets["category"])
-    precursor_targets = targets.loc[targets["source_supported"]]
-    fragment_targets = targets.loc[targets["fragment_exact"] | targets["bag_seeded"]]
-
+        annotation = collapse_priority(evidence.decoy_categories)
     return {
-        **psm.to_dict(),
-        "candidate_set_id": _candidate_set_id(group),
+        **psm_fields,
+        "candidate_set_id": _candidate_set_id(evidence.members),
         "competition_state": state,
         "calibration_pool": pool,
         "Annotation": annotation,
         "Decoy": label,
-        "has_target": not targets.empty,
-        "has_decoy": not decoys.empty,
-        "n_target_realizations": targets["resolved_seq"].nunique(),
-        "n_decoy_realizations": decoys["resolved_seq"].nunique(),
-        "compatible_origins": _ordered_json(targets["category"]),
-        "precursor_origins": _ordered_json(precursor_targets["category"]),
-        "fragment_unresolved_origins": _ordered_json(fragment_targets["category"]),
-        "primary_origin": primary_origin,
+        "has_target": evidence.has_target,
+        "has_decoy": evidence.has_decoy,
+        "n_target_realizations": len(evidence.target_resolved),
+        "n_decoy_realizations": len(evidence.decoy_resolved),
+        "compatible_origins": _ordered_json(evidence.target_categories),
+        "precursor_origins": _ordered_json(evidence.precursor_categories),
+        "fragment_unresolved_origins": _ordered_json(evidence.fragment_categories),
+        "primary_origin": collapse_priority(evidence.target_categories) if evidence.has_target else pd.NA,
     }
+
+
+def _competition_rows(psms: pd.DataFrame, compatible: pd.DataFrame) -> list[dict[str, object]]:
+    """Build every competition record from flat columns and integer group bounds.
+
+    Extracting prediction columns once keeps the per-spectrum body free of the
+    ``iterrows`` Series construction that dominated this stage.
+    """
+    assert "spec_idx" in psms.columns, "predictions must carry their spectrum key"
+    assert not psms["spec_idx"].duplicated().any(), "predictions must hold one row per spectrum"
+    columns = _candidate_columns(psms, compatible)
+    names = list(psms.columns)
+    fields = [psms[name].to_numpy() for name in names]
+    starts, stops = columns.starts, columns.stops
+    return [
+        _competition_row(
+            {name: field[row] for name, field in zip(names, fields, strict=True)},
+            _group_evidence(columns, starts[row], stops[row]),
+        )
+        for row in range(len(psms))
+    ]
 
 
 def build_competition_table(
@@ -353,6 +536,10 @@ def build_competition_table(
     Target and decoy membership is evaluated across every compatible realization
     in the unresolved candidate set. A set containing both labels is an explicit
     no-call; target membership never silently wins.
+
+    Candidate evidence is flattened into plain column sequences once and consumed
+    through integer group bounds, because one pandas object per spectrum is what
+    made this stage single-core bound at production scale.
 
     Parameters
     ----------
@@ -368,9 +555,7 @@ def build_competition_table(
         spectrum-realization memberships.
     """
     compatible = compatible_realizations(psms, realizations)
-    groups = dict(iter(compatible.groupby("spec_idx", sort=False)))
-    empty = compatible.iloc[0:0]
-    rows = [_competition_row(psm, groups.get(psm["spec_idx"], empty)) for _, psm in psms.iterrows()]
+    rows = _competition_rows(psms, compatible)
     competitions = pd.DataFrame(rows) if rows else _empty_competition_table(psms)
     if len(competitions) != len(psms) or competitions["spec_idx"].duplicated().any():
         raise RuntimeError("competition construction did not preserve one row per spectrum")

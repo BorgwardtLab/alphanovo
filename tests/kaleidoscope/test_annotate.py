@@ -138,6 +138,77 @@ def test_path_is_cds_only_when_every_translated_codon_is_cds(tmp_path):
     assert idx.categorize_path(mixed, "+") == "5'UTR"
 
 
+def test_interval_index_finds_long_feature_before_expired_nested_features(tmp_path):
+    path = tmp_path / "nested.gtf"
+    path.write_text(
+        '1\ttest\tgene\t1\t1000\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ttest\tgene\t101\t150\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ttest\tgene\t301\t350\t.\t+\t.\tgene_biotype "protein_coding";\n'
+    )
+    idx = GtfIndex.from_file(str(path))
+
+    assert idx.categorize("1", 900, "+") == "intronic"
+
+
+def test_interval_index_preserves_boundaries_strands_duplicates_and_order(tmp_path):
+    path = tmp_path / "intervals.gtf"
+    path.write_text(
+        '1\ttest\texon\t1\t100\t.\t+\t.\ttranscript_id "long"; gene_biotype "protein_coding";\n'
+        '1\ttest\texon\t11\t40\t.\t+\t.\ttranscript_id "mid"; gene_biotype "protein_coding";\n'
+        '1\ttest\texon\t21\t30\t.\t-\t.\ttranscript_id "minus"; gene_biotype "protein_coding";\n'
+        '1\ttest\texon\t21\t30\t.\t+\t.\ttranscript_id "same-a"; gene_biotype "protein_coding";\n'
+        '1\ttest\texon\t21\t30\t.\t+\t.\ttranscript_id "same-b"; gene_biotype "protein_coding";\n'
+        '1\ttest\texon\t21\t30\t.\t+\t.\ttranscript_id "same-b"; gene_biotype "protein_coding";\n'
+    )
+    idx = GtfIndex.from_file(str(path))
+    interval_index = idx._exon_indexes["1"]
+
+    assert [feature.transcript_id for feature in idx.exons["1"]] == [
+        "long",
+        "mid",
+        "minus",
+        "same-a",
+        "same-b",
+        "same-b",
+    ]
+    all_hits = idx._overlaps(interval_index, 20, None)
+    assert [feature.transcript_id for feature in all_hits] == [
+        "same-b",
+        "same-b",
+        "same-a",
+        "minus",
+        "mid",
+        "long",
+    ]
+    assert all_hits[0] is not all_hits[1]
+    assert [feature.transcript_id for feature in idx._overlaps(interval_index, 20, "+")] == [
+        "same-b",
+        "same-b",
+        "same-a",
+        "mid",
+        "long",
+    ]
+    assert [feature.transcript_id for feature in idx._overlaps(interval_index, 20, "-")] == ["minus"]
+    assert [feature.transcript_id for feature in idx._overlaps(interval_index, 30, None)] == ["mid", "long"]
+    assert idx._overlaps(interval_index, 100, None) == []
+
+
+def test_path_fallback_categorizes_each_position_once(monkeypatch):
+    idx = GtfIndex()
+    positions = [RefPos("1", pos, None, False) for pos in range(3)]
+    categories = {0: "CDS", 1: "intronic", 2: "intergenic"}
+    calls = []
+
+    def categorize_locus(position, strand):
+        calls.append((position, strand))
+        return categories[position.pos]
+
+    monkeypatch.setattr(idx, "categorize_locus", categorize_locus)
+
+    assert idx.categorize_path(positions, "+") == "intronic"
+    assert calls == [(position, "+") for position in positions]
+
+
 def test_collapse_priority():
     assert collapse_priority(["intronic", "IG", "CDS"]) == "CDS"
     assert collapse_priority(["intronic", "IG"]) == "IG"

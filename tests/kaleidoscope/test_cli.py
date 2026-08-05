@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pyarrow.parquet as pq
 import pytest
+from alphabase.constants.atom import MASS_PROTON
 from typer.testing import CliRunner
 
 import kaleidoscope.cli as cli_module
@@ -22,7 +23,12 @@ from kaleidoscope.cli import (
     load_psms as _load_psms,
 )
 from kaleidoscope.competition import AIRR_NULL_SCORE_DTYPES
-from kaleidoscope.result_io import RUN_CONTRACT_KEY, read_parquet_contract
+from kaleidoscope.precursor import peptide_neutral_masses
+from kaleidoscope.result_io import (
+    RUN_CONTRACT_KEY,
+    read_parquet_contract,
+)
+from kaleidoscope.search import normalize_il
 from kaleidoscope.translate import CODON_TABLE
 
 DATA = Path(__file__).parent / "test_data"
@@ -36,14 +42,24 @@ def _reference_for(tmp_path: Path, amino_acids: str) -> Path:
     return path
 
 
+def _precursor_mz_for(sequence: object, charge: int) -> float:
+    """Observed m/z placing a supported sequence at zero mass error."""
+    if not isinstance(sequence, str) or not re.fullmatch(r"[ACDEFGHIKMNPQRSTVWY]+", normalize_il(sequence)):
+        return 500.0
+    mass = float(peptide_neutral_masses(np.array([normalize_il(sequence)]))[0])
+    return (mass + charge * MASS_PROTON) / charge
+
+
 def _spectrum_hdf_for(
     predictions: Path,
     *,
     spec_idx: list[int] | None = None,
     root: Path | None = None,
+    charge: int = 2,
 ) -> Path:
     stem = predictions.stem.removesuffix("_predictions_enriched").removesuffix("_predictions")
     path = (root or predictions.parent) / f"{stem}.hdf"
+    sequences: dict[int, object] = {}
     if spec_idx is None:
         raw = pd.read_csv(predictions)
         if "spec_idx" not in raw:
@@ -51,9 +67,23 @@ def _spectrum_hdf_for(
         else:
             rank_zero = raw.loc[raw["beam_rank"].eq(0)] if "beam_rank" in raw else raw
             spec_idx = sorted(rank_zero["spec_idx"].unique())
+            sequences = dict(
+                zip(
+                    rank_zero["spec_idx"],
+                    rank_zero["peptide_prediction_detokenized_unmodified"],
+                    strict=False,
+                )
+            )
+    identifiers = np.asarray(spec_idx, dtype=np.int64)
+    observed_mz = np.array(
+        [_precursor_mz_for(sequences.get(int(identifier)), charge) for identifier in identifiers],
+        dtype=float,
+    )
     with h5py.File(path, "w") as handle:
         precursor = handle.create_group("library/precursor_df")
-        precursor.create_dataset("spec_idx", data=np.asarray(spec_idx, dtype=np.int64))
+        precursor.create_dataset("spec_idx", data=identifiers)
+        precursor.create_dataset("charge", data=np.full(len(identifiers), charge, dtype=np.int64))
+        precursor.create_dataset("precursor_mz", data=observed_mz)
     return path
 
 
@@ -310,12 +340,13 @@ def test_run_subcommand_exposes_only_q_based_acceptance():
         "--somatic-vcf",
         "--germline-candidate-vcf",
         "--q-cutoff",
+        "--window-size",
     } <= options
     assert {"--manta-vcf", "--mutect2-vcf", "--variant-preparation", "--min-score"}.isdisjoint(options)
 
 
-def test_cli_exposes_only_the_current_run_command():
-    assert [command.name for command in app.registered_commands] == ["run"]
+def test_cli_exposes_only_the_current_commands():
+    assert [command.name for command in app.registered_commands] == ["run", "diagnose"]
 
 
 def test_slurm_launcher_maps_eight_column_manifest_to_run_arguments(tmp_path):
@@ -380,6 +411,8 @@ def test_slurm_launcher_maps_eight_column_manifest_to_run_arguments(tmp_path):
         "airr.tsv",
         "--out-dir",
         "results/sample-a",
+        "--window-size",
+        "375000",
         "--q-cutoff",
         "0.02",
         "--bag-min-seed",
@@ -898,3 +931,40 @@ def test_validate_output_path_rejects_working_directory_and_existing_contents(tm
     with pytest.raises(ValueError, match="already exists and is immutable"):
         validate_output_path(existing)
     assert (existing / "keep.txt").read_text() == "keep"
+
+
+def test_repeated_local_runs_publish_identical_tables_and_request_digest(tmp_path):
+    ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
+    arguments = {
+        "spectrum_hdf": str(_spectrum_hdf_for(DATA / "toy_predictions.csv", root=tmp_path)),
+        "predictions": str(DATA / "toy_predictions.csv"),
+        "ref_fasta": str(ref_fasta),
+        "gtf": str(DATA / "toy_features.gtf"),
+        "sample": "sample-a",
+        "min_len": 9,
+        "q_cutoff": 1.0,
+        "n_workers": 1,
+    }
+    first_out = tmp_path / "first"
+    second_out = tmp_path / "second"
+
+    assert run_pipeline(out_dir=str(first_out), **arguments) == first_out
+    assert (
+        run_pipeline(out_dir=str(second_out), n_workers=4, **{k: v for k, v in arguments.items() if k != "n_workers"})
+        == second_out
+    )
+
+    for filename in cli_module.RUN_PARQUET_FILES:
+        pd.testing.assert_frame_equal(
+            pd.read_parquet(second_out / filename),
+            pd.read_parquet(first_out / filename),
+        )
+    for filename in cli_module.RUN_CSV_FILES:
+        pd.testing.assert_frame_equal(
+            pd.read_csv(second_out / filename),
+            pd.read_csv(first_out / filename),
+            check_dtype=False,
+        )
+    first_contract = read_parquet_contract(first_out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)
+    second_contract = read_parquet_contract(second_out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)
+    assert second_contract["request_digest"] == first_contract["request_digest"]

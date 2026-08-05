@@ -47,6 +47,13 @@ def test_finds_peptide_and_resolves_locus():
     assert [r.pos for r in rp][:3] == [0, 1, 2]
 
 
+def test_iter_search_preserves_materialized_search_order():
+    orfs = _orfs_for("MACKPEPTIDEK")
+    searcher = PeptideSearcher(_queries("MACKPEPTIDEK", "MACKPE[IPT]DEK"))
+
+    assert list(searcher.iter_search(orfs)) == searcher.search(orfs)
+
+
 def test_il_equivalence_matches():
     orfs = _orfs_for("MALCK")
     searcher = PeptideSearcher(_queries("MAICK"))

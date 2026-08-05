@@ -10,7 +10,7 @@ residue types carrying modification tokens.
 """
 
 from collections import Counter
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass
 from functools import cache
 from typing import Literal
@@ -365,6 +365,7 @@ def verify_prefix_backward(
 
 MatchMode = Literal["resolved_sequence", "bag_resolved", "both"]
 SearchRoute = Literal["source_exact", "fragment_exact", "bag_seeded"]
+_BAG_SEEDED_ROUTES: frozenset[SearchRoute] = frozenset({"bag_seeded"})
 
 
 @dataclass(frozen=True)
@@ -668,28 +669,36 @@ class PeptideSearcher:
         """Return deterministic pattern-classification and exact-key counts."""
         return self._summary
 
-    def search(self, orfs: Iterable[Orf]) -> list[Hit]:
-        """Return all query hits in translated ORFs."""
+    def iter_search(self, orfs: Iterable[Orf]) -> Iterator[Hit]:  # noqa: C901
+        """Yield query hits in translated ORFs in discovery order.
+
+        Parameters
+        ----------
+        orfs : Iterable[Orf]
+            Translated open reading frames to search.
+
+        Yields
+        ------
+        Hit
+            Each exact or bag-resolved query match.
+        """
         if len(self._auto) == 0:
-            return []
-        hits: list[Hit] = []
+            return
         for orf in orfs:
             text = normalize_il(orf.seq)
             for end_idx, value in self._auto.iter(text):
                 for entry in value:
                     if isinstance(entry, _Exact):
                         start = end_idx - entry.klen + 1
-                        hits.append(
-                            Hit(
-                                pattern=entry.pattern,
-                                query_sequence=entry.query_sequence,
-                                orf=orf,
-                                aa_start=start,
-                                match_len=entry.klen,
-                                resolved_seq=orf.seq[start : start + entry.klen],
-                                match_mode=entry.match_mode,
-                                search_routes=entry.search_routes,
-                            )
+                        yield Hit(
+                            pattern=entry.pattern,
+                            query_sequence=entry.query_sequence,
+                            orf=orf,
+                            aa_start=start,
+                            match_len=entry.klen,
+                            resolved_seq=orf.seq[start : start + entry.klen],
+                            match_mode=entry.match_mode,
+                            search_routes=entry.search_routes,
                         )
                         continue
 
@@ -711,8 +720,24 @@ class PeptideSearcher:
                     resolved_sequence = orf.seq[start:end]
                     resolved_mass = _peptide_mass(text[start:end])
                     resolved_counts = Counter(text[start:end]) if any(entry.query_protected_counts) else None
-                    hits.extend(
-                        Hit(
+                    for query_sequence, query_mass, protected_counts in zip(
+                        entry.query_sequences,
+                        entry.query_masses,
+                        entry.query_protected_counts,
+                        strict=True,
+                    ):
+                        within_mass_tolerance = abs(resolved_mass - query_mass) < MASS_TOL
+                        if not within_mass_tolerance:
+                            continue
+                        if protected_counts and (
+                            resolved_counts is None
+                            or any(
+                                resolved_counts[residue] != expected_count
+                                for residue, expected_count in protected_counts
+                            )
+                        ):
+                            continue
+                        yield Hit(
                             pattern=entry.pattern,
                             query_sequence=query_sequence,
                             orf=orf,
@@ -720,24 +745,9 @@ class PeptideSearcher:
                             match_len=end - start,
                             resolved_seq=resolved_sequence,
                             match_mode="bag_resolved",
-                            search_routes=frozenset({"bag_seeded"}),
+                            search_routes=_BAG_SEEDED_ROUTES,
                         )
-                        for query_sequence, query_mass, protected_counts in zip(
-                            entry.query_sequences,
-                            entry.query_masses,
-                            entry.query_protected_counts,
-                            strict=True,
-                        )
-                        if abs(resolved_mass - query_mass) < MASS_TOL
-                        and (
-                            not protected_counts
-                            or (
-                                resolved_counts is not None
-                                and all(
-                                    resolved_counts[residue] == expected_count
-                                    for residue, expected_count in protected_counts
-                                )
-                            )
-                        )
-                    )
-        return hits
+
+    def search(self, orfs: Iterable[Orf]) -> list[Hit]:
+        """Return all query hits in translated ORFs."""
+        return list(self.iter_search(orfs))

@@ -591,7 +591,7 @@ def _write_run_contract(
         "ig_min_len": 9,
         "max_len": 40,
     }
-    execution = {"window_size": 20_000_000, "workers": 1}
+    execution = {"window_size": 125_000, "workers": 1}
     implementation = search_implementation_identity()
     request = {
         "sample": sample,

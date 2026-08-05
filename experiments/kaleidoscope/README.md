@@ -95,7 +95,7 @@ the raw `s01` somatic VCF, and `.../igblast/sample_S01/airr.tsv`. The plasma man
 
 | concern | implementation | primary tests |
 |---|---|---|
-| CLI, in-run input validation and variant preparation, checkpointing, contract metadata, and direct publication | `kaleidoscope/cli.py`, `kaleidoscope/prediction_validation.py`, `kaleidoscope/variant_preparation.py`, `kaleidoscope/result_io.py` | `tests/kaleidoscope/test_cli.py`, `tests/kaleidoscope/test_variant_preparation.py` |
+| CLI, request-bound workspace, contract metadata, and atomic publication | `kaleidoscope/cli.py`, `kaleidoscope/result_io.py`, `kaleidoscope/prediction_validation.py`, `kaleidoscope/variant_preparation.py` | `tests/kaleidoscope/test_cli.py`, `tests/kaleidoscope/test_variant_preparation.py` |
 | One-row-per-spectrum candidate competition and pool routing | `kaleidoscope/competition.py` | `tests/kaleidoscope/test_competition.py` |
 | Genomic ECDF mixture and AIRR repeated-null estimators | `kaleidoscope/fdr.py` | `tests/kaleidoscope/test_fdr.py` |
 | AIRR row selection, target search, and composition-preserving null repertoires | `kaleidoscope/ig.py` | `tests/kaleidoscope/test_ig.py` |
@@ -181,8 +181,22 @@ kaleidoscope run \
   --variant-sample sample-a \
   --ig-airr /path/to/sample/airr.tsv \
   --bag-min-seed 6 \
+  --window-size 375000 \
   --out-dir /path/to/results/sample
 ```
+
+Kaleidoscope runs one sample per node in a single process with a local fork pool.
+It searches, reduces, and atomically publishes in one command. There is one
+execution mode; the run is deliberately **not resumable**. A whole sample is
+roughly one core-hour of search, so a failed sample is simply resubmitted.
+
+Canonical work units contain 375,000 reference-genome bases, 128 transcripts, or
+512 positional variant anchors. All variant records at one position stay in the
+same unit. Unit ownership is by anchor and by transcript, so these bounds are a
+pure scheduling knob: results are identical whatever they are set to, which the
+window and worker-count invariance tests assert. They exist only to keep the
+parent's serialized dispatch cost far below worker compute. `--window-size` may
+tune the reference-genome bound; its effective value is part of the exact request.
 
 The run reads every source from a stable snapshot. The prediction CSV must cover the complete
 rank-zero spectrum population in the paired HDF; missing spectra, duplicate identifiers, searchable
@@ -264,6 +278,8 @@ The input manifest has eight tab-separated columns in this exact order: `sample`
 `variant_sample`. Variant-enabled rows supply a raw somatic VCF and the exact source-sample identity.
 Use `-` for omitted germline-candidate, somatic, AIRR, or variant-sample inputs.
 
+Cohort execution is one capped array, one sample per task:
+
 ```bash
 mkdir -p logs
 sbatch --array=1-N%4 \
@@ -271,9 +287,23 @@ sbatch --array=1-N%4 \
   experiments/kaleidoscope/run.sbatch
 ```
 
-The SLURM array parallelizes samples. Each task also parallelizes genomic search units across
-`$SLURM_CPUS_PER_TASK`. Prediction validation and variant preparation happen within that task; there
-are no preflight manifests, certification outputs, prepared-VCF outputs, or JSON completion markers.
+Override `--cpus-per-task`, `--mem`, and `--time` at submission rather than
+editing production code. Each task searches one sample in one process and
+publishes atomically; tasks share nothing and never coordinate.
+
+Sizing comes from a profile of real work units against the real reference, VCF,
+GTF and searcher: a genome window costs ~76 ms, a transcript ~2.0 ms, a variant
+genome unit ~1.9 ms and a variant transcript unit ~0.9 ms, which is about one
+core-hour of search per sample. Loading the reference and annotation is a
+further ~2 minutes of single-threaded startup, and that startup, not the search,
+dominates wall time once enough cores are allocated — so allocating far more
+cores per sample buys progressively less.
+
+There is no resume. A task that dies is resubmitted and repeats its sample from
+the start, which costs about a core-hour. Kaleidoscope previously coordinated
+~1.05 million work units through a durable SQLite queue with leases and
+checkpoint shards so a long run could resume; that machinery cost between 77x
+and 500x the compute it protected and has been removed.
 
 ## Per-sample outputs
 
@@ -293,9 +323,11 @@ identities for the four CSV files, so the directory is audit-complete without a 
 Publication atomically renames a fully staged directory to `--out-dir`, then makes every file and
 the directory read-only. An existing completed directory is immutable and rejected.
 
-Hidden `.<name>.kaleidoscope-work` scratch is request-bound and resumable after failure. It includes
-search checkpoints and temporary prepared variants while a run is incomplete, and is deleted only
-after successful publication.
+Hidden `.<name>.kaleidoscope-work` scratch is bound to one exact request digest.
+Its `search-checkpoints/work-queue.sqlite` file and collision-free result shards
+are shared by worker nodes; workers do not retain the `owner.lock` publication
+lease. Local and finalizer modes hold that exclusive lease. Scratch is deleted
+only after successful atomic publication.
 
 ## Cohort origin attribution
 

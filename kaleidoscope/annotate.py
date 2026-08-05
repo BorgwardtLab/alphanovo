@@ -1,6 +1,5 @@
 """Assign a genomic category to a locus from a GTF and collapse to top priority."""
 
-import bisect
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -24,12 +23,97 @@ class _Feat:
     transcript_id: str | None = None
 
 
+@dataclass(slots=True)
+class _IntervalTree:
+    """Balanced start-ordered interval tree augmented with subtree maximum ends."""
+
+    features: list[_Feat]
+    max_end: list[int]
+
+    @classmethod
+    def build(cls, features: list[_Feat]) -> "_IntervalTree":
+        tree = cls(features, [0] * len(features))
+        tree._augment(0, len(features))
+        return tree
+
+    def _augment(self, lo: int, hi: int) -> int:
+        if lo >= hi:
+            return -1
+        mid = (lo + hi) // 2
+        subtree_max = max(
+            self.features[mid].end,
+            self._augment(lo, mid),
+            self._augment(mid + 1, hi),
+        )
+        self.max_end[mid] = subtree_max
+        return subtree_max
+
+    def overlaps(self, pos: int) -> list[_Feat]:
+        hits: list[_Feat] = []
+        self._collect_overlaps(0, len(self.features), pos, hits)
+        return hits
+
+    def _collect_overlaps(self, lo: int, hi: int, pos: int, hits: list[_Feat]) -> None:
+        if lo >= hi:
+            return
+        mid = (lo + hi) // 2
+        if self.max_end[mid] <= pos:
+            return
+        feature = self.features[mid]
+        if feature.start > pos:
+            self._collect_overlaps(lo, mid, pos, hits)
+            return
+        # Reverse in-order traversal preserves the established reverse-start order,
+        # including the reverse input order of duplicate starts.
+        self._collect_overlaps(mid + 1, hi, pos, hits)
+        if feature.end > pos:
+            hits.append(feature)
+        self._collect_overlaps(lo, mid, pos, hits)
+
+
+@dataclass(slots=True)
+class _PointIntervalIndex:
+    all_features: _IntervalTree
+    by_strand: dict[str, _IntervalTree]
+
+    @classmethod
+    def build(cls, features: list[_Feat]) -> "_PointIntervalIndex":
+        strand_features = {
+            strand: [feature for feature in features if feature.strand == strand] for strand in ("+", "-")
+        }
+        return cls(
+            all_features=_IntervalTree.build(features),
+            by_strand={
+                strand: _IntervalTree.build(selected) for strand, selected in strand_features.items() if selected
+            },
+        )
+
+    def overlaps(self, pos: int, strand: str | None) -> list[_Feat]:
+        tree = self.all_features if strand is None else self.by_strand.get(strand)
+        return tree.overlaps(pos) if tree is not None else []
+
+
+def _build_indexes(features_by_chromosome: dict[str, list[_Feat]]) -> dict[str, _PointIntervalIndex]:
+    return {chromosome: _PointIntervalIndex.build(features) for chromosome, features in features_by_chromosome.items()}
+
+
 @dataclass
 class GtfIndex:
     genes: dict[str, list[_Feat]] = field(default_factory=dict)
     exons: dict[str, list[_Feat]] = field(default_factory=dict)
     cds: dict[str, list[_Feat]] = field(default_factory=dict)
     cds_by_tx: dict[str, list[_Feat]] = field(default_factory=dict)
+    _gene_indexes: dict[str, _PointIntervalIndex] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _exon_indexes: dict[str, _PointIntervalIndex] = field(default_factory=dict, init=False, repr=False, compare=False)
+    _cds_indexes: dict[str, _PointIntervalIndex] = field(default_factory=dict, init=False, repr=False, compare=False)
+
+    def __post_init__(self) -> None:
+        self._rebuild_indexes()
+
+    def _rebuild_indexes(self) -> None:
+        self._gene_indexes = _build_indexes(self.genes)
+        self._exon_indexes = _build_indexes(self.exons)
+        self._cds_indexes = _build_indexes(self.cds)
 
     @classmethod
     def from_file(cls, path: str) -> "GtfIndex":  # noqa: C901, PLR0912
@@ -80,19 +164,12 @@ class GtfIndex:
             for feature in chromosome_cds:
                 assert feature.transcript_id is not None
                 idx.cds_by_tx.setdefault(feature.transcript_id, []).append(feature)
+        idx._rebuild_indexes()
         return idx
 
     @staticmethod
-    def _overlaps(feats: list[_Feat], pos: int, strand: str | None) -> list[_Feat]:
-        i = bisect.bisect_right(feats, pos, key=lambda feat: feat.start)
-        hit = []
-        for j in range(i - 1, -1, -1):
-            f = feats[j]
-            if f.end <= pos:
-                continue
-            if strand is None or f.strand == strand:
-                hit.append(f)
-        return hit
+    def _overlaps(index: _PointIntervalIndex | None, pos: int, strand: str | None) -> list[_Feat]:
+        return index.overlaps(pos, strand) if index is not None else []
 
     @staticmethod
     def _in_cds_frame(cds_feats: list[_Feat], codon_start: int, strand: str) -> bool:
@@ -113,16 +190,16 @@ class GtfIndex:
         # Early returns keep the genomic-category priority cascade explicit.
         if pos < 0:
             return "intergenic"
-        same_genes = self._overlaps(self.genes.get(chrom, []), pos, strand)
+        same_genes = self._overlaps(self._gene_indexes.get(chrom), pos, strand)
         if not same_genes:
-            anti = self._overlaps(self.genes.get(chrom, []), pos, None)
+            anti = self._overlaps(self._gene_indexes.get(chrom), pos, None)
             return "antisense" if anti else "intergenic"
-        in_cds = self._overlaps(self.cds.get(chrom, []), pos, strand)
+        in_cds = self._overlaps(self._cds_indexes.get(chrom), pos, strand)
         if in_cds:
             if codon_start is not None and not self._in_cds_frame(in_cds, codon_start, strand):
                 return "off-frame-CDS"
             return "CDS"
-        in_exon = self._overlaps(self.exons.get(chrom, []), pos, strand)
+        in_exon = self._overlaps(self._exon_indexes.get(chrom), pos, strand)
         if in_exon:
             if not any(g.coding for g in same_genes):
                 return "ncRNA"
@@ -163,7 +240,7 @@ class GtfIndex:
         # inserted sequence retains the surrounding genomic annotation.
         return self.categorize(refpos.chrom, refpos.pos, strand, codon_start=refpos.pos)
 
-    def categorize_path(self, ref_positions: list[RefPos], strand: str) -> str:  # noqa: C901
+    def categorize_path(self, ref_positions: list[RefPos], strand: str) -> str:  # noqa: C901, PLR0912
         """Categorize a complete translated peptide path conservatively.
 
         A path is ``CDS`` only when every translated codon is covered in frame
@@ -196,7 +273,7 @@ class GtfIndex:
             codon_start = concrete[0]
             codon_transcripts: set[str] | None = None
             for position_index, position in enumerate(concrete):
-                features = self._overlaps(self.cds.get(position.chrom, []), position.pos, strand)
+                features = self._overlaps(self._cds_indexes.get(position.chrom), position.pos, strand)
                 if position_index == 0:
                     features = [
                         feature for feature in features if self._in_cds_frame([feature], codon_start.pos, strand)
@@ -226,11 +303,11 @@ class GtfIndex:
 
         if fully_coding:
             return "CDS"
-        non_cds = {
-            self.categorize_locus(position, strand)
-            for position in ref_positions
-            if self.categorize_locus(position, strand) != "CDS"
-        }
+        non_cds: set[str] = set()
+        for position in ref_positions:
+            category = self.categorize_locus(position, strand)
+            if category != "CDS":
+                non_cds.add(category)
         return collapse_priority(non_cds) if non_cds else "off-frame-CDS"
 
 

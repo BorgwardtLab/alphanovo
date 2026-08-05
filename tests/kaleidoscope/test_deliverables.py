@@ -6,10 +6,13 @@ import kaleidoscope.deliverables as deliverables_module
 from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import Block, CoordinateMap
 from kaleidoscope.deliverables import (
+    PROVENANCE_COLUMNS,
     add_mapping_ids,
     annotate_psm_locations,
     build_provenance_table,
     build_psm_mapping_links,
+    cast_provenance_schema,
+    cast_psm_mapping_schema,
     category_public_personal,
     category_summary,
     mapping_location_summary,
@@ -51,6 +54,43 @@ def _base_psm_results() -> pd.DataFrame:
             "variant_compatible": [False, False, False, False],
         }
     )
+
+
+_PROVENANCE_DEFAULTS = {
+    "sample": "s",
+    "peptide": "PEPTIDE",
+    "pattern": "PEPTIDE",
+    "query_sequence": "PEPTIDE",
+    "resolved_seq": "PEPTIDE",
+    "match_mode": "resolved_sequence",
+    "length": 7,
+    "max_source_score": 0.7,
+    "locus_type": "genome",
+    "allele_path": "reference",
+    "source_record_id": "r1",
+    "source_locus": "genome",
+    "source_sequence_hash": "h1",
+    "source_start": 0,
+    "source_end": 21,
+    "chrom": "1",
+    "start": 0,
+    "end": 21,
+    "segments": "[]",
+    "strand": "+",
+    "frame": 0,
+    "category": "CDS",
+    "variant_ids": "",
+    "variant_display_ids": "[]",
+    "variant_supported": False,
+}
+
+
+def _identified_provenance(rows: list[dict[str, object]]) -> pd.DataFrame:
+    filled = [{**_PROVENANCE_DEFAULTS, **row} for row in rows]
+    provenance = cast_provenance_schema(pd.DataFrame(filled, columns=PROVENANCE_COLUMNS))
+    provenance.insert(0, "physical_locus_id", [row["physical_locus_id"] for row in filled])
+    provenance.insert(0, "mapping_id", [row["mapping_id"] for row in filled])
+    return provenance.astype({"mapping_id": "string", "physical_locus_id": "string"})
 
 
 def test_provenance_fans_out_rows_and_uses_explicit_max_source_score(tmp_path):
@@ -190,6 +230,110 @@ def test_annotate_psm_locations_emits_primary_only_for_unique_physical_locus():
     assert bool(result.loc[1, "locus_ambiguous"])
     assert bool(result.loc[1, "variant_compatible"])
     assert not bool(result.loc[1, "variant_dependent"])
+
+
+def _fan_out_case() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    provenance = _identified_provenance(
+        [
+            {"mapping_id": "m1", "physical_locus_id": "l1"},
+            {"mapping_id": "m2", "physical_locus_id": "l2"},
+            {
+                "mapping_id": "m3",
+                "physical_locus_id": "l3",
+                "pattern": "OTHER",
+                "query_sequence": "OTHER",
+                "resolved_seq": "OTHER",
+            },
+            {"mapping_id": "m4", "physical_locus_id": "l4", "allele_path": "alternate"},
+        ]
+    )
+    compatible = pd.DataFrame(
+        {
+            "spec_idx": [5, 5, 6, 7],
+            "Pattern": ["PEPTIDE", "OTHER", "PEPTIDE", "PEPTIDE"],
+            "Sequence": ["PEPTIDE", "OTHER", "PEPTIDE", "PEPTIDE"],
+            "resolved_seq": ["PEPTIDE", "OTHER", "PEPTIDE", "PEPTIDE"],
+            "category": ["CDS", "CDS", "CDS", "CDS"],
+            "locus_type": ["genome", "genome", "genome", "genome"],
+            "allele_path": ["reference", "reference", "reference", "reference"],
+            "is_decoy": [False, False, False, True],
+        }
+    )
+    expected = cast_psm_mapping_schema(
+        pd.DataFrame(
+            {
+                "spec_idx": [5, 5, 5, 6, 6],
+                "mapping_id": ["m1", "m2", "m3", "m1", "m2"],
+                "physical_locus_id": ["l1", "l2", "l3", "l1", "l2"],
+            }
+        )
+    )
+    return compatible, provenance, expected
+
+
+def test_mapping_links_fan_out_to_every_provenance_row_in_provenance_order():
+    compatible, provenance, expected = _fan_out_case()
+
+    pd.testing.assert_frame_equal(build_psm_mapping_links(compatible, provenance), expected)
+
+
+def test_mapping_links_survive_repacking_the_join_key_before_it_can_overflow(monkeypatch):
+    monkeypatch.setattr(deliverables_module, "_PACKED_KEY_SPAN", 32)
+    compatible, provenance, expected = _fan_out_case()
+
+    pd.testing.assert_frame_equal(build_psm_mapping_links(compatible, provenance), expected)
+
+
+def test_annotate_psm_locations_summarizes_many_one_and_no_mappings_with_a_missing_locus():
+    provenance = _identified_provenance(
+        [
+            {"mapping_id": "m1", "physical_locus_id": "l1", "variant_supported": True},
+            {"mapping_id": "m2", "physical_locus_id": "l1", "locus_type": "transcript"},
+            {
+                "mapping_id": "m3",
+                "physical_locus_id": "l2",
+                "category": "IG",
+                "locus_type": "airr",
+                "variant_supported": True,
+            },
+            {"mapping_id": "m4", "physical_locus_id": "l3", "variant_supported": True},
+        ]
+    )
+    links = cast_psm_mapping_schema(
+        pd.DataFrame(
+            {
+                "spec_idx": [0, 0, 0, 1, 2, 4],
+                "mapping_id": ["m1", "m2", "m4", "m3", "m1", "m4"],
+                "physical_locus_id": ["l1", "l1", "l3", "l2", pd.NA, "l3"],
+            }
+        )
+    )
+    psm_results = pd.DataFrame(
+        {
+            "spec_idx": [0, 1, 2, 3, 4],
+            "primary_origin": pd.array(["CDS", "IG", "CDS", "CDS", pd.NA], dtype="string"),
+        }
+    )
+
+    result = annotate_psm_locations(psm_results, links, provenance)
+
+    pd.testing.assert_frame_equal(
+        result,
+        pd.DataFrame(
+            {
+                "spec_idx": [0, 1, 2, 3, 4],
+                "primary_origin": pd.array(["CDS", "IG", "CDS", "CDS", pd.NA], dtype="string"),
+                "n_target_mappings": [3, 1, 1, 0, 1],
+                "n_target_physical_loci": [2, 1, 0, 0, 1],
+                "n_primary_mappings": [3, 1, 1, 0, 0],
+                "n_primary_physical_loci": [2, 1, 0, 0, 0],
+                "primary_physical_locus_id": pd.array([pd.NA, "l2", pd.NA, pd.NA, pd.NA], dtype="string"),
+                "locus_ambiguous": [True, False, False, False, False],
+                "variant_compatible": [True, False, True, False, False],
+                "variant_dependent": [False, False, True, False, False],
+            }
+        ),
+    )
 
 
 def test_mapping_summary_counts_spectrum_states_without_score_gate():

@@ -2,11 +2,12 @@ from pathlib import Path
 
 import pytest
 
+from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import build_personalized_chromosome, overlapping_variant_ids
 from kaleidoscope.transcriptome import (
     Exon,
     build_transcript_orfs,
-    read_exons,
+    exons_from_index,
     validate_exons_against_reference,
 )
 from kaleidoscope.variants import SmallVariant
@@ -14,28 +15,33 @@ from kaleidoscope.variants import SmallVariant
 GTF = str(Path(__file__).parent / "test_data" / "toy.gtf")
 
 
-def test_read_exons():
-    ex = read_exons(GTF)
+def _exons(path: str) -> dict[str, list[Exon]]:
+    return exons_from_index(GtfIndex.from_file(path))
+
+
+def test_exons_are_grouped_by_transcript_and_start_ordered():
+    ex = _exons(GTF)
     assert len(ex["tx1"]) == 2
     assert (ex["tx1"][0].start, ex["tx1"][0].end) == (0, 6)
+    assert [exon.start for exon in ex["tx1"]] == sorted(exon.start for exon in ex["tx1"])
 
 
-def test_read_exons_rejects_transcript_ids_reused_across_contigs(tmp_path):
+def test_exon_grouping_rejects_transcript_ids_reused_across_contigs(tmp_path):
     gtf = tmp_path / "mixed.gtf"
     gtf.write_text(
         '1\ttest\texon\t1\t3\t.\t+\t.\ttranscript_id "tx";\n2\ttest\texon\t1\t3\t.\t+\t.\ttranscript_id "tx";\n'
     )
 
     with pytest.raises(ValueError, match="multiple contigs or strands"):
-        read_exons(str(gtf))
+        _exons(str(gtf))
 
 
-def test_read_exons_rejects_missing_transcript_id(tmp_path):
+def test_exon_grouping_rejects_missing_transcript_id(tmp_path):
     gtf = tmp_path / "missing.gtf"
     gtf.write_text('1\ttest\texon\t1\t3\t.\t+\t.\tgene_biotype "protein_coding";\n')
 
     with pytest.raises(ValueError, match="no transcript_id"):
-        read_exons(str(gtf))
+        _exons(str(gtf))
 
 
 def test_exon_reference_validation_rejects_zero_overlap_and_out_of_bounds():
@@ -49,7 +55,7 @@ def test_spliced_orf_crosses_exon_junction_to_genome():
     # genome: exon1 = ATG GCT (0..6), intron (6..12), exon2 = TGT AAA (12..18)
     chrom = "ATGGCT" + "NNNNNN" + "TGTAAA"
     seq, m = build_personalized_chromosome("1", chrom, [])
-    orfs = build_transcript_orfs(read_exons(GTF), {"1": (seq, m)}, min_len=3)
+    orfs = build_transcript_orfs(_exons(GTF), {"1": (seq, m)}, min_len=3)
     tx = next(o for o in orfs if o.locus.genomic_strand == "+" and o.seq.startswith("MAC"))
     # residue index 2 (TGT=C) is the first residue fully inside exon2 -> genome pos 12,13,14
     rp = tx.locus.resolve(2, 1)
@@ -73,7 +79,7 @@ def test_intronic_indel_does_not_corrupt_exon2_resolution():
     # shifts exon2's personalized positions; resolve must still report exon2 REFERENCE coords.
     chrom = "ATGGCT" + "NNNNNN" + "TGTAAA"
     seq, m = build_personalized_chromosome("1", chrom, [SmallVariant(8, "", "AAA", "ins1")])
-    orfs = build_transcript_orfs(read_exons(GTF), {"1": (seq, m)}, min_len=3)
+    orfs = build_transcript_orfs(_exons(GTF), {"1": (seq, m)}, min_len=3)
     tx = next(o for o in orfs if o.locus.genomic_strand == "+" and o.seq.startswith("MAC"))
     rp = tx.locus.resolve(2, 1)  # residue 2 (TGT) is the first residue inside exon2 -> ref 12,13,14
     assert [r.pos for r in rp] == [12, 13, 14]
@@ -83,7 +89,7 @@ def test_exonic_insertion_is_retained_in_transcript():
     chrom = "ATGGCT" + "NNNNNN" + "TGTAAA"
     seq, coordinate_map = build_personalized_chromosome("1", chrom, [SmallVariant(15, "", "GCT", "ins-exon")])
 
-    orfs = build_transcript_orfs(read_exons(GTF), {"1": (seq, coordinate_map)}, min_len=5)
+    orfs = build_transcript_orfs(_exons(GTF), {"1": (seq, coordinate_map)}, min_len=5)
 
     target = next(orf for orf in orfs if not orf.locus.is_decoy and orf.seq.startswith("MACAK"))
     inserted_codon = target.locus.resolve(3, 1)
@@ -114,7 +120,7 @@ def test_transcript_orfs_include_reversed_sequence_decoys():
     chrom = "ATGGCT" + "NNNNNN" + "TGTAAA"
     seq, coordinate_map = build_personalized_chromosome("1", chrom, [])
 
-    orfs = build_transcript_orfs(read_exons(GTF), {"1": (seq, coordinate_map)}, min_len=2, include_decoys=True)
+    orfs = build_transcript_orfs(_exons(GTF), {"1": (seq, coordinate_map)}, min_len=2, include_decoys=True)
 
     assert any(not orf.locus.is_decoy for orf in orfs)
     assert any(orf.locus.is_decoy for orf in orfs)
