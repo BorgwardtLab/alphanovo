@@ -670,7 +670,7 @@ def extract_unlabeled_noise_pool(  # noqa: PLR0913
     if pool_mzs.size == 0:
         return empty_noise_pool()
 
-    keep = _outside_conflict_window(pool_mzs, backbone_mzs, config.conflict_tolerance_da)
+    keep = outside_conflict_window(pool_mzs, backbone_mzs, config.conflict_tolerance_da)
     pool_mzs = pool_mzs[keep]
     pool_intensities = pool_intensities[keep]
     if pool_mzs.size == 0:
@@ -909,7 +909,7 @@ def _positions_within_rt(group: _CandidateGroup, rt_norm: float, rt_window: floa
     return group.positions[lo:hi]
 
 
-def _outside_conflict_window(noise_mzs: np.ndarray, backbone_mzs: np.ndarray, tolerance_da: float) -> np.ndarray:
+def outside_conflict_window(noise_mzs: np.ndarray, backbone_mzs: np.ndarray, tolerance_da: float) -> np.ndarray:
     if tolerance_da == 0.0 or noise_mzs.size == 0 or backbone_mzs.size == 0:
         return np.ones(noise_mzs.shape, dtype=bool)
 
