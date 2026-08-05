@@ -1,0 +1,25 @@
+"""Composition tests for repository Hydra presets."""
+
+from hydra import compose, initialize_config_dir
+from pyprojroot import here
+
+
+def test_v083_data_and_two_gpu_launcher_compose() -> None:
+    """The production data and two-GPU launcher presets compose together."""
+    with initialize_config_dir(version_base="1.3", config_dir=str(here() / "config")):
+        cfg = compose(
+            config_name="train",
+            overrides=[
+                "data=dais_metaptcm_v083_hf",
+                "hydra/launcher=slurm_dais_h200_gpu1_2gpu",
+            ],
+            return_hydra_config=True,
+        )
+
+    assert cfg.data.version == "v0.8.3_holdout10"
+    assert cfg.data.training_data_path.endswith("/v0.8.3_holdout10/train_peptdeep_bootstrap_5")
+    assert cfg.data.validation_data_path.endswith(
+        "/v0.8.3_holdout10/validation_deleaked_by_species/Monodelphis_domestica"
+    )
+    assert cfg.hydra.launcher.tasks_per_node == 2
+    assert cfg.hydra.launcher.additional_parameters.gres == "gpu:h200:2"
