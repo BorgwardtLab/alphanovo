@@ -43,7 +43,7 @@ from kaleidoscope.deliverables import (
     cast_provenance_schema,
     cast_psm_mapping_schema,
 )
-from kaleidoscope.fdr import MIN_CALIBRATION_TARGETS
+from kaleidoscope.fdr import CALIBRATION_TARGETS_MIN
 from kaleidoscope.parallel import search_implementation_identity
 from kaleidoscope.result_io import (
     ATTRIBUTION_CONTRACT_KEY,
@@ -796,17 +796,17 @@ def _write_airr_target_cohort(
     )
     psm_results = pd.DataFrame(
         {
-            "sample": ["A"] * MIN_CALIBRATION_TARGETS,
-            "spec_idx": range(1, MIN_CALIBRATION_TARGETS + 1),
-            "Sequence": ["ACDEFGHIK"] * MIN_CALIBRATION_TARGETS,
-            "competition_state": ["target"] * MIN_CALIBRATION_TARGETS,
-            "Score": [*([0.9] * (MIN_CALIBRATION_TARGETS - 1)), 0.1],
-            "Q": [0.005, *([0.5] * (MIN_CALIBRATION_TARGETS - 1))],
-            "calibration_valid": [True] * MIN_CALIBRATION_TARGETS,
-            "accepted": [True, *([False] * (MIN_CALIBRATION_TARGETS - 1))],
-            "primary_origin": ["IG"] * MIN_CALIBRATION_TARGETS,
-            "variant_compatible": [False] * MIN_CALIBRATION_TARGETS,
-            "variant_dependent": [False] * MIN_CALIBRATION_TARGETS,
+            "sample": ["A"] * CALIBRATION_TARGETS_MIN,
+            "spec_idx": range(1, CALIBRATION_TARGETS_MIN + 1),
+            "Sequence": ["ACDEFGHIK"] * CALIBRATION_TARGETS_MIN,
+            "competition_state": ["target"] * CALIBRATION_TARGETS_MIN,
+            "Score": [*([0.9] * (CALIBRATION_TARGETS_MIN - 1)), 0.1],
+            "Q": [0.005, *([0.5] * (CALIBRATION_TARGETS_MIN - 1))],
+            "calibration_valid": [True] * CALIBRATION_TARGETS_MIN,
+            "accepted": [True, *([False] * (CALIBRATION_TARGETS_MIN - 1))],
+            "primary_origin": ["IG"] * CALIBRATION_TARGETS_MIN,
+            "variant_compatible": [False] * CALIBRATION_TARGETS_MIN,
+            "variant_dependent": [False] * CALIBRATION_TARGETS_MIN,
         }
     )
     if blocked_kind is not None:
@@ -815,7 +815,7 @@ def _write_airr_target_cohort(
         blocked = pd.DataFrame(
             {
                 "sample": ["A"],
-                "spec_idx": [MIN_CALIBRATION_TARGETS + 1],
+                "spec_idx": [CALIBRATION_TARGETS_MIN + 1],
                 "Sequence": ["ACDEFGHIK"],
                 "competition_state": ["decoy" if blocked_kind == "decoy" else "target"],
                 "Score": [0.9],
@@ -843,7 +843,7 @@ def _write_airr_target_cohort(
     )
     if blocked_kind == "decoy":
         published = pd.read_parquet(sample_root / "psm_results.parquet")
-        blocked = published["spec_idx"].eq(MIN_CALIBRATION_TARGETS + 1)
+        blocked = published["spec_idx"].eq(CALIBRATION_TARGETS_MIN + 1)
         published.loc[blocked, "calibration_pool"] = "airr"
         published.loc[blocked, "Annotation"] = "IG"
         published.loc[blocked, "Decoy"] = "D"
@@ -1080,17 +1080,17 @@ def test_ig_status_uses_all_bound_repertoires_including_reference_only_donors(tm
         if sample != "B":
             psm_results = pd.DataFrame(
                 {
-                    "sample": [sample] * MIN_CALIBRATION_TARGETS,
-                    "spec_idx": range(1, MIN_CALIBRATION_TARGETS + 1),
-                    "Sequence": ["ACDEFGHIK"] * MIN_CALIBRATION_TARGETS,
-                    "competition_state": ["target"] * MIN_CALIBRATION_TARGETS,
-                    "Score": [*([0.9] * (MIN_CALIBRATION_TARGETS - 1)), 0.1],
-                    "Q": [0.005, *([0.5] * (MIN_CALIBRATION_TARGETS - 1))],
-                    "calibration_valid": [True] * MIN_CALIBRATION_TARGETS,
-                    "accepted": [True, *([False] * (MIN_CALIBRATION_TARGETS - 1))],
-                    "primary_origin": ["IG"] * MIN_CALIBRATION_TARGETS,
-                    "variant_compatible": [False] * MIN_CALIBRATION_TARGETS,
-                    "variant_dependent": [False] * MIN_CALIBRATION_TARGETS,
+                    "sample": [sample] * CALIBRATION_TARGETS_MIN,
+                    "spec_idx": range(1, CALIBRATION_TARGETS_MIN + 1),
+                    "Sequence": ["ACDEFGHIK"] * CALIBRATION_TARGETS_MIN,
+                    "competition_state": ["target"] * CALIBRATION_TARGETS_MIN,
+                    "Score": [*([0.9] * (CALIBRATION_TARGETS_MIN - 1)), 0.1],
+                    "Q": [0.005, *([0.5] * (CALIBRATION_TARGETS_MIN - 1))],
+                    "calibration_valid": [True] * CALIBRATION_TARGETS_MIN,
+                    "accepted": [True, *([False] * (CALIBRATION_TARGETS_MIN - 1))],
+                    "primary_origin": ["IG"] * CALIBRATION_TARGETS_MIN,
+                    "variant_compatible": [False] * CALIBRATION_TARGETS_MIN,
+                    "variant_dependent": [False] * CALIBRATION_TARGETS_MIN,
                 }
             )
         _write_run_contract(
@@ -1390,7 +1390,7 @@ def test_rejects_airr_null_scores_for_blocked_spectra(
         blocked_kind=blocked_kind,
     )
     null_scores = pd.read_parquet(sample_root / "airr_null_scores.parquet")
-    null_scores.loc[0, "spec_idx"] = MIN_CALIBRATION_TARGETS + 1
+    null_scores.loc[0, "spec_idx"] = CALIBRATION_TARGETS_MIN + 1
     null_scores.to_parquet(sample_root / "airr_null_scores.parquet", index=False)
     _refresh_output_identity(sample_root, "airr_null_scores.parquet")
 

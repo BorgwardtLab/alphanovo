@@ -2,7 +2,7 @@ import pytest
 
 from kaleidoscope.coordinate_map import RefPos
 from kaleidoscope.variant_paths import (
-    MAX_PATHS_PER_ANCHOR,
+    PATHS_PER_ANCHOR_MAX,
     enumerate_variant_paths,
     genome_sequence_variants,
 )
@@ -364,9 +364,9 @@ def test_dense_cluster_is_capped_and_the_truncation_is_logged(caplog):
         )
     )
 
-    assert len(paths) == MAX_PATHS_PER_ANCHOR
-    assert len({path.sequence for path in paths}) == MAX_PATHS_PER_ANCHOR
-    assert f"hit the {MAX_PATHS_PER_ANCHOR}-path ceiling for anchor c0 on chr7" in caplog.text
+    assert len(paths) == PATHS_PER_ANCHOR_MAX
+    assert len({path.sequence for path in paths}) == PATHS_PER_ANCHOR_MAX
+    assert f"hit the {PATHS_PER_ANCHOR_MAX}-path ceiling for anchor c0 on chr7" in caplog.text
     assert "unexplored REF/ALT branches were dropped" in caplog.text
 
 

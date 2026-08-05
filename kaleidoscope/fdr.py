@@ -7,8 +7,8 @@ import pandas as pd
 from scipy.optimize import minimize_scalar
 from scipy.stats import mannwhitneyu
 
-MIN_CALIBRATION_TARGETS = 100
-MIN_CALIBRATION_DECOYS = 100
+CALIBRATION_TARGETS_MIN = 100
+CALIBRATION_DECOYS_MIN = 100
 CALIBRATION_ALPHA = 0.01
 
 
@@ -109,7 +109,7 @@ class _AnnotationCalibration:
 
 
 def _assess_group(targets: np.ndarray, decoys: np.ndarray) -> _GroupCalibration:
-    if len(targets) < MIN_CALIBRATION_TARGETS:
+    if len(targets) < CALIBRATION_TARGETS_MIN:
         return _GroupCalibration(
             len(targets),
             len(decoys),
@@ -117,7 +117,7 @@ def _assess_group(targets: np.ndarray, decoys: np.ndarray) -> _GroupCalibration:
             np.nan,
             "fewer_than_100_anchor_targets",
         )
-    if len(decoys) < MIN_CALIBRATION_DECOYS:
+    if len(decoys) < CALIBRATION_DECOYS_MIN:
         return _GroupCalibration(len(targets), len(decoys), np.nan, np.nan, "fewer_than_100_decoys")
     auc = probability_target_exceeds_decoy(targets, decoys)
     if auc <= 0.5:

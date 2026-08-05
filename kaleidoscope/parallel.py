@@ -52,7 +52,7 @@ from kaleidoscope.transcriptome import (
 )
 from kaleidoscope.translate import is_mitochondrial_contig
 from kaleidoscope.variant_paths import (
-    MAX_PATHS_PER_ANCHOR,
+    PATHS_PER_ANCHOR_MAX,
     SequenceVariant,
     enumerate_variant_paths,
     genome_sequence_variants,
@@ -67,11 +67,11 @@ _STATE: dict = {}
 # unit per transcript and four anchors per unit the plan was 1,051,133 tasks at ~25 us of
 # GIL-bound parent time each, roughly 26 s of strictly serial coordination that capped useful
 # scaling near 137 workers. These values give ~16k tasks and ~0.4 s.
-DEFAULT_WINDOW_SIZE = 375_000
+WINDOW_SIZE_DEFAULT = 375_000
 # Transcripts are batched to this cost rather than to a fixed count, so every unit kind is
 # priced in the same currency as one reference window and none can dominate the tail. A fixed
 # 128-transcript batch left two of 16,595 units running 72 s alone at the end of a real run.
-TARGET_UNIT_COST = DEFAULT_WINDOW_SIZE
+TARGET_UNIT_COST = WINDOW_SIZE_DEFAULT
 # `iter_variant_transcript_orfs` bisects and attempts a projection for every transcript it is
 # handed, whether or not any variant projects into it, so a transcript whose ALT cost is zero
 # is not free to carry. Measured at 0.1521 s for 128 transcripts on chr21, that floor is
@@ -80,16 +80,16 @@ TARGET_UNIT_COST = DEFAULT_WINDOW_SIZE
 # zero-priced transcripts into one unit, collapsing this track to 174 units over 48 workers.
 TRANSCRIPT_FLOOR_COST = 1_500
 VARIANT_ANCHORS_PER_UNIT = 512
-# `enumerate_variant_paths` stops at MAX_PATHS_PER_ANCHOR emitted paths per anchor, so the
+# `enumerate_variant_paths` stops at PATHS_PER_ANCHOR_MAX emitted paths per anchor, so the
 # schedule saturates on exactly that bound and estimated work can never outrun enforced work.
 # Measured on the production callset (2,083,523 PASS variants, flank 122) 84.5% of anchors have
 # no reachable downstream variant and the genome-wide maximum is three, i.e. eight paths; the
 # ceiling is a never-fires safety net against a pathological cluster, not the common case.
-_MAX_BRANCH_EXPONENT = MAX_PATHS_PER_ANCHOR.bit_length() - 1
+_BRANCH_EXPONENT_MAX = PATHS_PER_ANCHOR_MAX.bit_length() - 1
 # `estimated_cost` is a heuristic in translated bases. A unit within two binary orders of
 # magnitude of the signed 64-bit ceiling means the estimator has run away, not that the unit is
 # genuinely that expensive, so refuse to plan it.
-_MAX_ESTIMATED_COST = 1 << 62
+_ESTIMATED_COST_MAX = 1 << 62
 _PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 _SEARCH_IMPLEMENTATION_MODULES = (
     "alphanovo.utils.anchor_bag_matcher",
@@ -508,7 +508,7 @@ def _variant_axis_cost(
     still reachable within that emitted-base budget.  Work is therefore anchors x branches x
     flank.  Reference distance to the next unit buys no work whatsoever, which is why a
     span-based estimate ranks the schedule backwards.  Real callsets branch barely at all (1.16
-    paths per anchor measured genome wide), and branching saturates at ``MAX_PATHS_PER_ANCHOR``,
+    paths per anchor measured genome wide), and branching saturates at ``PATHS_PER_ANCHOR_MAX``,
     the enumerator's own hard stop, so the value cannot run away even on a pathological cluster.
 
     Parameters
@@ -535,10 +535,10 @@ def _variant_axis_cost(
         cursor = anchor.pos + len(anchor.ref)
         branch_first = max(index + 1, bisect.bisect_left(positions, cursor))
         reachable = max(0, bisect.bisect_left(positions, cursor + overlap) - branch_first)
-        paths = min(1 << min(reachable, _MAX_BRANCH_EXPONENT), MAX_PATHS_PER_ANCHOR)
+        paths = min(1 << min(reachable, _BRANCH_EXPONENT_MAX), PATHS_PER_ANCHOR_MAX)
         total += paths * (2 * overlap + len(anchor.alt))
     assert total >= 2 * overlap * len(anchors)
-    assert total < _MAX_ESTIMATED_COST
+    assert total < _ESTIMATED_COST_MAX
     return total
 
 
@@ -810,7 +810,7 @@ def _build_work_units(
         units.extend(_variant_genome_units(chrom, len(sequence), variants.get(chrom, []), overlap))
         units.extend(_genome_units(chrom, len(sequence), window_size))
     assert all(unit.estimated_cost >= 1 for unit in units)
-    assert all(unit.estimated_cost < _MAX_ESTIMATED_COST for unit in units)
+    assert all(unit.estimated_cost < _ESTIMATED_COST_MAX for unit in units)
     return paths, units
 
 
@@ -853,7 +853,7 @@ def map_peptides(  # noqa: PLR0913
     *,
     min_len: int = 8,
     max_len: int = 40,
-    window_size: int = DEFAULT_WINDOW_SIZE,
+    window_size: int = WINDOW_SIZE_DEFAULT,
     n_workers: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Search every canonical work unit in one in-memory fork pool.

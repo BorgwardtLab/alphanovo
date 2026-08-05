@@ -14,8 +14,8 @@ from pandas.api.types import infer_dtype
 from kaleidoscope.annotate import CATEGORY_PRIORITY, collapse_priority
 from kaleidoscope.fdr import (
     CALIBRATION_ALPHA,
-    MIN_CALIBRATION_DECOYS,
-    MIN_CALIBRATION_TARGETS,
+    CALIBRATION_DECOYS_MIN,
+    CALIBRATION_TARGETS_MIN,
     ecdf_fdr,
     empirical_replicate_fdr,
 )
@@ -608,8 +608,8 @@ def statistical_control_contract(
             "minimum_targets_per_length": 1,
             "minimum_null_matches_per_length": 0,
         },
-        "genomic_minimum_targets": MIN_CALIBRATION_TARGETS,
-        "genomic_minimum_decoys": MIN_CALIBRATION_DECOYS,
+        "genomic_minimum_targets": CALIBRATION_TARGETS_MIN,
+        "genomic_minimum_decoys": CALIBRATION_DECOYS_MIN,
         "genomic_minimum_target_decoy_auc_exclusive": 0.5,
         "genomic_target_decoy_alpha": CALIBRATION_ALPHA,
         "genomic_anchor_reference": "requires at least one CDS decoy and positive target-minus-decoy count",

@@ -13,7 +13,7 @@ from kaleidoscope.parallel import map_peptides
 from kaleidoscope.search import Hit, PeptideSearcher, normalize_il
 from kaleidoscope.transcriptome import Exon, build_transcript_orfs
 from kaleidoscope.translate import CODON_TABLE, translate_frame
-from kaleidoscope.variant_paths import MAX_PATHS_PER_ANCHOR
+from kaleidoscope.variant_paths import PATHS_PER_ANCHOR_MAX
 from kaleidoscope.variants import SmallVariant
 
 _INV = {v: k for k, v in CODON_TABLE.items()}
@@ -407,9 +407,9 @@ def test_dense_cluster_branching_saturates_at_the_shared_path_ceiling(monkeypatc
         variants = [SmallVariant(100 + offset, "A", "C", f"v{offset}") for offset in range(cluster_size)]
         return _variant_genome_costs(variants, 10_000, overlap)[0][2]
 
-    assert owner_cost(40) == MAX_PATHS_PER_ANCHOR * (2 * overlap + 1)
+    assert owner_cost(40) == PATHS_PER_ANCHOR_MAX * (2 * overlap + 1)
     assert owner_cost(60) == owner_cost(40)  # saturated: extra reachable branches add nothing
-    assert owner_cost(40) < parallel_module._MAX_ESTIMATED_COST
+    assert owner_cost(40) < parallel_module._ESTIMATED_COST_MAX
 
 
 def test_variant_transcript_cost_tracks_projected_anchors_not_exon_length():

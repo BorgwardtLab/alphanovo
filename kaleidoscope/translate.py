@@ -22,7 +22,7 @@ _TRANSLATION_TABLE = np.full(125, ord("X"), dtype=np.uint8)
 for _index, _aa in enumerate(_AAS):
     _first, _second, _third = _index // 16, (_index // 4) % 4, _index % 4
     _TRANSLATION_TABLE[_first * 25 + _second * 5 + _third] = ord(_aa)
-_VECTORIZED_MIN_BASES = 150
+_VECTORIZED_BASES_MIN = 150
 
 
 def is_mitochondrial_contig(chrom: str) -> bool:
@@ -55,7 +55,7 @@ def translate_frame(seq: str, frame: int, *, mitochondrial: bool = False) -> str
     if mitochondrial:
         end = frame + usable_bases
         return "".join(MITOCHONDRIAL_CODON_TABLE.get(seq[index : index + 3], "X") for index in range(frame, end, 3))
-    if usable_bases < _VECTORIZED_MIN_BASES:
+    if usable_bases < _VECTORIZED_BASES_MIN:
         end = frame + usable_bases
         return "".join(CODON_TABLE.get(seq[index : index + 3], "X") for index in range(frame, end, 3))
     encoded = np.frombuffer(

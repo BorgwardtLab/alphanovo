@@ -18,7 +18,7 @@ from loguru import logger
 from kaleidoscope.coordinate_map import RefPos, SupportsRefLookup
 from kaleidoscope.variants import SmallVariant
 
-MAX_PATHS_PER_ANCHOR = 4096
+PATHS_PER_ANCHOR_MAX = 4096
 """Fixed ceiling on the paths one anchor variant may emit.
 
 An anchor with ``k`` downstream variants reachable inside its flank window branches REF/ALT at
@@ -326,7 +326,7 @@ def _anchor_paths(axis: _Axis, anchor_index: int, flank: int) -> Iterator[Varian
     An explicit LIFO worklist replaces recursion.  Pushing the ALT frame before the REF frame pops
     REF first, which reproduces the recursive pre-order walk exactly while bounding both the stack
     and the loop: every iteration either emits a path or splits one frame into two, so the loop
-    runs at most ``2 * MAX_PATHS_PER_ANCHOR`` times regardless of how dense the variant cluster is.
+    runs at most ``2 * PATHS_PER_ANCHOR_MAX`` times regardless of how dense the variant cluster is.
     """
     assert flank >= 1, "flank must admit at least one emitted base"
     assert anchor_index >= 0, "an anchor index cannot be negative"
@@ -350,11 +350,11 @@ def _anchor_paths(axis: _Axis, anchor_index: int, flank: int) -> Iterator[Varian
             assert builder.length <= length_bound, "an emitted path outgrew its flank budget"
             yield _finish_path(axis, builder, anchor.event_id, start, axis_delta)
             emitted += 1
-            if emitted == MAX_PATHS_PER_ANCHOR:
+            if emitted == PATHS_PER_ANCHOR_MAX:
                 logger.warning(
                     "variant path enumeration hit the {}-path ceiling for anchor {} on {}; "
                     "{} unexplored REF/ALT branches were dropped",
-                    MAX_PATHS_PER_ANCHOR,
+                    PATHS_PER_ANCHOR_MAX,
                     anchor.event_id,
                     anchor.chrom,
                     len(stack),
@@ -393,7 +393,7 @@ def enumerate_variant_paths(  # noqa: PLR0913 (public search-axis signature; C90
     a peptide containing more than one ALT event is consequently emitted once, under its first
     altered event.  Overlapping variants form alternative branches but are never applied on top
     of a reference span already consumed by another ALT.  No anchor emits more than
-    ``MAX_PATHS_PER_ANCHOR`` paths.
+    ``PATHS_PER_ANCHOR_MAX`` paths.
 
     Parameters
     ----------

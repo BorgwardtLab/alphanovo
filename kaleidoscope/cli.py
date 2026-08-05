@@ -52,9 +52,9 @@ from kaleidoscope.ig import (
     read_airr_with_selection,
 )
 from kaleidoscope.parallel import (
-    DEFAULT_WINDOW_SIZE,
     TARGET_UNIT_COST,
     VARIANT_ANCHORS_PER_UNIT,
+    WINDOW_SIZE_DEFAULT,
     default_workers,
     map_peptides,
     search_implementation_identity,
@@ -850,7 +850,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     min_len: int = 8,
     max_len: int = 40,
     q_cutoff: float = 0.01,
-    window_size: int = DEFAULT_WINDOW_SIZE,
+    window_size: int = WINDOW_SIZE_DEFAULT,
     n_workers: int | None = None,
     bag_min_seed: int = 6,
 ) -> Path:
@@ -1238,7 +1238,7 @@ def run_cmd(  # noqa: PLR0913
     max_len: int = typer.Option(40),
     q_cutoff: float = typer.Option(0.01),
     window_size: int = typer.Option(
-        DEFAULT_WINDOW_SIZE,
+        WINDOW_SIZE_DEFAULT,
         min=1,
         help="genomic bases per canonical work unit",
     ),
