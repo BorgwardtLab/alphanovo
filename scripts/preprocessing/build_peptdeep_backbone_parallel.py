@@ -9,9 +9,6 @@ Only torch-free ``alphanovo`` modules are imported via the repo root added to
 
 # /// script
 # requires-python = ">=3.10,<3.13"
-# # Pinned by commit/version rather than locked: these four determine the predicted
-# # backbones this stage writes, so drift here silently changes the training corpus.
-# # alphabase in particular was previously tracked as @main, a moving branch.
 # dependencies = [
 #   "peptdeep_kontext @ git+https://github.com/MannLabs/peptdeep_kontext.git@1bc6ff90fc591f0a7f68451b281494b05adda77b",
 #   "alphabase @ git+https://github.com/MannLabs/alphabase.git@9e80cf4775920dbb7276606cd173a17d079553f7",
@@ -35,8 +32,6 @@ from multiprocessing import Pool
 from pathlib import Path
 from typing import Annotated, Any
 
-# Repo root on the path so `scripts.peptdeep_kontext_common` resolves when this file is run
-# directly (`python scripts/preprocessing/...`), which puts only its own directory on sys.path.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 import numpy as np

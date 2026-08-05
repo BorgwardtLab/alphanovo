@@ -9,11 +9,10 @@ import pyarrow as pa
 import pytest
 from pyarrow import ipc
 
+from alphanovo.utils.fragment_reader import FragmentReader, build_fragment_index
 from scripts.preprocessing.filter_annotate_split import (
-    FragmentReader,
     _holdout_mask,
     _load_holdout_pool,
-    build_fragment_index,
     gather_precursors,
     main,
     output_schema,
