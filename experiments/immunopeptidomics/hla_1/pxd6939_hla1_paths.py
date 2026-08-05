@@ -6,23 +6,17 @@ the raw files; the external ``predictions_*`` dirs cover only the GT-labelled sp
 models were run on ``mgf_labeled/``.
 """
 
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
+
 ALPHANOVO = "/fs/pool/pool-mann-borgwardt/alphanovo"
 IMMUNO = f"{ALPHANOVO}/immunopeptidomics"
 BENCH = f"{IMMUNO}/pxd6939_hla1_bench"
-GT_PARQUET = f"{BENCH}/pxd6939_hla1_gt.parquet"
-GT_DELEAKED = f"{BENCH}/pxd6939_hla1_gt_deleaked.parquet"
 
-# Peptide sequences AlphaNovo has seen in training. The exact training corpus of the benchmark checkpoint is
-# not recorded in its hyperparameters, so the exclusion set is the UNION of every list on disk: a superset of
-# whatever it saw, which can only understate our own numbers rather than flatter them. massiveKB is included
-# because it is the corpus the external models were trained on, so it is leakage for them too.
-TRAINING_SEQUENCE_LISTS = (
-    f"{ALPHANOVO}/metaptcm/v0.7/cache/training_sequences_metaptcm_v0.7.txt",
-    f"{ALPHANOVO}/metaptcm/v0.8/training_sequences_metaptcm_v0.8.txt",
-    f"{ALPHANOVO}/metaptcm/v0.8.1/training_sequences_metaptcm_v0.8.1.txt",
-    f"{ALPHANOVO}/metaptcm/v0.7/training_sequences_merged_massivekb_metaptcm.txt",
-    f"{ALPHANOVO}/benchmark_suite/suite_20260628/exclusions/training_sequences_massive.txt",
-)
+_BENCHMARK = BENCHMARKS["hla1_pxd6939"]
+GT_PARQUET = _BENCHMARK.gt
+GT_DELEAKED = _BENCHMARK.gt_deleaked
+EVAL_DIR = _BENCHMARK.eval_dir
+EVAL_DIR_DELEAKED = _BENCHMARK.eval_dir_deleaked
 
 GT_ALLELE_BINDERS_DIR = f"{BENCH}/gt_allele_binders"
 GT_ALLELE_BINDERS = f"{BENCH}/gt_allele_binders.parquet"
@@ -31,14 +25,7 @@ NOVEL_NP_DIR = f"{BENCH}/novel_np"
 NOVEL_PREDICTORS = f"{BENCH}/novel_predictors.parquet"
 NOVEL_ALL = f"{BENCH}/novel_all.parquet"
 
-MODEL_PRED_DIRS = {
-    "alphanovo": f"{BENCH}/predictions",
-    "instanovoplus": f"{BENCH}/predictions_instanovoplus",
-    "casanovo": f"{BENCH}/predictions_casanovo",
-    "modanovo": f"{BENCH}/predictions_modanovo",
-    "primenovo": f"{BENCH}/predictions_primenovo",
-    "rnova": f"{BENCH}/predictions/rnova",
-}
+MODEL_PRED_DIRS = _BENCHMARK.pred_dirs
 
 # Where each model's predictions on the UNIDENTIFIED spectra live. AlphaNovo was run on the raw files
 # directly, so its labelled and unidentified predictions are the same directory; the external models had to be
