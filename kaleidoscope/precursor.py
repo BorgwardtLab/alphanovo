@@ -7,9 +7,12 @@ for correct assignments — see ``separation.assess_separation`` for why directi
 rather than assumed.
 """
 
+import re
+
 import numpy as np
 from alphabase.constants.aa import AA_ASCII_MASS, MASS_H2O
 from alphabase.constants.atom import MASS_PROTON
+from alphabase.constants.modification import MOD_MASS
 
 PPM_SCALE = 1e6
 
@@ -22,6 +25,57 @@ CHARGE_MAX = 10
 # a mass calculation because the two residues are isobaric, which this asserts rather than
 # assumes: if alphabase ever distinguished them, every ppm error here would silently skew.
 assert AA_ASCII_MASS[ord("I")] == AA_ASCII_MASS[ord("L")], "I/L normalization must preserve peptide mass"
+
+# Modification tokens are written `[Name@Site]` and, for residue-specific sites, stand in place
+# of the residue they modify. Only the name is needed here: the unmodified sequence already
+# supplies the residue masses, so a modification contributes exactly its own delta.
+_MODIFICATION_TOKEN = re.compile(r"\[([^\]]+)\]")
+
+
+def modification_masses(modified_sequences: np.ndarray) -> np.ndarray:
+    """Return the summed modification mass carried by each peptide.
+
+    A de novo call is only mass-comparable with its precursor once its modifications are
+    counted. On real plasma data roughly three in ten calls carry at least one, and the
+    commonest, carbamidomethyl at 57.02 Da, dwarfs any instrument tolerance.
+
+    Parameters
+    ----------
+    modified_sequences : numpy.ndarray
+        Peptides in alphabase residue-specific token form, for example
+        ``"YED[Carbamidomethyl@C]EVGDMGLTTLLIPK"``. Empty strings carry no modification.
+
+    Returns
+    -------
+    numpy.ndarray
+        Summed modification mass in daltons, zero where a peptide is unmodified.
+
+    Raises
+    ------
+    KeyError
+        If a token is absent from alphabase's modification table, rather than being
+        silently treated as massless.
+
+    Example
+    -------
+    >>> import numpy as np
+    >>> from kaleidoscope.precursor import modification_masses
+    >>> round(float(modification_masses(np.array(["YED[Carbamidomethyl@C]EVGDMGK"]))[0]), 5)
+    57.02146
+    """
+    assert modified_sequences.ndim == 1, "modified sequences must be a one-dimensional array"
+    masses = np.zeros(len(modified_sequences), dtype=float)
+    for index, sequence in enumerate(modified_sequences):
+        if not isinstance(sequence, str) or "[" not in sequence:
+            continue
+        total = 0.0
+        for name in _MODIFICATION_TOKEN.findall(sequence):
+            if name not in MOD_MASS:
+                raise KeyError(f"unknown modification {name!r} in {sequence!r}")
+            total += MOD_MASS[name]
+        masses[index] = total
+    assert np.isfinite(masses).all(), "a modification mass must be finite"
+    return masses
 
 
 def peptide_neutral_masses(sequences: np.ndarray) -> np.ndarray:
@@ -62,6 +116,7 @@ def precursor_ppm_abs(
     sequences: np.ndarray,
     precursor_mz: np.ndarray,
     charge: np.ndarray,
+    modification_mass: np.ndarray | None = None,
 ) -> np.ndarray:
     """Return absolute precursor mass error in parts per million.
 
@@ -73,6 +128,10 @@ def precursor_ppm_abs(
         Observed precursor m/z from the spectrum HDF.
     charge : numpy.ndarray
         Observed precursor charge from the spectrum HDF.
+    modification_mass : numpy.ndarray, optional
+        Summed modification mass per peptide from :func:`modification_masses`. Omitting it
+        treats every call as unmodified, which on real data misreads roughly three in ten
+        peptides by at least the mass of a carbamidomethyl.
 
     Returns
     -------
@@ -107,6 +166,9 @@ def precursor_ppm_abs(
     # depend on which charge state the instrument happened to select.
     observed_neutral = (observed - MASS_PROTON) * charge_values
     theoretical = peptide_neutral_masses(sequences)
+    if modification_mass is not None:
+        assert len(modification_mass) == len(sequences), "every sequence needs a modification mass"
+        theoretical = theoretical + np.asarray(modification_mass, dtype=float)
     assert len(theoretical) == len(observed_neutral), "mass arrays must stay aligned"
     with np.errstate(invalid="ignore", divide="ignore"):
         ppm = np.abs(observed_neutral - theoretical) / theoretical * PPM_SCALE

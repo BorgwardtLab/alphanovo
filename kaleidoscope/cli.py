@@ -58,7 +58,7 @@ from kaleidoscope.parallel import (
     map_peptides,
     search_implementation_identity,
 )
-from kaleidoscope.precursor import precursor_ppm_abs
+from kaleidoscope.precursor import modification_masses, precursor_ppm_abs
 from kaleidoscope.prediction_validation import certify_prediction_population
 from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
@@ -70,7 +70,7 @@ from kaleidoscope.result_io import (
     write_parquet,
 )
 from kaleidoscope.search import PeptideSearcher, normalize_il
-from kaleidoscope.separation import feature_separation
+from kaleidoscope.separation import attach_match_mode, feature_separation
 from kaleidoscope.transcriptome import exons_from_index, validate_exons_against_reference
 from kaleidoscope.variant_preparation import prepare_variants
 from kaleidoscope.variants import SmallVariant, read_small_variants
@@ -361,6 +361,7 @@ def _attach_precursor_features(psms: pd.DataFrame, precursors: pd.DataFrame) -> 
         joined["Sequence"].to_numpy(),
         joined["precursor_mz"].to_numpy(),
         joined["precursor_charge"].to_numpy(),
+        joined["modification_mass"].to_numpy(),
     )
     return joined.drop(columns=["precursor_mz"])
 
@@ -412,8 +413,10 @@ def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -
                 )
             protected_residues.append(tuple(sorted(normalize_il(residue) for residue in modified_residues)))
         rank_zero["ProtectedResidues"] = protected_residues
+        rank_zero["modification_mass"] = modification_masses(modified.to_numpy())
     else:
         rank_zero["ProtectedResidues"] = [()] * len(rank_zero)
+        rank_zero["modification_mass"] = 0.0
 
     if "sequence_with_bags" in rank_zero:
         bags = rank_zero["sequence_with_bags"].astype("string")
@@ -438,7 +441,7 @@ def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -
         raise ValueError(f"fragment-resolved sequences contain unsupported residues: {invalid}")
     rank_zero["Score"] = rank_zero["score"].astype(float)
     result = rank_zero[
-        ["spec_idx", "Sequence", "FragmentSequence", "Pattern", "ProtectedResidues", "Score"]
+        ["spec_idx", "Sequence", "FragmentSequence", "Pattern", "ProtectedResidues", "Score", "modification_mass"]
     ].reset_index(drop=True)
     result.attrs["unsupported_sequence_psms"] = unsupported_n
     return result
@@ -1247,23 +1250,40 @@ DIAGNOSABLE_FEATURES = ("Score", "score_delta", "precursor_charge", "precursor_p
 def diagnose_cmd(
     psm_results: str = typer.Option(..., help="psm_results.parquet from a published run"),
     out_csv: str | None = typer.Option(None, help="write the separation report here instead of stdout"),
+    by_match_mode: bool = typer.Option(  # noqa: FBT001
+        False,  # noqa: FBT003
+        help="also stratify by realization route; needs psm_mappings.parquet and provenance.parquet beside the input",
+    ),
 ) -> None:
     """Report how well each candidate feature separates competed targets from decoys.
 
     Answers whether the raw score is the weak discriminator that motivates rescoring, before
     any feature is promoted into the calibration.
+
+    Stratifying by realization route matters for precursor mass error: near-isobaric entries
+    in the mass-equivalent swap table reach 0.0186 Da, which is 18.6 ppm on a 1000 Da peptide,
+    so bag-resolved matches carry real apparent error that pooling would hide.
     """
-    table = pd.read_parquet(psm_results)
+    source = Path(psm_results)
+    table = pd.read_parquet(source)
     available = tuple(name for name in DIAGNOSABLE_FEATURES if name in table.columns)
     if not available:
         raise ValueError(f"no diagnosable feature present; expected one of {list(DIAGNOSABLE_FEATURES)}")
     missing = sorted(set(DIAGNOSABLE_FEATURES) - set(available))
     if missing:
         logger.warning("features absent from this run and not assessed: {}", missing)
-    report = feature_separation(table, available)
+    strata: tuple[str, ...] = ()
+    if by_match_mode:
+        table = attach_match_mode(
+            table,
+            pd.read_parquet(source.with_name("psm_mappings.parquet")),
+            pd.read_parquet(source.with_name("provenance.parquet")),
+        )
+        strata = ("match_mode",)
+    report = feature_separation(table, available, extra_strata=strata)
     assert set(report["feature"]) <= set(available), "the report may only describe assessed features"
-    assert len(report) == len(report.drop_duplicates(["feature", "calibration_pool", "length"])), (
-        "each feature, pool, and length is reported once"
+    assert len(report) == len(report.drop_duplicates(["feature", "calibration_pool", "length", *strata])), (
+        "each feature, pool, length, and stratum is reported once"
     )
     if out_csv is None:
         logger.info("feature separation\n{}", report.to_string(index=False))
