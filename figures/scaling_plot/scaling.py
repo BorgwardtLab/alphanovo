@@ -11,7 +11,7 @@ from alphanovo.utils.figures.colors import BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, label_axes
 
-# Nature's widest figure, keeping this plot's original 7.8:5.8 aspect.
+# 183 mm at this plot's original 7.8:5.8 aspect.
 _WIDTH_IN = plot_settings.preset_sizes["double"] / 25.4
 _HEIGHT_IN = _WIDTH_IN * 5.8 / 7.8
 

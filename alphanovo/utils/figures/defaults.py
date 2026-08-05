@@ -6,20 +6,15 @@ https://github.com/MannLabs/alphapepttools/blob/main/src/alphapepttools/pl/defau
 Sizes follow *Nature*'s artwork requirements
 (https://www.nature.com/nature/for-authors/final-submission):
 
-- Figures are 89 mm (single column), 120-136 mm (column-and-a-half) or 183 mm
-  (double column) wide. A figure stays under 170 mm tall so its legend fits on
-  the same page; the absolute page depth is 247 mm.
-- Panel labels are 8 pt bold upright; all other text is at most 7 pt and never
-  below 5 pt.
-- Line weights stay between 0.25 pt and 1 pt at final size, because strokes
-  thinner than 0.25 pt can disappear in print.
-- Raster output is 300-600 dpi.
+- Widths 89 mm (single), 120-136 mm (column-and-a-half), 183 mm (double).
+- Height at most 170 mm, leaving the legend on the page. Page depth 247 mm.
+- Text 5-7 pt; panel labels 8 pt bold upright.
+- Line weights 0.25-1 pt at final size.
+- Raster 300-600 dpi.
 
-:data:`PlotSettings.preset_sizes` carries both vocabularies. The three named
-widths are Nature's published measures, for figures authored at final width.
-The fractional keys are fractions of the double-column measure, for panels
-sized relative to the page and for the height slot of a ``figsize`` pair, which
-Nature does not standardise.
+``preset_sizes`` holds both the named widths above and fractions of the
+double-column measure, the latter for the height slot of a ``figsize`` pair,
+which Nature does not standardise.
 """
 
 import matplotlib.colors as mpl_colors
@@ -53,8 +48,7 @@ class PlotSettings:
         self.font_sizes = {"small": 5, "medium": 6, "large": 7}
         self.axes = {"title_size": 7, "label_size": 6, "tick_size": 6}
         self.legend = {"font_size": 6, "title_size": 6}
-        # Nature labels multi-part panels with 8 pt bold upright letters, which
-        # is the one element allowed above the 7 pt ceiling.
+        # The one element Nature allows above the 7 pt ceiling.
         self.panel_label = {"size": 8, "weight": "bold", "style": "normal"}
         self.marker_sizes = {"small": 5, "medium": 10, "large": 15}
         self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83}

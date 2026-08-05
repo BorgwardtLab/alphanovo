@@ -16,8 +16,7 @@ def _parse_figsize(figsize: tuple[float, float] | tuple[str, str] | None = None)
     """Resolve Nature column-width presets to inches before delegating upstream."""
     valid_preset_sizes = plot_settings.preset_sizes
     if figsize is None:
-        # Widest legal figure. The height is the 170 mm ceiling rather than a
-        # square, which at the double-column width would run past it.
+        # Widest legal figure; a square at 183 mm would exceed the 170 mm ceiling.
         width_mm = valid_preset_sizes["double"]
         return (width_mm / 25.4, min(width_mm, plot_settings.max_figure_height_mm) / 25.4)
     if isinstance(figsize[0], str) and isinstance(figsize[1], str):
