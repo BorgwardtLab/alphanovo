@@ -1,13 +1,28 @@
 """Central plot-aesthetics configuration.
 
-Ported verbatim from MannLabs ``alphapepttools`` ``pl/defaults.py``:
+Ported from MannLabs ``alphapepttools`` ``pl/defaults.py``:
 https://github.com/MannLabs/alphapepttools/blob/main/src/alphapepttools/pl/defaults.py
 
-Font sizes and line widths follow AlphaPeptTools. Figure-size presets are
-fractions of the active Springer Nature template's 372 pt text width.
+Sizes follow *Nature*'s artwork requirements
+(https://www.nature.com/nature/for-authors/final-submission):
+
+- Figures are 89 mm (single column), 120-136 mm (column-and-a-half) or 183 mm
+  (double column) wide, and a full page is 247 mm deep.
+- Panel labels are 8 pt bold upright; all other text is at most 7 pt and never
+  below 5 pt.
+- Line weights stay between 0.25 pt and 1 pt at final size, because strokes
+  thinner than 0.25 pt can disappear in print.
+- Raster output is 300-600 dpi.
 """
 
 import matplotlib.colors as mpl_colors
+
+NATURE_WIDTHS_MM = {"single": 89.0, "one_and_half": 136.0, "double": 183.0}
+NATURE_PAGE_DEPTH_MM = 247.0
+NATURE_MIN_LINEWIDTH_PT = 0.25
+NATURE_MAX_LINEWIDTH_PT = 1.0
+NATURE_MIN_FONT_PT = 5
+NATURE_MAX_FONT_PT = 7
 
 
 class PlotSettings:
@@ -27,17 +42,15 @@ class PlotSettings:
         self.font_sizes = {"small": 5, "medium": 6, "large": 7}
         self.axes = {"title_size": 7, "label_size": 6, "tick_size": 6}
         self.legend = {"font_size": 6, "title_size": 6}
+        # Nature labels multi-part panels with 8 pt bold upright letters, which
+        # is the one element allowed above the 7 pt ceiling.
+        self.panel_label = {"size": 8, "weight": "bold", "style": "normal"}
         self.marker_sizes = {"small": 5, "medium": 10, "large": 15}
-        self.linewidths = {"small": 0.17, "medium": 0.33, "large": 0.83}
+        self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83}
         self.highlight_colors = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}
         self.resolution = {"dpi": 300}
-        full_width_mm = 372 * 25.4 / 72.27
-        self.preset_sizes = {
-            "1": full_width_mm,
-            "0.75": full_width_mm * 0.75,
-            "0.5": full_width_mm * 0.5,
-            "0.25": full_width_mm * 0.25,
-        }
+        self.preset_sizes = dict(NATURE_WIDTHS_MM)
+        self.page_depth_mm = NATURE_PAGE_DEPTH_MM
         self.na_identifiers = ["nan"]
         self.na_color = mpl_colors.to_rgba("lightgrey")
 

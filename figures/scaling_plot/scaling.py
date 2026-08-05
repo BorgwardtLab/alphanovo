@@ -8,8 +8,12 @@ from matplotlib import pyplot as plt
 from pyprojroot import here
 
 from alphanovo.utils.figures.colors import BasePalettes
+from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, label_axes
-from alphanovo.utils.plot import setup_plotting_parameters
+
+# Nature's widest figure, keeping this plot's original 7.8:5.8 aspect.
+_WIDTH_IN = plot_settings.preset_sizes["double"] / 25.4
+_HEIGHT_IN = _WIDTH_IN * 5.8 / 7.8
 
 
 def get_model_size_mapping() -> dict[int, float]:
@@ -107,8 +111,7 @@ def main() -> None:
     all_data = all_data[cols_to_keep]
 
     # Create and save plot
-    setup_plotting_parameters()
-    fig, axm = create_figure(figsize=(7.8, 5.8))
+    fig, axm = create_figure(figsize=(_WIDTH_IN, _HEIGHT_IN))
     ax = axm.next()
     create_plot(all_data, ax)
     customize_plot(ax)

@@ -1,18 +1,23 @@
-"""Match figure text to the manuscript's LaTeX font.
+"""Match figure text to *Nature*'s artwork requirements.
 
-The Springer Nature ``sn-jnl`` document class loads no text-font package, so the
-template compiles under pdfLaTeX with the LaTeX default Computer Modern / Latin
-Modern Roman (serif) for text and Computer Modern for math. This module
-registers Latin Modern with matplotlib from a local TeX installation and exposes
-rcParams that select a Computer-Modern serif with graceful fallback, so figure
-text matches the paper without requiring ``text.usetex``.
+*Nature* requires figure lettering in a sans-serif typeface, preferably
+Helvetica or Arial, and the same font across every figure in a paper:
+https://www.nature.com/nature/for-authors/final-submission
+
+Neither Helvetica nor Arial can be redistributed, so this module registers TeX
+Gyre Heros from a local TeX installation. Heros is the URW Nimbus Sans
+derivative of Helvetica and is metrically compatible with it, so a figure
+typeset with Heros occupies the same advance widths a Helvetica submission
+would. The fallback chain names Helvetica and Arial first, so a machine that
+does have them licensed uses them directly.
 
 The rcParams also request text-preserving vector export
 (``svg.fonttype='none'``, ``pdf.fonttype=42``), so exported labels stay editable
-text referencing the real font rather than outlined paths or Type-3 glyphs. This
-keeps axis labels, ticks, and titles editable when panels are opened in
-Illustrator, at the cost of requiring Latin Modern to be installed on whatever
-machine renders the SVG (matplotlib embeds the font in PDF regardless).
+text referencing the real font rather than outlined paths or Type-3 glyphs.
+*Nature* asks that text never be rasterized or converted to outlines, and this
+also keeps labels editable when panels are opened in Illustrator, at the cost of
+requiring the font on whatever machine renders the SVG (matplotlib embeds the
+font in PDF regardless).
 """
 
 import shutil
@@ -20,17 +25,18 @@ import subprocess
 
 from matplotlib import font_manager
 
-_LATIN_MODERN_FILES = (
-    "lmroman10-regular.otf",
-    "lmroman10-bold.otf",
-    "lmroman10-italic.otf",
-    "lmroman10-bolditalic.otf",
+_HEROS_FILES = (
+    "texgyreheros-regular.otf",
+    "texgyreheros-bold.otf",
+    "texgyreheros-italic.otf",
+    "texgyreheros-bolditalic.otf",
 )
 
 MANUSCRIPT_RCPARAMS = {
-    "font.family": "serif",
-    "font.serif": ["Latin Modern Roman", "CMU Serif", "Computer Modern Roman", "DejaVu Serif"],
-    "mathtext.fontset": "cm",
+    "font.family": "sans-serif",
+    "font.sans-serif": ["Helvetica", "Arial", "TeX Gyre Heros", "Nimbus Sans", "DejaVu Sans"],
+    # Keep math in the same sans-serif voice as the lettering around it.
+    "mathtext.fontset": "stixsans",
     # Keep text as editable font references on vector export (for Illustrator),
     # not outlined paths (svg) or Type-3 glyphs (pdf).
     "pdf.fonttype": 42,
@@ -39,20 +45,20 @@ MANUSCRIPT_RCPARAMS = {
 
 
 def register_manuscript_fonts() -> None:
-    """Register Latin Modern (Computer Modern) faces with matplotlib if available.
+    """Register TeX Gyre Heros (Helvetica-metric sans) with matplotlib if available.
 
-    Best-effort and idempotent: locates the Latin Modern OpenType faces via
+    Best-effort and idempotent: locates the TeX Gyre Heros OpenType faces via
     ``kpsewhich`` from a local TeX installation and adds them to matplotlib's
     font manager. No-ops when ``kpsewhich`` or the fonts are unavailable (e.g. a
-    machine without TeX), leaving the serif fallback chain in
+    machine without TeX), leaving the sans-serif fallback chain in
     :data:`MANUSCRIPT_RCPARAMS` to take over.
     """
-    if any(f.name == "Latin Modern Roman" for f in font_manager.fontManager.ttflist):
+    if any(f.name == "TeX Gyre Heros" for f in font_manager.fontManager.ttflist):
         return
     kpsewhich = shutil.which("kpsewhich")
     if kpsewhich is None:
         return
-    for fname in _LATIN_MODERN_FILES:
+    for fname in _HEROS_FILES:
         result = subprocess.run([kpsewhich, fname], capture_output=True, text=True, check=False)  # noqa: S603
         path = result.stdout.strip()
         if path:
