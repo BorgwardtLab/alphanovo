@@ -35,10 +35,14 @@ MANUSCRIPT_RCPARAMS = {
     "font.sans-serif": ["Helvetica", "Arial", "TeX Gyre Heros", "Nimbus Sans", "DejaVu Sans"],
     # The stock stixsans set still resolves upright and italic runs to STIX's
     # serif companion, which would set an italic species name in another face.
+    # A custom set resolves every family, including cal, whose "cursive"
+    # default is not installed and falls back to DejaVu Sans with a warning.
     "mathtext.fontset": "custom",
     "mathtext.rm": "sans",
     "mathtext.it": "sans:italic",
     "mathtext.bf": "sans:bold",
+    "mathtext.cal": "sans:italic",
+    "mathtext.sf": "sans",
     "mathtext.default": "regular",
     # Matplotlib's relative size keywords resolve against a 10 pt default, so an
     # unstyled axis label renders above Nature's 7 pt ceiling.
