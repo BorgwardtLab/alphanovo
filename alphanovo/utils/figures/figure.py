@@ -12,11 +12,14 @@ from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, register_manuscri
 __all__ = ["AxisManager", "create_figure", "label_axes", "save_figure", "stylize"]
 
 
-def _parse_figsize(figsize: tuple[float, float] | tuple[str, str] | None) -> tuple[float, float]:
+def _parse_figsize(figsize: tuple[float, float] | tuple[str, str] | None = None) -> tuple[float, float]:
     """Resolve Nature column-width presets to inches before delegating upstream."""
     valid_preset_sizes = plot_settings.preset_sizes
     if figsize is None:
-        return (valid_preset_sizes["double"] / 25.4, valid_preset_sizes["double"] / 25.4)
+        # Widest legal figure. The height is the 170 mm ceiling rather than a
+        # square, which at the double-column width would run past it.
+        width_mm = valid_preset_sizes["double"]
+        return (width_mm / 25.4, min(width_mm, plot_settings.max_figure_height_mm) / 25.4)
     if isinstance(figsize[0], str) and isinstance(figsize[1], str):
         try:
             return (valid_preset_sizes[figsize[0]] / 25.4, valid_preset_sizes[figsize[1]] / 25.4)
