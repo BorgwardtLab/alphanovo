@@ -2,12 +2,19 @@
 
 LEFT-joins every labeled GT spectrum to the model's predictions: a spectrum the model skipped (e.g.
 Casanovo's min-peaks filter) counts as a miss, not an exclusion, and sorts to the bottom of the coverage
-curve. Run identically for every model so peptide/AA recall denominators are the same labeled set.
-Outputs ``{prefix}_overall.csv`` / ``_per_allele.csv`` / ``_per_length.csv`` (same schema as eval.py).
+curve. Every model is scored over the same labelled set: pass the shared-run list written by
+``deleak.write_shared_rawbases`` as the fourth argument and the denominator is identical across models by
+construction rather than by coincidence.
+Outputs ``{prefix}_overall.csv`` / ``_per_allele.csv`` / ``_per_length.csv`` / ``_curve.csv`` /
+``_per_allele_curve.csv``.
+
+    uv run python experiments/immunopeptidomics/shared/eval_model.py <pred_dir> <gt.parquet> <prefix> \\
+        [shared_rawbases.txt]
 """
 
 import os
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -37,7 +44,7 @@ def summarize(df: pd.DataFrame) -> dict:
     }
 
 
-def evaluate_model(pred_dir: str, gt_parquet: str, out_prefix: str) -> pd.DataFrame:
+def evaluate_model(pred_dir: str, gt_parquet: str, out_prefix: str, rawbase_file: str | None = None) -> pd.DataFrame:
     gt = pd.read_parquet(gt_parquet)
     gt["pep_gt"] = gt["peptide_unmod"].map(ev.il)
     gt_pepset = set(gt["pep_gt"])
@@ -57,12 +64,20 @@ def evaluate_model(pred_dir: str, gt_parquet: str, out_prefix: str) -> pd.DataFr
         preds = preds[preds["beam_rank"] == 0]
     preds = preds.drop_duplicates(["rawbase", "scan"])
 
-    # Restrict the denominator to runs that were actually processed (have predictions). GT runs without
-    # a converted HDF/MGF aren't in any model's input, so counting their scans as misses for everyone
-    # deflates the absolute recall (e.g. CAPTAn: 35/234 runs unconverted). All models share the same
-    # input MGFs, so this gives an identical denominator across models.
-    pred_rawbases = set(preds["rawbase"])
-    lab = lab[lab["rawbase"].isin(pred_rawbases)]
+    # Restrict the denominator to runs that were actually processed. `rawbase_file` holds the runs EVERY
+    # compared model predicted on, so the head-to-head shares one denominator by construction. Without it
+    # the fallback is this model's own runs, which only coincides across models when they were all run on
+    # the same input set -- and they were not: AlphaNovo ran on the raw files directly (51 PXD006939-I
+    # runs) while the external models ran on the labelled-spectrum MGFs (31), and Modanovo covers 164 of
+    # CAPTAn's 199. Comparing those denominators would credit coverage as accuracy.
+    if rawbase_file:
+        keep = {line.strip() for line in Path(rawbase_file).read_text().splitlines() if line.strip()}
+        missing = keep - set(preds["rawbase"])
+        if missing:
+            raise ValueError(f"{pred_dir} lacks predictions for {len(missing)} shared runs, e.g. {sorted(missing)[:3]}")
+    else:
+        keep = set(preds["rawbase"])
+    lab = lab[lab["rawbase"].isin(keep)]
 
     pred_pepset = set(preds.loc[preds["pep_pred"].str.len() > 0, "pep_pred"])
     recovery = len(pred_pepset & gt_pepset) / max(1, len(gt_pepset))
@@ -92,6 +107,7 @@ def evaluate_model(pred_dir: str, gt_parquet: str, out_prefix: str) -> pd.DataFr
     per_allele.to_csv(f"{out_prefix}_per_allele.csv", index=False)
     per_len.to_csv(f"{out_prefix}_per_length.csv", index=False)
     _dump_curve(m, f"{out_prefix}_curve.csv")
+    _dump_per_allele_curve(m, f"{out_prefix}_per_allele_curve.csv")
     print("OVERALL:", overall)
     print("\nPER LENGTH:\n", per_len.to_string(index=False))
     return m
@@ -110,5 +126,32 @@ def _dump_curve(m: pd.DataFrame, path: str, n_points: int = 500) -> None:
     pd.DataFrame({"coverage": cov[idx], "pep_recall": pep[idx], "aa_recall": aa[idx]}).to_csv(path, index=False)
 
 
+def _dump_per_allele_curve(m: pd.DataFrame, path: str, n_points: int = 200) -> None:
+    """The same coverage sweep as :func:`_dump_curve`, one block per allele.
+
+    Written here rather than by a separate re-eval job because the per-spectrum scored table is not
+    cached: recovering it later means re-reading every prediction file for no other gain.
+    """
+    blocks = []
+    for allele, group in m.groupby("allele"):
+        d = group.sort_values("score", ascending=False, na_position="last").reset_index(drop=True)
+        n = len(d)
+        if not n:
+            continue
+        idx = np.linspace(0, n - 1, min(n, n_points)).astype(int)
+        blocks.append(
+            pd.DataFrame(
+                {
+                    "allele": allele,
+                    "coverage": (np.arange(1, n + 1) / n)[idx],
+                    "pep_recall": (d["exact"].to_numpy().cumsum() / n)[idx],
+                    "aa_recall": (d["aa_recall"].to_numpy().cumsum() / n)[idx],
+                }
+            )
+        )
+    if blocks:
+        pd.concat(blocks, ignore_index=True).to_csv(path, index=False)
+
+
 if __name__ == "__main__":
-    evaluate_model(sys.argv[1], sys.argv[2], sys.argv[3])
+    evaluate_model(*sys.argv[1:5])
