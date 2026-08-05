@@ -1,0 +1,145 @@
+"""Shared Arrow filtering, split writing, and dataset finalization."""
+
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+import h5py
+import numpy as np
+import pyarrow as pa
+from datasets import DatasetInfo
+from pyarrow import ipc
+
+
+def _text(value: Any) -> str:
+    if isinstance(value, np.generic):
+        return _text(value.item())
+    if isinstance(value, bytes):
+        return value.decode()
+    return str(value)
+
+
+def load_validation_keys(directory: Path) -> set[str]:
+    """Load validation raw-file names from alphabase HDF libraries."""
+    paths = sorted(directory.rglob("*.hdf"))
+    if not paths:
+        raise FileNotFoundError(f"No validation HDF files under {directory}")
+    keys: set[str] = set()
+    for path in paths:
+        with h5py.File(path, "r") as handle:
+            if "library/precursor_df" in handle:
+                precursor = handle["library/precursor_df"]
+            elif "precursor" in handle:
+                precursor = handle["precursor"]
+            else:
+                raise KeyError(f"{path} has no precursor table")
+            if "metadata_raw_name" not in precursor:
+                raise KeyError(f"{path} precursor table has no metadata_raw_name")
+            keys.update(_text(value) for value in precursor["metadata_raw_name"][:])
+    if not keys:
+        raise ValueError(f"No validation keys found under {directory}")
+    return keys
+
+
+@dataclass(frozen=True)
+class Filters:
+    """Optional row filters applied before split routing."""
+
+    exclude_etd: bool = False
+    min_pif: float | None = None
+    min_sequence_coverage: float | None = None
+
+    def apply(self, table: pa.Table) -> tuple[pa.Table, dict[str, int]]:
+        """Filter a table and return sequential per-filter drop counts."""
+        keep = np.ones(table.num_rows, dtype=bool)
+        drops: dict[str, int] = {}
+        predicates = []
+        if self.exclude_etd:
+            activation = np.asarray([_text(value).lower() for value in table["activation"].to_pylist()])
+            predicates.append(("etd", np.char.find(activation, "etd") < 0))
+        if self.min_pif is not None:
+            values = table["pif"].to_numpy(zero_copy_only=False)
+            predicates.append(("pif", np.nan_to_num(values, nan=-1.0) >= self.min_pif))
+        if self.min_sequence_coverage is not None:
+            values = table["sequence_coverage"].to_numpy(zero_copy_only=False)
+            predicates.append(("sequence_coverage", np.nan_to_num(values, nan=-1.0) >= self.min_sequence_coverage))
+        for name, predicate in predicates:
+            drops[name] = int((keep & ~predicate).sum())
+            keep &= predicate
+        return table.filter(pa.array(keep)), drops
+
+
+class SplitWriter:
+    """Stream tables into fixed-row worker part files."""
+
+    def __init__(self, directory: Path, schema: pa.Schema, rows_per_shard: int, worker_id: int) -> None:
+        self.directory = directory
+        self.schema = schema
+        self.rows_per_shard = rows_per_shard
+        self.worker_id = worker_id
+        self.paths: list[Path] = []
+        self.rows_written = 0
+        self._rows_open = 0
+        self._handle = None
+        self._writer = None
+        directory.mkdir(parents=True, exist_ok=True)
+
+    def add(self, table: pa.Table) -> None:
+        """Append a table, splitting it across output shards as needed."""
+        offset = 0
+        while offset < table.num_rows:
+            if self._writer is None:
+                path = self.directory / f"part-{self.worker_id:04d}-{len(self.paths):05d}.arrow"
+                self._handle = path.open("wb")
+                self._writer = ipc.new_stream(self._handle, self.schema)
+                self.paths.append(path)
+            size = min(self.rows_per_shard - self._rows_open, table.num_rows - offset)
+            self._writer.write_table(table.slice(offset, size))
+            self._rows_open += size
+            self.rows_written += size
+            offset += size
+            if self._rows_open == self.rows_per_shard:
+                self._close_part()
+
+    def close(self) -> None:
+        """Close the current partial shard."""
+        self._close_part()
+
+    def _close_part(self) -> None:
+        if self._writer is not None:
+            self._writer.close()
+            self._handle.close()
+            self._writer = None
+            self._handle = None
+            self._rows_open = 0
+
+
+def prepare_output(root: Path, splits: tuple[str, ...], *, overwrite: bool) -> None:
+    """Create split directories and remove old Arrow shards when allowed."""
+    for split in splits:
+        directory = root / split
+        existing = list(directory.glob("*.arrow")) if directory.exists() else []
+        if existing and not overwrite:
+            raise FileExistsError(f"Arrow shards already exist in {directory}; use --overwrite.")
+        for path in existing:
+            path.unlink()
+        directory.mkdir(parents=True, exist_ok=True)
+
+
+def finalize_dataset(root: Path, schema: pa.Schema, paths: dict[str, list[Path]], counts: dict[str, int]) -> None:
+    """Finalize worker parts, materialize empty splits, and write HF metadata."""
+    for split in counts:
+        ordered = sorted(paths.get(split, []), key=lambda path: path.name)
+        if ordered:
+            for index, path in enumerate(ordered):
+                path.rename(path.with_name(f"data-{index:05d}-of-{len(ordered):05d}.arrow"))
+        else:
+            path = root / split / "data-00000-of-00001.arrow"
+            with path.open("wb") as handle, ipc.new_stream(handle, schema) as writer:
+                writer.write_table(pa.Table.from_batches([], schema=schema))
+    split_metadata = {name: {"num_examples": int(count)} for name, count in counts.items()}
+    (root / "dataset_dict.json").write_text(json.dumps({"splits": split_metadata}))
+    DatasetInfo(
+        splits={name: {"name": name, "num_examples": int(count), "num_bytes": 0} for name, count in counts.items()}
+    ).write_to_directory(str(root))
