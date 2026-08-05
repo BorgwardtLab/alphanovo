@@ -187,6 +187,20 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
+- **Standalone panels only.** Every figure script emits one panel per file. Do not composite several
+  different panels into a single lettered `a`/`b`/`c`/`d` figure — final assembly happens by hand in
+  Illustrator, and a pre-composited figure has to be taken apart before it can be used. Panel letters are
+  added during assembly, not by the script.
+- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
+  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
+  legend per figure family, not one per panel.
+- **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo sans) and take
+  model colours, markers and display names from `panel_style` (`model_color`, `model_marker`,
+  `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour list and never patch font rcParams
+  locally after applying a style — a model keeps one colour and one glyph across every panel it appears in.
+- **Keep vector text editable.** `pdf.fonttype: 42` and `svg.fonttype: "none"` so labels stay selectable
+  text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`) unless a specific figure needs
+  font-independent embedding, and say why in a comment when it does.
 
 ## Logging
 
