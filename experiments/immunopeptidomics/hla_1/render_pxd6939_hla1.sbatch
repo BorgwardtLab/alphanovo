@@ -8,5 +8,5 @@
 # Re-render the HLA-I binder-curve figure once RNovA's binder + eval land (5 -> 6 models). Headless (Agg).
 set -euo pipefail
 cd /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/logo-plot-pipeline
-uv run python experiments/immunopeptidomics/hla_1/make_pxd6939_hla1_figure.py
+uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_figure
 echo "PXD6939 HLA1 FIGURE RENDERED $(date)"

@@ -20,7 +20,11 @@ Two restrictions follow from working on cores, and both are reported per facet:
 * Cores are read from the materialized ``nmii_cores.parquet``; a prediction absent from it has no register to
   align on and is dropped rather than guessed at.
 
+``--deleaked`` redraws the same mirror on the train/test-deleaked ground truth: the peptides absent from
+every training-sequence list, i.e. the only subset on which "de novo" means inferred rather than recalled.
+
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror
+    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror --deleaked
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror --alleles ALL \\
         --width-in 10.4 --name pxd6939_hla2_motif_mirror_all
 """
@@ -36,13 +40,13 @@ from loguru import logger
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, stylize
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo
 from experiments.immunopeptidomics.shared.motifs import cores_to_heights
 from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, PANELS_DIR, apply_panel_style
 
 IMMUNO = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
 BENCH = f"{IMMUNO}/pxd6939_bench"
-GT_PARQUET = f"{BENCH}/pxd6939_gt.parquet"
 CORES = f"{BENCH}/nmii_cores.parquet"
 PRED_DIR = f"{BENCH}/predictions"
 GT_SET, DENOVO = "GT", "alphanovo"
@@ -82,10 +86,21 @@ def mirror_cores(
     )
 
 
-def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Labelled spectra, de novo predictions and the NetMHCIIpan core table."""
-    gt = pd.read_parquet(GT_PARQUET).drop_duplicates(["rawbase", "scan"])
-    return gt, ds.load_top_beam(PRED_DIR), pd.read_parquet(CORES)
+def load_inputs(gt: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+    """Labelled spectra, de novo predictions and the NetMHCIIpan core table.
+
+    Parameters
+    ----------
+    gt : str
+        Ground-truth parquet holding the labelled spectra.
+
+    Returns
+    -------
+    tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]
+        Labelled spectra, top-beam de novo predictions and the NetMHCIIpan core table.
+    """
+    labelled = pd.read_parquet(gt).drop_duplicates(["rawbase", "scan"])
+    return labelled, ds.load_top_beam(PRED_DIR), pd.read_parquet(CORES)
 
 
 def best_powered_allele(cores: pd.DataFrame) -> str:
@@ -96,16 +111,27 @@ def best_powered_allele(cores: pd.DataFrame) -> str:
     return best
 
 
-def top_allele_mirror() -> tuple[str, list[str], list[str]]:
-    """``(allele, search_recovered, de_novo)`` cores for the best-powered allele, for use as a single panel."""
-    gt, preds, cores = load_inputs()
+def top_allele_mirror(gt: str = BENCHMARKS["hla2_pxd6939"].gt) -> tuple[str, list[str], list[str]]:
+    """``(allele, search_recovered, de_novo)`` cores for the best-powered allele, for use as a single panel.
+
+    Parameters
+    ----------
+    gt : str
+        Ground-truth parquet; defaults to the full one for sibling modules that render only that variant.
+
+    Returns
+    -------
+    tuple[str, list[str], list[str]]
+        Allele, its search-recovered binding cores and the de novo cores over the same PSMs.
+    """
+    labelled, preds, cores = load_inputs(gt)
     allele = best_powered_allele(cores)
-    up, down = mirror_cores(gt, preds, cores, allele)
+    up, down = mirror_cores(labelled, preds, cores, allele)
     return allele, up, down
 
 
 @app.command()
-def main(
+def main(  # noqa: PLR0913
     alleles: str = typer.Option(
         "", "--alleles", help="Comma-separated alleles, or 'ALL'. Empty picks the single best-powered allele."
     ),
@@ -113,10 +139,14 @@ def main(
     name: str = typer.Option("pxd6939_hla2_motif_mirror", "--name", help="Output basename."),
     width_preset: str = typer.Option("0.5", "--width-preset", help="Fraction of the 372 pt text measure."),
     width_in: float = typer.Option(0.0, "--width-in", help="Explicit width in inches; overrides the preset."),
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
 ) -> None:
     """Render the class-II search-recovered vs de novo core mirror, one facet per allele."""
     apply_panel_style()
-    gt, preds, cores = load_inputs()
+    gt_parquet, _, suffix = variant("hla2_pxd6939", deleaked=deleaked)
+    out_name = f"{name}{suffix}"
+    gt, preds, cores = load_inputs(gt_parquet)
 
     available = sorted(cores.loc[cores["set"] == GT_SET, "allele"].unique())
     if alleles.strip().upper() == "ALL":
@@ -174,9 +204,9 @@ def main(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for ext in ("pdf", "png"):
-        fig.savefig(out_dir / f"{name}.{ext}", dpi=plot_settings.resolution["dpi"])
+        fig.savefig(out_dir / f"{out_name}.{ext}", dpi=plot_settings.resolution["dpi"])
     plt.close(fig)
-    print(f"saved {name}.{{pdf,png}} to {out_dir} ({len(facets)} alleles, {fig_w:.2f}x{fig_h:.2f} in)")
+    print(f"saved {out_name}.{{pdf,png}} to {out_dir} ({len(facets)} alleles, {fig_w:.2f}x{fig_h:.2f} in)")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,13 @@ Peptide recall vs coverage (predictions sorted by confidence, threshold swept), 
 allele, all de novo models on one axis per allele. Reads the per-allele curves cached by
 eval_model.py (``eval_<model>_per_allele_curve.csv``); run ``reeval_captan_curves.sbatch`` first to
 produce them. Pure plotting; runs on the login node. No logos here, so colour encodes model identity.
+
+``--deleaked`` renders the same facets on the train/test-deleaked ground truth: recall over the peptides
+absent from every training-sequence list, i.e. the only subset on which "de novo" means inferred rather
+than recalled.
+
+    uv run python -m experiments.immunopeptidomics.hla_2.make_allele_coverage_curves
+    uv run python -m experiments.immunopeptidomics.hla_2.make_allele_coverage_curves --deleaked
 """
 
 import os
@@ -14,9 +21,11 @@ import matplotlib as mpl
 mpl.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
+import typer
 from matplotlib.lines import Line2D
 
 from alphanovo.utils.figures.config import EDGE_COLORS, apply_style
+from experiments.immunopeptidomics.shared.deleak import variant
 from experiments.immunopeptidomics.shared.panel_style import best_grid
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -24,7 +33,6 @@ sys.path.insert(0, os.path.join(HERE, "..", "shared"))
 sys.path.insert(0, HERE)
 from make_allele_metric_heatmap import display_allele, load_metrics, order_alleles  # noqa: E402
 
-EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench/captan"
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/captan"
 
 # Curves have no amino-acid logos to clash with, so model identity is colour here (canonical model hues).
@@ -37,11 +45,14 @@ MODEL_LINES = [
 ]
 
 
-def load_curves() -> dict[str, pd.DataFrame]:
-    """Per-model per-allele curve tables, keyed by model key; missing models are skipped with a note."""
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+def load_curves(eval_dir: str) -> dict[str, pd.DataFrame]:
+    """Per-model per-allele curve tables from one variant's eval dir; missing models are skipped with a note."""
     out = {}
     for mkey, _, _ in MODEL_LINES:
-        path = f"{EXT}/eval_{mkey}_per_allele_curve.csv"
+        path = f"{eval_dir}/eval_{mkey}_per_allele_curve.csv"
         if os.path.exists(path):
             out[mkey] = pd.read_csv(path)
         else:
@@ -49,11 +60,17 @@ def load_curves() -> dict[str, pd.DataFrame]:
     return out
 
 
-def main() -> None:
+@app.command()
+def main(
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
+) -> None:
+    """Render the CAPTAn per-allele coverage-curve grid for one ground-truth variant."""
     os.makedirs(OUTDIR, exist_ok=True)
     apply_style()
-    order = order_alleles(load_metrics())
-    curves = load_curves()
+    _, eval_dir, suffix = variant("hla2_captan", deleaked=deleaked)
+    order = order_alleles(load_metrics(eval_dir))
+    curves = load_curves(eval_dir)
     if not curves:
         raise SystemExit("no per-allele curve CSVs found; run reeval_captan_curves.sbatch first")
 
@@ -98,13 +115,13 @@ def main() -> None:
     fig.tight_layout(rect=(0.02, 0.03, 1, 0.98))
     for fmt in ("png", "pdf"):
         fig.savefig(
-            f"{OUTDIR}/panel_captan_allele_coverage_curves.{fmt}",
+            f"{OUTDIR}/panel_captan_allele_coverage_curves{suffix}.{fmt}",
             dpi=200 if fmt == "png" else None,
             bbox_inches="tight",
         )
     plt.close(fig)
-    print(f"saved panel_captan_allele_coverage_curves.{{png,pdf}} ({len(order)} alleles) to {OUTDIR}")
+    print(f"saved panel_captan_allele_coverage_curves{suffix}.{{png,pdf}} ({len(order)} alleles) to {OUTDIR}")
 
 
 if __name__ == "__main__":
-    main()
+    app()

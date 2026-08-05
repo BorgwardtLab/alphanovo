@@ -19,7 +19,12 @@ binding motif on the same PSMs the search recovered -- see ``make_pxd6939_hla1_m
 Matching follows ``shared/eval_model.py``: I/L-merged, modifications stripped, top beam only, and the
 labelled set restricted to raw files the model actually produced predictions for.
 
+``--deleaked`` recomputes every panel on the train/test-deleaked ground truth, which keeps only GT peptides
+absent from every training-sequence list: the only subset on which "de novo" means inferred rather than
+recalled. The ground truth, the eval tables behind panel c and the output basename move together.
+
     uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_length_recall
+    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_length_recall --deleaked
 """
 
 from pathlib import Path
@@ -31,8 +36,9 @@ import typer
 from loguru import logger
 
 from experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror import top_allele_mirror
-from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import BENCH, GT_PARQUET, MODEL_PRED_DIRS
+from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import MODEL_PRED_DIRS
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
+from experiments.immunopeptidomics.shared.deleak import variant
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo
 from experiments.immunopeptidomics.shared.motifs import cores_to_heights
 from experiments.immunopeptidomics.shared.panel_style import (
@@ -92,11 +98,14 @@ def main(
     lengths: str = typer.Option("8,9,10,11", "--lengths", help="Comma-separated exact peptide lengths."),
     out_dir: Path = typer.Option(PANELS_DIR, "--out-dir", help="Directory for the rendered figure."),
     name: str = typer.Option("pxd6939_hla1_length_recall", "--name", help="Output basename."),
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
 ) -> None:
     """Render the HLA-I recall + precision + search-recovery + motif-mirror figure."""
     apply_panel_style()
     want = [int(x) for x in lengths.split(",") if x.strip()]
-    lab = ds.load_labels(GT_PARQUET)
+    gt, eval_dir, suffix = variant("hla1_pxd6939", deleaked=deleaked)
+    lab = ds.load_labels(gt)
 
     preds, frames = {}, {}
     for key, pred_dir in MODEL_PRED_DIRS.items():
@@ -111,9 +120,9 @@ def main(
         logger.warning(f"models do not share a denominator: {sorted(denoms)}")
 
     counts = lab["nAA"].value_counts().reindex(want, fill_value=0)
-    recovery = load_recovery(BENCH, list(MODEL_PRED_DIRS))
+    recovery = load_recovery(eval_dir, list(MODEL_PRED_DIRS))
 
-    allele, up, down = top_allele_mirror()
+    allele, up, down = top_allele_mirror(gt)
     fig, (ax_rec, ax_prec, ax_se, ax_mirror) = plt.subplots(
         1, 4, figsize=(DBL_W, DBL_W * 0.30), width_ratios=[1.1, 1.1, 1.0, 1.0]
     )
@@ -150,10 +159,11 @@ def main(
     fig.legend(handles, labels, loc="lower center", ncol=len(labels), fontsize=6.5, frameon=False)
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    basename = f"{name}{suffix}"
     for ext in ("pdf", "png"):
-        fig.savefig(out_dir / f"{name}.{ext}")
+        fig.savefig(out_dir / f"{basename}.{ext}")
     plt.close(fig)
-    print(f"saved {name}.{{pdf,png}} to {out_dir}")
+    print(f"saved {basename}.{{pdf,png}} to {out_dir}")
 
 
 if __name__ == "__main__":

@@ -13,7 +13,11 @@ decline to predict (CasaNovo's min-peaks filter, RNovA's FDR gate).
 Pale bars behind both panels are the labelled-spectrum population of each bin, so a swing on a thin bin
 cannot be mistaken for a swing that matters.
 
+``--deleaked`` renders the same panels on the train/test-deleaked ground truth: the peptides absent from
+every training-sequence list, i.e. the only subset on which "de novo" means inferred rather than recalled.
+
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall
+    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall --deleaked
 """
 
 import os
@@ -25,6 +29,7 @@ import pandas as pd
 import typer
 
 from experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror import top_allele_mirror
+from experiments.immunopeptidomics.shared.deleak import variant
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo
 from experiments.immunopeptidomics.shared.motifs import cores_to_heights
 from experiments.immunopeptidomics.shared.panel_style import (
@@ -41,8 +46,6 @@ from experiments.immunopeptidomics.shared.panel_style import (
 )
 from experiments.immunopeptidomics.shared.search_recovery import draw_recovery, load_recovery
 
-IMMUNO = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
-BENCH = f"{IMMUNO}/external_bench/pxd6939"
 LEN_ORDER = ["<=12", "13-15", "16-18", "19-21", "22-25", ">25"]
 
 MODEL_KEYS = ["alphanovo", "instanovoplus", "casanovo", "modanovo", "primenovo", "rnova"]
@@ -50,13 +53,15 @@ MODEL_KEYS = ["alphanovo", "instanovoplus", "casanovo", "modanovo", "primenovo",
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def _load(model_key: str) -> pd.DataFrame | None:
+def _load(model_key: str, eval_dir: str) -> pd.DataFrame | None:
     """Per-length eval table for one model, with peptide precision derived from recall and coverage.
 
     Parameters
     ----------
     model_key : str
         Model key, e.g. ``"alphanovo"``.
+    eval_dir : str
+        Directory holding the ``eval_{model}_per_length.csv`` tables of the selected variant.
 
     Returns
     -------
@@ -64,7 +69,7 @@ def _load(model_key: str) -> pd.DataFrame | None:
         Table ordered by length bin with an added ``peptide_precision`` column, or ``None`` when the
         model has no eval table on disk.
     """
-    path = f"{BENCH}/eval_{model_key}_per_length.csv"
+    path = f"{eval_dir}/eval_{model_key}_per_length.csv"
     if not os.path.exists(path):
         return None
     d = pd.read_csv(path)
@@ -97,13 +102,17 @@ def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title:
 def main(
     out_dir: Path = typer.Option(PANELS_DIR, "--out-dir", help="Directory for the rendered figure."),
     name: str = typer.Option("pxd6939_hla2_length_recall", "--name", help="Output basename."),
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
 ) -> None:
     """Render the HLA-II recall + precision + search-recovery + motif-mirror figure."""
     apply_panel_style()
-    frames = {k: d for k in MODEL_KEYS if (d := _load(k)) is not None}
+    gt_parquet, eval_dir, suffix = variant("hla2_pxd6939", deleaked=deleaked)
+    out_name = f"{name}{suffix}"
+    frames = {k: d for k in MODEL_KEYS if (d := _load(k, eval_dir)) is not None}
     if not frames:
-        raise FileNotFoundError(f"no eval_*_per_length.csv under {BENCH}")
-    allele, up, down = top_allele_mirror()
+        raise FileNotFoundError(f"no eval_*_per_length.csv under {eval_dir}")
+    allele, up, down = top_allele_mirror(gt_parquet)
 
     fig, (ax_rec, ax_prec, ax_se, ax_mirror) = plt.subplots(
         1, 4, figsize=(DBL_W, DBL_W * 0.30), width_ratios=[1.15, 1.15, 1.0, 1.05]
@@ -111,7 +120,7 @@ def main(
     counts = pd.concat(frames.values()).groupby("len_bin", observed=True)["n_labeled"].max()
     _draw(ax_rec, frames, "peptide_exact_recall", "Peptide exact recall", counts)
     _draw(ax_prec, frames, "peptide_precision", "Peptide precision", counts)
-    draw_recovery(ax_se, load_recovery(BENCH, MODEL_KEYS))
+    draw_recovery(ax_se, load_recovery(eval_dir, MODEL_KEYS))
     # Bits ceiling from the data, as in the class-I figure.
     peak = max(float(cores_to_heights(side)[0].sum(axis=1).max()) for side in (up, down) if side)
     stats = draw_mirror_logo(ax_mirror, up, down, open_groove=True, ylim=np.ceil(peak * 2) / 2, tick_fs=6.5)
@@ -142,9 +151,9 @@ def main(
 
     out_dir.mkdir(parents=True, exist_ok=True)
     for ext in ("pdf", "png"):
-        fig.savefig(out_dir / f"{name}.{ext}")
+        fig.savefig(out_dir / f"{out_name}.{ext}")
     plt.close(fig)
-    print(f"saved {name}.{{pdf,png}} to {out_dir} (mirror: {allele})")
+    print(f"saved {out_name}.{{pdf,png}} to {out_dir} (mirror: {allele})")
 
 
 if __name__ == "__main__":

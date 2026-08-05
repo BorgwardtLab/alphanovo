@@ -13,6 +13,13 @@ append K/R), so the aggregate K/R excess is driven mostly by tryptic-trained mod
 *solving* the K/R-ending ligands (their correct-prediction subset is K/R-enriched).
 
 Plain matplotlib data figure (default theme, not restyled). Login-node; no licensed tools.
+
+``--deleaked`` restricts the labelled spectra to the train/test-deleaked ground truth: the peptides absent
+from every training-sequence list, i.e. the only subset on which "de novo" means inferred rather than
+recalled. The terminal-residue distributions are then read off the same models on that subset.
+
+    uv run python -m experiments.immunopeptidomics.hla_2.make_terminal_bias_figure
+    uv run python -m experiments.immunopeptidomics.hla_2.make_terminal_bias_figure --deleaked
 """
 
 import glob
@@ -24,9 +31,11 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import typer
+
+from experiments.immunopeptidomics.shared.deleak import variant
 
 IMMUNO = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
-GT_PATH = f"{IMMUNO}/monoallelic_bench/captan_gt.parquet"
 ALPHANOVO_DIR = f"{IMMUNO}/monoallelic_bench/predictions/captan"
 EXT_DIR = f"{IMMUNO}/external_bench/captan/predictions"
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/captan"
@@ -81,9 +90,18 @@ def load_model(key: str) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True) if frames else pd.DataFrame(columns=["rawbase", "scan", "pep"])
 
 
-def main() -> None:  # noqa: PLR0915
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+@app.command()
+def main(  # noqa: PLR0915
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
+) -> None:
+    """Render the CAPTAn terminal-residue panels for one ground-truth variant."""
     os.makedirs(OUTDIR, exist_ok=True)
-    gt = pd.read_parquet(GT_PATH, columns=["rawbase", "scan", "peptide_unmod"])
+    gt_parquet, _, suffix = variant("hla2_captan", deleaked=deleaked)
+    gt = pd.read_parquet(gt_parquet, columns=["rawbase", "scan", "peptide_unmod"])
     gt = gt.drop_duplicates(["rawbase", "scan"])
     gt["gt_il"] = il(gt["peptide_unmod"])
 
@@ -174,15 +192,15 @@ def main() -> None:  # noqa: PLR0915
     for i in range(len(model_labels)):
         ax_kr.text(kr_w[i] + 0.01, i + 0.2, f"{kr_w[i]:.2f}", va="center", fontsize=8)
 
-    fig.savefig(f"{OUTDIR}/panel_captan_terminal_bias.png", dpi=200, bbox_inches="tight")
-    fig.savefig(f"{OUTDIR}/panel_captan_terminal_bias.pdf", bbox_inches="tight")
+    fig.savefig(f"{OUTDIR}/panel_captan_terminal_bias{suffix}.png", dpi=200, bbox_inches="tight")
+    fig.savefig(f"{OUTDIR}/panel_captan_terminal_bias{suffix}.pdf", bbox_inches="tight")
     plt.close(fig)
 
     table = pd.DataFrame({lbl: cfreqs[lbl].reindex(AA) for lbl in labels}).T
     table.insert(0, "C_KR", [cfreqs[lbl][["K", "R"]].sum() for lbl in labels])
-    table.to_csv(f"{OUTDIR}/captan_terminal_freqs.csv")
-    print("\nsaved panel_captan_terminal_bias.{png,pdf} + captan_terminal_freqs.csv to", OUTDIR)
+    table.to_csv(f"{OUTDIR}/captan_terminal_freqs{suffix}.csv")
+    print(f"\nsaved panel_captan_terminal_bias{suffix}.{{png,pdf}} + captan_terminal_freqs{suffix}.csv to {OUTDIR}")
 
 
 if __name__ == "__main__":
-    main()
+    app()

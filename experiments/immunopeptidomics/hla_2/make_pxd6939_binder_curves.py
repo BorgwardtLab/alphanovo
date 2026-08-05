@@ -9,6 +9,13 @@ HLA-I panels); this figure instead shows, across the de novo models:
     recall), aa (GT AA recall), with the decoy %bind as a null floor.
 
 Plain matplotlib data figure (default theme). Runs on the login node.
+
+``--deleaked`` redraws it on the train/test-deleaked ground truth: the peptides absent from every
+training-sequence list, i.e. the only subset on which "de novo" means inferred rather than recalled. Only
+the recall-side numbers move; %bind is a property of the predictions, not of the ground-truth denominator.
+
+    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_binder_curves
+    uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_binder_curves --deleaked
 """
 
 import os
@@ -19,10 +26,11 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import typer
 
 from alphanovo.utils.figures.config import MODEL_MARKER_COLOR, MODEL_MARKERS, apply_style
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
 
-EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench/pxd6939"
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/pxd6939"
 
 # (key, label, colour) -- colour encodes model here since there are no amino-acid logos to clash with.
@@ -41,10 +49,12 @@ MARKER = {
     "primenovo": "PiPrimeNovo",
 }
 
+app = typer.Typer(add_completion=False, help=__doc__)
 
-def weighted_binder(key: str) -> tuple[float, float]:
+
+def weighted_binder(key: str, binder_dir: str) -> tuple[float, float]:
     """Novel-prediction %bind (NetMHCIIpan) and decoy floor, weighted across samples by novel count."""
-    b = pd.read_csv(f"{EXT}/binder_{key}.csv")
+    b = pd.read_csv(f"{binder_dir}/binder_{key}.csv")
     w = b["n_novel"].to_numpy(dtype=float)
     wsum = w.sum()
     bind = float(np.average(b["nmii_DNnovel_le5"], weights=w)) if wsum else np.nan
@@ -52,12 +62,23 @@ def weighted_binder(key: str) -> tuple[float, float]:
     return bind, decoy
 
 
-def overall(key: str) -> tuple[float, float]:
-    o = pd.read_csv(f"{EXT}/eval_{key}_overall.csv").iloc[0]
+def overall(key: str, eval_dir: str) -> tuple[float, float]:
+    """Peptide-exact and amino-acid recall for one model, read from its overall eval table."""
+    o = pd.read_csv(f"{eval_dir}/eval_{key}_overall.csv").iloc[0]
     return float(o["peptide_exact_recall"]), float(o["aa_recall"])
 
 
-def main() -> None:
+@app.command()
+def main(
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
+) -> None:
+    """Render the recall-vs-coverage curves beside the per-model production and recovery table."""
+    _, eval_dir, suffix = variant("hla2_pxd6939", deleaked=deleaked)
+    # %bind counts how many of a model's novel predictions NetMHCIIpan calls binders: a property of the
+    # predictions, not of the ground-truth denominator, so the binder tables stay on the full benchmark.
+    binder_dir = BENCHMARKS["hla2_pxd6939"].eval_dir
+    out_name = f"pxd6939_binder_curves{suffix}"
     os.makedirs(OUTDIR, exist_ok=True)
     apply_style()
     # The shared stylesheet targets large figures (22pt labels); shrink for this compact panel.
@@ -74,7 +95,7 @@ def main() -> None:
 
     decoys = []
     for key, label, colour in MODELS:
-        cpath = f"{EXT}/eval_{key}_curve.csv"
+        cpath = f"{eval_dir}/eval_{key}_curve.csv"
         if not os.path.exists(cpath):
             continue
         c = pd.read_csv(cpath)
@@ -97,10 +118,10 @@ def main() -> None:
 
     rows = []
     for key, label, _ in MODELS:
-        if not os.path.exists(f"{EXT}/eval_{key}_overall.csv"):
+        if not os.path.exists(f"{eval_dir}/eval_{key}_overall.csv"):
             continue
-        bind, decoy = weighted_binder(key)
-        rec, aa = overall(key)
+        bind, decoy = weighted_binder(key, binder_dir)
+        rec, aa = overall(key, eval_dir)
         rows.append((key, label, bind, rec, aa))
         decoys.append(decoy)
     binds = np.array([r[2] for r in rows])
@@ -141,10 +162,10 @@ def main() -> None:
 
     fig.tight_layout(pad=0.6)
     for ext in ("pdf", "png"):
-        fig.savefig(f"{OUTDIR}/pxd6939_binder_curves.{ext}", dpi=300, bbox_inches="tight")
+        fig.savefig(f"{OUTDIR}/{out_name}.{ext}", dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"saved pxd6939_binder_curves.{{pdf,png}} to {OUTDIR}")
+    print(f"saved {out_name}.{{pdf,png}} to {OUTDIR}")
 
 
 if __name__ == "__main__":
-    main()
+    app()

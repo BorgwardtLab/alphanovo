@@ -10,7 +10,16 @@
       aa    = ground-truth AA recall.
 %bind comes from binder_recovery_<model>.csv (NetMHCIIpan); rec/aa from eval_<model>_per_allele.csv.
 
+``--deleaked`` renders the same grid on the train/test-deleaked ground truth: recall over the peptides
+absent from every training-sequence list, i.e. the only subset on which "de novo" means inferred rather
+than recalled. Only the rec/aa columns move. %bind scores the models' own predictions with NetMHCIIpan,
+does not depend on the ground-truth denominator and is not recomputed per variant, so the deleaked panel
+carries the full-ground-truth %bind column and it must not be read as a deleaked binder fraction.
+
 Plain matplotlib data figure (default theme, not restyled). Run on SLURM.
+
+    uv run python -m experiments.immunopeptidomics.hla_2.make_logo_binder_recovery
+    uv run python -m experiments.immunopeptidomics.hla_2.make_logo_binder_recovery --deleaked
 """
 
 import os
@@ -22,7 +31,10 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import typer
 from matplotlib.patches import Patch, Rectangle
+
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, IMMUNO, variant
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "shared"))
@@ -31,8 +43,6 @@ from binder_validation import to_mix_allele  # noqa: E402
 from logo import plot_logo  # noqa: E402
 from motifs import AMINO_ACIDS  # noqa: E402
 
-IMMUNO = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics"
-EXT = f"{IMMUNO}/external_bench/captan"
 PWMDEF = f"{IMMUNO}/mixmhc2pred_2.0/release/PWMdef"
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/captan"
 
@@ -75,11 +85,28 @@ def pretty(mix_allele: str) -> str:
     return f"{fmt(a)} / {fmt(b)}"
 
 
-def load_metrics() -> dict[str, pd.DataFrame]:
+def load_metrics(eval_dir: str) -> dict[str, pd.DataFrame]:
+    """Per-allele binder and recall metrics per model, joined on the allele tag.
+
+    Parameters
+    ----------
+    eval_dir : str
+        Eval-table directory of the selected ground-truth variant, holding ``eval_{model}_per_allele.csv``.
+
+    Returns
+    -------
+    dict[str, pd.DataFrame]
+        Model key -> allele-indexed frame with the NetMHCIIpan binder columns and ``n_labeled``,
+        ``peptide_exact_recall``, ``aa_recall``.
+    """
+    # binder_recovery_*.csv scores each model's own predictions with NetMHCIIpan, so it does not depend on
+    # the ground-truth denominator and exists only next to the full-ground-truth tables; the deleaked
+    # variant reuses it verbatim and moves the rec/aa columns alone.
+    binder_dir = BENCHMARKS["hla2_captan"].eval_dir
     out = {}
     for mkey, _, _ in MODELS:
-        binder = pd.read_csv(f"{EXT}/binder_recovery_{mkey}.csv").set_index("allele")
-        evl = pd.read_csv(f"{EXT}/eval_{mkey}_per_allele.csv").set_index("allele")
+        binder = pd.read_csv(f"{binder_dir}/binder_recovery_{mkey}.csv").set_index("allele")
+        evl = pd.read_csv(f"{eval_dir}/eval_{mkey}_per_allele.csv").set_index("allele")
         out[mkey] = binder.join(evl[["n_labeled", "peptide_exact_recall", "aa_recall"]], how="outer")
     return out
 
@@ -134,9 +161,18 @@ def plot_table(ax: plt.Axes, tag: str, metrics: dict[str, pd.DataFrame]) -> None
         ax.text(xc["aa"], ys[i], f"{m['aa_recall']:.0%}", ha="center", fontsize=6.5)
 
 
-def main() -> None:
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+@app.command()
+def main(
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
+) -> None:
+    """Render the CAPTAn logo + binder-recovery grid for one ground-truth variant."""
     os.makedirs(OUTDIR, exist_ok=True)
-    metrics = load_metrics()
+    _, eval_dir, suffix = variant("hla2_captan", deleaked=deleaked)
+    metrics = load_metrics(eval_dir)
     subset = choose_subset(metrics)
     print("subset alleles:", subset)
 
@@ -167,14 +203,17 @@ def main() -> None:
         fontsize=12,
         fontweight="bold",
     )
-    fig.savefig(f"{OUTDIR}/panel_captan_logo_binder_recovery.png", dpi=200, bbox_inches="tight")
-    fig.savefig(f"{OUTDIR}/panel_captan_logo_binder_recovery.pdf", bbox_inches="tight")
+    fig.savefig(f"{OUTDIR}/panel_captan_logo_binder_recovery{suffix}.png", dpi=200, bbox_inches="tight")
+    fig.savefig(f"{OUTDIR}/panel_captan_logo_binder_recovery{suffix}.pdf", bbox_inches="tight")
     plt.close(fig)
 
     full = pd.concat([m.assign(model=k) for k, m in metrics.items()]).reset_index().rename(columns={"index": "allele"})
-    full.to_csv(f"{OUTDIR}/captan_binder_recovery_full.csv", index=False)
-    print("saved panel_captan_logo_binder_recovery.{png,pdf} + captan_binder_recovery_full.csv to", OUTDIR)
+    full.to_csv(f"{OUTDIR}/captan_binder_recovery_full{suffix}.csv", index=False)
+    print(
+        f"saved panel_captan_logo_binder_recovery{suffix}.{{png,pdf}} + "
+        f"captan_binder_recovery_full{suffix}.csv to {OUTDIR}"
+    )
 
 
 if __name__ == "__main__":
-    main()
+    app()

@@ -12,8 +12,13 @@ overlaps rather than partitions, so facets are not disjoint and their population
 dataset. Because attribution is defined on the ground truth rather than on model output, every model is
 scored against the same per-allele spectrum population.
 
+``--deleaked`` resolves the same facets on the train/test-deleaked ground truth, which keeps only GT peptides
+absent from every training-sequence list: the only subset on which "de novo" means inferred rather than
+recalled. The output basename gains a ``_deleaked`` suffix.
+
     uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_gt_allele_binders merge
     uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_allele_length_recall
+    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_allele_length_recall --deleaked
 """
 
 from pathlib import Path
@@ -28,13 +33,10 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, stylize
 from experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_logo_binder_counts import DEFAULT_ALLELES, REF_DIR, _hla
 from experiments.immunopeptidomics.hla_1.materialize_hla1_gt_allele_binders import sample_alleles
-from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import (
-    GT_ALLELE_BINDERS,
-    GT_PARQUET,
-    MODEL_PRED_DIRS,
-)
+from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import GT_ALLELE_BINDERS, MODEL_PRED_DIRS
 from experiments.immunopeptidomics.hla_1.reference_binder_counts_data import reference_information_matrix
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
+from experiments.immunopeptidomics.shared.deleak import variant
 from experiments.immunopeptidomics.shared.logo import plot_logo
 from experiments.immunopeptidomics.shared.motifs import label_il_as_leucine
 from experiments.immunopeptidomics.shared.panel_style import (
@@ -121,16 +123,23 @@ def draw_reference_logo(ax: plt.Axes, info: pd.DataFrame, ylim: float, title: st
     ax.tick_params(bottom=False)
 
 
-def load_attribution(facets: list[str]) -> tuple[pd.DataFrame, dict[str, list[str]], pd.DataFrame]:
+def load_attribution(facets: list[str], gt: str) -> tuple[pd.DataFrame, dict[str, list[str]], pd.DataFrame]:
     """Labelled spectra, sample genotypes and the per-allele binder membership the facets need.
+
+    Parameters
+    ----------
+    facets : list[str]
+        Alleles that must have binder membership.
+    gt : str
+        Ground-truth parquet the labelled spectra and the sample genotypes come from, full or deleaked.
 
     Raises
     ------
     ValueError
         If any requested allele has no membership rows, rather than silently drawing an empty facet.
     """
-    lab = ds.load_labels(GT_PARQUET)
-    sample_hla = sample_alleles(pd.read_parquet(GT_PARQUET, columns=["sample", "hla"]).drop_duplicates())
+    lab = ds.load_labels(gt)
+    sample_hla = sample_alleles(pd.read_parquet(gt, columns=["sample", "hla"]).drop_duplicates())
     binders = pd.read_parquet(GT_ALLELE_BINDERS)
     missing = [a for a in facets if a not in set(binders["allele"])]
     if missing:
@@ -160,7 +169,7 @@ def facet_rows(facets: list[str], layout: str, max_cols: int) -> list[list[str]]
 
 
 @app.command()
-def main(  # noqa: PLR0913
+def main(  # noqa: PLR0913, PLR0915
     alleles: str = typer.Option(DEFAULT_ALLELES, "--alleles", help="Comma-separated alleles, one facet each."),
     metric: str = typer.Option("recall", "--metric", help="'recall' or 'precision'."),
     lengths: str = typer.Option("8,9,10,11", "--lengths", help="Comma-separated exact peptide lengths."),
@@ -173,14 +182,24 @@ def main(  # noqa: PLR0913
     layout: str = typer.Option(
         "locus", "--layout", help="'locus' stacks A/B/C in their own rows; 'compact' packs a near-square grid."
     ),
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
 ) -> None:
     """Render the per-allele facet grid of length-resolved recall or precision."""
     if metric not in METRIC_LABEL:
         raise ValueError(f"metric must be one of {sorted(METRIC_LABEL)}, got {metric!r}")
     want = [int(x) for x in lengths.split(",") if x.strip()]
-    facets = [a.strip() for a in alleles.split(",") if a.strip()]
+    gt, _, suffix = variant("hla1_pxd6939", deleaked=deleaked)
+    # `ALL` follows the ground truth's own genotypes, so the facet count tracks the data instead of a
+    # hard-coded list; it is the same spelling the motif-mirror grids accept.
+    if alleles.strip().upper() == "ALL":
+        facets = sorted(
+            {a for row in pd.read_parquet(gt, columns=["hla"])["hla"].unique() for a in row.split(";") if a}
+        )
+    else:
+        facets = [a.strip() for a in alleles.split(",") if a.strip()]
 
-    lab, sample_hla, binders = load_attribution(facets)
+    lab, sample_hla, binders = load_attribution(facets, gt)
     spectra = {key: ds.scored_spectra(ds.load_top_beam(d), lab) for key, d in MODEL_PRED_DIRS.items()}
 
     # Publication geometry: the figure is authored at the Springer text measure and each facet is split in
@@ -263,7 +282,7 @@ def main(  # noqa: PLR0913
     )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    basename = name or f"pxd6939_hla1_allele_length_{metric}"
+    basename = (name or f"pxd6939_hla1_allele_length_{metric}") + suffix
     for ext in ("pdf", "png"):
         fig.savefig(out_dir / f"{basename}.{ext}", dpi=plot_settings.resolution["dpi"])
     plt.close(fig)

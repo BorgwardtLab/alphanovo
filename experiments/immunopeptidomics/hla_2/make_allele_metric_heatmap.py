@@ -8,6 +8,14 @@ labeled-spectrum count; columns are the six de novo models; cell colour is the m
 the best model per allele is boxed.
 
 Reads the same per-allele CSVs as make_logo_binder_recovery. Pure plotting; runs on the login node.
+
+``--deleaked`` renders the same heatmaps on the train/test-deleaked ground truth: recall over the
+peptides absent from every training-sequence list, i.e. the only subset on which "de novo" means inferred
+rather than recalled. Only the rec and aa panels move; %bind scores the models' own predictions with
+NetMHCIIpan, does not depend on the ground-truth denominator and is reused from the full-GT tables.
+
+    uv run python -m experiments.immunopeptidomics.hla_2.make_allele_metric_heatmap
+    uv run python -m experiments.immunopeptidomics.hla_2.make_allele_metric_heatmap --deleaked
 """
 
 import os
@@ -18,10 +26,12 @@ import matplotlib as mpl
 mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
+import typer
 from matplotlib.colors import to_rgb
 from matplotlib.patches import Rectangle
 
 from alphanovo.utils.figures.config import apply_style
+from experiments.immunopeptidomics.shared.deleak import variant
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "shared"))
@@ -69,10 +79,19 @@ def value_cube(metrics: dict, order: list[str], model_keys: list[str], col: str)
     return m
 
 
-def main() -> None:
+app = typer.Typer(add_completion=False, help=__doc__)
+
+
+@app.command()
+def main(
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
+) -> None:
+    """Render the CAPTAn per-allele metric heatmaps for one ground-truth variant."""
     os.makedirs(OUTDIR, exist_ok=True)
     apply_style()
-    metrics = load_metrics()
+    _, eval_dir, suffix = variant("hla2_captan", deleaked=deleaked)
+    metrics = load_metrics(eval_dir)
     order = order_alleles(metrics)
     model_keys = [mk for mk, _, _ in MODELS]
     model_labels = [lbl for _, lbl, _ in MODELS]
@@ -132,11 +151,11 @@ def main() -> None:
         fontweight="bold",
     )
     for fmt in ("png", "pdf"):
-        out = f"{OUTDIR}/panel_captan_allele_metrics.{fmt}"
+        out = f"{OUTDIR}/panel_captan_allele_metrics{suffix}.{fmt}"
         fig.savefig(out, dpi=200 if fmt == "png" else None, bbox_inches="tight", pad_inches=0.1)
     plt.close(fig)
-    print(f"saved panel_captan_allele_metrics.{{png,pdf}} ({n_all} alleles x {n_mod} models) to {OUTDIR}")
+    print(f"saved panel_captan_allele_metrics{suffix}.{{png,pdf}} ({n_all} alleles x {n_mod} models) to {OUTDIR}")
 
 
 if __name__ == "__main__":
-    main()
+    app()

@@ -16,9 +16,14 @@ one's; both are reported per facet.
 Both sides are I/L-merged (``eval.il``, I->L) because the masses are indistinguishable, so an I/L difference
 would be a spurious motif difference.
 
+``--deleaked`` renders the same mirror on the train/test-deleaked ground truth, which keeps only GT peptides
+absent from every training-sequence list: the only subset on which "de novo" means inferred rather than
+recalled. Output basenames gain a ``_deleaked`` suffix.
+
     uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror
     uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror --alleles ALL \\
         --name pxd6939_hla1_motif_mirror_all35
+    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mirror --deleaked
 """
 
 from pathlib import Path
@@ -39,6 +44,7 @@ from experiments.immunopeptidomics.hla_1.pxd6939_hla1_paths import (
     MODEL_PRED_DIRS,
 )
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
+from experiments.immunopeptidomics.shared.deleak import variant
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo
 from experiments.immunopeptidomics.shared.motifs import cores_to_heights
 from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, PANELS_DIR, apply_panel_style
@@ -86,10 +92,16 @@ def mirror_sequences(
     )
 
 
-def load_inputs() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, list[str]]]:
-    """Labelled spectra, de novo predictions, per-allele binder membership and sample genotypes."""
-    lab = ds.load_labels(GT_PARQUET)
-    genotypes = sample_alleles(pd.read_parquet(GT_PARQUET, columns=["sample", "hla"]).drop_duplicates())
+def load_inputs(gt: str) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, dict[str, list[str]]]:
+    """Labelled spectra, de novo predictions, per-allele binder membership and sample genotypes.
+
+    Parameters
+    ----------
+    gt : str
+        Ground-truth parquet the labelled spectra and the sample genotypes come from, full or deleaked.
+    """
+    lab = ds.load_labels(gt)
+    genotypes = sample_alleles(pd.read_parquet(gt, columns=["sample", "hla"]).drop_duplicates())
     return lab, ds.load_top_beam(MODEL_PRED_DIRS[DENOVO]), pd.read_parquet(GT_ALLELE_BINDERS), genotypes
 
 
@@ -107,13 +119,18 @@ def best_powered_allele(
     return best
 
 
-def top_allele_mirror() -> tuple[str, list[str], list[str]]:
+def top_allele_mirror(gt: str = GT_PARQUET) -> tuple[str, list[str], list[str]]:
     """``(allele, search_recovered, de_novo)`` for the best-powered allele, for use as a single panel.
 
     The composite length figure shows this as its motif panel; the standalone script here renders the same
     thing plus the full per-allele grid.
+
+    Parameters
+    ----------
+    gt : str
+        Ground-truth parquet to draw the search side from; defaults to the full one.
     """
-    lab, preds, binders, genotypes = load_inputs()
+    lab, preds, binders, genotypes = load_inputs(gt)
     allele = best_powered_allele(lab, binders, genotypes, sorted(set(binders["allele"])))
     up, down = mirror_sequences(lab, preds, binders, allele, genotypes)
     return allele, up, down
@@ -129,10 +146,13 @@ def main(  # noqa: PLR0913
     width_preset: str = typer.Option("0.5", "--width-preset", help="Fraction of the 372 pt text measure."),
     width_in: float = typer.Option(0.0, "--width-in", help="Explicit width in inches; overrides the preset."),
     layout: str = typer.Option("locus", "--layout", help="'locus' stacks A/B/C per row; 'compact' packs square."),
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
 ) -> None:
     """Render the search-recovered vs de novo motif mirror, one facet per allele."""
     apply_panel_style()
-    lab, preds, binders, genotypes = load_inputs()
+    gt, _, suffix = variant("hla1_pxd6939", deleaked=deleaked)
+    lab, preds, binders, genotypes = load_inputs(gt)
 
     available = sorted(set(binders["allele"]))
     if alleles.strip().upper() == "ALL":
@@ -189,10 +209,11 @@ def main(  # noqa: PLR0913
     fig.supxlabel("peptide position", fontsize=plot_settings.axes["label_size"])
 
     out_dir.mkdir(parents=True, exist_ok=True)
+    basename = f"{name}{suffix}"
     for ext in ("pdf", "png"):
-        fig.savefig(out_dir / f"{name}.{ext}", dpi=plot_settings.resolution["dpi"])
+        fig.savefig(out_dir / f"{basename}.{ext}", dpi=plot_settings.resolution["dpi"])
     plt.close(fig)
-    print(f"saved {name}.{{pdf,png}} to {out_dir} ({len(facets)} alleles, {fig_w:.2f}x{fig_h:.2f} in)")
+    print(f"saved {basename}.{{pdf,png}} to {out_dir} ({len(facets)} alleles, {fig_w:.2f}x{fig_h:.2f} in)")
 
 
 if __name__ == "__main__":

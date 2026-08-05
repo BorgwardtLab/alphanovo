@@ -5,6 +5,15 @@ confidence coverage (eval_<model>_curve.csv). Right: per-model table -- %bind (f
 unique GT-labeled-spectrum predictions that NetMHCpan-4.2 calls binders, best %Rank_EL<=2 over the
 sample's HLA-A/B/C; weighted across samples by scored count, from binder_<model>.csv), rec (GT peptide
 exact recall), aa (GT AA recall). Plain matplotlib data figure. Login-node.
+
+``--deleaked`` renders on the train/test-deleaked ground truth, whose eval tables cover only GT peptides
+absent from every training-sequence list: the only subset on which "de novo" means inferred rather than
+recalled. Both eval tables and the output basename follow the selected variant; ``binder_<model>.csv`` never
+does, because a de novo binder fraction is a property of the model's own predictions and has no ground-truth
+denominator.
+
+    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_figure
+    uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_figure --deleaked
 """
 
 import os
@@ -15,10 +24,11 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import typer
 
 from alphanovo.utils.figures.config import MODEL_MARKER_COLOR, MODEL_MARKERS, apply_style
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
 
-BENCH = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench"
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_1/pxd6939_hla1"
 
 MODELS = [
@@ -38,19 +48,45 @@ MARKER = {
     "rnova": "RNovA",
 }
 
+app = typer.Typer(add_completion=False, help=__doc__)
+
 
 def pct_bind(key: str) -> float:
-    b = pd.read_csv(f"{BENCH}/binder_{key}.csv")
+    """Sample-weighted fraction of one model's unique GT-labelled predictions NetMHCpan-4.2 calls binders.
+
+    Parameters
+    ----------
+    key : str
+        Model key.
+    """
+    # A de novo binder fraction is computed on the model's own predictions and carries no ground-truth
+    # denominator, so deleaking the GT cannot move it: always the full bench directory, never the variant.
+    b = pd.read_csv(f"{BENCHMARKS['hla1_pxd6939'].eval_dir}/binder_{key}.csv")
     w = b["n_scored"].to_numpy(dtype=float)
     return float(np.average(b["frac_bind"], weights=w)) if w.sum() else np.nan
 
 
-def overall(key: str) -> tuple[float, float]:
-    o = pd.read_csv(f"{BENCH}/eval_{key}_overall.csv").iloc[0]
+def overall(key: str, eval_dir: str) -> tuple[float, float]:
+    """``(peptide exact recall, AA recall)`` of one model, from its overall eval table.
+
+    Parameters
+    ----------
+    key : str
+        Model key.
+    eval_dir : str
+        Directory holding ``eval_{key}_overall.csv`` for the selected ground-truth variant.
+    """
+    o = pd.read_csv(f"{eval_dir}/eval_{key}_overall.csv").iloc[0]
     return float(o["peptide_exact_recall"]), float(o["aa_recall"])
 
 
-def main() -> None:
+@app.command()
+def main(
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
+) -> None:
+    """Render the recall-vs-coverage curves and the per-model binder production and recovery table."""
+    _, eval_dir, suffix = variant("hla1_pxd6939", deleaked=deleaked)
     os.makedirs(OUTDIR, exist_ok=True)
     apply_style()
     plt.rcParams.update(
@@ -65,7 +101,7 @@ def main() -> None:
     fig, (ax_c, ax_t) = plt.subplots(1, 2, figsize=(8.2, 3.4), gridspec_kw={"width_ratios": [1.35, 1.0]})
 
     for key, label, colour in MODELS:
-        cp = f"{BENCH}/eval_{key}_curve.csv"
+        cp = f"{eval_dir}/eval_{key}_curve.csv"
         if os.path.exists(cp):
             c = pd.read_csv(cp)
             ax_c.plot(c["coverage"], c["pep_recall"], color=colour, lw=1.6, label=label)
@@ -87,8 +123,8 @@ def main() -> None:
 
     rows = []
     for key, label, _ in MODELS:
-        if os.path.exists(f"{BENCH}/eval_{key}_overall.csv"):
-            rec, aa = overall(key)
+        if os.path.exists(f"{eval_dir}/eval_{key}_overall.csv"):
+            rec, aa = overall(key, eval_dir)
             rows.append((key, label, pct_bind(key), rec, aa))
     binds = np.array([r[2] for r in rows])
     recs = np.array([r[3] for r in rows])
@@ -122,11 +158,12 @@ def main() -> None:
     )
 
     fig.tight_layout(pad=0.6)
+    basename = f"pxd6939_hla1_binder_curves{suffix}"
     for ext in ("pdf", "png"):
-        fig.savefig(f"{OUTDIR}/pxd6939_hla1_binder_curves.{ext}", dpi=300, bbox_inches="tight")
+        fig.savefig(f"{OUTDIR}/{basename}.{ext}", dpi=300, bbox_inches="tight")
     plt.close(fig)
-    print(f"saved pxd6939_hla1_binder_curves.{{pdf,png}} to {OUTDIR}")
+    print(f"saved {basename}.{{pdf,png}} to {OUTDIR}")
 
 
 if __name__ == "__main__":
-    main()
+    app()

@@ -1,9 +1,18 @@
 """Multi-model HLA-II benchmark panels: AlphaNovo vs InstaNovo vs InstaNovo+ vs Casanovo.
 
-Reads the per-(dataset, model) eval outputs written by finalize.sbatch (eval_model.py) under
-external_bench/<dataset>/: {model}_overall.csv, _per_length.csv, _curve.csv. Produces distinct
+Reads the per-(dataset, model) eval outputs written by finalize.sbatch (eval_model.py) under the
+benchmark's eval directory: eval_{model}_overall.csv, _per_length.csv, _curve.csv. Produces distinct
 standalone panels (matplotlib default theme — data figure, not restyled). Regeneratable: plots
 whatever datasets/models exist so far.
+
+``--deleaked`` renders the same panels on the train/test-deleaked ground truth: recall over the peptides
+absent from every training-sequence list, i.e. the only subset on which "de novo" means inferred rather
+than recalled. The binder panel is de novo-side (what fraction of a model's confident *novel* predictions
+MixMHC2pred calls binders); it does not depend on the ground-truth denominator and is not recomputed per
+variant, so only the full-ground-truth run renders it.
+
+    uv run python -m experiments.immunopeptidomics.hla_2.make_model_figure
+    uv run python -m experiments.immunopeptidomics.hla_2.make_model_figure --deleaked
 """
 
 import os
@@ -14,12 +23,14 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import typer
 from matplotlib.figure import Figure
 
-EXT = "/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench"
+from experiments.immunopeptidomics.shared.deleak import variant
+
 OUTDIR = "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures/hla_2/cross_dataset"
 
-DATASETS = [("captan", "CAPTAn"), ("pxd6939", "PXD006939"), ("abelin", "Abelin")]
+DATASETS = [("hla2_captan", "CAPTAn"), ("hla2_pxd6939", "PXD006939"), ("hla2_abelin", "Abelin")]
 MODELS = [
     ("alphanovo", "AlphaNovo", "#1f77b4"),
     ("instanovoplus", "InstaNovo+", "#2ca02c"),
@@ -30,19 +41,24 @@ MODELS = [
     ("rnova", "RNovA", "#8c564b"),  # PXD006939 only (FDR-filtered, heavy pipeline)
 ]
 
+app = typer.Typer(add_completion=False, help=__doc__)
 
-def overall(dkey: str, mkey: str) -> pd.Series | None:
-    p = f"{EXT}/{dkey}/eval_{mkey}_overall.csv"
+
+def overall(eval_dir: str, mkey: str) -> pd.Series | None:
+    """Overall eval row for one model in one variant's eval directory, or None when absent."""
+    p = f"{eval_dir}/eval_{mkey}_overall.csv"
     return pd.read_csv(p).iloc[0] if os.path.exists(p) else None
 
 
-def curve(dkey: str, mkey: str) -> pd.DataFrame | None:
-    p = f"{EXT}/{dkey}/eval_{mkey}_curve.csv"
+def curve(eval_dir: str, mkey: str) -> pd.DataFrame | None:
+    """Recall-vs-coverage curve for one model in one variant's eval directory, or None when absent."""
+    p = f"{eval_dir}/eval_{mkey}_curve.csv"
     return pd.read_csv(p) if os.path.exists(p) else None
 
 
-def binder(dkey: str, mkey: str) -> dict[str, float] | None:
-    p = f"{EXT}/{dkey}/binder_{mkey}.csv"
+def binder(eval_dir: str, mkey: str) -> dict[str, float] | None:
+    """Novel/decoy/GT binder fractions for one model, or None when the binder table is absent."""
+    p = f"{eval_dir}/binder_{mkey}.csv"
     if not os.path.exists(p):
         return None
     d = pd.read_csv(p)
@@ -63,6 +79,7 @@ def binder(dkey: str, mkey: str) -> dict[str, float] | None:
 
 
 def save(fig: Figure, name: str) -> None:
+    """Write one figure as PNG and PDF under OUTDIR."""
     fig.tight_layout()
     fig.savefig(f"{OUTDIR}/{name}.png", dpi=200, bbox_inches="tight")
     fig.savefig(f"{OUTDIR}/{name}.pdf", bbox_inches="tight")
@@ -70,7 +87,8 @@ def save(fig: Figure, name: str) -> None:
     print("  saved", name)
 
 
-def bar_panel(metric: str, ylabel: str, title: str, fname: str) -> None:
+def bar_panel(eval_dirs: dict[str, str], metric: str, ylabel: str, title: str, fname: str) -> None:
+    """Grouped bars of one overall metric, datasets on x and one bar per model."""
     x = np.arange(len(DATASETS))
     w = 0.8 / len(MODELS)
     fig, ax = plt.subplots(figsize=(7.0, 4.3))
@@ -78,7 +96,7 @@ def bar_panel(metric: str, ylabel: str, title: str, fname: str) -> None:
     for j, (mkey, mlabel, color) in enumerate(MODELS):
         vals = []
         for dkey, _ in DATASETS:
-            o = overall(dkey, mkey)
+            o = overall(eval_dirs[dkey], mkey)
             vals.append(o[metric] if o is not None and metric in o else np.nan)
         if np.all(np.isnan(vals)):
             continue
@@ -97,14 +115,15 @@ def bar_panel(metric: str, ylabel: str, title: str, fname: str) -> None:
     save(fig, fname)
 
 
-def coverage_panel(ycol: str, ylabel: str, title: str, fname: str) -> None:
-    avail = [(dk, dl) for dk, dl in DATASETS if any(curve(dk, m[0]) is not None for m in MODELS)]
+def coverage_panel(eval_dirs: dict[str, str], ycol: str, ylabel: str, title: str, fname: str) -> None:
+    """One recall-vs-coverage facet per dataset with every available model overlaid."""
+    avail = [(dk, dl) for dk, dl in DATASETS if any(curve(eval_dirs[dk], m[0]) is not None for m in MODELS)]
     if not avail:
         return
     fig, axes = plt.subplots(1, len(avail), figsize=(4.6 * len(avail), 4.2), squeeze=False)
     for ax, (dkey, dlabel) in zip(axes[0], avail, strict=False):
         for mkey, mlabel, color in MODELS:
-            c = curve(dkey, mkey)
+            c = curve(eval_dirs[dkey], mkey)
             if c is not None:
                 ax.plot(c["coverage"], c[ycol], label=mlabel, color=color, lw=1.8)
         ax.set_title(dlabel, fontsize=10)
@@ -118,53 +137,89 @@ def coverage_panel(ycol: str, ylabel: str, title: str, fname: str) -> None:
     save(fig, fname)
 
 
-def main() -> None:
-    os.makedirs(OUTDIR, exist_ok=True)
-    bar_panel(
-        "peptide_exact_recall", "peptide exact recall", "Peptide exact recall by model", "panel_model_peptide_recall"
-    )
-    bar_panel("aa_recall", "AA recall", "AA recall by model", "panel_model_aa_recall")
-    bar_panel("coverage", "coverage (fraction predicted)", "Prediction coverage by model", "panel_model_coverage")
-    coverage_panel("pep_recall", "peptide recall", "Peptide recall vs coverage", "panel_model_coverage_peptide")
-    coverage_panel("aa_recall", "AA recall", "AA recall vs coverage", "panel_model_coverage_aa")
+def binder_panel(eval_dirs: dict[str, str]) -> None:
+    """Fraction of each model's confident-NOVEL predictions that MixMHC2pred calls binders.
 
-    # Binder validation: fraction of each model's confident-NOVEL predictions that are HLA binders
-    # (MixMHC2pred %rank<=5), vs a shuffled-decoy reference. NOTE: a low-accuracy model's "novel" set
-    # is dominated by wrong-but-motif-following sequences, which inflates this metric -- read it
-    # alongside accuracy, not on its own.
+    A low-accuracy model's "novel" set is dominated by wrong-but-motif-following sequences, which inflates
+    this metric -- read it alongside accuracy, not on its own.
+    """
     x = np.arange(len(DATASETS))
     w = 0.8 / len(MODELS)
     fig, ax = plt.subplots(figsize=(7.5, 4.3))
     drew = False
     for j, (mkey, mlabel, color) in enumerate(MODELS):
-        vals = [(_b["novel"] if (_b := binder(dk, mkey)) else np.nan) for dk, _ in DATASETS]
+        vals = [(_b["novel"] if (_b := binder(eval_dirs[dk], mkey)) else np.nan) for dk, _ in DATASETS]
         if np.all(np.isnan(vals)):
             continue
         drew = True
         ax.bar(x + j * w, vals, w, label=mlabel, color=color)
-    if drew:
-        decoys = [b["decoy"] for dk, _ in DATASETS if (b := binder(dk, "alphanovo"))]
-        dref = float(np.nanmean(decoys)) if decoys else 0.05
-        ax.axhline(dref, ls="--", color="gray", lw=1, label=f"decoy (~{dref:.2f})")
-        ax.set_xticks(x + w * (len(MODELS) - 1) / 2)
-        ax.set_xticklabels([d[1] for d in DATASETS])
-        ax.set_ylabel("novel-prediction binder fraction (%rank ≤ 5)")
-        ax.set_title("Binder validation of confident novel predictions", fontweight="bold")
-        ax.legend(fontsize=8, ncol=2)
-        ax.grid(axis="y", alpha=0.3)
-        save(fig, "panel_model_binder")
-    else:
+    if not drew:
         plt.close(fig)
+        return
+    decoys = [b["decoy"] for dk, _ in DATASETS if (b := binder(eval_dirs[dk], "alphanovo"))]
+    dref = float(np.nanmean(decoys)) if decoys else 0.05
+    ax.axhline(dref, ls="--", color="gray", lw=1, label=f"decoy (~{dref:.2f})")
+    ax.set_xticks(x + w * (len(MODELS) - 1) / 2)
+    ax.set_xticklabels([d[1] for d in DATASETS])
+    ax.set_ylabel("novel-prediction binder fraction (%rank ≤ 5)")
+    ax.set_title("Binder validation of confident novel predictions", fontweight="bold")
+    ax.legend(fontsize=8, ncol=2)
+    ax.grid(axis="y", alpha=0.3)
+    save(fig, "panel_model_binder")
+
+
+@app.command()
+def main(
+    *,
+    deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
+) -> None:
+    """Render the cross-dataset multi-model HLA-II panels for one ground-truth variant."""
+    os.makedirs(OUTDIR, exist_ok=True)
+    resolved = {dkey: variant(dkey, deleaked=deleaked) for dkey, _ in DATASETS}
+    eval_dirs = {dkey: eval_dir for dkey, (_, eval_dir, _) in resolved.items()}
+    # Every dataset resolves the same suffix; taking it from a variant() result keeps the figure name tied
+    # to the tables that were actually read rather than to the flag.
+    suffix = next(iter(resolved.values()))[2]
+
+    bar_panel(
+        eval_dirs,
+        "peptide_exact_recall",
+        "peptide exact recall",
+        "Peptide exact recall by model",
+        f"panel_model_peptide_recall{suffix}",
+    )
+    bar_panel(eval_dirs, "aa_recall", "AA recall", "AA recall by model", f"panel_model_aa_recall{suffix}")
+    bar_panel(
+        eval_dirs,
+        "coverage",
+        "coverage (fraction predicted)",
+        "Prediction coverage by model",
+        f"panel_model_coverage{suffix}",
+    )
+    coverage_panel(
+        eval_dirs,
+        "pep_recall",
+        "peptide recall",
+        "Peptide recall vs coverage",
+        f"panel_model_coverage_peptide{suffix}",
+    )
+    coverage_panel(eval_dirs, "aa_recall", "AA recall", "AA recall vs coverage", f"panel_model_coverage_aa{suffix}")
+
+    # Binder fractions are scored on the models' own novel predictions, so they are identical under both
+    # ground-truth variants and only exist next to the full-GT tables; rendering them twice would just
+    # duplicate the panel under a name implying the numbers moved.
+    if not deleaked:
+        binder_panel(eval_dirs)
 
     rows = []
     for dkey, dlabel in DATASETS:
         for mkey, mlabel, _ in MODELS:
-            o = overall(dkey, mkey)
+            o = overall(eval_dirs[dkey], mkey)
             if o is not None:
                 rows.append({"dataset": dlabel, "model": mlabel, **o.to_dict()})
     if rows:
         summ = pd.DataFrame(rows)
-        summ.to_csv(f"{OUTDIR}/model_benchmark_summary.csv", index=False)
+        summ.to_csv(f"{OUTDIR}/model_benchmark_summary{suffix}.csv", index=False)
         print(
             summ[["dataset", "model", "coverage", "peptide_exact_recall", "aa_recall", "prec_coverage_auc"]].to_string(
                 index=False
@@ -173,4 +228,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    app()
