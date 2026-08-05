@@ -13,6 +13,12 @@ Sizes follow *Nature*'s artwork requirements
 - Line weights stay between 0.25 pt and 1 pt at final size, because strokes
   thinner than 0.25 pt can disappear in print.
 - Raster output is 300-600 dpi.
+
+:data:`PlotSettings.preset_sizes` carries both vocabularies. The three named
+widths are Nature's published measures, for figures authored at final width.
+The fractional keys are fractions of the double-column measure, for panels
+sized relative to the page and for the height slot of a ``figsize`` pair, which
+Nature does not standardise.
 """
 
 import matplotlib.colors as mpl_colors
@@ -23,6 +29,9 @@ NATURE_MIN_LINEWIDTH_PT = 0.25
 NATURE_MAX_LINEWIDTH_PT = 1.0
 NATURE_MIN_FONT_PT = 5
 NATURE_MAX_FONT_PT = 7
+_FRACTIONAL_WIDTHS_MM = {
+    fraction: NATURE_WIDTHS_MM["double"] * float(fraction) for fraction in ("1", "0.75", "0.5", "0.25")
+}
 
 
 class PlotSettings:
@@ -49,7 +58,7 @@ class PlotSettings:
         self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83}
         self.highlight_colors = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}
         self.resolution = {"dpi": 300}
-        self.preset_sizes = dict(NATURE_WIDTHS_MM)
+        self.preset_sizes = {**NATURE_WIDTHS_MM, **_FRACTIONAL_WIDTHS_MM}
         self.page_depth_mm = NATURE_PAGE_DEPTH_MM
         self.na_identifiers = ["nan"]
         self.na_color = mpl_colors.to_rgba("lightgrey")
