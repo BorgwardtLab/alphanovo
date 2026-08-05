@@ -7,7 +7,8 @@ Sizes follow *Nature*'s artwork requirements
 (https://www.nature.com/nature/for-authors/final-submission):
 
 - Figures are 89 mm (single column), 120-136 mm (column-and-a-half) or 183 mm
-  (double column) wide, and a full page is 247 mm deep.
+  (double column) wide. A figure stays under 170 mm tall so its legend fits on
+  the same page; the absolute page depth is 247 mm.
 - Panel labels are 8 pt bold upright; all other text is at most 7 pt and never
   below 5 pt.
 - Line weights stay between 0.25 pt and 1 pt at final size, because strokes
@@ -24,6 +25,7 @@ Nature does not standardise.
 import matplotlib.colors as mpl_colors
 
 NATURE_WIDTHS_MM = {"single": 89.0, "one_and_half": 136.0, "double": 183.0}
+NATURE_MAX_FIGURE_HEIGHT_MM = 170.0
 NATURE_PAGE_DEPTH_MM = 247.0
 NATURE_MIN_LINEWIDTH_PT = 0.25
 NATURE_MAX_LINEWIDTH_PT = 1.0
@@ -60,6 +62,7 @@ class PlotSettings:
         self.resolution = {"dpi": 300}
         self.preset_sizes = {**NATURE_WIDTHS_MM, **_FRACTIONAL_WIDTHS_MM}
         self.page_depth_mm = NATURE_PAGE_DEPTH_MM
+        self.max_figure_height_mm = NATURE_MAX_FIGURE_HEIGHT_MM
         self.na_identifiers = ["nan"]
         self.na_color = mpl_colors.to_rgba("lightgrey")
 
