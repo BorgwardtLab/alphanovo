@@ -67,6 +67,21 @@ class TestInferenceConfig:
         assert cfg.logs.wandb.enable is False
         assert cfg.logs.comet.enable is False
 
+    def test_inference_config_has_no_unused_context_override(self):
+        config_dir = str(here() / "config")
+        with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+            cfg = compose(config_name="inference")
+
+        assert "context_path" not in cfg.inference
+
+    def test_test_inference_config_disables_speclib_export(self):
+        config_dir = str(here() / "config")
+        with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+            cfg = compose(config_name="test")
+
+        assert cfg.inference.save_speclib is False
+        assert "context_path" not in cfg.inference
+
     def test_inference_overrides_yield_to_cli(self):
         config_dir = str(here() / "config")
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
