@@ -724,6 +724,7 @@ def _empty_compatible_realizations() -> pd.DataFrame:
 def test_airr_null_generation_always_searches_fixed_replicate_count(monkeypatch):
     competitions = pd.DataFrame(
         {
+            "spec_idx": range(100),
             "competition_state": ["target"] * 100,
             "calibration_pool": ["airr"] * 100,
             "Sequence": ["PEPTIDEAA"] * 100,
@@ -769,6 +770,7 @@ def test_airr_null_generation_always_searches_fixed_replicate_count(monkeypatch)
 def test_airr_null_generation_records_zero_matches_after_fixed_replicates(monkeypatch):
     competitions = pd.DataFrame(
         {
+            "spec_idx": range(100),
             "competition_state": ["target"] * 100,
             "calibration_pool": ["airr"] * 100,
             "Sequence": ["PEPTIDEAA"] * 100,
@@ -803,7 +805,14 @@ def test_airr_null_generation_records_zero_matches_after_fixed_replicates(monkey
     assert summary["null_matches_by_length"] == {"9": 0}
 
 
-def test_run_pipeline_publishes_one_immutable_result_and_resumes_failed_work(tmp_path, monkeypatch):
+def test_a_failed_write_leaves_a_partial_result_that_the_next_run_replaces(tmp_path, monkeypatch):
+    """Results are written straight into the output directory, so a crash mid-write is visible.
+
+    The scratch-and-rename dance that used to hide this was removed deliberately: it existed only
+    to keep a half-written result out of `out`, and the window it protected is the few seconds
+    spent writing at the end of a run measured in minutes. What must still hold is that the next
+    run replaces the wreckage completely, leaving no file from the failed attempt behind.
+    """
     ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
     out = tmp_path / "out"
     arguments = {
@@ -825,33 +834,41 @@ def test_run_pipeline_publishes_one_immutable_result_and_resumes_failed_work(tmp
         patch.setattr(cli_module, "write_parquet", fail_to_parquet)
         with pytest.raises(RuntimeError, match="simulated final writer failure"):
             run_pipeline(**arguments)
-    assert not out.exists()
-    assert (tmp_path / ".out.kaleidoscope-work").is_dir()
+    # The CSVs land before the first parquet, so the failed attempt leaves an incomplete directory.
+    assert out.is_dir()
+    assert not (out / "psm_results.parquet").exists()
 
     arguments["n_workers"] = 2
     published = run_pipeline(**arguments)
     assert published == out
     assert out.is_dir() and not out.is_symlink()
-    assert not (tmp_path / ".out.kaleidoscope-work").exists()
     contract = read_parquet_contract(out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)
     assert {path.name for path in out.iterdir()} == set(contract["artifacts"])
     assert contract["execution"]["workers"] == 2
     assert run_pipeline(**arguments) == out
 
 
-def test_input_mutation_is_rejected_before_publication(tmp_path, monkeypatch):
+def test_input_mutation_during_a_run_is_rejected_before_the_output_is_touched(tmp_path, monkeypatch):
+    """An input edited while the run is working must abort before the previous result is removed.
+
+    Results are written straight into the output directory, so the input-integrity check has to
+    run before the write rather than between staging and publication. That covers the whole search
+    of minutes, and leaves the seconds spent writing unguarded.
+    """
     predictions = DATA / "toy_predictions.csv"
     ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
     spectrum_hdf = _spectrum_hdf_for(predictions, root=tmp_path)
     out = tmp_path / "out"
-    stage_result = cli_module._stage_run_result
+    out.mkdir()
+    (out / "previous.txt").write_text("previous result")
+    annotate = cli_module.annotate_psm_locations
 
-    def mutate_reference_after_staging(*args, **kwargs):
-        staged = stage_result(*args, **kwargs)
+    def mutate_reference_mid_run(*args, **kwargs):
+        annotated = annotate(*args, **kwargs)
         ref_fasta.write_text(">1\n" + "N" * 60 + "\n")
-        return staged
+        return annotated
 
-    monkeypatch.setattr(cli_module, "_stage_run_result", mutate_reference_after_staging)
+    monkeypatch.setattr(cli_module, "annotate_psm_locations", mutate_reference_mid_run)
     with pytest.raises(ValueError, match="run input changed while it was being processed"):
         run_pipeline(
             predictions=str(predictions),
@@ -865,8 +882,7 @@ def test_input_mutation_is_rejected_before_publication(tmp_path, monkeypatch):
             n_workers=1,
         )
 
-    assert not out.exists()
-    assert (tmp_path / ".out.kaleidoscope-work").is_dir()
+    assert (out / "previous.txt").read_text() == "previous result"
 
 
 def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp_path):
@@ -893,17 +909,23 @@ def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp
     assert output_link.is_symlink()
 
 
-def test_validate_output_path_rejects_working_directory_and_existing_contents(tmp_path, monkeypatch):
+def test_validate_output_path_rejects_only_paths_that_are_not_a_prior_result(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     with pytest.raises(ValueError, match="working directory"):
         validate_output_path(Path("."))
 
+    # Publishing removes whatever is at `out`, so the guard's job is to keep that removal pointed
+    # at an old result. An existing result directory is fine and gets replaced; a symlink or a
+    # file is not, because removing it would take something the caller never meant to hand over.
     existing = tmp_path / "existing"
     existing.mkdir()
     (existing / "keep.txt").write_text("keep")
-    with pytest.raises(ValueError, match="already exists and is immutable"):
-        validate_output_path(existing)
-    assert (existing / "keep.txt").read_text() == "keep"
+    validate_output_path(existing)
+
+    link = tmp_path / "link"
+    link.symlink_to(existing)
+    with pytest.raises(ValueError, match="must not be a symlink"):
+        validate_output_path(link)
 
 
 def test_repeated_local_runs_publish_identical_tables_and_request_digest(tmp_path):

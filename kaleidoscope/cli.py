@@ -4,11 +4,11 @@ import hashlib
 import json
 import multiprocessing as mp
 import os
-import shutil
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from time import monotonic
 from typing import BinaryIO
 
@@ -64,8 +64,7 @@ from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
     RUN_CONTRACT_VERSION,
     contract_digest,
-    publish_result_directory,
-    result_workspace,
+    prepare_output_directory,
     validate_output_path,
     write_parquet,
 )
@@ -525,11 +524,26 @@ def _build_airr_null_scores(  # noqa: PLR0913
     tested_lengths = sorted(int(length) for length in target_counts.index)
     source_sequences = tuple(sorted({normalize_il(record.sequence) for record in records}))
     permutable_source_sequences = sum(len(set(sequence)) >= 2 for sequence in source_sequences)
+    # A spectrum belongs in the null-eligible population exactly when a null-repertoire match on
+    # it would have produced an AIRR-pool target in a real run. `_competition_row` decides that
+    # (competition.py): a spectrum with decoy evidence becomes `target_decoy_collision`, a no-call
+    # in neither pool; a spectrum carrying a CDS target routes to the genomic pool because CDS
+    # wins `pool = "genomic" if "CDS" in target_categories or not target_airr else "airr"`. Those
+    # two are blocked. A spectrum whose only genomic target is non-CDS is NOT blocked, because
+    # adding an AIRR target does route it to the airr pool. 657 of 20,670 published AIRR targets
+    # are exactly that shape. Blocking them would deny the null a chance the real repertoire had
+    # and make the FDR anti-conservative.
     blocked_spec_idx = set(
         compatible.loc[
             compatible["is_decoy"] | (~compatible["is_decoy"] & compatible["category"].eq("CDS")),
             "spec_idx",
         ]
+    )
+    # Paired check: the block rule is derived from `compatible`, the outcome it predicts is in
+    # `competitions`. A blocked spectrum that is nonetheless a real AIRR target means the two have
+    # drifted apart.
+    assert blocked_spec_idx.isdisjoint(airr_targets["spec_idx"]), (
+        "a spectrum that competes as an AIRR target cannot be blocked from the AIRR null"
     )
     eligible_psms = psms.loc[psms["Sequence"].str.len().ge(min_len) & ~psms["spec_idx"].isin(blocked_spec_idx)]
     summary: dict[str, object] = {
@@ -678,8 +692,8 @@ RUN_CSV_FILES = (
 RUN_RESULT_FILES = frozenset((*RUN_PARQUET_FILES, *RUN_CSV_FILES))
 
 
-def _stage_run_result(  # noqa: PLR0913
-    workspace: Path,
+def _write_run_result(  # noqa: PLR0913
+    out: Path,
     *,
     psm_results: pd.DataFrame,
     psm_mappings: pd.DataFrame,
@@ -688,11 +702,8 @@ def _stage_run_result(  # noqa: PLR0913
     summary: pd.DataFrame,
     contract: dict[str, object],
 ) -> Path:
-    """Write one complete per-sample result beneath the locked workspace."""
-    staged = workspace / "final"
-    if staged.exists():
-        shutil.rmtree(staged)
-    staged.mkdir()
+    """Write one complete per-sample result, replacing any previous one."""
+    staged = prepare_output_directory(out)
     csv_outputs = {
         "peptide_candidates.csv": peptide_candidates(psm_results),
         "mapping_summary.csv": summary,
@@ -810,7 +821,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
         raise ValueError("ig_min_len must be at least 9 and no greater than max_len when AIRR is assayed")
     out = Path(out_dir)
     out.parent.mkdir(parents=True, exist_ok=True)
-    validate_output_path(out, allow_existing=True)
+    validate_output_path(out)
     if somatic_vcf is None and (germline_candidate_vcf is not None or variant_sample is not None):
         raise ValueError("germline candidates and variant_sample require a somatic VCF")
     if somatic_vcf is not None and variant_sample is None:
@@ -831,7 +842,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     airr_null_scores = _empty_airr_null_scores()
     airr_null_summary: dict[str, object] | None = None
     snapshots = ExitStack()
-    workspace_lease = ExitStack()
+    scratch = ExitStack()
     try:
         ref_source, ref_identity = snapshots.enter_context(content_file_snapshot(ref_fasta))
         gtf_source, gtf_identity = snapshots.enter_context(content_file_snapshot(gtf))
@@ -874,8 +885,8 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
             },
         }
         request_digest = contract_digest(search_request)
-        workspace = workspace_lease.enter_context(result_workspace(out, search_request, filenames=RUN_RESULT_FILES))
-        prepared_input_root = workspace / "inputs"
+        # The only intermediate a run needs on disk is the merged VCF; results go straight to `out`.
+        prepared_input_root = Path(scratch.enter_context(TemporaryDirectory(prefix="kaleidoscope-inputs-")))
         with _stage("load-reference-fasta"):
             ref = {chrom: sequence.upper() for chrom, sequence in parse_fasta(ref_source).items()}
         preparation_summary: dict[str, object] | None = None
@@ -1072,9 +1083,10 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
             workers=workers,
             window_size=window_size,
         )
-        with _stage("write-and-publish"):
-            staged = _stage_run_result(
-                workspace,
+        with _stage("write-result"):
+            snapshots.close()
+            _write_run_result(
+                out,
                 psm_results=psm_results,
                 psm_mappings=psm_mappings,
                 provenance=provenance,
@@ -1082,8 +1094,6 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 summary=summary,
                 contract=contract,
             )
-            snapshots.close()
-            publish_result_directory(staged, out, filenames=RUN_RESULT_FILES)
         logger.info(
             "wrote {} spectrum competitions ({} accepted) and {} target mappings to {}",
             len(psm_results),
@@ -1096,7 +1106,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
         try:
             snapshots.close()
         finally:
-            workspace_lease.close()
+            scratch.close()
 
 
 @app.command("run")

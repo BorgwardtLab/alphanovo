@@ -1868,7 +1868,6 @@ def test_cohort_main_publishes_traceable_direct_artifacts(tmp_path: Path) -> Non
     )
     after_rerun = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in out.iterdir()}
     assert after_rerun == before_rerun
-    assert not (tmp_path / ".cohort.kaleidoscope-work").exists()
 
 
 def test_cohort_manifest_mutation_blocks_publication(tmp_path: Path, monkeypatch) -> None:
@@ -1893,7 +1892,6 @@ def test_cohort_manifest_mutation_blocks_publication(tmp_path: Path, monkeypatch
         )
 
     assert not out.exists()
-    assert (tmp_path / ".cohort.kaleidoscope-work").is_dir()
 
 
 def test_expected_cohort_inputs_stat_large_sources_without_rehashing(tmp_path: Path, monkeypatch) -> None:

@@ -2,7 +2,6 @@
 
 import json
 import math
-import shutil
 from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
@@ -43,8 +42,7 @@ from kaleidoscope.result_io import (
     ATTRIBUTION_CONTRACT_KEY,
     RUN_CONTRACT_KEY,
     contract_digest,
-    publish_result_directory,
-    result_workspace,
+    prepare_output_directory,
     validate_parquet_contracts,
     write_parquet,
 )
@@ -1601,7 +1599,6 @@ def main(  # noqa: PLR0913
 ) -> None:
     """Generate auditable cohort-level origin and repertoire-attribution tables."""
     manifest_snapshots = ExitStack()
-    workspace_lease = ExitStack()
     try:
         manifest_source, manifest_identity = manifest_snapshots.enter_context(content_file_snapshot(manifest))
         assert manifest_source is not None
@@ -1621,9 +1618,6 @@ def main(  # noqa: PLR0913
             "max_len": max_len,
         }
 
-        workspace = workspace_lease.enter_context(
-            result_workspace(out_dir, request, filenames=_ATTRIBUTION_RESULT_FILES)
-        )
         records, source_contract = load_accepted_origin_records(
             results_root,
             manifest_table,
@@ -1676,10 +1670,10 @@ def main(  # noqa: PLR0913
             },
             "artifacts": sorted(_ATTRIBUTION_RESULT_FILES),
         }
-        staged = workspace / "final"
-        if staged.exists():
-            shutil.rmtree(staged)
-        staged.mkdir()
+        # Close the input snapshots first: a mutated input must be rejected before the previous
+        # result is removed, otherwise a failed run also destroys the result it was replacing.
+        manifest_snapshots.close()
+        staged = prepare_output_directory(out_dir)
         counts.to_csv(staged / "sample_origin_status.csv", index=False)
         ig_prevalence.to_csv(staged / "ig_peptide_prevalence.csv", index=False)
         contract["csv_artifacts"] = {
@@ -1694,13 +1688,9 @@ def main(  # noqa: PLR0913
             metadata_key=ATTRIBUTION_CONTRACT_KEY,
             contract=contract,
         )
-        manifest_snapshots.close()
-        publish_result_directory(staged, out_dir, filenames=_ATTRIBUTION_RESULT_FILES)
+
     finally:
-        try:
-            manifest_snapshots.close()
-        finally:
-            workspace_lease.close()
+        manifest_snapshots.close()
     logger.info(
         "wrote {} accepted spectra across {} samples to {}",
         contract["accepted_spectra"],

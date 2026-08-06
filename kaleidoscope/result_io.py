@@ -1,12 +1,10 @@
-"""Final-result metadata, scratch, and publication helpers."""
+"""Final-result metadata and output-directory helpers."""
 
-import fcntl
 import hashlib
 import json
 import os
 import shutil
-from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from collections.abc import Mapping
 from pathlib import Path
 
 import pandas as pd
@@ -119,16 +117,11 @@ def write_atomic_json(path: Path, value: object) -> None:
     _fsync_directory(path.parent)
 
 
-def validate_output_path(out: Path, *, allow_existing: bool = False) -> None:
-    """Validate a direct result path without following output symlinks.
+def validate_output_path(out: Path) -> None:
+    """Reject an output path whose replacement would destroy something other than a prior result.
 
-    Parameters
-    ----------
-    out : pathlib.Path
-        Requested result directory.
-    allow_existing : bool
-        Whether a direct existing directory may be inspected for idempotent
-        publication.
+    Publishing removes whatever is at ``out`` first, so this is the guard that keeps that removal
+    pointed at an old result and nothing else.
     """
     resolved = out.parent.resolve() / out.name
     working_dir = Path.cwd().resolve()
@@ -138,154 +131,17 @@ def validate_output_path(out: Path, *, allow_existing: bool = False) -> None:
         raise ValueError(f"output path must not be a symlink: {out}")
     if out.exists() and not out.is_dir():
         raise ValueError(f"output path must be a directory or absent: {out}")
-    if out.exists() and not allow_existing:
-        raise ValueError(f"completed output directory already exists and is immutable: {out}")
 
 
-def _work_path(out: Path) -> Path:
-    return out.parent / f".{out.name}.kaleidoscope-work"
+def prepare_output_directory(out: Path) -> Path:
+    """Return an empty result directory, discarding any previous result.
 
-
-def _workspace_request_state(
-    out: Path,
-    request: Mapping[str, object],
-    filenames: frozenset[str] | None,
-) -> tuple[Path, dict[str, object]]:
-    validate_output_path(out, allow_existing=True)
-    if out.exists():
-        observed = {path.name for path in out.iterdir()}
-        if (
-            filenames is None
-            or observed != filenames
-            or any(path.is_symlink() or not path.is_file() for path in out.iterdir())
-        ):
-            raise ValueError(f"completed output directory already exists and is immutable: {out}")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    work = _work_path(out)
-    work.mkdir(mode=0o700, exist_ok=True)
-    normalized_request = json.loads(json.dumps(request, sort_keys=True, separators=(",", ":"), allow_nan=False))
-    return work, {
-        "digest": contract_digest(normalized_request),
-        "request": normalized_request,
-    }
-
-
-def _bind_workspace_request(work: Path, state: Mapping[str, object]) -> None:
-    state_path = work / "request.json"
-    if state_path.exists():
-        try:
-            observed = json.loads(state_path.read_text(encoding="utf-8"))
-        except json.JSONDecodeError as error:
-            raise ValueError(f"scratch workspace has invalid request metadata: {work}") from error
-        if observed != state:
-            raise ValueError(f"scratch workspace belongs to a different run request: {work}")
-    else:
-        write_atomic_json(state_path, state)
-
-
-@contextmanager
-def result_workspace(
-    out: Path,
-    request: Mapping[str, object],
-    *,
-    filenames: frozenset[str] | None = None,
-) -> Iterator[Path]:
-    """Open an exclusively leased resumable workspace for local work or publication.
-
-    Scratch is retained when the caller raises. A successful caller must publish
-    its ``final`` child with :func:`publish_result_directory`; publication then
-    removes the remaining workspace.
-
-    Parameters
-    ----------
-    out : pathlib.Path
-        Final direct result directory.
-    request : collections.abc.Mapping
-        Exact JSON-compatible run request.
-    filenames : frozenset[str] or None
-        Required inventory when accepting a previously committed direct result.
-
-    Yields
-    ------
-    pathlib.Path
-        Exclusively locked resumable workspace.
+    Call this immediately before writing, not at the start of a run: it removes the previous
+    result, so the window in which neither the old nor the new result exists is exactly the time
+    spent writing.
     """
-    work, state = _workspace_request_state(out, request, filenames)
-    lock_path = work / "owner.lock"
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-    with os.fdopen(descriptor, "a+b") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError as error:
-            raise RuntimeError(f"another Kaleidoscope run owns scratch workspace {work}") from error
-        _bind_workspace_request(work, state)
-        try:
-            yield work
-        finally:
-            fcntl.flock(lock, fcntl.LOCK_UN)
-
-
-def _files_equal(left: Path, right: Path) -> bool:
-    if left.stat().st_size != right.stat().st_size:
-        return False
-    with left.open("rb") as left_handle, right.open("rb") as right_handle:
-        while left_chunk := left_handle.read(1024 * 1024):
-            if left_chunk != right_handle.read(len(left_chunk)):
-                return False
-        return right_handle.read(1) == b""
-
-
-def publish_result_directory(
-    staged: Path,
-    out: Path,
-    *,
-    filenames: frozenset[str],
-) -> None:
-    """Publish one final direct directory and remove successful scratch.
-
-    A retry may acknowledge a byte-identical direct result left by a process
-    interruption after the atomic rename. Any differing existing result remains
-    immutable and is rejected.
-
-    Parameters
-    ----------
-    staged : pathlib.Path
-        Fully written staging directory inside the locked workspace.
-    out : pathlib.Path
-        Final direct result directory.
-    filenames : frozenset[str]
-        Exact final artifact inventory.
-    """
-    validate_output_path(out, allow_existing=True)
-    if staged.is_symlink() or not staged.is_dir():
-        raise ValueError(f"staged result must be a direct directory: {staged}")
-    observed = {path.name for path in staged.iterdir()}
-    if observed != filenames or any(path.is_symlink() or not path.is_file() for path in staged.iterdir()):
-        raise ValueError(
-            f"staged result has unexpected artifacts: expected={sorted(filenames)}, observed={sorted(observed)}"
-        )
-    for artifact in staged.iterdir():
-        with artifact.open("rb") as handle:
-            os.fsync(handle.fileno())
-    _fsync_directory(staged)
-    for artifact in staged.iterdir():
-        artifact.chmod(0o444)
-
+    validate_output_path(out)
     if out.exists():
-        existing = {path.name for path in out.iterdir()}
-        if (
-            existing != filenames
-            or any(path.is_symlink() or not path.is_file() for path in out.iterdir())
-            or any(not _files_equal(staged / filename, out / filename) for filename in filenames)
-        ):
-            raise ValueError(f"completed output directory already exists and is immutable: {out}")
-        out.chmod(0o555)
-    else:
-        os.replace(staged, out)
-        out.chmod(0o555)
-        _fsync_directory(out.parent)
-
-    work = _work_path(out)
-    if work.exists():
-        shutil.rmtree(work)
-    _fsync_directory(out.parent)
+        shutil.rmtree(out)
+    out.mkdir(parents=True)
+    return out
