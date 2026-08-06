@@ -13,9 +13,6 @@ import pyarrow.parquet as pq
 
 RUN_CONTRACT_KEY = "kaleidoscope.run_contract"
 ATTRIBUTION_CONTRACT_KEY = "kaleidoscope.attribution_contract"
-# Bumped whenever the meaning of a published run contract changes, so a stale result
-# directory can never be mistaken for one this code would produce.
-RUN_CONTRACT_VERSION = 3
 
 
 def contract_digest(contract: Mapping[str, object]) -> str:

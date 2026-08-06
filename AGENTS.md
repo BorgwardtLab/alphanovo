@@ -98,6 +98,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Avoid defensive defaults that hide data, model, or training problems.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
+- Do not add agent-facing bookkeeping to the codebase. Hand-bumped schema or "contract" version counters, meaning-changed markers, and similar devices exist to reassure whoever last edited the file; nothing reads them, so they silently go stale and are worse than absent. If a staleness or identity signal is genuinely required, derive it from content, such as a digest of the thing it describes, so it cannot drift. Reasoning about whether a change alters a published meaning belongs in the commit message and the review, not in a constant.
 
 ## Docstrings
 

@@ -61,7 +61,6 @@ from kaleidoscope.parallel import (
 from kaleidoscope.prediction_validation import certify_prediction_population
 from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
-    RUN_CONTRACT_VERSION,
     contract_digest,
     prepare_output_directory,
     validate_output_path,
@@ -864,7 +863,6 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
         workers = n_workers or default_workers()
         implementation_identity = search_implementation_identity()
         search_request = {
-            "version": RUN_CONTRACT_VERSION,
             "sample": sample,
             "inputs": request_inputs,
             "search_implementation": implementation_identity,
