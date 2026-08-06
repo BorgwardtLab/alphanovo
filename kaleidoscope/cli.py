@@ -554,9 +554,10 @@ def _build_airr_null_scores(  # noqa: PLR0913
     if not tested_lengths:
         return _empty_airr_null_scores(), summary
     null_plan = build_airr_null_plan(records)
-    # One thousand independent replicate searches at ~1.1 s each were the last serial stage and
-    # dominated plasma wall time at 18.5 of 21.7 minutes per sample. Each replicate is a pure
-    # function of its index, so blocks parallelize with identical output.
+    # One thousand independent replicate searches were the last serial stage and once dominated
+    # plasma wall time. Each replicate is a pure function of its index, so blocks parallelize
+    # with identical output: measured over 17 plasma samples on 28 workers, this stage runs in
+    # 30-64 s of a 3.9 minute sample.
     workers = max(1, min(n_workers, AIRR_NULL_REPLICATES))
     span = -(-AIRR_NULL_REPLICATES // workers)
     bounds = [(start, min(start + span, AIRR_NULL_REPLICATES)) for start in range(0, AIRR_NULL_REPLICATES, span)]
