@@ -12,6 +12,8 @@ Focus on technical implementation, not on owning product decisions. Surface rele
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
 
+Use literal, domain-specific language in plans, status updates, documentation, and explanations. Avoid metaphorical labels such as "sidecar," "arm," or "lane" and unexplained architecture jargon when concrete nouns work. Name the exact process, job, file, checkpoint, input, output, or dependency and state what it does; define any necessary technical term once.
+
 ## Project overview
 
 This repository contains `alphanovo`, a deep learning project for de novo peptide sequencing.
@@ -85,7 +87,10 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
+- Be sparing. Write few comments and make each one earn its line; a wall of commentary buries the one remark that mattered.
 - Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
+- Always motivate, always say why. Code alone is not documentation: explain why the code is the way it is and show your workings — the constraint that forced it, the measurement behind a threshold, the alternative rejected.
+- Comments are sentences, with a capital letter and a full stop, or a colon when they introduce what follows. They are well-written prose describing the code, not scribblings in the margin. A comment trailing a line of code may be a phrase, without punctuation.
 - Do not use section-separator comments such as `# ------- section -------`.
 - Prefer clear, explicit code over clever abstractions.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
