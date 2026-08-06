@@ -75,29 +75,25 @@ def _binomial_upper_bound(successes: np.ndarray, trials: int, alpha: float) -> n
 
 
 def _poisson_upper_bound(counts: np.ndarray, searches: int, alpha: float) -> np.ndarray:
-    """Return the exact one-sided upper confidence limit on a Poisson rate.
+    """Return an upper bound on how many null matches one search can produce.
 
-    Used to bound the expected number of null matches produced by one search, given how many
-    were pooled across ``searches`` independent null searches. This is the count-domain sibling
-    of :func:`_binomial_upper_bound`: the genomic pool draws from a fixed pool of decoys and
-    bounds a probability, the AIRR pool repeats a whole search and bounds a rate. Both agree on
-    the zero case, which is the rule of three, so a pool that never saw its null match is bounded
-    at ``ln(1/alpha) / searches`` rather than at a value that depends on how many targets happen
-    to be under calibration.
+    Seeing no null match does not mean the rate is zero. With none in ``searches`` tries the
+    bound is ``ln(1/alpha) / searches``, which depends on the evidence and not on how many
+    targets happen to be under calibration.
 
     Parameters
     ----------
     counts : numpy.ndarray
-        Pooled null match count at or above each query score, across every replicate search.
+        Null matches at or above each score, pooled over every search.
     searches : int
-        Number of complete, independent null searches the counts were pooled over.
+        Number of complete null searches.
     alpha : float
         One-sided error rate.
 
     Returns
     -------
     numpy.ndarray
-        Upper bound on the expected null matches per search, elementwise and strictly positive.
+        Upper bound per search, elementwise and above zero.
 
     Example
     -------
@@ -111,8 +107,7 @@ def _poisson_upper_bound(counts: np.ndarray, searches: int, alpha: float) -> np.
     assert 0.0 < alpha < 1.0, "an error rate is a probability"
     pooled = np.rint(np.asarray(counts, dtype=float))
     assert np.all(pooled >= 0), "a null match count is non-negative"
-    # The exact limit solves P(X <= k | mu) = alpha for mu, which is the inverse regularized
-    # lower incomplete gamma at k + 1. Equivalent to chi2.ppf(1 - alpha, 2 * (k + 1)) / 2.
+    # Solves P(X <= k) = alpha for the rate. Same value as chi2.ppf(1 - alpha, 2 * (k + 1)) / 2.
     return gammaincinv(pooled + 1.0, 1.0 - alpha) / searches
 
 
@@ -533,19 +528,16 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
 ) -> pd.DataFrame:
     """Compute length-stratified expected FDR from repeated null searches.
 
-    Each null replicate represents one independent search of the same spectra
-    against a target-disjoint null repertoire with the same cardinality and
-    composition constraints as the target search space. At every observed
-    target-score threshold, the expected number of false discoveries per search
-    is bounded above by the exact one-sided Poisson upper confidence limit on
-    the pooled null count, at ``NULL_TAIL_ALPHA``. A length group whose null
-    never matched is therefore bounded at ``ln(1 / NULL_TAIL_ALPHA) /
-    replicate_count``, the same rule of three the genomic decoy tail uses,
-    rather than estimated at ``1 / replicate_count``: a q-value never rests on
-    a rate the replicates did not observe. Such a group carries
-    ``calibration_reason="ok_null_unobserved"``, because with one bound shared
-    across every threshold its q-value describes the accepted set and does not
-    rank the rows within it.
+    Each replicate is one independent search of the same spectra against a null
+    repertoire the same size and composition as the target one. At every target
+    score the false discoveries a single search can produce is bounded, not
+    estimated, so a q-value never rests on a rate the replicates did not see.
+
+    A length group whose null never matched is bounded at
+    ``ln(1 / NULL_TAIL_ALPHA) / replicate_count`` and marked
+    ``calibration_reason="ok_null_unobserved"``. One bound covers every
+    threshold there, so its q-value describes the accepted set as a whole and
+    does not rank the rows inside it.
 
     Parameters
     ----------
@@ -656,14 +648,10 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
             side="right",
         ) - np.searchsorted(sorted_targets, target_scores - eps, side="left")
 
-        # Bound the null rate rather than estimating it, as the genomic tail does. The previous
-        # form added one pooled null match to the count, which is the posterior mean of a Poisson
-        # rate under a flat prior, not a bound: with no null match above a threshold it claimed
-        # 1/replicate_count on evidence that supports ln(1/alpha)/replicate_count, three times
-        # larger. On the 18-sample plasma cohort the two agree on every acceptance (20,670 of
-        # 20,670 either way), because that pool sits orders of magnitude below the cutoff; the
-        # difference is load-bearing for a small target set, which is exactly where a point
-        # estimate dressed as a floor does its damage.
+        # Bound the rate, do not estimate it. Adding one to the count is an average, not a
+        # bound: with no null match above a threshold it claimed 1/replicate_count where the
+        # evidence supports three times that. Free on the plasma cohort, where 20,670 of 20,670
+        # targets are accepted either way, but it matters when the target set is small.
         expected_false_tail = _poisson_upper_bound(null_tail_counts, replicate_count, NULL_TAIL_ALPHA)
         expected_false_local = _poisson_upper_bound(null_local_counts, replicate_count, NULL_TAIL_ALPHA)
         fdr = np.minimum(1.0, expected_false_tail / target_tail_counts)
@@ -682,11 +670,9 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
         result.loc[target_group.index, "PEP"] = pep
         result.loc[target_group.index, out_col] = q_values
         result.loc[target_group.index, "calibration_valid"] = True
-        # A stratum whose null never matched is calibrated against the absence of evidence: every
-        # threshold then shares one bound, the FDR rises with the score because only the target
-        # denominator shrinks, and the standard `min over thresholds at or below` hands the whole
-        # stratum the value computed at its loosest threshold. That is a property of the accepted
-        # set rather than a ranking of its rows, so the published reason says which one it is.
+        # With no null match one bound covers every threshold, so the FDR rises with the score
+        # and the running minimum gives the whole group its loosest value. That describes the
+        # accepted set rather than ranking it, so the published reason says which one it is.
         result.loc[target_group.index, "calibration_reason"] = "ok" if len(group_null) else "ok_null_unobserved"
 
     return result.drop(columns=["_length", "_group"])

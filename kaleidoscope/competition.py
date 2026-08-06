@@ -617,15 +617,21 @@ def statistical_control_contract(
         "genomic_uncertainty_method": "family-wise Bonferroni-DKW bands evaluated at every observed score",
         "genomic_mixture_target_fraction": "lower confidence bound",
         "airr_expected_false_discoveries": (
-            "exact one-sided Poisson upper confidence limit on pooled null tail matches per "
-            f"complete null replicate, at alpha {NULL_TAIL_ALPHA}"
+            f"upper bound on null matches per replicate search, at alpha {NULL_TAIL_ALPHA}"
         ),
         "airr_q_value": "cumulative minimum of expected false discoveries / target discoveries",
+        "airr_q_granularity": (
+            "per length group, not per peptide. A candidate matches a spectrum by equalling its "
+            "de novo call and takes that spectrum's score, so the score cannot tell a real match "
+            "from a lucky one. Measured on 18 plasma samples, 222 of 259 groups give every "
+            "peptide in them the same Q. Use it for the accepted set and its count, not to rank "
+            "peptides, take a top N, or compare groups, since Q falls as 1 / group size on the "
+            "same evidence"
+        ),
         "airr_target_null_diagnostics": "descriptive only; not acceptance gates",
         "airr_uncertainty_method": (
-            "upper confidence bound on the null rate; a length whose null never matched is bounded "
-            "at the rule of three and reports calibration_reason ok_null_unobserved, so its "
-            "q-value describes the accepted set rather than ranking rows within it"
+            "bound on the null rate; a length group whose null never matched is bounded at "
+            "ln(1/alpha) per replicate and reports calibration_reason ok_null_unobserved"
         ),
         "invalid_calibration": "Q=NA and rejected",
         "incomplete_score_population": "Q=NA and rejected",

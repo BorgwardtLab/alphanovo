@@ -495,6 +495,27 @@ def test_empirical_replicate_fdr_bounds_an_unmatched_null_at_the_rule_of_three()
     assert set(result["calibration_reason"]) == {"ok_null_unobserved"}
 
 
+def test_empirical_replicate_fdr_q_does_not_rank_within_a_stratum():
+    """The best and worst peptide in a length group get the same Q, so Q must not be read as a rank.
+
+    The score belongs to the spectrum, not to the match, so it cannot separate a real match from
+    a lucky one. 222 of 259 groups on the plasma cohort behave this way. Pinned so that adding a
+    real match score has to update the published contract too.
+    """
+    targets = _empirical_targets(count=50)
+    targets["Score"] = np.linspace(-5.0, 5.0, 50)
+    null = _empirical_null().iloc[0:0]
+
+    result = empirical_replicate_fdr(targets, null, replicate_count=1_000)
+
+    best, worst = result["Score"].idxmax(), result["Score"].idxmin()
+    assert result.loc[best, "Score"] > result.loc[worst, "Score"]
+    assert result.loc[best, "Q"] == result.loc[worst, "Q"]
+    assert (result["Q"] == result["Q"].iloc[0]).all()
+    # The set-level statement is the one that survives: 50 accepted against the rule of three.
+    assert float(result["Q"].iloc[0] * 50) == pytest.approx(-math.log(NULL_TAIL_ALPHA) / 1_000)
+
+
 def test_empirical_replicate_fdr_matches_the_genomic_bound_on_no_evidence():
     """Both pools must price zero observed null evidence at the same rule of three."""
     airr = float(

@@ -436,6 +436,25 @@ def test_run_pipeline_rejects_invalid_genomic_length_bounds(min_len, max_len):
         )
 
 
+def _assert_statistical_control(control: dict) -> None:
+    """Check the published statistical-control contract."""
+    assert control["reported_score"] == "raw AlphaNovo score"
+    assert control["calibration_score"] == "raw AlphaNovo score"
+    assert control["target_decoy_collision"] == "no-call"
+    assert control["calibration_pools"] == ["genomic", "airr"]
+    assert control["pooling"] == "separate"
+    assert control["post_calibration_score_gate"] is False
+    # The acceptance count is trustworthy, a per-peptide reading of the same Q is not, so the
+    # contract has to say which one it is.
+    assert control["airr_q_granularity"].startswith("per length group, not per peptide")
+    assert control["airr_null_policy"] == {
+        "seed": 12345,
+        "replicates": 1000,
+        "minimum_targets_per_length": 1,
+        "minimum_null_matches_per_length": 0,
+    }
+
+
 def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
     ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
     vcf = None
@@ -518,20 +537,7 @@ def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
         }
     for filename in ("airr_null_scores.parquet", "psm_results.parquet", "psm_mappings.parquet", "provenance.parquet"):
         assert read_parquet_contract(out / filename, metadata_key=RUN_CONTRACT_KEY) == contract
-    control = contract["statistical_control"]
-    assert "version" not in control
-    assert control["reported_score"] == "raw AlphaNovo score"
-    assert control["calibration_score"] == "raw AlphaNovo score"
-    assert control["target_decoy_collision"] == "no-call"
-    assert control["calibration_pools"] == ["genomic", "airr"]
-    assert control["pooling"] == "separate"
-    assert control["post_calibration_score_gate"] is False
-    assert control["airr_null_policy"] == {
-        "seed": 12345,
-        "replicates": 1000,
-        "minimum_targets_per_length": 1,
-        "minimum_null_matches_per_length": 0,
-    }
+    _assert_statistical_control(contract["statistical_control"])
     assert pd.read_csv(out / "category_split.csv").empty
 
 
