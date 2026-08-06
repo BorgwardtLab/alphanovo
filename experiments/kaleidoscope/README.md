@@ -17,7 +17,7 @@ SNVs, MNVs, indels, and delins, and makes candidate competition and run provenan
    optional productive IGH/IGK/IGL repertoire.
 3. Collapse every compatible realization and locus into one target/decoy competition per spectrum.
 4. Calibrate genomic and AIRR candidates in separate peptide-length-specific pools.
-5. Atomically publish spectrum-level statistics and Q-free mapping provenance.
+5. Publish spectrum-level statistics and Q-free mapping provenance into one result directory.
 
 ## Run one sample
 
@@ -41,8 +41,9 @@ Omit all variant options for reference-only mapping. A variant-enabled run requi
 `--variant-sample`; genotypes and phase are intentionally ignored, so nearby records branch
 independently to REF and ALT.
 
-The run snapshots every input, searches one sample with a local fork pool, and publishes one
-immutable result directory. It is deliberately not resumable; a failed sample is resubmitted.
+The run snapshots every input, searches one sample with a local fork pool, and writes one complete
+result directory. It is deliberately not resumable; a failed sample is resubmitted, and a rerun
+deletes the previous result immediately before writing the new one.
 
 ### Input and search contracts
 
@@ -147,8 +148,9 @@ Interpretation limits:
 | `category_summary.csv`, `category_split.csv` | Accepted counts by biological category and variant evidence. |
 
 Every Parquet file embeds the same `kaleidoscope.run_contract`, binding source identities, effective
-parameters, statistical semantics, and the final artifact inventory. The completed directory is
-read-only and cannot be overwritten.
+parameters, statistical semantics, and the final artifact inventory. Cohort attribution checks that
+inventory against the files on disk, so a truncated or hand-edited directory fails loudly instead of
+being read as a smaller result.
 
 ## Cohort origin attribution
 
