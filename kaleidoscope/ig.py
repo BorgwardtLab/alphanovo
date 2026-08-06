@@ -1,4 +1,4 @@
-"""Optional AIRR target track and composition-preserving empirical nulls."""
+"""Optional AIRR target track and residue-order-shuffled empirical nulls."""
 
 import csv
 import hashlib

@@ -602,7 +602,11 @@ def statistical_control_contract(
         "pooling": "separate",
         "calibration_grouping": "pool and peptide length",
         "genomic_calibration": "CDS-anchored ECDF mixture against genomic decoys",
-        "airr_calibration": "finite-null-corrected empirical expected FDR against independent composition-preserving AIRR null repertoires",
+        "airr_calibration": (
+            "empirical expected FDR against independent AIRR null repertoires that keep each "
+            "source sequence's residue composition, length and count, and shuffle only the "
+            "residue order. The null is random residue order, not absence from the repertoire"
+        ),
         "airr_null_policy": {
             "seed": AIRR_NULL_SEED,
             "replicates": AIRR_NULL_REPLICATES,
@@ -614,7 +618,13 @@ def statistical_control_contract(
         "genomic_minimum_target_decoy_auc_exclusive": 0.5,
         "genomic_target_decoy_alpha": CALIBRATION_ALPHA,
         "genomic_anchor_reference": "requires at least one CDS decoy and positive target-minus-decoy count",
-        "genomic_uncertainty_method": "family-wise Bonferroni-DKW bands evaluated at every observed score",
+        "genomic_uncertainty_method": (
+            "family-wise Bonferroni-DKW bands evaluated at every observed score. The family is "
+            "one calibration group, so the budget covers the bands inside a single peptide "
+            "length and groups are not corrected against each other. A run holds G of them and "
+            "its coverage is 1 - G * the alpha above; G is 0 to 2 across the 26 published "
+            "samples, because only that many lengths clear the minimum target and decoy counts"
+        ),
         "genomic_mixture_target_fraction": "lower confidence bound",
         "airr_expected_false_discoveries": (
             f"upper bound on null matches per replicate search, at alpha {NULL_TAIL_ALPHA}"
@@ -629,6 +639,15 @@ def statistical_control_contract(
             "same evidence"
         ),
         "airr_target_null_diagnostics": "descriptive only; not acceptance gates",
+        "airr_acceptance_meaning": (
+            "an accepted AIRR target means the de novo call appears verbatim in this donor's own "
+            "sequenced repertoire and is not a residue-order collision. It is not evidence that "
+            "the peptide is specific to that donor. Measured on the 18 plasma donors and "
+            "published in ig_peptide_prevalence.csv: an accepted peptide is present in 9 of 18 "
+            "repertoires at the median, only 480 of 4,544 occur in a single donor, 734 occur in "
+            "all 18, and 86% never overlap the junction. Use the prevalence table for donor "
+            "specificity, not Q"
+        ),
         "calibration_count_semantics": (
             "calibration_n_targets and calibration_n_decoys mean different things per pool. "
             "genomic: anchor-annotation target rows, and the whole decoy pool of the group, each "
