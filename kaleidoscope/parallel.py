@@ -851,8 +851,6 @@ def map_peptides(  # noqa: PLR0913
     query_scores: dict[tuple[str, str], float],
     sample: str,
     *,
-    min_len: int = 8,
-    max_len: int = 40,
     window_size: int = WINDOW_SIZE_DEFAULT,
     n_workers: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -864,8 +862,6 @@ def map_peptides(  # noqa: PLR0913
         Reference genome, per-chromosome small variants, exons by transcript, GTF index,
         the Aho-Corasick searcher, maximum scores keyed by ``(pattern, query_sequence)``,
         and the sample label.
-    min_len, max_len : int
-        Input peptide length bounds used before searcher construction.
     window_size : int
         Genomic bases per canonical reference work unit.
     n_workers : int or None
@@ -913,7 +909,14 @@ def map_peptides(  # noqa: PLR0913
         min_realized_len=searcher.min_realized_len,
         overlap=overlap,
     )
-    return _pooled_search(units, n_workers)
+    # `_STATE` is module level and pins the reference genome, the GTF index, the exon table, the
+    # searcher and the score map. Left set, it holds roughly 4.5 GB through the single-threaded
+    # second half of the run, where the parent already peaks near 8 GB, and it silently defeats
+    # the caller's own `del` of those same names.
+    try:
+        return _pooled_search(units, n_workers)
+    finally:
+        _STATE.clear()
 
 
 def default_workers() -> int:

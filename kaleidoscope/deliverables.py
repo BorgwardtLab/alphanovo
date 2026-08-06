@@ -442,20 +442,12 @@ def add_mapping_ids(provenance: pd.DataFrame) -> pd.DataFrame:
     encoded = [_encode_column(provenance[field]) for field in mapping_fields]
     mapping_ids = [_digest_encoded([column[index] for column in encoded]) for index in range(len(provenance))]
 
-    # Physical identity collapses to far fewer distinct values than rows, so digest each
-    # distinct identity once and map it back rather than hashing three million times.
-    physical_fields = [
-        "locus_type",
-        "source_record_id",
-        "source_locus",
-        "source_sequence_hash",
-        "source_start",
-        "source_end",
-        "chrom",
-        "strand",
-        "segments",
-    ]
-    physical_encoded = {field: _encode_column(provenance[field]) for field in physical_fields}
+    # Physical identity collapses to far fewer distinct values than rows, so digest each distinct
+    # identity once and map it back rather than hashing three million times. Its nine columns are
+    # a subset of the twenty-one encoded above, taken from the same unmutated frame, so they are
+    # reused rather than re-encoded: the second pass measured 0.882 s of a 9.075 s stage at
+    # 401,854 rows and held a further 474 MB, for byte-identical digests.
+    physical_encoded = dict(zip(mapping_fields, encoded, strict=True))
     physical_ids: list[str] = []
     digest_cache: dict[tuple[str | None, ...], str] = {}
     for index in range(len(provenance)):

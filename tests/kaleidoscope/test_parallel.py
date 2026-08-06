@@ -597,7 +597,6 @@ def test_reference_and_alternate_paths_are_both_reported(tmp_path):
         searcher,
         _query_scores({ref_peptide: 0.9, alt_peptide: 0.8}),
         "sample-a",
-        min_len=4,
         n_workers=1,
     )
 
@@ -632,7 +631,6 @@ def test_two_variants_search_all_four_local_paths(tmp_path):
             PeptideSearcher(_queries(*expected)),
             _query_scores(dict.fromkeys(expected, 0.9)),
             "sample-a",
-            min_len=4,
             window_size=window_size,
             n_workers=n_workers,
         )
@@ -672,7 +670,6 @@ def test_two_variants_search_all_four_spliced_transcript_paths(tmp_path):
         PeptideSearcher(_queries(*expected)),
         _query_scores(dict.fromkeys(expected, 0.9)),
         "sample-a",
-        min_len=4,
         window_size=6,
         n_workers=1,
     )
@@ -694,7 +691,6 @@ def test_downstream_deletion_hit_stays_reference_and_deduplicated(tmp_path):
         PeptideSearcher(_queries(peptide)),
         _query_scores({peptide: 0.9}),
         "sample-a",
-        min_len=4,
         n_workers=1,
     )
 
@@ -723,7 +719,6 @@ def test_unrelated_query_length_does_not_change_frame_or_mapping_id(tmp_path):
             PeptideSearcher(patterns),
             _query_scores(scores),
             "sample-a",
-            min_len=4,
             window_size=50,
             n_workers=1,
         )
@@ -753,7 +748,6 @@ def test_transcript_frames_have_distinct_mapping_ids_for_one_physical_locus(tmp_
         PeptideSearcher(_queries(peptide)),
         _query_scores({peptide: 0.9}),
         "sample-a",
-        min_len=4,
         n_workers=1,
     )
     transcript_rows = provenance.loc[provenance["peptide"].eq(peptide) & provenance["locus_type"].eq("transcript")]
@@ -783,7 +777,6 @@ def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
         searcher,
         scores,
         "sample-a",
-        min_len=4,
         n_workers=1,
     )
 
@@ -801,7 +794,6 @@ def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
         searcher,
         scores,
         "sample-a",
-        min_len=4,
         n_workers=2,
     )
 
@@ -823,7 +815,6 @@ def test_intronic_deletion_does_not_mark_splice_peptide_alternate(tmp_path):
         PeptideSearcher(_queries(peptide)),
         _query_scores({peptide: 0.9}),
         "sample-a",
-        min_len=4,
         n_workers=1,
     )
 
@@ -889,8 +880,6 @@ def test_realized_length_controls_overlap_and_orf_floor(tmp_path):
         searcher,
         _query_scores({long_pattern: 0.9, short_pattern: 0.8}),
         "sample-a",
-        min_len=9,
-        max_len=9,
         window_size=50,
         n_workers=1,
     )
@@ -992,7 +981,6 @@ def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
         PeptideSearcher(_queries("MMMM")),
         _query_scores({"MMMM": 0.9}),
         "sample-a",
-        min_len=4,
         n_workers=1,
     )
 
@@ -1042,7 +1030,6 @@ def test_worker_pool_terminates_immediately_on_result_failure(tmp_path, monkeypa
             PeptideSearcher(_queries("MMMM")),
             _query_scores({"MMMM": 0.9}),
             "sample-a",
-            min_len=4,
             window_size=30,
             n_workers=2,
         )

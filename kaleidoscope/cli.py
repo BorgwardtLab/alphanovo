@@ -39,7 +39,6 @@ from kaleidoscope.deliverables import (
     build_psm_mapping_links,
     category_public_personal,
     category_summary,
-    collapse_match_modes,
     mapping_location_summary,
     mapping_summary,
     peptide_candidates,
@@ -947,8 +946,6 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 searcher,
                 query_scores,
                 sample=sample,
-                min_len=min_len,
-                max_len=max_len,
                 window_size=window_size,
                 n_workers=workers,
             )
@@ -976,8 +973,15 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                     min_len=ig_min_len,
                 )
                 airr_search_summary = asdict(airr_searcher.summary)
-                provenance = collapse_match_modes(pd.concat([provenance, airr_provenance], ignore_index=True))
-                realizations = collapse_match_modes(pd.concat([realizations, airr_realizations], ignore_index=True))
+                # No collapse here. Both operands arrive already collapsed, the genomic side by
+                # the single parent `_RowAccumulator` in `parallel._merge` and the AIRR side by
+                # `map_airr_records`, and they cannot collide because `locus_type` is part of the
+                # identity and is "airr" on one side and "genome"/"transcript" on the other. On a
+                # real 401,854-row provenance the call returned a frame equal to its input in
+                # 8.2 s, 105x the concat it wrapped. `add_mapping_ids` still raises on a duplicate
+                # identity, so the invariant stays enforced.
+                provenance = pd.concat([provenance, airr_provenance], ignore_index=True)
+                realizations = pd.concat([realizations, airr_realizations], ignore_index=True)
 
         with _stage("attach-variant-display-ids"):
             _attach_variant_display_ids(provenance, small)
