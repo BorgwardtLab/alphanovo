@@ -58,7 +58,7 @@ def _subtracted_target_error(
     return min(1.0, numerator / (len(anchor_targets) - len(anchor_decoys)))
 
 
-def probability_target_exceeds_decoy(targets: np.ndarray, decoys: np.ndarray) -> float:
+def _probability_target_exceeds_decoy(targets: np.ndarray, decoys: np.ndarray) -> float:
     """Return the empirical target-vs-decoy AUC, with ties worth one half."""
     ordered_decoys = np.sort(decoys)
     lower = np.searchsorted(ordered_decoys, targets, side="left")
@@ -119,7 +119,7 @@ def _assess_group(targets: np.ndarray, decoys: np.ndarray) -> _GroupCalibration:
         )
     if len(decoys) < CALIBRATION_DECOYS_MIN:
         return _GroupCalibration(len(targets), len(decoys), np.nan, np.nan, "fewer_than_100_decoys")
-    auc = probability_target_exceeds_decoy(targets, decoys)
+    auc = _probability_target_exceeds_decoy(targets, decoys)
     if auc <= 0.5:
         return _GroupCalibration(
             len(targets),
@@ -484,7 +484,7 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
         result.loc[target_group.index, "calibration_n_decoys"] = len(group_null)
 
         if len(group_null):
-            auc = probability_target_exceeds_decoy(target_scores, group_null)
+            auc = _probability_target_exceeds_decoy(target_scores, group_null)
             pvalue = float(
                 mannwhitneyu(
                     target_scores,

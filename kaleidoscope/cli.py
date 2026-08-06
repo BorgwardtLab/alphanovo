@@ -59,7 +59,6 @@ from kaleidoscope.parallel import (
     map_peptides,
     search_implementation_identity,
 )
-from kaleidoscope.precursor import modification_masses, precursor_ppm_abs
 from kaleidoscope.prediction_validation import certify_prediction_population
 from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
@@ -71,19 +70,11 @@ from kaleidoscope.result_io import (
     write_parquet,
 )
 from kaleidoscope.search import PeptideSearcher, normalize_il
-from kaleidoscope.separation import attach_match_mode, feature_separation
 from kaleidoscope.transcriptome import exons_from_index, validate_exons_against_reference
 from kaleidoscope.variant_preparation import prepare_variants
 from kaleidoscope.variants import SmallVariant, read_small_variants
 
 app = typer.Typer(add_completion=False)
-
-BEAM_RANK_MAX = 64
-"""Sanity ceiling on beam width when deriving the rank-0 score margin.
-
-AlphaNovo runs a beam of ten. A file whose beam is wider than this is malformed rather than
-merely large, and accepting arbitrary fan-out would make the margin's cost unpredictable.
-"""
 
 
 @app.callback()
@@ -293,95 +284,6 @@ def _artifact_identity(path: Path) -> dict[str, int | str]:
     return {"sha256": _sha256_file(path), "size": path.stat().st_size}
 
 
-def _score_margins(raw: pd.DataFrame) -> pd.DataFrame:
-    """Return each spectrum's rank-0 minus rank-1 score margin.
-
-    The margin is how far the accepted call sits above its nearest rejected alternative. A
-    spectrum whose beam produced a single entry has no runner-up, which is a different state
-    from a margin of zero (a genuine tie between the top two candidates), so the two are
-    represented separately and never collapsed onto a sentinel.
-
-    Parameters
-    ----------
-    raw : pandas.DataFrame
-        Every parsed prediction row, before the rank-zero filter.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per rank-zero spectrum with ``score_delta`` and ``has_score_delta``.
-    """
-    assert "spec_idx" in raw.columns, "a score margin is keyed by its spectrum"
-    assert "score" in raw.columns, "a score margin needs the score column"
-    if "beam_rank" not in raw:
-        # Every row is treated as rank zero, so no spectrum has a runner-up to measure against.
-        return pd.DataFrame(
-            {
-                "spec_idx": raw["spec_idx"].to_numpy(),
-                "score_delta": np.nan,
-                "has_score_delta": False,
-            }
-        )
-    ranks = raw["beam_rank"].to_numpy()
-    assert len(ranks) == len(raw), "every prediction row carries a rank"
-    assert ranks.min(initial=0) >= 0, "a beam rank cannot be negative"
-    observed_max = int(ranks.max(initial=0))
-    if observed_max > BEAM_RANK_MAX:
-        raise ValueError(f"prediction beam width exceeds {BEAM_RANK_MAX}: observed beam_rank {observed_max}")
-    top = _best_score_at_rank(raw, 0).rename(columns={"score": "_top"})
-    runner = _best_score_at_rank(raw, 1).rename(columns={"score": "_runner"})
-    margins = top.merge(runner, on="spec_idx", how="left", validate="one_to_one")
-    has_runner = margins["_runner"].notna().to_numpy()
-    margins["score_delta"] = np.where(has_runner, margins["_top"] - margins["_runner"], np.nan)
-    margins["has_score_delta"] = has_runner
-    assert len(margins) == len(top), "a left join cannot drop a rank-zero spectrum"
-    return margins[["spec_idx", "score_delta", "has_score_delta"]]
-
-
-def _attach_precursor_features(psms: pd.DataFrame, precursors: pd.DataFrame) -> pd.DataFrame:
-    """Join observed precursor charge and absolute ppm mass error onto the PSM table.
-
-    Parameters
-    ----------
-    psms : pandas.DataFrame
-        Rank-zero PSM candidates keyed by ``spec_idx``.
-    precursors : pandas.DataFrame
-        Precursor frame read from the spectrum HDF under its stability guard.
-
-    Returns
-    -------
-    pandas.DataFrame
-        ``psms`` with ``precursor_charge`` and ``precursor_ppm_abs`` appended.
-    """
-    assert "spec_idx" in psms.columns, "a precursor join is keyed by its spectrum"
-    assert not precursors["spec_idx"].duplicated().any(), "the precursor frame holds one row per spectrum"
-    joined = psms.merge(precursors, on="spec_idx", how="left", validate="one_to_one")
-    assert len(joined) == len(psms), "a left join cannot change the PSM population"
-    joined = joined.rename(columns={"charge": "precursor_charge"})
-    joined["precursor_ppm_abs"] = precursor_ppm_abs(
-        joined["Sequence"].to_numpy(),
-        joined["precursor_mz"].to_numpy(),
-        joined["precursor_charge"].to_numpy(),
-        joined["modification_mass"].to_numpy(),
-    )
-    return joined.drop(columns=["precursor_mz"])
-
-
-def _best_score_at_rank(raw: pd.DataFrame, rank: int) -> pd.DataFrame:
-    """Return one ``spec_idx``/``score`` row per spectrum at ``rank``.
-
-    Duplicate rows at one rank are resolved by keeping the highest score, matching the rule
-    ``canonicalize_predictions`` already applies when it deduplicates on ``(spec_idx, beam_rank)``.
-    """
-    assert rank >= 0, "a beam rank cannot be negative"
-    at_rank = raw.loc[raw["beam_rank"].eq(rank), ["spec_idx", "score"]]
-    resolved = at_rank.sort_values("score", ascending=False, kind="stable").drop_duplicates(
-        subset="spec_idx", keep="first"
-    )
-    assert len(resolved) <= len(at_rank), "deduplication cannot invent a spectrum"
-    return resolved.reset_index(drop=True)
-
-
 def _screen_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> tuple[pd.DataFrame, int, int]:
     """Normalize peptide sequences and drop those the search cannot use.
 
@@ -439,10 +341,8 @@ def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -
                 )
             protected_residues.append(tuple(sorted(normalize_il(residue) for residue in modified_residues)))
         rank_zero["ProtectedResidues"] = protected_residues
-        rank_zero["modification_mass"] = modification_masses(modified.to_numpy())
     else:
         rank_zero["ProtectedResidues"] = [()] * len(rank_zero)
-        rank_zero["modification_mass"] = 0.0
 
     if "sequence_with_bags" in rank_zero:
         bags = rank_zero["sequence_with_bags"].astype("string")
@@ -467,7 +367,7 @@ def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -
         raise ValueError(f"fragment-resolved sequences contain unsupported residues: {invalid}")
     rank_zero["Score"] = rank_zero["score"].astype(float)
     result = rank_zero[
-        ["spec_idx", "Sequence", "FragmentSequence", "Pattern", "ProtectedResidues", "Score", "modification_mass"]
+        ["spec_idx", "Sequence", "FragmentSequence", "Pattern", "ProtectedResidues", "Score"]
     ].reset_index(drop=True)
     result.attrs["unsupported_sequence_psms"] = unsupported_n
     result.attrs["low_complexity_psms"] = low_complexity_n
@@ -502,7 +402,7 @@ def load_psms(
     raw, prediction_snapshot = _prediction_snapshot(path)
     raw_n = len(raw)
     _validate_rank_zero_rows(raw)
-    spectrum_hdf_identity, prediction_integrity, precursors = certify_prediction_population(
+    spectrum_hdf_identity, prediction_integrity = certify_prediction_population(
         raw,
         path,
         spectrum_hdf,
@@ -510,19 +410,6 @@ def load_psms(
     rank_zero = canonicalize_predictions(raw, beam_zero_only=True)
     rank0_n = len(rank_zero)
     result = _format_psm_sequences(rank_zero, min_len, max_len)
-    # `merge` does not carry `attrs` across reliably, so the sequence-stage evidence is
-    # captured and restored explicitly rather than left to a pandas implementation detail.
-    sequence_attrs = dict(result.attrs)
-    # Features are inert: they ride along on the PSM table but calibration reads only the score
-    # named in `statistical_control_contract["calibration_score"]`.
-    result = result.merge(_score_margins(raw), on="spec_idx", how="left", validate="one_to_one")
-    result = _attach_precursor_features(result, precursors)
-    assert len(result) == len(result["spec_idx"].unique()), "a feature join cannot duplicate a spectrum"
-    # Every rank-zero spectrum has a margin row, so the left join cannot introduce a gap here.
-    # A NaN would mean the join key drifted, which must fail loudly rather than default to False.
-    assert result["has_score_delta"].notna().all(), "every PSM must carry a margin presence flag"
-    result["has_score_delta"] = result["has_score_delta"].astype(bool)
-    result.attrs.update(sequence_attrs)
     result.attrs.update(
         {
             "raw_prediction_rows": raw_n,
@@ -1270,57 +1157,6 @@ def run_cmd(  # noqa: PLR0913
         n_workers=n_workers or None,
         bag_min_seed=bag_min_seed,
     )
-
-
-DIAGNOSABLE_FEATURES = ("Score", "score_delta", "precursor_charge", "precursor_ppm_abs")
-
-
-@app.command("diagnose")
-def diagnose_cmd(
-    psm_results: str = typer.Option(..., help="psm_results.parquet from a published run"),
-    out_csv: str | None = typer.Option(None, help="write the separation report here instead of stdout"),
-    by_match_mode: bool = typer.Option(  # noqa: FBT001
-        False,  # noqa: FBT003
-        help="also stratify by realization route; needs psm_mappings.parquet and provenance.parquet beside the input",
-    ),
-) -> None:
-    """Report how well each candidate feature separates competed targets from decoys.
-
-    Answers whether the raw score is the weak discriminator that motivates rescoring, before
-    any feature is promoted into the calibration.
-
-    Stratifying by realization route matters for precursor mass error: near-isobaric entries
-    in the mass-equivalent swap table reach 0.0186 Da, which is 18.6 ppm on a 1000 Da peptide,
-    so bag-resolved matches carry real apparent error that pooling would hide.
-    """
-    source = Path(psm_results)
-    table = pd.read_parquet(source)
-    available = tuple(name for name in DIAGNOSABLE_FEATURES if name in table.columns)
-    if not available:
-        raise ValueError(f"no diagnosable feature present; expected one of {list(DIAGNOSABLE_FEATURES)}")
-    missing = sorted(set(DIAGNOSABLE_FEATURES) - set(available))
-    if missing:
-        logger.warning("features absent from this run and not assessed: {}", missing)
-    strata: tuple[str, ...] = ()
-    if by_match_mode:
-        table = attach_match_mode(
-            table,
-            pd.read_parquet(source.with_name("psm_mappings.parquet")),
-            pd.read_parquet(source.with_name("provenance.parquet")),
-        )
-        strata = ("match_mode",)
-    report = feature_separation(table, available, extra_strata=strata)
-    assert set(report["feature"]) <= set(available), "the report may only describe assessed features"
-    assert len(report) == len(report.drop_duplicates(["feature", "calibration_pool", "length", *strata])), (
-        "each feature, pool, length, and stratum is reported once"
-    )
-    if out_csv is None:
-        logger.info("feature separation\n{}", report.to_string(index=False))
-        return
-    destination = Path(out_csv)
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    report.to_csv(destination, index=False)
-    logger.info("wrote {} separation rows to {}", len(report), destination)
 
 
 def main() -> None:
