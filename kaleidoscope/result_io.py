@@ -2,7 +2,6 @@
 
 import hashlib
 import json
-import os
 import shutil
 from collections.abc import Mapping
 from pathlib import Path
@@ -82,35 +81,6 @@ def validate_parquet_contracts(
     if any(contract != first for contract in contracts[1:]):
         raise ValueError(f"Parquet result contracts disagree beneath {root}")
     return first
-
-
-def _fsync_directory(path: Path) -> None:
-    descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
-
-
-def write_atomic_json(path: Path, value: object) -> None:
-    """Durably replace a JSON file.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Destination path.
-    value : object
-        JSON-compatible value.
-    """
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.unlink(missing_ok=True)
-    with temporary.open("x", encoding="utf-8") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    os.replace(temporary, path)
-    _fsync_directory(path.parent)
 
 
 def validate_output_path(out: Path) -> None:
