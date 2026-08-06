@@ -38,11 +38,32 @@ def test_parse_modified_peptide_reconstructs_residues_and_protections() -> None:
     assert protected_residues == frozenset({"C", "M", "S"})
 
 
-def test_terminal_token_does_not_protect_an_unrelated_residue() -> None:
+def test_residue_anchored_terminal_token_contributes_its_residue_unprotected() -> None:
+    """``Q^Any_N-term`` sits at the Q's own position, so the Q is part of the peptide.
+
+    Measured on the mleb_05396 predictions: of 2,046 rows carrying a residue-anchored terminal
+    token, 2,042 reconcile with the unmodified prediction only under this reading and none
+    reconcile under the alternative. The residue stays unprotected because the modification
+    belongs to the terminus, not to the residue identity.
+    """
     sequence, protected_residues = parse_modified_peptide("[Gln->pyro-Glu@Q^Any_N-term]AEISASAPSTLR")
 
-    assert sequence == "AEISASAPSTLR"
+    assert sequence == "QAEISASAPSTLR"
     assert protected_residues == frozenset()
+
+
+def test_modification_name_may_contain_balanced_brackets() -> None:
+    """Unimod names can carry a ring system in brackets, so the first ``]`` is not the delimiter.
+
+    The 135-token alphabet emits this proline modification verbatim; parsing to the first closing
+    bracket truncated the token and failed the whole run.
+    """
+    sequence, protected_residues = parse_modified_peptide(
+        "AP[Pro->(1R,3S,5R)-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P]DE"
+    )
+
+    assert sequence == "APPDE"
+    assert protected_residues == frozenset({"P"})
 
 
 @pytest.mark.parametrize(
