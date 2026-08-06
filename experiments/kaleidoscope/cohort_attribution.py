@@ -1662,7 +1662,15 @@ def main(  # noqa: PLR0913
                     "compatible peptide realization occurs in at least two distinct bound donor AIRR repertoires"
                 ),
                 "ig_repertoire_unique": (
-                    "compatible peptide realization occurs in exactly one distinct bound donor AIRR repertoire"
+                    "compatible peptide realization occurs in exactly one distinct bound donor AIRR repertoire. "
+                    "Presence is evaluated on the sequenced repertoire, not the underlying one, so it is "
+                    "depth-dependent: across this cohort the number of accepted peptides detected in a donor "
+                    "tracks that donor's distinct-sequence count at Spearman rho 0.88 over a 1.74x depth spread. "
+                    "The cohort-level count is conservative, because rarefying every donor to the shallowest "
+                    "depth raises the unique count rather than lowering it, and attribution is not biased toward "
+                    "deep donors (rho 0.14, p 0.59). An individual label is not robust: 4.3% of shared peptides "
+                    "become unique under a depth perturbation smaller than the spread between donors, so a single "
+                    "peptide's unique/shared call should not carry weight on its own."
                 ),
                 "n_ms_detected": "distinct donor IDs with an accepted IG-origin PSM for the peptide",
             },

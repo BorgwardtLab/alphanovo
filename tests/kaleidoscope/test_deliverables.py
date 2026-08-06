@@ -576,3 +576,38 @@ def test_collapse_match_modes_preserves_both_evidence_paths():
 
     assert collapsed.loc["P[N]K", "match_mode"] == "both"
     assert collapsed.loc["OTHER", "match_mode"] == "resolved_sequence"
+
+
+def test_location_counts_come_only_from_accepted_spectra():
+    """Published locus and mapping counts must not inherit anything from rejected spectra.
+
+    Error control is per spectrum, so these collapsed counts inherit the PSM error rate only if
+    every link they count belongs to an accepted spectrum. A rejected spectrum's mappings leaking
+    in would break that inheritance silently: no exception, just a larger number.
+    """
+    psm_results = _base_psm_results()
+    psm_mappings = pd.DataFrame(
+        {
+            "spec_idx": [0, 0, 1, 2, 3],
+            "mapping_id": ["m0", "m1", "m2", "m3", "m4"],
+            "physical_locus_id": ["l0", "l1", "l2", "l3", "l4"],
+        }
+    )
+    provenance = pd.DataFrame(
+        {
+            "mapping_id": ["m0", "m1", "m2", "m3", "m4"],
+            "physical_locus_id": ["l0", "l1", "l2", "l3", "l4"],
+        }
+    )
+
+    summary = mapping_location_summary(psm_results, psm_mappings, provenance, q_cutoff=0.01).set_index("metric")[
+        "count"
+    ]
+
+    # Only spec_idx 0 is accepted, and it carries exactly two mappings at two distinct loci.
+    assert summary["target_mappings_after_fdr"] == 2
+    assert summary["physical_loci_after_fdr"] == 2
+    assert summary["psm_mapping_links_after_fdr"] == 2
+    # The before-FDR counts see everything, so the pair together proves the filter is doing work.
+    assert summary["target_mappings_before_fdr"] == 5
+    assert summary["physical_loci_before_fdr"] == 5
