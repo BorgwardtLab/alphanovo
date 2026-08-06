@@ -50,7 +50,7 @@ class SmallVariant:
 
 
 def normalize_allele(pos: int, ref: str, alt: str) -> tuple[int, str, str]:
-    """Return a fully minimal zero-based allele representation.
+    """Trim shared bases to give a minimal zero-based allele.
 
     Parameters
     ----------
@@ -62,9 +62,8 @@ def normalize_allele(pos: int, ref: str, alt: str) -> tuple[int, str, str]:
     Returns
     -------
     tuple[int, str, str]
-        Minimal position, reference, and alternate strings. Insertions and
-        deletions use an empty internal REF or ALT after shared anchors are
-        removed.
+        Minimal position, REF and ALT. An insertion ends with an empty REF, a
+        deletion with an empty ALT.
     """
     while ref and alt and ref[-1] == alt[-1]:
         ref = ref[:-1]

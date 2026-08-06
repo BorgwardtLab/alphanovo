@@ -34,7 +34,7 @@ AIRR_NULL_SCORE_DTYPES = {
 
 
 def airr_null_summary_metrics(summary: Mapping[str, object]) -> dict[str, int]:
-    """Project an AIRR null summary into mapping-summary metrics.
+    """Turn an AIRR null summary into mapping-summary metrics.
 
     Parameters
     ----------
@@ -211,10 +211,9 @@ _MEMBER_POOLS = ("genomic", "airr")
 def _ordered_json(values: frozenset[object]) -> str:
     """Serialise distinct origin categories in annotation-priority order.
 
-    Downstream consumers compare origin sets by string equality, so the encoding
-    has to be canonical rather than reflect candidate row order. Origins are
-    drawn from a closed vocabulary, so memoising collapses one serialisation per
-    spectrum into one per distinct origin set.
+    Consumers compare origin sets as strings, so the encoding must not depend on
+    candidate row order. Origins come from a fixed vocabulary, so caching turns
+    one serialisation per spectrum into one per distinct origin set.
     """
     assert isinstance(values, frozenset), "an order-free hashable key keeps the cache sound"
     ordered = sorted(values, key=lambda value: (_CATEGORY_RANK.get(value, _UNRANKED_CATEGORY), value))
@@ -225,8 +224,8 @@ def _ordered_json(values: frozenset[object]) -> str:
 def _candidate_set_id(members: Collection[tuple[str, str, str, str]]) -> str:
     """Hash the distinct candidate identities backing one spectrum.
 
-    Spectra resolving to the same unresolved candidate set must share an id so
-    audits can group them without re-deriving membership from the search output.
+    Spectra with the same candidate set need the same id so audits can group them
+    without rebuilding membership from the search output.
     """
     assert not isinstance(members, str), "members must be candidate identity tuples"
     ordered = sorted(set(members))
@@ -238,9 +237,9 @@ def _candidate_set_id(members: Collection[tuple[str, str, str, str]]) -> str:
 def _as_text(values: np.ndarray, listed: list[object]) -> list[str]:
     """Render a candidate column as text, reusing ``listed`` when it is already all strings.
 
-    ``str`` is idempotent on text, so the common all-string column skips a second
-    multi-million entry list while still matching the stringified identity that
-    the candidate-set hash is defined over.
+    ``str`` leaves text alone, so an all-string column skips building a second
+    multi-million entry list and still matches the identity the candidate-set hash
+    is defined over.
     """
     assert values.ndim == 1, "a candidate column is one-dimensional"
     assert len(values) == len(listed), "the rendered column must match its source"
@@ -252,10 +251,10 @@ def _as_text(values: np.ndarray, listed: list[object]) -> list[str]:
 class _CandidateColumns(NamedTuple):
     """Candidate evidence flattened so every spectrum occupies one contiguous range.
 
-    Constructing a DataFrame slice costs a few hundred microseconds of
-    block-manager overhead whatever its size, which is the entire cost of this
-    stage at spectrum scale. Every target/decoy split is precomputed here as a
-    row selector so the per-spectrum body reduces to C-level ``compress`` calls.
+    A DataFrame slice costs a few hundred microseconds of block-manager overhead
+    whatever its size, which is this stage's whole cost at spectrum scale. Each
+    target/decoy split is precomputed as a row selector, so the per-spectrum body
+    is only C-level ``compress`` calls.
     """
 
     starts: list[int]
@@ -280,9 +279,8 @@ class _CandidateColumns(NamedTuple):
 def _candidate_columns(psms: pd.DataFrame, compatible: pd.DataFrame) -> _CandidateColumns:
     """Extract candidate columns once and group their rows by spectrum.
 
-    ``build_competition_table`` publishes ``compatible`` unchanged, so contiguity
-    comes from an argsort permutation applied to the extracted columns instead of
-    from sorting the frame itself.
+    ``build_competition_table`` publishes ``compatible`` unchanged, so the rows are
+    made contiguous by argsorting the extracted columns rather than the frame.
     """
     assert "spec_idx" in compatible.columns, "candidate rows must carry their spectrum key"
     positions = pd.Index(psms["spec_idx"]).get_indexer(compatible["spec_idx"])
@@ -338,9 +336,9 @@ def compatible_realizations(psms: pd.DataFrame, realizations: pd.DataFrame) -> p
     Returns
     -------
     pandas.DataFrame
-        Spectrum-realization membership rows. Multiple unresolved bag
-        realizations remain members of one spectrum candidate set; they are not
-        independent FDR observations.
+        Spectrum-realization membership rows. Several unresolved bag realizations
+        stay members of one spectrum candidate set; they are not independent FDR
+        observations.
     """
     required_psms = {"spec_idx", "Sequence", "FragmentSequence", "Pattern", "Score"}
     missing_psms = required_psms - set(psms.columns)
@@ -415,9 +413,9 @@ class _GroupEvidence(NamedTuple):
 def _group_evidence(columns: _CandidateColumns, start: int, stop: int) -> _GroupEvidence:
     """Aggregate one spectrum's candidate range into the sets the competition needs.
 
-    Materialising a frame per spectrum, and three more per target/decoy split, is
-    what pinned this stage to a single core. Selecting through precomputed row
-    masks keeps every aggregate inside a C loop over one contiguous range.
+    A frame per spectrum, plus three more per target/decoy split, is what pinned
+    this stage to one core. Selecting through precomputed row masks keeps every
+    aggregate inside a C loop over one contiguous range.
     """
     assert start >= 0, "a candidate range cannot start before the first row"
     assert stop >= start, "a candidate range cannot end before it starts"
@@ -452,9 +450,8 @@ def _group_evidence(columns: _CandidateColumns, start: int, stop: int) -> _Group
 def _competition_state(evidence: _GroupEvidence) -> str:
     """Resolve the five-way competition state in strict precedence order.
 
-    Target membership never silently wins: a candidate set carrying both labels
-    is an explicit no-call, so collisions are decided before any single-label
-    state can be assigned.
+    Target membership never silently wins: a candidate set with both labels is an
+    explicit no-call, so collisions are decided before any single-label state.
     """
     assert evidence.has_decoy or not evidence.decoy_airr, "a decoy pool requires a decoy"
     assert evidence.has_target or not evidence.target_airr, "a target pool requires a target"
@@ -472,8 +469,8 @@ def _competition_state(evidence: _GroupEvidence) -> str:
 def _competition_row(psm_fields: dict[str, object], evidence: _GroupEvidence) -> dict[str, object]:
     """Publish one spectrum's competition record.
 
-    Prediction fields are splatted first so the competition columns extend the
-    prediction schema in a stable order instead of displacing part of it.
+    Prediction fields come first so the competition columns extend the prediction
+    schema in a stable order instead of displacing part of it.
     """
     assert "spec_idx" in psm_fields, "a competition row is keyed by its spectrum"
     state = _competition_state(evidence)
@@ -511,7 +508,7 @@ def _competition_rows(psms: pd.DataFrame, compatible: pd.DataFrame) -> list[dict
     """Build every competition record from flat columns and integer group bounds.
 
     Extracting prediction columns once keeps the per-spectrum body free of the
-    ``iterrows`` Series construction that dominated this stage.
+    ``iterrows`` Series building that dominated this stage.
     """
     assert "spec_idx" in psms.columns, "predictions must carry their spectrum key"
     assert not psms["spec_idx"].duplicated().any(), "predictions must hold one row per spectrum"
@@ -534,13 +531,13 @@ def build_competition_table(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Build one target/decoy competition row per spectrum.
 
-    Target and decoy membership is evaluated across every compatible realization
-    in the unresolved candidate set. A set containing both labels is an explicit
-    no-call; target membership never silently wins.
+    Membership is judged across every compatible realization in the candidate set.
+    A set with both labels is an explicit no-call; target membership never
+    silently wins.
 
-    Candidate evidence is flattened into plain column sequences once and consumed
-    through integer group bounds, because one pandas object per spectrum is what
-    made this stage single-core bound at production scale.
+    Candidate evidence is flattened into plain lists once and read through integer
+    group bounds, because one pandas object per spectrum is what made this stage
+    single-core bound at production scale.
 
     Parameters
     ----------
@@ -578,7 +575,7 @@ def statistical_control_contract(
     q_cutoff : float
         Inclusive PSM Q-value threshold.
     score_population_complete : bool
-        Whether the input is certified to contain the full eligible score
+        Whether the input is certified to hold the full eligible score
         population.
 
     Returns
@@ -690,8 +687,8 @@ def calibrate_competition_table(  # noqa: C901
     q_cutoff : float
         Inclusive spectrum-level Q-value threshold in ``[0, 1]``.
     score_population_complete : bool, optional
-        Whether the input contains the complete eligible score population.
-        Incomplete populations are returned fail-closed without Q-values.
+        Whether the input holds the complete eligible score population. An
+        incomplete population is returned fail-closed, without Q-values.
     airr_null_scores : pandas.DataFrame or None, optional
         Spectrum matches from repeated equal-size shuffled AIRR repertoires.
     airr_null_replicates : int, optional
@@ -700,7 +697,7 @@ def calibrate_competition_table(  # noqa: C901
     Returns
     -------
     pandas.DataFrame
-        Competition rows with unchanged raw ``Score``/``fdr_score``, FDR
+        Competition rows with the raw ``Score``/``fdr_score`` unchanged, plus FDR
         diagnostics, Q-values, and a fail-closed ``accepted`` flag.
     """
     if not np.isfinite(q_cutoff) or not 0 <= q_cutoff <= 1:

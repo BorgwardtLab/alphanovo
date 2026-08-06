@@ -37,10 +37,10 @@ def _sha256_handle(handle: object) -> str:
 
 
 def _read_hdf_spec_idx(path: Path) -> tuple[np.ndarray, dict[str, object]]:
-    """Read the spectrum identifiers from an HDF under one stability guard.
+    """Read the spectrum identifiers from an HDF, rejecting a file that changes mid-read.
 
-    The read happens inside a single open file descriptor whose inode and digest are compared
-    before and after, so a file rewritten mid-read is rejected rather than half-trusted.
+    One open file descriptor serves the whole read, and its inode and digest are compared before
+    and after, so a file rewritten during the read is rejected rather than half-trusted.
     """
     resolved = path.resolve(strict=True)
     with resolved.open("rb") as binary:
@@ -79,7 +79,7 @@ def certify_prediction_population(
     prediction_csv: str | Path,
     spectrum_hdf: str | Path,
 ) -> tuple[dict[str, object], dict[str, object]]:
-    """Certify one complete rank-zero prediction population in memory.
+    """Check that the rank-zero predictions cover every spectrum in the source HDF.
 
     Parameters
     ----------

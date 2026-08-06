@@ -11,13 +11,11 @@ from kaleidoscope.variants import SmallVariant
 class RefPos(NamedTuple):
     """One reference-genome position resolved from a personalized sequence axis.
 
-    A ``NamedTuple`` rather than a frozen dataclass because this is the hottest
-    allocation in the pipeline: one instance per resolved base, and a profile of
-    ``enumerate_variant_paths`` at real variant density attributes 84% of its runtime
-    to building these. Construction costs 458 ns here against 1092 ns as a frozen
-    dataclass, which pays a Python-level ``object.__setattr__`` per field plus an
-    instance ``__dict__``. Field validation is deliberately absent for the same
-    reason; callers assert position invariants at the boundaries that build them.
+    A ``NamedTuple``, not a frozen dataclass, because this is the hottest allocation in the
+    pipeline: one per resolved base, and 84% of ``enumerate_variant_paths`` runtime at real
+    variant density goes into building them. 458 ns each here against 1092 ns as a frozen
+    dataclass, which pays an ``object.__setattr__`` per field plus an instance ``__dict__``.
+    No field validation for the same reason; callers check position invariants where they build.
 
     Attributes
     ----------
@@ -43,9 +41,9 @@ class RefPos(NamedTuple):
 class SupportsRefLookup(Protocol):
     """Anything that maps an axis position back to a reference position.
 
-    Both ``CoordinateMap`` (genome axis) and the transcriptome's ``_TranscriptMap``
-    (transcript axis) satisfy this, so ``OrfLocus.coord_map`` can be typed against it
-    instead of the concrete ``CoordinateMap`` — keeps ``ty`` honest without duck-typing.
+    ``CoordinateMap`` (genome axis) and the transcriptome's ``_TranscriptMap`` (transcript axis)
+    both satisfy this, so ``OrfLocus.coord_map`` can be typed against it rather than the concrete
+    ``CoordinateMap``.
     """
 
     def personalized_to_ref(self, p: int) -> RefPos: ...
@@ -111,8 +109,8 @@ class CoordinateMap:
     def ref_to_personalized(self, ref_pos: int) -> int | None:
         """Map a reference position to its personalized index, or None if that base was deleted.
 
-        Inverse of the match portion of ``personalized_to_ref``: inserted bases have no reference
-        position and reference bases inside a deletion have no personalized index (returns None).
+        Inverse of the match part of ``personalized_to_ref``. Inserted bases have no reference
+        position, and reference bases inside a deletion have no personalized index.
         """
         starts: list[int] = self._match_ref_starts  # type: ignore[attr-defined]
         blocks: list[Block] = self._match_blocks  # type: ignore[attr-defined]
@@ -127,9 +125,9 @@ class CoordinateMap:
     def ref_boundary_to_personalized(self, boundary: int) -> int:
         """Map a reference half-open interval boundary to the personalized axis.
 
-        Insertions at ``boundary`` are included when the returned position is used
-        as a slice start and excluded when it is used as the previous slice end.
-        A boundary inside a deletion maps to the next surviving personalized base.
+        An insertion at ``boundary`` is included when the result is used as a slice start and
+        excluded when it is used as the previous slice end. A boundary inside a deletion maps to
+        the next surviving personalized base.
         """
         if boundary < 0 or (self.reference_length is not None and boundary > self.reference_length):
             upper = self.reference_length if self.reference_length is not None else "unknown"
@@ -200,12 +198,11 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
 ) -> tuple[str, CoordinateMap]:
     """Apply PASS SNV/indel variants left-to-right and return (sequence, map).
 
-    A deletion records its reference span at the first sequence positions downstream
-    of the cut. The deletion is attributed only when a resolved peptide path contains
-    positions on both sides of that span; merely starting after the deletion is canonical.
-    An unequal-length substitution (MNV/delins) is modelled as deletion + insertion
-    so no inserted base falsely claims a reference coordinate. Variants whose REF
-    span overlaps an already-applied variant are skipped deterministically.
+    A deletion records its reference span at the first positions after the cut, and is attributed
+    only when a resolved peptide path holds positions on both sides of that span; starting after
+    the deletion is canonical. An unequal-length substitution (MNV/delins) becomes a deletion plus
+    an insertion, so no inserted base claims a reference coordinate. Variants whose REF span
+    overlaps an already-applied variant are skipped deterministically.
 
     Parameters
     ----------
@@ -264,12 +261,11 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
             seq_parts.append(ref_seq[ref_start : ref_start + length])
             p += length
 
-    # Insertions (REF="") sort before substitutions/deletions at the same pos: a zero-width
-    # insertion span does not overlap an adjacent SNV's span, so it must be applied (not skipped
-    # by the `v.pos < r` overlap rule). Among non-insertions, longer REF (deletions) first keeps
-    # genuine REF-span overlaps deterministic. This key is mirrored by `_variant_sort_key` in
-    # variant_paths.py: the two tracks must agree on which variant wins an overlap, or the same
-    # cluster realizes different peptides on the reference and variant-path axes. Change both.
+    # Insertions (REF="") sort before substitutions and deletions at the same pos: a zero-width
+    # insertion span does not overlap an adjacent SNV's span, so it must be applied, not skipped by
+    # the `v.pos < r` rule. Among the rest, longest REF first keeps genuine overlaps deterministic.
+    # `_variant_sort_key` in variant_paths.py mirrors this key. Both tracks must agree on which
+    # variant wins an overlap or one cluster gives different peptides on each axis. Change both.
     for v in sorted(variants, key=lambda x: (x.pos, 0 if x.ref == "" else 1, -len(x.ref), x.event_id)):
         if v.pos < r:
             continue  # REF span overlaps an already-applied variant
@@ -294,9 +290,9 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
             p += len(v.alt)
             r += len(v.ref)
     emit_match(len(ref_seq) - r, r)
-    # `blocks` and `seq_parts` are grown by four independent branches above and must describe the
-    # same personalized sequence. PositionMap.__post_init__ re-checks this tiling when the map is
-    # consumed, so a divergence is caught both where it is written and where it is read.
+    # Four branches above grow `blocks` and `seq_parts`, which must describe the same personalized
+    # sequence. PositionMap.__post_init__ re-checks this tiling when the map is read, so a
+    # divergence is caught both where it is written and where it is read.
     assert p == sum(len(part) for part in seq_parts), "the personalized cursor must equal the emitted length"
     assert not blocks or blocks[0].p_start == 0, "the first personalized block starts at the origin"
     assert all(earlier.p_start + earlier.length == later.p_start for earlier, later in pairwise(blocks)), (

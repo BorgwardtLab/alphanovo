@@ -104,6 +104,13 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 Use NumPy-style docstrings for public functions, classes, and methods.
 
+Keep them terse and in plain English. Aim at someone who knows the domain but not this codebase:
+domain words like FDR, decoy, spectrum, ORF, or PSM are fine, but reach for the ordinary word over
+the technical one whenever it says the same thing, and drop ceremony such as "note that" or "this
+function is responsible for". A docstring that says why in two sentences beats one that says it in
+six. Terse does not mean silent: the constraint, the measurement, and the rejected alternative all
+stay, they are just stated briefly.
+
 If a docstring includes examples, make them complete and runnable. Include all required imports and expected output.
 
 Example:

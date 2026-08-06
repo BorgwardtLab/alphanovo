@@ -123,9 +123,9 @@ def content_file_identity(path: str | Path | None) -> dict[str, object] | None:
 def _stage(name: str) -> Iterator[None]:
     """Log how long one pipeline stage took.
 
-    The post-search stages are single-threaded and, on a real sample, cost several times
-    the parallel search they follow. Without per-stage timing a slow run is indistinguishable
-    from a stuck one, and there is no way to tell which stage regressed.
+    Post-search stages are single-threaded and cost several times the parallel search they
+    follow. Without per-stage timing a slow run looks like a stuck one, and there is no way to
+    tell which stage regressed.
 
     Parameters
     ----------
@@ -284,9 +284,8 @@ def _artifact_identity(path: Path) -> dict[str, int | str]:
 def _screen_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> tuple[pd.DataFrame, int, int]:
     """Normalize peptide sequences and drop those the search cannot use.
 
-    Three screens apply: the residue alphabet, the length bounds, and sequence complexity.
-    Screened rows are excluded from search but remain in the completeness evidence, since
-    certification has already run against the full population.
+    Screens on residue alphabet, length bounds, and complexity. Screened rows stay in the
+    completeness evidence because certification already ran on the full population.
 
     Returns
     -------
@@ -379,8 +378,8 @@ def load_psms(
 ) -> pd.DataFrame:
     """Load one certified rank-zero, length-eligible prediction per spectrum.
 
-    Raw AlphaNovo scores are retained without clipping. The paired source
-    spectrum HDF certifies the complete rank-zero population in memory.
+    Raw AlphaNovo scores are kept unclipped. The paired spectrum HDF certifies the
+    complete rank-zero population in memory.
 
     Parameters
     ----------
@@ -458,17 +457,16 @@ def _empty_airr_null_scores() -> pd.DataFrame:
     return pd.DataFrame({column: pd.Series(dtype=dtype) for column, dtype in AIRR_NULL_SCORE_DTYPES.items()})
 
 
-# Read-only state shared with the AIRR null fork pool, set before the pool is created so
-# children inherit the plan and the automaton by copy-on-write rather than through a pipe.
+# Read-only state shared with the AIRR null fork pool. Set before the pool exists so children
+# inherit the plan and the automaton by copy-on-write instead of through a pipe.
 _AIRR_NULL_STATE: dict[str, object] = {}
 
 
 def _airr_null_replicates(bounds: tuple[int, int]) -> tuple[list[tuple[int, object, object, float]], dict[int, int]]:
     """Search one contiguous block of null replicates.
 
-    Every replicate is seeded from ``AIRR_NULL_SEED`` and its own index, so a replicate's
-    result depends only on that index. Blocks are therefore independent and the parent can
-    merge them in any order.
+    Each replicate is seeded from ``AIRR_NULL_SEED`` and its own index, so its result depends
+    only on that index. Blocks are independent and the parent can merge them in any order.
 
     Parameters
     ----------
@@ -522,24 +520,21 @@ def _build_airr_null_scores(  # noqa: PLR0913
     tested_lengths = sorted(int(length) for length in target_counts.index)
     source_sequences = tuple(sorted({normalize_il(record.sequence) for record in records}))
     permutable_source_sequences = sum(len(set(sequence)) >= 2 for sequence in source_sequences)
-    # A spectrum belongs in the null-eligible population exactly when a null-repertoire match on
-    # it would have produced an AIRR-pool target in a real run. `_competition_row` decides that
-    # (competition.py): a spectrum with decoy evidence becomes `target_decoy_collision`, a no-call
-    # in neither pool; a spectrum carrying a CDS target routes to the genomic pool because CDS
-    # wins `pool = "genomic" if "CDS" in target_categories or not target_airr else "airr"`. Those
-    # two are blocked. A spectrum whose only genomic target is non-CDS is NOT blocked, because
-    # adding an AIRR target does route it to the airr pool. 657 of 20,670 published AIRR targets
-    # are exactly that shape. Blocking them would deny the null a chance the real repertoire had
-    # and make the FDR anti-conservative.
+    # A spectrum is null-eligible when a null-repertoire match on it would have produced an
+    # AIRR-pool target in a real run. `_competition_row` (competition.py) blocks two shapes:
+    # decoy evidence makes it a `target_decoy_collision`, a no-call in both pools, and a CDS
+    # target routes it to the genomic pool because CDS wins over AIRR there. A spectrum whose
+    # only genomic target is non-CDS is not blocked, since adding an AIRR target does route it
+    # to the airr pool. 657 of 20,670 published AIRR targets have that shape, and blocking them
+    # would deny the null a chance the real repertoire had and under-report FDR.
     blocked_spec_idx = set(
         compatible.loc[
             compatible["is_decoy"] | (~compatible["is_decoy"] & compatible["category"].eq("CDS")),
             "spec_idx",
         ]
     )
-    # Paired check: the block rule is derived from `compatible`, the outcome it predicts is in
-    # `competitions`. A blocked spectrum that is nonetheless a real AIRR target means the two have
-    # drifted apart.
+    # Paired check: the block rule comes from `compatible`, the outcome it predicts is in
+    # `competitions`. A blocked spectrum that is a real AIRR target means the two have drifted.
     assert blocked_spec_idx.isdisjoint(airr_targets["spec_idx"]), (
         "a spectrum that competes as an AIRR target cannot be blocked from the AIRR null"
     )
@@ -559,9 +554,9 @@ def _build_airr_null_scores(  # noqa: PLR0913
     if not tested_lengths:
         return _empty_airr_null_scores(), summary
     null_plan = build_airr_null_plan(records)
-    # One thousand independent replicate searches, ~1.1 s each, were the last serial stage in
-    # the pipeline and dominated plasma wall time at 18.5 of 21.7 minutes per sample. Each
-    # replicate is a pure function of its index, so blocks parallelize with identical output.
+    # One thousand independent replicate searches at ~1.1 s each were the last serial stage and
+    # dominated plasma wall time at 18.5 of 21.7 minutes per sample. Each replicate is a pure
+    # function of its index, so blocks parallelize with identical output.
     workers = max(1, min(n_workers, AIRR_NULL_REPLICATES))
     span = -(-AIRR_NULL_REPLICATES // workers)
     bounds = [(start, min(start + span, AIRR_NULL_REPLICATES)) for start in range(0, AIRR_NULL_REPLICATES, span)]
@@ -752,10 +747,10 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
 ) -> Path:
     """Run spectrum-level proteogenomic mapping and write auditable outputs.
 
-    Genomic competitions use the CDS-anchored mixture null. AIRR targets use
-    repeated composition-preserving repertoire nulls. Each ``spec_idx``
-    contributes at most one row to one calibration pool; unresolved realization
-    sets remain composite, and target/decoy collisions are rejected.
+    Genomic competitions use the CDS-anchored mixture null. AIRR targets use repeated
+    composition-preserving repertoire nulls. Each ``spec_idx`` contributes at most one row to
+    one calibration pool; unresolved realization sets stay composite and target/decoy
+    collisions are rejected.
 
     Parameters
     ----------
@@ -780,9 +775,8 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     ig_airr : str or None
         Optional productive IGH/IGK/IGL AIRR TSV.
     ig_min_len : int
-        Minimum AIRR source peptide and realized target/null sequence length.
-        Values below nine are rejected because shorter repertoire matches are
-        composition-dominated under the validated cohort null.
+        Minimum AIRR source and realized target/null sequence length. Below nine is rejected
+        because shorter repertoire matches are composition-dominated under the cohort null.
     min_len, max_len : int
         Source peptide length bounds for genomic search.
     q_cutoff : float
@@ -971,13 +965,11 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                     min_len=ig_min_len,
                 )
                 airr_search_summary = asdict(airr_searcher.summary)
-                # No collapse here. Both operands arrive already collapsed, the genomic side by
-                # the single parent `_RowAccumulator` in `parallel._merge` and the AIRR side by
-                # `map_airr_records`, and they cannot collide because `locus_type` is part of the
-                # identity and is "airr" on one side and "genome"/"transcript" on the other. On a
-                # real 401,854-row provenance the call returned a frame equal to its input in
-                # 8.2 s, 105x the concat it wrapped. `add_mapping_ids` still raises on a duplicate
-                # identity, so the invariant stays enforced.
+                # No collapse here. Both sides arrive collapsed (genomic from the single parent
+                # `_RowAccumulator` in `parallel._merge`, AIRR from `map_airr_records`) and cannot
+                # collide, since `locus_type` is part of the identity: "airr" against
+                # "genome"/"transcript". A collapse on a real 401,854-row provenance returned its
+                # own input in 8.2 s, 105x the concat. `add_mapping_ids` still raises on duplicates.
                 provenance = pd.concat([provenance, airr_provenance], ignore_index=True)
                 realizations = pd.concat([realizations, airr_realizations], ignore_index=True)
 

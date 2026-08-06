@@ -26,12 +26,10 @@ class Exon:
 def exons_from_index(index: GtfIndex) -> dict[str, list[Exon]]:
     """Group the annotation index's exon features by transcript.
 
-    ``GtfIndex.from_file`` has already parsed, validated and start-sorted every exon,
-    including the strand, coordinate and ``transcript_id`` checks and the invariant that a
-    transcript occupies exactly one contig and strand. Re-reading the 1.4 GiB GTF a second
-    time to rebuild the same records cost 16 s of single-threaded startup per sample and
-    duplicated every ``Exon``; regrouping the index costs a single pass over features we
-    already hold.
+    ``GtfIndex.from_file`` already parsed, validated and start-sorted every exon, including the
+    strand, coordinate and ``transcript_id`` checks and the one-contig-one-strand rule. Reading the
+    1.4 GiB GTF a second time to rebuild the same records cost 16 s of single-threaded startup per
+    sample and duplicated every ``Exon``; regrouping the index is one pass over features we hold.
 
     Parameters
     ----------
@@ -64,7 +62,7 @@ def validate_exons_against_reference(
     exons_by_transcript: dict[str, list[Exon]],
     reference: dict[str, str],
 ) -> None:
-    """Validate that the GTF contributes bounded transcripts to the reference."""
+    """Check that the GTF's exons hit the reference and stay inside contig bounds."""
     overlapping = False
     for transcript_id, exons in exons_by_transcript.items():
         for exon in exons:
@@ -84,9 +82,9 @@ def validate_exons_against_reference(
 class _TranscriptMap:
     """Resolve transcript-axis positions through the genome coordinate map.
 
-    Satisfies ``coordinate_map.SupportsRefLookup`` (only ``personalized_to_ref`` is
-    used). ``genome_positions[i]`` is the personalized-genome position of transcript
-    nucleotide ``i``, in 5'->3' transcript order for both strands.
+    Satisfies ``coordinate_map.SupportsRefLookup``; only ``personalized_to_ref`` is used.
+    ``genome_positions[i]`` is the personalized-genome position of transcript nucleotide ``i``,
+    in 5'->3' transcript order on both strands.
     """
 
     def __init__(
@@ -161,11 +159,10 @@ def build_transcript_orfs(
 ) -> list[Orf]:
     """Splice personalized exons and translate transcript targets and decoys.
 
-    The transcript axis is always read 5'->3', so the locus carries ``strand="+"``
-    and stores the true genomic strand separately for reporting. Personalized
-    insertions whose event positions fall inside an exon are retained. If requested,
-    each spliced transcript is also reversed (without complementing) before
-    translation to provide a composition-preserving transcript-shaped decoy.
+    The transcript axis is always read 5'->3', so the locus carries ``strand="+"`` and keeps the
+    real genomic strand separately for reporting. Personalized insertions whose event positions
+    land inside an exon are kept. With ``include_decoys``, each spliced transcript is also
+    reversed (not complemented) before translation, giving a decoy of the same composition.
 
     Parameters
     ----------
@@ -190,9 +187,9 @@ def build_transcript_orfs(
         if chrom not in personalized:
             continue
         seq, gmap = personalized[chrom]
-        # Exon coordinates are reference half-open intervals. Mapping both boundaries
-        # to the personalized axis preserves every inserted base inside the interval,
-        # including insertions at the start and excluding insertions at the end.
+        # Exon coordinates are reference half-open intervals. Mapping both boundaries to the
+        # personalized axis keeps every inserted base inside the interval, including insertions
+        # at the start and excluding those at the end.
         bases: list[str] = []
         gpos: list[int] = []
         for ex in exons:
@@ -298,10 +295,10 @@ def iter_variant_transcript_orfs(  # noqa: PLR0913 (pre-indexed positions avoid 
 ) -> Iterator[tuple[str, list[Orf]]]:
     """Yield target and reversed-decoy transcript ORFs for every local variant branch.
 
-    Variants are projected into 5'-to-3' spliced-transcript coordinates. Each ALT event
-    independently branches from REF within a peptide-sized local path, including combinations
-    across exon junctions. Intronic variants and records whose REF span crosses an exon boundary
-    do not alter the spliced transcript track; they remain searchable on the genome track.
+    Variants are projected into 5'->3' spliced-transcript coordinates. Each ALT event branches
+    from REF inside a peptide-sized local path, including combinations across exon junctions.
+    Intronic variants and records whose REF span crosses an exon boundary do not change the
+    spliced transcript; they stay searchable on the genome track.
 
     Parameters
     ----------

@@ -26,13 +26,12 @@ class _Feat:
 
 @dataclass(slots=True)
 class _IntervalTree:
-    """Balanced start-ordered interval tree augmented with subtree maximum ends.
+    """Start-ordered interval tree where each node also holds the largest end below it.
 
-    The tree is implicit: a node is the midpoint of an index range, never a value range, so both
-    halves are always within one element of each other and the depth is ceil(log2(N + 1)) for any
-    input. That is 18 for the ~180k features on chr1 and 30 at a billion, against CPython's
-    1000-frame limit. The recursion below is therefore bounded without an explicit worklist, and no
-    adversarial GTF can degenerate it.
+    Nodes split index ranges, not value ranges, so the tree is always balanced: depth is
+    ceil(log2(N + 1)), which is 18 for the ~180k features on chr1 and 30 at a billion, well
+    under CPython's 1000-frame limit. The recursion below therefore needs no explicit worklist
+    and no GTF can degenerate it.
     """
 
     features: list[_Feat]
@@ -41,8 +40,7 @@ class _IntervalTree:
     @classmethod
     def build(cls, features: list[_Feat]) -> "_IntervalTree":
         # `_collect_overlaps` prunes on `feature.start > pos` and then searches only the left
-        # half. That is sound only when starts ascend, because it assumes every index at or after
-        # `mid` also starts past `pos`. GtfIndex.from_file sorts before building.
+        # half, which is sound only if starts ascend. GtfIndex.from_file sorts before building.
         assert all(earlier.start <= later.start for earlier, later in pairwise(features)), (
             "an interval tree is built over start-sorted features"
         )
@@ -77,8 +75,7 @@ class _IntervalTree:
         if feature.start > pos:
             self._collect_overlaps(lo, mid, pos, hits)
             return
-        # Reverse in-order traversal preserves the established reverse-start order,
-        # including the reverse input order of duplicate starts.
+        # Reverse in-order traversal returns hits in reverse start order, duplicate starts in reverse input order.
         self._collect_overlaps(mid + 1, hi, pos, hits)
         if feature.end > pos:
             hits.append(feature)
@@ -187,13 +184,11 @@ class GtfIndex:
 
     @staticmethod
     def _in_cds_frame(cds_feats: list[_Feat], codon_start: int, strand: str) -> bool:
-        # Ensembl-110 GTF "frame" f = offset (bases into the feature, 5'->3') of the first
-        # codon boundary. Confirmed against the real GTF via phase-chaining on 4 transcripts:
-        # frame == (3 - (preceding_CDS_len % 3)) % 3 holds exactly, so the formula below is
-        # used directly (NOT (3 - f) % 3). Residual approximation: a non-3-multiple indel
-        # between the feature start and the hit shifts the personalized reading frame vs the
-        # genomic distance used here (rare). Used only to keep off-frame hits out of the FDR
-        # CDS anchor, so exact-boundary precision is second order.
+        # Ensembl-110 GTF "frame" f is the offset in bases (5'->3') into the feature of the first
+        # codon boundary. Phase-chaining 4 real transcripts confirms frame == (3 - (preceding_CDS_len % 3)) % 3
+        # exactly, so the formula below uses f directly, NOT (3 - f) % 3. A non-3-multiple indel between the
+        # feature start and the hit shifts the personalized frame away from the genomic distance used here, but
+        # this only keeps off-frame hits out of the FDR CDS anchor, so that rare case is second order.
         for c in cds_feats:
             offset = codon_start - c.start - c.frame if strand == "+" else c.end - 1 - codon_start - c.frame
             if offset % 3 == 0:
@@ -221,12 +216,11 @@ class GtfIndex:
         return "intronic"
 
     def _utr_category(self, chrom: str, pos: int, strand: str, exon_hits: list[_Feat], same_genes: list[_Feat]) -> str:
-        """Decide 5'/3'UTR against the containing transcript's CDS extent (plan P1 fix #6).
+        """Decide 5'/3'UTR from the containing transcript's CDS extent.
 
-        Iterates the exons overlapping ``pos`` and uses the CDS extent of the first coding
-        transcript among them, so a non-coding or nested gene's CDS cannot mislabel the locus.
-        Falls back to the tightest *coding* gene's CDS span only when features carry no
-        ``transcript_id`` (minimal GTFs).
+        Uses the CDS extent of the first coding transcript among the exons overlapping ``pos``, so a
+        non-coding or nested gene's CDS cannot mislabel the locus. Falls back to the smallest coding
+        gene's CDS span when features carry no ``transcript_id`` (minimal GTFs).
         """
         for ex in exon_hits:
             tcds = self.cds_by_tx.get(ex.transcript_id) if ex.transcript_id else None
@@ -250,16 +244,15 @@ class GtfIndex:
     def categorize_locus(self, refpos: RefPos, strand: str) -> str:
         if refpos.pos < 0:
             return "intergenic"
-        # Insertions use their reference event position, so a peptide beginning in
-        # inserted sequence retains the surrounding genomic annotation.
+        # Insertions use their reference event position, so a peptide starting in inserted
+        # sequence keeps the surrounding genomic annotation.
         return self.categorize(refpos.chrom, refpos.pos, strand, codon_start=refpos.pos)
 
     def categorize_path(self, ref_positions: list[RefPos], strand: str) -> str:  # noqa: C901, PLR0912
-        """Categorize a complete translated peptide path conservatively.
+        """Categorize a whole translated peptide path conservatively.
 
-        A path is ``CDS`` only when every translated codon is covered in frame
-        by one coherent annotated transcript. Boundary-spanning and incoherent
-        paths fall back to the highest-priority non-CDS category present.
+        A path is ``CDS`` only when every codon is covered in frame by one transcript. Anything
+        else falls back to the highest-priority non-CDS category present.
 
         Parameters
         ----------

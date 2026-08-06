@@ -1,11 +1,9 @@
 """Local reference/ALT path enumeration around sequence variants.
 
-Peptide-PRISM branches independently at every variant.  Materializing every whole-genome
-branch would be exponential, so Kaleidoscope enumerates only the part of each path that can
-contribute to one queried peptide.  Every non-reference path is owned by its first altered
-variant; downstream variants branch independently until the maximum peptide flank has been
-emitted.  Identical full-genome peptide realizations are therefore preserved without building
-whole-chromosome pseudohaplotypes.
+Branching REF/ALT at every variant across a genome is exponential, so Kaleidoscope enumerates
+only the stretch of sequence that can reach one peptide.  Each non-reference path belongs to its
+first altered variant and branches on downstream until the peptide flank is filled.  That yields
+the same peptides as whole-chromosome pseudohaplotypes without building them.
 """
 
 import bisect
@@ -21,13 +19,11 @@ from kaleidoscope.variants import SmallVariant
 PATHS_PER_ANCHOR_MAX = 4096
 """Fixed ceiling on the paths one anchor variant may emit.
 
-An anchor with ``k`` downstream variants reachable inside its flank window branches REF/ALT at
-every one of them and therefore emits ``2**k`` paths.  4096 is ``2**12``: twelve mutually
-reachable variants inside a 120 bp flank is one variant per 10 bp, a density no germline callset
-produces, so the ceiling only bites on pathological clusters.  Those clusters are the search's
-long tail — a single one can outweigh a whole chromosome — so the ceiling is enforced loudly
-rather than silently, and ``kaleidoscope.parallel`` saturates its cost estimate at the same
-constant to keep scheduling monotone in the work actually performed.
+An anchor with ``k`` reachable downstream variants emits ``2**k`` paths.  4096 is ``2**12``, and
+twelve variants inside a 120 bp flank is one per 10 bp, a density no germline callset reaches, so
+only pathological clusters hit the ceiling.  One such cluster can cost more than a whole
+chromosome, so a hit is logged, and ``kaleidoscope.parallel`` caps its cost estimate at the same
+constant so scheduling tracks the work actually done.
 """
 
 
@@ -48,10 +44,10 @@ class SequenceVariant:
 class _Segment(NamedTuple):
     """One run of consecutive path positions that all resolve the same way.
 
-    ``positions`` is ``None`` for an unaltered reference run, whose ``RefPos`` values are rebuilt
-    on demand as ``position_at(ref_start + offset * step)``; ``step`` is ``-1`` on a reversed map.
-    Otherwise ``positions`` holds already-built values for substituted bases, inserted bases, and
-    the single base that carries a pending deletion span — all rare enough to materialize eagerly.
+    ``positions`` is ``None`` on an unaltered reference run, built on demand as
+    ``position_at(ref_start + offset * step)``; ``step`` is ``-1`` on a reversed map.  Otherwise it
+    is prebuilt: substituted bases, inserted bases, and the one base carrying a pending deletion
+    span, all rare enough to build eagerly.
     """
 
     path_start: int
@@ -65,10 +61,9 @@ class _Segment(NamedTuple):
 class PositionMap(SupportsRefLookup):
     """Lazy position map for a short locally enumerated sequence path.
 
-    Mirrors ``CoordinateMap.personalized_to_ref``: bisect a list of segment starts, then build the
-    one ``RefPos`` actually asked for.  A path spans ~250 bases in a handful of segments and search
-    resolves coordinates only for matched peptides, so materializing a ``RefPos`` per base — 84% of
-    enumeration runtime before this representation — was almost entirely discarded work.
+    Mirrors ``CoordinateMap.personalized_to_ref``: bisect the segment starts, build only the
+    ``RefPos`` asked for.  A path is ~250 bases in a few segments and only matched peptides get
+    resolved, so a ``RefPos`` per base was 84% of enumeration runtime and nearly all of it wasted.
     """
 
     segments: tuple[_Segment, ...]
@@ -100,7 +95,7 @@ class PositionMap(SupportsRefLookup):
         return self.position_at(segment.ref_start + offset * segment.step)
 
     def reversed(self) -> "PositionMap":
-        """Return the map for this path read back to front, as the reversed decoy track needs."""
+        """Return the map for this path read back to front, for the reversed decoy track."""
         total = self.length
         flipped = PositionMap(
             tuple(
@@ -134,7 +129,7 @@ class VariantPath:
 
 @dataclass(frozen=True)
 class _Axis:
-    """The immutable enumeration inputs shared by every path of one call."""
+    """Enumeration inputs shared by every path of one call."""
 
     reference: str
     ordered: list[SequenceVariant]
@@ -145,9 +140,8 @@ class _Axis:
 class _PathBuilder:
     """Mutable accumulator for one in-progress path.
 
-    Keeps the sequence as whole fragments rather than characters and the positions as compact
-    segments rather than one ``RefPos`` per base, so forking at a REF/ALT branch point copies a
-    handful of list slots instead of a few hundred.
+    Holds the sequence as fragments and the positions as segments, so forking at a REF/ALT branch
+    copies a handful of list slots instead of a few hundred.
     """
 
     __slots__ = ("length", "parts", "pending", "segments")
@@ -159,7 +153,7 @@ class _PathBuilder:
         self.pending: tuple[tuple[str, int, int], ...] = ()
 
     def copy(self) -> "_PathBuilder":
-        """Fork this path at a branch point, sharing nothing mutable with the original."""
+        """Fork this path at a branch point, sharing nothing mutable."""
         assert self.length >= len(self.segments), "every segment must cover at least one position"
         assert len(self.parts) <= self.length, "every emitted fragment must be non-empty"
         fork = _PathBuilder()
@@ -172,9 +166,8 @@ class _PathBuilder:
     def append_reference(self, axis: _Axis, start: int, end: int) -> None:
         """Emit unaltered reference bases ``[start, end)`` as one lazily resolved segment.
 
-        Only the first emitted base takes the deletion spans still pending from an upstream
-        deletion; ``overlapping_variant_ids`` and the deliverables' coordinate segments both read
-        that junction marker, so the asymmetry is load bearing and the base is materialized here.
+        Only the first base takes deletion spans left pending upstream.  ``overlapping_variant_ids``
+        and the deliverables' coordinate segments read that junction marker, so it is built here.
         """
         assert start >= 0, "a reference run cannot start before the axis"
         assert end <= len(axis.reference), "a reference run cannot end past the axis"
@@ -235,7 +228,7 @@ class _PathBuilder:
 
 
 class _Frame(NamedTuple):
-    """One REF/ALT branch still owed a visit by the traversal worklist."""
+    """One REF/ALT branch the worklist has yet to visit."""
 
     next_index: int
     cursor: int
@@ -273,7 +266,7 @@ def _with_variant_id(position: RefPos, variant_id: str) -> RefPos:
 
 
 def _validate_variants(reference: str, ordered: list[SequenceVariant]) -> None:
-    """Reject variants that fall outside the axis or disagree with it, before any branching."""
+    """Reject variants outside the axis or disagreeing with it, before any branching."""
     previous_key = (-1, 0, 0, "")
     for variant in ordered:
         key = _variant_sort_key(variant)
@@ -323,10 +316,9 @@ def _finish_path(axis: _Axis, builder: _PathBuilder, anchor_id: str, start: int,
 def _anchor_paths(axis: _Axis, anchor_index: int, flank: int) -> Iterator[VariantPath]:
     """Yield every path owned by one anchor, REF branch before ALT branch at every split.
 
-    An explicit LIFO worklist replaces recursion.  Pushing the ALT frame before the REF frame pops
-    REF first, which reproduces the recursive pre-order walk exactly while bounding both the stack
-    and the loop: every iteration either emits a path or splits one frame into two, so the loop
-    runs at most ``2 * PATHS_PER_ANCHOR_MAX`` times regardless of how dense the variant cluster is.
+    A LIFO worklist replaces recursion.  Pushing ALT before REF pops REF first, matching the
+    recursive pre-order walk, and bounds the loop: each pass emits a path or splits one frame in
+    two, so it runs at most ``2 * PATHS_PER_ANCHOR_MAX`` times however dense the cluster.
     """
     assert flank >= 1, "flank must admit at least one emitted base"
     assert anchor_index >= 0, "an anchor index cannot be negative"
@@ -388,12 +380,10 @@ def enumerate_variant_paths(  # noqa: PLR0913 (public search-axis signature; C90
 ) -> Iterator[VariantPath]:
     """Yield every locally distinct non-reference path needed for peptide search.
 
-    Each path forces one anchor variant to ALT and independently chooses REF or ALT for every
-    downstream variant reachable within ``flank`` emitted bases.  Earlier variants stay on REF;
-    a peptide containing more than one ALT event is consequently emitted once, under its first
-    altered event.  Overlapping variants form alternative branches but are never applied on top
-    of a reference span already consumed by another ALT.  No anchor emits more than
-    ``PATHS_PER_ANCHOR_MAX`` paths.
+    Each path forces one anchor variant to ALT and picks REF or ALT for every downstream variant
+    within ``flank`` bases.  Earlier variants stay REF, so a peptide with several ALT events is
+    emitted once, under its first.  Overlapping variants become alternative branches, never
+    stacked on a span another ALT used.  No anchor emits more than ``PATHS_PER_ANCHOR_MAX`` paths.
 
     Parameters
     ----------
@@ -404,11 +394,11 @@ def enumerate_variant_paths(  # noqa: PLR0913 (public search-axis signature; C90
     flank : int
         Reference/path bases retained on each side of the owning ALT event.
     position_at : Callable[[int], RefPos]
-        Resolve one unchanged sequence-axis position to the reference genome.  Called lazily, once
-        per position a caller actually resolves, not once per path base.
+        Map one unchanged sequence-axis position to the reference genome.  Called lazily, once per
+        position a caller resolves, not once per path base.
     owned_start, owned_end : int, optional
-        Half-open sequence-axis range whose variants may own emitted paths.  Downstream branches
-        can extend beyond this range, which keeps results invariant to worker window boundaries.
+        Half-open sequence-axis range whose variants may own paths.  Branches may run past it, so
+        results do not depend on worker window boundaries.
 
     Yields
     ------

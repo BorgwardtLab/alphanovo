@@ -11,13 +11,12 @@ from scipy.stats import beta, mannwhitneyu
 CALIBRATION_TARGETS_MIN = 100
 CALIBRATION_DECOYS_MIN = 100
 CALIBRATION_ALPHA = 0.01
-# Confidence level for the Clopper-Pearson bound on the null score tail. Deliberately NOT
-# Bonferroni-divided with CALIBRATION_ALPHA: the DKW bands are simultaneous coverage statements
-# about whole ECDFs, whereas this bound is used pointwise to form one q-value, and FDR control is
-# an expectation statement rather than a simultaneous-coverage one. Sharing the family-wise budget
-# would set the zero-count bound at ln(1/0.00077) = 7.2 decoys instead of 3, which on the MPNST
-# cohort pushed every genomic q-value above the 0.01 cutoff and accepted nothing at all. At 0.05
-# this is the textbook rule of three and costs 12% of genomic acceptances on C7 (1,436 -> 1,265).
+# Confidence level for the Clopper-Pearson bound on the null score tail. Not Bonferroni-divided
+# with CALIBRATION_ALPHA: the DKW bands must cover whole ECDFs at once, this bound is used at one
+# point to form one q-value, and FDR control is about an average. Sharing that budget puts the
+# zero-count bound at ln(1/0.00077) = 7.2 decoys instead of 3, which on MPNST pushed every genomic
+# q-value past the 0.01 cutoff and accepted nothing. At 0.05 it is the rule of three and costs 12%
+# of genomic acceptances on C7 (1,436 -> 1,265).
 NULL_TAIL_ALPHA = 0.05
 
 
@@ -35,16 +34,15 @@ def _dkw_radius(sample_size: int, alpha: float = CALIBRATION_ALPHA / 4) -> float
 def _binomial_upper_bound(successes: np.ndarray, trials: int, alpha: float) -> np.ndarray:
     """Return the exact one-sided Clopper-Pearson upper bound on a binomial rate.
 
-    Used to bound the probability that a null score reaches a threshold, given how many pooled
-    decoys did. The zero-count case is the rule of three: observing no decoy above a threshold in
-    ``n`` draws bounds the rate at about ``ln(1/alpha) / n``, never at zero, and never at a value
-    that depends on the size of the annotation being calibrated.
+    Bounds the chance a null score reaches a threshold from how many pooled decoys did. With no
+    decoy above it in ``n`` draws the rule of three gives about ``ln(1/alpha) / n``: never zero,
+    never tied to the size of the annotation being calibrated.
 
     Parameters
     ----------
     successes : numpy.ndarray
-        Decoy count at or above each query score. Fractional inputs are not expected; the counts
-        arrive as ``decoy_count * mass``, so they are rounded before the bound is taken.
+        Decoy count at or above each query score. Counts arrive as ``decoy_count * mass``, so
+        they are rounded first.
     trials : int
         Pooled decoy count.
     alpha : float
@@ -67,8 +65,8 @@ def _binomial_upper_bound(successes: np.ndarray, trials: int, alpha: float) -> n
     counts = np.rint(np.asarray(successes, dtype=float))
     assert np.all(counts >= 0), "a decoy count is non-negative"
     assert np.all(counts <= trials), "no more decoys can exceed a threshold than exist"
-    # Beta(k+1, n-k) is the Clopper-Pearson upper limit; at k == n the bound is exactly 1 and the
-    # Beta second shape parameter would be 0, so that case is filled in directly.
+    # Beta(k+1, n-k) is the Clopper-Pearson upper limit. At k == n the bound is exactly 1 and the
+    # second Beta shape would be 0, so that case is filled in directly.
     saturated = counts >= trials
     bounded = beta.ppf(1.0 - alpha, counts + 1.0, np.maximum(trials - counts, 1.0))
     return np.where(saturated, 1.0, bounded)
@@ -77,9 +75,8 @@ def _binomial_upper_bound(successes: np.ndarray, trials: int, alpha: float) -> n
 def _poisson_upper_bound(counts: np.ndarray, searches: int, alpha: float) -> np.ndarray:
     """Return an upper bound on how many null matches one search can produce.
 
-    Seeing no null match does not mean the rate is zero. With none in ``searches`` tries the
-    bound is ``ln(1/alpha) / searches``, which depends on the evidence and not on how many
-    targets happen to be under calibration.
+    No null match does not mean the rate is zero. With none in ``searches`` tries the bound is
+    ``ln(1/alpha) / searches``, set by the evidence and not by the number of targets.
 
     Parameters
     ----------
@@ -127,11 +124,11 @@ def _subtracted_target_ecdf(
 ) -> np.ndarray:
     """Build the anchor-decoy-subtracted target ECDF used by Peptide-PRISM.
 
-    This is the one place the genomic estimator assumes a 1:1 target:decoy correspondence: it
-    treats the anchor targets as containing exactly ``len(anchor_decoys)`` false members. The
-    decoy pool elsewhere is only the denominator of a rate, so the realized ratio does not
-    matter there, and it is nowhere near 1:1 in practice: 2.9:1 to 10.4:1 on MPNST, 31:1 to
-    52:1 on plasma. Getting the subtracted count wrong by 2x moves MPNST acceptances by 2.1%.
+    The only place the genomic estimator assumes a 1:1 target:decoy correspondence: the anchor
+    targets are treated as holding exactly ``len(anchor_decoys)`` false members. Elsewhere the
+    decoy pool is only a rate denominator, and the real ratio is nowhere near 1:1: 2.9:1 to 10.4:1
+    on MPNST, 31:1 to 52:1 on plasma. Getting the subtracted count wrong by 2x moves MPNST
+    acceptances by 2.1%.
     """
     if len(anchor_decoys) == 0 or len(anchor_targets) <= len(anchor_decoys):
         raise ValueError("anchor target ECDF is not identifiable from the available anchor decoys")
@@ -328,14 +325,12 @@ def _fit_annotation(
     tail_counts = observed_count * tail_observed
     local_counts = observed_count * mass_observed
     decoy_count = len(reference.decoys)
-    # Bound the null tail rather than estimating it. The previous form added one pooled decoy to
-    # the count, which is a Laplace point estimate of the tail probability, not a bound: with zero
-    # decoys above a threshold it claimed 1/decoy_count, so the reported expected-false count fell
-    # to (1 - pi_lower) * observed_count / decoy_count and shrank linearly with annotation size.
-    # A 30-row annotation against 2,000 decoys reported Q = 0.00375 for its four top rows when all
-    # thirty were drawn from the decoy distribution. Clopper-Pearson is the exact one-sided
-    # binomial bound on "decoys_above out of decoy_count"; its zero-count case is the rule of
-    # three, and it is a statement about the evidence rather than about the annotation's size.
+    # Bound the null tail, do not estimate it. Adding one decoy to the count is an average, not a
+    # bound: with no decoy above a threshold it claimed 1/decoy_count, so the expected-false count
+    # shrank with the annotation's size. A 30-row annotation against 2,000 decoys reported
+    # Q = 0.00375 for its top four rows when all thirty came from the decoy distribution.
+    # Clopper-Pearson bounds "decoys_above out of decoy_count" exactly and its zero-count case is
+    # the rule of three, answering to the evidence rather than the annotation's size.
     decoys_above = decoy_count * tail_decoy
     decoys_local = decoy_count * mass_decoy
     tail_upper = _binomial_upper_bound(decoys_above, decoy_count, NULL_TAIL_ALPHA)
@@ -382,24 +377,22 @@ def _calibrate_group(  # noqa: PLR0913
         result.loc[group.index, "calibration_reason"] = "anchor_target_component_not_identifiable"
         return
 
-    # Q is the FDR among the rows that can be reported, and `calibrate_competition_table` accepts
-    # only `competition_state == "target"`, so each annotation is fit and evaluated on its target
-    # rows alone. Decoy rows stay in `decoys` as the pooled null reference; putting them into the
-    # observed mixture as well used the same rows twice: once as the null component being fit
-    # against, once as data being fit. That made `pi` the target fraction of target-union-decoy.
-    # Measured on the eight published MPNST samples at q <= 0.01, against the same code with the
-    # decoys left in the mixture: 9,336 -> 9,535 accepted genomic targets (+2.1%), with individual
-    # Q-values falling by up to 2.3x. The accepted count moves far less than the Q-values because
-    # the Clopper-Pearson tail bound steps with the pooled decoy count, so Q takes only 5-23
-    # distinct values below 0.02 per sample. Rejected alternative: keeping decoys in the mixture
-    # as a conservatism margin. Conservatism here is already explicit and auditable (`pi_lower`,
-    # the tail bound, the DKW bands); a silent one that scales with the stratum's decoy-to-target
-    # ratio is not, and it prices in evidence that no reported row can ever be.
+    # Q is the FDR among reportable rows and `calibrate_competition_table` accepts only
+    # `competition_state == "target"`, so each annotation is fit on its target rows alone. Decoys
+    # stay in `decoys` as the pooled null reference; feeding them to the observed mixture too used
+    # the same rows as both the null and the data, making `pi` the target fraction of targets plus
+    # decoys. On the eight published MPNST samples at q <= 0.01, against the same code with decoys
+    # left in: 9,336 -> 9,535 accepted genomic targets (+2.1%), single Q-values down up to 2.3x.
+    # Acceptances move less than the Q-values because the Clopper-Pearson tail bound steps with the
+    # pooled decoy count, so Q takes only 5-23 distinct values below 0.02 per sample. Rejected:
+    # leave the decoys in as a safety margin. The margins here are already visible and auditable
+    # (`pi_lower`, the tail bound, the DKW bands); a hidden one that grows with the stratum's
+    # decoy-to-target ratio is not, and it counts evidence no reported row can have.
     annotation_groups = list(group.loc[group["Decoy"] == "T"].groupby("Annotation", sort=False))
-    # Three simultaneous ECDF statements per annotation share this budget: two DKW bands inside
-    # `_subtracted_target_error`, one for the pooled decoy ECDF, and one per-annotation
-    # goodness-of-fit band. The Clopper-Pearson tail bound is deliberately NOT in this family --
-    # see NULL_TAIL_ALPHA.
+    # Three group-wide ECDF bands plus one per annotation share this budget: two DKW bands in
+    # `_subtracted_target_error`, one for the pooled decoy ECDF, one goodness-of-fit band per
+    # annotation. The Clopper-Pearson tail bound is deliberately NOT in this family, see
+    # NULL_TAIL_ALPHA.
     dkw_alpha = CALIBRATION_ALPHA / (len(annotation_groups) + 3)
     score_min = float(group["Score"].min())
     score_max = float(group["Score"].max())
@@ -429,11 +422,11 @@ def _calibrate_group(  # noqa: PLR0913
         component_separation=component_separation,
     )
 
-    # The group-level verdicts above apply to every row in the stratum, decoys included, and they
-    # stay where they were written. Only the per-annotation verdict is target-only, so decoy rows
-    # that reached this point carry the reason their Q is absent rather than the "ok" of a
-    # calibration they were never part of. `calibration_valid` implies a finite Q everywhere in
-    # the pipeline (`cohort_attribution._validate_psm_table`), so it stays False for them.
+    # The group-level verdicts above cover every row in the stratum, decoys included, and stay as
+    # written. Only the per-annotation verdict is target-only, so decoy rows reaching here say why
+    # their Q is missing instead of claiming an "ok" they had no part in. `calibration_valid`
+    # implies a finite Q everywhere in the pipeline (`cohort_attribution._validate_psm_table`), so
+    # it stays False for them.
     result.loc[group.index[group["Decoy"] == "D"], "calibration_reason"] = "q_defined_over_targets_only"
 
     for _annotation, annotated in annotation_groups:
@@ -461,26 +454,24 @@ def ecdf_fdr(  # noqa: PLR0913
 ) -> pd.DataFrame:
     """Compute uncertainty-gated, fail-closed ECDF mixture-model Q-values.
 
-    Calibration is independent for every ``(UniqueGenome, peptide length)``
-    group. A group needs at least 100 anchor targets, 100 pooled decoys, at
-    least one anchor-annotation decoy, a positive target-minus-anchor-decoy
-    count, significant target/decoy separation, and empirically distinguishable
-    reference components. Each annotation mixture is checked on every observed
-    score against family-wise Bonferroni-DKW uncertainty bands. Invalid groups
-    or annotations retain ``NaN`` Q-values and carry a machine-readable
-    ``calibration_reason``.
+    Every ``(UniqueGenome, peptide length)`` group is calibrated on its own. A
+    group needs at least 100 anchor targets, 100 pooled decoys, one or more
+    anchor-annotation decoys, more anchor targets than anchor decoys, significant
+    target/decoy separation, and reference components that can be told apart.
+    Each annotation mixture is checked at every observed score against
+    family-wise Bonferroni-DKW bands. Groups or annotations that fail keep
+    ``NaN`` Q-values and a machine-readable ``calibration_reason``.
 
-    ``Q`` is the false discovery rate among target rows. Each annotation's observed mixture is its
-    target rows only; the stratum's decoy rows are the null reference component and nothing else,
-    so a decoy row receives the group diagnostics, ``NaN`` Q, and
-    ``calibration_reason="q_defined_over_targets_only"``. Adding or removing decoy rows moves the
-    null reference and the group gates, never a target's Q through the observed denominator.
+    ``Q`` is the false discovery rate among target rows. Each annotation's mixture is fit on its
+    target rows only and the stratum's decoy rows are just the null reference, so a decoy row gets
+    the group diagnostics, ``NaN`` Q, and ``calibration_reason="q_defined_over_targets_only"``.
+    Adding or removing decoy rows moves the null reference and the group gates, never a target's Q.
 
-    The decoy tail and local masses are bounded, not estimated: each is the exact one-sided
-    Clopper-Pearson upper limit on "how many pooled decoys reached this score", so an annotation
-    with no decoy above its top score is bounded by the evidence available rather than by its own
-    row count. The false-component fraction uses a conservative lower confidence bound for the
-    fitted target fraction, so finite samples cannot produce literal zero confidence estimates.
+    The decoy tail and local masses are bounded, not estimated, by the exact one-sided
+    Clopper-Pearson limit on how many pooled decoys reached that score, so an annotation with no
+    decoy above its top score is bounded by the evidence and not by its own row count. ``pi_lower``
+    is a lower confidence bound, so a finite sample never reports a false fraction of exactly
+    zero.
 
     Parameters
     ----------
@@ -488,7 +479,7 @@ def ecdf_fdr(  # noqa: PLR0913
         Spectrum-level target/decoy competition rows with sequence, ``Score``,
         ``Annotation``, and ``Decoy`` columns.
     grid : int, optional
-        Number of points used for the Peptide-PRISM least-squares mixture fit.
+        Points used for the Peptide-PRISM least-squares mixture fit.
         Identifiability and goodness-of-fit checks use every observed score.
     eps : float, optional
         Half-width of the local PEP score window.
@@ -536,34 +527,33 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
     """Compute length-stratified expected FDR from repeated null searches.
 
     Each replicate is one independent search of the same spectra against a null
-    repertoire the same size and composition as the target one. At every target
-    score the false discoveries a single search can produce is bounded, not
+    repertoire matching the target one in size and composition. At every target
+    score the false discoveries one search can produce are bounded, not
     estimated, so a q-value never rests on a rate the replicates did not see.
 
     A length group whose null never matched is bounded at
     ``ln(1 / NULL_TAIL_ALPHA) / replicate_count`` and marked
     ``calibration_reason="ok_null_unobserved"``. One bound covers every
     threshold there, so its q-value describes the accepted set as a whole and
-    does not rank the rows inside it.
+    does not rank the rows in it.
 
     Parameters
     ----------
     df : pandas.DataFrame
         Target rows to calibrate.
     null_scores : pandas.DataFrame
-        Pooled spectrum matches from repeated null searches. It must contain
-        ``null_replicate``, ``spec_idx``, ``Score``, and the sequence column.
-        An empty table is valid evidence of zero matches when
-        ``replicate_count`` is positive.
+        Pooled spectrum matches from repeated null searches. Must contain
+        ``null_replicate``, ``spec_idx``, ``Score``, and the sequence column. An
+        empty table is valid evidence of zero matches when ``replicate_count``
+        is positive.
     replicate_count : int
-        Number of complete, independent null searches represented by
-        ``null_scores``.
+        Complete independent null searches behind ``null_scores``.
     seq_col : str, default="Sequence"
-        Peptide sequence column used for length grouping.
+        Sequence column used for length grouping.
     out_col : str, default="Q"
         Output Q-value column.
     eps : float, default=0.05
-        Score half-width used for the local empirical PEP estimate.
+        Score half-width for the local PEP estimate.
 
     Returns
     -------
@@ -655,10 +645,10 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
             side="right",
         ) - np.searchsorted(sorted_targets, target_scores - eps, side="left")
 
-        # Bound the rate, do not estimate it. Adding one to the count is an average, not a
-        # bound: with no null match above a threshold it claimed 1/replicate_count where the
-        # evidence supports three times that. Free on the plasma cohort, where 20,670 of 20,670
-        # targets are accepted either way, but it matters when the target set is small.
+        # Bound the rate, do not estimate it. Adding one to the count is an average, not a bound:
+        # with no null match above a threshold it claimed 1/replicate_count where the evidence
+        # supports three times that. Free on the plasma cohort, where 20,670 of 20,670 targets are
+        # accepted either way, but it matters when the target set is small.
         expected_false_tail = _poisson_upper_bound(null_tail_counts, replicate_count, NULL_TAIL_ALPHA)
         expected_false_local = _poisson_upper_bound(null_local_counts, replicate_count, NULL_TAIL_ALPHA)
         fdr = np.minimum(1.0, expected_false_tail / target_tail_counts)
@@ -677,9 +667,9 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
         result.loc[target_group.index, "PEP"] = pep
         result.loc[target_group.index, out_col] = q_values
         result.loc[target_group.index, "calibration_valid"] = True
-        # With no null match one bound covers every threshold, so the FDR rises with the score
-        # and the running minimum gives the whole group its loosest value. That describes the
-        # accepted set rather than ranking it, so the published reason says which one it is.
+        # With no null match one bound covers every threshold, so the FDR rises with the score and
+        # the running minimum gives the whole group its loosest value. That describes the accepted
+        # set rather than ranking it, so the published reason says which case it is.
         result.loc[target_group.index, "calibration_reason"] = "ok" if len(group_null) else "ok_null_unobserved"
 
     return result.drop(columns=["_length", "_group"])

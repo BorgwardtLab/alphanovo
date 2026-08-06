@@ -30,11 +30,10 @@ def write_parquet(
 ) -> None:
     """Write a DataFrame with one embedded Kaleidoscope contract.
 
-    Compression and dictionary encoding are stated explicitly rather than inherited from
-    pyarrow's defaults, so a library default change can never silently alter published
-    artifacts. zstd level 1 was measured against the shipped snappy default on the real
-    C7 outputs: provenance 347 -> 169 MB and psm_mappings 784 -> 388 MB, a 2.03x reduction
-    of the published footprint, at 3.9 s versus 3.8 s to write.
+    Compression and dictionary encoding are set here rather than left to pyarrow's defaults, so a
+    library default change cannot silently alter published artifacts. On the real C7 outputs zstd
+    level 1 beat the shipped snappy default: provenance 347 -> 169 MB and psm_mappings 784 -> 388
+    MB, a 2.03x smaller published footprint, at 3.9 s versus 3.8 s to write.
     """
     arrow = pa.Table.from_pandas(table, preserve_index=False)
     metadata = dict(arrow.schema.metadata or {})
@@ -117,8 +116,8 @@ def write_atomic_json(path: Path, value: object) -> None:
 def validate_output_path(out: Path) -> None:
     """Reject an output path whose replacement would destroy something other than a prior result.
 
-    Publishing removes whatever is at ``out`` first, so this is the guard that keeps that removal
-    pointed at an old result and nothing else.
+    Publishing deletes whatever is at ``out`` first, so this guard keeps that deletion pointed at
+    an old result and nothing else.
     """
     resolved = out.parent.resolve() / out.name
     working_dir = Path.cwd().resolve()
@@ -133,9 +132,8 @@ def validate_output_path(out: Path) -> None:
 def prepare_output_directory(out: Path) -> Path:
     """Return an empty result directory, discarding any previous result.
 
-    Call this immediately before writing, not at the start of a run: it removes the previous
-    result, so the window in which neither the old nor the new result exists is exactly the time
-    spent writing.
+    Call this immediately before writing, not at the start of a run: it deletes the previous
+    result, so the window with neither the old nor the new result is just the time spent writing.
     """
     validate_output_path(out)
     if out.exists():

@@ -94,7 +94,7 @@ REALIZATION_DTYPES = {
 
 @dataclass(frozen=True, slots=True)
 class _HitProjection:
-    """Immutable annotation and coordinate projection shared by all rows for one hit."""
+    """Annotation and coordinates shared by every row of one hit."""
 
     hit: Hit
     ref_positions: tuple[RefPos, ...]
@@ -137,7 +137,7 @@ def _combine_match_modes(modes: pd.Series) -> str:
 
 
 def collapse_match_modes(table: pd.DataFrame) -> pd.DataFrame:
-    """Deduplicate rows while retaining resolved and bag search evidence.
+    """Deduplicate rows while keeping resolved and bag search evidence.
 
     Parameters
     ----------
@@ -147,8 +147,8 @@ def collapse_match_modes(table: pd.DataFrame) -> pd.DataFrame:
     Returns
     -------
     pandas.DataFrame
-        One row per non-mode identity in the input column order. Duplicate
-        resolved/bag paths are represented by ``match_mode=\"both\"``.
+        One row per non-mode identity, in input column order. Rows found by both the
+        resolved and bag paths get ``match_mode=\"both\"``.
     """
     if table.empty:
         return table.copy()
@@ -370,20 +370,11 @@ def _digest(values: list[object]) -> str:
 def _encode_column(values: pd.Series) -> list[str | None]:
     """Render one column the way :func:`_digest` renders a scalar, in one vectorized pass.
 
-    ``pd.isna`` costs ~190 ns per scalar call and ``_digest`` made one per value, so a
-    twenty-field identity over three million rows spent tens of seconds inside pandas
-    dispatch alone. Hoisting the null test to one vectorized call per column preserves the
-    rendered payload byte for byte, so every ``mapping_id`` is unchanged.
+    ``pd.isna`` costs ~190 ns per call and ``_digest`` made one per value, so a twenty-field
+    identity over three million rows spent tens of seconds in pandas dispatch. One vectorized
+    null test per column gives byte-identical output, so every ``mapping_id`` is unchanged.
 
-    Parameters
-    ----------
-    values : pandas.Series
-        Column to render.
-
-    Returns
-    -------
-    list[str | None]
-        ``None`` where the value is missing, otherwise ``str(value)``.
+    Returns ``None`` where the value is missing, otherwise ``str(value)``.
     """
     missing = values.isna().to_numpy()
     raw = values.to_numpy(dtype=object)
@@ -408,9 +399,9 @@ def add_mapping_ids(provenance: pd.DataFrame) -> pd.DataFrame:
     -------
     pandas.DataFrame
         Provenance with ``mapping_id`` and ``physical_locus_id`` columns.
-        Mapping identity includes the candidate, search track, allele path, reading
-        frame, and exact path representation. Physical identity collapses genome and
-        transcript representations sharing the same ordered genomic segments.
+        Mapping identity covers the candidate, search track, allele path, reading frame,
+        and exact path. Physical identity merges genome and transcript rows that share the
+        same ordered genomic segments.
     """
     missing = set(PROVENANCE_COLUMNS) - set(provenance.columns)
     if missing:
@@ -442,11 +433,10 @@ def add_mapping_ids(provenance: pd.DataFrame) -> pd.DataFrame:
     encoded = [_encode_column(provenance[field]) for field in mapping_fields]
     mapping_ids = [_digest_encoded([column[index] for column in encoded]) for index in range(len(provenance))]
 
-    # Physical identity collapses to far fewer distinct values than rows, so digest each distinct
-    # identity once and map it back rather than hashing three million times. Its nine columns are
-    # a subset of the twenty-one encoded above, taken from the same unmutated frame, so they are
-    # reused rather than re-encoded: the second pass measured 0.882 s of a 9.075 s stage at
-    # 401,854 rows and held a further 474 MB, for byte-identical digests.
+    # Far fewer distinct physical identities than rows, so digest each one once and map it back
+    # instead of hashing three million times. Its nine columns are a subset of the twenty-one
+    # encoded above, from the same unmutated frame, so they are reused: re-encoding cost 0.882 s
+    # of a 9.075 s stage at 401,854 rows and held another 474 MB, for identical digests.
     physical_encoded = dict(zip(mapping_fields, encoded, strict=True))
     physical_ids: list[str] = []
     digest_cache: dict[tuple[str | None, ...], str] = {}
@@ -500,25 +490,13 @@ _PACKED_KEY_SPAN = 2**62
 def _join_key_codes(right: pd.DataFrame, left: pd.DataFrame, fields: list[str]) -> tuple[np.ndarray, np.ndarray]:
     """Pack an equality join over many string columns into one integer key per side.
 
-    Joining on six object-dtype columns makes pandas factorize all six on both sides and
-    then carry all six into a result of several million rows, which is where this stage
-    spent its time. Packing the same equality classes into a single ``int64`` key leaves
-    the join one integer column to hash and only the published columns to materialize.
+    Joining on six object columns makes pandas factorize all six on both sides and carry all six
+    into a result of several million rows, which is where this stage spent its time. One packed
+    ``int64`` key leaves the join one column to hash and only the published columns to build.
 
-    Parameters
-    ----------
-    right : pandas.DataFrame
-        Frame whose distinct values define the shared code space.
-    left : pandas.DataFrame
-        Frame mapped into that code space. A value absent from ``right`` takes a code no
-        right row can carry, so it stays unmatched exactly as an equality join leaves it.
-    fields : list of str
-        Equality-join columns, present in both frames.
-
-    Returns
-    -------
-    tuple of numpy.ndarray
-        Left and right integer keys, equal exactly when every field is equal.
+    ``right`` defines the code space over ``fields``; ``left`` is mapped into it. A left value
+    absent from ``right`` gets a code no right row carries, so it stays unmatched, exactly as an
+    equality join leaves it. The two returned keys are equal exactly when every field is equal.
     """
     assert fields, "an equality join needs at least one field"
     assert len(set(fields)) == len(fields), "join fields must be distinct"
@@ -554,8 +532,7 @@ def build_psm_mapping_links(compatible: pd.DataFrame, provenance: pd.DataFrame) 
     Returns
     -------
     pandas.DataFrame
-        Unique ``spec_idx`` x ``mapping_id`` links. No Q-value is copied to a
-        mapping row.
+        Unique ``spec_idx`` x ``mapping_id`` links. No Q-value is copied to a mapping row.
     """
     if compatible.empty:
         return cast_psm_mapping_schema(pd.DataFrame(columns=PSM_MAPPING_COLUMNS))
@@ -595,9 +572,9 @@ def build_psm_mapping_links(compatible: pd.DataFrame, provenance: pd.DataFrame) 
 class _LinkArrays:
     """Integer-coded columns for every spectrum-to-mapping link.
 
-    ``groups`` indexes PSM rows and carries one bucket past the last PSM row for links
-    whose spectrum is absent from the PSM frame, so every reduction can run over the flat
-    arrays and discard that one trailing bucket instead of filtering millions of rows.
+    ``groups`` indexes PSM rows plus one extra bucket for links whose spectrum is not in the PSM
+    frame, so reductions run over the flat arrays and drop that trailing bucket instead of
+    filtering millions of rows.
     """
 
     groups: np.ndarray
@@ -606,9 +583,9 @@ class _LinkArrays:
     selected: np.ndarray
     genomic: np.ndarray
     supported: np.ndarray
-    # `selected`, `genomic` and `supported` are all scoped to the spectrum's preferred origin.
+    # `selected`, `genomic` and `supported` are scoped to the spectrum's preferred origin.
     # `reference_only` is not: it covers every resolved genomic link, in any category, that
-    # explains the peptide without a variant. Asking "does a reference explanation exist" has to
+    # explains the peptide without a variant. Asking whether a reference explanation exists must
     # look outside the preferred origin, or a peptide the reference already explains in a
     # lower-priority category gets published as variant-dependent.
     reference_only: np.ndarray
@@ -622,25 +599,9 @@ def _mapping_codes(
 ) -> np.ndarray:
     """Number every link by mapping identity, leaving absent identities uncounted.
 
-    Provenance row positions already number each identity uniquely, so only links whose
-    identity is missing from provenance need numbering of their own, and links carrying no
+    Provenance row positions already number each identity uniquely, so only identities missing
+    from provenance need numbers of their own, offset past ``provenance_size``. Links carrying no
     identity keep ``-1`` so that no distinct-value count includes them.
-
-    Parameters
-    ----------
-    mapping_ids : pandas.Series
-        Mapping identity of every link.
-    rows : numpy.ndarray
-        Provenance row position per link, ``-1`` where the identity was not found.
-    matched : numpy.ndarray
-        Whether each link resolved to a provenance row.
-    provenance_size : int
-        Number of provenance rows, used to offset codes for absent identities.
-
-    Returns
-    -------
-    numpy.ndarray
-        One code per link, distinct per identity and ``-1`` where the identity is missing.
     """
     assert len(rows) == len(matched)
     assert provenance_size >= 0
@@ -656,23 +617,11 @@ def _link_arrays(result: pd.DataFrame, psm_mappings: pd.DataFrame, provenance: p
     """Resolve every spectrum-to-mapping link to integer codes with one pass per column.
 
     This stage used to merge millions of links against millions of provenance rows on a
-    sixty-four character digest and then group the merged frame four times. The merge built
-    five object columns nobody reads; hashing the digest once into provenance row positions
-    answers the same lookup and leaves every later reduction an integer gather.
+    64-character digest and then group the result four times, building five object columns nobody
+    reads. Hashing the digest once into provenance row positions answers the same lookup and
+    leaves every later reduction an integer gather.
 
-    Parameters
-    ----------
-    result : pandas.DataFrame
-        PSM frame carrying ``spec_idx`` and ``primary_origin``.
-    psm_mappings : pandas.DataFrame
-        Spectrum-to-target mapping links.
-    provenance : pandas.DataFrame
-        Target mapping provenance.
-
-    Returns
-    -------
-    _LinkArrays
-        Group index, identity codes, and origin and variant masks, one entry per link.
+    Returns one entry per link: group index, identity codes, and the origin and variant masks.
     """
     provenance_ids = pd.Index(provenance["mapping_id"])
     if not provenance_ids.is_unique:
@@ -713,26 +662,14 @@ def _group_distinct_counts(
 ) -> tuple[np.ndarray, np.ndarray]:
     """Count distinct present codes per group, over all links and over selected links.
 
-    ``groupby(...).nunique()`` factorizes its value column and sorts the links once per
-    call, so the four counts this stage reports used to cost four passes over millions of
-    rows. Both counts for one value column fall out of a single sort here: the packed key
-    marks where each ``(group, code)`` run starts and the runs reduce to integer bin counts.
+    ``groupby(...).nunique()`` factorizes and sorts its value column once per call, so the four
+    counts this stage reports cost four passes over millions of rows. Here both counts for one
+    column fall out of a single sort: the packed key marks where each ``(group, code)`` run
+    starts, and the runs reduce to integer bin counts.
 
-    Parameters
-    ----------
-    groups : numpy.ndarray
-        Group index per link in ``[0, group_count]``, where ``group_count`` is discarded.
-    codes : numpy.ndarray
-        Value code per link; ``-1`` marks a missing value, which no count includes.
-    selected : numpy.ndarray
-        Links belonging to their spectrum's preferred origin.
-    group_count : int
-        Number of reported groups.
-
-    Returns
-    -------
-    tuple of numpy.ndarray
-        Distinct codes per group over all links, and over selected links only.
+    Group indexes run over ``[0, group_count]`` and the last bucket is discarded. A code of ``-1``
+    is missing and counts for nothing. ``selected`` marks links in their spectrum's preferred
+    origin, which is the only difference between the two returned counts.
     """
     assert len(groups) == len(codes)
     assert len(groups) == len(selected)
@@ -758,22 +695,11 @@ def _group_distinct_counts(
 def _first_selected_position(groups: np.ndarray, selected: np.ndarray, group_count: int) -> np.ndarray:
     """Locate each group's earliest selected link, or ``-1`` when it selects none.
 
-    The reported physical locus is the first one a spectrum's preferred origin reaches, so
-    the position has to come from link order and not from any sorted reduction.
+    The reported physical locus is the first one the preferred origin reaches, so the position
+    must come from link order, not from a sorted reduction.
 
-    Parameters
-    ----------
-    groups : numpy.ndarray
-        Group index per link in ``[0, group_count]``.
-    selected : numpy.ndarray
-        Links belonging to their spectrum's preferred origin.
-    group_count : int
-        Number of reported groups.
-
-    Returns
-    -------
-    numpy.ndarray
-        Earliest selected link position per group, or ``-1`` when none is selected.
+    ``selected`` marks links in their spectrum's preferred origin; group indexes run over
+    ``[0, group_count]``.
     """
     assert len(groups) == len(selected)
     assert group_count >= 0
@@ -791,25 +717,12 @@ def _primary_locus_ids(
 ) -> pd.Series:
     """Name each spectrum's single preferred-origin physical locus, or nothing.
 
-    A spectrum reports a locus only when its preferred origin resolves to exactly one
-    present locus, so an ambiguous group, a group whose first link has no locus, and a
-    group that selects nothing all stay missing rather than take one locus out of several.
+    A spectrum reports a locus only when its preferred origin resolves to exactly one present
+    locus. An ambiguous group, a group whose first link has no locus, and a group that selects
+    nothing all stay missing rather than pick one locus out of several.
 
-    Parameters
-    ----------
-    result : pandas.DataFrame
-        PSM frame carrying ``spec_idx``.
-    psm_mappings : pandas.DataFrame
-        Spectrum-to-target mapping links.
-    first : numpy.ndarray
-        Earliest selected link position per PSM row, or ``-1``.
-    distinct : numpy.ndarray
-        Distinct selected physical loci per PSM row.
-
-    Returns
-    -------
-    pandas.Series
-        Physical locus identifier per PSM row, in the identifier column's own dtype.
+    ``first`` is the earliest selected link position per PSM row and ``distinct`` the count of
+    selected loci there. The result keeps the identifier column's own dtype.
     """
     assert len(first) == len(distinct)
     assert len(first) == len(result)
@@ -839,9 +752,8 @@ def annotate_psm_locations(
     Returns
     -------
     pandas.DataFrame
-        PSM results with mapping counts and conservative personal-status flags.
-        A primary physical locus is emitted only when exactly one locus remains
-        in the preferred origin.
+        PSM results with mapping counts and conservative personal-status flags. A primary
+        physical locus is emitted only when exactly one locus remains in the preferred origin.
     """
     result = psm_results.copy()
     defaults: dict[str, object] = {
@@ -872,9 +784,9 @@ def annotate_psm_locations(
         genomic = np.bincount(links.groups[links.genomic], minlength=spectra + 1)[:spectra]
         unsupported = np.bincount(links.groups[links.genomic & ~links.supported], minlength=spectra + 1)[:spectra]
         # `variant_compatible` asks about the preferred origin, so it stays scoped to it.
-        # `variant_dependent` claims no reference explanation exists at all, so it has to look at
-        # every category. Measured on 8 MPNST samples, 3 of 9 variant-dependent spectra had a
-        # plain reference explanation sitting in a lower-priority category.
+        # `variant_dependent` claims no reference explanation exists anywhere, so it must look at
+        # every category. On 8 MPNST samples, 3 of 9 variant-dependent spectra had a plain
+        # reference explanation in a lower-priority category.
         reference_only = np.bincount(links.groups[links.reference_only], minlength=spectra + 1)[:spectra]
         result["variant_compatible"] = genomic > unsupported
         result["variant_dependent"] = (genomic > 0) & (reference_only == 0)
@@ -911,8 +823,8 @@ _CATEGORY_RANK = {category: position for position, category in enumerate(CATEGOR
 def _json_union(values: Iterable[object]) -> str:
     """Union JSON category lists into one ordered JSON array.
 
-    Takes any iterable rather than a Series so callers can pass a plain list sliced out of
-    a column array; building a pandas object per peptide group is what made this stage slow.
+    Takes any iterable rather than a Series so callers can pass a plain list sliced out of a
+    column array; building a pandas object per peptide group is what made this stage slow.
     """
     union: set[str] = set()
     for value in values:
@@ -924,12 +836,12 @@ def _json_union(values: Iterable[object]) -> str:
 def peptide_candidates(psm_results: pd.DataFrame) -> pd.DataFrame:
     """Build a peptide-level descriptive handoff from calibrated PSM results.
 
-    Statistical confidence remains exclusively in the spectrum-level results.
+    Statistical confidence stays exclusively in the spectrum-level results.
     """
-    # Grouping with pandas here cost 50 s on only 47k rows: every peptide built a group
-    # DataFrame plus an `accepted` slice plus six Series operations, and a pandas slice costs
-    # ~100-300 us of block-manager overhead whatever its length. Column arrays plus integer
-    # index groups do the same work without constructing a single intermediate pandas object.
+    # Pandas grouping cost 50 s on only 47k rows: every peptide built a group DataFrame, an
+    # `accepted` slice and six Series operations, and a pandas slice costs ~100-300 us of
+    # block-manager overhead whatever its length. Column arrays plus integer index groups do the
+    # same work without constructing a single intermediate pandas object.
     sequences = psm_results["Sequence"].to_numpy(dtype=object)
     scores = psm_results["Score"].to_numpy(dtype=float)
     accepted_flags = psm_results["accepted"].to_numpy(dtype=bool)
@@ -941,7 +853,7 @@ def peptide_candidates(psm_results: pd.DataFrame) -> pd.DataFrame:
     assert len(sequences) == len(psm_results)
     assert len(scores) == len(psm_results)
 
-    # dict preserves first-appearance order, matching groupby(..., sort=False)
+    # A dict preserves first-appearance order, matching `groupby(..., sort=False)`.
     groups: dict[object, list[int]] = {}
     for index, sequence in enumerate(sequences):
         groups.setdefault(sequence, []).append(index)
@@ -998,12 +910,11 @@ def mapping_summary(
 ) -> pd.DataFrame:
     """Report spectrum-level mapping, competition, and FDR counts.
 
-    Error control is applied per spectrum. `accepted_peptides_after_fdr` and the other collapsed
-    counts are therefore "distinct X among PSMs accepted at the PSM-level q_cutoff", not counts
-    controlled at their own unit. Collapsing inflates the realized rate by the spectra-per-peptide
-    multiplicity, which is published implicitly as
-    `accepted_psms_after_fdr / accepted_peptides_after_fdr`; it measured 1.083 on the eight MPNST
-    samples, so the peptide-level rate is 1.08% at a 1% PSM-level cutoff.
+    Error control is per spectrum. `accepted_peptides_after_fdr` and the other collapsed counts
+    are "distinct X among PSMs accepted at the PSM-level q_cutoff", not counts controlled at their
+    own unit. Collapsing inflates the realized rate by the spectra-per-peptide multiplicity,
+    published implicitly as `accepted_psms_after_fdr / accepted_peptides_after_fdr`; it measured
+    1.083 on the eight MPNST samples, so the peptide-level rate is 1.08% at a 1% PSM-level cutoff.
     """
     target = psm_results["has_target"]
     valid_target = psm_results["competition_state"].eq("target") & psm_results["calibration_valid"]
@@ -1061,9 +972,9 @@ def mapping_location_summary(
         collapsed counts over spectra accepted at the PSM-level cutoff, not counts controlled at
         the mapping or locus unit. They inherit the PSM error rate only while fan-out is
         independent of confidence, which measured true on the MPNST cohort (1.93 physical loci per
-        accepted PSM, flat across every confidence decile, Spearman rho 0.02 against Q). A change
-        to candidate generation that made low-confidence spectra fan out more would break that
-        inheritance silently, so the ratio is worth re-measuring whenever the searcher changes.
+        accepted PSM, flat across every confidence decile, Spearman rho 0.02 against Q). Candidate
+        generation that made low-confidence spectra fan out more would break that silently, so
+        re-measure the ratio whenever the searcher changes.
     """
     accepted_spectra = set(psm_results.loc[psm_results["accepted"], "spec_idx"])
     accepted_links = psm_mappings.loc[psm_mappings["spec_idx"].isin(accepted_spectra)]
@@ -1128,10 +1039,10 @@ def category_summary(
     accepted_links = psm_mappings.loc[psm_mappings["spec_idx"].isin(accepted_ids)]
     if accepted_links.empty:
         return pd.DataFrame(columns=["category", "variant_supported", "count"])
-    # No `validate="many_to_one"` here: it rescans all three million provenance mapping_ids
-    # for uniqueness on every call (12.9 s of this stage's 14.5 s) to join a few thousand
-    # accepted links. `add_mapping_ids` already raises on a duplicate mapping_id at the point
-    # the column is built, which is the one place the invariant can actually be violated.
+    # No `validate="many_to_one"`: it rescans all three million provenance mapping_ids for
+    # uniqueness on every call (12.9 s of this stage's 14.5 s) to join a few thousand accepted
+    # links. `add_mapping_ids` already raises on a duplicate mapping_id where the column is built,
+    # the one place the invariant can actually be violated.
     rows = accepted_links.merge(
         provenance[["mapping_id", "category", "variant_supported"]],
         on="mapping_id",

@@ -1,10 +1,9 @@
-"""Exact peptide search over canonical bounded work units.
+"""Exact peptide search over bounded work units.
 
-Reference windows, single transcripts, and positional variant-anchor groups
-remain independent scientific boundaries. Worker processes inherit the
-reference, annotation, and Aho-Corasick automaton through a copy-on-write fork
-pool, and the parent reduces every unit result into one global row identity, so
-worker count and completion order cannot change final outputs.
+Reference windows, single transcripts, and variant-anchor groups are independent units.
+Workers inherit the reference, annotation, and Aho-Corasick automaton through a copy-on-write
+fork pool, and the parent merges every unit result into one global row identity, so worker
+count and completion order cannot change the output.
 """
 
 import bisect
@@ -59,36 +58,32 @@ from kaleidoscope.variant_paths import (
 )
 from kaleidoscope.variants import SmallVariant
 
-# Read-only state shared with fork-pool workers (set in the parent before the pool is created).
+# Read-only state shared with fork-pool workers, set in the parent before the pool starts.
 _STATE: dict = {}
-# Unit granularity is a pure scheduling knob: ownership is by anchor and by transcript, so
-# result identity is independent of it (asserted by the window/worker invariance tests).
-# It exists to keep the parent's serialized dispatch cost far below worker compute. At one
-# unit per transcript and four anchors per unit the plan was 1,051,133 tasks at ~25 us of
-# GIL-bound parent time each, roughly 26 s of strictly serial coordination that capped useful
-# scaling near 137 workers. These values give ~16k tasks and ~0.4 s.
+# Unit size only affects scheduling, never results: ownership is by anchor and by transcript
+# (the window/worker invariance tests check this). It keeps the parent's serial dispatch cost
+# well under worker compute. One unit per transcript and four anchors per unit gave 1,051,133
+# tasks at ~25 us of parent time each, ~26 s of serial coordination that capped scaling near
+# 137 workers. These values give ~16k tasks and ~0.4 s.
 WINDOW_SIZE_DEFAULT = 375_000
-# Transcripts are batched to this cost rather than to a fixed count, so every unit kind is
-# priced in the same currency as one reference window and none can dominate the tail. A fixed
-# 128-transcript batch left two of 16,595 units running 72 s alone at the end of a real run.
+# Transcripts are batched by cost, not by count, so every unit kind is priced like one
+# reference window and none dominates the tail. A fixed 128-transcript batch left two of
+# 16,595 units running 72 s alone at the end of a real run.
 TARGET_UNIT_COST = WINDOW_SIZE_DEFAULT
-# `iter_variant_transcript_orfs` bisects and attempts a projection for every transcript it is
-# handed, whether or not any variant projects into it, so a transcript whose ALT cost is zero
-# is not free to carry. Measured at 0.1521 s for 128 transcripts on chr21, that floor is
-# ~1.2 ms each; expressed in the translated-base currency the cost model uses (a 375,000-base
-# reference window runs in ~0.3 s) it is about 1,500. Omitting it let the batcher pack ~1,450
-# zero-priced transcripts into one unit, collapsing this track to 174 units over 48 workers.
+# `iter_variant_transcript_orfs` tries a projection for every transcript it is handed, so a
+# transcript with zero ALT cost is still not free. Measured at 0.1521 s for 128 transcripts on
+# chr21, that floor is ~1.2 ms each, or about 1,500 translated bases (a 375,000-base reference
+# window runs in ~0.3 s). Without it the batcher packed ~1,450 zero-priced transcripts into one
+# unit, collapsing this track to 174 units over 48 workers.
 TRANSCRIPT_FLOOR_COST = 1_500
 VARIANT_ANCHORS_PER_UNIT = 512
-# `enumerate_variant_paths` stops at PATHS_PER_ANCHOR_MAX emitted paths per anchor, so the
-# schedule saturates on exactly that bound and estimated work can never outrun enforced work.
-# Measured on the production callset (2,083,523 PASS variants, flank 122) 84.5% of anchors have
-# no reachable downstream variant and the genome-wide maximum is three, i.e. eight paths; the
-# ceiling is a never-fires safety net against a pathological cluster, not the common case.
+# `enumerate_variant_paths` stops at PATHS_PER_ANCHOR_MAX paths per anchor, so the estimate
+# saturates there and can never exceed the work done. On the production callset (2,083,523 PASS
+# variants, flank 122) 84.5% of anchors have no reachable downstream variant and the maximum
+# genome wide is three, i.e. eight paths, so the ceiling never fires.
 _BRANCH_EXPONENT_MAX = PATHS_PER_ANCHOR_MAX.bit_length() - 1
-# `estimated_cost` is a heuristic in translated bases. A unit within two binary orders of
-# magnitude of the signed 64-bit ceiling means the estimator has run away, not that the unit is
-# genuinely that expensive, so refuse to plan it.
+# `estimated_cost` is a heuristic in translated bases. A unit this close to the signed 64-bit
+# ceiling means the estimator ran away, not that the unit is that expensive, so refuse to plan it.
 _ESTIMATED_COST_MAX = 1 << 62
 _PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 _SEARCH_IMPLEMENTATION_MODULES = (
@@ -420,10 +415,10 @@ def _progress_results(
 
 
 def _pool_results(pool: Pool, units: list[_Unit], worker_count: int) -> Iterator[_UnitResult]:
-    """Yield unit results as they complete, without worker-batch barriers.
+    """Yield unit results as they complete, with no batch barriers.
 
-    Units are dispatched most-expensive first because an unordered pool's makespan is bounded
-    by whichever unit starts last; the cost model exists to keep that unit cheap.
+    Most expensive units go first: the run ends when the last-started unit finishes, so that
+    unit has to be cheap.
     """
     assert units
     assert worker_count >= 1
@@ -503,20 +498,19 @@ def _variant_axis_cost(
 ) -> int:
     """Estimate the translated bases ``anchors`` make ``enumerate_variant_paths`` search.
 
-    The enumerator emits one path family per anchor; every path carries at most ``overlap``
-    bases either side of the owning ALT event and branches REF/ALT on each downstream variant
-    still reachable within that emitted-base budget.  Work is therefore anchors x branches x
-    flank.  Reference distance to the next unit buys no work whatsoever, which is why a
-    span-based estimate ranks the schedule backwards.  Real callsets branch barely at all (1.16
-    paths per anchor measured genome wide), and branching saturates at ``PATHS_PER_ANCHOR_MAX``,
-    the enumerator's own hard stop, so the value cannot run away even on a pathological cluster.
+    Each anchor emits one path family; every path carries at most ``overlap`` bases either side
+    of its ALT event and branches REF/ALT on each downstream variant still in reach, so work is
+    anchors x branches x flank.  Distance to the next unit buys no work, which is why a
+    span-based estimate ranks the schedule backwards.  Real callsets barely branch (1.16 paths
+    per anchor genome wide) and branching stops at ``PATHS_PER_ANCHOR_MAX``, so the value cannot
+    run away.
 
     Parameters
     ----------
     positions : Sequence[int]
         Every variant position on this sequence axis, ascending, used to count branch points.
     anchors : Sequence[SmallVariant] or Sequence[SequenceVariant]
-        The contiguous ``positions`` slice this unit owns and will anchor paths on.
+        The ``positions`` slice this unit owns and anchors paths on.
     first : int
         Index of ``anchors[0]`` within ``positions``.
     overlap : int
@@ -546,7 +540,7 @@ def _variant_genome_ranges(
     sequence_length: int,
     variants: list[SmallVariant],
 ) -> Iterator[tuple[int, int, int, int]]:
-    """Partition four positional anchors per unit without splitting one position.
+    """Partition ``VARIANT_ANCHORS_PER_UNIT`` anchors per unit without splitting a position.
 
     Parameters
     ----------
@@ -558,9 +552,8 @@ def _variant_genome_ranges(
     Yields
     ------
     tuple[int, int, int, int]
-        Half-open sequence range plus the half-open ``variants`` index slice it owns.  The
-        slice is yielded instead of being re-derived by bisection because it is exactly the
-        anchor set the unit will search, and cost has to be priced from those anchors.
+        Half-open sequence range plus the ``variants`` index slice it owns.  The slice is yielded
+        rather than re-derived by bisection because cost is priced from exactly those anchors.
     """
     assert sequence_length >= 0
     assert VARIANT_ANCHORS_PER_UNIT >= 1
@@ -639,10 +632,10 @@ def _variant_transcript_cost(
     """Estimate the translated bases one transcript's ALT paths search.
 
     ``iter_variant_transcript_orfs`` anchors a path family on every variant it can project into
-    spliced coordinates, so exon length buys no ALT work by itself: a long variant-free
-    transcript searches nothing on this track while a short exon carrying a variant cluster
-    searches combinatorially many paths.  Reachability is measured on the spliced axis because
-    splicing can make two variants a whole intron apart adjacent to each other.
+    spliced coordinates, so exon length alone buys no ALT work: a long variant-free transcript
+    searches nothing here, while a short exon with a variant cluster searches many paths.  Reach
+    is measured on the spliced axis because splicing can put two variants an intron apart next
+    to each other.
     """
     assert overlap >= 1
     assert len(positions) == len(chrom_variants)
@@ -665,11 +658,10 @@ def _variant_transcript_cost(
 def _cost_batched(items: list[tuple[str, int]], target: int) -> Iterator[tuple[tuple[str, ...], int]]:
     """Group items into batches whose summed cost reaches ``target``.
 
-    Fixed-count batching ignores cost, and transcript cost spans three orders of magnitude
-    (a few hundred spliced bases to over a hundred thousand), so a fixed 128-transcript batch
-    can be a hundred times the median. On a real run two of 16,595 units took 72 s after every
-    other unit had finished, which is 28% of search wall spent on 46 idle cores. Batching by
-    cost bounds a unit at ``target`` plus one item, so no unit can dominate the tail.
+    Transcript cost ranges from a few hundred spliced bases to over a hundred thousand, so a
+    fixed 128-transcript batch can be a hundred times the median. On a real run two of 16,595
+    units took 72 s after everything else had finished, 28% of search wall time on 46 idle
+    cores. Batching by cost bounds a unit at ``target`` plus one item.
 
     Parameters
     ----------
@@ -707,10 +699,10 @@ def _transcript_units(
 ) -> list[_Unit]:
     """Build the reference and ALT transcript units for one contig's transcripts.
 
-    The two tracks are batched independently because their costs are unrelated: a long
-    variant-free transcript is expensive to translate but searches no ALT paths, while a short
-    exon carrying a variant cluster is the reverse. Batching each by its own cost keeps both
-    unit kinds near ``TARGET_UNIT_COST`` instead of letting one track's shape distort the other.
+    The two tracks are batched separately because their costs are unrelated: a long variant-free
+    transcript is expensive to translate but searches no ALT paths, and a short exon with a
+    variant cluster is the reverse. Batching each by its own cost keeps both kinds near
+    ``TARGET_UNIT_COST``.
     """
     assert overlap >= 1
     assert all(transcript_id in exons for transcript_id in transcript_ids)
@@ -757,15 +749,14 @@ def _build_work_units(
     window_size: int,
     overlap: int,
 ) -> tuple[dict[tuple[str, str], tuple[str, CoordinateMap]], list[_Unit]]:
-    """Build shared reference paths and canonical bounded search units.
+    """Build shared reference paths and bounded search units.
 
-    Every ``estimated_cost`` is stated in translated bases so the fork pool's descending
-    dispatch order starts the genuinely expensive work first.  Reference units cost their span
-    because they translate it end to end.  Variant units cost anchors x branches x flank
-    instead, because the variant tracks only ever search a peptide-sized window around each ALT
-    event.  Pricing a variant unit by its span is the intuitive answer and it is backwards: it
-    pays for the empty reference gap between clusters, so sparse regions are claimed first and
-    dense clusters, which dominate real runtime, are left for the tail.
+    Every ``estimated_cost`` is in translated bases so descending dispatch starts the expensive
+    work first.  Reference units cost their span because they translate it end to end.  Variant
+    units cost anchors x branches x flank, since they only search a peptide-sized window around
+    each ALT event.  Pricing a variant unit by its span looks obvious but is backwards: it pays
+    for the empty gap between clusters, so sparse regions go first and the dense clusters that
+    dominate runtime are left for the tail.
 
     Parameters
     ----------
@@ -783,7 +774,7 @@ def _build_work_units(
     Returns
     -------
     tuple[dict, list[_Unit]]
-        Shared reference paths and every canonical work unit.
+        Shared reference paths and every work unit.
     """
     assert window_size >= 1
     assert overlap >= 1
@@ -821,12 +812,11 @@ def _pooled_search(units: list[_Unit], n_workers: int) -> tuple[pd.DataFrame, pd
     worker_count = min(n_workers, len(units))
     assert worker_count >= 1
     assert worker_count <= n_workers
-    # Every worker inherits the reference, GTF index, exons and variants by copy-on-write, but
-    # CPython dirties an object's page whenever it touches its refcount, and the cyclic
-    # collector walks all tracked objects periodically. Those two together privatise ~1.4 GB
-    # of the ~7.3 M shared records per worker, which is the historical OOM signature on this
-    # job. Freezing moves everything allocated so far into a permanent generation the collector
-    # never scans or writes to, so the pages stay shared.
+    # Workers inherit the reference, GTF index, exons and variants by copy-on-write, but CPython
+    # dirties a page whenever it touches an object's refcount and the cyclic collector walks all
+    # tracked objects. Together they privatise ~1.4 GB of the ~7.3 M shared records per worker,
+    # the historical OOM signature here. Freezing moves everything allocated so far into a
+    # permanent generation the collector never scans, so the pages stay shared.
     gc.freeze()
     pool = mp.get_context("fork").Pool(worker_count)
     try:
@@ -854,7 +844,7 @@ def map_peptides(  # noqa: PLR0913
     window_size: int = WINDOW_SIZE_DEFAULT,
     n_workers: int | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Search every canonical work unit in one in-memory fork pool.
+    """Search every work unit in one in-memory fork pool.
 
     Parameters
     ----------
@@ -888,8 +878,8 @@ def map_peptides(  # noqa: PLR0913
     variant_positions = {
         chrom: [variant.pos for variant in chrom_variants] for chrom, chrom_variants in ordered_variants.items()
     }
-    # An empty searcher is legitimate operating state, not a programmer error: a sample whose
-    # predictions are all filtered out still has to publish empty tables with a stable schema.
+    # An empty searcher is valid, not a bug: a sample whose predictions are all filtered out
+    # still publishes empty tables with a stable schema.
     overlap = searcher.max_realized_len * 3 + 2
     assert overlap >= 2
     paths, units = _build_work_units(ref, ordered_variants, exons, window_size, overlap)
@@ -909,10 +899,9 @@ def map_peptides(  # noqa: PLR0913
         min_realized_len=searcher.min_realized_len,
         overlap=overlap,
     )
-    # `_STATE` is module level and pins the reference genome, the GTF index, the exon table, the
-    # searcher and the score map. Left set, it holds roughly 4.5 GB through the single-threaded
-    # second half of the run, where the parent already peaks near 8 GB, and it silently defeats
-    # the caller's own `del` of those same names.
+    # `_STATE` is module level and pins the reference genome, GTF index, exon table, searcher and
+    # score map. Left set it holds roughly 4.5 GB through the single-threaded second half of the
+    # run, where the parent already peaks near 8 GB, and it defeats the caller's own `del`.
     try:
         return _pooled_search(units, n_workers)
     finally:

@@ -300,8 +300,8 @@ def read_airr_with_selection(
     Returns
     -------
     tuple[list[AirrRecord], dict[str, object], dict[str, int]]
-        Selected records, immutable source identity, and mutually exclusive
-        row-selection counts.
+        Selected records, source identity, and non-overlapping row-selection
+        counts.
     """
     return _read_airr_snapshot(path)
 
@@ -317,8 +317,7 @@ def read_airr(path: str | Path) -> list[AirrRecord]:
     Returns
     -------
     list[AirrRecord]
-        Productive immunoglobulin rearrangements with stable record and locus
-        identities.
+        Productive rearrangements with their record and locus identities.
     """
     records, _identity = read_airr_snapshot(path)
     return records
@@ -349,10 +348,10 @@ def _airr_peptide_presence(records: list[AirrRecord], peptides: set[str]) -> set
 
 
 def airr_peptide_presence(path: str | Path, peptides: set[str]) -> set[str]:
-    """Return queried peptide realizations present in a productive AIRR repertoire.
+    """Return which queried peptides occur in a productive AIRR repertoire.
 
-    I/L is canonicalized, alignment gaps are removed by :func:`read_airr`, and
-    each distinct query is registered once in an Aho-Corasick automaton.
+    I/L is normalized, :func:`read_airr` strips alignment gaps, and each
+    distinct query is added once to an Aho-Corasick automaton.
     """
     return _airr_peptide_presence(read_airr(path), peptides)
 
@@ -401,15 +400,15 @@ class _AirrNullComposition:
 
 @dataclass(frozen=True)
 class AirrNullPlan:
-    """Validated equal-size AIRR null search plan.
+    """Checked plan for a null repertoire the same size as the real one.
 
     Attributes
     ----------
     source_sequences : tuple[str, ...]
-        Distinct AIRR sources after I/L canonicalization.
+        Distinct AIRR sequences after I/L normalization.
     compositions : tuple[_AirrNullComposition, ...]
-        Stable composition groups with enough target-disjoint permutations to
-        preserve source cardinality in every replicate.
+        Groups of sources with the same residue counts, each with enough spare
+        orderings for one decoy per source in every replicate.
     """
 
     source_sequences: tuple[str, ...]
@@ -424,7 +423,7 @@ def _unique_permutation_count(residue_counts: tuple[tuple[str, int], ...]) -> in
 
 
 def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
-    """Build a canonical, equal-cardinality AIRR null plan.
+    """Build a null plan with one decoy per distinct source sequence.
 
     Parameters
     ----------
@@ -434,14 +433,13 @@ def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
     Returns
     -------
     AirrNullPlan
-        Composition groups that can each yield a distinct, target-disjoint
-        decoy for every canonical source sequence.
+        Composition groups that can each supply one distinct decoy per source
+        sequence, none equal to a real sequence.
 
     Raises
     ------
     ValueError
-        If a composition class cannot supply an equal-size target-disjoint
-        decoy set.
+        If a composition group has fewer spare orderings than it has sources.
     """
     source_sequences = tuple(sorted({normalize_il(record.sequence) for record in records}))
     grouped: dict[tuple[tuple[str, int], ...], list[str]] = {}
@@ -474,14 +472,13 @@ def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
 
 
 def _distinct_permutations(residue_counts: tuple[tuple[str, int], ...]) -> Iterator[str]:
-    """Yield every distinct permutation of a residue multiset, in lexicographic order.
+    """Yield every distinct ordering of a residue multiset, in alphabetical order.
 
     ``residue_counts`` MUST be sorted ascending by residue. This is a next-permutation walk, so it
-    enumerates only the lexicographic suffix that starts at the arrangement it is handed: given
-    ``(A,1),(C,1),(D,2)`` it yields all 12 permutations, but the same multiset passed as
-    ``(D,2),(C,1),(A,1)`` yields 1. Under-enumeration is silent, and the caller then draws its
-    null sample uniformly from a truncated candidate set biased toward lexicographically late
-    sequences. `build_airr_null_plan` builds the tuple with ``sorted(Counter(...).items())``.
+    only produces orderings at or after the one it is handed: ``(A,1),(C,1),(D,2)`` yields all 12,
+    but the same residues passed as ``(D,2),(C,1),(A,1)`` yield 1. Nothing reports the shortfall,
+    and the caller would then sample from a truncated candidate set skewed toward late orderings.
+    `build_airr_null_plan` builds the tuple with ``sorted(Counter(...).items())``.
     """
     values = [residue for residue, copies in residue_counts for _ in range(copies)]
     assert values == sorted(values), "the multiset must arrive as its lexicographically smallest arrangement"
@@ -531,22 +528,22 @@ def airr_null_sequences(
     replicate: int,
     seed: int,
 ) -> list[str]:
-    """Generate one deterministic equal-size AIRR null repertoire.
+    """Generate one AIRR null repertoire, reproducible from the seed.
 
     Parameters
     ----------
     plan : AirrNullPlan
-        Validated canonical source and composition groups.
+        Checked source sequences and composition groups.
     replicate : int
-        Zero-based independent null replicate identifier.
+        Zero-based null replicate number.
     seed : int
         Base random seed shared by the run contract.
 
     Returns
     -------
     list[str]
-        One unique, target-disjoint composition-preserving decoy per canonical
-        source sequence.
+        One decoy per source sequence: same residue counts as its source, all
+        distinct, none equal to a real sequence.
     """
     if isinstance(replicate, bool) or not isinstance(replicate, int) or replicate < 0:
         raise ValueError("AIRR null replicate must be a non-negative integer")
@@ -574,11 +571,11 @@ def airr_null_realizations(
     Parameters
     ----------
     plan : AirrNullPlan
-        Validated canonical source and composition groups.
+        Checked source sequences and composition groups.
     searcher : PeptideSearcher
         Configured peptide searcher.
     replicate : int
-        Zero-based null replicate identifier.
+        Zero-based null replicate number.
     seed : int
         Base random seed shared by the run contract.
     min_len : int
@@ -587,8 +584,7 @@ def airr_null_realizations(
     Returns
     -------
     pandas.DataFrame
-        Deduplicated AIRR null realizations using the standard realization
-        schema.
+        Deduplicated AIRR null realizations in the standard realization schema.
     """
     if isinstance(min_len, bool) or not isinstance(min_len, int) or min_len < 1:
         raise ValueError("AIRR realized-sequence min_len must be a positive integer")
@@ -725,9 +721,9 @@ def map_airr_peptides(
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
     """Search an AIRR repertoire as an optional target protein track.
 
-    Every compatible rearrangement and every peptide occurrence is retained in
-    provenance. Realization rows are deduplicated because they represent the
-    candidate identity used by spectrum-level competition, not source loci.
+    Provenance keeps every rearrangement and every peptide occurrence.
+    Realization rows are deduplicated: they name the candidate spectrum-level
+    competition scores, not the source locus.
 
     Parameters
     ----------
@@ -759,7 +755,7 @@ def map_airr_peptides_with_selection(
     *,
     min_len: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, int]]:
-    """Search AIRR records and return auditable source-selection counts.
+    """Search AIRR records and return the source-selection counts.
 
     Parameters
     ----------
@@ -777,7 +773,7 @@ def map_airr_peptides_with_selection(
     Returns
     -------
     tuple[pandas.DataFrame, pandas.DataFrame, dict[str, int]]
-        AIRR target provenance, target realizations, and mutually exclusive
+        AIRR target provenance, target realizations, and non-overlapping
         source-row selection counts.
     """
     records, _identity, selection = read_airr_with_selection(path)

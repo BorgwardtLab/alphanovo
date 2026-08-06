@@ -1,12 +1,12 @@
 """Aho-Corasick search of anchor-bag patterns against translated ORFs.
 
-Every source prediction is searched exactly after I/L normalization. Its
-fragment-derived pattern is searched separately: resolved anchors remain exact,
-while configured single mass-equivalent substitutions and residue reordering
-apply only inside bracketed bags. ``bag_min_seed`` controls expanded bag-order
-verification; an identity realization of each bracket pattern remains searchable.
-Bag-seeded realizations can additionally preserve query-specific counts for
-residue types carrying modification tokens.
+Each source prediction is searched exactly after I/L normalization. Its
+fragment-derived pattern is searched separately: anchors stay exact, while
+mass-equivalent substitutions and residue reordering apply only inside
+bracketed bags. ``bag_min_seed`` gates the extra bag-order verification; the
+plain realization of each bracket pattern stays searchable either way.
+Bag-seeded realizations can also be required to keep the query's counts of
+residues that carry modification tokens.
 """
 
 from collections import Counter
@@ -50,19 +50,19 @@ def _peptide_mass(sequence: str) -> float:
 
 @cache
 def normalized_swaps() -> tuple[tuple[str, str], ...]:
-    """The full di-AA mass-equivalent swap table with both fragments I/L-collapsed.
+    """Return the full two-residue mass-equivalent swap table, I/L-normalized.
 
     Returns
     -------
     tuple[tuple[str, str], ...]
-        Each element is ``(orig, repl)`` with both strings I/L-normalized via
+        Each element is ``(orig, repl)``, both normalized by
         :func:`~alphanovo.utils.anchor_bag_matcher.normalize_il`.
     """
     return tuple((normalize_il(orig), normalize_il(repl)) for orig, repl in build_swap_table())
 
 
 def isobaric_variant_upper_bound(peptide: str) -> int:
-    """Return a conservative bound on exact isobaric variants for ``peptide``."""
+    """Return an upper bound on how many isobaric variants ``peptide`` has."""
     normalized = normalize_il(peptide)
     count = 1
     for original, _replacement in set(normalized_swaps()):
@@ -85,30 +85,30 @@ def _cached_counter_swaps(
 
 
 def _counter_swaps(swaps: tuple[tuple[str, str], ...]) -> tuple[tuple[Counter, Counter], ...]:
-    """Return swap fragments indexed as Counters once per swap table."""
+    """Return each swap fragment as residue counts, cached per swap table."""
     if swaps is normalized_swaps():
         return _normalized_counter_swaps()
     return _cached_counter_swaps(swaps)
 
 
 def bag_variants(bag: Counter, swaps: tuple[tuple[str, str], ...]) -> list[Counter]:
-    """Bag multiset plus every single-substitution mass-equivalent multiset.
+    """Return the bag itself plus every one-swap mass-equivalent version of it.
 
-    A swap ``(orig, repl)`` applies when ``Counter(orig)`` is a sub-multiset of ``bag``;
-    the variant is ``bag - Counter(orig) + Counter(repl)``. Single substitution per bag
-    bounds the fan-out; the identity is always included first.
+    A swap ``(orig, repl)`` applies when the bag holds every residue of ``orig``; the
+    variant is ``bag - Counter(orig) + Counter(repl)``. Allowing only one swap per bag
+    keeps the fan-out small.
 
     Parameters
     ----------
     bag : Counter
-        The amino-acid multiset of a single bag element.
+        Residue counts of a single bag element.
     swaps : tuple[tuple[str, str], ...]
-        The mass-equivalent swap table from :func:`normalized_swaps`.
+        Mass-equivalent swap table from :func:`normalized_swaps`.
 
     Returns
     -------
     list[Counter]
-        All realizable multisets: identity first, then each single-swap variant.
+        The unchanged bag first, then one entry per applicable swap.
     """
     variants: list[Counter] = [bag]
     seen = {tuple(sorted(bag.items()))}
@@ -125,7 +125,7 @@ def bag_variants(bag: Counter, swaps: tuple[tuple[str, str], ...]) -> list[Count
 
 
 def _matches_identity_elements(elements: list[str | Counter], sequence: str) -> bool:
-    """Return whether a source sequence realizes a bracket pattern without substitutions."""
+    """Return whether a sequence matches a bracket pattern with no swaps."""
     normalized_sequence = normalize_il(sequence)
     position = 0
     for element in elements:
@@ -213,7 +213,7 @@ def _compile_elements(
     elements: list[str | Counter] | tuple[str | Counter, ...],
     swaps: tuple[tuple[str, str], ...],
 ) -> tuple[_CompiledElement, ...]:
-    """Compile ordered element candidates and their lengths for repeated verification."""
+    """Compile each element's candidates once so verification can reuse them."""
     return tuple(
         _compile_anchor(element, swaps)
         if isinstance(element, str)
@@ -234,7 +234,7 @@ def _verify_compiled_pattern(  # noqa: C901, PLR0913
     substitutions: int = 0,
     max_substitutions: int = 1,
 ) -> tuple[int, int] | None:
-    """Verify compiled elements left-to-right under one peptide-wide swap budget."""
+    """Match compiled elements left to right, on one swap budget for the whole peptide."""
     if element_idx == len(elements):
         return start, substitutions
 
@@ -289,7 +289,7 @@ def _verify_compiled_prefix_backward(  # noqa: C901, PLR0913
     substitutions: int = 0,
     max_substitutions: int = 1,
 ) -> tuple[int, int] | None:
-    """Verify compiled elements right-to-left under one peptide-wide swap budget."""
+    """Match compiled elements right to left, on one swap budget for the whole peptide."""
     if element_idx is None:
         element_idx = len(elements)
     if element_idx == 0:
@@ -343,10 +343,10 @@ def verify_pattern(
 ) -> int | None:
     """End index of the first full match of ``elements`` at ``start`` in ``seq`` (I/L-normalized).
 
-    Anchors are exact after I/L normalization. Bags collectively accept at most
-    one mass-equivalent substitution across the whole peptide, including
-    variable-length replacements. Matching backtracks because a later element
-    can rule out an earlier bag-length choice.
+    Anchors match exactly after I/L normalization. The bags together allow at
+    most one mass-equivalent substitution across the whole peptide, and it may
+    change the length. Matching backtracks because a later element can rule out
+    an earlier bag length.
     """
     resolved = _verify_compiled_pattern(_compile_elements(elements, swaps), seq, start)
     return resolved[0] if resolved is not None else None
@@ -357,7 +357,7 @@ def verify_prefix_backward(
 ) -> int | None:
     """Start index of the first full match of ``elements`` ending at ``end`` in ``seq``.
 
-    This mirrors :func:`verify_pattern` while consuming elements right-to-left.
+    Same as :func:`verify_pattern`, but consumes elements right to left.
     """
     resolved = _verify_compiled_prefix_backward(_compile_elements(elements, swaps), seq, end)
     return resolved[0] if resolved is not None else None
@@ -417,25 +417,23 @@ class PeptideSearcher:
     Parameters
     ----------
     pattern_sequences : Mapping[str, Collection[str]]
-        Every de novo pattern mapped to all source sequences associated with it.
-        Source sequences are searched exactly after I/L canonicalization. The
-        fragment-derived pattern is searched separately.
+        Each de novo pattern mapped to its source sequences. Source sequences
+        are searched exactly after I/L normalization; the fragment-derived
+        pattern is searched separately.
     fragment_sequences : Mapping[tuple[str, str], Collection[str]] or None, optional
-        Exact fragment-derived realizations for each ``(pattern, source
-        sequence)`` pair. These are registered before bag seed gating. When
-        omitted, identity realizations are inferred from the pattern and source.
+        Exact fragment-derived realizations per ``(pattern, source sequence)``
+        pair, registered before bag seed gating. If omitted, inferred from the
+        pattern and the source.
     protected_residues : Mapping[tuple[str, str], Collection[str]] or None, optional
-        Residue types whose total counts bag-seeded realizations must preserve
-        for each ``(pattern, source sequence)`` pair. Keys must cover exactly
-        the registered pairs when supplied. Exact source and fragment routes
-        are unaffected.
+        Residues whose counts a bag-seeded realization must keep, per
+        ``(pattern, source sequence)`` pair. If given, the keys must be exactly
+        the registered pairs. Exact source and fragment routes ignore this.
     isobaric : bool, optional
-        Apply configured mass-equivalent substitutions inside bracketed bags.
-        Resolved anchors remain exact. The default is ``True``.
+        Apply mass-equivalent substitutions inside bracketed bags. Anchors stay
+        exact. The default is ``True``.
     bag_min_seed : int, optional
-        Minimum exact anchor length for additional bag-order verification. ``3`` enables the
-        matcher's broadest supported spaced-anchor behavior. Values below 3 are invalid. The
-        default is 6.
+        Minimum exact anchor length for the extra bag-order verification. ``3`` gives the
+        matcher's widest spaced-anchor behaviour. Below 3 is invalid. Default 6.
     """
 
     def __init__(  # noqa: C901, PLR0912, PLR0915
@@ -620,8 +618,8 @@ class PeptideSearcher:
                 seed_idx, anchor = seed
             else:
                 # `is_searchable_pattern` above already rejected every pattern with no spaced
-                # seed, so this cannot be None or empty. The guarantee crosses a function
-                # boundary, which is why it is stated rather than left to the reader.
+                # seed, so this is neither None nor empty. The guarantee crosses a function
+                # boundary, so it is asserted rather than left to the reader.
                 spaced = _select_seed_anchors_spaced(elements, lengths)
                 assert spaced is not None, "is_searchable_pattern guarantees a spaced seed"
                 assert spaced, "is_searchable_pattern guarantees at least one spaced anchor"
@@ -646,9 +644,9 @@ class PeptideSearcher:
                 )
             )
 
-        # Each pattern takes exactly one of the four branches above, so the classes partition the
-        # query set by construction. SearchSummary is published into the run manifest, so a future
-        # `continue` added without a counter would silently under-report the search population.
+        # Each pattern takes exactly one of the four branches above, so the counts cover the whole
+        # query set. SearchSummary goes into the run manifest, so a future `continue` added without
+        # a counter would silently under-report the search population.
         assert (
             no_bag_patterns + structurally_subfloor_patterns + bag_skipped_by_threshold_patterns + bag_eligible_patterns
             == len(queries)
@@ -658,10 +656,10 @@ class PeptideSearcher:
             self._auto.add_word(key, value)
         self._auto.make_automaton()
         # Every path that adds an entry records its bounds first, so unset bounds mean an empty
-        # searcher, which is legitimate operating state for a sample whose predictions all
-        # screened out, not a programmer error. The zero default is only ever read in that case; the implication
-        # is asserted so a future entry path that skips include_bounds cannot silently yield
-        # min_realized_len = 0, which would make iter_six_frame_orfs emit every inter-stop chunk.
+        # searcher. That is normal for a sample whose predictions all screened out, not a bug, and
+        # the zero default is only read then. The assert stops a future entry path that skips
+        # include_bounds from silently leaving min_realized_len = 0, which would make
+        # iter_six_frame_orfs emit every inter-stop chunk.
         assert not entries or min_realized_len is not None, "a registered entry must have recorded a lower bound"
         assert not entries or max_realized_len is not None, "a registered entry must have recorded an upper bound"
         self._min_realized_len = min_realized_len if min_realized_len is not None else 0
@@ -686,7 +684,7 @@ class PeptideSearcher:
 
     @property
     def summary(self) -> SearchSummary:
-        """Return deterministic pattern-classification and exact-key counts."""
+        """Return the pattern-classification and exact-key counts."""
         return self._summary
 
     def iter_search(self, orfs: Iterable[Orf]) -> Iterator[Hit]:  # noqa: C901
