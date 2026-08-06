@@ -232,6 +232,38 @@ def test_annotate_psm_locations_emits_primary_only_for_unique_physical_locus():
     assert not bool(result.loc[1, "variant_dependent"])
 
 
+def test_variant_dependent_sees_a_reference_explanation_in_another_category():
+    """A peptide the reference already explains is not variant-dependent, whatever the category.
+
+    CDS outranks intronic, so the preferred origin is CDS and its only locus needs a variant.
+    The intronic locus explains the same peptide with no variant at all, so the claim "every
+    explanation needs a variant" is false. Scoping the check to the preferred origin alone made
+    3 of 9 variant-dependent spectra wrong across the 8 published MPNST samples.
+    """
+    psm_results = pd.DataFrame({"spec_idx": [0], "primary_origin": ["CDS"]})
+    provenance = pd.DataFrame(
+        {
+            "mapping_id": ["m1", "m2"],
+            "category": ["CDS", "intronic"],
+            "locus_type": ["genome", "genome"],
+            "variant_supported": [True, False],
+        }
+    )
+    links = pd.DataFrame(
+        {
+            "spec_idx": [0, 0],
+            "mapping_id": ["m1", "m2"],
+            "physical_locus_id": ["l1", "l2"],
+        }
+    )
+
+    result = annotate_psm_locations(psm_results, links, provenance).set_index("spec_idx")
+
+    assert not bool(result.loc[0, "variant_dependent"])
+    # The preferred origin does carry variant evidence, so compatible keeps its own scope.
+    assert bool(result.loc[0, "variant_compatible"])
+
+
 def _fan_out_case() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     provenance = _identified_provenance(
         [

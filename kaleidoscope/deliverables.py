@@ -606,6 +606,12 @@ class _LinkArrays:
     selected: np.ndarray
     genomic: np.ndarray
     supported: np.ndarray
+    # `selected`, `genomic` and `supported` are all scoped to the spectrum's preferred origin.
+    # `reference_only` is not: it covers every resolved genomic link, in any category, that
+    # explains the peptide without a variant. Asking "does a reference explanation exist" has to
+    # look outside the preferred origin, or a peptide the reference already explains in a
+    # lower-priority category gets published as variant-dependent.
+    reference_only: np.ndarray
 
 
 def _mapping_codes(
@@ -695,6 +701,7 @@ def _link_arrays(result: pd.DataFrame, psm_mappings: pd.DataFrame, provenance: p
         selected=selected,
         genomic=selected & ~airr[located],
         supported=supported[located],
+        reference_only=(link_categories >= 0) & ~airr[located] & ~supported[located],
     )
 
 
@@ -864,8 +871,13 @@ def annotate_psm_locations(
         first = _first_selected_position(links.groups, links.selected, spectra)
         genomic = np.bincount(links.groups[links.genomic], minlength=spectra + 1)[:spectra]
         unsupported = np.bincount(links.groups[links.genomic & ~links.supported], minlength=spectra + 1)[:spectra]
+        # `variant_compatible` asks about the preferred origin, so it stays scoped to it.
+        # `variant_dependent` claims no reference explanation exists at all, so it has to look at
+        # every category. Measured on 8 MPNST samples, 3 of 9 variant-dependent spectra had a
+        # plain reference explanation sitting in a lower-priority category.
+        reference_only = np.bincount(links.groups[links.reference_only], minlength=spectra + 1)[:spectra]
         result["variant_compatible"] = genomic > unsupported
-        result["variant_dependent"] = (genomic > 0) & (unsupported == 0)
+        result["variant_dependent"] = (genomic > 0) & (reference_only == 0)
         result["n_primary_mappings"] = primary_mappings
         result["n_primary_physical_loci"] = primary_loci
         result["primary_physical_locus_id"] = _primary_locus_ids(result, psm_mappings, first, primary_loci)
