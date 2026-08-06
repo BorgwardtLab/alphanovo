@@ -1,4 +1,5 @@
 import hashlib
+import math
 import os
 import re
 import subprocess
@@ -22,6 +23,7 @@ from kaleidoscope.cli import (
     load_psms as _load_psms,
 )
 from kaleidoscope.competition import AIRR_NULL_SCORE_DTYPES
+from kaleidoscope.fdr import NULL_TAIL_ALPHA
 from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
     read_parquet_contract,
@@ -708,7 +710,10 @@ def test_optional_airr_is_a_separate_competition_pool(tmp_path):
     assert pd.read_parquet(out / "airr_null_scores.parquet").empty
     assert airr_targets["calibration_valid"].all()
     assert airr_targets["accepted"].all()
-    assert airr_targets["Q"].eq(0.001).all()
+    # The null repertoire never matched, so every AIRR target is priced at the rule of three on
+    # 1,000 searches and the published reason says the q-value rests on absence of evidence.
+    assert airr_targets["Q"].to_list() == pytest.approx([-math.log(NULL_TAIL_ALPHA) / 1000] * len(airr_targets))
+    assert set(airr_targets["calibration_reason"]) == {"ok_null_unobserved"}
 
 
 def _empty_compatible_realizations() -> pd.DataFrame:

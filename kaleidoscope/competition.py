@@ -16,6 +16,7 @@ from kaleidoscope.fdr import (
     CALIBRATION_ALPHA,
     CALIBRATION_DECOYS_MIN,
     CALIBRATION_TARGETS_MIN,
+    NULL_TAIL_ALPHA,
     ecdf_fdr,
     empirical_replicate_fdr,
 )
@@ -615,10 +616,17 @@ def statistical_control_contract(
         "genomic_anchor_reference": "requires at least one CDS decoy and positive target-minus-decoy count",
         "genomic_uncertainty_method": "family-wise Bonferroni-DKW bands evaluated at every observed score",
         "genomic_mixture_target_fraction": "lower confidence bound",
-        "airr_expected_false_discoveries": "(null tail matches + 1) / complete null replicates",
+        "airr_expected_false_discoveries": (
+            "exact one-sided Poisson upper confidence limit on pooled null tail matches per "
+            f"complete null replicate, at alpha {NULL_TAIL_ALPHA}"
+        ),
         "airr_q_value": "cumulative minimum of expected false discoveries / target discoveries",
         "airr_target_null_diagnostics": "descriptive only; not acceptance gates",
-        "airr_uncertainty_method": "finite-null +1 estimate without a confidence upper bound",
+        "airr_uncertainty_method": (
+            "upper confidence bound on the null rate; a length whose null never matched is bounded "
+            "at the rule of three and reports calibration_reason ok_null_unobserved, so its "
+            "q-value describes the accepted set rather than ranking rows within it"
+        ),
         "invalid_calibration": "Q=NA and rejected",
         "incomplete_score_population": "Q=NA and rejected",
         "q_population": "target rows only; a decoy row is null evidence, never a discovery, and receives Q=NA",

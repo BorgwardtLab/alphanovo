@@ -1,8 +1,20 @@
+import math
+
 import numpy as np
 import pandas as pd
 import pytest
+from scipy.stats import chi2
 
 from kaleidoscope.fdr import NULL_TAIL_ALPHA, _binomial_upper_bound, ecdf_fdr, empirical_replicate_fdr
+
+
+def _poisson_limit(count: int) -> float:
+    """Return the exact one-sided Poisson upper limit, derived independently of the implementation.
+
+    ``fdr`` reaches this through ``gammaincinv``; the chi-square quantile is the textbook
+    equivalent, so agreement here is a cross-check rather than a restatement.
+    """
+    return float(chi2.ppf(1.0 - NULL_TAIL_ALPHA, 2 * (count + 1)) / 2.0)
 
 
 def make_df(seed: int = 0) -> pd.DataFrame:
@@ -385,7 +397,7 @@ def _empirical_null(count: int = 100, length: int = 9) -> pd.DataFrame:
     )
 
 
-def test_empirical_replicate_fdr_scales_null_counts_and_adds_finite_correction():
+def test_empirical_replicate_fdr_scales_null_counts_and_bounds_the_rate():
     result = empirical_replicate_fdr(
         _empirical_targets(),
         _empirical_null(),
@@ -393,8 +405,10 @@ def test_empirical_replicate_fdr_scales_null_counts_and_adds_finite_correction()
     )
 
     assert result["calibration_valid"].all()
+    # The null all scores 0.0 and every target 1.0, so no null match reaches any target
+    # threshold: the rate is bounded by the rule of three, not estimated at one match.
     assert result["calibration_reason"].eq("ok").all()
-    assert result["Q"].eq(1 / (200 * 100)).all()
+    assert result["Q"].to_list() == pytest.approx([_poisson_limit(0) / (200 * 100)] * 100)
     assert result["pi"].eq(0.995).all()
 
 
@@ -406,8 +420,9 @@ def test_empirical_replicate_fdr_calibrates_sparse_length_null():
     )
 
     assert result["calibration_valid"].all()
-    assert result["Q"].eq(1 / (200 * 100)).all()
+    assert result["Q"].to_list() == pytest.approx([_poisson_limit(0) / (200 * 100)] * 100)
     assert result["calibration_n_decoys"].eq(99).all()
+    # The stratum's null matched somewhere, just never at a target score, so it is still `ok`.
     assert set(result["calibration_reason"]) == {"ok"}
 
 
@@ -419,7 +434,10 @@ def test_empirical_replicate_fdr_uses_inclusive_upper_score_tails():
 
     result = empirical_replicate_fdr(targets, null, replicate_count=100)
 
-    assert result["Q"].to_list() == pytest.approx([0.01, 0.015, 0.11])
+    # Tails are inclusive upward: 0.8 collects both 0.85 null matches, 0.1 collects all 32.
+    assert result["Q"].to_list() == pytest.approx(
+        [_poisson_limit(0) / 100, _poisson_limit(2) / (100 * 2), _poisson_limit(32) / (100 * 3)]
+    )
     assert result["Q"].is_monotonic_increasing
 
 
@@ -434,7 +452,10 @@ def test_empirical_replicate_fdr_keeps_target_null_diagnostics_non_gating():
     assert result["calibration_target_decoy_auc"].eq(1 / 3).all()
     assert result["calibration_target_decoy_pvalue"].gt(0.01).all()
     assert result["calibration_valid"].all()
-    assert result["Q"].to_list() == pytest.approx([2 / 3_000] * 3)
+    # A poor AUC and a non-significant separation do not gate: the single null match at 2.5 is
+    # bounded at one count over the two lower thresholds, and the loosest of the three wins the
+    # monotone minimum.
+    assert result["Q"].to_list() == pytest.approx([_poisson_limit(1) / (1_000 * 3)] * 3)
 
 
 def test_empirical_replicate_fdr_calibrates_lengths_independently():
@@ -449,20 +470,50 @@ def test_empirical_replicate_fdr_calibrates_lengths_independently():
     assert result["calibration_valid"].all()
     by_length = result.groupby(result["Sequence"].str.len())["calibration_n_decoys"].first().to_dict()
     assert by_length == {9: 100, 10: 0}
-    assert result.loc[result["Sequence"].str.len().eq(10), "Q"].eq(1 / (200 * 100)).all()
+    unmatched = result["Sequence"].str.len().eq(10)
+    assert result.loc[unmatched, "Q"].to_list() == pytest.approx([_poisson_limit(0) / (200 * 100)] * 100)
+    # Length 10 drew no null of its own, so its q-value rests on absence of evidence and says so.
+    assert set(result.loc[unmatched, "calibration_reason"]) == {"ok_null_unobserved"}
+    assert set(result.loc[~unmatched, "calibration_reason"]) == {"ok"}
 
 
-def test_empirical_replicate_fdr_uses_zero_null_matches_as_evidence():
+def test_empirical_replicate_fdr_bounds_an_unmatched_null_at_the_rule_of_three():
     targets = _empirical_targets(count=1, length=16)
     null = _empirical_null().iloc[0:0]
 
     result = empirical_replicate_fdr(targets, null, replicate_count=1_000)
 
     assert result["calibration_valid"].all()
-    assert result["Q"].eq(0.001).all()
-    assert result["PEP"].eq(0.001).all()
+    # Zero null matches in 1,000 searches is evidence, but it bounds the rate at ln(1/alpha)/R
+    # rather than the 1/R a Laplace correction would claim. This is the same rule of three the
+    # genomic decoy tail uses, so the two pools make the same statement from the same evidence.
+    rule_of_three = -math.log(NULL_TAIL_ALPHA) / 1_000
+    assert result["Q"].to_list() == pytest.approx([rule_of_three])
+    assert result["PEP"].to_list() == pytest.approx([rule_of_three])
     assert result["pi"].eq(1.0).all()
-    assert result["pi_lower"].eq(0.999).all()
+    assert result["pi_lower"].to_list() == pytest.approx([1.0 - rule_of_three])
+    assert set(result["calibration_reason"]) == {"ok_null_unobserved"}
+
+
+def test_empirical_replicate_fdr_matches_the_genomic_bound_on_no_evidence():
+    """Both pools must price zero observed null evidence at the same rule of three."""
+    airr = float(
+        empirical_replicate_fdr(
+            _empirical_targets(count=1, length=16),
+            _empirical_null().iloc[0:0],
+            replicate_count=1_000,
+        )["Q"].iloc[0]
+    )
+    genomic = float(_binomial_upper_bound(np.array([0.0]), 1_000, NULL_TAIL_ALPHA)[0])
+
+    # Two different exact constructions of the same idea. Clopper-Pearson over a finite pool of
+    # 1,000 decoys gives `1 - alpha ** (1 / n)`; the Poisson limit over 1,000 whole searches
+    # gives `-log(alpha) / n`, its infinite-pool limit. They agree to 0.15% at n = 1,000 and the
+    # count-domain bound is the conservative one, which is the direction a bound may err in.
+    assert airr == pytest.approx(-math.log(NULL_TAIL_ALPHA) / 1_000)
+    assert genomic == pytest.approx(1.0 - NULL_TAIL_ALPHA ** (1 / 1_000))
+    assert airr > genomic
+    assert airr == pytest.approx(genomic, rel=2e-3)
 
 
 def test_empirical_replicate_fdr_rejects_duplicate_spectrum_within_replicate():
