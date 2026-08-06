@@ -23,9 +23,13 @@ from collections import Counter
 from dataclasses import dataclass
 
 import numpy as np
+from alphabase.peptide.fragment import FRAGMENT_TYPES, parse_charged_frag_type
 from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.utils.mass_equivalent import MassEquivalentVariant
+
+FORWARD_DIRECTION_ID = 1
+REVERSE_DIRECTION_ID = -1
 
 
 @dataclass
@@ -131,14 +135,58 @@ def bond_coverage_from_dense(
     return np.asarray((frag_slice > intensity_threshold).any(axis=1))
 
 
-def complementary_b_y_coverage_from_dense(
+def terminal_column_groups(fragment_types: list[str]) -> tuple[list[int], list[int]]:
+    """Split dense fragment columns by the terminus their series is counted from.
+
+    Parameters
+    ----------
+    fragment_types : list of str
+        Charged fragment type names, e.g. ``["b_z1", "y_H2O_z2"]``.
+
+    Returns
+    -------
+    tuple of (list of int, list of int)
+        Column indices of the forward (a/b/c) and reverse (x/y/z) series.
+        Neutral-loss and modloss variants group with their parent series.
+
+    Example
+    -------
+    >>> from alphanovo.utils.anchor_bag import terminal_column_groups
+    >>> terminal_column_groups(["b_z1", "y_z1", "c_lossH_z2", "x_z1"])
+    ([0, 2], [1, 3])
+    """
+    forward: list[int] = []
+    reverse: list[int] = []
+    for index, name in enumerate(fragment_types):
+        base_type, _charge = parse_charged_frag_type(name)
+        direction = FRAGMENT_TYPES[base_type].direction_id
+        if direction == FORWARD_DIRECTION_ID:
+            forward.append(index)
+        elif direction == REVERSE_DIRECTION_ID:
+            reverse.append(index)
+        else:
+            raise ValueError(f"Fragment type {name!r} has unsupported direction {direction}")
+    return forward, reverse
+
+
+def complementary_terminal_coverage_from_dense(
     fragment_matrix: np.ndarray,
     fragment_types: list[str],
     frag_start_idx: int,
     frag_stop_idx: int,
     intensity_threshold: float = 0.0,
 ) -> np.ndarray:
-    """Extract cleavage coverage requiring complementary b- and y-ion evidence.
+    """Extract cleavage coverage requiring evidence from both fragment termini.
+
+    A cleavage site is only trusted when the peptide was seen broken there from
+    both ends, which is what makes the two flanking residue masses independently
+    determined. Any canonical series counts: a/b/c are read from the N-terminus,
+    x/y/z from the C-terminus. Restricting this to b and y would discard the
+    a/c and x/z ladders that ETD and EThcD spectra are mostly made of.
+
+    Alphabase stores dense row ``i`` as cleavage site ``i`` for every series, so
+    forward ion ``i + 1`` and reverse ion ``nAA - 1 - i`` share a row and no
+    index flipping is needed.
 
     Parameters
     ----------
@@ -154,19 +202,21 @@ def complementary_b_y_coverage_from_dense(
     Returns
     -------
     numpy.ndarray
-        Boolean cleavage mask. A site is covered only when at least one b-type
-        and one y-type ion exceed the threshold.
+        Boolean cleavage mask. A site is covered only when at least one forward
+        and one reverse ion exceed the threshold.
     """
     if fragment_matrix.shape[1] != len(fragment_types):
         raise ValueError("fragment_types must match the dense fragment matrix columns")
-    b_columns = [index for index, name in enumerate(fragment_types) if name == "b" or name.startswith("b_")]
-    y_columns = [index for index, name in enumerate(fragment_types) if name == "y" or name.startswith("y_")]
-    if not b_columns or not y_columns:
-        raise ValueError("Complementary cleavage coverage requires both b- and y-type fragment columns")
+    forward_columns, reverse_columns = terminal_column_groups(fragment_types)
+    if not forward_columns or not reverse_columns:
+        raise ValueError(
+            "Complementary cleavage coverage requires both an N-terminal (a/b/c) "
+            "and a C-terminal (x/y/z) fragment series"
+        )
     fragment_slice = fragment_matrix[frag_start_idx:frag_stop_idx]
-    b_observed = (fragment_slice[:, b_columns] > intensity_threshold).any(axis=1)
-    y_observed = (fragment_slice[:, y_columns] > intensity_threshold).any(axis=1)
-    return np.asarray(b_observed & y_observed)
+    forward_observed = (fragment_slice[:, forward_columns] > intensity_threshold).any(axis=1)
+    reverse_observed = (fragment_slice[:, reverse_columns] > intensity_threshold).any(axis=1)
+    return np.asarray(forward_observed & reverse_observed)
 
 
 def resolved_mask_from_bonds(bond_coverage: np.ndarray) -> np.ndarray:
@@ -420,7 +470,7 @@ def compute_anchor_bag_for_library(
     speclib: SpecLibFlat,
     *,
     intensity_threshold: float = 0.0,
-    require_complementary_b_y: bool = False,
+    require_complementary_termini: bool = False,
 ) -> list[PartiallyResolvedSequence]:
     """Compute anchor bags for every precursor in a spectral library.
 
@@ -430,8 +480,9 @@ def compute_anchor_bag_for_library(
         Spectral library with dense fragment annotations.
     intensity_threshold : float, optional
         Minimum fragment intensity considered observed.
-    require_complementary_b_y : bool, optional
-        Require both b- and y-type evidence at each covered cleavage.
+    require_complementary_termini : bool, optional
+        Require both N-terminal (a/b/c) and C-terminal (x/y/z) evidence at each
+        covered cleavage, instead of accepting a single ion series.
 
     Returns
     -------
@@ -449,7 +500,7 @@ def compute_anchor_bag_for_library(
     frag_starts = precursor_df["frag_start_idx"].to_numpy(dtype=int)
     frag_stops = precursor_df["frag_stop_idx"].to_numpy(dtype=int)
 
-    if not require_complementary_b_y:
+    if not require_complementary_termini:
         return [
             compute_anchor_bag(
                 sequence=sequence.decode() if isinstance(sequence, bytes) else sequence,
@@ -475,7 +526,7 @@ def compute_anchor_bag_for_library(
                 )
             )
             continue
-        bonds = complementary_b_y_coverage_from_dense(
+        bonds = complementary_terminal_coverage_from_dense(
             fragment_matrix,
             fragment_types,
             frag_starts[index],

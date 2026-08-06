@@ -9,7 +9,13 @@ from collections import Counter
 import numpy as np
 import pytest
 
-from alphanovo.utils.anchor_bag import PartiallyResolvedSequence, build_anchor_bag, resolved_mask_from_bonds
+from alphanovo.utils.anchor_bag import (
+    PartiallyResolvedSequence,
+    build_anchor_bag,
+    complementary_terminal_coverage_from_dense,
+    resolved_mask_from_bonds,
+    terminal_column_groups,
+)
 
 
 class TestResolvedMaskFromBonds:
@@ -125,6 +131,66 @@ class TestBuildAnchorBag:
         """Empty sequence returns empty list."""
         result = build_anchor_bag("", np.array([], dtype=bool))
         assert result == []
+
+
+class TestTerminalColumnGroups:
+    """Test the N-terminal/C-terminal split of dense fragment columns."""
+
+    def test_all_canonical_series_are_classified(self):
+        """a/b/c go forward, x/y/z go reverse, across charge states."""
+        columns = ["a_z1", "b_z1", "c_z1", "x_z1", "y_z1", "z_z2"]
+        assert terminal_column_groups(columns) == ([0, 1, 2], [3, 4, 5])
+
+    def test_losses_follow_their_parent_series(self):
+        """Neutral-loss and modloss variants inherit their series' terminus."""
+        columns = ["b_H2O_z1", "y_NH3_z1", "c_lossH_z1", "z_addH_z1", "b_modloss_z2", "y_modloss_z2"]
+        assert terminal_column_groups(columns) == ([0, 2, 4], [1, 3, 5])
+
+    def test_unknown_series_raises(self):
+        """An unsupported series fails loudly rather than being silently dropped."""
+        with pytest.raises(ValueError, match="not supported"):
+            terminal_column_groups(["q_z1"])
+
+
+class TestComplementaryTerminalCoverage:
+    """Test that both-termini cleavage evidence accepts every canonical series."""
+
+    def test_c_and_z_ions_cover_a_cleavage(self):
+        """An ETD-style c/z ladder resolves cleavages with no b or y ion present."""
+        columns = ["c_z1", "z_z1"]
+        # Rows are cleavage sites; site 1 has no z-ion, so only site 0 is complementary.
+        matrix = np.array([[5.0, 3.0], [4.0, 0.0], [0.0, 0.0]])
+        bonds = complementary_terminal_coverage_from_dense(matrix, columns, 0, 3)
+        assert bonds.tolist() == [True, False, False]
+
+    def test_one_terminus_alone_is_not_coverage(self):
+        """Forward-only evidence leaves the cleavage uncovered."""
+        columns = ["a_z1", "b_z1", "y_z1"]
+        matrix = np.array([[1.0, 1.0, 0.0]])
+        assert complementary_terminal_coverage_from_dense(matrix, columns, 0, 1).tolist() == [False]
+
+    def test_mixed_series_pair_across_termini(self):
+        """An a-ion pairs with an x-ion just as a b-ion pairs with a y-ion."""
+        columns = ["a_z1", "x_z1"]
+        matrix = np.array([[2.0, 2.0]])
+        assert complementary_terminal_coverage_from_dense(matrix, columns, 0, 1).tolist() == [True]
+
+    def test_intensity_threshold_applies_per_terminus(self):
+        """A sub-threshold reverse ion removes the site even with strong forward evidence."""
+        columns = ["b_z1", "y_z1"]
+        matrix = np.array([[9.0, 0.5]])
+        assert complementary_terminal_coverage_from_dense(matrix, columns, 0, 1, 1.0).tolist() == [False]
+
+    def test_single_terminus_library_raises(self):
+        """Coverage needs both termini configured; a b-only library cannot satisfy the rule."""
+        columns = ["b_z1", "b_H2O_z1"]
+        with pytest.raises(ValueError, match="C-terminal"):
+            complementary_terminal_coverage_from_dense(np.zeros((1, 2)), columns, 0, 1)
+
+    def test_column_count_mismatch_raises(self):
+        """Column names must describe the matrix they are paired with."""
+        with pytest.raises(ValueError, match="fragment_types"):
+            complementary_terminal_coverage_from_dense(np.zeros((1, 2)), ["b_z1"], 0, 1)
 
 
 class TestPartiallyResolvedSequence:

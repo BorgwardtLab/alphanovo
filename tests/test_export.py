@@ -196,14 +196,15 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
 
 
 @pytest.mark.parametrize(
-    ("sequence", "mods", "mod_sites", "peaks", "expected_pattern", "expected_resolved_sequence"),
+    ("sequence", "mods", "mod_sites", "peaks", "fragment_types", "expected_pattern", "expected_resolved_sequence"),
     [
-        ("ANK", "", "", [72.044388, 261.155731, 186.087311, 147.112808], "A[N]K", "ANK"),
+        ("ANK", "", "", [72.044388, 261.155731, 186.087311, 147.112808], ["b", "y"], "A[N]K", "ANK"),
         (
             "ANK",
             "",
             "",
             [72.044388, 261.155731, 186.087311, 147.112808, 129.065857, 204.134262],
+            ["b", "y"],
             "AGGK",
             "AGGK",
         ),
@@ -212,8 +213,33 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
             "Gln->pyro-Glu@Q^Any_N-term",
             "0",
             [129.065857, 147.112808, 72.044388, 204.134262],
+            ["b", "y"],
             "Q[K]",
             "QK",
+        ),
+        # ETD-style acquisition: a complete c/z ladder and not one b or y ion. Cleavage
+        # coverage must come from the c and z series or the peptide stays one bag.
+        (
+            "PEPTIDE",
+            "",
+            "",
+            [
+                115.086586,
+                132.041718,
+                244.129181,
+                247.068649,
+                341.181946,
+                360.15271,
+                442.229614,
+                461.200409,
+                555.31366,
+                558.253174,
+                670.340637,
+                687.295776,
+            ],
+            ["c", "z"],
+            "PEPTIDE",
+            "PEPTIDE",
         ),
     ],
 )
@@ -222,6 +248,7 @@ def test_fragment_evidence_resolves_mass_equivalent_realizations(
     mods,
     mod_sites,
     peaks,
+    fragment_types,
     expected_pattern,
     expected_resolved_sequence,
 ):
@@ -247,7 +274,7 @@ def test_fragment_evidence_resolves_mass_equivalent_realizations(
         precursor_df,
         fragment_df,
         source,
-        FragmentConfig(base_fragment_types=["b", "y"], max_fragment_charge=1),
+        FragmentConfig(base_fragment_types=fragment_types, max_fragment_charge=1),
     )
 
     result = enriched.precursor_df.iloc[0]
