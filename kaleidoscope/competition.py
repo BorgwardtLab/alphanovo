@@ -629,6 +629,13 @@ def statistical_control_contract(
             "same evidence"
         ),
         "airr_target_null_diagnostics": "descriptive only; not acceptance gates",
+        "calibration_count_semantics": (
+            "calibration_n_targets and calibration_n_decoys mean different things per pool. "
+            "genomic: anchor-annotation target rows, and the whole decoy pool of the group, each "
+            "searched once. airr: every target row of the length group, and null matches added up "
+            "over all replicate searches, which is a rate numerator over airr_null_policy."
+            "replicates and not a pool size. Do not compare them across pools"
+        ),
         "airr_uncertainty_method": (
             "bound on the null rate; a length group whose null never matched is bounded at "
             "ln(1/alpha) per replicate and reports calibration_reason ok_null_unobserved"

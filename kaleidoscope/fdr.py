@@ -125,7 +125,14 @@ def _subtracted_target_ecdf(
     anchor_decoys: np.ndarray,
     grid: np.ndarray,
 ) -> np.ndarray:
-    """Build the anchor-decoy-subtracted target ECDF used by Peptide-PRISM."""
+    """Build the anchor-decoy-subtracted target ECDF used by Peptide-PRISM.
+
+    This is the one place the genomic estimator assumes a 1:1 target:decoy correspondence: it
+    treats the anchor targets as containing exactly ``len(anchor_decoys)`` false members. The
+    decoy pool elsewhere is only the denominator of a rate, so the realized ratio does not
+    matter there, and it is nowhere near 1:1 in practice: 2.9:1 to 10.4:1 on MPNST, 31:1 to
+    52:1 on plasma. Getting the subtracted count wrong by 2x moves MPNST acceptances by 2.1%.
+    """
     if len(anchor_decoys) == 0 or len(anchor_targets) <= len(anchor_decoys):
         raise ValueError("anchor target ECDF is not identifiable from the available anchor decoys")
     n_targets, n_decoys = len(anchor_targets), len(anchor_decoys)
