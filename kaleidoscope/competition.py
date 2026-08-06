@@ -621,6 +621,11 @@ def statistical_control_contract(
         "airr_uncertainty_method": "finite-null +1 estimate without a confidence upper bound",
         "invalid_calibration": "Q=NA and rejected",
         "incomplete_score_population": "Q=NA and rejected",
+        "q_population": "target rows only; a decoy row is null evidence, never a discovery, and receives Q=NA",
+        "reported_count_units": (
+            "error control is per spectrum; published peptide, mapping and physical-locus counts are "
+            "distinct values among accepted spectra, not counts controlled at their own unit"
+        ),
         "acceptance_rule": "target and calibration_valid and Q <= q_cutoff",
         "q_cutoff": q_cutoff,
         "post_calibration_score_gate": False,

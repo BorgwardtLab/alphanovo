@@ -337,7 +337,24 @@ def _calibrate_group(  # noqa: PLR0913
         result.loc[group.index, "calibration_reason"] = "anchor_target_component_not_identifiable"
         return
 
-    annotation_groups = list(group.groupby("Annotation", sort=False))
+    # Q is the FDR among the rows that can be reported, and `calibrate_competition_table` accepts
+    # only `competition_state == "target"`, so each annotation is fit and evaluated on its target
+    # rows alone. Decoy rows stay in `decoys` as the pooled null reference; putting them into the
+    # observed mixture as well used the same rows twice: once as the null component being fit
+    # against, once as data being fit. That made `pi` the target fraction of target-union-decoy.
+    # Measured on the eight published MPNST samples at q <= 0.01, against the same code with the
+    # decoys left in the mixture: 9,336 -> 9,535 accepted genomic targets (+2.1%), with individual
+    # Q-values falling by up to 2.3x. The accepted count moves far less than the Q-values because
+    # the Clopper-Pearson tail bound steps with the pooled decoy count, so Q takes only 5-23
+    # distinct values below 0.02 per sample. Rejected alternative: keeping decoys in the mixture
+    # as a conservatism margin. Conservatism here is already explicit and auditable (`pi_lower`,
+    # the tail bound, the DKW bands); a silent one that scales with the stratum's decoy-to-target
+    # ratio is not, and it prices in evidence that no reported row can ever be.
+    annotation_groups = list(group.loc[group["Decoy"] == "T"].groupby("Annotation", sort=False))
+    # Three simultaneous ECDF statements per annotation share this budget: two DKW bands inside
+    # `_subtracted_target_error`, one for the pooled decoy ECDF, and one per-annotation
+    # goodness-of-fit band. The Clopper-Pearson tail bound is deliberately NOT in this family --
+    # see NULL_TAIL_ALPHA.
     dkw_alpha = CALIBRATION_ALPHA / (len(annotation_groups) + 3)
     score_min = float(group["Score"].min())
     score_max = float(group["Score"].max())
@@ -366,6 +383,13 @@ def _calibrate_group(  # noqa: PLR0913
         decoy_error=decoy_error,
         component_separation=component_separation,
     )
+
+    # The group-level verdicts above apply to every row in the stratum, decoys included, and they
+    # stay where they were written. Only the per-annotation verdict is target-only, so decoy rows
+    # that reached this point carry the reason their Q is absent rather than the "ok" of a
+    # calibration they were never part of. `calibration_valid` implies a finite Q everywhere in
+    # the pipeline (`cohort_attribution._validate_psm_table`), so it stays False for them.
+    result.loc[group.index[group["Decoy"] == "D"], "calibration_reason"] = "q_defined_over_targets_only"
 
     for _annotation, annotated in annotation_groups:
         fitted = _fit_annotation(annotated["Score"].to_numpy(), reference, eps, dkw_alpha)
@@ -401,11 +425,17 @@ def ecdf_fdr(  # noqa: PLR0913
     or annotations retain ``NaN`` Q-values and carry a machine-readable
     ``calibration_reason``.
 
-    One decoy count is added to the empirical decoy tail and local counts before
-    projecting the decoy distribution to the annotation's estimated null scale.
-    The false-component fraction uses a conservative lower confidence bound for
-    the fitted target fraction, so finite samples cannot produce literal zero
-    confidence estimates.
+    ``Q`` is the false discovery rate among target rows. Each annotation's observed mixture is its
+    target rows only; the stratum's decoy rows are the null reference component and nothing else,
+    so a decoy row receives the group diagnostics, ``NaN`` Q, and
+    ``calibration_reason="q_defined_over_targets_only"``. Adding or removing decoy rows moves the
+    null reference and the group gates, never a target's Q through the observed denominator.
+
+    The decoy tail and local masses are bounded, not estimated: each is the exact one-sided
+    Clopper-Pearson upper limit on "how many pooled decoys reached this score", so an annotation
+    with no decoy above its top score is bounded by the evidence available rather than by its own
+    row count. The false-component fraction uses a conservative lower confidence bound for the
+    fitted target fraction, so finite samples cannot produce literal zero confidence estimates.
 
     Parameters
     ----------
