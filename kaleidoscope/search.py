@@ -619,7 +619,13 @@ class PeptideSearcher:
             if seed is not None:
                 seed_idx, anchor = seed
             else:
-                seed_idx, anchor, _offset = _select_seed_anchors_spaced(elements, lengths)[0]
+                # `is_searchable_pattern` above already rejected every pattern with no spaced
+                # seed, so this cannot be None or empty. The guarantee crosses a function
+                # boundary, which is why it is stated rather than left to the reader.
+                spaced = _select_seed_anchors_spaced(elements, lengths)
+                assert spaced is not None, "is_searchable_pattern guarantees a spaced seed"
+                assert spaced, "is_searchable_pattern guarantees at least one spaced anchor"
+                seed_idx, anchor, _offset = spaced[0]
             include_seeded_bounds(compiled_elements)
             key = normalize_il(anchor)
             entries.setdefault(key, []).append(
@@ -640,10 +646,24 @@ class PeptideSearcher:
                 )
             )
 
+        # Each pattern takes exactly one of the four branches above, so the classes partition the
+        # query set by construction. SearchSummary is published into the run manifest, so a future
+        # `continue` added without a counter would silently under-report the search population.
+        assert (
+            no_bag_patterns + structurally_subfloor_patterns + bag_skipped_by_threshold_patterns + bag_eligible_patterns
+            == len(queries)
+        ), "every query must land in exactly one pattern class"
         self._auto = ahocorasick.Automaton()
         for key, value in entries.items():
             self._auto.add_word(key, value)
         self._auto.make_automaton()
+        # Every path that adds an entry records its bounds first, so unset bounds mean an empty
+        # searcher, which is legitimate operating state for a sample whose predictions all
+        # screened out, not a programmer error. The zero default is only ever read in that case; the implication
+        # is asserted so a future entry path that skips include_bounds cannot silently yield
+        # min_realized_len = 0, which would make iter_six_frame_orfs emit every inter-stop chunk.
+        assert not entries or min_realized_len is not None, "a registered entry must have recorded a lower bound"
+        assert not entries or max_realized_len is not None, "a registered entry must have recorded an upper bound"
         self._min_realized_len = min_realized_len if min_realized_len is not None else 0
         self._max_realized_len = max_realized_len if max_realized_len is not None else 0
         self._summary = SearchSummary(

@@ -3,6 +3,7 @@
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from itertools import pairwise
 
 from kaleidoscope.coordinate_map import RefPos
 
@@ -25,13 +26,26 @@ class _Feat:
 
 @dataclass(slots=True)
 class _IntervalTree:
-    """Balanced start-ordered interval tree augmented with subtree maximum ends."""
+    """Balanced start-ordered interval tree augmented with subtree maximum ends.
+
+    The tree is implicit: a node is the midpoint of an index range, never a value range, so both
+    halves are always within one element of each other and the depth is ceil(log2(N + 1)) for any
+    input. That is 18 for the ~180k features on chr1 and 30 at a billion, against CPython's
+    1000-frame limit. The recursion below is therefore bounded without an explicit worklist, and no
+    adversarial GTF can degenerate it.
+    """
 
     features: list[_Feat]
     max_end: list[int]
 
     @classmethod
     def build(cls, features: list[_Feat]) -> "_IntervalTree":
+        # `_collect_overlaps` prunes on `feature.start > pos` and then searches only the left
+        # half. That is sound only when starts ascend, because it assumes every index at or after
+        # `mid` also starts past `pos`. GtfIndex.from_file sorts before building.
+        assert all(earlier.start <= later.start for earlier, later in pairwise(features)), (
+            "an interval tree is built over start-sorted features"
+        )
         tree = cls(features, [0] * len(features))
         tree._augment(0, len(features))
         return tree

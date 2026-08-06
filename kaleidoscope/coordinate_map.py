@@ -2,6 +2,7 @@
 
 import bisect
 from dataclasses import dataclass
+from itertools import pairwise
 from typing import NamedTuple, Protocol
 
 from kaleidoscope.variants import SmallVariant
@@ -266,7 +267,9 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
     # Insertions (REF="") sort before substitutions/deletions at the same pos: a zero-width
     # insertion span does not overlap an adjacent SNV's span, so it must be applied (not skipped
     # by the `v.pos < r` overlap rule). Among non-insertions, longer REF (deletions) first keeps
-    # genuine REF-span overlaps deterministic.
+    # genuine REF-span overlaps deterministic. This key is mirrored by `_variant_sort_key` in
+    # variant_paths.py: the two tracks must agree on which variant wins an overlap, or the same
+    # cluster realizes different peptides on the reference and variant-path axes. Change both.
     for v in sorted(variants, key=lambda x: (x.pos, 0 if x.ref == "" else 1, -len(x.ref), x.event_id)):
         if v.pos < r:
             continue  # REF span overlaps an already-applied variant
@@ -291,4 +294,12 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
             p += len(v.alt)
             r += len(v.ref)
     emit_match(len(ref_seq) - r, r)
+    # `blocks` and `seq_parts` are grown by four independent branches above and must describe the
+    # same personalized sequence. PositionMap.__post_init__ re-checks this tiling when the map is
+    # consumed, so a divergence is caught both where it is written and where it is read.
+    assert p == sum(len(part) for part in seq_parts), "the personalized cursor must equal the emitted length"
+    assert not blocks or blocks[0].p_start == 0, "the first personalized block starts at the origin"
+    assert all(earlier.p_start + earlier.length == later.p_start for earlier, later in pairwise(blocks)), (
+        "personalized blocks must tile without gaps or overlaps"
+    )
     return "".join(seq_parts), CoordinateMap(chrom, blocks, reference_length=len(ref_seq))

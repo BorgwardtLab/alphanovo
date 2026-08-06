@@ -474,7 +474,17 @@ def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
 
 
 def _distinct_permutations(residue_counts: tuple[tuple[str, int], ...]) -> Iterator[str]:
+    """Yield every distinct permutation of a residue multiset, in lexicographic order.
+
+    ``residue_counts`` MUST be sorted ascending by residue. This is a next-permutation walk, so it
+    enumerates only the lexicographic suffix that starts at the arrangement it is handed: given
+    ``(A,1),(C,1),(D,2)`` it yields all 12 permutations, but the same multiset passed as
+    ``(D,2),(C,1),(A,1)`` yields 1. Under-enumeration is silent, and the caller then draws its
+    null sample uniformly from a truncated candidate set biased toward lexicographically late
+    sequences. `build_airr_null_plan` builds the tuple with ``sorted(Counter(...).items())``.
+    """
     values = [residue for residue, copies in residue_counts for _ in range(copies)]
+    assert values == sorted(values), "the multiset must arrive as its lexicographically smallest arrangement"
     while True:
         yield "".join(values)
         pivot = len(values) - 2

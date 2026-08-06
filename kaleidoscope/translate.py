@@ -38,7 +38,10 @@ def translate_frame(seq: str, frame: int, *, mitochondrial: bool = False) -> str
     Parameters
     ----------
     seq : str
-        Nucleotide sequence.
+        Nucleotide sequence. Must be uppercase: ``_BASE_CODES`` and ``CODON_TABLE`` map only
+        ``ACGT``, so a soft-masked FASTA would translate to all-``X`` and yield zero ORFs with no
+        error. The reference is uppercased once at load (``cli.py``, ``parse_fasta`` result), which
+        is cheaper than rechecking a 375 kb window on every one of the six frame calls per window.
     frame : int
         Reading-frame offset (0, 1, or 2).
     mitochondrial : bool, optional
@@ -49,6 +52,11 @@ def translate_frame(seq: str, frame: int, *, mitochondrial: bool = False) -> str
     str
         Amino-acid sequence with ``"*"`` for stops and ``"X"`` for unknown codons.
     """
+    # frame 3 would silently return a frame-0 translation shifted by one codon, and a negative
+    # frame corrupts the scalar path but raises inside np.frombuffer on the vectorized one, so
+    # the same bad input fails differently either side of _VECTORIZED_BASES_MIN. Every call site
+    # passes a literal 0, 1 or 2.
+    assert frame in (0, 1, 2), "a reading frame is one of three codon offsets"
     usable_bases = (len(seq) - frame) // 3 * 3
     if usable_bases <= 0:
         return ""
