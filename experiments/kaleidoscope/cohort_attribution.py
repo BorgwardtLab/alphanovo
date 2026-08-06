@@ -38,6 +38,7 @@ from kaleidoscope.deliverables import (
     annotate_psm_locations,
 )
 from kaleidoscope.ig import airr_peptide_presence_snapshot
+from kaleidoscope.parallel import TARGET_UNIT_COST, VARIANT_ANCHORS_PER_UNIT
 from kaleidoscope.result_io import (
     ATTRIBUTION_CONTRACT_KEY,
     RUN_CONTRACT_KEY,
@@ -698,6 +699,12 @@ def _load_run_search_contract(  # noqa: C901
         )
     ):
         raise ValueError(f"{sample}: embedded execution contract is invalid")
+    # This mirrors the request `kaleidoscope.cli` digests. The two constructions have to stay in
+    # step: they last drifted when the producer added `variant_sample` and `work_units`, which
+    # left every run produced after that failing this check until it was noticed by a cohort
+    # rebuild. `variant_sample` is republished inside `variant_preparation`, and the work-unit
+    # constants come from the searcher, so nothing here is guessed.
+    variant_preparation = inputs.get("variant_preparation")
     request = {
         "sample": sample,
         "inputs": {name: value for name, value in inputs.items() if name != "variant_preparation"},
@@ -707,9 +714,14 @@ def _load_run_search_contract(  # noqa: C901
             "ig_min_len": search["ig_min_len"],
             "max_len": search["max_len"],
             "min_len": search["min_len"],
+            "variant_sample": (variant_preparation or {}).get("sample"),
             "q_cutoff": q_cutoff,
-            "window_size": execution["window_size"],
-            "workers": execution["workers"],
+            "work_units": {
+                "reference_bases": execution["window_size"],
+                "transcript_target_cost": TARGET_UNIT_COST,
+                "variant_anchors": VARIANT_ANCHORS_PER_UNIT,
+                "same_position_variants_atomic": True,
+            },
         },
     }
     if result_contract["request_digest"] != contract_digest(request):

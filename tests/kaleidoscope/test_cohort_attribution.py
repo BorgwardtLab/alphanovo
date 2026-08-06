@@ -44,7 +44,7 @@ from kaleidoscope.deliverables import (
     cast_psm_mapping_schema,
 )
 from kaleidoscope.fdr import CALIBRATION_TARGETS_MIN
-from kaleidoscope.parallel import search_implementation_identity
+from kaleidoscope.parallel import TARGET_UNIT_COST, VARIANT_ANCHORS_PER_UNIT, search_implementation_identity
 from kaleidoscope.result_io import (
     ATTRIBUTION_CONTRACT_KEY,
     RUN_CONTRACT_KEY,
@@ -593,6 +593,9 @@ def _write_run_contract(
     }
     execution = {"window_size": 125_000, "workers": 1}
     implementation = search_implementation_identity()
+    # Same shape `kaleidoscope.cli` digests, so the fixture cannot drift away from the producer
+    # without this test noticing.
+    variant_preparation = inputs.get("variant_preparation")
     request = {
         "sample": sample,
         "inputs": {name: value for name, value in inputs.items() if name != "variant_preparation"},
@@ -602,8 +605,14 @@ def _write_run_contract(
             "ig_min_len": 9,
             "max_len": 40,
             "min_len": 8,
+            "variant_sample": (variant_preparation or {}).get("sample"),
             "q_cutoff": q_cutoff,
-            **execution,
+            "work_units": {
+                "reference_bases": execution["window_size"],
+                "transcript_target_cost": TARGET_UNIT_COST,
+                "variant_anchors": VARIANT_ANCHORS_PER_UNIT,
+                "same_position_variants_atomic": True,
+            },
         },
     }
     contract = {
