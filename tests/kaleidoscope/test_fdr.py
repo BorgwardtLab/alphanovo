@@ -2,7 +2,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from kaleidoscope.fdr import ecdf_fdr, empirical_replicate_fdr
+from kaleidoscope.fdr import NULL_TAIL_ALPHA, _binomial_upper_bound, ecdf_fdr, empirical_replicate_fdr
 
 
 def make_df(seed: int = 0) -> pd.DataFrame:
@@ -34,10 +34,18 @@ def test_valid_group_adds_positive_q_and_diagnostics():
         "calibration_n_decoys",
         "calibration_target_decoy_auc",
     } <= set(result.columns)
-    assert result["calibration_valid"].all()
-    assert set(result["calibration_reason"]) == {"ok"}
-    assert (result["Q"] > 0).all()
-    assert (result["Q"] <= 1).all()
+    # Q is defined over target rows, so only they are calibrated. The 200 CDS decoy rows are the
+    # null reference and now carry Q=NA with `q_defined_over_targets_only`; before that change all
+    # 700 rows in this fixture were marked calibration_valid.
+    targets = result.loc[result["Decoy"].eq("T")]
+    decoys = result.loc[result["Decoy"].eq("D")]
+    assert targets["calibration_valid"].all()
+    assert set(targets["calibration_reason"]) == {"ok"}
+    assert (targets["Q"] > 0).all()
+    assert (targets["Q"] <= 1).all()
+    assert not decoys["calibration_valid"].any()
+    assert decoys["Q"].isna().all()
+    assert set(decoys["calibration_reason"]) == {"q_defined_over_targets_only"}
     assert result["Score"].min() < 0
 
 
@@ -58,7 +66,8 @@ def test_sparse_group_fails_closed_without_neighbor_borrowing():
     assert not sparse_result["calibration_valid"].any()
     assert sparse_result["Q"].isna().all()
     assert set(sparse_result["calibration_reason"]) == {"fewer_than_100_anchor_targets"}
-    assert result.loc[result["Sequence"].str.len().eq(10), "calibration_valid"].all()
+    valid_group = result.loc[result["Sequence"].str.len().eq(10)]
+    assert valid_group.loc[valid_group["Decoy"].eq("T"), "calibration_valid"].all()
 
 
 def test_equal_target_decoy_scores_fail_closed():
@@ -121,7 +130,7 @@ def test_misspecified_annotation_mixture_fails_goodness_of_fit():
     coding = result.loc[result["Annotation"].eq("CDS")]
     intronic = result.loc[result["Annotation"].eq("intronic")]
 
-    assert coding["calibration_valid"].all()
+    assert coding.loc[coding["Decoy"].eq("T"), "calibration_valid"].all()
     assert not intronic["calibration_valid"].any()
     assert intronic["Q"].isna().all()
     assert set(intronic["calibration_reason"]) == {"annotation_mixture_misfit"}
@@ -185,11 +194,117 @@ def test_mixture_simulation_controls_empirical_psm_fdr_conservatively() -> None:
         result = ecdf_fdr(table)
         selected = result.loc[result["Decoy"].eq("T") & result["Q"].le(0.1)]
 
-        assert result["calibration_valid"].all()
-        assert len(selected) > 1000
+        assert result.loc[result["Decoy"].eq("T"), "calibration_valid"].all()
+        # Power floor, not a contract. The Clopper-Pearson tail bound is deliberately more
+        # conservative than the Laplace estimate it replaced, so this dropped from >1000 to
+        # 912-1086 across these eight seeds against 1,500 true targets; restricting the observed
+        # mixture to target rows returned it to 999-1180. It guards against the estimator becoming
+        # useless, not against it becoming cautious.
+        assert len(selected) > 900
         observed_fdp.append(float(selected["is_false"].mean()))
 
+    # The actual contract. Realized FDP peaks at 0.0435 over these seeds at a nominal 0.1, i.e.
+    # conservative by ~2.3x. Dropping the 1,000 pure-null CDS decoy rows from the observed mixture
+    # raised it from 0.0376: the estimator is measurably less conservative and still controls.
     assert max(observed_fdp) <= 0.1
+
+
+def test_null_tail_bound_is_the_rule_of_three_when_no_decoy_clears_the_threshold() -> None:
+    """Zero decoys above a threshold must bound the null rate, never estimate it as near-zero.
+
+    This is the defect the bound replaced: the previous Laplace form reported ``1 / n_decoys``,
+    which made the expected false-discovery count shrink with the annotation's own row count.
+    """
+    bound = float(_binomial_upper_bound(np.array([0.0]), 1000, 0.05)[0])
+
+    assert bound == pytest.approx(3.0 / 1000, rel=0.02)
+    assert bound > 0.0
+
+
+def test_null_tail_bound_grows_with_the_decoy_count_and_saturates_at_one() -> None:
+    bounds = _binomial_upper_bound(np.array([0.0, 1.0, 10.0, 100.0]), 1000, NULL_TAIL_ALPHA)
+
+    assert (np.diff(bounds) > 0).all()
+    assert (bounds <= 1.0).all()
+    assert float(_binomial_upper_bound(np.array([1000.0]), 1000, NULL_TAIL_ALPHA)[0]) == 1.0
+
+
+def test_q_value_floor_does_not_shrink_with_annotation_size() -> None:
+    """Two annotations with identical scores must earn the same confidence.
+
+    Under the previous estimator the smaller annotation reported a proportionally smaller
+    Q, because the expected false count carried a factor of ``n_annotation / n_decoys``.
+    """
+    rng = np.random.default_rng(0)
+    # Each annotation carries both components, otherwise the mixture cannot fit the reference and
+    # the goodness-of-fit gate rejects it before any Q is produced. The anchor needs strictly more
+    # targets than decoys for `_subtracted_target_ecdf` to be identifiable.
+    rows = [
+        *[("CDS", "T", float(s)) for s in rng.normal(0.8, 0.08, 800)],
+        *[("CDS", "D", float(s)) for s in rng.normal(-0.2, 0.08, 300)],
+    ]
+    for annotation, size in (("intronic", 60), ("intergenic", 600)):
+        rows += [(annotation, "T", float(s)) for s in rng.normal(0.8, 0.08, size)]
+        rows += [(annotation, "T", float(s)) for s in rng.normal(-0.2, 0.08, size)]
+    table = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score"])
+    table["Sequence"] = "PEPTIDEAA"
+
+    result = ecdf_fdr(table)
+    floors = result[result["calibration_valid"]].groupby("Annotation")["Q"].min()
+
+    assert floors["intronic"] == pytest.approx(floors["intergenic"], rel=0.25)
+
+
+def _relabelled_decoy_table(floating_annotation: str) -> pd.DataFrame:
+    """Build one stratum whose 300 floating decoy rows belong to ``floating_annotation``.
+
+    The anchor carries a null component the size of its decoy set, which is the premise
+    ``_subtracted_target_ecdf`` deconvolves; without it the anchor target rows alone cannot be a
+    mixture of the subtracted component and the decoys, and the fit is correctly rejected.
+    """
+    rng = np.random.default_rng(0)
+    rows = [
+        *[("CDS", "T", float(score)) for score in rng.normal(0.8, 0.08, 400)],
+        *[("CDS", "T", float(score)) for score in rng.normal(-0.2, 0.08, 150)],
+        *[("CDS", "D", float(score)) for score in rng.normal(-0.2, 0.08, 150)],
+    ]
+    for annotation in ("intronic", "intergenic"):
+        rows += [(annotation, "T", float(score)) for score in rng.normal(0.8, 0.08, 100)]
+        rows += [(annotation, "T", float(score)) for score in rng.normal(-0.2, 0.08, 100)]
+    rows += [(floating_annotation, "D", float(score)) for score in rng.normal(-0.2, 0.08, 300)]
+    table = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score"])
+    table["Sequence"] = "PEPTIDEAA"
+    return table
+
+
+def test_q_is_the_target_only_fdr_and_ignores_which_annotation_owns_a_decoy() -> None:
+    """Decoy rows are null reference evidence for the stratum, never data for one annotation.
+
+    Both tables hold the same 450 decoy scores, the same anchor, and the same target rows; they
+    differ only in which non-anchor annotation the 300 floating decoy rows are labelled with. The
+    pooled null, the anchor deconvolution and the DKW budget are therefore identical, so every
+    target Q must be identical too. When those rows entered their annotation's observed mixture
+    the best intronic Q was 0.03318 while owning them and 0.01157 while not, 2.87x on the same
+    evidence, and an FDR over a target-union-decoy population that acceptance can never report.
+    """
+    owned = ecdf_fdr(_relabelled_decoy_table("intronic"))
+    disowned = ecdf_fdr(_relabelled_decoy_table("intergenic"))
+    owned_targets = owned.loc[owned["Decoy"].eq("T")]
+    disowned_targets = disowned.loc[disowned["Decoy"].eq("T")]
+
+    assert owned_targets["calibration_valid"].all()
+    assert owned_targets["Q"].to_numpy() == pytest.approx(disowned_targets["Q"].to_numpy())
+    assert owned_targets["pi"].to_numpy() == pytest.approx(disowned_targets["pi"].to_numpy())
+
+    owned_decoys = owned.loc[owned["Decoy"].eq("D")]
+    assert owned_decoys["Q"].isna().all()
+    assert owned_decoys["PEP"].isna().all()
+    assert not owned_decoys["calibration_valid"].any()
+    assert set(owned_decoys["calibration_reason"]) == {"q_defined_over_targets_only"}
+    # Group-level diagnostics stay per-group: a decoy row still reports the stratum's evidence.
+    assert owned_decoys["calibration_n_decoys"].eq(450).all()
+    assert owned_decoys["calibration_n_anchor_decoys"].eq(150).all()
+    assert owned_decoys["calibration_target_decoy_auc"].notna().all()
 
 
 def test_sequence_and_output_columns_are_configurable():
@@ -198,7 +313,8 @@ def test_sequence_and_output_columns_are_configurable():
     result = ecdf_fdr(table, seq_col="resolved_seq", out_col="Q_psm")
 
     assert "Q_psm" in result and "Q" not in result
-    assert result["Q_psm"].notna().all()
+    assert result.loc[result["Decoy"].eq("T"), "Q_psm"].notna().all()
+    assert result.loc[result["Decoy"].eq("D"), "Q_psm"].isna().all()
 
 
 @pytest.mark.parametrize("score", [np.nan, np.inf, -np.inf])

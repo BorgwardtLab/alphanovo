@@ -5,11 +5,19 @@ from dataclasses import dataclass
 import numpy as np
 import pandas as pd
 from scipy.optimize import minimize_scalar
-from scipy.stats import mannwhitneyu
+from scipy.stats import beta, mannwhitneyu
 
 CALIBRATION_TARGETS_MIN = 100
 CALIBRATION_DECOYS_MIN = 100
 CALIBRATION_ALPHA = 0.01
+# Confidence level for the Clopper-Pearson bound on the null score tail. Deliberately NOT
+# Bonferroni-divided with CALIBRATION_ALPHA: the DKW bands are simultaneous coverage statements
+# about whole ECDFs, whereas this bound is used pointwise to form one q-value, and FDR control is
+# an expectation statement rather than a simultaneous-coverage one. Sharing the family-wise budget
+# would set the zero-count bound at ln(1/0.00077) = 7.2 decoys instead of 3, which on the MPNST
+# cohort pushed every genomic q-value above the 0.01 cutoff and accepted nothing at all. At 0.05
+# this is the textbook rule of three and costs 12% of genomic acceptances on C7 (1,436 -> 1,265).
+NULL_TAIL_ALPHA = 0.05
 
 
 def _ecdf(values: np.ndarray, grid: np.ndarray) -> np.ndarray:
@@ -21,6 +29,48 @@ def _ecdf(values: np.ndarray, grid: np.ndarray) -> np.ndarray:
 def _dkw_radius(sample_size: int, alpha: float = CALIBRATION_ALPHA / 4) -> float:
     """Return a two-sided Dvoretzky-Kiefer-Wolfowitz ECDF radius."""
     return float(np.sqrt(np.log(2.0 / alpha) / (2.0 * sample_size)))
+
+
+def _binomial_upper_bound(successes: np.ndarray, trials: int, alpha: float) -> np.ndarray:
+    """Return the exact one-sided Clopper-Pearson upper bound on a binomial rate.
+
+    Used to bound the probability that a null score reaches a threshold, given how many pooled
+    decoys did. The zero-count case is the rule of three: observing no decoy above a threshold in
+    ``n`` draws bounds the rate at about ``ln(1/alpha) / n``, never at zero, and never at a value
+    that depends on the size of the annotation being calibrated.
+
+    Parameters
+    ----------
+    successes : numpy.ndarray
+        Decoy count at or above each query score. Fractional inputs are not expected; the counts
+        arrive as ``decoy_count * mass``, so they are rounded before the bound is taken.
+    trials : int
+        Pooled decoy count.
+    alpha : float
+        One-sided error rate, already Bonferroni-divided across the group's uncertainty budget.
+
+    Returns
+    -------
+    numpy.ndarray
+        Upper bound in ``(0, 1]``, elementwise.
+
+    Example
+    -------
+    >>> import numpy as np
+    >>> from kaleidoscope.fdr import _binomial_upper_bound
+    >>> float(np.round(_binomial_upper_bound(np.array([0.0]), 1000, 0.05)[0], 5))
+    0.00299
+    """
+    assert trials > 0, "a binomial bound needs at least one trial"
+    assert 0.0 < alpha < 1.0, "an error rate is a probability"
+    counts = np.rint(np.asarray(successes, dtype=float))
+    assert np.all(counts >= 0), "a decoy count is non-negative"
+    assert np.all(counts <= trials), "no more decoys can exceed a threshold than exist"
+    # Beta(k+1, n-k) is the Clopper-Pearson upper limit; at k == n the bound is exactly 1 and the
+    # Beta second shape parameter would be 0, so that case is filled in directly.
+    saturated = counts >= trials
+    bounded = beta.ppf(1.0 - alpha, counts + 1.0, np.maximum(trials - counts, 1.0))
+    return np.where(saturated, 1.0, bounded)
 
 
 def _tail_and_local_mass(values: np.ndarray, queries: np.ndarray, eps: float) -> tuple[np.ndarray, np.ndarray]:
@@ -233,9 +283,20 @@ def _fit_annotation(
     tail_counts = observed_count * tail_observed
     local_counts = observed_count * mass_observed
     decoy_count = len(reference.decoys)
-    null_scale = (1 - pi_lower) * observed_count / decoy_count
-    fdr = np.minimum(1.0, null_scale * (decoy_count * tail_decoy + 1.0) / tail_counts)
-    pep = np.minimum(1.0, null_scale * (decoy_count * mass_decoy + 1.0) / local_counts)
+    # Bound the null tail rather than estimating it. The previous form added one pooled decoy to
+    # the count, which is a Laplace point estimate of the tail probability, not a bound: with zero
+    # decoys above a threshold it claimed 1/decoy_count, so the reported expected-false count fell
+    # to (1 - pi_lower) * observed_count / decoy_count and shrank linearly with annotation size.
+    # A 30-row annotation against 2,000 decoys reported Q = 0.00375 for its four top rows when all
+    # thirty were drawn from the decoy distribution. Clopper-Pearson is the exact one-sided
+    # binomial bound on "decoys_above out of decoy_count"; its zero-count case is the rule of
+    # three, and it is a statement about the evidence rather than about the annotation's size.
+    decoys_above = decoy_count * tail_decoy
+    decoys_local = decoy_count * mass_decoy
+    tail_upper = _binomial_upper_bound(decoys_above, decoy_count, NULL_TAIL_ALPHA)
+    local_upper = _binomial_upper_bound(decoys_local, decoy_count, NULL_TAIL_ALPHA)
+    fdr = np.minimum(1.0, (1 - pi_lower) * observed_count * tail_upper / tail_counts)
+    pep = np.minimum(1.0, (1 - pi_lower) * observed_count * local_upper / local_counts)
     order = np.argsort(observed_scores, kind="stable")
     q_values = np.empty_like(fdr)
     q_values[order] = np.minimum.accumulate(fdr[order])

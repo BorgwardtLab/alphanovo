@@ -181,13 +181,23 @@ def test_genomic_and_airr_pools_calibrate_with_separate_null_models():
 
     result = calibrate_competition_table(
         competitions,
-        q_cutoff=0.02,
+        # 0.05, not 0.02. This fixture holds the minimum 100 decoys, and the Clopper-Pearson bound
+        # on a zero-decoy tail is 3/100, so the tightest FDR these decoys can certify is
+        # 400 * 0.03 / 300 = 0.04. Asking for 0.02 would make this pool-routing test fail on
+        # arithmetic instead. Scaling the fixture up is not an option: at larger n the DKW
+        # goodness-of-fit band tightens and these uniform scores stop fitting the mixture at all.
+        q_cutoff=0.05,
         airr_null_scores=airr_null_scores,
         airr_null_replicates=competition_module.AIRR_NULL_REPLICATES,
     )
 
-    assert result["calibration_valid"].all()
-    assert (result["Q"] > 0).all()
+    # Q is defined over target rows only, so a decoy row is deliberately not "calibrated" and
+    # carries NaN. Both were true of decoys before Q became target-only; asserting over the whole
+    # frame would now be asserting the old estimator's population.
+    targets = result["competition_state"].eq("target")
+    assert result.loc[targets, "calibration_valid"].all()
+    assert (result.loc[targets, "Q"] > 0).all()
+    assert result.loc[~targets, "Q"].isna().all()
     assert result.groupby("calibration_pool")["accepted"].sum().to_dict() == {
         "airr": 300,
         "genomic": 300,
