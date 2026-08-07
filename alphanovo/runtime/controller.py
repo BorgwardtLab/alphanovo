@@ -20,7 +20,7 @@ from alphanovo.runtime.mixins import InferenceMixin, SetupMixin, TrainingMixin
 from alphanovo.runtime.schedule import TrainingSchedule
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import SetEpoch
-from alphanovo.utils.data import Results
+from alphanovo.utils.data import Results, atomic_csv
 
 
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
@@ -446,7 +446,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         predictions = gather_all_predictions(predictions)
         if predictions:
             predictions_df = self._process_predictions(predictions)
-            predictions_df.to_csv(output, index=False)
+            atomic_csv(predictions_df, Path(output), index=False)
 
     def _initialize_training_trainer(self) -> None:
         """Resolve training-only schedule values and initialize the trainer."""

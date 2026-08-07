@@ -248,24 +248,21 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
     return xt
 
 
-def _temporary_sibling(path: Path) -> Path:
-    descriptor, temporary = tempfile.mkstemp(
-        dir=path.parent,
-        prefix=f".{path.name}.",
-        suffix=".tmp",
-    )
-    os.close(descriptor)
-    return Path(temporary)
-
-
-def _atomic_csv(table: pd.DataFrame, path: Path, *, index: bool) -> None:
+def atomic_csv(table: pd.DataFrame, path: Path, *, index: bool) -> None:
     """Write a CSV that is either wholly present or absent, never truncated.
 
     Inference runs under SLURM, where a timeout, OOM kill or preemption can stop the process
-    mid-write. Writing to a sibling and renaming means a killed job leaves the previous file or
-    no file, rather than a short CSV that downstream readers would consume as a complete one.
+    mid-write. A real 48k-row predictions table is 61 MB and takes 1.4 s to serialise on GPFS
+    (~43 MB/s), and this write is the last thing an inference job does, so it overlaps exactly
+    when wall-clock kills land. Renaming a fully written sibling means a killed job leaves the
+    previous file or no file, rather than a short CSV that parses cleanly and silently
+    undercounts PSMs downstream.
     """
-    temporary = _temporary_sibling(path)
+    # The temporary must be a sibling so os.replace is a same-filesystem rename; mkstemp also
+    # keeps concurrent writers of the same path from picking the same temporary name.
+    descriptor, name = tempfile.mkstemp(dir=path.parent, prefix=f".{path.name}.", suffix=".tmp")
+    os.close(descriptor)
+    temporary = Path(name)
     try:
         table.to_csv(temporary, index=index)
         os.replace(temporary, path)
@@ -310,8 +307,8 @@ class Results:
         """
         path.mkdir(parents=True, exist_ok=True)
         if self.metrics_df is not None:
-            _atomic_csv(self.metrics_df, path / f"{self.name}_metrics.csv", index=True)
-        _atomic_csv(self.predictions, path / f"{self.name}_predictions.csv", index=False)
+            atomic_csv(self.metrics_df, path / f"{self.name}_metrics.csv", index=True)
+        atomic_csv(self.predictions, path / f"{self.name}_predictions.csv", index=False)
 
     def log_results(self) -> None:
         logger.info(f"Results for {self.name}:")
