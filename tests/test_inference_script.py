@@ -1,29 +1,8 @@
-import hashlib
-import json
-
 import pandas as pd
 import pytest
 
-from alphanovo.utils.data import Results, prediction_completion_path
+from alphanovo.utils.data import Results
 from scripts.inference import _score_population_complete
-
-
-def _prediction_source(tmp_path, expected_spec_idx_count):
-    source = tmp_path / "source.hdf"
-    source.write_bytes(b"source spectra")
-    stat = source.stat()
-    return {
-        "expected_spec_idx_count": expected_spec_idx_count,
-        "inference_batches_complete": True,
-        "source_files": [
-            {
-                "path": str(source.resolve()),
-                "sha256": hashlib.sha256(source.read_bytes()).hexdigest(),
-                "size": stat.st_size,
-                "mtime_ns": stat.st_mtime_ns,
-            }
-        ],
-    }
 
 
 @pytest.mark.parametrize(
@@ -50,32 +29,14 @@ def test_score_population_complete_tracks_prediction_batch_limits(
     )
 
 
-def test_results_save_atomically_publishes_prediction_completion(tmp_path):
-    predictions = pd.DataFrame(
-        {
-            "spec_idx": [0, 0, 1],
-            "beam_rank": [0, 1, 0],
-            "score_population_complete": [True, True, True],
-        }
-    )
-    results = Results(metrics=None, predictions=predictions, name="sample")
+def test_failed_prediction_write_keeps_the_prior_csv(tmp_path, monkeypatch):
+    """An interrupted write must leave the previous complete CSV, not a truncated one.
 
-    results.save(tmp_path, prediction_source=_prediction_source(tmp_path, 2))
-
-    predictions_path = tmp_path / "sample_predictions.csv"
-    completion = json.loads(prediction_completion_path(predictions_path).read_text())
-    assert completion["row_count"] == 3
-    assert completion["rank_zero_count"] == 2
-    assert completion["spec_idx_count"] == 2
-    assert completion["score_population_complete"] is True
-
-
-def test_failed_prediction_write_keeps_prior_csv_and_removes_completion_claim(tmp_path, monkeypatch):
+    This is the failure SLURM actually produces: a timeout or OOM kill part-way through writing
+    predictions. A short CSV would be read downstream as a complete, smaller run.
+    """
     original = pd.DataFrame({"spec_idx": [0], "beam_rank": [0]})
-    Results(metrics=None, predictions=original, name="sample").save(
-        tmp_path,
-        prediction_source=_prediction_source(tmp_path, 1),
-    )
+    Results(metrics=None, predictions=original, name="sample").save(tmp_path)
     predictions_path = tmp_path / "sample_predictions.csv"
     original_bytes = predictions_path.read_bytes()
 
@@ -89,8 +50,7 @@ def test_failed_prediction_write_keeps_prior_csv_and_removes_completion_claim(tm
             metrics=None,
             predictions=pd.DataFrame({"spec_idx": [1], "beam_rank": [0]}),
             name="sample",
-        ).save(tmp_path, prediction_source=_prediction_source(tmp_path, 1))
+        ).save(tmp_path)
 
     assert predictions_path.read_bytes() == original_bytes
-    assert not prediction_completion_path(predictions_path).exists()
     assert not list(tmp_path.glob(".*.tmp"))

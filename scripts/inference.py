@@ -173,14 +173,7 @@ def main(config: DictConfig) -> None:  # noqa: C901
         and results.predictions["spec_idx"].nunique() == expected_spec_idx_count
     )
     results.predictions["score_population_complete"] = score_population_complete
-    results.save(
-        Path(config.inference.output_path),
-        prediction_source={
-            "expected_spec_idx_count": expected_spec_idx_count,
-            "inference_batches_complete": inference_batches_complete,
-            "source_files": source_identities,
-        },
-    )
+    results.save(Path(config.inference.output_path))
 
 
 if __name__ == "__main__":
