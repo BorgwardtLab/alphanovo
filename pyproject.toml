@@ -176,6 +176,13 @@ ignore = [
 ]
 
 
+# Pin the environment ty resolves types against. Without this, ty falls back to VIRTUAL_ENV
+# and then CONDA_PREFIX, so a shell whose CONDA_PREFIX points at an unrelated pixi or conda
+# env (one holding a tool such as zsh, with no site-packages) fails the pre-commit hook with
+# "Failed to discover the site-packages directory" on machines where the code is fine.
+[tool.ty.environment]
+python = ".venv"
+
 [tool.ty.src]
 include = ["alphanovo", "kaleidoscope"]
 
