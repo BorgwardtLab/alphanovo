@@ -25,7 +25,6 @@ import numpy as np
 import pandas as pd
 import torch
 from alphabase.peptide.fragment import (
-    FRAGMENT_TYPES,
     create_fragment_mz_dataframe,
     flatten_fragments,
     get_charged_frag_types,
@@ -39,8 +38,6 @@ from loguru import logger
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import (
-    FORWARD_DIRECTION_ID,
-    REVERSE_DIRECTION_ID,
     MassEquivalentCandidateCoverage,
     PartiallyResolvedSequence,
     build_anchor_bag,
@@ -58,22 +55,6 @@ from alphanovo.utils.windows import (
     PrecursorMatchMode,
     compute_isotope_adjusted_precursor_bounds,
     validate_precursor_match_mode,
-)
-
-# `annotate_spectrum` reports a matched peak by its alphabase series id, which is the
-# ordinal of the series letter and is shared by a series and its neutral losses. Grouping
-# the ids by terminus lets candidate scoring use the same both-ends evidence rule as the
-# dense anchor-bag path, so candidates are not penalised for the ion types they were
-# matched on.
-FORWARD_SERIES_IDS = np.array(
-    sorted(
-        {fragment.series_id for fragment in FRAGMENT_TYPES.values() if fragment.direction_id == FORWARD_DIRECTION_ID}
-    )
-)
-REVERSE_SERIES_IDS = np.array(
-    sorted(
-        {fragment.series_id for fragment in FRAGMENT_TYPES.values() if fragment.direction_id == REVERSE_DIRECTION_ID}
-    )
 )
 
 
@@ -690,8 +671,10 @@ def _annotate_candidate_batch(  # noqa: PLR0913
         theoretical = theoretical_fragments.iloc[
             int(candidate["flat_frag_start_idx"]) : int(candidate["flat_frag_stop_idx"])
         ]
-        forward_observed = np.zeros(int(candidate["nAA"]) - 1, dtype=bool)
-        reverse_observed = np.zeros(int(candidate["nAA"]) - 1, dtype=bool)
+        # Any annotated ion at a position covers that cleavage, matching the dense anchor-bag
+        # rule. Scoring candidates more strictly than the source peptide would bias every
+        # competition toward keeping the original.
+        observed_bonds = np.zeros(int(candidate["nAA"]) - 1, dtype=bool)
         if len(observed):
             annotated = annotate_spectrum(
                 observed["mz"].to_numpy(),
@@ -703,15 +686,12 @@ def _annotate_candidate_batch(  # noqa: PLR0913
                 theoretical["position"].to_numpy(),
                 mass_error_ppm=20.0,
             )
-            types = annotated[0]
             positions = annotated[4]
-            valid = positions < len(forward_observed)
-            forward_observed[positions[valid & np.isin(types, FORWARD_SERIES_IDS)]] = True
-            reverse_observed[positions[valid & np.isin(types, REVERSE_SERIES_IDS)]] = True
+            observed_bonds[positions[positions < len(observed_bonds)]] = True
         candidates_by_source[source_position].append(
             MassEquivalentCandidateCoverage(
                 variant=variant,
-                bond_coverage=forward_observed & reverse_observed,
+                bond_coverage=observed_bonds,
             )
         )
 
@@ -851,7 +831,7 @@ def _build_enriched_library(
     if not hasattr(enriched, "_protein_df"):
         enriched._protein_df = getattr(flatlib, "_protein_df", pd.DataFrame())
 
-    anchor_bags = compute_anchor_bag_for_library(enriched, require_complementary_termini=True)
+    anchor_bags = compute_anchor_bag_for_library(enriched)
     candidate_coverages = _candidate_fragment_coverages(
         precursor_df,
         fragment_df,

@@ -214,7 +214,7 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
             "0",
             [129.065857, 147.112808, 72.044388, 204.134262],
             ["b", "y"],
-            "Q[K]",
+            "QK",
             "QK",
         ),
         # ETD-style acquisition: a complete c/z ladder and not one b or y ion. Cleavage
