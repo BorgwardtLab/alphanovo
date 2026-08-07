@@ -180,6 +180,31 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 - When adding scripts that produce artifacts, make output paths configurable and default to ignored directories.
 - Test fixtures derived from real data must remain tiny, portable files committed under `tests/test_data/`; aggressively subsample them so tests run quickly and never depend on large local or cluster-only paths.
 
+## Figures
+
+- **Nature's bands are hard limits.** All text 5–7 pt, strokes 0.25–1 pt, width ≤183 mm, height ≤170 mm,
+  300 dpi. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
+  writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
+  out of the band one panel at a time.
+- **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
+  `plot_settings.preset_sizes` width that still holds its content at 5–7 pt. The fractional ladder runs
+  `1, 0.75, 0.5, 0.4, 0.33, 0.25, 0.2, 0.15, 0.125` of the double-column measure (183 → 22.9 mm) so a
+  sparse tile is never rounded up to a column. Add a finer ratio inside that range rather than hard-coding
+  a width in a script; do not add one beneath it — `0.125` is a measured floor, and below `0.1`
+  `tight_layout` silently returns an axes wider than the figure.
+  - Target: the ink bounding box fills **≥92% of both axes**.
+  - `bbox_inches="tight"` does **not** guarantee that. It trims to the artists' extents, so padding that
+    lives *inside* an artist is invisible to it — matplotlib's default `legend(borderpad=0.4)` costs a
+    legend-only panel roughly 28% of its height.
+  - Verify by measurement, not by eye: threshold the emitted PNG and compare the ink bounding box with
+    the canvas.
+- **Keep vector text editable.** `pdf.fonttype: 42` and `svg.fonttype: "none"` so labels stay selectable
+  text for compositing. Do not flatten text to paths unless a figure needs font-independent embedding,
+  and say why in a comment when it does.
+- **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
+  lettering is applied by hand during assembly, and a script that stamps its own letters produces an
+  artifact that has to be taken apart before it can be used.
+
 ## Logging
 
 Use `loguru` for logging. Logs should go to standard output and to a file when adding or changing logging setup.
