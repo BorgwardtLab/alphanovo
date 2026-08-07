@@ -159,24 +159,14 @@ class _CompiledBag:
 _CompiledElement = _CompiledAnchor | _CompiledBag
 
 
-def _build_compiled_anchor(anchor: str, _swaps: tuple[tuple[str, str], ...]) -> _CompiledAnchor:
+@cache
+def _compile_anchor(anchor: str) -> _CompiledAnchor:
+    """Compile an anchor to its single exact candidate.
+
+    Anchors are matched exactly, so the swap table is irrelevant here; only bags
+    expand into mass-equivalent variants. See ``_compile_bag``.
+    """
     return _CompiledAnchor(((len(anchor), anchor),))
-
-
-@cache
-def _compile_normalized_anchor(anchor: str) -> _CompiledAnchor:
-    return _build_compiled_anchor(anchor, normalized_swaps())
-
-
-@cache
-def _compile_cached_anchor(anchor: str, swaps: tuple[tuple[str, str], ...]) -> _CompiledAnchor:
-    return _build_compiled_anchor(anchor, swaps)
-
-
-def _compile_anchor(anchor: str, swaps: tuple[tuple[str, str], ...]) -> _CompiledAnchor:
-    if swaps is normalized_swaps():
-        return _compile_normalized_anchor(anchor)
-    return _compile_cached_anchor(anchor, swaps)
 
 
 def _build_compiled_bag(bag_key: tuple[tuple[str, int], ...], swaps: tuple[tuple[str, str], ...]) -> _CompiledBag:
@@ -215,9 +205,7 @@ def _compile_elements(
 ) -> tuple[_CompiledElement, ...]:
     """Compile each element's candidates once so verification can reuse them."""
     return tuple(
-        _compile_anchor(element, swaps)
-        if isinstance(element, str)
-        else _compile_bag(tuple(sorted(element.items())), swaps)
+        _compile_anchor(element) if isinstance(element, str) else _compile_bag(tuple(sorted(element.items())), swaps)
         for element in elements
     )
 
@@ -413,6 +401,14 @@ class _Seed:
 
 class PeptideSearcher:
     """Search resolved peptide queries and optional anchor-bag realizations.
+
+    I/L is collapsed everywhere; every other mass-equivalent degeneracy applies only inside
+    bags. That asymmetry is deliberate. I/L is unresolvable at any resolving power and at every
+    position, so collapsing it is free and lossless. `N`/`GG`, `Q`/`AG` and the other ~880 swaps
+    are resolvable whenever the spectrum covers the fragment ion between the residues, so a bag
+    is the caller's own statement that this region was not resolved and is the only place a swap
+    is licensed. A bag-free source is therefore matched as a literal and never expanded: doing
+    otherwise would assert a degeneracy the caller said the evidence had already resolved.
 
     Parameters
     ----------
