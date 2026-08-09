@@ -1,5 +1,5 @@
 # @package _global_
-# Plasma lab cohort, canonical de novo input.
+# Plasma lab cohort, canonical de novo input, no bag logic.
 #
 # Same 18 donors and the same 36 paired DIA acquisitions (Neat and SPEC) as
 # `lab_cohort_tryptic`, but the spectral library is built from the mleb_05396
@@ -21,10 +21,18 @@ paths:
   reference_fasta: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/03_DIANN_output/20230606_Human_SwissProt_Isoforms_FASTA.fasta
   hdf_dir: null
   predictions:
-    - /fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_mleb_05396/plasma_anyion/*_predictions.csv
+    # The `plasma` prediction set, not `plasma_anyion`. Both come from the same checkpoint
+    # and carry byte-identical sequences and scores; they differ only in bag annotation.
+    # `plasma_anyion` additionally brackets any residue that some other combination of
+    # residues could match in mass, which marks 90.0% of confident predictions as partly
+    # unresolved against 8.6% here. That is a claim about mass ambiguity, not about what
+    # the spectrum resolved, and this search does not use it.
+    - /fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_mleb_05396/plasma/*_predictions.csv
   # pool-mann-projects holds read-only source acquisitions; derived artifacts go to the
-  # borgwardt pool alongside the other plasma outputs.
-  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_mleb
+  # borgwardt pool alongside the other plasma outputs. The `_nobag` suffix separates this
+  # from the earlier run built from `plasma_anyion` with require_full_coverage, whose
+  # numbers are not comparable and must not be overwritten.
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_mleb_nobag
   dia_files: config/dia_search/dataset/lab_cohort_dia_files.csv
 
 tools:
@@ -34,8 +42,13 @@ tools:
 
 filter:
   min_score: 0.9
-  require_full_coverage: true
-  mass_equiv: true
+  # Every bag-dependent filter is off: the library is built from each prediction's single
+  # best-guess sequence. Bags describe regions the model could not order, and letting them
+  # gate the library either deletes those predictions outright or searches alternatives the
+  # spectra were never asked about. DIA-NN adjudicates the sequences at 1% FDR instead.
+  use_anchor_bags: false
+  require_full_coverage: false
+  mass_equiv: false
 
 speclib:
   mode: tryptic
