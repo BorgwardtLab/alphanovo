@@ -10,11 +10,13 @@ which the tool expands internally.
 """
 
 import gzip
+import math
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from glob import glob
+from itertools import permutations, product
 from pathlib import Path
 
 import pandas as pd
@@ -25,6 +27,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_search,
     is_searchable_pattern,
     normalize_il,
+    parse_pattern,
 )
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
@@ -39,6 +42,91 @@ PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
+
+
+def distinct_realizations(bag: Counter) -> int:
+    """Return how many distinct orderings a bag of unresolved residues has.
+
+    The multinomial coefficient, not ``k!``: a bag is a multiset, so repeated residues
+    collapse orderings that are the same string. ``[AAG]`` has three, not six.
+
+    Parameters
+    ----------
+    bag : collections.Counter
+        Residue counts for one unresolved region.
+
+    Returns
+    -------
+    int
+        Number of distinct orderings.
+
+    Example
+    -------
+    >>> from collections import Counter
+    >>> from alphanovo.cli.extend_fasta import distinct_realizations
+    >>> distinct_realizations(Counter("QV")), distinct_realizations(Counter("AAG"))
+    (2, 3)
+    """
+    total = math.factorial(sum(bag.values()))
+    for count in bag.values():
+        total //= math.factorial(count)
+    return total
+
+
+def expand_bag_pattern(pattern: str, max_realizations: int) -> list[str]:
+    """Return every sequence an anchor-bag pattern could stand for, or none if too many.
+
+    A bag states that the spectrum fixed a region's composition but not its order, so the
+    honest library entry is not one guess but every ordering the model left open. The
+    search then decides between them against real spectra, which is the only evidence that
+    can. Peptides whose expansion exceeds ``max_realizations`` return an empty list rather
+    than a truncated one: an arbitrary subset would assert a resolution nothing supports,
+    and the combinatorial tail is unpayable anyway -- a nine-residue bag has tens of
+    thousands of orderings.
+
+    The count is checked before anything is generated, so an explosive pattern costs
+    arithmetic rather than memory.
+
+    Parameters
+    ----------
+    pattern : str
+        ``sequence_with_bags`` value, e.g. ``KVP[QV]STPTLVEVSR``.
+    max_realizations : int
+        Largest number of orderings to accept for one peptide.
+
+    Returns
+    -------
+    list[str]
+        Distinct realizations, sorted; empty when over the cap or unparseable.
+
+    Example
+    -------
+    >>> from alphanovo.cli.extend_fasta import expand_bag_pattern
+    >>> expand_bag_pattern("KVP[QV]ST", 24)
+    ['KVPQVST', 'KVPVQST']
+    >>> expand_bag_pattern("KVP[QV]ST", 1)
+    []
+    """
+    assert max_realizations >= 0, "a realization cap cannot be negative"
+    try:
+        elements = parse_pattern(pattern)
+    except ValueError:
+        return []
+    if not elements:
+        return []
+    total = 1
+    for element in elements:
+        if isinstance(element, Counter):
+            total *= distinct_realizations(element)
+            if total > max_realizations:
+                return []
+    choices = [
+        [element]
+        if isinstance(element, str)
+        else sorted({"".join(order) for order in permutations(element.elements())})
+        for element in elements
+    ]
+    return sorted("".join(parts) for parts in product(*choices))
 
 
 def _extract_sample_id(path: Path) -> str:
@@ -112,7 +200,13 @@ class FilterOptions:
     mass_equiv : bool
         Exclude peptides with a mass-equivalent reference sequence.
     require_full_coverage : bool
-        Require predictions without unresolved anchor bags.
+        Require predictions without unresolved anchor bags. Mutually exclusive with
+        ``expand_bags_max``: one discards a bagged prediction, the other keeps every
+        ordering it allows.
+    expand_bags_max : int
+        Emit one library entry per distinct ordering of a bagged prediction, for
+        predictions with at most this many orderings. Zero disables expansion, which is
+        the historical behaviour: the single best-guess sequence is emitted instead.
     remove_precursor_penalty : bool
         Remove the negative precursor-mass penalty before score filtering.
     """
@@ -120,6 +214,7 @@ class FilterOptions:
     use_anchor_bags: bool = True
     mass_equiv: bool = True
     require_full_coverage: bool = False
+    expand_bags_max: int = 0
     remove_precursor_penalty: bool = False
 
 
@@ -129,7 +224,7 @@ def _load_filtered_peptides(
     options: FilterOptions,
 ) -> tuple[list[str], list[str], list[str], int, int, int]:
     """Load a prediction CSV and return peptides passing the score cutoff."""
-    load_bags = options.use_anchor_bags or options.require_full_coverage
+    load_bags = options.use_anchor_bags or options.require_full_coverage or options.expand_bags_max > 0
     columns = PREDICTION_COLUMNS_WITH_BAGS if load_bags else PREDICTION_COLUMNS
     available_columns = set(pd.read_csv(path, nrows=0).columns)
     load_modified = options.mass_equiv and "peptide_prediction_detokenized" in available_columns
@@ -149,10 +244,21 @@ def _load_filtered_peptides(
         df = df[~df["sequence_with_bags"].astype(str).str.contains(r"\[", regex=True, na=False)]
     passed_coverage = len(df)
 
-    peptides = df["peptide_prediction_detokenized_unmodified"].astype(str).str.strip().str.upper().tolist()
-    peptides = [normalize_il(p) for p in peptides]
+    best_guess = df["peptide_prediction_detokenized_unmodified"].astype(str).str.strip().str.upper()
     bags = df["sequence_with_bags"].astype(str).str.strip().tolist() if load_bags else []
     modified = df["peptide_prediction_detokenized"].astype(str).str.strip().tolist() if load_modified else []
+
+    if options.expand_bags_max <= 0:
+        return [normalize_il(p) for p in best_guess], bags, modified, total, passed_score, passed_coverage
+
+    # An unbagged prediction expands to itself, so the two paths stay one code path and a
+    # peptide can never be dropped merely because it had nothing to expand.
+    peptides: list[str] = []
+    for pattern, guess in zip(bags, best_guess, strict=True):
+        if "[" not in pattern:
+            peptides.append(normalize_il(guess))
+            continue
+        peptides.extend(expand_bag_pattern(pattern, options.expand_bags_max))
 
     return peptides, bags, modified, total, passed_score, passed_coverage
 
@@ -662,6 +768,12 @@ def main(  # noqa: PLR0913
         help="Only include peptides with full sequence coverage (no brackets in sequence_with_bags). "
         "Implies loading the sequence_with_bags column.",
     ),
+    expand_bags_max: int = typer.Option(
+        default=0,
+        help="Emit one entry per distinct ordering of a bagged prediction, for predictions with at "
+        "most this many orderings; 0 disables expansion. Cannot be combined with "
+        "--require-full-coverage, which discards bagged predictions instead.",
+    ),
     prefix: str = typer.Option(
         "alphanovo",
         help="Prefix for FASTA header identifiers. Headers are written as >a|{prefix}_{n}|{prefix}_{n}.",
@@ -680,10 +792,15 @@ def main(  # noqa: PLR0913
     output_fasta_path = output_fasta.resolve()
     configure_logging(output_fasta_path.with_suffix(".extend_fasta.log"))
 
+    if require_full_coverage and expand_bags_max > 0:
+        logger.error("--require-full-coverage discards bagged predictions and --expand-bags-max keeps them; pick one")
+        raise typer.Exit(code=1)
+
     options = FilterOptions(
         use_anchor_bags=use_anchor_bags,
         mass_equiv=mass_equiv,
         require_full_coverage=require_full_coverage,
+        expand_bags_max=expand_bags_max,
         remove_precursor_penalty=remove_precursor_penalty,
     )
 

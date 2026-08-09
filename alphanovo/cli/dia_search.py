@@ -571,6 +571,9 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
             use_anchor_bags=True,
             mass_equiv=bool(config.filter.mass_equiv),
             require_full_coverage=bool(config.filter.require_full_coverage),
+            # Absent from older dataset configs, which predate bag expansion and expect
+            # the single best-guess sequence.
+            expand_bags_max=int(config.filter.get("expand_bags_max", 0)),
         ),
     )
     logger.info("Wrote {} novel peptides to {}.", result.stats.appended, output_path)
