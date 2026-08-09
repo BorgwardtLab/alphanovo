@@ -429,3 +429,11 @@ pyrightconfig.json
 # Ignore only PDF and PNG files in the figures folder
 figures/*.pdf
 figures/*.png
+
+### LaTeX build artifacts ###
+# Regenerable from the .tex source by latexmk; .log is already covered above.
+*.aux
+*.fdb_latexmk
+*.fls
+*.out
+*.synctex.gz

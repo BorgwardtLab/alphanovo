@@ -12,6 +12,8 @@ Focus on technical implementation, not on owning product decisions. Surface rele
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
 
+Use literal, domain-specific language in plans, status updates, documentation, and explanations. Avoid metaphorical labels such as "sidecar," "arm," or "lane" and unexplained architecture jargon when concrete nouns work. Name the exact process, job, file, checkpoint, input, output, or dependency and state what it does; define any necessary technical term once.
+
 ## Project overview
 
 This repository contains `alphanovo`, a deep learning project for de novo peptide sequencing.
@@ -85,7 +87,10 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - All imports belong at the top of the module. Do not put `import`/`from ... import` statements inside functions, methods, or other nested scopes.
 - Do not hide imports behind `if TYPE_CHECKING:` or similar type-only conditionals; import those dependencies normally at module import time.
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
+- Be sparing. Write few comments and make each one earn its line; a wall of commentary buries the one remark that mattered.
 - Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
+- Always motivate, always say why. Code alone is not documentation: explain why the code is the way it is and show your workings — the constraint that forced it, the measurement behind a threshold, the alternative rejected.
+- Comments are sentences, with a capital letter and a full stop, or a colon when they introduce what follows. They are well-written prose describing the code, not scribblings in the margin. A comment trailing a line of code may be a phrase, without punctuation.
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
@@ -95,10 +100,18 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Avoid defensive defaults that hide data, model, or training problems.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
+- Do not add agent-facing bookkeeping to the codebase. Hand-bumped schema or "contract" version counters, meaning-changed markers, and similar devices exist to reassure whoever last edited the file; nothing reads them, so they silently go stale and are worse than absent. If a staleness or identity signal is genuinely required, derive it from content, such as a digest of the thing it describes, so it cannot drift. Reasoning about whether a change alters a published meaning belongs in the commit message and the review, not in a constant.
 
 ## Docstrings
 
 Use NumPy-style docstrings for public functions, classes, and methods.
+
+Keep them terse and in plain English. Aim at someone who knows the domain but not this codebase:
+domain words like FDR, decoy, spectrum, ORF, or PSM are fine, but reach for the ordinary word over
+the technical one whenever it says the same thing, and drop ceremony such as "note that" or "this
+function is responsible for". A docstring that says why in two sentences beats one that says it in
+six. Terse does not mean silent: the constraint, the measurement, and the rejected alternative all
+stay, they are just stated briefly.
 
 If a docstring includes examples, make them complete and runnable. Include all required imports and expected output.
 
