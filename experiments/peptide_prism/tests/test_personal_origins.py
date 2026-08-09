@@ -1,0 +1,134 @@
+from pathlib import Path
+
+import pandas as pd
+import pytest
+from ig_permutation_null import build_automaton
+from personal_origins import (
+    Variant,
+    assign_origins,
+    concordance,
+    donor_sample,
+    read_personal_proteome,
+    read_protein_fasta,
+    replication,
+    variant_carriers,
+)
+
+CANON = "SLLHSNGYTYLDLLR"
+VARIANT_PEP = "NLELGLSQGSFAFLHK"
+IG_PEP = "CARDYWGQGTLVTVSSGGGWDK"
+
+
+@pytest.fixture
+def ig_presence() -> dict[str, set[str]]:
+    return {"Ind1": {IG_PEP}, "Ind2": set(), "Ind3": set()}
+
+
+def test_reference_sequences_are_il_collapsed(tmp_path: Path) -> None:
+    path = tmp_path / "ref.fasta"
+    path.write_text(">sp|P1|A\nMKVIIPSLL\nQVQLI\n>sp|P2|B\nDLVMTQ\n")
+
+    assert read_protein_fasta(path) == ["MKVLLPSLLQVQLL", "DLVMTQ"]
+
+
+def test_a_canonical_peptide_outranks_every_personal_origin(ig_presence: dict[str, set[str]]) -> None:
+    """A peptide in the reference is shared by construction, even if a repertoire has it too."""
+    origins = assign_origins([IG_PEP], {IG_PEP}, {}, ig_presence).set_index("peptide")
+
+    assert origins.loc[IG_PEP, "origin"] == "CDS"
+    assert origins.loc[IG_PEP, "sharing"] == "shared_reference"
+
+
+def test_a_variant_peptide_outranks_a_repertoire_match(ig_presence: dict[str, set[str]]) -> None:
+    origins = assign_origins([IG_PEP], set(), {IG_PEP: {"Ind2"}}, ig_presence).set_index("peptide")
+
+    assert origins.loc[IG_PEP, "origin"] == "CDS_variant"
+
+
+def test_one_owner_is_private_and_several_are_public(ig_presence: dict[str, set[str]]) -> None:
+    origins = assign_origins([IG_PEP, VARIANT_PEP], set(), {VARIANT_PEP: {"Ind1", "Ind3"}}, ig_presence)
+    by_peptide = origins.set_index("peptide")
+
+    assert by_peptide.loc[IG_PEP, "sharing"] == "private"
+    assert by_peptide.loc[VARIANT_PEP, "sharing"] == "public"
+    assert by_peptide.loc[VARIANT_PEP, "n_donors_origin"] == 2
+
+
+def test_a_peptide_no_database_explains_is_unassigned(ig_presence: dict[str, set[str]]) -> None:
+    origins = assign_origins([CANON], set(), {}, ig_presence).set_index("peptide")
+
+    assert origins.loc[CANON, "origin"] == "unassigned"
+
+
+def test_a_variant_is_only_recovered_when_the_peptide_spans_it() -> None:
+    """Matching elsewhere in a mutated protein is reference sequence, not evidence."""
+    protein = "AAAAAKNLELGLSQGSFAFLHKDDDDDR"
+    spanning = "NLELGLSQGSFAFLHK"
+    downstream = "DDDDDR"
+    position = protein.index("S", protein.index("QGS")) + 1
+    proteomes = {"Ind1": [Variant("Q9UK55", "SERPINA10", "T161S", position, protein)]}
+
+    carriers = variant_carriers(proteomes, build_automaton([spanning, downstream]))
+
+    assert carriers[spanning] == {"Ind1"}
+    assert downstream not in carriers
+
+
+def test_personal_proteome_headers_yield_the_variant_position(tmp_path: Path) -> None:
+    path = tmp_path / "s14_mutated_peptide_sequences.fasta"
+    path.write_text(
+        ">sp|Q9UK55_T161S|ZPI_HUMAN Protein Z-dependent protease inhibitor p.Thr161Ser "
+        "OS=Homo sapiens OX=9606 GN=SERPINA10 PE=1 SV=1\nMKVVPSLLLSV\n"
+    )
+
+    variants = read_personal_proteome(path)
+
+    assert len(variants) == 1
+    assert variants[0].gene == "SERPINA10"
+    assert variants[0].change == "T161S"
+    assert variants[0].position == 161
+
+
+def test_concordance_flags_a_private_peptide_seen_only_in_its_owner() -> None:
+    origins = pd.DataFrame(
+        [{"peptide": IG_PEP, "origin": "IG", "n_donors_origin": 1, "origin_donors": "Ind1", "sharing": "private"}]
+    )
+    ids = pd.DataFrame({"donor": ["Ind1"], "prep": ["Neat"], "peptide": [IG_PEP]})
+
+    result = concordance(origins, ids).set_index("peptide")
+
+    assert result.loc[IG_PEP, "n_donors_detected"] == 1
+    assert result.loc[IG_PEP, "only_owner"]
+
+
+def test_concordance_rejects_a_private_peptide_seen_in_a_stranger() -> None:
+    origins = pd.DataFrame(
+        [{"peptide": IG_PEP, "origin": "IG", "n_donors_origin": 1, "origin_donors": "Ind1", "sharing": "private"}]
+    )
+    ids = pd.DataFrame({"donor": ["Ind2"], "prep": ["Neat"], "peptide": [IG_PEP]})
+
+    result = concordance(origins, ids).set_index("peptide")
+
+    assert not result.loc[IG_PEP, "only_owner"]
+    assert not result.loc[IG_PEP, "owner_detected"]
+
+
+def test_replication_measures_neat_against_spec() -> None:
+    ids = pd.DataFrame(
+        {
+            "donor": ["Ind1"] * 3 + ["Ind2"],
+            "prep": ["Neat", "SPEC", "Neat", "SPEC"],
+            "peptide": [CANON, CANON, IG_PEP, IG_PEP],
+        }
+    )
+
+    paired = replication(ids).set_index("donor")
+
+    assert paired.loc["Ind1", "both"] == 1
+    assert paired.loc["Ind1", "jaccard"] == pytest.approx(0.5)
+    assert paired.loc["Ind2", "neat"] == 0
+
+
+@pytest.mark.parametrize(("donor", "sample"), [("Ind1", "s01"), ("Ind17", "s17")])
+def test_donors_map_to_zero_padded_wgs_samples(donor: str, sample: str) -> None:
+    assert donor_sample(donor) == sample

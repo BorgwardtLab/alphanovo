@@ -1,0 +1,62 @@
+# @package _global_
+# Plasma lab cohort, canonical de novo input.
+#
+# Same 18 donors and the same 36 paired DIA acquisitions (Neat and SPEC) as
+# `lab_cohort_tryptic`, but the spectral library is built from the mleb_05396
+# predictions rather than the superseded June comp02_peptdeep_retrained_2pp set. The two
+# cover the same spectra, so results are swappable but never comparable; anything quoted
+# comes from this config.
+#
+# The library is searched against DIA acquisitions while it is built from DDA de novo
+# calls. That independence is the point: confirming a de novo peptide here is orthogonal
+# evidence at 1% identification FDR, which the DDA-only route could not provide.
+#
+# Antibody repertoires are deliberately NOT added to the library. A pooled 18-donor IG
+# tryptic library is 7.6M peptides, roughly five times the human proteome, and inflating
+# the search space that far would cost sensitivity on every category including CDS. IG
+# membership is assigned after the search by matching identified peptides against the
+# repertoires, which is what `experiments/peptide_prism/ig_cohort.py` already does.
+paths:
+  checkpoint: null
+  reference_fasta: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/03_DIANN_output/20230606_Human_SwissProt_Isoforms_FASTA.fasta
+  hdf_dir: null
+  predictions:
+    - /fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_mleb_05396/plasma_anyion/*_predictions.csv
+  # pool-mann-projects holds read-only source acquisitions; derived artifacts go to the
+  # borgwardt pool alongside the other plasma outputs.
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_mleb
+  dia_files: config/dia_search/dataset/lab_cohort_dia_files.csv
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  # Shared Hyde installation for Thermo RAW support.
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+
+speclib:
+  mode: tryptic
+  hla_threshold: 0.9
+  binding_model: null
+  min_len: 7
+  max_len: 30
+  charge_min: 1
+  charge_max: 4
+  missed_cleavages: 1
+  max_var_mods: 1
+  var_mods:
+    - Oxidation@M
+    - Acetyl@Protein_N-term
+
+workflow:
+  # Predictions already exist for all 18 donors, so the GPU inference stage is skipped.
+  from_stage: extend_fasta
+  stages:
+    speclib:
+      launcher:
+        cpus_per_task: 8
+        mem_gb: 128
+        timeout_min: 1440
