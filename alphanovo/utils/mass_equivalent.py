@@ -12,13 +12,26 @@ from functools import lru_cache
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
+from alphabase.constants.atom import calc_mass_from_formula
+
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
 AA_MASS: dict[str, float] = {
     aa: float(mass) for aa, mass in zip(STANDARD_AMINO_ACIDS, calc_AA_masses(STANDARD_AMINO_ACIDS), strict=True)
 }
-MASS_TOL = 0.02
+# Widest mass gap the swap table will call a possible confusion, in daltons. This is a
+# PRE-FILTER, not the decision: it decides which pairs are worth carrying at all, and the
+# per-peptide test below decides whether a given pair is actually ambiguous. 0.02 Da is
+# deliberately generous, because a gap that is negligible on a 2500 Da peptide is
+# resolvable on an 800 Da one and the table cannot know which it will be asked about.
+SWAP_MAX_DELTA_DA = 0.02
+# Relative tolerance for the per-peptide test. Ten parts per million is a routine
+# Orbitrap MS1 accuracy; the pairs this admits on a real peptide are the ones the
+# instrument genuinely cannot separate.
+SWAP_TOLERANCE_PPM = 10.0
+# One water joins the residue masses into a peptide.
+WATER_MASS = float(calc_mass_from_formula("H(2)O(1)"))
 CAM_MODIFICATION = "Carbamidomethyl@C"
 TERMINAL_MODIFICATION_LOCATIONS = frozenset({"Any_N-term", "Any_C-term", "Protein_N-term", "Protein_C-term"})
 
@@ -39,18 +52,35 @@ def normalize_il(sequence: str) -> str:
     return normalize_peptide_sequence(sequence, il_canonical="I")
 
 
-def build_swap_table() -> list[tuple[str, str]]:
-    """Build all mass-equivalent substitution pairs.
+def build_swap_table(max_delta_da: float = SWAP_MAX_DELTA_DA) -> list[tuple[str, str]]:
+    """Build every substitution pair close enough in mass to be worth considering.
 
-    Returns pairs ``(original, replacement)`` where each element is a 1- or
-    2-character amino acid string. I/L swaps are excluded (handled separately
-    by the I/L normalizer).
+    Returns pairs ``(original, replacement)`` where each element is a 1- or 2-character
+    amino acid string. I/L swaps are excluded, being handled by the I/L normalizer.
+
+    The default bound is deliberately loose, and most of what it admits is not actually
+    ambiguous. Of the 880 pairs it produces, 592 are exactly isobaric to six decimal
+    places and can never be told apart; the other 288 differ by a real, measurable mass
+    and are only here because a flat dalton bound cannot know how heavy the peptide will
+    be. Use :func:`swap_table_for_precursor` to narrow the table to one peptide.
+
+    Parameters
+    ----------
+    max_delta_da : float
+        Widest mass gap, in daltons, to admit as a possible confusion.
 
     Returns
     -------
     list[tuple[str, str]]
-        List of (original_fragment, replacement_fragment) pairs.
+        ``(original_fragment, replacement_fragment)`` pairs, both directions.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_swap_table
+    >>> len(build_swap_table()) > len(build_swap_table(max_delta_da=0.001))
+    True
     """
+    assert max_delta_da >= 0.0, "a mass tolerance cannot be negative"
     singles = dict(AA_MASS)
     di_combos: dict[str, float] = {}
     for a1, a2 in product(AA_MASS, repeat=2):
@@ -60,7 +90,7 @@ def build_swap_table() -> list[tuple[str, str]]:
 
     for aa, m1 in singles.items():
         for combo, m2 in di_combos.items():
-            if abs(m1 - m2) < MASS_TOL:
+            if abs(m1 - m2) < max_delta_da:
                 swaps.append((aa, combo))
                 swaps.append((combo, aa))
 
@@ -69,13 +99,86 @@ def build_swap_table() -> list[tuple[str, str]]:
         for c2 in di_keys[i + 1 :]:
             if c1 == c2:
                 continue
-            if abs(di_combos[c1] - di_combos[c2]) < MASS_TOL:
+            if abs(di_combos[c1] - di_combos[c2]) < max_delta_da:
                 if normalize_il(c1) == normalize_il(c2):
                     continue
                 swaps.append((c1, c2))
                 swaps.append((c2, c1))
 
     return swaps
+
+
+@lru_cache(maxsize=8)
+def _swap_deltas(max_delta_da: float) -> tuple[tuple[str, str, float], ...]:
+    """Return each swap pair with its mass gap, computed once per bound."""
+    return tuple((a, b, swap_mass_delta(a, b)) for a, b in build_swap_table(max_delta_da))
+
+
+def swap_mass_delta(original: str, replacement: str) -> float:
+    """Return the absolute mass gap between two substitution fragments, in daltons."""
+    return abs(sum(AA_MASS[aa] for aa in original) - sum(AA_MASS[aa] for aa in replacement))
+
+
+def peptide_neutral_mass(sequence: str) -> float:
+    """Return a peptide's neutral monoisotopic mass in daltons, unmodified.
+
+    Residue masses plus one water for the peptide bond ends. Modifications are ignored:
+    this feeds the substitution tolerance, where a few daltons either way moves the ppm
+    budget by less than the gaps being judged.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import peptide_neutral_mass
+    >>> round(peptide_neutral_mass("PEPTIDE"), 4)
+    799.3600
+    """
+    return sum(AA_MASS[aa] for aa in sequence if aa in AA_MASS) + WATER_MASS
+
+
+def swap_table_for_precursor(
+    precursor_mass: float,
+    tolerance_ppm: float = SWAP_TOLERANCE_PPM,
+    max_delta_da: float = SWAP_MAX_DELTA_DA,
+) -> list[tuple[str, str]]:
+    """Return the substitutions that are genuinely ambiguous on one peptide.
+
+    A substitution is only a confusion if the mass gap it opens is smaller than the
+    instrument's error on the peptide that carries it, and that error is relative. The
+    same 0.0112 Da gap between ``R`` and ``GV`` is 8 ppm of a 1342 Da peptide, where it
+    hides, and 14 ppm of an 800 Da one, where it does not. Judging the gap against the
+    residue instead of the peptide gets this backwards: it reads as 72 ppm and looks
+    trivially resolvable, but a lone residue is never what gets measured.
+
+    Exactly isobaric pairs such as ``Q``/``AG`` and ``N``/``GG`` survive every tolerance,
+    because their gap is zero. They are the substitutions that need fragment evidence
+    rather than mass accuracy.
+
+    Parameters
+    ----------
+    precursor_mass : float
+        Neutral peptide mass in daltons.
+    tolerance_ppm : float
+        Relative mass accuracy to assume.
+    max_delta_da : float
+        Bound used to build the underlying table.
+
+    Returns
+    -------
+    list[tuple[str, str]]
+        The subset of :func:`build_swap_table` ambiguous at this peptide mass.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import swap_table_for_precursor
+    >>> loose = swap_table_for_precursor(1342.0, tolerance_ppm=50.0)
+    >>> tight = swap_table_for_precursor(1342.0, tolerance_ppm=5.0)
+    >>> ("R", "GV") in loose, ("R", "GV") in tight, ("N", "GG") in tight
+    (True, False, True)
+    """
+    assert precursor_mass > 0.0, "a peptide has positive mass"
+    assert tolerance_ppm >= 0.0, "a relative tolerance cannot be negative"
+    budget = tolerance_ppm * 1e-6 * precursor_mass
+    return [(a, b) for a, b, delta in _swap_deltas(max_delta_da) if delta <= budget]
 
 
 @lru_cache(maxsize=8)

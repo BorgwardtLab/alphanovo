@@ -33,9 +33,11 @@ from alphanovo.utils.collapse_substring_peptides import map_substrings_to_supers
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
-    build_swap_table,
+    SWAP_TOLERANCE_PPM,
     generate_modified_mass_equivalent_variants,
     generate_variants,
+    peptide_neutral_mass,
+    swap_table_for_precursor,
 )
 
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
@@ -487,6 +489,7 @@ def _find_mass_equivalent_matches(
     peptides: set[str],
     fasta: dict[str, str],
     peptide_to_modified: dict[str, set[str]] | None = None,
+    tolerance_ppm: float = SWAP_TOLERANCE_PPM,
 ) -> set[str]:
     """Find peptides whose mass-equivalent variants exist in the FASTA.
 
@@ -505,16 +508,23 @@ def _find_mass_equivalent_matches(
         Parsed FASTA as ``{header: sequence}`` mapping.
     peptide_to_modified : dict[str, set[str]] | None
         Mapping from unmodified peptides to modified prediction strings.
+    tolerance_ppm : float
+        Mass accuracy assumed when deciding whether a substitution is a real confusion.
+        Only substitutions the instrument could not have separated on that peptide count.
 
     Returns
     -------
     set[str]
         Original peptides that are explained by a mass-equivalent FASTA hit.
     """
-    swap_table = build_swap_table()
-
     variant_to_peptides: dict[str, set[str]] = {}
     for peptide in peptides:
+        # Narrowed per peptide, because the tolerance that decides whether a substitution
+        # is a real confusion is relative. R/GV differ by 0.0112 Da: invisible on a 2000 Da
+        # peptide at 10 ppm, plainly resolved on an 800 Da one. A single table for all
+        # peptides has to assume the worst case and so discards light peptides that the
+        # instrument had in fact separated.
+        swap_table = swap_table_for_precursor(peptide_neutral_mass(peptide), tolerance_ppm)
         for variant in generate_variants(normalize_il(peptide), swap_table):
             variant_to_peptides.setdefault(variant, set()).add(peptide)
 
