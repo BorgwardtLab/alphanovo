@@ -16,8 +16,10 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
 #SBATCH --time=04:00:00
+# Logs go next to the results, not into the repository working tree.
 #SBATCH --output=%x_%j.out
 #SBATCH --error=%x_%j.err
+#SBATCH --chdir=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/logs
 set -euo pipefail
 : "${PEPTIDES:?set PEPTIDES to a TSV with peptide and category columns}"
 : "${PREDICTIONS:?set PREDICTIONS to the cohort prediction directory}"
