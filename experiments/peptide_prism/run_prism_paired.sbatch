@@ -10,12 +10,18 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=96G
 #SBATCH --time=08:00:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/logs/prismpair_%A_%a.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/logs/prismpair_%A_%a.err
+#SBATCH --output=/dev/null
+#SBATCH --error=/dev/null
 set -euo pipefail
 : "${MANIFEST:?set MANIFEST to manifest_paired.tsv}"
 : "${PRISM_CAT:?set PRISM_CAT}"
-REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/peptide_prism
+REPO="${PRISM_REPO_ROOT:-/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/peptide_prism}"
+PRISM_OUTPUT="${PRISM_OUTPUT:-/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism}"
+PRISM_LOG_DIR="${PRISM_LOG_DIR:-$PRISM_OUTPUT/logs}"
+mkdir -p "$PRISM_LOG_DIR"
+# SBATCH directives do not expand environment variables, so redirect after startup.
+exec >"$PRISM_LOG_DIR/prismpair_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.out" \
+  2>"$PRISM_LOG_DIR/prismpair_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.err"
 row=$((SLURM_ARRAY_TASK_ID + 2))
 line=$(sed -n "${row}p" "$MANIFEST")
 [ -n "$line" ] || { echo "no manifest row $row" >&2; exit 1; }

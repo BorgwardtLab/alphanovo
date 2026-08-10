@@ -8,8 +8,6 @@ anchoring two percentiles of the score distribution to 0 and 100. Prism's delta
 thresholds (``-df 15``/``-dn 16``) are gaps on this 0-100 scale.
 """
 
-from __future__ import annotations
-
 import json
 from enum import StrEnum
 from pathlib import Path

@@ -14,14 +14,13 @@ pooled over technical replicates). Condition + cell line come from the paired
 ``immunopeptidome_paired.h5ad`` ``obs`` (read via h5py — no scanpy dependency).
 """
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 
 import h5py
 import numpy as np
 import pandas as pd
+import prism_data
 import typer
 from alphanovo_to_peaks import alc_from_score, fit_anchors
 from loguru import logger
@@ -126,7 +125,7 @@ def to_peaks(per_pep: pd.DataFrame, condition: str, min_len: int, max_len: int) 
 def build(
     cell_line: str = typer.Option("A375", "--cell-line", help="Cell line to extract from the paired plate."),
     out_dir: Path = typer.Option(
-        Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/peaks_csv/a375_ifng_dia"),
+        prism_data.PEAKS_DIR / "a375_ifng_dia",
         "--out-dir",
         help="Output dir for the per-condition PEAKS CSVs + manifest.",
     ),

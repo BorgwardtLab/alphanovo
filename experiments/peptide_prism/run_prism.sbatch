@@ -12,14 +12,19 @@
 #SBATCH --cpus-per-task=16
 #SBATCH --mem=72G
 #SBATCH --time=08:00:00
-#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/logs/prism_%A_%a.out
-#SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/logs/prism_%A_%a.err
+#SBATCH --output=/dev/null
+#SBATCH --error=/dev/null
 set -euo pipefail
 : "${MANIFEST:?set MANIFEST to a convert-cohort manifest.tsv}"
 : "${PRISM_CAT:?set PRISM_CAT to the cohort -cat string}"
-REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/peptide_prism
-mkdir -p /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/logs
-# manifest: header at row 1, data rows follow; array task 0 -> data row 2.
+REPO="${PRISM_REPO_ROOT:-/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/peptide_prism}"
+PRISM_OUTPUT="${PRISM_OUTPUT:-/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism}"
+PRISM_LOG_DIR="${PRISM_LOG_DIR:-$PRISM_OUTPUT/logs}"
+mkdir -p "$PRISM_LOG_DIR"
+# SBATCH directives do not expand environment variables, so redirect after startup.
+exec >"$PRISM_LOG_DIR/prism_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.out" \
+  2>"$PRISM_LOG_DIR/prism_${SLURM_ARRAY_JOB_ID}_${SLURM_ARRAY_TASK_ID}.err"
+# The header occupies row 1, so array task 0 reads data row 2.
 row=$((SLURM_ARRAY_TASK_ID + 2))
 peaks=$(sed -n "${row}p" "$MANIFEST" | cut -f3)
 [ -n "$peaks" ] || { echo "no peaks_csv at manifest row $row" >&2; exit 1; }

@@ -1,22 +1,17 @@
 """Aggregate Peptide-PRISM output into the A375 dark-proteome breakdown and render
 the Fig. 2a Sankey.
 
-The dark-proteome story is the *cryptic* (non-canonical genomic origin) HLA-I
-ligands: peptides PRISM resolves to a non-coding stratum (5'/3' UTR, off-frame,
-ncRNA, intronic, intergenic) rather than the canonical CDS proteome. Each peptide
-carries one resolved ``Annotation`` (PRISM's priority pick, CDS first), so distinct
-``Sequence`` per annotation is a clean partition of the FDR-passing ligand set.
+Dark-proteome ligands are peptides that PRISM resolves to a non-coding stratum
+(5'/3' UTR, off-frame, ncRNA, intronic, or intergenic) rather than canonical CDS.
+Each peptide carries one resolved ``Annotation`` using PRISM's CDS-first priority,
+so distinct ``Sequence`` values per annotation partition the FDR-passing ligand set.
 
-``Substitution``/``Frameshift`` are deliberately *excluded* here: in a reference
-run they are 1-mismatch-to-CDS coding hits (not cryptic loci), and the personalized
-variant axis (Fig. 3a) is built from the WGS ``-var`` run via :mod:`variant_peptides`
-logic in ``build_deliverables``. This module is intentionally self-contained (its own
-style + Sankey primitives) so the draw function ports verbatim into the logo-branch
-``plot_reference_binder_counts.py`` Fig. 2 assembly, which cannot import
-``plasma_bcr.panels``.
+``Substitution`` and ``Frameshift`` are excluded because reference-search matches in
+those categories are one-mismatch-to-CDS coding hits rather than cryptic loci. The
+personalized variant analysis is reported separately through ``build_deliverables``.
+This module owns its style and drawing primitives so figure assembly does not depend
+on ``plasma_bcr.panels``.
 """
-
-from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -35,8 +30,8 @@ app = typer.Typer(add_completion=False)
 
 CANONICAL = "CDS"
 
-# Display group -> (label, [PRISM annotations], hex). Order is top-to-bottom in the
-# Sankey's non-canonical column. Palette is Paul Tol "bright" (config.BRIGHT_PALETTE).
+# Each tuple stores a display label, Prism annotations, and color. List order
+# determines vertical order; colors use Paul Tol's bright palette.
 DARK_GROUPS: list[tuple[str, list[str], str]] = [
     ("5′ UTR", ["UTR5"], "#4477AA"),  # noqa: RUF001  prime is standard 5-prime/3-prime notation
     ("3′ UTR", ["UTR3"], "#66CCEE"),  # noqa: RUF001
@@ -47,11 +42,11 @@ DARK_GROUPS: list[tuple[str, list[str], str]] = [
 ]
 VARIANT_ANNOTATIONS = ("Substitution", "Frameshift")
 CANONICAL_COLOR = "#9aa7b1"
-DARK_TRUNK_COLOR = "#5a6b78"
+NON_CANONICAL_COLOR = "#5a6b78"
 TOTAL_COLOR = "#3f3f3f"
 
-# Annotation priority for assigning a single category to a sequence seen in several
-# PSMs (CDS first, then the cryptic strata; variants last). Mirrors PRISM's own pick.
+# A sequence observed in multiple PSMs receives the first matching category,
+# consistent with Prism's selection priority.
 _PRIORITY = [CANONICAL] + [c for _, cats, _ in DARK_GROUPS for c in cats] + list(VARIANT_ANNOTATIONS)
 
 
@@ -234,10 +229,22 @@ def aggregate_annotated(annotated_csv_gz: Path) -> pd.DataFrame:
 
 @dataclass
 class DarkProteomeBreakdown:
-    """Grouped dark-proteome counts derived from a per-annotation aggregate."""
+    """Grouped dark-proteome counts derived from a per-annotation aggregate.
+
+    Attributes
+    ----------
+    canonical : int
+        Number of canonical peptides.
+    groups : list[tuple[str, int, str]]
+        Display label, distinct-peptide count, and color for each cryptic group.
+    variant : int
+        Number of substitution or frameshift peptides.
+    per_annotation : dict[str, int]
+        Distinct-peptide counts keyed by Prism annotation.
+    """
 
     canonical: int
-    groups: list[tuple[str, int, str]]  # (label, distinct peptides, color)
+    groups: list[tuple[str, int, str]]
     variant: int = 0
     per_annotation: dict[str, int] = field(default_factory=dict)
 
@@ -345,37 +352,33 @@ def draw_sankey(ax: mpl.axes.Axes, breakdown: DarkProteomeBreakdown, title: str 
     ax.axis("off")
     ax.set_title(title, loc="left", fontsize=7.4, fontweight="semibold", pad=3)
 
-    # The panel depicts canonical (CDS) vs cryptic only; Substitution/Frameshift are
-    # excluded (de-novo 1-mismatch dominated in a reference run; the personalized
-    # variant axis is its own panel), so the trunk equals its two visible children.
+    # Variant categories are plotted separately because de novo one-mismatch calls
+    # dominate them; this panel displays only canonical and non-canonical totals.
     total = max(breakdown.canonical + breakdown.non_canonical, 1)
     non_canon = breakdown.non_canonical
     x_total, x_split, x_strata = 0.10, 0.42, 0.80
     nw, nh = 0.16, 0.13
 
-    # vertical span available for ribbons
     span = 0.80
     y_top, y_bot = 0.90, 0.90 - span
 
-    # column 1 node centers, sized by share of total
     canon_frac = breakdown.canonical / total
     canon_h = max(0.10, span * canon_frac)
     dark_h = max(0.10, span * (non_canon / total))
     y_canon = y_top - canon_h / 2
     y_dark = y_bot + dark_h / 2
 
-    # ribbons: total -> canonical, total -> dark
     _ribbon(ax, (x_total + nw / 2, 0.50), (x_split - nw / 2, y_canon), max(0.02, span * canon_frac), CANONICAL_COLOR)
     _ribbon(
         ax,
         (x_total + nw / 2, 0.50),
         (x_split - nw / 2, y_dark),
         max(0.02, span * (non_canon / total)),
-        DARK_TRUNK_COLOR,
+        NON_CANONICAL_COLOR,
     )
 
-    # ribbons fan from the dark node to evenly-spaced label anchors on the right
-    # (anchors are evenly spaced so thin strata never collide; thickness ∝ count).
+    # Even spacing prevents thin-stratum labels from colliding; ribbon thickness
+    # remains proportional to peptide count.
     n_groups = len(breakdown.groups)
     label_top, label_bot = 0.88, 0.08
     label_ys = np.linspace(label_top, label_bot, n_groups) if n_groups > 1 else [0.5]
@@ -383,12 +386,10 @@ def draw_sankey(ax: mpl.axes.Axes, breakdown: DarkProteomeBreakdown, title: str 
         thick = max(0.012, dark_h * (n / max(non_canon, 1)))
         _ribbon(ax, (x_split + nw / 2, y_dark), (x_strata - 0.075, y_a), thick, color)
 
-    # nodes
     _node(ax, (x_total, 0.50, nw, nh), TOTAL_COLOR, total, "Mapped ligands\n(1% FDR)")
     _node(ax, (x_split, y_canon, nw, max(nh, canon_h)), CANONICAL_COLOR, breakdown.canonical, "Canonical\n(CDS)")
-    _node(ax, (x_split, y_dark, nw, max(nh, dark_h)), DARK_TRUNK_COLOR, non_canon, "Dark\nproteome")
+    _node(ax, (x_split, y_dark, nw, max(nh, dark_h)), NON_CANONICAL_COLOR, non_canon, "Dark\nproteome")
 
-    # stratum labels (right), with a small swatch and the distinct-peptide count
     for (label, n, color), y_a in zip(breakdown.groups, label_ys, strict=True):
         ax.add_patch(
             mpl.patches.Rectangle(
@@ -472,16 +473,18 @@ def _rgba(hex_color: str, alpha: float) -> str:
     return f"rgba({r},{g},{b},{alpha})"
 
 
-def build_plotly_sankey(  # noqa: ANN201
-    breakdown: DarkProteomeBreakdown, title: str, *, sqrt_thickness: bool = True, width: int = 560, height: int = 440
-):
-    """Build a plotly dark-proteome Sankey: source -> canonical + cryptic strata.
+def build_plotly_sankey(
+    breakdown: DarkProteomeBreakdown,
+    title: str,
+    *,
+    sqrt_thickness: bool = True,
+    width: int = 560,
+    height: int = 440,
+) -> go.Figure:
+    """Build a Plotly dark-proteome Sankey.
 
-    Link width uses ``sqrt(count)`` (default) so a small stratum (e.g. intergenic)
-    stays visible next to CDS; the exact distinct-peptide counts live in the node
-    labels, so quantitation is unaffected by the visual transform. A flat
-    source -> leaf fan keeps plotly's flow conservation valid under the sqrt
-    transform (a 3-tier diagram would unbalance the intermediate node).
+    Link width uses ``sqrt(count)`` by default so small strata remain visible
+    beside CDS. Exact peptide counts remain in node labels.
 
     Parameters
     ----------
@@ -490,12 +493,16 @@ def build_plotly_sankey(  # noqa: ANN201
     title : str
         Panel title.
     sqrt_thickness : bool
-        Use ``sqrt(count)`` link widths (default) instead of linear.
+        Whether to use square-root rather than linear link widths.
+    width : int
+        Figure width in pixels.
+    height : int
+        Figure height in pixels.
 
     Returns
     -------
     plotly.graph_objects.Figure
-        The Sankey figure (export via ``write_image``).
+        Configured Sankey figure.
     """
     total = breakdown.canonical + breakdown.non_canonical
     nodes = [("Canonical (CDS)", breakdown.canonical, CANONICAL_COLOR)]

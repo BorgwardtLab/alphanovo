@@ -4,8 +4,6 @@ Inputs are under the read-only ``pool-mann-projects``; outputs under the ignored
 shared ``figure_data`` area. Override any path with the matching env var.
 """
 
-from __future__ import annotations
-
 import os
 from pathlib import Path
 
@@ -33,15 +31,12 @@ INPUTS = {
     ),
 }
 A375_VCF = PROJECTS / "MaxZ/WES/A375/results/Mutect2/A375.Tumor.Mutect2.vcf"
-# COHORT PAIRING (default, unless otherwise specified): the plasma Lab_cohort donor
-# Ind_i and the P1044 WGS sample s_i are the SAME individual -- Ind_i = s_i, 1:1 by
-# identity. (s04 is absent, so Ind4 has no WGS; s19 has no plasma.)
-# Per-patient VCF: PLASMA_LAB_WGS_DIR/sNN/results/Mutect2/sNN.Tumor.Mutect2.vcf
+# Plasma donor ``Ind_i`` and WGS sample ``s_i`` identify the same individual and
+# pair one-to-one. Sample s04 is absent, so Ind4 has no WGS; s19 has no plasma.
 PLASMA_LAB_WGS_DIR = PROJECTS / "MaxZ/WGS/WGS_cohort"
 
 A375_CAT = "CDS,UTR5,OffFrame,UTR3,Substitution,Frameshift,ncRNA,CDSintoIntron,OtherIntoIntron,Intronic,Intergenic"
 PLASMA_CAT = "CDS,UTR5,OffFrame,UTR3,ncRNA,CDSintoIntron,OtherIntoIntron,Intronic,Intergenic"
-# Plasma personalized (-var) run keeps the variant categories.
 PLASMA_VAR_CAT = (
     "CDS,UTR5,OffFrame,UTR3,Substitution,Frameshift,ncRNA,CDSintoIntron,OtherIntoIntron,Intronic,Intergenic"
 )

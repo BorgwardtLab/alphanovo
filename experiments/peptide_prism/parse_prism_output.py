@@ -3,8 +3,6 @@ identifications. The file carries per-PSM ``Q``; targets are ``Decoy != 'D'`` an
 real hits exclude ``Unknown`` (mirrors Prism's bed/plot filter).
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pandas as pd

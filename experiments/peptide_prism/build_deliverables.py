@@ -12,8 +12,6 @@ not separated in ``canonical_gain``; that distinction requires inspecting
 available.
 """
 
-from __future__ import annotations
-
 from pathlib import Path
 
 import pandas as pd

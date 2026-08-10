@@ -1,21 +1,17 @@
 """Re-render the A375 dark-proteome Sankeys (Fig 2c) from the bundle breakdown tables.
 
-The bundle ships *wide* pre-rendered Sankey PDFs; scaled into Fig 2's narrow panel-c slots
-their labels collapse to ~2 pt. This rebuilds the conditions at the panel-c slot size with
-SHORT one-line labels (name + exact count) and a small node set, so the type stays legible
-at the slot width. Link width = sqrt(peptides) so small strata stay visible; counts on nodes.
+The bundled wide Sankey PDFs become illegible in Fig. 2's narrow panel-c slots.
+This renderer uses one-line labels, exact node counts, and square-root link widths
+at the final slot size.
 
-Fig 2 panel c now ships **two columns** -- IFN-gamma control + treated (the reference/overall
-Sankey was dropped per the manuscript) -- so the defaults are the 2-up slot size (172.6 x
-133.6 pt, logged by ``_stamp_combined_sankeys``). ``dark_overall.pdf`` is still rendered for
-reference but is no longer stamped into the figure. For the old 3-up layout pass
+Fig. 2 panel c uses two columns for IFN-gamma control and treatment, so the defaults
+target the 172.6 by 133.6 point two-column layout. ``dark_overall.pdf`` is rendered
+for reference but is not included in the figure. A three-column export can use
 ``--width 113 --height 87 --font 7``.
 
     uv run --with pandas --with plotly --with kaleido python dark_sankey.py \
         --tables-dir ../bundle/tables --out-dir ./rendered --width 173 --height 134 --font 8
 """
-
-from __future__ import annotations
 
 import math
 from pathlib import Path
@@ -26,14 +22,12 @@ import typer
 
 app = typer.Typer(add_completion=False)
 
-# (table annotation key, short label, node colour) -- order top -> bottom
 CATS = [
     ("CDS", "CDS", "#b8c2c8"),
     ("UTR5", "5'UTR", "#6ba3d6"),
     ("OffFrame", "Off-fr.", "#e8857d"),
     ("ncRNA", "ncRNA", "#74b97a"),
 ]
-# (tsv, short title, output filename)
 PANELS = [
     ("a375_dark_proteome_breakdown.tsv", "Reference", "dark_overall.pdf"),
     ("a375_ifng_baseline_breakdown.tsv", "Control", "dark_control.pdf"),
@@ -47,8 +41,8 @@ def _rgba(hex_color: str, alpha: float) -> str:
 
 
 def _nodes(table_path: Path) -> list[tuple[str, int, str]]:
-    # the 4 informative strata only; the long tail (3'UTR/intronic/intergenic, <=14, at the
-    # decoy floor) is dropped so 4 nodes fit the 87 pt slot legibly (noted in the caption).
+    # Omit the long-tail strata (at most 14 peptides, at the decoy floor) so four
+    # nodes fit the 87 pt slot legibly; the figure caption documents the omission.
     df = pd.read_csv(table_path, sep="\t")
     counts = {str(k): int(v) for k, v in zip(df["annotation"], df["n_peptides"], strict=False)}
     rows = [(label, counts.get(key, 0), color) for key, label, color in CATS]
@@ -56,13 +50,29 @@ def _nodes(table_path: Path) -> list[tuple[str, int, str]]:
 
 
 def sankey_figure(table_path: Path, title: str, font_pt: float) -> go.Figure:
+    """Build a fixed-slot dark-proteome Sankey.
+
+    Parameters
+    ----------
+    table_path : Path
+        Breakdown table with annotation and peptide-count columns.
+    title : str
+        Figure title.
+    font_pt : float
+        Label size in points.
+
+    Returns
+    -------
+    plotly.graph_objects.Figure
+        Configured Sankey figure.
+    """
     cats = _nodes(table_path)
     n = len(cats)
     fig = go.Figure(
         go.Sankey(
             arrangement="snap",
             node={
-                # source label blank (obvious from title); 1-line "name count" on the targets
+                # The title identifies the source; targets retain names and exact counts.
                 "label": ["", *[f"{label} {count:,}" for label, count, _ in cats]],
                 "color": ["#5a6b78"] + [color for _, _, color in cats],
                 "pad": 2,
@@ -78,8 +88,8 @@ def sankey_figure(table_path: Path, title: str, font_pt: float) -> go.Figure:
             textfont={"family": "DejaVu Sans, Arial", "size": font_pt, "color": "#3f3f3f"},
         )
     )
-    # Title as a floating annotation (reserves no vertical space, so all 4 nodes fit); generous
-    # right margin so the target labels ("CDS 13,142") sit beside the nodes, not clipped.
+    # A floating title preserves space for all four nodes; the right margin prevents
+    # target-label clipping.
     fig.update_layout(
         margin={"l": 2, "r": 38, "t": 2, "b": 11},
         annotations=[
@@ -108,6 +118,21 @@ def main(
     height: float = typer.Option(134.0, "--height"),
     font: float = typer.Option(8.0, "--font"),
 ) -> None:
+    """Render the configured dark-proteome Sankey panels.
+
+    Parameters
+    ----------
+    tables_dir : Path
+        Directory containing the breakdown tables.
+    out_dir : Path
+        Destination directory for rendered PDFs.
+    width : float
+        Figure width in pixels.
+    height : float
+        Figure height in pixels.
+    font : float
+        Label size in points.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     for tsv, title, out_name in PANELS:
         fig = sankey_figure(tables_dir / tsv, title, font)
