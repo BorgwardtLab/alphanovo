@@ -27,6 +27,6 @@ repos:
       name: ty
       entry: uvx ty==0.0.46 check --project .
       language: system
-      files: ^alphanovo/.*\.py$
+      files: ^(?:alphanovo|kaleidoscope)/.*\.py$
       pass_filenames: true
       always_run: false

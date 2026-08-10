@@ -25,6 +25,10 @@ Main paths:
 - `alphanovo/tokenizers/`: peptide tokenizers and sequence converters.
 - `alphanovo/utils/`: metrics, callbacks, spectrum processing, FASTA helpers, plotting, IO, and shared utilities.
 - `alphanovo/runtime/`: runtime controllers and mixins.
+- `kaleidoscope/`: production proteogenomic mapping, spectrum-level target/decoy calibration, cohort
+  FDR, and cohort attribution. Its public CLI commands are `kaleidoscope run`,
+  `kaleidoscope cohort-fdr`, and `kaleidoscope cohort-attribution`; keep their input contracts and
+  launch workflow documented in `experiments/kaleidoscope/README.md`.
 - `config/`: Hydra defaults for model, data, preprocessing, training, inference, logging, compute, loaders, and Submitit launchers.
 - `experiments/`: Hydra experiment overrides and experiment-specific scripts.
 - `scripts/`: training, inference, and preprocessing entry points.
