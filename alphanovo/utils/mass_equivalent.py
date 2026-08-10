@@ -130,7 +130,7 @@ def peptide_neutral_mass(sequence: str) -> float:
     -------
     >>> from alphanovo.utils.mass_equivalent import peptide_neutral_mass
     >>> round(peptide_neutral_mass("PEPTIDE"), 4)
-    799.3600
+    799.36
     """
     return sum(AA_MASS[aa] for aa in sequence if aa in AA_MASS) + WATER_MASS
 
