@@ -12,11 +12,10 @@ from alphanovo.constants import METAPTCM_MODIFICATIONS
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import Results
 from alphanovo.utils.prediction_speclib_writer import (
-    FragmentConfig,
     _alphabase_mod_names,
-    _build_enriched_library,
     export_predictions_as_speclib,
 )
+from alphanovo.utils.spectral_evidence import FragmentConfig, build_enriched_library
 
 
 @pytest.fixture
@@ -36,6 +35,20 @@ def test_tokens_to_mod_annotations_basic(alphabet, encode_tokens):
     tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
     seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
     assert seq_out == sequence
+    assert mods_out == mods
+    assert mod_sites_out == mod_sites
+
+
+def test_prediction_annotations_derive_both_sequences_and_mod_fields_in_one_call(alphabet, encode_tokens):
+    sequence = "ACDM"
+    mods = "Oxidation@M"
+    mod_sites = "4"
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
+
+    modified, bare, mods_out, mod_sites_out = alphabet.tokens_to_prediction_annotations(tokens)
+
+    assert modified == alphabet.decode(tokens, remove_special_tokens=True)
+    assert bare == sequence
     assert mods_out == mods
     assert mod_sites_out == mod_sites
 
@@ -283,7 +296,7 @@ def test_fragment_evidence_resolves_mass_equivalent_realizations(
     source = SpecLibFlat()
     source._protein_df = pd.DataFrame()
 
-    enriched = _build_enriched_library(
+    enriched = build_enriched_library(
         precursor_df,
         fragment_df,
         source,
@@ -325,7 +338,7 @@ def test_each_canonical_ion_series_resolves_mass_equivalent_candidate(fragment_t
     source = SpecLibFlat()
     source._protein_df = pd.DataFrame()
 
-    enriched = _build_enriched_library(
+    enriched = build_enriched_library(
         precursor_df,
         fragment_df,
         source,
@@ -400,6 +413,40 @@ def test_export_keeps_one_bag_per_beam_candidate(tmp_path, alphabet, encode_toke
         assert sorted(bagged) == sorted(row["sequence"]), (
             f"bag {row['sequence_with_bags']!r} does not partition {row['sequence']!r}"
         )
+
+
+def test_export_preserves_identical_annotated_candidates_at_different_beam_ranks(tmp_path, alphabet, encode_tokens):
+    dataset = InMemoryDataset(str(Path(__file__).resolve().parent / "test_data" / "Apis_mellifera.hdf"))
+    precursor = dataset.speclib_flat.precursor_df.iloc[0]
+    candidate = str(precursor["sequence"])
+    rows = [
+        {
+            "spec_idx": int(precursor["spec_idx"]),
+            "beam_rank": beam_rank,
+            "peptide_prediction": encode_tokens(candidate),
+            "score": 0.9 - beam_rank * 0.1,
+            "aa_scores": [0.9] * len(candidate),
+            "prec_charge": int(precursor["charge"]),
+            "prec_mz": float(precursor["precursor_mz"]),
+            "predicted_mz": float(precursor["precursor_mz"]),
+        }
+        for beam_rank in (0, 1)
+    ]
+    results = Results(metrics=None, predictions=pd.DataFrame(rows), name="duplicate_beams")
+
+    _, enriched = export_predictions_as_speclib(
+        results=results,
+        alphabet=alphabet,
+        dataset=dataset,
+        output_path=tmp_path / "duplicate_beams.hdf",
+    )
+
+    assert enriched is not None
+    assert set(enriched.precursor_df["beam_rank"]) == {0, 1}
+    assert {value.decode() if isinstance(value, bytes) else value for value in enriched.precursor_df["sequence"]} == {
+        candidate
+    }
+    assert enriched.precursor_df[["sequence_with_bags", "fragment_resolved_sequence"]].notna().all().all()
 
 
 def test_every_vocabulary_modification_has_an_alphabase_mass():

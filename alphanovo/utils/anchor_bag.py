@@ -114,7 +114,7 @@ def bond_coverage_from_dense(
 
     In the dense matrix:
     - Each row corresponds to a cleavage site (position between adjacent residues)
-    - Columns are fragment types (b_z1, b_z2, y_z1, y_z2, etc.)
+    - Columns are charged canonical fragment types (a/b/c/x/y/z and their neutral losses)
     - Non-zero intensity means that cleavage site was observed
 
     Args:
