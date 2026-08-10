@@ -2,10 +2,11 @@
 # Plasma lab cohort, canonical de novo input, no bag logic.
 #
 # Same 18 donors and the same 36 paired DIA acquisitions (Neat and SPEC) as
-# `lab_cohort_tryptic`, but the spectral library is built from the mleb_05396
-# predictions rather than the superseded June comp02_peptdeep_retrained_2pp set. The two
-# cover the same spectra, so results are swappable but never comparable; anything quoted
-# comes from this config.
+# `lab_cohort_tryptic`, but the spectral library is built from the
+# no_pxd006939_ptm_holdout predictions. That checkpoint holds PXD006939 out of training,
+# so PTM-bearing identifications are not inflated by having seen that dataset. It differs
+# from the superseded mleb_05396 checkpoint in 27% of confident calls, so results from the
+# two are never comparable; anything quoted comes from this config.
 #
 # The library is searched against DIA acquisitions while it is built from DDA de novo
 # calls. That independence is the point: confirming a de novo peptide here is orthogonal
@@ -21,18 +22,15 @@ paths:
   reference_fasta: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/03_DIANN_output/20230606_Human_SwissProt_Isoforms_FASTA.fasta
   hdf_dir: null
   predictions:
-    # The `plasma` prediction set, not `plasma_anyion`. Both come from the same checkpoint
-    # and carry byte-identical sequences and scores; they differ only in bag annotation.
-    # `plasma_anyion` additionally brackets any residue that some other combination of
-    # residues could match in mass, which marks 90.0% of confident predictions as partly
-    # unresolved against 8.6% here. That is a claim about mass ambiguity, not about what
-    # the spectrum resolved, and this search does not use it.
-    - /fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_mleb_05396/plasma/*_predictions.csv
+    # The `plasma` set, not a bag-annotated variant. Bag annotation brackets any residue
+    # some other combination of residues could match in mass, which is a claim about mass
+    # ambiguity rather than about what the spectrum resolved. This search does not use it.
+    - /fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_no_pxd006939_ptm_holdout/plasma/*_predictions.csv
   # pool-mann-projects holds read-only source acquisitions; derived artifacts go to the
-  # borgwardt pool alongside the other plasma outputs. The `_nobag` suffix separates this
-  # from the earlier run built from `plasma_anyion` with require_full_coverage, whose
-  # numbers are not comparable and must not be overwritten.
-  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_mleb_nobag
+  # borgwardt pool alongside the other plasma outputs. Earlier runs live beside this one
+  # under lab_cohort_mleb_nobag (mleb_05396, bag-free) and lab_cohort_mleb (bag-filtered);
+  # neither is comparable to this checkpoint and neither may be overwritten.
+  output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout
   dia_files: config/dia_search/dataset/lab_cohort_dia_files.csv
 
 tools:

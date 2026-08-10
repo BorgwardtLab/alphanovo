@@ -21,11 +21,14 @@ NETMHCPAN = Path(
     )
 )
 
-# The plasma keys name two different de novo models over the SAME 18 acquisitions and the
+# The plasma keys name different de novo models over the SAME 18 acquisitions and the
 # same 48,614 spectra per donor, so they are swappable but never comparable. `plasma_lab`
 # is the June 2026 comp02_peptdeep_retrained_2pp set and is superseded; it is kept only so
 # the June reference and -var runs stay reproducible. Anything quoted must come from
-# `plasma_mleb`, the mleb_05396 checkpoint.
+# `plasma_holdout`, the no_pxd006939_ptm_holdout checkpoint, which holds PXD006939 out of
+# training so PTM-bearing results are not inflated by having seen that dataset. It differs
+# from the earlier mleb_05396 checkpoint in 27% of confident plasma calls and 32% of MPNST
+# ones, so no result may be carried across the two.
 INPUTS = {
     "a375_dda": (PROJECTS / "Maria_Wahle/Projects/deNovo/DDA/alphanovo", True),
     "a375_dia": (PROJECTS / "Maria_Wahle/Projects/deNovo/narrow_window_DIA/alphanovo", False),
@@ -36,11 +39,24 @@ INPUTS = {
         / "alphanovo_multislope_fragann_comp02_peptdeep_retrained_2pp",
         False,
     ),
-    "plasma_mleb": (
+    "plasma_holdout": (
         Path(
             os.environ.get(
-                "PRISM_PLASMA_MLEB",
-                "/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_mleb_05396/plasma_anyion",
+                "PRISM_PLASMA_HOLDOUT",
+                "/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_no_pxd006939_ptm_holdout/plasma",
+            )
+        ),
+        False,
+    ),
+    # MPNST tumour cell lines, HLA-I immunopeptidome: median length 9, 4.3% ending in
+    # K/R, so the a375 length bounds apply rather than the tryptic plasma ones. Three
+    # lines (NF90-8, S462, ST88-14) over six DDA wells, plus D1/D2 which the manifest
+    # leaves unattributed. No B-cell repertoire exists for cell lines, so no IG stratum.
+    "mpnst_holdout": (
+        Path(
+            os.environ.get(
+                "PRISM_MPNST_HOLDOUT",
+                "/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_no_pxd006939_ptm_holdout/mpnst",
             )
         ),
         False,
