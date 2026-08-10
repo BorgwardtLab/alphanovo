@@ -45,7 +45,6 @@ __all__ = [
     "PeptideSearcher",
     "SearchSummary",
     "bag_variants",
-    "isobaric_variant_upper_bound",
     "normalize_il",
     "normalized_swaps",
     "verify_pattern",
@@ -75,17 +74,6 @@ def normalized_swaps() -> tuple[tuple[str, str], ...]:
         :func:`~alphanovo.utils.mass_equivalent.normalize_il`.
     """
     return tuple((normalize_il(orig), normalize_il(repl)) for orig, repl in build_swap_table())
-
-
-def isobaric_variant_upper_bound(peptide: str) -> int:
-    """Return an upper bound on how many isobaric variants ``peptide`` has."""
-    normalized = normalize_il(peptide)
-    count = 1
-    for original, _replacement in set(normalized_swaps()):
-        count += sum(
-            normalized.startswith(original, position) for position in range(len(normalized) - len(original) + 1)
-        )
-    return count
 
 
 @cache

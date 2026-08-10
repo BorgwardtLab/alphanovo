@@ -7,29 +7,38 @@ pins the contract that matters most operationally: an unreachable service
 raises instead of quietly producing a column of nulls.
 """
 
+import time
+from concurrent.futures import ThreadPoolExecutor
+from threading import Barrier, Event
+
 import h5py
 import numpy as np
 import pandas as pd
 import pytest
 
+from kaleidoscope import koina_client
+from kaleidoscope.koina_client import (
+    DEFAULT_REQUEST_TIMEOUT_S,
+    FragmentCache,
+    KoinaClients,
+    KoinaUnreachableError,
+    _build_client,
+    _predict_with_retry,
+    _RetryPolicy,
+    predict_indexed_rt,
+)
 from kaleidoscope.koina_features import (
     FEATURE_COLUMNS,
     IDENTITY_COLUMNS,
-    FragmentCache,
-    KoinaClients,
     KoinaSettings,
-    KoinaUnreachableError,
     ObservedRun,
     PsmSpectra,
     RetentionTimeCalibration,
-    _predict_with_retry,
-    _RetryPolicy,
     build_koina_features,
     calibrate_collision_energy,
     calibrate_retention_time,
     is_prosit_compatible,
     match_intensities,
-    predict_indexed_rt,
     spectral_angle,
 )
 
@@ -173,6 +182,95 @@ def test_retry_succeeds_after_a_transient_failure():
     assert client.calls == 2
 
 
+def test_blocking_prediction_does_not_retry_an_abandoned_client():
+    release = Event()
+
+    class BlockingClient:
+        def __init__(self):
+            self.calls = 0
+
+        def predict(self, _inputs):
+            self.calls += 1
+            release.wait()
+            return pd.DataFrame({"irt": [1.0]})
+
+    client = BlockingClient()
+    started = time.monotonic()
+    try:
+        with pytest.raises(KoinaUnreachableError, match="deadline"):
+            _predict_with_retry(
+                client,
+                pd.DataFrame({"peptide_sequences": ["PEPTIDEK"]}),
+                "blocking request",
+                retry=_RetryPolicy(
+                    attempts=2,
+                    base_delay=0.0,
+                    request_timeout_s=0.02,
+                    sleep=lambda _: None,
+                ),
+            )
+    finally:
+        release.set()
+    assert time.monotonic() - started < 0.2
+    assert client.calls == 1
+
+
+def test_real_client_transport_receives_a_finite_deadline(monkeypatch):
+    transports = []
+
+    class FakeTransport:
+        def __init__(self):
+            self.timeouts = []
+
+        def async_infer(self, *_args, **kwargs):
+            self.timeouts.append(kwargs["client_timeout"])
+
+    class FakeKoina:
+        def __init__(self, *_args, **_kwargs):
+            self.client = FakeTransport()
+            transports.append(self.client)
+
+        def predict(self, _inputs):
+            self.client.async_infer(client_timeout=60_000.0)
+            self.client.async_infer(client_timeout=30.0)
+            return pd.DataFrame({"irt": [1.0]})
+
+    monkeypatch.setattr(koina_client, "Koina", FakeKoina)
+    client = _build_client("test-model")
+    client.predict(pd.DataFrame({"peptide_sequences": ["PEPTIDEK"]}))
+
+    assert transports[0].timeouts == [DEFAULT_REQUEST_TIMEOUT_S, 30.0]
+
+
+def test_client_constructor_readiness_is_bounded(monkeypatch):
+    release = Event()
+    constructors = []
+
+    class BlockingKoina:
+        def __init__(self, *_args, **_kwargs):
+            constructors.append(object())
+            release.wait()
+
+    monkeypatch.setattr(koina_client, "Koina", BlockingKoina)
+    started = time.monotonic()
+    try:
+        with pytest.raises(KoinaUnreachableError, match=r"client setup.*deadline"):
+            _build_client(
+                "blocking-model",
+                retry=_RetryPolicy(
+                    attempts=2,
+                    base_delay=0.0,
+                    request_timeout_s=0.02,
+                    sleep=lambda _: None,
+                ),
+            )
+    finally:
+        release.set()
+
+    assert time.monotonic() - started < 0.2
+    assert len(constructors) == 2
+
+
 def test_a_dict_answer_is_refused_instead_of_being_reshaped():
     # koinapy hands back its raw {output: array} dict when df_output is off.
     # The long frame it builds instead has already dropped ions below
@@ -207,9 +305,8 @@ def test_fragment_cache_splits_the_long_answer_and_reuses_it(tmp_path):
     assert sent["peptide_sequences"].tolist() == ["PEPTIDEK", "SAMPLERK"]
     assert sent["collision_energies"].tolist() == [30.0, 30.0]
 
-    # Persistence is explicit so a run does not rewrite the whole cache once per
-    # batch; a second cache over the same directory must then call Koina zero
-    # times, and a client with no answers left would raise if it did.
+    # Flush commits only this instance's new keys. Reopening must read the
+    # persisted rows without contacting Koina.
     cache.flush()
     reopened = FragmentCache(tmp_path)
     again, n_cached = reopened.fetch(keys=keys, collision_energy=30.0, client=FakeClient([]))
@@ -217,14 +314,62 @@ def test_fragment_cache_splits_the_long_answer_and_reuses_it(tmp_path):
     assert again[("PEPTIDEK", 2)][1] == pytest.approx([1.0, 0.5])
 
 
-def test_fragment_cache_keys_on_collision_energy(tmp_path):
-    answer = pd.DataFrame({"mz": [100.0], "intensities": [1.0]}, index=[0])
-    client = FakeClient([answer, answer])
+def test_concurrent_fragment_cache_writers_preserve_both_updates(tmp_path):
+    first = FragmentCache(tmp_path)
+    second = FragmentCache(tmp_path)
+    first.fetch(
+        keys=[("PEPTIDEK", 2)],
+        collision_energy=30.0,
+        client=FakeClient([pd.DataFrame({"mz": [100.0], "intensities": [1.0]}, index=[0])]),
+    )
+    second.fetch(
+        keys=[("SAMPLERK", 3)],
+        collision_energy=30.0,
+        client=FakeClient([pd.DataFrame({"mz": [200.0], "intensities": [0.5]}, index=[0])]),
+    )
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        writes = [executor.submit(first.flush), executor.submit(second.flush)]
+        for write in writes:
+            write.result()
+
+    reopened = FragmentCache(tmp_path)
+    fragments, n_cached = reopened.fetch(
+        keys=[("PEPTIDEK", 2), ("SAMPLERK", 3)],
+        collision_energy=30.0,
+        client=FakeClient([]),
+    )
+    assert n_cached == 2
+    assert fragments[("PEPTIDEK", 2)][0] == pytest.approx([100.0])
+    assert fragments[("SAMPLERK", 3)][0] == pytest.approx([200.0])
+
+
+def test_fragment_cache_separates_fractional_collision_energies(tmp_path):
+    low = pd.DataFrame({"mz": [100.0], "intensities": [0.25]}, index=[0])
+    high = pd.DataFrame({"mz": [200.0], "intensities": [0.75]}, index=[0])
+    client = FakeClient([low, high])
     cache = FragmentCache(tmp_path)
-    cache.fetch(keys=[("PEPTIDEK", 2)], collision_energy=28.0, client=client)
-    _, n_cached = cache.fetch(keys=[("PEPTIDEK", 2)], collision_energy=32.0, client=client)
-    assert n_cached == 0
-    assert len(client.requests) == 2
+    cache.fetch(keys=zip(["PEPTIDEK"], [2], strict=True), collision_energy=30.1, client=client)
+    cache.fetch(keys=zip(["PEPTIDEK"], [2], strict=True), collision_energy=30.4, client=client)
+    cache.flush()
+
+    reopened = FragmentCache(tmp_path)
+    low_cached, low_hits = reopened.fetch(
+        keys=zip(["PEPTIDEK"], [2], strict=True),
+        collision_energy=30.1,
+        client=FakeClient([]),
+    )
+    high_cached, high_hits = reopened.fetch(
+        keys=zip(["PEPTIDEK"], [2], strict=True),
+        collision_energy=30.4,
+        client=FakeClient([]),
+    )
+
+    assert client.requests[0]["collision_energies"].tolist() == [30.1]
+    assert client.requests[1]["collision_energies"].tolist() == [30.4]
+    assert (low_hits, high_hits) == (1, 1)
+    assert low_cached[("PEPTIDEK", 2)][0] == pytest.approx([100.0])
+    assert high_cached[("PEPTIDEK", 2)][0] == pytest.approx([200.0])
 
 
 def test_indexed_rt_caches_across_calls(tmp_path):
@@ -235,6 +380,41 @@ def test_indexed_rt_caches_across_calls(tmp_path):
 
     second = predict_indexed_rt(["PEPTIDEK"], client=FakeClient([]), cache_dir=tmp_path)
     assert second == {"PEPTIDEK": 4.0}
+
+
+def test_concurrent_indexed_rt_writers_preserve_both_updates(tmp_path):
+    barrier = Barrier(2)
+
+    class ConcurrentClient:
+        def __init__(self, irt):
+            self.irt = irt
+
+        def predict(self, _inputs):
+            barrier.wait(timeout=1.0)
+            return pd.DataFrame({"irt": [self.irt]})
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        first = executor.submit(
+            predict_indexed_rt,
+            ["PEPTIDEK"],
+            client=ConcurrentClient(4.0),
+            cache_dir=tmp_path,
+        )
+        second = executor.submit(
+            predict_indexed_rt,
+            ["SAMPLERK"],
+            client=ConcurrentClient(9.0),
+            cache_dir=tmp_path,
+        )
+        assert first.result() == {"PEPTIDEK": 4.0}
+        assert second.result() == {"SAMPLERK": 9.0}
+
+    cache = predict_indexed_rt(
+        ["PEPTIDEK", "SAMPLERK"],
+        client=FakeClient([]),
+        cache_dir=tmp_path,
+    )
+    assert cache == {"PEPTIDEK": 4.0, "SAMPLERK": 9.0}
 
 
 def test_indexed_rt_rejects_a_truncated_answer(tmp_path):

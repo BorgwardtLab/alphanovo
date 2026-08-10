@@ -5,42 +5,51 @@ Workers inherit the reference, annotation, and Aho-Corasick automaton through a 
 fork pool, and the parent merges every unit result into one global row identity, so worker
 count and completion order cannot change the output.
 
-Three things make that schedule trustworthy rather than hopeful.  ``_unit_cost`` prices every kind
-of unit in one measured currency so the pool can start the expensive work first.  Every unit
-returns its own duration and hit count in a ``_UnitResult``, and every run logs how well the price
-predicted the truth.  The parent's merge is bounded, so a result set larger than any real one fails
-with a named row instead of an OOM kill after hours of search.
+Every unit returns its own duration and hit count in a ``_UnitResult``, and every run logs how well
+the planner's estimate predicted the truth. The parent's merge is bounded, so a result set larger
+than any real one fails with a named row instead of an OOM kill after hours of search.
 """
 
 import bisect
 import gc
-import hashlib
-import importlib.util
 import math
 import multiprocessing as mp
 import operator
 import os
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass
 from heapq import heappush, heappushpop
 from itertools import chain
 from multiprocessing.pool import Pool
 from pathlib import Path
 from time import monotonic
-from typing import Literal, NamedTuple, cast, get_args
+from types import ModuleType
+from typing import NamedTuple, cast, get_args
 
 import pandas as pd
 from loguru import logger
 
+import alphanovo.utils.anchor_bag_matcher as anchor_bag_matcher_module
+import alphanovo.utils.mass_equivalent as mass_equivalent_module
+import kaleidoscope.annotate as annotate_module
+import kaleidoscope.competition as competition_module
+import kaleidoscope.complexity as complexity_module
+import kaleidoscope.coordinate_map as coordinate_map_module
+import kaleidoscope.deliverables as deliverables_module
+import kaleidoscope.fdr as fdr_module
+import kaleidoscope.ig as ig_module
+import kaleidoscope.orf as orf_module
+import kaleidoscope.prediction_validation as prediction_validation_module
+import kaleidoscope.search as search_module
+import kaleidoscope.transcriptome as transcriptome_module
+import kaleidoscope.translate as translate_module
+import kaleidoscope.variant_paths as variant_paths_module
+import kaleidoscope.variant_preparation as variant_preparation_module
+import kaleidoscope.variants as variants_module
+import kaleidoscope.work_units as work_units_module
 from kaleidoscope.annotate import GtfIndex
-from kaleidoscope.coordinate_map import (
-    Block,
-    CoordinateMap,
-    CoordinateView,
-    RefPos,
-    overlapping_variant_ids,
-)
+from kaleidoscope.coordinate_map import CoordinateMap, CoordinateView, RefPos, overlapping_variant_ids
 from kaleidoscope.deliverables import (
     PROVENANCE_COLUMNS,
     REALIZATION_COLUMNS,
@@ -52,64 +61,21 @@ from kaleidoscope.deliverables import (
 )
 from kaleidoscope.orf import iter_six_frame_orfs
 from kaleidoscope.search import Hit, MatchMode, PeptideSearcher
-from kaleidoscope.transcriptome import (
-    Exon,
-    _project_variant_to_transcript,
-    build_transcript_orfs,
-    iter_variant_transcript_orfs,
-)
+from kaleidoscope.transcriptome import Exon, build_transcript_orfs, iter_variant_transcript_orfs
 from kaleidoscope.translate import is_mitochondrial_contig
-from kaleidoscope.variant_paths import (
-    PATHS_PER_ANCHOR_MAX,
-    SequenceVariant,
-    enumerate_variant_paths,
-    genome_sequence_variants,
+from kaleidoscope.variant_paths import enumerate_variant_paths, genome_sequence_variants
+from kaleidoscope.variants import SmallVariant, variant_sort_key
+from kaleidoscope.work_units import (
+    WINDOW_SIZE_DEFAULT,
+    _Unit,
+    _UnitKind,
+    build_shared_paths,
+    build_work_units,
+    source_implementation_identity,
 )
-from kaleidoscope.variants import SmallVariant
 
 # Read-only state shared with fork-pool workers, set in the parent before the pool starts.
 _STATE: dict = {}
-# Unit size only affects scheduling, never results: ownership is by anchor and by transcript
-# (the window/worker invariance tests check this). It keeps the parent's serial dispatch cost
-# well under worker compute. One unit per transcript and four anchors per unit gave 1,051,133
-# tasks at ~25 us of parent time each, ~26 s of serial coordination that capped scaling near
-# 137 workers. These values give ~16k tasks and ~0.4 s.
-WINDOW_SIZE_DEFAULT = 375_000
-# Transcripts are batched by cost, not by count, so every unit kind is priced like one
-# reference window and none dominates the tail. A fixed 128-transcript batch left two of
-# 16,595 units running 72 s alone at the end of a real run.
-TARGET_UNIT_COST = WINDOW_SIZE_DEFAULT
-# Fixed cost of one search invocation -- enumerate or project one path, build its ORFs target and
-# decoy, and run one `iter_search` over them -- expressed like every other cost in translated
-# bases of a reference window. A 245-base variant path can never amortise that setup the way a
-# 375,000-base window does, and pricing paths only by the bases they cover is what left the whole
-# variant-genome track underpriced. See `_unit_cost` for the measurement.
-SEARCH_INVOCATION_COST = 77
-# `iter_variant_transcript_orfs` tries a projection for every transcript it is handed, building the
-# spliced sequence and its coordinate map before it can search anything, so a transcript with zero
-# ALT cost is still not free. Measured on a real plan (chr1/chr11/chr18, GENCODE, 81,031 PASS
-# variants, 39,142 real prediction patterns): 0.1714 s per unit over 235 transcripts, i.e. 729 us
-# each, which is 174 reference-window bases at the 4,182.8 ns per base that plan measures. The
-# previous 1,500 came from a searcher costing 0.8 us per base, five times cheaper than a production
-# query set, so it overpriced this track nine-fold and dragged every ALT transcript unit to the
-# front of the queue. Without a floor at all the batcher packed ~1,450 zero-priced transcripts into
-# one unit, collapsing this track to 174 units over 48 workers.
-TRANSCRIPT_FLOOR_COST = 174
-# Spliced coding sequence costs less per translated base than raw genome: it carries far fewer stop
-# codons, so its ORFs are longer and each translated residue pays the per-ORF setup less often.
-# Measured 2,372.3 ns per estimated base against 4,182.8 for a reference window on the same real
-# plan, i.e. 0.567. An independent synthetic run put it at 0.803; the real plan wins because it
-# carries the real query set and the real hit rate.
-_SPLICED_BASE_COST_PER_MILLE = 567
-VARIANT_ANCHORS_PER_UNIT = 512
-# `enumerate_variant_paths` stops at PATHS_PER_ANCHOR_MAX paths per anchor, so the estimate
-# saturates there and can never exceed the work done. On the production callset (2,083,523 PASS
-# variants, flank 122) 84.5% of anchors have no reachable downstream variant and the maximum
-# genome wide is three, i.e. eight paths, so the ceiling never fires.
-_BRANCH_EXPONENT_MAX = PATHS_PER_ANCHOR_MAX.bit_length() - 1
-# `estimated_cost` is a heuristic in translated bases. A unit this close to the signed 64-bit
-# ceiling means the estimator ran away, not that the unit is that expensive, so refuse to plan it.
-_ESTIMATED_COST_MAX = 1 << 62
 _PROGRESS_LOG_INTERVAL_SECONDS = 60.0
 # Named in the end-of-run cost-model line, so the ten worst offenders are on the record without an
 # operator having to reconstruct them from log timestamps.
@@ -117,35 +83,34 @@ _SLOWEST_UNITS_REPORTED = 10
 # A real transcript batch holds hundreds of IDs. Three plus a dropped count identifies the batch
 # (batching is deterministic) and keeps one log line readable.
 _UNIT_LABEL_TRANSCRIPTS_MAX = 3
-_SEARCH_IMPLEMENTATION_MODULES = (
-    "alphanovo.utils.anchor_bag_matcher",
-    "alphanovo.utils.mass_equivalent",
-    "kaleidoscope.annotate",
-    "kaleidoscope.cli",
-    "kaleidoscope.competition",
-    "kaleidoscope.complexity",
-    "kaleidoscope.coordinate_map",
-    "kaleidoscope.deliverables",
-    "kaleidoscope.fdr",
-    "kaleidoscope.ig",
-    "kaleidoscope.orf",
-    "kaleidoscope.parallel",
-    "kaleidoscope.prediction_validation",
-    "kaleidoscope.search",
-    "kaleidoscope.transcriptome",
-    "kaleidoscope.translate",
-    "kaleidoscope.variant_paths",
-    "kaleidoscope.variant_preparation",
-    "kaleidoscope.variants",
+_SEARCH_IMPLEMENTATION_DEPENDENCIES: tuple[ModuleType, ...] = (
+    anchor_bag_matcher_module,
+    mass_equivalent_module,
+    annotate_module,
+    competition_module,
+    complexity_module,
+    coordinate_map_module,
+    deliverables_module,
+    fdr_module,
+    ig_module,
+    orf_module,
+    prediction_validation_module,
+    search_module,
+    transcriptome_module,
+    translate_module,
+    variant_paths_module,
+    variant_preparation_module,
+    variants_module,
+    work_units_module,
 )
 # "both" means one row identity was reached by both of the other two modes, so the bit of every
 # mode seen for an identity is OR-ed together and mapped back through the inverse table.
 _MATCH_MODE_BITS: dict[MatchMode, int] = {"resolved_sequence": 1, "bag_resolved": 2, "both": 3}
-_MATCH_MODE_FROM_BITS: dict[int, MatchMode] = {1: "resolved_sequence", 2: "bag_resolved", 3: "both"}
+assert len(set(_MATCH_MODE_BITS.values())) == len(_MATCH_MODE_BITS), "every match mode needs unique bits"
+_MATCH_MODE_FROM_BITS: dict[int, MatchMode] = {bits: mode for mode, bits in _MATCH_MODE_BITS.items()}
 assert set(_MATCH_MODE_BITS) == set(get_args(MatchMode)), "the bit table must cover every match mode"
 _MISSING_SCORE = object()
 _CompactRow = tuple[object, ...]
-_UnitKind = Literal["genome", "transcript", "variant_genome", "variant_transcript"]
 # `_merge` holds every distinct output row in the parent, so this is the one term in the pipeline
 # that scales with the answer rather than with the input, and nothing bounded it. Measured with
 # tracemalloc over a real 200,000-row merge of 25-column provenance rows carrying realistic unique
@@ -162,17 +127,6 @@ _PROVENANCE_MODE_INDEX = PROVENANCE_COLUMNS.index("match_mode")
 _REALIZATION_MODE_INDEX = REALIZATION_COLUMNS.index("match_mode")
 _PROVENANCE_SCORE_INDEX = PROVENANCE_COLUMNS.index("max_source_score")
 _PROVENANCE_SCORE_IDENTITY_INDEX = _PROVENANCE_SCORE_INDEX - (_PROVENANCE_MODE_INDEX < _PROVENANCE_SCORE_INDEX)
-
-
-@dataclass(frozen=True)
-class _Unit:
-    kind: _UnitKind
-    chrom: str
-    allele_path: str
-    start: int = 0
-    end: int = 0
-    transcript_ids: tuple[str, ...] = ()
-    estimated_cost: int = 1
 
 
 @dataclass(frozen=True)
@@ -627,8 +581,8 @@ def _pool_results(pool: Pool, units: list[_Unit], worker_count: int) -> Iterator
     """Yield unit results as they complete, with no batch barriers.
 
     Most expensive units go first: the run ends when the last-started unit finishes, so that
-    unit has to be cheap.  That only holds while ``_unit_cost`` ranks units the way the workers
-    experience them, which is why every run logs the rank correlation between the two.
+    unit has to be cheap. This only holds while the work-unit planner ranks units the way workers
+    experience them, so every run logs the rank correlation between estimate and duration.
     """
     assert units
     assert worker_count >= 1
@@ -644,24 +598,15 @@ def search_implementation_identity() -> dict[str, object]:
     Returns
     -------
     dict[str, object]
-        Versioned module inventory and SHA-256 digest of the loaded source
-        implementation.
+        Module inventory and SHA-256 digest of the loaded source implementation.
     """
-    digest = hashlib.sha256()
-    for module_name in _SEARCH_IMPLEMENTATION_MODULES:
-        spec = importlib.util.find_spec(module_name)
-        if spec is None or spec.origin is None:
-            raise RuntimeError(f"cannot locate search implementation module: {module_name}")
-        source = Path(spec.origin).read_bytes()
-        digest.update(module_name.encode())
-        digest.update(b"\0")
-        digest.update(source)
-        digest.update(b"\0")
-    return {
-        "version": 1,
-        "sha256": digest.hexdigest(),
-        "modules": list(_SEARCH_IMPLEMENTATION_MODULES),
-    }
+    return source_implementation_identity(
+        _SEARCH_IMPLEMENTATION_DEPENDENCIES,
+        (
+            ("kaleidoscope.pipeline", Path(__file__).with_name("pipeline.py")),
+            ("kaleidoscope.parallel", Path(__file__)),
+        ),
+    )
 
 
 def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -691,435 +636,6 @@ def _merge(results: Iterable[_UnitResult]) -> tuple[pd.DataFrame, pd.DataFrame]:
         realization_grain = [column for column in REALIZATION_COLUMNS if column != "match_mode"]
         realizations = realizations.sort_values(realization_grain, kind="stable").reset_index(drop=True)
     return prov, realizations
-
-
-def _tiles_exactly(units: Sequence[_Unit], sequence_length: int) -> bool:
-    """Report whether ``units`` tile ``[0, sequence_length]`` contiguously and without overlap."""
-    assert units
-    assert sequence_length >= 0
-    cursor = 0
-    for unit in units:
-        if unit.start != cursor:
-            return False
-        cursor = unit.end
-    return cursor == sequence_length
-
-
-def _unit_cost(translated_bases: int, search_invocations: int) -> int:
-    """Price work in reference-window base equivalents: bases searched, plus setup per invocation.
-
-    One cost unit is the work of translating and searching one base of a reference window, target
-    strand and decoy, including the Aho-Corasick scan and the seed verifier.  Every work unit is
-    priced in the same currency, so ``TARGET_UNIT_COST`` means the same amount of real work
-    whichever kind of unit reaches it, and descending-cost dispatch orders units by true cost.
-
-    The measurement, on a real plan -- chr1/chr11/chr18 reference, full GENCODE annotation, 81,031
-    real PASS variants, and one plasma sample's 39,142 AlphaNovo prediction patterns, at most 150
-    units of each kind timed in-process.  "ns per estimated base" is real seconds divided by
-    ``estimated_cost``, so a perfect model gives one column of identical numbers:
-
-    ====================  ===================  ==================
-    unit kind             flat per-base model  this model
-    ====================  ===================  ==================
-    genome window                     4,182.8             4,177.5
-    reference transcript              2,372.3             3,930.8
-    variant genome                    4,972.5             4,189.9
-    variant transcript                  459.5             2,676.3
-    spread across kinds                 10.8x               1.57x
-    Spearman, all kinds                -0.577              +0.490
-    ====================  ===================  ==================
-
-    Confirmed on the whole plan, both models run back to back through a real 16-worker fork pool:
-    rank correlation over all 1,552 units went from **-0.414** to **+0.209**, and the flat model
-    ended its run waiting on eight units of which all eight were variant-genome, while the refitted
-    one ended waiting on five of mixed kind.  (Both whole-plan figures are lower than the sampled
-    ones above because 1,240 genome windows tie at one cost, and a tie block carries no rank
-    information.)  Wall clock was unchanged at 153 s, which it should be: on a plan whose slowest
-    unit is 2.8 s the tail is one unit long whatever the order.  Both runs published byte-identical
-    tables, 2,781 provenance and 3,148 realization rows.
-
-    The flat model ordered the plan **backwards**: it priced every kind at one rate per translated
-    base, so a variant-genome unit came to 512 anchors x ~1 path x (2 x 203 + 1) = 229,400 while
-    every genome window and every transcript batch sat at ``TARGET_UNIT_COST`` = 375,000.  All 3,917
-    variant-genome units therefore sorted last, and on four completed 32-worker production runs
-    (``logs/kaleidoscope_5503827_{1,2,4,6}.out``) the last 10% of units consumed **74-78% of search
-    wall time** -- a 4-point spread across independent runs, so the effect is 19x the run-to-run
-    variance.  In run ``_6`` that is 3,457 units in 221.1 min against 32,461 in 61.6 min.  A
-    128-worker run (``kaleidoscope_5514782_5.out``) decelerated from 278 units/min to 2-10 and was
-    killed at 7.7 hours, 98.9% complete.
-
-    What the flat rate missed is *not* the seed verifier: measured separately, search costs 103 ns
-    per translated residue on a reference window against 113 ns on a variant path, 1.10x, so scan
-    and verification are both per-residue and both already priced.  What it missed is the fixed
-    setup every separate invocation pays -- enumerate or project one path, build its ORFs over a
-    segmented personalized coordinate map, and start one search.  Fitting ``true_seconds = rate x
-    bases + fixed x paths`` on two independent runs gives 321 us and 238 us per path, and 321 us is
-    ``SEARCH_INVOCATION_COST`` = 77 bases at this plan's 4,182.8 ns per base.
-
-    Hit count is instrumented but deliberately not priced, because measurement says it is noise here.
-    One hit costs 639 us of projection (TigerPerf 3.3), i.e. 153 base equivalents, and this plan
-    projects 1.72 hits per genome unit, 58.36 per reference-transcript unit, 0.12 per variant-genome
-    unit and 0.19 per variant-transcript unit -- 0.07%, 2.6%, 0.007% and 0.012% of those units'
-    measured cost.  A plan-time hit estimate is not available anyway: a real sample's genomic hits
-    are 43% CDS against 52% intronic, intergenic or antisense, so exon overlap does not predict them.
-    ``_UnitResult.hit_count`` and the end-of-run cost-model line exist so a future refit can use
-    measured hits per unit instead of a guess.
-
-    Two residuals are on the record rather than fitted away.  Reference-transcript units land at
-    0.94 and variant-transcript units at 0.64 of a genome window, the latter because a spliced ALT
-    path is cheaper than a genomic one and ``_variant_axis_cost`` counts branches optimistically.
-    Both are inside 1.6x, against the 9.1x the flat model carried, and both are one dataset's
-    residual -- the per-run cost-model line is what should close them.
-
-    ``SEARCH_INVOCATION_COST`` and ``TRANSCRIPT_FLOOR_COST`` are base equivalents, so they are
-    calibrated against a production-scale query set (39,142 patterns, 890,417 automaton keys).  A
-    smaller query set makes a base cheaper and the fixed terms relatively larger, i.e. underweighted
-    here -- which only shrinks the correction, never inverts it.
-
-    Parameters
-    ----------
-    translated_bases : int
-        Bases this work searches, already at the rate its sequence axis costs.
-    search_invocations : int
-        Separate ORF-generation and search calls the work performs.
-
-    Returns
-    -------
-    int
-        Cost in reference-window base equivalents.
-    """
-    assert translated_bases >= 0
-    assert search_invocations >= 0
-    return translated_bases + search_invocations * SEARCH_INVOCATION_COST
-
-
-def _variant_axis_cost(
-    positions: Sequence[int],
-    anchors: Sequence[SmallVariant] | Sequence[SequenceVariant],
-    first: int,
-    overlap: int,
-) -> int:
-    """Price the paths ``anchors`` make ``enumerate_variant_paths`` search, via ``_unit_cost``.
-
-    Each anchor emits one path family; every path carries at most ``overlap`` bases either side
-    of its ALT event and branches REF/ALT on each downstream variant still in reach, so work is
-    anchors x branches x flank, plus one search invocation per path.  Distance to the next unit
-    buys no work, which is why a span-based estimate ranks the schedule backwards.  Real callsets
-    barely branch (1.16 paths per anchor genome wide) and branching stops at
-    ``PATHS_PER_ANCHOR_MAX``, so the value cannot run away.
-
-    Parameters
-    ----------
-    positions : Sequence[int]
-        Every variant position on this sequence axis, ascending, used to count branch points.
-    anchors : Sequence[SmallVariant] or Sequence[SequenceVariant]
-        The ``positions`` slice this unit owns and anchors paths on.
-    first : int
-        Index of ``anchors[0]`` within ``positions``.
-    overlap : int
-        Maximum peptide-sized flank emitted either side of an ALT event.
-
-    Returns
-    -------
-    int
-        Cost in reference-window base equivalents, zero when the unit owns no anchor.
-    """
-    assert overlap >= 1
-    assert first >= 0
-    assert first + len(anchors) <= len(positions)
-    total = 0
-    for index, anchor in enumerate(anchors, start=first):
-        cursor = anchor.pos + len(anchor.ref)
-        branch_first = max(index + 1, bisect.bisect_left(positions, cursor))
-        reachable = max(0, bisect.bisect_left(positions, cursor + overlap) - branch_first)
-        paths = min(1 << min(reachable, _BRANCH_EXPONENT_MAX), PATHS_PER_ANCHOR_MAX)
-        total += _unit_cost(paths * (2 * overlap + len(anchor.alt)), paths)
-    assert total < _ESTIMATED_COST_MAX
-    return total
-
-
-def _variant_genome_ranges(
-    sequence_length: int,
-    variants: list[SmallVariant],
-) -> Iterator[tuple[int, int, int, int]]:
-    """Partition ``VARIANT_ANCHORS_PER_UNIT`` anchors per unit without splitting a position.
-
-    Parameters
-    ----------
-    sequence_length : int
-        Length of the contig being partitioned.
-    variants : list[SmallVariant]
-        That contig's variants, ascending by position.
-
-    Yields
-    ------
-    tuple[int, int, int, int]
-        Half-open sequence range plus the ``variants`` index slice it owns.  The slice is yielded
-        rather than re-derived by bisection because cost is priced from exactly those anchors.
-    """
-    assert sequence_length >= 0
-    assert VARIANT_ANCHORS_PER_UNIT >= 1
-    start = 0
-    index = 0
-    while index < len(variants):
-        next_index = index
-        for _anchor in range(VARIANT_ANCHORS_PER_UNIT):
-            if next_index >= len(variants):
-                break
-            anchor_position = variants[next_index].pos
-            while next_index < len(variants) and variants[next_index].pos == anchor_position:
-                next_index += 1
-        end = variants[next_index].pos if next_index < len(variants) else sequence_length
-        assert next_index > index
-        assert end >= start  # equal only for a terminal insertion owned at ``sequence_length``
-        yield start, end, index, next_index
-        start = end
-        index = next_index
-
-
-def _variant_genome_units(
-    chrom: str,
-    sequence_length: int,
-    chrom_variants: list[SmallVariant],
-    overlap: int,
-) -> list[_Unit]:
-    """Build one contig's variant-anchor units, priced by the anchors each one owns."""
-    assert sequence_length >= 0
-    assert overlap >= 1
-    if not chrom_variants:
-        return []
-    positions = [variant.pos for variant in chrom_variants]
-    units = [
-        _Unit(
-            "variant_genome",
-            chrom,
-            "alternate",
-            start,
-            end,
-            estimated_cost=max(1, _variant_axis_cost(positions, chrom_variants[first:last], first, overlap)),
-        )
-        for start, end, first, last in _variant_genome_ranges(sequence_length, chrom_variants)
-    ]
-    assert all(unit.estimated_cost >= 1 for unit in units)
-    assert _tiles_exactly(units, sequence_length)
-    return units
-
-
-def _genome_units(chrom: str, sequence_length: int, window_size: int) -> list[_Unit]:
-    """Tile one contig into reference windows priced by the bases they translate.
-
-    A reference window is the yardstick ``_unit_cost`` is calibrated against: its bases cost par,
-    and it pays for exactly one search invocation however wide it is.
-    """
-    assert sequence_length >= 0
-    assert window_size >= 1
-    units = [
-        _Unit(
-            "genome",
-            chrom,
-            "reference",
-            start,
-            min(start + window_size, sequence_length),
-            estimated_cost=max(1, _unit_cost(min(window_size, sequence_length - start), 1)),
-        )
-        for start in range(0, max(sequence_length, 1), window_size)
-    ]
-    assert all(unit.estimated_cost >= 1 for unit in units)
-    assert _tiles_exactly(units, sequence_length)
-    return units
-
-
-def _variant_transcript_cost(
-    transcript_exons: list[Exon],
-    chrom_variants: list[SmallVariant],
-    positions: Sequence[int],
-    overlap: int,
-) -> int:
-    """Price one transcript's ALT paths, via ``_variant_axis_cost``.
-
-    ``iter_variant_transcript_orfs`` anchors a path family on every variant it can project into
-    spliced coordinates, so exon length alone buys no ALT work: a long variant-free transcript
-    searches nothing here, while a short exon with a variant cluster searches many paths.  Reach
-    is measured on the spliced axis because splicing can put two variants an intron apart next
-    to each other.
-    """
-    assert overlap >= 1
-    assert len(positions) == len(chrom_variants)
-    if not transcript_exons:
-        return 0
-    transcript_length = sum(exon.end - exon.start for exon in transcript_exons)
-    first = bisect.bisect_left(positions, transcript_exons[0].start)
-    last = bisect.bisect_left(positions, transcript_exons[-1].end)
-    projected = sorted(
-        (
-            spliced
-            for variant in chrom_variants[first:last]
-            if (spliced := _project_variant_to_transcript(variant, transcript_exons, transcript_length)) is not None
-        ),
-        key=lambda spliced: spliced.pos,
-    )
-    return _variant_axis_cost([spliced.pos for spliced in projected], projected, 0, overlap)
-
-
-def _reference_transcript_cost(transcript_exons: list[Exon]) -> int:
-    """Price one transcript's reference ORFs: its spliced bases, at the spliced rate, searched once.
-
-    ``build_transcript_orfs`` translates the whole spliced sequence target and decoy, so cost is
-    exonic length -- but a spliced base is cheaper than a genomic one, see
-    ``_SPLICED_BASE_COST_PER_MILLE``.
-    """
-    spliced_bases = sum(exon.end - exon.start for exon in transcript_exons)
-    return _unit_cost(spliced_bases * _SPLICED_BASE_COST_PER_MILLE // 1_000, 1)
-
-
-def _cost_batched(items: list[tuple[str, int]], target: int) -> Iterator[tuple[tuple[str, ...], int]]:
-    """Group items into batches whose summed cost reaches ``target``.
-
-    Transcript cost ranges from a few hundred spliced bases to over a hundred thousand, so a
-    fixed 128-transcript batch can be a hundred times the median. On a real run two of 16,595
-    units took 72 s after everything else had finished, 28% of search wall time on 46 idle
-    cores. Batching by cost bounds a unit at ``target`` plus one item.
-
-    Parameters
-    ----------
-    items : list[tuple[str, int]]
-        ``(transcript_id, cost)`` pairs in the order they should be grouped.
-    target : int
-        Cost at which a batch closes.
-
-    Yields
-    ------
-    tuple[tuple[str, ...], int]
-        Each batch's transcript IDs and its summed cost.
-    """
-    assert target >= 1
-    batch: list[str] = []
-    accumulated = 0
-    for transcript_id, cost in items:
-        assert cost >= 0
-        batch.append(transcript_id)
-        accumulated += cost
-        if accumulated >= target:
-            yield tuple(batch), accumulated
-            batch = []
-            accumulated = 0
-    if batch:
-        yield tuple(batch), accumulated
-
-
-def _transcript_units(
-    chrom: str,
-    transcript_ids: list[str],
-    exons: dict[str, list[Exon]],
-    chrom_variants: list[SmallVariant],
-    overlap: int,
-) -> list[_Unit]:
-    """Build the reference and ALT transcript units for one contig's transcripts.
-
-    The two tracks are batched separately because their costs are unrelated: a long variant-free
-    transcript is expensive to translate but searches no ALT paths, and a short exon with a
-    variant cluster is the reverse. Batching each by its own cost keeps both kinds near
-    ``TARGET_UNIT_COST``.
-    """
-    assert overlap >= 1
-    assert all(transcript_id in exons for transcript_id in transcript_ids)
-    positions = [variant.pos for variant in chrom_variants]
-    ordered = sorted(transcript_ids)
-    units: list[_Unit] = []
-
-    if chrom_variants:
-        alternate_costs = [
-            (
-                transcript_id,
-                TRANSCRIPT_FLOOR_COST
-                + _variant_transcript_cost(exons[transcript_id], chrom_variants, positions, overlap),
-            )
-            for transcript_id in ordered
-        ]
-        units.extend(
-            _Unit("variant_transcript", chrom, "alternate", transcript_ids=batch, estimated_cost=max(1, cost))
-            for batch, cost in _cost_batched(alternate_costs, TARGET_UNIT_COST)
-        )
-
-    reference_costs = [(transcript_id, _reference_transcript_cost(exons[transcript_id])) for transcript_id in ordered]
-    units.extend(
-        _Unit("transcript", chrom, "reference", transcript_ids=batch, estimated_cost=max(1, cost))
-        for batch, cost in _cost_batched(reference_costs, TARGET_UNIT_COST)
-    )
-
-    assert all(unit.estimated_cost >= 1 for unit in units)
-    searched = [transcript_id for unit in units if unit.kind == "transcript" for transcript_id in unit.transcript_ids]
-    assert sorted(searched) == sorted(transcript_ids)
-    alternate_searched = [
-        transcript_id for unit in units if unit.kind == "variant_transcript" for transcript_id in unit.transcript_ids
-    ]
-    assert not chrom_variants or sorted(alternate_searched) == sorted(transcript_ids)
-    return units
-
-
-def _build_work_units(
-    ref: dict[str, str],
-    variants: dict[str, list[SmallVariant]],
-    exons: dict[str, list[Exon]],
-    window_size: int,
-    overlap: int,
-) -> tuple[dict[tuple[str, str], tuple[str, CoordinateMap]], list[_Unit]]:
-    """Build shared reference paths and bounded search units.
-
-    Every ``estimated_cost`` comes from ``_unit_cost``, in reference-window base equivalents, so
-    descending dispatch starts the genuinely expensive work first.  A reference window costs its
-    span plus one search invocation.  A reference transcript costs its spliced bases at the cheaper
-    spliced rate, also searched once.  A variant unit costs anchors x branches x flank plus one
-    invocation per path, since it only searches a peptide-sized window around each ALT event but
-    pays full setup for every one of them.  Pricing a variant unit by its span looks obvious but is
-    backwards: it pays for the empty gap between clusters, so sparse regions go first and the dense
-    clusters that dominate runtime are left for the tail.
-
-    Parameters
-    ----------
-    ref : dict[str, str]
-        Reference contig sequences.
-    variants : dict[str, list[SmallVariant]]
-        Ascending small variants keyed by contig.
-    exons : dict[str, list[Exon]]
-        Exons keyed by transcript.
-    window_size : int
-        Genomic bases per canonical reference work unit.
-    overlap : int
-        Maximum peptide-sized flank emitted either side of an ALT event.
-
-    Returns
-    -------
-    tuple[dict, list[_Unit]]
-        Shared reference paths and every work unit.
-    """
-    assert window_size >= 1
-    assert overlap >= 1
-    paths: dict[tuple[str, str], tuple[str, CoordinateMap]] = {}
-    for chrom, sequence in ref.items():
-        paths[(chrom, "reference")] = (
-            sequence,
-            CoordinateMap(
-                chrom,
-                [Block(0, len(sequence), chrom, 0, "match", None)] if sequence else [],
-                reference_length=len(sequence),
-            ),
-        )
-
-    transcript_ids_by_chrom: dict[str, list[str]] = {}
-    for transcript_id, transcript_exons in exons.items():
-        if transcript_exons and transcript_exons[0].chrom in ref:
-            transcript_ids_by_chrom.setdefault(transcript_exons[0].chrom, []).append(transcript_id)
-
-    units: list[_Unit] = []
-    for chrom in sorted(transcript_ids_by_chrom):
-        units.extend(_transcript_units(chrom, transcript_ids_by_chrom[chrom], exons, variants.get(chrom, []), overlap))
-    for chrom, sequence in ref.items():
-        units.extend(_variant_genome_units(chrom, len(sequence), variants.get(chrom, []), overlap))
-        units.extend(_genome_units(chrom, len(sequence), window_size))
-    assert all(unit.estimated_cost >= 1 for unit in units)
-    assert all(unit.estimated_cost < _ESTIMATED_COST_MAX for unit in units)
-    return paths, units
 
 
 def _pooled_search(units: list[_Unit], n_workers: int) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -1195,8 +711,7 @@ def map_peptides(  # noqa: PLR0913
     if unknown_contigs:
         raise ValueError(f"small-variant contigs are absent from the reference FASTA: {sorted(unknown_contigs)}")
     ordered_variants = {
-        chrom: sorted(chrom_variants, key=lambda variant: (variant.pos, variant.event_id))
-        for chrom, chrom_variants in variants.items()
+        chrom: sorted(chrom_variants, key=variant_sort_key) for chrom, chrom_variants in variants.items()
     }
     variant_positions = {
         chrom: [variant.pos for variant in chrom_variants] for chrom, chrom_variants in ordered_variants.items()
@@ -1205,8 +720,8 @@ def map_peptides(  # noqa: PLR0913
     # still publishes empty tables with a stable schema.
     overlap = searcher.max_realized_len * 3 + 2
     assert overlap >= 2
-    paths, units = _build_work_units(ref, ordered_variants, exons, window_size, overlap)
-    assert len(paths) == len(ref)
+    paths = build_shared_paths(ref)
+    units = build_work_units(ref, ordered_variants, exons, window_size, overlap)
     assert units, "every searchable reference yields at least one work unit"
     _STATE.clear()
     _STATE.update(

@@ -146,13 +146,36 @@ def _poisson_upper_bound(counts: np.ndarray, searches: int, alpha: float) -> np.
     return gammaincinv(pooled + 1.0, 1.0 - alpha) / searches
 
 
-def _tail_and_local_mass(values: np.ndarray, queries: np.ndarray, eps: float) -> tuple[np.ndarray, np.ndarray]:
-    """Return inclusive upper-tail and ``±eps`` masses at each query score."""
+def _tail_and_local_counts(values: np.ndarray, queries: np.ndarray, eps: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return how many values sit at or above each query score, and within ``±eps`` of it.
+
+    Division-free, so an empty ``values`` reports zero matches instead of dividing by zero. The
+    replicate estimator needs that: a peptide length its null never matched still has to be
+    placed by the stratum sweep.
+    """
     sorted_values = np.sort(values)
-    tail = (len(sorted_values) - np.searchsorted(sorted_values, queries, side="left")) / len(sorted_values)
+    tail = len(sorted_values) - np.searchsorted(sorted_values, queries, side="left")
     lower = np.searchsorted(sorted_values, queries - eps, side="left")
     upper = np.searchsorted(sorted_values, queries + eps, side="right")
-    return tail, (upper - lower) / len(sorted_values)
+    return tail, upper - lower
+
+
+def _tail_and_local_mass(values: np.ndarray, queries: np.ndarray, eps: float) -> tuple[np.ndarray, np.ndarray]:
+    """Return inclusive upper-tail and ``±eps`` masses at each query score."""
+    tail, local = _tail_and_local_counts(values, queries, eps)
+    return tail / len(values), local / len(values)
+
+
+def _running_min_q(scores: np.ndarray, fdr: np.ndarray) -> np.ndarray:
+    """Return each row's q-value: the smallest FDR of any threshold that would accept it.
+
+    A threshold accepts every row at or above it, so a row's q-value is the running minimum of
+    the FDR over ascending score. The sort is stable, so tied scores keep their input order.
+    """
+    order = np.argsort(scores, kind="stable")
+    q_values = np.empty_like(fdr)
+    q_values[order] = np.minimum.accumulate(fdr[order])
+    return q_values
 
 
 def _subtracted_target_ecdf(
@@ -462,6 +485,9 @@ def _fit_annotation(
         gof_distance + _dkw_radius(len(observed_scores), dkw_alpha) + max(reference.target_error, reference.decoy_error)
     ) / reference.component_separation
     pi_lower = max(0.0, pi - pi_uncertainty)
+    # Masses, then multiplied back by the count they were divided by. Not a round trip that
+    # `_tail_and_local_counts` could shorten: `n * ((n - k) / n)` is not bit-identical to
+    # `n - k` in IEEE-754, and these divisors feed published Q and PEP values.
     tail_observed, mass_observed = _tail_and_local_mass(observed_scores, observed_scores, eps)
     tail_decoy, mass_decoy = _tail_and_local_mass(reference.decoys, observed_scores, eps)
     observed_count = len(observed_scores)
@@ -480,9 +506,7 @@ def _fit_annotation(
     local_upper = _binomial_upper_bound(decoys_local, decoy_count, NULL_TAIL_ALPHA)
     fdr = np.minimum(1.0, (1 - pi_lower) * observed_count * tail_upper / tail_counts)
     pep = np.minimum(1.0, (1 - pi_lower) * observed_count * local_upper / local_counts)
-    order = np.argsort(observed_scores, kind="stable")
-    q_values = np.empty_like(fdr)
-    q_values[order] = np.minimum.accumulate(fdr[order])
+    q_values = _running_min_q(observed_scores, fdr)
     return _AnnotationCalibration(pi, pi_lower, pep, q_values, gof_distance, gof_bound, "ok")
 
 
@@ -580,7 +604,7 @@ def _calibrate_group(  # noqa: PLR0913
     # The group-level verdicts above cover every row in the stratum, decoys included, and stay as
     # written. Only the per-annotation verdict is target-only, so decoy rows reaching here say why
     # their Q is missing instead of claiming an "ok" they had no part in. `calibration_valid`
-    # implies a finite Q everywhere in the pipeline (`cohort_attribution._validate_psm_table`), so
+    # implies a finite Q everywhere in the pipeline (`cohort_validation.validate_psm_table`), so
     # it stays False for them.
     result.loc[group.index[group["Decoy"] == "D"], "calibration_reason"] = "q_defined_over_targets_only"
 
@@ -791,20 +815,8 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
             result.loc[target_group.index, "calibration_target_decoy_pvalue"] = pvalue
             result.loc[target_group.index, "calibration_component_separation"] = component_separation
 
-        sorted_null = np.sort(group_null)
-        sorted_targets = np.sort(target_scores)
-        null_tail_counts = len(sorted_null) - np.searchsorted(sorted_null, target_scores, side="left")
-        target_tail_counts = len(sorted_targets) - np.searchsorted(sorted_targets, target_scores, side="left")
-        null_local_counts = np.searchsorted(sorted_null, target_scores + eps, side="right") - np.searchsorted(
-            sorted_null,
-            target_scores - eps,
-            side="left",
-        )
-        target_local_counts = np.searchsorted(
-            sorted_targets,
-            target_scores + eps,
-            side="right",
-        ) - np.searchsorted(sorted_targets, target_scores - eps, side="left")
+        null_tail_counts, null_local_counts = _tail_and_local_counts(group_null, target_scores, eps)
+        target_tail_counts, target_local_counts = _tail_and_local_counts(target_scores, target_scores, eps)
 
         # Bound the rate, do not estimate it. Adding one to the count is an average, not a bound:
         # with no null match above a threshold it claimed 1/replicate_count where the evidence
@@ -814,9 +826,7 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
         expected_false_local = _poisson_upper_bound(null_local_counts, replicate_count, NULL_TAIL_ALPHA)
         fdr = np.minimum(1.0, expected_false_tail / target_tail_counts)
         pep = np.minimum(1.0, expected_false_local / target_local_counts)
-        order = np.argsort(target_scores, kind="stable")
-        q_values = np.empty_like(fdr)
-        q_values[order] = np.minimum.accumulate(fdr[order])
+        q_values = _running_min_q(target_scores, fdr)
 
         pooled_matches = np.array([float(len(group_null))])
         observed_false_fraction = len(group_null) / (replicate_count * len(target_scores))

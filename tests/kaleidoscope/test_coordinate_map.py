@@ -109,6 +109,21 @@ def test_clustered_insertion_and_snv_at_same_pos_both_applied():
     assert m.personalized_to_ref(5).is_inserted and m.personalized_to_ref(5).variant_id == "ins1"
 
 
+def test_same_boundary_insertions_are_alternative_personalizations():
+    ref = "AAAACAGGGG"
+    variants = [
+        SmallVariant(5, "", "CC", "insertion-b"),
+        SmallVariant(5, "", "TT", "insertion-a"),
+        SmallVariant(5, "A", "G", "snv"),
+    ]
+
+    sequence, coordinate_map = build_personalized_chromosome("1", ref, variants)
+
+    assert sequence == "AAAACTTGGGGG"
+    assert coordinate_map.personalized_to_ref(5).variant_id == "insertion-a"
+    assert coordinate_map.personalized_to_ref(7).variant_id == "snv"
+
+
 def test_deletion_junction_and_adjacent_snv_remain_distinct():
     ref = "AAAACCCC"
     vs = [SmallVariant(3, "AC", "", "del1"), SmallVariant(5, "C", "G", "snv1")]

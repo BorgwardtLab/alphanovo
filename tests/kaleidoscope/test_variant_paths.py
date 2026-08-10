@@ -50,6 +50,25 @@ def test_overlapping_variants_are_alternative_not_stacked():
     ]
 
 
+def test_same_boundary_insertions_are_mutually_exclusive_alt_branches():
+    paths = _sequences(
+        "AAAA",
+        [
+            SmallVariant(0, "A", "T", "upstream"),
+            SmallVariant(1, "", "C", "ins-c"),
+            SmallVariant(1, "", "G", "ins-g"),
+        ],
+    )
+
+    assert paths == [
+        ("ins-c", "ACAAA"),
+        ("ins-g", "AGAAA"),
+        ("upstream", "TAAA"),
+        ("upstream", "TCAAA"),
+        ("upstream", "TGAAA"),
+    ]
+
+
 def test_terminal_insertion_is_owned_by_the_final_window():
     paths = list(
         enumerate_variant_paths(

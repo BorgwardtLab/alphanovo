@@ -87,7 +87,7 @@ from mokapot import LinearPsmDataset, Model, PercolatorModel, brew
 from mokapot.qvalues import tdc
 
 from kaleidoscope.fdr import CALIBRATION_DECOYS_MIN, CALIBRATION_TARGETS_MIN
-from kaleidoscope.result_io import prepare_output_directory, validate_output_path, write_parquet
+from kaleidoscope.result_io import publish_output_directory, validate_output_path, write_parquet
 
 RESCORE_CONTRACT_KEY = "kaleidoscope.rescore_contract"
 
@@ -476,8 +476,8 @@ def load_feature_table(run_names: Sequence[str], roots: InputRoots) -> pd.DataFr
     Raises
     ------
     ValueError
-        If no runs were given, a required column is absent, or a ``(sample, spec_idx)`` pair
-        occurs twice.
+        If a required column is absent, a table repeats an identity, or the feature tables' exact
+        identity and carried-field row sets differ from ``psm_results.parquet``.
     """
     if not run_names:
         raise ValueError("no runs given")
@@ -609,18 +609,18 @@ def run_rescoring(
     fit: FitSpec = DEFAULT_FIT,
     feature_policy: FeaturePolicy = DEFAULT_FEATURE_POLICY,
 ) -> Path:
-    """Rescore a set of completed runs and write the result directory.
+    """Rescore completed runs and publish a new immutable result directory.
 
     Writes ``rescored_psms.parquet`` (one row per scored ``(sample, spec_idx)``, carrying
     :data:`RESCORE_COLUMNS` and the subset it was scored in), ``rescore_summary.csv`` and
-    ``rescore_weights.csv``. The output directory is replaced, not merged into.
+    ``rescore_weights.csv``.
 
     Parameters
     ----------
     run_names
         Run directory names to pool.
     out_dir
-        Directory to write, replacing any previous result.
+        New directory to publish.
     roots
         Passed to :func:`load_feature_table`.
     fit, feature_policy
@@ -629,21 +629,21 @@ def run_rescoring(
     Returns
     -------
     pathlib.Path
-        The directory written.
+        The published directory.
     """
     validate_output_path(out_dir)
     table = load_feature_table(run_names, roots)
     rescoring = rescore_table(table, fit=fit, feature_policy=feature_policy)
-    written = prepare_output_directory(out_dir)
-    write_parquet(
-        rescoring.psms,
-        written / RESCORED_PSM_FILE,
-        metadata_key=RESCORE_CONTRACT_KEY,
-        contract=rescoring_contract(rescoring, run_names, fit=fit),
-    )
-    summarize(rescoring).to_csv(written / RESCORE_SUMMARY_FILE, index=False)
-    feature_weight_table(rescoring).to_csv(written / RESCORE_WEIGHTS_FILE, index=False)
-    return written
+    with publish_output_directory(out_dir) as staged:
+        write_parquet(
+            rescoring.psms,
+            staged / RESCORED_PSM_FILE,
+            metadata_key=RESCORE_CONTRACT_KEY,
+            contract=rescoring_contract(rescoring, run_names, fit=fit),
+        )
+        summarize(rescoring).to_csv(staged / RESCORE_SUMMARY_FILE, index=False)
+        feature_weight_table(rescoring).to_csv(staged / RESCORE_WEIGHTS_FILE, index=False)
+    return out_dir
 
 
 def rescoring_contract(rescoring: Rescoring, run_names: Sequence[str], *, fit: FitSpec) -> dict[str, object]:
@@ -675,24 +675,81 @@ def rescoring_contract(rescoring: Rescoring, run_names: Sequence[str], *, fit: F
     }
 
 
-def _load_run_features(run_name: str, roots: InputRoots) -> pd.DataFrame:
-    """Read one run's feature table, merge its optional Koina features, attach ``feat_score``."""
-    spectral = roots.features / SPECTRAL_FEATURE_DIR / f"{run_name}.parquet"
-    features = pd.read_parquet(spectral)
-    missing = set(IDENTITY_COLUMNS + CARRIED_COLUMNS) - set(features.columns)
+def _require_columns(table: pd.DataFrame, path: Path, columns: Sequence[str]) -> None:
+    """Require ``columns`` in a table read from ``path``."""
+    missing = set(columns) - set(table.columns)
     if missing:
-        raise ValueError(f"{spectral} is missing {sorted(missing)}")
+        raise ValueError(f"{path} is missing {sorted(missing)}")
+
+
+def _validate_unique_identities(table: pd.DataFrame, path: Path) -> None:
+    """Reject repeated spectrum identities in a table read from ``path``."""
+    duplicated = table.duplicated(list(IDENTITY_COLUMNS), keep=False)
+    if duplicated.any():
+        raise ValueError(f"{path} has {int(duplicated.sum())} rows with duplicate (sample, spec_idx) identities")
+
+
+def _validate_row_set(
+    authority: pd.DataFrame,
+    candidate: pd.DataFrame,
+    authority_path: Path,
+    candidate_path: Path,
+) -> None:
+    """Require candidate identities and carried fields to equal the authoritative PSM rows."""
+    _validate_unique_identities(authority, authority_path)
+    _validate_unique_identities(candidate, candidate_path)
+    authority_ids = pd.MultiIndex.from_frame(authority.loc[:, list(IDENTITY_COLUMNS)])
+    candidate_ids = pd.MultiIndex.from_frame(candidate.loc[:, list(IDENTITY_COLUMNS)])
+    missing = authority_ids.difference(candidate_ids)
+    extra = candidate_ids.difference(authority_ids)
+    if len(missing) or len(extra):
+        raise ValueError(
+            f"{candidate_path} identities differ from {authority_path}: {len(missing)} missing and {len(extra)} extra"
+        )
+
+    joined = authority.loc[:, [*IDENTITY_COLUMNS, *CARRIED_COLUMNS]].merge(
+        candidate.loc[:, [*IDENTITY_COLUMNS, *CARRIED_COLUMNS]],
+        on=list(IDENTITY_COLUMNS),
+        how="inner",
+        suffixes=("_authority", "_candidate"),
+        validate="one_to_one",
+    )
+    drift: dict[str, int] = {}
+    for column in CARRIED_COLUMNS:
+        authority_values = joined[f"{column}_authority"]
+        candidate_values = joined[f"{column}_candidate"]
+        equal = authority_values.eq(candidate_values).fillna(value=False)
+        equal |= authority_values.isna() & candidate_values.isna()
+        if not equal.all():
+            drift[column] = int((~equal).sum())
+    if drift:
+        raise ValueError(f"{candidate_path} carried fields differ from {authority_path}: {drift}")
+
+
+def _load_run_features(run_name: str, roots: InputRoots) -> pd.DataFrame:
+    """Read and validate one run's features, then attach its authoritative score."""
+    merge_columns = (*IDENTITY_COLUMNS, *CARRIED_COLUMNS)
+    spectral_path = roots.features / SPECTRAL_FEATURE_DIR / f"{run_name}.parquet"
+    features = pd.read_parquet(spectral_path)
+    _require_columns(features, spectral_path, merge_columns)
     if SCORE_FEATURE in features.columns or "Score" in features.columns:
-        raise ValueError(f"{spectral} carries its own score; psm_results.parquet is the only authority")
+        raise ValueError(f"{spectral_path} carries its own score; psm_results.parquet is the only authority")
 
-    koina = roots.features / KOINA_FEATURE_DIR / f"{run_name}.parquet"
-    if koina.is_file():
-        extra = pd.read_parquet(koina)
-        columns = [*IDENTITY_COLUMNS, *(name for name in extra.columns if name.startswith(FEATURE_PREFIX))]
-        features = features.merge(extra[columns], on=list(IDENTITY_COLUMNS), how="left", validate="one_to_one")
+    psm_path = roots.runs / run_name / PSM_RESULT_FILE
+    psms = pd.read_parquet(psm_path)
+    _require_columns(psms, psm_path, (*merge_columns, "Score"))
+    _validate_row_set(psms, features, psm_path, spectral_path)
 
-    scores = pd.read_parquet(roots.runs / run_name / PSM_RESULT_FILE, columns=[*IDENTITY_COLUMNS, "Score"])
-    merged = features.merge(scores, on=list(IDENTITY_COLUMNS), how="left", validate="one_to_one")
+    koina_path = roots.features / KOINA_FEATURE_DIR / f"{run_name}.parquet"
+    if koina_path.is_file():
+        koina = pd.read_parquet(koina_path)
+        _require_columns(koina, koina_path, merge_columns)
+        _validate_row_set(psms, koina, psm_path, koina_path)
+        payload = [*IDENTITY_COLUMNS, *(name for name in koina.columns if name.startswith(FEATURE_PREFIX))]
+        features = features.merge(koina[payload], on=list(IDENTITY_COLUMNS), how="left", validate="one_to_one")
+
+    score_payload = psms.loc[:, [*IDENTITY_COLUMNS, "Score"]]
+    merged = features.merge(score_payload, on=list(IDENTITY_COLUMNS), how="left", validate="one_to_one")
     return merged.rename(columns={"Score": SCORE_FEATURE})
 
 

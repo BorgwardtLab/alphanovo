@@ -14,7 +14,7 @@ from typing import NamedTuple
 from loguru import logger
 
 from kaleidoscope.coordinate_map import RefPos, SupportsRefLookup
-from kaleidoscope.variants import SmallVariant
+from kaleidoscope.variants import SmallVariant, variant_sort_key
 
 PATHS_PER_ANCHOR_MAX = 4096
 """Fixed ceiling on the paths one anchor variant may emit.
@@ -22,7 +22,7 @@ PATHS_PER_ANCHOR_MAX = 4096
 An anchor with ``k`` reachable downstream variants emits ``2**k`` paths.  4096 is ``2**12``, and
 twelve variants inside a 120 bp flank is one per 10 bp, a density no germline callset reaches, so
 only pathological clusters hit the ceiling.  One such cluster can cost more than a whole
-chromosome, so a hit is logged, and ``kaleidoscope.parallel`` caps its cost estimate at the same
+chromosome, so a hit is logged, and ``kaleidoscope.work_units`` caps its cost estimate at the same
 constant so scheduling tracks the work actually done.
 """
 
@@ -271,8 +271,16 @@ def genome_sequence_variants(chrom: str, variants: list[SmallVariant]) -> list[S
     ]
 
 
-def _variant_sort_key(variant: SequenceVariant) -> tuple[int, int, int, str]:
-    return (variant.pos, 0 if variant.ref == "" else 1, -len(variant.ref), variant.event_id)
+def _next_index_after_alt(ordered: list[SequenceVariant], selected_index: int) -> int:
+    """Skip insertion alternatives made impossible by one selected ALT branch."""
+    assert 0 <= selected_index < len(ordered)
+    selected = ordered[selected_index]
+    next_index = selected_index + 1
+    if selected.ref:
+        return next_index
+    while next_index < len(ordered) and ordered[next_index].pos == selected.pos and ordered[next_index].ref == "":
+        next_index += 1
+    return next_index
 
 
 def _with_variant_id(position: RefPos, variant_id: str) -> RefPos:
@@ -286,7 +294,7 @@ def _validate_variants(reference: str, ordered: list[SequenceVariant]) -> None:
     """Reject variants outside the axis or disagreeing with it, before any branching."""
     previous_key = (-1, 0, 0, "")
     for variant in ordered:
-        key = _variant_sort_key(variant)
+        key = variant_sort_key(variant)
         assert key >= previous_key, "variants must reach validation already sorted"
         previous_key = key
         end = variant.pos + len(variant.ref)
@@ -347,7 +355,15 @@ def _anchor_paths(axis: _Axis, anchor_index: int, flank: int) -> Iterator[Varian
     root = _PathBuilder()
     root.append_reference(axis, start, anchor.pos)
     cursor = root.apply_variant(axis, anchor)
-    stack = [_Frame(anchor_index + 1, cursor, flank, len(anchor.alt) - len(anchor.ref), root)]
+    stack = [
+        _Frame(
+            _next_index_after_alt(ordered, anchor_index),
+            cursor,
+            flank,
+            len(anchor.alt) - len(anchor.ref),
+            root,
+        )
+    ]
     emitted = 0
     while stack:
         next_index, cursor, remaining, axis_delta, builder = stack.pop()
@@ -376,7 +392,7 @@ def _anchor_paths(axis: _Axis, anchor_index: int, flank: int) -> Iterator[Varian
         alt_cursor = alt.apply_variant(axis, downstream)
         stack.append(
             _Frame(
-                next_index + 1,
+                _next_index_after_alt(ordered, next_index),
                 alt_cursor,
                 branch_remaining - len(downstream.alt),
                 axis_delta + len(downstream.alt) - len(downstream.ref),
@@ -426,7 +442,7 @@ def enumerate_variant_paths(  # noqa: PLR0913 (public search-axis signature; C90
     assert flank >= 1, "flank must admit at least one emitted base"
     assert owned_start >= 0, "an owned range cannot start before the axis"
     assert owned_start <= axis_end, "an owned range cannot end before it starts"
-    ordered = sorted(variants, key=_variant_sort_key)
+    ordered = sorted(variants, key=variant_sort_key)
     _validate_variants(reference, ordered)
     axis = _Axis(reference, ordered, position_at, max((len(v.alt) for v in ordered), default=0))
     for anchor_index, anchor in enumerate(ordered):

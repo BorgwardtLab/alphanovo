@@ -5,26 +5,21 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-import experiments.kaleidoscope.cohort_attribution as cohort_module
-from experiments.kaleidoscope.cohort_attribution import (
+from alphanovo.utils.prediction_provenance import canonical_json_digest
+from kaleidoscope import cohort_attribution as cohort_module
+from kaleidoscope.cohort_attribution import (
     _annotate_airr_presence,
-    _expected_input_contract,
-    _load_manifest,
-    _load_mapping_summary,
-    _load_run_search_contract,
-    _load_source_contract,
     classify_origin_status,
     load_accepted_origin_records,
+    run_cohort_attribution,
     summarize_origin_status,
 )
-from experiments.kaleidoscope.cohort_attribution import (
-    main as build_cohort_attribution,
-)
-from kaleidoscope.cli import (
-    RUN_CSV_FILES,
-    RUN_PARQUET_FILES,
-    RUN_RESULT_FILES,
-    content_file_identity,
+from kaleidoscope.cohort_validation import (
+    expected_input_contract,
+    load_manifest,
+    load_mapping_summary,
+    load_run_search_contract,
+    load_source_contract,
 )
 from kaleidoscope.competition import (
     AIRR_NULL_REPLICATES,
@@ -44,13 +39,19 @@ from kaleidoscope.deliverables import (
     cast_psm_mapping_schema,
 )
 from kaleidoscope.fdr import CALIBRATION_TARGETS_MIN
-from kaleidoscope.parallel import TARGET_UNIT_COST, VARIANT_ANCHORS_PER_UNIT, search_implementation_identity
+from kaleidoscope.parallel import search_implementation_identity
 from kaleidoscope.result_io import (
     ATTRIBUTION_CONTRACT_KEY,
     RUN_CONTRACT_KEY,
-    contract_digest,
     read_parquet_contract,
     write_parquet,
+)
+from kaleidoscope.run_contract import (
+    RUN_CSV_FILES,
+    RUN_PARQUET_FILES,
+    RUN_RESULT_FILES,
+    build_search_request,
+    content_file_identity,
 )
 
 
@@ -85,9 +86,27 @@ def _manifest_row(
 def _prediction_identity(path: Path) -> dict[str, object]:
     identity = content_file_identity(path)
     assert identity is not None
+    provenance_file = dict(identity)
     identity["integrity"] = {
         "completion_verified": True,
         "method": "source_spectrum_hdf",
+    }
+    score_config = {"model": {"prediction_method": "greedy"}}
+    implementation_files = [{"path": "scripts/inference.py", "sha256": "e" * 64, "size": 1}]
+    identity["generation"] = {
+        "provenance_file": provenance_file,
+        "checkpoint": {
+            "path": str(path.with_suffix(".ckpt").resolve()),
+            "sha256": "c" * 64,
+            "size": 1,
+        },
+        "score_generation_config": score_config,
+        "score_generation_config_sha256": canonical_json_digest(score_config),
+        "generation_implementation_manifest": {
+            "sha256": canonical_json_digest(implementation_files),
+            "files": implementation_files,
+        },
+        "source_input_sha256": ["d" * 64],
     }
     return identity
 
@@ -254,7 +273,7 @@ def test_rejects_removed_manta_manifest_column(tmp_path: Path) -> None:
     )
 
     with pytest.raises(ValueError, match="removed preflight columns"):
-        _load_manifest(manifest, tmp_path / "results", ("A",))
+        load_manifest(manifest, tmp_path / "results", ("A",))
 
 
 def test_requires_complete_eight_column_manifest(tmp_path: Path) -> None:
@@ -262,7 +281,7 @@ def test_requires_complete_eight_column_manifest(tmp_path: Path) -> None:
     manifest.write_text("sample\tpredictions\tspectrum_hdf\tsomatic_vcf\nA\tpredictions.csv\tspectra.hdf\t-\n")
 
     with pytest.raises(ValueError, match="missing required columns"):
-        _load_manifest(manifest, tmp_path / "results", ("A",))
+        load_manifest(manifest, tmp_path / "results", ("A",))
 
 
 def test_preserves_literal_sample_ids_and_paths(tmp_path: Path) -> None:
@@ -273,7 +292,7 @@ def test_preserves_literal_sample_ids_and_paths(tmp_path: Path) -> None:
         + _manifest_row("NA", "NA_predictions.csv", "NA.hdf")
     )
 
-    manifest, sample_roots = _load_manifest(manifest_path, tmp_path / "results", ("001", "NA"))
+    manifest, sample_roots = load_manifest(manifest_path, tmp_path / "results", ("001", "NA"))
 
     assert manifest.index.tolist() == ["001", "NA"]
     assert set(sample_roots) == {"001", "NA"}
@@ -511,6 +530,7 @@ def _write_run_contract(
     inputs: dict[str, object],
     *,
     q_cutoff: float = 0.01,
+    length_bounds: tuple[int, int, int] = (8, 9, 40),
     psm_results: pd.DataFrame | None = None,
 ) -> None:
     sample_root.mkdir(parents=True)
@@ -583,6 +603,7 @@ def _write_run_contract(
     )
     pd.DataFrame().to_csv(sample_root / "category_split.csv", index=False)
     pd.DataFrame().to_csv(sample_root / "category_summary.csv", index=False)
+    min_len, ig_min_len, max_len = length_bounds
     search = {
         "source_sequence_search": "exact after I/L canonicalization",
         "fragment_sequence_search": "exact spectrum-selected realization before bag seed gating",
@@ -590,37 +611,30 @@ def _write_run_contract(
         "mass_equivalent_substitution_budget": 1,
         "bag_order_search": "threshold controlled",
         "bag_min_seed": 3,
-        "min_len": 8,
-        "ig_min_len": 9,
-        "max_len": 40,
+        "min_len": min_len,
+        "ig_min_len": ig_min_len,
+        "max_len": max_len,
     }
     execution = {"window_size": 125_000, "workers": 1}
     implementation = search_implementation_identity()
-    # Same shape `kaleidoscope.cli` digests, so the fixture cannot drift away from the producer
-    # without this test noticing.
+    # Built with the producer's own constructor, so the fixture cannot drift away from the
+    # request `kaleidoscope.run_contract` digests without this test noticing.
     variant_preparation = inputs.get("variant_preparation")
-    request = {
-        "sample": sample,
-        "inputs": {name: value for name, value in inputs.items() if name != "variant_preparation"},
-        "search_implementation": implementation,
-        "parameters": {
-            "bag_min_seed": 3,
-            "ig_min_len": 9,
-            "max_len": 40,
-            "min_len": 8,
-            "variant_sample": (variant_preparation or {}).get("sample"),
-            "q_cutoff": q_cutoff,
-            "work_units": {
-                "reference_bases": execution["window_size"],
-                "transcript_target_cost": TARGET_UNIT_COST,
-                "variant_anchors": VARIANT_ANCHORS_PER_UNIT,
-                "same_position_variants_atomic": True,
-            },
-        },
-    }
+    request = build_search_request(
+        sample,
+        {name: value for name, value in inputs.items() if name != "variant_preparation"},
+        implementation,
+        3,
+        ig_min_len,
+        min_len,
+        max_len,
+        (variant_preparation or {}).get("sample"),
+        q_cutoff,
+        execution["window_size"],
+    )
     contract = {
         "sample": sample,
-        "request_digest": contract_digest(request),
+        "request_digest": canonical_json_digest(request),
         "search_implementation": implementation,
         "inputs": inputs,
         "search": search,
@@ -1749,7 +1763,7 @@ def test_rejects_manifest_input_identity_not_used_by_completed_run(tmp_path: Pat
     }
 
     with pytest.raises(ValueError, match="manifest predictions"):
-        _load_run_search_contract("A", sample_root, summary, expected_inputs)
+        load_run_search_contract("A", sample_root, summary, expected_inputs)
 
 
 def test_rejects_mixed_airr_coverage_before_privacy_classification(tmp_path: Path) -> None:
@@ -1786,7 +1800,7 @@ def test_rejects_mixed_airr_coverage_before_privacy_classification(tmp_path: Pat
         )
 
     with pytest.raises(ValueError, match="same AIRR assay availability"):
-        _load_source_contract(manifest, sample_roots, ("A", "B"), (8, 40))
+        load_source_contract(manifest, sample_roots, ("A", "B"), (8, 40))
 
 
 def test_rejects_missing_required_input_identity(tmp_path: Path) -> None:
@@ -1806,7 +1820,7 @@ def test_rejects_missing_required_input_identity(tmp_path: Path) -> None:
     summary = pd.read_csv(sample_root / "mapping_summary.csv").set_index("metric")
 
     with pytest.raises(ValueError, match="invalid required input identities"):
-        _load_run_search_contract("A", sample_root, summary, {})
+        load_run_search_contract("A", sample_root, summary, {})
 
 
 def test_rejects_fractional_required_mapping_count(tmp_path: Path) -> None:
@@ -1822,18 +1836,81 @@ def test_rejects_fractional_required_mapping_count(tmp_path: Path) -> None:
     ).to_csv(sample_root / "mapping_summary.csv", index=False)
 
     with pytest.raises(ValueError, match="non-negative integer count"):
-        _load_mapping_summary("A", sample_root)
+        load_mapping_summary("A", sample_root)
 
 
-def test_cohort_main_publishes_traceable_direct_artifacts(tmp_path: Path) -> None:
+def _write_short_max_len_cohort(tmp_path: Path, *, airr_assayed: bool) -> tuple[Path, Path]:
+    results_root = tmp_path / "results"
+    ref_fasta, gtf, variants, predictions = _cohort_inputs(tmp_path, ("A",))
+    airr: Path | None = None
+    if airr_assayed:
+        airr = tmp_path / "airr.tsv"
+        airr.write_text(
+            "sequence_id\tproductive\tsequence_alignment_aa\tlocus\tv_call\tj_call\tcdr3_aa\n"
+            "record-1\tT\tTTACDEFGHIKVV\tIGH\tIGHV1*01\tIGHJ1*01\tDEFGH\n"
+        )
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_text(
+        _MANIFEST_HEADER
+        + _manifest_row(
+            "A",
+            predictions["A"],
+            _spectrum_hdf(predictions["A"]),
+            somatic_vcf=variants,
+            ig_airr=airr if airr is not None else "-",
+            donor="donor-a",
+        )
+    )
+    _write_run_contract(
+        results_root / "A",
+        "A",
+        {
+            "predictions": _prediction_identity(predictions["A"]),
+            "ref_fasta": content_file_identity(ref_fasta),
+            "gtf": content_file_identity(gtf),
+            "somatic_vcf": content_file_identity(variants),
+            "ig_airr": content_file_identity(airr) if airr is not None else None,
+        },
+        length_bounds=(8, 9, 8),
+    )
+    return results_root, manifest
+
+
+def test_accepts_non_airr_run_whose_max_len_is_below_the_ig_length_floor(tmp_path: Path) -> None:
+    results_root, manifest = _write_short_max_len_cohort(tmp_path, airr_assayed=False)
+
+    records, contract = load_accepted_origin_records(results_root, manifest, ("A",), min_len=8, max_len=8)
+
+    assert records["A"].empty
+    assert contract["search"]["ig_min_len"] == 9
+    assert contract["search"]["max_len"] == 8
+
+
+def test_rejects_airr_run_whose_max_len_is_below_the_ig_length_floor(tmp_path: Path) -> None:
+    results_root, manifest = _write_short_max_len_cohort(tmp_path, airr_assayed=True)
+
+    with pytest.raises(ValueError, match="IG length floor above its peptide length ceiling"):
+        load_accepted_origin_records(results_root, manifest, ("A",), min_len=8, max_len=8)
+
+
+@pytest.mark.parametrize("sample", ["=cmd|calc", "+A", "-A", "@A", "sub/A", "..", " A"])
+def test_rejects_unsafe_manifest_sample_ids(tmp_path: Path, sample: str) -> None:
+    manifest = tmp_path / "manifest.tsv"
+    manifest.write_text(_MANIFEST_HEADER + _manifest_row(sample, "predictions.csv", "spectra.hdf"))
+
+    with pytest.raises(ValueError, match="unsafe sample IDs"):
+        load_manifest(manifest, tmp_path / "results", (sample,))
+
+
+def test_cohort_attribution_publishes_traceable_direct_artifacts(tmp_path: Path) -> None:
     results_root, manifest, _samples, _sample_root = _write_single_target_cohort(tmp_path)
     out = tmp_path / "cohort"
 
-    build_cohort_attribution(
+    run_cohort_attribution(
         results_root=results_root,
         manifest=manifest,
         out_dir=out,
-        exclude_sample=None,
+        exclude_samples=(),
         min_len=8,
         max_len=40,
     )
@@ -1851,7 +1928,7 @@ def test_cohort_main_publishes_traceable_direct_artifacts(tmp_path: Path) -> Non
         out / "cohort_origin_records.parquet",
         metadata_key=ATTRIBUTION_CONTRACT_KEY,
     )
-    assert contract["request_digest"] == contract_digest(
+    assert contract["request_digest"] == canonical_json_digest(
         {
             name: contract[name]
             for name in ("results_root", "manifest", "samples", "excluded_samples", "min_len", "max_len")
@@ -1859,6 +1936,10 @@ def test_cohort_main_publishes_traceable_direct_artifacts(tmp_path: Path) -> Non
     )
     assert contract["accepted_spectra"] == 1
     assert len(contract["attribution_implementation"]["sha256"]) == 64
+    assert contract["attribution_implementation"]["modules"] == [
+        "kaleidoscope.cohort_attribution",
+        "kaleidoscope.cohort_validation",
+    ]
     assert contract["artifacts"] == [
         "cohort_origin_records.parquet",
         "ig_peptide_prevalence.csv",
@@ -1871,14 +1952,15 @@ def test_cohort_main_publishes_traceable_direct_artifacts(tmp_path: Path) -> Non
             "size": artifact.stat().st_size,
         }
     before_rerun = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in out.iterdir()}
-    build_cohort_attribution(
-        results_root=results_root,
-        manifest=manifest,
-        out_dir=out,
-        exclude_sample=None,
-        min_len=8,
-        max_len=40,
-    )
+    with pytest.raises(FileExistsError, match="immutable output path already exists"):
+        run_cohort_attribution(
+            results_root=results_root,
+            manifest=manifest,
+            out_dir=out,
+            exclude_samples=(),
+            min_len=8,
+            max_len=40,
+        )
     after_rerun = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in out.iterdir()}
     assert after_rerun == before_rerun
 
@@ -1895,11 +1977,11 @@ def test_cohort_manifest_mutation_blocks_publication(tmp_path: Path, monkeypatch
 
     monkeypatch.setattr(cohort_module, "load_accepted_origin_records", mutate_manifest_after_loading)
     with pytest.raises(ValueError, match="run input changed while it was being processed"):
-        build_cohort_attribution(
+        run_cohort_attribution(
             results_root=results_root,
             manifest=manifest,
             out_dir=out,
-            exclude_sample=None,
+            exclude_samples=(),
             min_len=8,
             max_len=40,
         )
@@ -1932,7 +2014,7 @@ def test_expected_cohort_inputs_stat_large_sources_without_rehashing(tmp_path: P
         return open_path(path, *args, **kwargs)
 
     monkeypatch.setattr(Path, "open", reject_content_reads)
-    inputs = _expected_input_contract(manifest, "A")
+    inputs = expected_input_contract(manifest, "A")
 
     assert set(inputs["predictions"]) == {"path", "size", "mtime_ns"}
     assert set(inputs["spectrum_hdf"]) == {"path", "size", "mtime_ns"}

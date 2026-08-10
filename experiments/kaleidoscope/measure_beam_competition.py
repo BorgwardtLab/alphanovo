@@ -18,6 +18,7 @@ Reported, in order of what would change a decision:
 3. Which candidate the shipped pipeline would accept under each winner rule.
 """
 
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -25,6 +26,8 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from kaleidoscope.cohort_validation import load_run_contract
+from kaleidoscope.prediction_validation import validate_prediction_generation_identity
 from kaleidoscope.rescore_features import build_run_features
 
 app = typer.Typer(add_completion=False)
@@ -41,22 +44,100 @@ CANDIDATE_COLUMNS = [
     "Q",
 ]
 
+RANK_DIR_NAMES = tuple(f"rank{rank:02d}" for rank in range(10))
+
+
+def _content_digest(value: object, label: str) -> tuple[str, int]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"beam run contract has no {label} identity")
+    digest = value.get("sha256")
+    size = value.get("size")
+    if (
+        not isinstance(digest, str)
+        or len(digest) != 64
+        or isinstance(size, bool)
+        or not isinstance(size, int)
+        or size < 0
+    ):
+        raise TypeError(f"beam run contract has an invalid {label} identity")
+    return digest, size
+
+
+def _beam_run_identity(contract: Mapping[str, object], rank: int) -> dict[str, object]:
+    inputs = contract.get("inputs")
+    if not isinstance(inputs, Mapping):
+        raise TypeError("beam run contract has no input identities")
+    predictions = inputs.get("predictions")
+    if not isinstance(predictions, Mapping):
+        raise TypeError("beam run contract has no prediction identity")
+    generation = validate_prediction_generation_identity(predictions.get("generation"))
+    derivation = generation.get("derivation")
+    if not isinstance(derivation, Mapping) or derivation.get("source_beam_rank") != rank:
+        raise ValueError(f"rank{rank:02d}: source beam rank does not match its run directory")
+    checkpoint = generation["checkpoint"]
+    implementation = generation["generation_implementation_manifest"]
+    assert isinstance(checkpoint, Mapping)
+    assert isinstance(implementation, Mapping)
+    return {
+        "spectrum_hdf": _content_digest(inputs.get("spectrum_hdf"), "spectrum HDF"),
+        "source_prediction_csv": _content_digest(
+            derivation.get("source_prediction_csv"),
+            "source prediction CSV",
+        ),
+        "checkpoint_sha256": checkpoint["sha256"],
+        "score_generation_config": generation["score_generation_config"],
+        "score_generation_config_sha256": generation["score_generation_config_sha256"],
+        "generation_implementation_sha256": implementation["sha256"],
+        "source_input_sha256": generation["source_input_sha256"],
+        "split_implementation": _content_digest(
+            derivation.get("split_implementation"),
+            "split implementation",
+        ),
+    }
+
 
 def load_ranks(run_root: Path) -> pd.DataFrame:
-    """Read every per-rank search result under ``run_root`` into one candidate table."""
+    """Read one complete, certified ten-rank search array.
+
+    Parameters
+    ----------
+    run_root : pathlib.Path
+        Directory containing exactly ``rank00`` through ``rank09``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Candidate rows from all ten ranks.
+
+    Raises
+    ------
+    ValueError
+        If the rank set or any immutable run result is incomplete or invalid.
+    """
+    if not run_root.is_dir():
+        raise ValueError(f"beam run root is not a directory: {run_root}")
+    observed = {entry.name for entry in run_root.iterdir() if entry.name.startswith("rank")}
+    expected = set(RANK_DIR_NAMES)
+    missing = sorted(expected - observed)
+    extra = sorted(observed - expected)
+    if missing or extra:
+        raise ValueError(f"beam run requires exactly rank00..rank09; missing={missing}, extra={extra}")
+
     frames = []
-    for rank_dir in sorted(run_root.glob("rank??")):
-        results = rank_dir / "psm_results.parquet"
-        if not results.exists():
-            logger.warning(f"{rank_dir.name}: no psm_results.parquet, skipping")
-            continue
-        frame = pd.read_parquet(results)[CANDIDATE_COLUMNS].copy()
-        frame["beam_rank"] = int(rank_dir.name.removeprefix("rank"))
+    expected_identity: dict[str, object] | None = None
+    for rank, rank_name in enumerate(RANK_DIR_NAMES):
+        rank_dir = run_root / rank_name
+        contract = load_run_contract(run_root.name, rank_dir)
+        identity = _beam_run_identity(contract, rank)
+        if expected_identity is None:
+            expected_identity = identity
+        elif identity != expected_identity:
+            raise ValueError(f"{rank_name}: run contract does not match the other beam ranks")
+        frame = pd.read_parquet(rank_dir / "psm_results.parquet", columns=CANDIDATE_COLUMNS)
+        frame["beam_rank"] = rank
         frames.append(frame)
-    if not frames:
-        raise FileNotFoundError(f"no per-rank results under {run_root}")
     candidates = pd.concat(frames, ignore_index=True)
-    logger.info(f"loaded {len(candidates)} candidate rows from {len(frames)} ranks")
+    logger.info(f"loaded {len(candidates)} candidate rows from {len(frames)} certified ranks")
     return candidates
 
 
@@ -105,13 +186,13 @@ def pairwise_preference(candidates: pd.DataFrame, choice: pd.DataFrame, score_co
 def load_features(run_root: Path, spectrum_hdf: Path, split_root: Path, stem: str) -> pd.DataFrame:
     """Compute spectral match features for every candidate, rank by rank."""
     frames = []
-    for rank_dir in sorted(run_root.glob("rank??")):
-        rank = int(rank_dir.name.removeprefix("rank"))
-        predictions = split_root / rank_dir.name / f"{stem}_predictions.csv"
+    for rank, rank_name in enumerate(RANK_DIR_NAMES):
+        rank_dir = run_root / rank_name
+        predictions = split_root / rank_name / f"{stem}_predictions.csv"
         frame = build_run_features(rank_dir, spectrum_hdf, predictions)
         frame["beam_rank"] = rank
         frames.append(frame)
-        logger.info(f"{rank_dir.name}: {len(frame)} feature rows")
+        logger.info(f"{rank_name}: {len(frame)} feature rows")
     return pd.concat(frames, ignore_index=True)
 
 

@@ -1,9 +1,10 @@
 """Final-result metadata and output-directory helpers."""
 
-import hashlib
 import json
 import shutil
-from collections.abc import Mapping
+import tempfile
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from pathlib import Path
 
 import pandas as pd
@@ -12,12 +13,6 @@ import pyarrow.parquet as pq
 
 RUN_CONTRACT_KEY = "kaleidoscope.run_contract"
 ATTRIBUTION_CONTRACT_KEY = "kaleidoscope.attribution_contract"
-
-
-def contract_digest(contract: Mapping[str, object]) -> str:
-    """Return the canonical SHA-256 digest of a JSON-compatible contract."""
-    payload = json.dumps(contract, sort_keys=True, separators=(",", ":"), allow_nan=False)
-    return hashlib.sha256(payload.encode()).hexdigest()
 
 
 def write_parquet(
@@ -84,29 +79,35 @@ def validate_parquet_contracts(
 
 
 def validate_output_path(out: Path) -> None:
-    """Reject an output path whose replacement would destroy something other than a prior result.
-
-    Publishing deletes whatever is at ``out`` first, so this guard keeps that deletion pointed at
-    an old result and nothing else.
-    """
-    resolved = out.parent.resolve() / out.name
+    """Require a new output path that cannot name the checkout or an ancestor."""
+    out = Path(out)
+    if out.is_symlink():
+        raise ValueError(f"output path must not be a symlink: {out}")
+    resolved = out.resolve()
     working_dir = Path.cwd().resolve()
     if resolved == working_dir or resolved in working_dir.parents:
         raise ValueError(f"output path must not be the working directory or one of its ancestors: {out}")
-    if out.is_symlink():
-        raise ValueError(f"output path must not be a symlink: {out}")
-    if out.exists() and not out.is_dir():
-        raise ValueError(f"output path must be a directory or absent: {out}")
-
-
-def prepare_output_directory(out: Path) -> Path:
-    """Return an empty result directory, discarding any previous result.
-
-    Call this immediately before writing, not at the start of a run: it deletes the previous
-    result, so the window with neither the old nor the new result is just the time spent writing.
-    """
-    validate_output_path(out)
     if out.exists():
-        shutil.rmtree(out)
-    out.mkdir(parents=True)
-    return out
+        raise FileExistsError(f"immutable output path already exists: {out}")
+
+
+@contextmanager
+def publish_output_directory(out: Path) -> Iterator[Path]:
+    """Write a result privately, then publish it atomically at a new path.
+
+    Published directories are immutable because downstream cohort contracts bind their contents.
+    Refusing an existing destination also leaves concurrent and interrupted attempts unable to
+    destroy a completed result.
+    """
+    out = Path(out)
+    validate_output_path(out)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    validate_output_path(out)
+    staged = Path(tempfile.mkdtemp(prefix=f".{out.name}.", suffix=".tmp", dir=out.parent))
+    try:
+        yield staged
+        validate_output_path(out)
+        staged.rename(out)
+    except BaseException:
+        shutil.rmtree(staged, ignore_errors=True)
+        raise

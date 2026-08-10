@@ -10,6 +10,8 @@ from kaleidoscope.fdr import (
     NULL_TAIL_ALPHA,
     _binomial_upper_bound,
     _merged_length_runs,
+    _running_min_q,
+    _tail_and_local_counts,
     ecdf_fdr,
     empirical_replicate_fdr,
 )
@@ -757,3 +759,37 @@ def test_empirical_replicate_fdr_accepts_int64_maximum_spec_idx():
     result = empirical_replicate_fdr(_empirical_targets(), null, replicate_count=1_000)
 
     assert result["calibration_valid"].all()
+
+
+def test_tail_and_local_counts_are_inclusive_upward_and_count_a_window():
+    values = np.array([0.10, 0.80, 0.85, 0.85, 2.00])
+    queries = np.array([0.85, 0.10])
+
+    tail, local = _tail_and_local_counts(values, queries, 0.05)
+
+    # 0.85 collects itself twice and the 2.00; its window also reaches the 0.80.
+    assert tail.tolist() == [3, 5]
+    assert local.tolist() == [3, 1]
+
+
+def test_tail_and_local_counts_of_an_empty_sample_are_zero():
+    """The replicate estimator's null may match nothing at a length, so counts must not divide."""
+    tail, local = _tail_and_local_counts(np.empty(0, dtype=float), np.array([0.5, 1.5]), 0.05)
+
+    assert tail.tolist() == [0, 0]
+    assert local.tolist() == [0, 0]
+
+
+def test_running_min_q_takes_the_smallest_fdr_of_any_accepting_threshold():
+    """A threshold accepts everything at or above it, so a row inherits the best FDR below it."""
+    scores = np.array([0.1, 0.4, 0.2, 0.3])
+    fdr = np.array([0.50, 0.40, 0.10, 0.90])
+
+    assert _running_min_q(scores, fdr).tolist() == [0.50, 0.10, 0.10, 0.10]
+
+
+def test_running_min_q_keeps_tied_scores_in_input_order():
+    scores = np.array([1.0, 1.0, 1.0])
+    fdr = np.array([0.30, 0.10, 0.20])
+
+    assert _running_min_q(scores, fdr).tolist() == [0.30, 0.10, 0.10]

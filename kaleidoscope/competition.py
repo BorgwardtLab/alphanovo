@@ -30,7 +30,7 @@ import json
 from collections.abc import Collection, Mapping
 from functools import lru_cache
 from itertools import compress
-from typing import NamedTuple, cast
+from typing import Literal, NamedTuple, cast, get_args
 
 import numpy as np
 import pandas as pd
@@ -107,28 +107,27 @@ def airr_null_summary_metrics(summary: Mapping[str, object]) -> dict[str, int]:
     }
 
 
-# The five published values of ``competition_state``. ``cross_pool_decoy`` -- one spectrum's decoy
-# evidence realized in both the genomic and the AIRR pool -- is currently unreachable, because the
-# AIRR track builds no decoy database at all (``ig.map_airr_records`` emits ``is_decoy=False`` for
-# every record). All six published cohort slices report zero of them, and that zero is structural,
-# not empirical. The value stays for two reasons. It is a fail-closed refusal that goes live the
-# day an AIRR decoy database is added, and removing it would change a published vocabulary:
-# ``experiments/kaleidoscope/cohort_attribution.py`` mirrors this set and validates ``has_decoy``
-# against it, and ``statistical_control_contract`` publishes a ``cross_pool_decoy`` key inside the
-# contract embedded in every existing ``psm_results.parquet``. Its target twin ``cross_pool_target``
-# was deleted from this set and from the state machine: a dual-pool *target* is kept and routed by
-# ``_competition_row`` rather than refused, so the asymmetry is deliberate. ``deliverables.py`` still
-# filters ``cross_pool_no_call_psms`` on the deleted name, which is why that metric is structurally
-# zero twice over.
-COMPETITION_STATES = frozenset(
-    {
-        "unmapped",
-        "target",
-        "decoy",
-        "target_decoy_collision",
-        "cross_pool_decoy",
-    }
-)
+# The five published values of ``competition_state``, and the only source of that vocabulary:
+# ``build_competition_table`` refuses any other state, ``experiments/kaleidoscope`` validates
+# ``has_decoy`` against this set, and ``statistical_control_contract`` writes ``cross_pool_decoy``
+# into the contract embedded in every ``psm_results.parquet``.
+#
+# ``cross_pool_decoy`` -- one spectrum's decoy evidence realized in both the genomic and the AIRR
+# pool -- counts zero in every published slice, because the AIRR track builds no decoy database at
+# all: ``ig.map_airr_records`` emits ``is_decoy=False`` for every record. That zero is structural,
+# not empirical, and the state stays because it is a fail-closed refusal that goes live the day an
+# AIRR decoy database exists.
+#
+# There is no target twin. A dual-pool *target* is kept and routed by ``_competition_row`` rather
+# than refused, so the asymmetry between the two labels is deliberate.
+CompetitionState = Literal[
+    "unmapped",
+    "target",
+    "decoy",
+    "target_decoy_collision",
+    "cross_pool_decoy",
+]
+COMPETITION_STATES: frozenset[str] = frozenset(get_args(CompetitionState))
 
 _COMPETITION_DTYPES = {
     "candidate_set_id": "string",
@@ -383,6 +382,14 @@ def _candidate_columns(psms: pd.DataFrame, compatible: pd.DataFrame) -> _Candida
     )
 
 
+def _preserves_protected_residue_counts(
+    source: str,
+    resolved: str,
+    protected_residues: Collection[str],
+) -> bool:
+    return all(source.count(residue) == resolved.count(residue) for residue in protected_residues)
+
+
 def compatible_realizations(psms: pd.DataFrame, realizations: pd.DataFrame) -> pd.DataFrame:
     """Return candidate realizations supported by each spectrum's own evidence.
 
@@ -390,7 +397,8 @@ def compatible_realizations(psms: pd.DataFrame, realizations: pd.DataFrame) -> p
     ----------
     psms : pandas.DataFrame
         One row per spectrum with ``spec_idx``, source sequence, fragment
-        realization, anchor-bag pattern, and raw score.
+        realization, anchor-bag pattern, raw score, and optional
+        ``ProtectedResidues``.
     realizations : pandas.DataFrame
         Target and decoy realizations emitted by the searched tracks.
 
@@ -450,7 +458,28 @@ def compatible_realizations(psms: pd.DataFrame, realizations: pd.DataFrame) -> p
     expanded = psms.merge(candidates, on=["Pattern", "Sequence"], how="inner", validate="many_to_many")
     fragment_supported = expanded["fragment_exact"] & expanded["resolved_seq"].eq(expanded["FragmentSequence"])
     expanded["fragment_exact"] = fragment_supported
-    supported = expanded["source_supported"] | expanded["bag_seeded"] | fragment_supported
+    bag_supported = expanded["bag_seeded"].to_numpy(dtype=bool, copy=True)
+    if "ProtectedResidues" in expanded:
+        protected = expanded["ProtectedResidues"]
+        constrained = bag_supported & protected.map(bool).to_numpy(dtype=bool)
+        constrained_indices = np.flatnonzero(constrained)
+        source_sequences = expanded["Sequence"].to_numpy()
+        resolved_sequences = expanded["resolved_seq"].to_numpy()
+        protected_values = protected.to_numpy()
+        bag_supported[constrained_indices] = np.fromiter(
+            (
+                _preserves_protected_residue_counts(
+                    source_sequences[index],
+                    resolved_sequences[index],
+                    protected_values[index],
+                )
+                for index in constrained_indices
+            ),
+            dtype=bool,
+            count=len(constrained_indices),
+        )
+    expanded["bag_seeded"] = bag_supported
+    supported = expanded["source_supported"] | bag_supported | fragment_supported
     return expanded.loc[supported].drop_duplicates(["spec_idx", *identity[2:]])
 
 
@@ -508,7 +537,7 @@ def _group_evidence(columns: _CandidateColumns, start: int, stop: int) -> _Group
     )
 
 
-def _competition_state(evidence: _GroupEvidence) -> str:
+def _competition_state(evidence: _GroupEvidence) -> CompetitionState:
     """Resolve the five-way competition state in strict precedence order.
 
     Target membership never silently wins: a candidate set with both labels is an
@@ -521,7 +550,7 @@ def _competition_state(evidence: _GroupEvidence) -> str:
     if evidence.has_target and evidence.has_decoy:
         return "target_decoy_collision"
     if evidence.decoy_airr and evidence.decoy_genomic:
-        # Unreachable until an AIRR decoy database exists; see the note on COMPETITION_STATES.
+        # Unreachable while no AIRR decoy database exists; see the note on ``CompetitionState``.
         return "cross_pool_decoy"
     if evidence.has_target:
         return "target"
@@ -621,8 +650,9 @@ def build_competition_table(
         spectrum-realization memberships.
     """
     compatible = compatible_realizations(psms, realizations)
-    rows = _competition_rows(psms, compatible)
-    competitions = pd.DataFrame(rows) if rows else _empty_competition_table(psms)
+    published_psms = psms.drop(columns="ProtectedResidues") if "ProtectedResidues" in psms else psms
+    rows = _competition_rows(published_psms, compatible)
+    competitions = pd.DataFrame(rows) if rows else _empty_competition_table(published_psms)
     if len(competitions) != len(psms) or competitions["spec_idx"].duplicated().any():
         raise RuntimeError("competition construction did not preserve one row per spectrum")
     unknown_states = set(competitions["competition_state"]) - COMPETITION_STATES
@@ -668,8 +698,9 @@ def statistical_control_contract(
         "calibration_score": "raw AlphaNovo score",
         "target_decoy_collision": "no-call",
         "mixed_target_pool_routing": "CDS target to genomic; otherwise AIRR target to airr; retain every origin",
-        # No spectrum can trigger this rule today, for the reason given on COMPETITION_STATES. It
-        # is published as a rule the pipeline would apply, not as a description of observed rows.
+        # No spectrum can trigger this rule while no AIRR decoy database exists; see the note on
+        # ``CompetitionState``. It is published as a rule the pipeline would apply, not as a
+        # description of observed rows.
         "cross_pool_decoy": "no-call",
         "calibration_pools": ["genomic", "airr"],
         "pooling": "separate",
@@ -792,7 +823,7 @@ def calibrate_competition_table(  # noqa: C901
     # has been. Two names for one number survive because ``ecdf_fdr`` and ``empirical_replicate_fdr``
     # read a column named ``Score``, so the branches below hand them ``Score=fdr_score`` while this
     # frame's published ``Score`` stays untouched, and because the column is consumed:
-    # ``experiments/kaleidoscope/cohort_attribution.py`` recomputes AIRR calibration and requires the
+    # ``kaleidoscope.cohort_validation`` recomputes AIRR calibration and requires the
     # published ``fdr_score`` to equal its own, so deleting it is a schema change to
     # ``psm_results.parquet``. Trap: this is not a calibrated score. Targets and decoys draw their
     # scores from the same distribution here, so no per-row calibrated score exists; ``PEP`` and
@@ -809,7 +840,7 @@ def calibrate_competition_table(  # noqa: C901
     # statistical refusals. That is the intended answer for those rows: only ``target`` and ``decoy``
     # rows are calibration-eligible, so calibration was never attempted, and the state names the
     # membership fact that stopped it. The equality is a checked contract rather than an accident --
-    # ``experiments/kaleidoscope/cohort_attribution.py`` rejects any published sample whose no-call
+    # ``kaleidoscope.cohort_validation`` rejects any published sample whose no-call
     # ``calibration_reason`` differs from its ``competition_state`` -- which is also why the wording
     # cannot be changed here alone. ``fdr.py`` seeds the same column with ``not_evaluated`` for rows
     # it has not reached yet. Trap: the column carries two vocabularies. Tabulate it over eligible

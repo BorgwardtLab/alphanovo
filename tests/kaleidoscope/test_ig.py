@@ -229,6 +229,31 @@ def test_airr_track_retains_distinct_records_and_repeated_occurrences(tmp_path):
     assert identified["physical_locus_id"].nunique() == 3
 
 
+def test_airr_records_sharing_one_sequence_keep_provenance_and_realize_once(tmp_path):
+    """Two records carrying the same rearrangement: two provenance rows, one realization row."""
+    airr = tmp_path / "shared-sequence.tsv"
+    airr.write_text(
+        "sequence_id\tproductive\tsequence_alignment_aa\tlocus\tv_call\tj_call\tcdr3_aa\n"
+        "record-1\tT\tACDEFGHIK\tIGH\tIGHV1*01\tIGHJ1*01\tDEFGH\n"
+        "record-2\tT\tACDEFGHIK\tIGK\tIGKV1*01\tIGKJ1*01\tDEFGH\n"
+    )
+    scores = {"ACDEFGHIK": 0.9}
+
+    provenance, realizations = map_airr_peptides(
+        airr,
+        PeptideSearcher(_queries(scores)),
+        _query_scores(scores),
+        "sample-a",
+        min_len=9,
+    )
+
+    # Provenance is per record and stays in record order; the realization is a property of the
+    # sequence, so it is emitted once instead of once per record and collapsed afterwards.
+    assert provenance["source_record_id"].to_list() == ["record-1", "record-2"]
+    assert len(realizations) == 1
+    assert realizations.loc[0, "resolved_seq"] == "ACDEFGHIK"
+
+
 def test_airr_track_rejects_duplicate_record_ids(tmp_path):
     airr = tmp_path / "duplicate.tsv"
     airr.write_text(

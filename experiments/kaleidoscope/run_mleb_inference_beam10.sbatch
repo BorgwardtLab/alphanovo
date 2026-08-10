@@ -47,6 +47,24 @@ readonly CHECKPOINT=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite
 readonly RUNS=26
 readonly BEAMS=10
 
+prediction_provenance_valid() {
+  uv run --offline --frozen python -c '
+import sys
+from pathlib import Path
+
+from alphanovo.utils.prediction_provenance import content_file_identity
+from kaleidoscope.prediction_validation import validate_prediction_provenance
+
+prediction_csv = Path(sys.argv[1])
+spectrum_hdf = Path(sys.argv[2])
+validate_prediction_provenance(
+    prediction_csv,
+    content_file_identity(prediction_csv),
+    content_file_identity(spectrum_hdf),
+)
+' "$1" "$2"
+}
+
 readonly TASK_ID="${SLURM_ARRAY_TASK_ID:?submit this launcher as its declared SLURM array}"
 if [[ ! "$TASK_ID" =~ ^[0-9]+$ ]] || (( TASK_ID >= RUNS )); then
   echo "FATAL: SLURM_ARRAY_TASK_ID must be in [0, $((RUNS - 1))], got '$TASK_ID'" >&2
@@ -74,19 +92,22 @@ readonly HYDRA_DIR="$PRED_ROOT/logs/hydra/$COHORT/$SAMPLE/${SLURM_ARRAY_JOB_ID}_
 
 [[ -f "$CHECKPOINT" ]] || { echo "FATAL: missing checkpoint: $CHECKPOINT" >&2; exit 1; }
 [[ -f "$HDF" ]] || { echo "FATAL: missing run HDF: $HDF" >&2; exit 1; }
+cd "$REPO"
 
-# Inference writes the decode before enriching it, so a full-length file is not proof of a finished
-# run: a failed speclib export leaves every row present and the bag columns absent. Three states,
-# and each has one correct response.
+# Inference writes the decode before enriching it, so complete row count alone is not a restart
+# certificate. Only a full bag-enriched CSV with provenance bound to this CSV and HDF can be skipped;
+# a complete but uncertified output is safe to replace because inference rewrites the whole file.
 if [[ -e "$OUTPUT" ]]; then
   [[ -f "$OUTPUT" ]] || { echo "FATAL: output path is not a regular file: $OUTPUT" >&2; exit 1; }
   EXISTING_ROWS=$(( $(wc -l < "$OUTPUT") - 1 ))
   read -r EXISTING_HEADER < "$OUTPUT" || EXISTING_HEADER=
-  if (( EXISTING_ROWS == EXPECTED_ROWS )) && [[ "$EXISTING_HEADER" == *sequence_with_bags* ]]; then
-    echo "SKIP: complete output for $COHORT/$SAMPLE ($EXISTING_ROWS/$EXPECTED_ROWS rows, bags present): $OUTPUT"
-    exit 0
-  fi
-  if (( EXISTING_ROWS == EXPECTED_ROWS )); then
+  if (( EXISTING_ROWS == EXPECTED_ROWS )) && [[ ",${EXISTING_HEADER}," == *",sequence_with_bags,"* ]]; then
+    if prediction_provenance_valid "$OUTPUT" "$HDF"; then
+      echo "SKIP: certified complete output for $COHORT/$SAMPLE ($EXISTING_ROWS/$EXPECTED_ROWS rows, bags present): $OUTPUT"
+      exit 0
+    fi
+    echo "REDO: $COHORT/$SAMPLE has complete rows but missing or stale provenance; rerunning: $OUTPUT"
+  elif (( EXISTING_ROWS == EXPECTED_ROWS )); then
     # Every spectrum decoded but the export did not finish. Inference rewrites the whole file, so
     # redoing it is safe, and re-decoding is the only way back to a file that carries bags.
     echo "REDO: $COHORT/$SAMPLE has a complete decode with no bags; rerunning: $OUTPUT"
@@ -96,7 +117,6 @@ if [[ -e "$OUTPUT" ]]; then
   fi
 fi
 
-cd "$REPO"
 mkdir -p "$OUTPUT_DIR" "$HYDRA_DIR" "$PRED_ROOT/logs"
 export TQDM_DISABLE=1
 echo "RUN: array=$TASK_ID cohort=$COHORT sample=$SAMPLE run=$RAWBASE spectra=$SPECTRA beams=$BEAMS expected_rows=$EXPECTED_ROWS output=$OUTPUT"
@@ -126,8 +146,12 @@ if (( ACTUAL_ROWS != EXPECTED_ROWS )); then
   exit 1
 fi
 read -r OUTPUT_HEADER < "$OUTPUT"
-if [[ "$OUTPUT_HEADER" != *sequence_with_bags* ]]; then
+if [[ ",${OUTPUT_HEADER}," != *",sequence_with_bags,"* ]]; then
   echo "FATAL: $OUTPUT has no sequence_with_bags column; the speclib export did not finish" >&2
+  exit 1
+fi
+if ! prediction_provenance_valid "$OUTPUT" "$HDF"; then
+  echo "FATAL: output provenance is missing, stale, or bound to another source: $OUTPUT" >&2
   exit 1
 fi
 echo "DONE: $COHORT/$SAMPLE ($ACTUAL_ROWS/$EXPECTED_ROWS rows): $OUTPUT"

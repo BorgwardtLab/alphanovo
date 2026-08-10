@@ -1,4 +1,4 @@
-"""Build the published provenance, mapping and peptide-level tables.
+"""Build the published provenance and mapping-identity tables.
 
 The module has two halves, and they run at opposite ends of the pipeline.
 
@@ -9,9 +9,10 @@ the hottest code in the package: one whole projection benchmarks at 639.2 us per
 12-residue hit against a chr1-density GTF index, 85.9% of that inside ``gtf.categorize_path``.
 Anyone profiling the search has to read this file, not only ``parallel.py`` and ``search.py``.
 
-Publish-time aggregation runs once in the parent process, after the search: ``add_mapping_ids``,
-``build_psm_mapping_links``, ``annotate_psm_locations``, ``peptide_candidates`` and the summary
-tables. Their cost scales with published rows, not with hits.
+Publish-time identity and annotation run once in the parent process, after the search:
+``add_mapping_ids``, ``build_psm_mapping_links`` and ``annotate_psm_locations``. Their cost scales
+with published rows, not with hits. The descriptive tables built on top of them -- peptide
+candidates, mapping and category summaries -- live in ``kaleidoscope.reporting``.
 
 The provenance table is the audit trail of where peptides come from. A locus is one place in the
 reference where a peptide's residues can be read off. One provenance row is one (peptide, locus)
@@ -22,7 +23,7 @@ physical locus but two mappings. ``allele_path`` records which copy of the refer
 were read off: ``reference`` for the published genome, ``alternate`` for a copy carrying this
 donor's own sequence variants, and ``not_applicable`` for AIRR rows, which have no genomic allele.
 
-Three published flags do not mean what their names suggest. Read these before using them.
+Two published flags do not mean what their names suggest. Read these before using them.
 
 ``variant_compatible`` (one per spectrum, set in :func:`annotate_psm_locations`) means variant
 *required*, at the preferred origin only. It is true when at least one preferred-origin genomic
@@ -34,23 +35,17 @@ genomic mapping and no genomic mapping in any category spells the peptide off th
 ``variant_dependent`` implies ``variant_compatible``: with no reference-only mapping anywhere,
 every preferred-origin genomic mapping must be variant-supported. The two names read as
 independent facts; they are not.
-
-``origin_ambiguous`` (one per peptide, set in :func:`peptide_candidates`) is the disjunction of
-two unrelated conditions: more than one compatible origin, or a disagreement between the
-precursor-supported and fragment-supported category sets. A peptide with exactly one compatible
-origin is still flagged when the two evidence routes disagree, including when one route
-contributes nothing.
 """
 
 import hashlib
 import json
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 import numpy as np
 import pandas as pd
 
-from kaleidoscope.annotate import GtfIndex, collapse_priority, ordered_origins_json
+from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import RefPos, overlapping_variant_ids
 from kaleidoscope.search import Hit, normalize_il
 from kaleidoscope.translate import is_mitochondrial_contig, translate_frame
@@ -305,9 +300,9 @@ def _project_hit(
 def _locus_extent(ref_positions: Sequence[RefPos]) -> tuple[str, str, int, int]:
     """Build the published coordinate fields of one resolved hit.
 
-    Called from :func:`_provenance_row` rather than :func:`_project_hit` because only target
-    hits publish coordinates: collapsing the path into segments and encoding it costs 28.6 us
-    per hit, and every decoy hit used to pay that for a row that is never written.
+    Called from :func:`_provenance_row` rather than :func:`_project_hit` because only target hits
+    publish coordinates: collapsing the path into segments and encoding it costs 28.6 us per hit,
+    and a decoy hit has no provenance row to spend that on.
 
     Parameters
     ----------
@@ -403,10 +398,10 @@ def _realization_row(projection: _HitProjection) -> tuple[object, ...]:
 def _encode_column(values: pd.Series) -> list[str | None]:
     """Render one column of the mapping identity to JSON-ready text, in one vectorized pass.
 
-    The identity used to be rendered one value at a time. ``pd.isna`` costs ~190 ns per call and
-    that per-value rendering made one call per value, so a twenty-field identity over three
-    million rows spent tens of seconds in pandas dispatch. One vectorized null test per column
-    gives byte-identical output, so every ``mapping_id`` is unchanged.
+    One null test per column, never one ``pd.isna`` call per value: at ~190 ns a call, per-value
+    testing put tens of seconds of pandas dispatch into a twenty-one-field identity over three
+    million rows. The rendered text is a digest input for every published ``mapping_id``, so it
+    must stay ``str(value)`` byte for byte.
 
     Returns ``None`` where the value is missing, otherwise ``str(value)``.
     """
@@ -425,6 +420,55 @@ def _digest_encoded(parts: list[str | None]) -> str:
     return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
 
 
+# A ``mapping_id`` is the digest of these fields rendered in this order. Adding, removing or
+# reordering one changes every id in every published provenance table.
+_MAPPING_IDENTITY_FIELDS = (
+    "peptide",
+    "pattern",
+    "query_sequence",
+    "resolved_seq",
+    "length",
+    "locus_type",
+    "allele_path",
+    "source_record_id",
+    "source_locus",
+    "source_sequence_hash",
+    "source_start",
+    "source_end",
+    "chrom",
+    "start",
+    "end",
+    "segments",
+    "strand",
+    "frame",
+    "category",
+    "variant_ids",
+    "variant_supported",
+)
+
+# Rows rendered at a time. Rendering all twenty-one identity columns for three million rows at
+# once held ~500 MB of Python strings that only one row at a time is ever read from.
+_MAPPING_ID_CHUNK_ROWS = 65_536
+
+
+def _physical_identity(encoded: dict[str, list[str | None]], offset: int) -> tuple[str | None, ...]:
+    """Name the stretch of sequence one rendered provenance row reads its residues off.
+
+    Genome and transcript rows over the same ordered segments share one identity. An AIRR row has
+    no genomic coordinates, so it is named by its source record instead.
+    """
+    if encoded["locus_type"][offset] == "airr":
+        return (
+            "airr",
+            encoded["source_record_id"][offset],
+            encoded["source_locus"][offset],
+            encoded["source_sequence_hash"][offset],
+            encoded["source_start"][offset],
+            encoded["source_end"][offset],
+        )
+    return ("genomic", encoded["chrom"][offset], encoded["strand"][offset], encoded["segments"][offset])
+
+
 def add_mapping_ids(provenance: pd.DataFrame) -> pd.DataFrame:
     """Add stable mapping and physical-locus identifiers to provenance.
 
@@ -440,68 +484,46 @@ def add_mapping_ids(provenance: pd.DataFrame) -> pd.DataFrame:
         Mapping identity covers the candidate, sequence source, allele path, reading frame,
         and exact path. Physical identity merges genome and transcript rows that share the
         same ordered genomic segments.
+
+    Raises
+    ------
+    ValueError
+        If a required provenance column is absent.
+    RuntimeError
+        If two rows carry the same mapping identity.
+
+    Notes
+    -----
+    Identities are rendered one row chunk at a time, so peak memory holds the rendered columns of
+    one chunk rather than of the whole table. Chunking cannot move a published id: rendering is
+    per value, the physical-identity cache and the duplicate check span every row, and ids are
+    appended in row order.
     """
     missing = set(PROVENANCE_COLUMNS) - set(provenance.columns)
     if missing:
         raise ValueError(f"provenance is missing required columns: {sorted(missing)}")
-    result = provenance.copy(deep=False)
-    mapping_fields = [
-        "peptide",
-        "pattern",
-        "query_sequence",
-        "resolved_seq",
-        "length",
-        "locus_type",
-        "allele_path",
-        "source_record_id",
-        "source_locus",
-        "source_sequence_hash",
-        "source_start",
-        "source_end",
-        "chrom",
-        "start",
-        "end",
-        "segments",
-        "strand",
-        "frame",
-        "category",
-        "variant_ids",
-        "variant_supported",
-    ]
-    encoded = [_encode_column(provenance[field]) for field in mapping_fields]
-    mapping_ids = [_digest_encoded([column[index] for column in encoded]) for index in range(len(provenance))]
-
-    # Far fewer distinct physical identities than rows, so digest each one once and map it back
-    # instead of hashing three million times. Its nine columns are a subset of the twenty-one
-    # encoded above, from the same unmutated frame, so they are reused: re-encoding cost 0.882 s
-    # of a 9.075 s stage at 401,854 rows and held another 474 MB, for identical digests.
-    physical_encoded = dict(zip(mapping_fields, encoded, strict=True))
+    rows = len(provenance)
+    mapping_ids: list[str] = []
     physical_ids: list[str] = []
-    digest_cache: dict[tuple[str | None, ...], str] = {}
-    for index in range(len(provenance)):
-        if physical_encoded["locus_type"][index] == "airr":
-            identity: tuple[str | None, ...] = (
-                "airr",
-                physical_encoded["source_record_id"][index],
-                physical_encoded["source_locus"][index],
-                physical_encoded["source_sequence_hash"][index],
-                physical_encoded["source_start"][index],
-                physical_encoded["source_end"][index],
-            )
-        else:
-            identity = (
-                "genomic",
-                physical_encoded["chrom"][index],
-                physical_encoded["strand"][index],
-                physical_encoded["segments"][index],
-            )
-        cached = digest_cache.get(identity)
-        if cached is None:
-            cached = _digest_encoded(list(identity))
-            digest_cache[identity] = cached
-        physical_ids.append(cached)
-    assert len(mapping_ids) == len(provenance)
-    assert len(physical_ids) == len(provenance)
+    # Far fewer distinct physical identities than rows, so digest each one once instead of hashing
+    # three million times. Its nine fields are a subset of the twenty-one rendered above, from the
+    # same unmutated frame, so they are reused rather than rendered again.
+    physical_digests: dict[tuple[str | None, ...], str] = {}
+    for start in range(0, rows, _MAPPING_ID_CHUNK_ROWS):
+        stop = min(start + _MAPPING_ID_CHUNK_ROWS, rows)
+        encoded = {field: _encode_column(provenance[field].iloc[start:stop]) for field in _MAPPING_IDENTITY_FIELDS}
+        columns = [encoded[field] for field in _MAPPING_IDENTITY_FIELDS]
+        for offset in range(stop - start):
+            mapping_ids.append(_digest_encoded([column[offset] for column in columns]))
+            identity = _physical_identity(encoded, offset)
+            digest = physical_digests.get(identity)
+            if digest is None:
+                digest = _digest_encoded(list(identity))
+                physical_digests[identity] = digest
+            physical_ids.append(digest)
+    assert len(mapping_ids) == rows
+    assert len(physical_ids) == rows
+    result = provenance.copy(deep=False)
     result.insert(0, "mapping_id", mapping_ids)
     result.insert(1, "physical_locus_id", physical_ids)
     if result["mapping_id"].duplicated().any():
@@ -654,10 +676,9 @@ def _mapping_codes(
 def _link_arrays(result: pd.DataFrame, psm_mappings: pd.DataFrame, provenance: pd.DataFrame) -> _LinkArrays:
     """Resolve every spectrum-to-mapping link to integer codes with one pass per column.
 
-    This stage used to merge millions of links against millions of provenance rows on a
-    64-character digest and then group the result four times, building five object columns nobody
-    reads. Hashing the digest once into provenance row positions answers the same lookup and
-    leaves every later reduction an integer gather.
+    Links and provenance are both counted in millions, so nothing here joins or groups on the
+    64-character digest. Hashing each digest once into a provenance row position answers the same
+    lookup and leaves every later reduction an integer gather over one array per column.
 
     Returns one entry per link: group index, identity codes, and the origin and variant masks.
     """
@@ -852,309 +873,3 @@ def annotate_psm_locations(
     result["n_target_physical_loci"] = target_loci
     result["locus_ambiguous"] = result["n_primary_physical_loci"].gt(1)
     return result
-
-
-_ANNOTATED_ORIGINS = frozenset({"CDS", "IG"})
-PEPTIDE_CANDIDATE_COLUMNS = [
-    "peptide",
-    "n_spectra",
-    "max_score",
-    "mapped",
-    "accepted",
-    "origin",
-    "compatible_origins",
-    "precursor_origins",
-    "fragment_unresolved_origins",
-    "dark_precursor_exclusive",
-    "dark_fragment_exclusive",
-    "origin_ambiguous",
-]
-
-
-def _json_union(values: Iterable[object]) -> str:
-    """Union JSON category lists into one ordered JSON array.
-
-    Takes any iterable rather than a Series so callers can pass a plain list sliced out of a
-    column array; building a pandas object per peptide group is what made this stage slow.
-    """
-    union: set[str] = set()
-    for value in values:
-        if isinstance(value, str):
-            union.update(json.loads(value))
-    return ordered_origins_json(union)
-
-
-def peptide_candidates(psm_results: pd.DataFrame) -> pd.DataFrame:
-    """Build a peptide-level descriptive handoff from calibrated PSM results.
-
-    One row per distinct ``Sequence``, unioning every spectrum that reported that peptide.
-    Statistical confidence stays exclusively in the spectrum-level results.
-
-    Three origin columns describe where the peptide could come from, each a JSON array of
-    categories unioned over the peptide's spectra. ``compatible_origins`` lists every category the
-    peptide can be read from. ``precursor_origins`` lists the categories reached by candidates the
-    predictor's own resolved sequence supports. ``fragment_unresolved_origins`` lists the
-    categories reached through fragment-level routes, where residue order is not fully pinned
-    down. A category can appear in one route and not the other.
-
-    ``origin_ambiguous`` is the disjunction of two unrelated conditions, so it does not mean
-    "more than one origin". It is true when ``compatible_origins`` holds more than one category,
-    and also when ``precursor_origins`` and ``fragment_unresolved_origins`` differ. A peptide with
-    exactly one compatible origin is therefore flagged whenever the two evidence routes disagree,
-    including when only one route contributed anything and the other set is empty. Nothing in the
-    repository reads the column, so the two conditions are left fused rather than split into two
-    published columns nobody consumes.
-    """
-    # Pandas grouping cost 50 s on only 47k rows: every peptide built a group DataFrame, an
-    # `accepted` slice and six Series operations, and a pandas slice costs ~100-300 us of
-    # block-manager overhead whatever its length. Column arrays plus integer index groups do the
-    # same work without constructing a single intermediate pandas object.
-    sequences = psm_results["Sequence"].to_numpy(dtype=object)
-    scores = psm_results["Score"].to_numpy(dtype=float)
-    accepted_flags = psm_results["accepted"].to_numpy(dtype=bool)
-    target_flags = psm_results["has_target"].to_numpy(dtype=bool)
-    primary_origins = psm_results["primary_origin"].to_numpy(dtype=object)
-    compatible_column = psm_results["compatible_origins"].to_numpy(dtype=object)
-    precursor_column = psm_results["precursor_origins"].to_numpy(dtype=object)
-    fragment_column = psm_results["fragment_unresolved_origins"].to_numpy(dtype=object)
-    assert len(sequences) == len(psm_results)
-    assert len(scores) == len(psm_results)
-
-    # A dict preserves first-appearance order, matching `groupby(..., sort=False)`.
-    groups: dict[object, list[int]] = {}
-    for index, sequence in enumerate(sequences):
-        groups.setdefault(sequence, []).append(index)
-
-    rows: list[dict[str, object]] = []
-    for peptide, indexes in groups.items():
-        assert indexes
-        accepted_indexes = [index for index in indexes if accepted_flags[index]]
-        origins = [primary_origins[index] for index in accepted_indexes if not pd.isna(primary_origins[index])]
-        if not origins:
-            origins = [
-                primary_origins[index]
-                for index in indexes
-                if target_flags[index] and not pd.isna(primary_origins[index])
-            ]
-        origin = collapse_priority(origins) if origins else pd.NA
-        precursor_origins = _json_union(precursor_column[index] for index in indexes)
-        fragment_origins = _json_union(fragment_column[index] for index in indexes)
-        compatible_origins = _json_union(compatible_column[index] for index in indexes)
-        accepted_precursor = _json_union(precursor_column[index] for index in accepted_indexes)
-        accepted_fragment = _json_union(fragment_column[index] for index in accepted_indexes)
-        finite_scores = [scores[index] for index in indexes if scores[index] == scores[index]]
-        rows.append(
-            {
-                "peptide": peptide,
-                "n_spectra": len(indexes),
-                "max_score": max(finite_scores) if finite_scores else float("nan"),
-                "mapped": any(target_flags[index] for index in indexes),
-                "accepted": bool(accepted_indexes),
-                "origin": origin,
-                "compatible_origins": compatible_origins,
-                "precursor_origins": precursor_origins,
-                "fragment_unresolved_origins": fragment_origins,
-                "dark_precursor_exclusive": bool(accepted_precursor != "[]")
-                and set(json.loads(accepted_precursor)).isdisjoint(_ANNOTATED_ORIGINS),
-                "dark_fragment_exclusive": bool(accepted_fragment != "[]")
-                and set(json.loads(accepted_fragment)).isdisjoint(_ANNOTATED_ORIGINS),
-                # Two conditions in one flag: multi-origin, or evidence-route disagreement. Both
-                # arms are compared as ordered JSON text, so an empty route set differs from a
-                # populated one and flags a peptide with a single compatible origin.
-                "origin_ambiguous": len(json.loads(compatible_origins)) > 1 or precursor_origins != fragment_origins,
-            }
-        )
-    assert len(rows) == len(groups)
-    return pd.DataFrame(rows, columns=PEPTIDE_CANDIDATE_COLUMNS)
-
-
-MAPPING_SUMMARY_COLUMNS = ["metric", "count", "q_cutoff"]
-
-
-def mapping_summary(
-    psm_results: pd.DataFrame,
-    *,
-    raw_n: int,
-    rank0_n: int,
-    q_cutoff: float,
-) -> pd.DataFrame:
-    """Report spectrum-level mapping, competition, and FDR counts.
-
-    Error control is per spectrum. `accepted_peptides_after_fdr` and the other collapsed counts
-    are "distinct X among PSMs accepted at the PSM-level q_cutoff", not counts controlled at their
-    own unit. Collapsing inflates the realized rate by the spectra-per-peptide multiplicity,
-    published implicitly as `accepted_psms_after_fdr / accepted_peptides_after_fdr`; it measured
-    1.083 on the eight MPNST samples, so the peptide-level rate is 1.08% at a 1% PSM-level cutoff.
-    """
-    target = psm_results["has_target"]
-    valid_target = psm_results["competition_state"].eq("target") & psm_results["calibration_valid"]
-    accepted = psm_results["accepted"]
-    collisions = psm_results["competition_state"].eq("target_decoy_collision")
-    # "cross_pool_target" used to be matched here too, but it is not in COMPETITION_STATES and
-    # `build_competition_table` raises on any state outside that set, so that arm never fired.
-    cross_pool = psm_results["competition_state"].eq("cross_pool_decoy")
-    counts = {
-        "input_prediction_rows": raw_n,
-        "rank0_psms": rank0_n,
-        # Survivors of three screens, not the one the name gives: alphabet, length bounds, and
-        # composition entropy. The entropy screen is the recent addition the name predates.
-        "length_valid_psms": len(psm_results),
-        "mapped_psms_before_fdr": int(target.sum()),
-        "target_only_psms_before_fdr": int(psm_results["competition_state"].eq("target").sum()),
-        "decoy_only_psms_before_fdr": int(psm_results["competition_state"].eq("decoy").sum()),
-        "unmapped_psms": int(psm_results["competition_state"].eq("unmapped").sum()),
-        "target_decoy_collision_psms": int(collisions.sum()),
-        # Structurally zero today: the one surviving state needs an AIRR decoy and `ig.py` emits
-        # none. Kept published because `cross_pool_decoy` is a fail-closed refusal that must stay
-        # countable the moment AIRR decoys exist. Three reviewers have asked why this row is 0.
-        "cross_pool_no_call_psms": int(cross_pool.sum()),
-        "validly_calibrated_target_psms": int(valid_target.sum()),
-        "calibration_failed_psms": int(
-            (psm_results["competition_state"].isin(("target", "decoy")) & ~psm_results["calibration_valid"]).sum()
-        ),
-        "accepted_psms_after_fdr": int(accepted.sum()),
-        "length_valid_peptides": psm_results["Sequence"].nunique(),
-        "mapped_peptides_before_fdr": psm_results.loc[target, "Sequence"].nunique(),
-        "accepted_peptides_after_fdr": psm_results.loc[accepted, "Sequence"].nunique(),
-    }
-    return pd.DataFrame(
-        [(metric, int(count), q_cutoff) for metric, count in counts.items()],
-        columns=MAPPING_SUMMARY_COLUMNS,
-    )
-
-
-def mapping_location_summary(
-    psm_results: pd.DataFrame,
-    psm_mappings: pd.DataFrame,
-    provenance: pd.DataFrame,
-    q_cutoff: float,
-) -> pd.DataFrame:
-    """Report mapping, physical-locus, and spectrum-link multiplicities.
-
-    Parameters
-    ----------
-    psm_results : pandas.DataFrame
-        One-row-per-spectrum statistical results.
-    psm_mappings : pandas.DataFrame
-        Spectrum-to-target mapping links.
-    provenance : pandas.DataFrame
-        Complete target mapping provenance.
-    q_cutoff : float
-        Applied PSM Q-value threshold.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Mapping summary rows before and after PSM acceptance. Like `mapping_summary`, these are
-        collapsed counts over spectra accepted at the PSM-level cutoff, not counts controlled at
-        the mapping or locus unit. They inherit the PSM error rate only while fan-out is
-        independent of confidence, which measured true on the MPNST cohort (1.93 physical loci per
-        accepted PSM, flat across every confidence decile, Spearman rho 0.02 against Q). Candidate
-        generation that made low-confidence spectra fan out more would break that silently, so
-        re-measure the ratio whenever the searcher changes.
-    """
-    accepted_spectra = set(psm_results.loc[psm_results["accepted"], "spec_idx"])
-    accepted_links = psm_mappings.loc[psm_mappings["spec_idx"].isin(accepted_spectra)]
-    counts = {
-        "target_mappings_before_fdr": provenance["mapping_id"].nunique(),
-        "physical_loci_before_fdr": provenance["physical_locus_id"].nunique(),
-        "psm_mapping_links_before_fdr": len(psm_mappings),
-        "target_mappings_after_fdr": accepted_links["mapping_id"].nunique(),
-        "physical_loci_after_fdr": accepted_links["physical_locus_id"].nunique(),
-        "psm_mapping_links_after_fdr": len(accepted_links),
-    }
-    return pd.DataFrame(
-        [(metric, int(count), q_cutoff) for metric, count in counts.items()],
-        columns=MAPPING_SUMMARY_COLUMNS,
-    )
-
-
-CATEGORY_SPLIT_COLUMNS = [
-    "category",
-    "evidence",
-    "n_spectra",
-    "n_peptides",
-    "variant_dependent_spectra",
-    "variant_dependent_peptides",
-    "variant_compatible_spectra",
-    "variant_compatible_peptides",
-]
-
-
-def _category_evidence_rows(accepted: pd.DataFrame) -> pd.DataFrame:
-    """Expand accepted PSMs into one row per category they count under.
-
-    ``preferred`` keeps the single collapsed origin. ``compatible`` repeats the PSM under every
-    origin it has target evidence for, which is what ``compatible_origins`` already records.
-    """
-    preferred = accepted.assign(category=accepted["primary_origin"], evidence="preferred")
-    origins = accepted["compatible_origins"].map(
-        lambda value: json.loads(value) if isinstance(value, str) and value else []
-    )
-    widths = origins.map(len).to_numpy()
-    compatible = accepted.loc[accepted.index.repeat(widths)].assign(
-        category=[category for row in origins for category in row],
-        evidence="compatible",
-    )
-    return pd.concat([preferred, compatible], ignore_index=True)
-
-
-def category_public_personal(psm_results: pd.DataFrame) -> pd.DataFrame:
-    """Count accepted spectrum-level calls by origin and variant status, under two rules.
-
-    ``evidence == "preferred"`` is the collapsed origin the rest of the pipeline reports:
-    ``CATEGORY_PRIORITY`` is CDS-first, so a peptide with evidence at both a coding and a
-    non-coding locus is published as coding and its non-canonical locus never appears. That is the
-    right anchor for stratifying the FDR and the wrong one for discovery, because a peptide can be
-    genuinely translated from a uORF and also occur inside an unrelated protein.
-
-    ``evidence == "compatible"`` counts the same spectrum under every origin it has evidence for.
-    Those rows deliberately do not sum to the accepted total: one spectrum can contribute to
-    several categories, which is the fact the collapsed view hides. On the published MPNST cohort
-    the two views differ by 127 accepted peptides, 299 versus 426 with a non-coding locus.
-    """
-    accepted = psm_results.loc[psm_results["accepted"]].copy()
-    if accepted.empty:
-        return pd.DataFrame(columns=CATEGORY_SPLIT_COLUMNS)
-    expanded = _category_evidence_rows(accepted)
-    keys = ["category", "evidence"]
-    peptide_status = expanded.groupby([*keys, "Sequence"], sort=False).agg(
-        variant_dependent=("variant_dependent", "all"),
-        variant_compatible=("variant_compatible", "any"),
-    )
-    spectra = expanded.groupby(keys, sort=False).agg(
-        n_spectra=("spec_idx", "size"),
-        variant_dependent_spectra=("variant_dependent", "sum"),
-        variant_compatible_spectra=("variant_compatible", "sum"),
-    )
-    peptides = peptide_status.groupby(keys, sort=False).agg(
-        n_peptides=("variant_dependent", "size"),
-        variant_dependent_peptides=("variant_dependent", "sum"),
-        variant_compatible_peptides=("variant_compatible", "sum"),
-    )
-    result = spectra.join(peptides).reset_index()
-    return result[CATEGORY_SPLIT_COLUMNS].astype(
-        {column: int for column in CATEGORY_SPLIT_COLUMNS if column not in {"category", "evidence"}}
-    )
-
-
-def category_summary(
-    psm_results: pd.DataFrame,
-    psm_mappings: pd.DataFrame,
-    provenance: pd.DataFrame,
-) -> pd.DataFrame:
-    """Count accepted spectrum-to-mapping links by category and variant support."""
-    accepted_ids = set(psm_results.loc[psm_results["accepted"], "spec_idx"])
-    accepted_links = psm_mappings.loc[psm_mappings["spec_idx"].isin(accepted_ids)]
-    if accepted_links.empty:
-        return pd.DataFrame(columns=["category", "variant_supported", "count"])
-    # No `validate="many_to_one"`: it rescans all three million provenance mapping_ids for
-    # uniqueness on every call (12.9 s of this stage's 14.5 s) to join a few thousand accepted
-    # links. `add_mapping_ids` already raises on a duplicate mapping_id where the column is built,
-    # the one place the invariant can actually be violated.
-    rows = accepted_links.merge(
-        provenance[["mapping_id", "category", "variant_supported"]],
-        on="mapping_id",
-        how="left",
-    )
-    return rows.groupby(["category", "variant_supported"]).size().reset_index(name="count")

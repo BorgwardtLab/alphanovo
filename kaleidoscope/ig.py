@@ -12,8 +12,8 @@ import io
 import json
 import os
 import re
-from collections import Counter
-from collections.abc import Iterator, Mapping
+from collections import Counter, defaultdict
+from collections.abc import Mapping
 from dataclasses import dataclass
 from math import factorial
 from pathlib import Path
@@ -23,6 +23,7 @@ import ahocorasick
 import numpy as np
 import pandas as pd
 
+from alphanovo.utils.anchor_bag_matcher import iter_distinct_orderings
 from kaleidoscope.deliverables import (
     PROVENANCE_COLUMNS,
     REALIZATION_COLUMNS,
@@ -458,7 +459,11 @@ def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
         permutation_count = _unique_permutation_count(residue_counts)
         source_set = frozenset(sources)
         candidates = (
-            tuple(sequence for sequence in _distinct_permutations(residue_counts) if sequence not in source_set)
+            tuple(
+                sequence
+                for sequence in iter_distinct_orderings(Counter(dict(residue_counts)))
+                if sequence not in source_set
+            )
             if permutation_count <= 20_000
             else None
         )
@@ -475,31 +480,6 @@ def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
             )
         )
     return AirrNullPlan(source_sequences=source_sequences, compositions=tuple(compositions))
-
-
-def _distinct_permutations(residue_counts: tuple[tuple[str, int], ...]) -> Iterator[str]:
-    """Yield every distinct ordering of a residue multiset, in alphabetical order.
-
-    ``residue_counts`` MUST be sorted ascending by residue. This is a next-permutation walk, so it
-    only produces orderings at or after the one it is handed: ``(A,1),(C,1),(D,2)`` yields all 12,
-    but the same residues passed as ``(D,2),(C,1),(A,1)`` yield 1. Nothing reports the shortfall,
-    and the caller would then sample from a truncated candidate set skewed toward late orderings.
-    `build_airr_null_plan` builds the tuple with ``sorted(Counter(...).items())``.
-    """
-    values = [residue for residue, copies in residue_counts for _ in range(copies)]
-    assert values == sorted(values), "the multiset must arrive as its lexicographically smallest arrangement"
-    while True:
-        yield "".join(values)
-        pivot = len(values) - 2
-        while pivot >= 0 and values[pivot] >= values[pivot + 1]:
-            pivot -= 1
-        if pivot < 0:
-            return
-        successor = len(values) - 1
-        while values[successor] <= values[pivot]:
-            successor -= 1
-        values[pivot], values[successor] = values[successor], values[pivot]
-        values[pivot + 1 :] = reversed(values[pivot + 1 :])
 
 
 def _sample_null_composition(
@@ -595,12 +575,11 @@ def airr_null_realizations(
     if isinstance(min_len, bool) or not isinstance(min_len, int) or min_len < 1:
         raise ValueError("AIRR realized-sequence min_len must be a positive integer")
     sequences = airr_null_sequences(plan, replicate=replicate, seed=seed)
-    hits = [
-        hit
-        for hit in searcher.search(_airr_orf(sequence, is_decoy=True) for sequence in sequences)
+    rows = [
+        _realization_row(hit, is_decoy=True)
+        for hit in searcher.iter_search(_airr_orf(sequence, is_decoy=True) for sequence in sequences)
         if len(hit.resolved_seq) >= min_len
     ]
-    rows = [_realization_row(hit, is_decoy=True) for hit in hits]
     return cast_realization_schema(collapse_match_modes(pd.DataFrame(rows, columns=REALIZATION_COLUMNS)))
 
 
@@ -689,26 +668,32 @@ def map_airr_records(
         raise ValueError("AIRR realized-sequence min_len must be a positive integer")
     if not records:
         raise ValueError("AIRR assay contains no productive IGH/IGK/IGL rearrangements passing selection")
-    provenance_rows: list[dict[str, object]] = []
+    # One search and one realization row per distinct sequence: a sequence carried by several
+    # records used to emit the same realization row once per record and leave
+    # `collapse_match_modes` to throw the copies away.
+    positions_by_sequence: dict[str, list[int]] = defaultdict(list)
+    for position, record in enumerate(records):
+        positions_by_sequence[record.sequence].append(position)
+    # Provenance is per record, so rows are collected under the record's input position and
+    # concatenated in that order: the published row order follows the records, not the search.
+    rows_by_position: dict[int, list[dict[str, object]]] = defaultdict(list)
     realization_rows: list[dict[str, object]] = []
-    hits_by_sequence: dict[str, list[Hit]] = {}
-    for record in records:
-        if record.sequence not in hits_by_sequence:
-            hits_by_sequence[record.sequence] = [
-                hit
-                for hit in searcher.search([_airr_orf(record.sequence, is_decoy=False)])
-                if len(hit.resolved_seq) >= min_len
-            ]
-        for hit in hits_by_sequence[record.sequence]:
-            provenance_rows.append(
-                _provenance_row(
-                    hit,
-                    record,
-                    sample=sample,
-                    max_source_score=query_scores[(hit.pattern, hit.query_sequence)],
-                )
-            )
+    for sequence, positions in positions_by_sequence.items():
+        for hit in searcher.iter_search([_airr_orf(sequence, is_decoy=False)]):
+            if len(hit.resolved_seq) < min_len:
+                continue
             realization_rows.append(_realization_row(hit, is_decoy=False))
+            max_source_score = query_scores[(hit.pattern, hit.query_sequence)]
+            for position in positions:
+                rows_by_position[position].append(
+                    _provenance_row(
+                        hit,
+                        records[position],
+                        sample=sample,
+                        max_source_score=max_source_score,
+                    )
+                )
+    provenance_rows = [row for position in sorted(rows_by_position) for row in rows_by_position[position]]
 
     provenance = cast_provenance_schema(collapse_match_modes(pd.DataFrame(provenance_rows, columns=PROVENANCE_COLUMNS)))
     realizations = cast_realization_schema(

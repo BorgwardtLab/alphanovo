@@ -164,6 +164,7 @@ def _add_source(  # noqa: C901
     counts: Counter[str],
 ) -> None:
     label = _SOURCE_LABEL[source]
+    resolved_contigs: dict[str, str | None] = {}
     with path.open(encoding="utf-8") as handle:
         for line in handle:
             if line.startswith("#"):
@@ -177,7 +178,10 @@ def _add_source(  # noqa: C901
                 continue
             if source == _GERMLINE and not _germline_candidate_passes(fields, counts):
                 continue
-            chrom = _reference_chromosome(fields[0], reference)
+            raw_chrom = fields[0]
+            if raw_chrom not in resolved_contigs:
+                resolved_contigs[raw_chrom] = _reference_chromosome(raw_chrom, reference)
+            chrom = resolved_contigs[raw_chrom]
             if chrom is None:
                 counts[f"{label}_unknown_contig"] += 1
                 continue

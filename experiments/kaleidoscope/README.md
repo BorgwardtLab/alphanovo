@@ -41,15 +41,17 @@ Omit all variant options for reference-only mapping. A variant-enabled run requi
 `--variant-sample`; genotypes and phase are intentionally ignored, so nearby records branch
 independently to REF and ALT.
 
-The run snapshots every input, searches one sample with a local fork pool, and writes one complete
-result directory. It is deliberately not resumable; a failed sample is resubmitted, and a rerun
-deletes the previous result immediately before writing the new one.
+The run snapshots every input, searches one sample with a local fork pool, writes the result to a
+private sibling directory, and atomically publishes the complete result. Published directories are
+immutable: resubmit a failed sample at the same path, but give every completed rerun a new path.
 
 ### Input and search contracts
 
-- The prediction CSV and spectrum HDF must describe the same acquisition and provide the complete
-  rank-zero population. Duplicate identifiers, missing searchable spectra, non-finite scores, and
-  changed sources fail the run.
+- The prediction CSV, its sibling `.provenance.json` file, and spectrum HDF must describe the same
+  acquisition and complete rank-zero population. `scripts/inference.py` writes the provenance file,
+  binding the CSV to its checkpoint, score-generation configuration, source HDF, and generator
+  implementation. Missing provenance, duplicate identifiers, missing searchable spectra,
+  non-finite scores, and changed sources fail the run.
 - `sequence_with_bags` is authoritative when present. I/L is canonicalized globally; exact
   mass-equivalent substitutions and residue reorderings expand only bracketed bags. Resolved anchors
   never expand.
@@ -84,6 +86,10 @@ sbatch --array=1-N%4 \
 
 Override SLURM resources at submission rather than editing the launcher. Samples are independent and
 share no runtime state.
+
+
+Cohort calibration also compares prediction-generation identity. Runs produced by different
+checkpoint contents, score-generation settings, or inference implementations cannot be pooled.
 
 ## Statistical model
 
@@ -161,11 +167,13 @@ being read as a smaller result.
 ## Cohort origin attribution
 
 ```bash
-uv run python experiments/kaleidoscope/cohort_attribution.py \
+uv run kaleidoscope cohort-attribution \
   --results-root /path/to/results \
   --manifest /path/to/samples.tsv \
   --out-dir /path/to/cohort-attribution
 ```
+
+Repeat `--exclude-sample` to drop manifest rows from the cohort.
 
 Attribution validates each sample contract, recomputes AIRR statistics from raw target and null
 scores, and writes:
@@ -181,10 +189,17 @@ unavailable rather than reference-compatible.
 
 | concern | implementation |
 |---|---|
-| CLI, contracts, and publication | `kaleidoscope/cli.py`, `kaleidoscope/result_io.py` |
+| Typer adapters | `kaleidoscope/cli.py` |
+| Pipeline orchestration and stages | `kaleidoscope/pipeline.py` |
+| Run request, input identities, and RUN artifact constants | `kaleidoscope/run_contract.py` |
+| Embedded result contracts and atomic publication | `kaleidoscope/result_io.py` |
 | Competition and calibration | `kaleidoscope/competition.py`, `kaleidoscope/fdr.py` |
 | Genome, transcript, variant, and AIRR search | `kaleidoscope/search.py`, `kaleidoscope/variant_paths.py`, `kaleidoscope/ig.py` |
-| Cohort attribution | `experiments/kaleidoscope/cohort_attribution.py` |
+| Work-unit planning and parallel execution | `kaleidoscope/work_units.py`, `kaleidoscope/parallel.py` |
+| Provenance, mapping identities, and descriptive summaries | `kaleidoscope/deliverables.py`, `kaleidoscope/reporting.py` |
+| Completed-run and manifest validation | `kaleidoscope/cohort_validation.py` |
+| Cohort attribution | `kaleidoscope/cohort_attribution.py` |
+| Cohort recalibration | `kaleidoscope/cohort_fdr.py` |
 
 Focused executable specifications:
 

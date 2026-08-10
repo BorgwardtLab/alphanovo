@@ -43,35 +43,39 @@ are never silently dropped.
 """
 
 import hashlib
-import importlib.util
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from types import ModuleType
 
 import numpy as np
 import pandas as pd
 from loguru import logger
 
+import kaleidoscope.competition as competition_module
+import kaleidoscope.fdr as fdr_module
+import kaleidoscope.result_io as result_io_module
+from alphanovo.utils.prediction_provenance import canonical_json_digest
 from kaleidoscope.competition import CALIBRATION_RESULT_COLUMNS, PSM_RESULT_DTYPES
 from kaleidoscope.fdr import ecdf_fdr
+from kaleidoscope.prediction_validation import validate_prediction_generation_identity
 from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
-    contract_digest,
-    prepare_output_directory,
+    publish_output_directory,
     read_parquet_contract,
     validate_output_path,
     write_parquet,
 )
+from kaleidoscope.run_contract import artifact_identity, is_safe_sample_id
 
 COHORT_CONTRACT_KEY = "kaleidoscope.cohort_fdr_contract"
 COHORT_PSM_FILE = "cohort_psm_results.parquet"
 COHORT_SUMMARY_FILE = "cohort_summary.csv"
 COHORT_RESULT_FILES = (COHORT_PSM_FILE, COHORT_SUMMARY_FILE)
-_COHORT_IMPLEMENTATION_MODULES = (
-    "kaleidoscope.cohort_fdr",
-    "kaleidoscope.competition",
-    "kaleidoscope.fdr",
-    "kaleidoscope.result_io",
+_COHORT_IMPLEMENTATION_DEPENDENCIES: tuple[ModuleType, ...] = (
+    competition_module,
+    fdr_module,
+    result_io_module,
 )
 
 # The one acceptance predicate this pipeline publishes, quoted from the ``acceptance_rule`` key of
@@ -308,9 +312,10 @@ def load_cohort_rows(
     Pooling runs that were not searched the same way would be silently wrong, so every
     comparability requirement is a refusal rather than a guess: each directory must hold a
     ``psm_results.parquet``, the files must share one column-and-dtype schema, no sample may
-    appear twice, and every run must publish the same search configuration. Comparability is
-    judged on what the run contract already records -- its ``search``, ``search_implementation``
-    and ``statistical_control`` blocks, and the content hashes of the reference FASTA and GTF.
+    appear twice, and every run must publish the same search and prediction-generation
+    configuration. Comparability is judged on what the run contract records: its ``search``,
+    ``search_implementation``, ``statistical_control``, prediction checkpoint/configuration, and
+    the content hashes of the reference FASTA and GTF.
 
     Parameters
     ----------
@@ -408,36 +413,38 @@ def read_run_manifest(path: Path) -> list[Path]:
 
 
 def run_cohort_fdr(run_dirs: Sequence[Path], out_dir: Path, *, q_cutoff: float) -> Path:
-    """Calibrate a cohort and write its result directory.
+    """Calibrate a cohort and publish its immutable result directory.
 
     Parameters
     ----------
     run_dirs : Sequence[pathlib.Path]
         At least two completed ``kaleidoscope run`` output directories.
     out_dir : pathlib.Path
-        Cohort result directory. Any previous result there is replaced.
+        New cohort result directory.
     q_cutoff : float
         Inclusive cohort q-value threshold.
 
     Returns
     -------
     pathlib.Path
-        The written directory.
+        The published directory.
     """
     out = Path(out_dir)
-    # Validate before reading gigabytes of input, and again inside ``prepare_output_directory``
-    # immediately before the previous result is deleted.
-    out.parent.mkdir(parents=True, exist_ok=True)
     validate_output_path(out)
     calibration = calibrate_cohort(run_dirs, q_cutoff=q_cutoff)
-    staged = prepare_output_directory(out)
-    calibration.summary.to_csv(staged / COHORT_SUMMARY_FILE, index=False)
-    write_parquet(
-        calibration.psms,
-        staged / COHORT_PSM_FILE,
-        metadata_key=COHORT_CONTRACT_KEY,
-        contract=calibration.contract,
-    )
+    with publish_output_directory(out) as staged:
+        summary_path = staged / COHORT_SUMMARY_FILE
+        calibration.summary.to_csv(summary_path, index=False)
+        contract = {
+            **calibration.contract,
+            "csv_artifacts": {COHORT_SUMMARY_FILE: artifact_identity(summary_path)},
+        }
+        write_parquet(
+            calibration.psms,
+            staged / COHORT_PSM_FILE,
+            metadata_key=COHORT_CONTRACT_KEY,
+            contract=contract,
+        )
     cohort_row = calibration.summary.iloc[-1]
     logger.info(
         "cohort-calibrated {} samples: {} rows, {} accepted at cohort q <= {} ({} outside CDS), against "
@@ -448,29 +455,29 @@ def run_cohort_fdr(run_dirs: Sequence[Path], out_dir: Path, *, q_cutoff: float) 
         q_cutoff,
         int(cohort_row["cohort_accepted_non_cds"]),
         int(cohort_row["sample_accepted"]),
-        staged,
+        out,
     )
-    return staged
+    return out
 
 
 def _sha256_file(path: Path) -> str:
     """Return the SHA-256 digest of a file."""
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _cohort_implementation_identity() -> dict[str, object]:
     """Identify the loaded cohort-calibration code and every direct calibration dependency."""
+    sources = [("kaleidoscope.cohort_fdr", Path(__file__))]
+    for module in _COHORT_IMPLEMENTATION_DEPENDENCIES:
+        if module.__file__ is None:
+            raise RuntimeError(f"cohort calibration module has no source file: {module.__name__}")
+        sources.append((module.__name__, Path(module.__file__)))
+    sources.sort(key=lambda item: item[0])
+
     digest = hashlib.sha256()
     modules: dict[str, dict[str, str]] = {}
-    for module_name in _COHORT_IMPLEMENTATION_MODULES:
-        spec = importlib.util.find_spec(module_name)
-        if spec is None or spec.origin is None:
-            raise RuntimeError(f"cannot locate cohort calibration module: {module_name}")
-        path = Path(spec.origin)
+    for module_name, path in sources:
         source = path.read_bytes()
         source_sha256 = hashlib.sha256(source).hexdigest()
         modules[module_name] = {"path": str(path.resolve()), "sha256": source_sha256}
@@ -486,7 +493,7 @@ def _result_identity(path: Path, contract: Mapping[str, object]) -> dict[str, ob
     return {
         "path": str(path.resolve()),
         "sha256": _sha256_file(path),
-        "run_contract_sha256": contract_digest(contract),
+        "run_contract_sha256": canonical_json_digest(contract),
     }
 
 
@@ -511,8 +518,9 @@ def _load_run(run_dir: Path) -> _Run:
         raise ValueError(f"run directory holds no psm_results.parquet: {run_dir}")
     contract = read_parquet_contract(path, metadata_key=RUN_CONTRACT_KEY)
     sample = contract.get("sample")
-    if not isinstance(sample, str) or not sample:
-        raise ValueError(f"run contract carries no sample identity: {path}")
+    if not is_safe_sample_id(sample):
+        raise ValueError(f"run contract carries no publishable sample identity: {sample!r} in {path}")
+    assert isinstance(sample, str)
     table = pd.read_parquet(path)
     schema = tuple((str(name), str(dtype)) for name, dtype in table.dtypes.items())
     published_samples = set(table["sample"].unique()) if "sample" in table.columns else set()
@@ -526,6 +534,54 @@ def _load_run(run_dir: Path) -> _Run:
     return _Run(sample, rows, schema, identity, q_cutoff, _result_identity(path, contract))
 
 
+def _statistical_control_identity(sample: str, value: object) -> tuple[dict[str, object], float]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{sample}: run contract statistical_control is not an object")
+    if value.get("acceptance_rule") != ACCEPTANCE_RULE:
+        raise ValueError(
+            f"{sample}: run was published under acceptance rule "
+            f"{value.get('acceptance_rule')!r}, not {ACCEPTANCE_RULE!r}"
+        )
+    # An incomplete score population has no valid q-values and contributes decoys drawn from an
+    # unknown fraction of the spectra.
+    if value.get("score_population_complete") is not True:
+        raise ValueError(f"{sample}: run was published from an incomplete score population")
+    q_cutoff = value.get("q_cutoff")
+    if isinstance(q_cutoff, bool) or not isinstance(q_cutoff, (int, float)) or not 0 <= q_cutoff <= 1:
+        raise ValueError(f"{sample}: run contract q_cutoff is not a probability: {q_cutoff!r}")
+    return dict(value), float(q_cutoff)
+
+
+def _reference_identity(sample: str, inputs: Mapping[str, object]) -> dict[str, str]:
+    reference: dict[str, str] = {}
+    for name in ("ref_fasta", "gtf"):
+        identity = inputs.get(name)
+        digest = identity.get("sha256") if isinstance(identity, Mapping) else None
+        if not isinstance(digest, str):
+            raise TypeError(f"{sample}: run contract records no content hash for {name}")
+        reference[name] = digest
+    return reference
+
+
+def _prediction_generation_identity(sample: str, value: object) -> dict[str, object]:
+    if not isinstance(value, Mapping):
+        raise TypeError(f"{sample}: run contract records no prediction identity")
+    try:
+        generation = validate_prediction_generation_identity(value.get("generation"))
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"{sample}: run contract has an invalid prediction-generation identity") from error
+    checkpoint = generation["checkpoint"]
+    manifest = generation["generation_implementation_manifest"]
+    assert isinstance(checkpoint, Mapping)
+    assert isinstance(manifest, Mapping)
+    return {
+        "checkpoint_sha256": checkpoint["sha256"],
+        "score_generation_config": generation["score_generation_config"],
+        "score_generation_config_sha256": generation["score_generation_config_sha256"],
+        "implementation_sha256": manifest["sha256"],
+    }
+
+
 def _search_identity(sample: str, contract: Mapping[str, object]) -> tuple[dict[str, object], float]:
     """Extract what the run contract already records about how the search was configured.
 
@@ -537,36 +593,17 @@ def _search_identity(sample: str, contract: Mapping[str, object]) -> tuple[dict[
     missing = {"search", "search_implementation", "statistical_control", "inputs"} - set(contract)
     if missing:
         raise ValueError(f"{sample}: run contract is missing {sorted(missing)}")
-    statistical_control = contract["statistical_control"]
-    if not isinstance(statistical_control, Mapping):
-        raise TypeError(f"{sample}: run contract statistical_control is not an object")
-    if statistical_control.get("acceptance_rule") != ACCEPTANCE_RULE:
-        raise ValueError(
-            f"{sample}: run was published under acceptance rule "
-            f"{statistical_control.get('acceptance_rule')!r}, not {ACCEPTANCE_RULE!r}"
-        )
-    # A run published from an incomplete score population has no q-values at all, so pooling it
-    # would contribute decoys drawn from an unknown fraction of the spectra.
-    if statistical_control.get("score_population_complete") is not True:
-        raise ValueError(f"{sample}: run was published from an incomplete score population")
-    q_cutoff = statistical_control.get("q_cutoff")
-    if isinstance(q_cutoff, bool) or not isinstance(q_cutoff, (int, float)) or not 0 <= q_cutoff <= 1:
-        raise ValueError(f"{sample}: run contract q_cutoff is not a probability: {q_cutoff!r}")
+    statistical_control, q_cutoff = _statistical_control_identity(sample, contract["statistical_control"])
     inputs = contract["inputs"]
     if not isinstance(inputs, Mapping):
         raise TypeError(f"{sample}: run contract inputs is not an object")
-    reference = {}
-    for name in ("ref_fasta", "gtf"):
-        identity = inputs.get(name)
-        if not isinstance(identity, Mapping) or not isinstance(identity.get("sha256"), str):
-            raise TypeError(f"{sample}: run contract records no content hash for {name}")
-        reference[name] = identity["sha256"]
     return {
         "search": contract["search"],
         "search_implementation": contract["search_implementation"],
-        "statistical_control": dict(statistical_control),
-        "reference": reference,
-    }, float(q_cutoff)
+        "statistical_control": statistical_control,
+        "reference": _reference_identity(sample, inputs),
+        "prediction_generation": _prediction_generation_identity(sample, inputs.get("predictions")),
+    }, q_cutoff
 
 
 def _summarize(pooled: pd.DataFrame, run_paths: Mapping[str, Path]) -> pd.DataFrame:

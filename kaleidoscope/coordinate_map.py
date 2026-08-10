@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from typing import NamedTuple, Protocol
 
-from kaleidoscope.variants import SmallVariant
+from kaleidoscope.variants import SmallVariant, variant_sort_key
 
 
 class RefPos(NamedTuple):
@@ -261,20 +261,21 @@ def build_personalized_chromosome(  # noqa: C901, PLR0915  (one cohesive left-to
             seq_parts.append(ref_seq[ref_start : ref_start + length])
             p += length
 
-    # Insertions (REF="") sort before substitutions and deletions at the same pos: a zero-width
-    # insertion span does not overlap an adjacent SNV's span, so it must be applied, not skipped by
-    # the `v.pos < r` rule. Among the rest, longest REF first keeps genuine overlaps deterministic.
-    # `_variant_sort_key` in variant_paths.py mirrors this key. Both tracks must agree on which
-    # variant wins an overlap or one cluster gives different peptides on each axis. Change both.
-    for v in sorted(variants, key=lambda x: (x.pos, 0 if x.ref == "" else 1, -len(x.ref), x.event_id)):
+    # Insertions sort before substitutions and deletions at the same position, then longer REF
+    # spans win genuine overlaps deterministically. Variant path enumeration uses the same key.
+    selected_insertion_position: int | None = None
+    for v in sorted(variants, key=variant_sort_key):
         if v.pos < r:
             continue  # REF span overlaps an already-applied variant
         emit_match(v.pos - r, r)
         r = v.pos
         if v.ref == "" and v.alt:  # insertion before reference base r
+            if selected_insertion_position == v.pos:
+                continue
             blocks.append(Block(p, len(v.alt), chrom, v.pos, "ins", v.event_id, tuple(pending_deletions)))
             seq_parts.append(v.alt)
             p += len(v.alt)
+            selected_insertion_position = v.pos
         elif v.alt == "" and v.ref:  # deletion; defer its id to the first surviving downstream base
             pending_deletions.append((v.event_id, v.pos, v.pos + len(v.ref)))
             r += len(v.ref)

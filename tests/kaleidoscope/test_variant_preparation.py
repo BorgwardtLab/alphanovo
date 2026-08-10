@@ -2,6 +2,7 @@ from collections import Counter
 
 import pytest
 
+import kaleidoscope.variant_preparation as preparation_module
 from kaleidoscope.variant_preparation import (
     _germline_candidate_passes,
     _validate_source,
@@ -31,6 +32,33 @@ def _prepare(
             "germline_candidate_vcf": ({"sha256": "b" * 64} if germline is not None else None),
         },
     )
+
+
+def test_contig_alias_resolution_is_memoized_per_raw_vcf_name(tmp_path, monkeypatch):
+    source = tmp_path / "sample-a.somatic.vcf"
+    source.write_text(
+        "##fileformat=VCFv4.2\n"
+        "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n"
+        "chr1\t2\t.\tC\tT\t.\tPASS\t.\n"
+        "chr1\t3\t.\tG\tA\t.\tPASS\t.\n"
+    )
+    resolved: list[str] = []
+    original = preparation_module._reference_chromosome
+
+    def resolving_once(chrom, reference):
+        resolved.append(chrom)
+        return original(chrom, reference)
+
+    monkeypatch.setattr(preparation_module, "_reference_chromosome", resolving_once)
+    preparation_module._add_source(
+        source,
+        preparation_module._SOMATIC,
+        {"1": "ACGT"},
+        {},
+        Counter(),
+    )
+
+    assert resolved == ["chr1"]
 
 
 def test_builds_reference_validated_combined_pass_vcf(tmp_path):

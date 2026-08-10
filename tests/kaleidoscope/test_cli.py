@@ -1,4 +1,5 @@
 import hashlib
+import json
 import math
 import os
 import re
@@ -12,25 +13,37 @@ import pyarrow.parquet as pq
 import pytest
 from typer.testing import CliRunner
 
-import kaleidoscope.cli as cli_module
-from kaleidoscope.cli import (
-    app,
-    run_pipeline,
-    search_inputs,
-    validate_output_path,
+import kaleidoscope.pipeline as pipeline_module
+from alphanovo.utils.prediction_provenance import (
+    PREDICTION_PROVENANCE_SCHEMA,
+    canonical_json_digest,
+    prediction_provenance_path,
 )
-from kaleidoscope.cli import (
-    load_psms as _load_psms,
-)
+from kaleidoscope.cli import app
 from kaleidoscope.competition import AIRR_NULL_SCORE_DTYPES
 from kaleidoscope.fdr import NULL_TAIL_ALPHA
+from kaleidoscope.pipeline import LoadedPsms, run_pipeline, search_inputs
+from kaleidoscope.pipeline import (
+    load_psms as _load_psms,
+)
 from kaleidoscope.result_io import (
     RUN_CONTRACT_KEY,
     read_parquet_contract,
+    validate_output_path,
+)
+from kaleidoscope.run_contract import (
+    RUN_CSV_FILES,
+    RUN_PARQUET_FILES,
+    content_file_snapshot,
+    is_safe_sample_id,
 )
 from kaleidoscope.translate import CODON_TABLE
 
 DATA = Path(__file__).parent / "test_data"
+
+# The deterministic inference implementation manifest a certified prediction CSV must carry: one
+# entry per source file, sorted and unique by repo-relative POSIX path, digested as a whole.
+IMPLEMENTATION_FILES = [{"path": "scripts/inference.py", "sha256": "2" * 64, "size": 4096}]
 
 
 def _reference_for(tmp_path: Path, amino_acids: str) -> Path:
@@ -39,6 +52,49 @@ def _reference_for(tmp_path: Path, amino_acids: str) -> Path:
     coding_sequence = "".join(codons[amino_acid] for amino_acid in amino_acids) + "TAA"
     path.write_text(">1\n" + coding_sequence.ljust(60, "N") + "\n")
     return path
+
+
+def _file_identity(path: Path, *, sha256: str | None = None) -> dict[str, object]:
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "sha256": sha256 or hashlib.sha256(path.read_bytes()).hexdigest(),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _write_test_prediction_provenance(
+    predictions: Path,
+    spectrum_hdf: Path,
+    *,
+    checkpoint_sha256: str = "1" * 64,
+    score_config: dict[str, object] | None = None,
+) -> Path:
+    score_config = score_config or {"model": {"name": "test"}, "inference": {"prediction_method": "greedy"}}
+    encoded_config = json.dumps(score_config, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    payload = {
+        "schema": PREDICTION_PROVENANCE_SCHEMA,
+        "prediction_csv": _file_identity(predictions),
+        "checkpoint": _file_identity(predictions, sha256=checkpoint_sha256),
+        "resolved_config": score_config,
+        "score_generation_config": score_config,
+        "score_generation_config_sha256": hashlib.sha256(encoded_config).hexdigest(),
+        "source_inputs": [_file_identity(spectrum_hdf)],
+        "generation_implementation_manifest": {
+            "sha256": canonical_json_digest(IMPLEMENTATION_FILES),
+            "files": IMPLEMENTATION_FILES,
+        },
+    }
+    provenance_path = prediction_provenance_path(predictions)
+    provenance_path.write_text(json.dumps(payload, sort_keys=True, separators=(",", ":")) + "\n")
+    return provenance_path
+
+
+def _toy_prediction_inputs(tmp_path: Path) -> tuple[Path, Path]:
+    predictions = tmp_path / "toy_predictions.csv"
+    predictions.write_bytes((DATA / "toy_predictions.csv").read_bytes())
+    return predictions, _spectrum_hdf_for(predictions)
 
 
 def _spectrum_hdf_for(
@@ -59,7 +115,19 @@ def _spectrum_hdf_for(
     with h5py.File(path, "w") as handle:
         precursor = handle.create_group("library/precursor_df")
         precursor.create_dataset("spec_idx", data=np.asarray(spec_idx, dtype=np.int64))
+    _write_test_prediction_provenance(predictions, path)
     return path
+
+
+def _add_test_split_derivation(predictions: Path, rank: int) -> None:
+    provenance_path = prediction_provenance_path(predictions)
+    provenance = json.loads(provenance_path.read_text())
+    provenance["derivation"] = {
+        "source_prediction_csv": _file_identity(predictions),
+        "source_beam_rank": rank,
+        "split_implementation": _file_identity(predictions, sha256="3" * 64),
+    }
+    provenance_path.write_text(json.dumps(provenance, sort_keys=True, separators=(",", ":")) + "\n")
 
 
 def load_psms(
@@ -67,7 +135,7 @@ def load_psms(
     min_len: int,
     max_len: int,
     spectrum_hdf: str | None = None,
-) -> pd.DataFrame:
+) -> LoadedPsms:
     predictions = Path(path)
     paired_hdf = Path(spectrum_hdf) if spectrum_hdf is not None else _spectrum_hdf_for(predictions)
     return _load_psms(path, min_len, max_len, str(paired_hdf))
@@ -82,14 +150,108 @@ def test_load_psms_selects_rank_zero_and_preserves_raw_scores(tmp_path):
         "3,0,LMNPQRSTV,-0.2,true\n"
     )
 
-    psms = load_psms(str(predictions), min_len=9, max_len=40)
+    loaded = load_psms(str(predictions), min_len=9, max_len=40)
 
-    assert psms["spec_idx"].tolist() == [2, 3]
-    assert psms["Score"].tolist() == [1.4, -0.2]
-    assert psms.attrs["raw_prediction_rows"] == 3
-    assert psms.attrs["rank0_psms"] == 2
-    assert psms.attrs["score_population_complete"] is True
-    assert psms.attrs["prediction_integrity"]["completion_verified"] is True
+    assert loaded.psms["spec_idx"].tolist() == [2, 3]
+    assert loaded.psms["Score"].tolist() == [1.4, -0.2]
+    assert loaded.raw_prediction_rows == 3
+    assert loaded.rank0_psms == 2
+    assert loaded.score_population_complete is True
+    assert loaded.prediction_integrity["completion_verified"] is True
+    assert loaded.prediction_identity["generation"]["checkpoint"]["sha256"] == "1" * 64
+    assert loaded.prediction_identity["generation"]["generation_implementation_manifest"] == {
+        "sha256": canonical_json_digest(IMPLEMENTATION_FILES),
+        "files": IMPLEMENTATION_FILES,
+    }
+
+
+def test_load_psms_accepts_a_split_prediction_with_matching_source_rank(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text(
+        "spec_idx,beam_rank,source_beam_rank,peptide_prediction_detokenized_unmodified,score\n0,0,4,ACDEFGHIK,0.9\n"
+    )
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+    _add_test_split_derivation(predictions, 4)
+
+    loaded = _load_psms(str(predictions), min_len=9, max_len=40, spectrum_hdf=str(spectrum_hdf))
+
+    assert loaded.prediction_identity["generation"]["derivation"]["source_beam_rank"] == 4
+
+
+def test_load_psms_rejects_a_split_prediction_with_mismatched_source_rank(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text(
+        "spec_idx,beam_rank,source_beam_rank,peptide_prediction_detokenized_unmodified,score\n0,0,4,ACDEFGHIK,0.9\n"
+    )
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+    _add_test_split_derivation(predictions, 3)
+
+    with pytest.raises(ValueError, match="source_beam_rank does not match"):
+        _load_psms(str(predictions), min_len=9, max_len=40, spectrum_hdf=str(spectrum_hdf))
+
+
+def test_load_psms_requires_prediction_generation_provenance(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text("spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score\n0,0,ACDEFGHIK,0.9\n")
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+    prediction_provenance_path(predictions).unlink()
+
+    with pytest.raises(ValueError, match="requires provenance file"):
+        _load_psms(str(predictions), min_len=9, max_len=40, spectrum_hdf=str(spectrum_hdf))
+
+
+def test_load_psms_rejects_changed_score_generation_config(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text("spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score\n0,0,ACDEFGHIK,0.9\n")
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+    provenance_path = prediction_provenance_path(predictions)
+    provenance = json.loads(provenance_path.read_text())
+    provenance["score_generation_config"]["model"]["name"] = "changed"
+    provenance_path.write_text(json.dumps(provenance))
+
+    with pytest.raises(ValueError, match="config digest"):
+        _load_psms(str(predictions), min_len=9, max_len=40, spectrum_hdf=str(spectrum_hdf))
+
+
+def test_load_psms_rejects_a_truncated_checkpoint_identity(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text("spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score\n0,0,ACDEFGHIK,0.9\n")
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+    provenance_path = prediction_provenance_path(predictions)
+    provenance = json.loads(provenance_path.read_text())
+    provenance["checkpoint"] = {"sha256": "1" * 64}
+    provenance_path.write_text(json.dumps(provenance))
+
+    with pytest.raises(TypeError, match="checkpoint identity"):
+        _load_psms(str(predictions), min_len=9, max_len=40, spectrum_hdf=str(spectrum_hdf))
+
+
+def test_load_psms_rejects_a_singular_generation_implementation(tmp_path):
+    """A provenance file predating the manifest names one file and cannot bind the rest."""
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text("spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score\n0,0,ACDEFGHIK,0.9\n")
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+    provenance_path = prediction_provenance_path(predictions)
+    provenance = json.loads(provenance_path.read_text())
+    del provenance["generation_implementation_manifest"]
+    provenance["generation_implementation"] = _file_identity(predictions, sha256="2" * 64)
+    provenance_path.write_text(json.dumps(provenance))
+
+    with pytest.raises(ValueError, match="removed singular implementation identity"):
+        _load_psms(str(predictions), min_len=9, max_len=40, spectrum_hdf=str(spectrum_hdf))
+
+
+def test_load_psms_rejects_provenance_without_an_implementation_manifest(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text("spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score\n0,0,ACDEFGHIK,0.9\n")
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+    provenance_path = prediction_provenance_path(predictions)
+    provenance = json.loads(provenance_path.read_text())
+    del provenance["generation_implementation_manifest"]
+    provenance_path.write_text(json.dumps(provenance))
+
+    with pytest.raises(TypeError, match="implementation manifest must contain exactly sha256 and files"):
+        _load_psms(str(predictions), min_len=9, max_len=40, spectrum_hdf=str(spectrum_hdf))
 
 
 def test_load_psms_honours_a_declared_incomplete_score_population(tmp_path):
@@ -100,12 +262,12 @@ def test_load_psms_honours_a_declared_incomplete_score_population(tmp_path):
         "3,0,LMNPQRSTV,-0.2,false\n"
     )
 
-    psms = load_psms(str(predictions), min_len=9, max_len=40)
+    loaded = load_psms(str(predictions), min_len=9, max_len=40)
 
     # The HDF certification still passes: the CSV covers every measured spectrum. One row declaring
     # its own population incomplete is a veto on top of that, and it costs the run every Q-value.
-    assert psms.attrs["prediction_integrity"]["completion_verified"] is True
-    assert psms.attrs["score_population_complete"] is False
+    assert loaded.prediction_integrity["completion_verified"] is True
+    assert loaded.score_population_complete is False
 
 
 def test_load_psms_rejects_a_non_boolean_completeness_marker(tmp_path):
@@ -175,7 +337,7 @@ def test_load_psms_binds_rows_and_digest_to_one_file_snapshot(tmp_path, monkeypa
         "0,0,ACDEFGHIK,0.1,true\n"
     )
     original_digest = hashlib.sha256(predictions.read_bytes()).hexdigest()
-    original_reader = cli_module._read_prediction_rows
+    original_reader = pipeline_module._read_prediction_rows
 
     def replace_after_read(source):
         raw = original_reader(source)
@@ -187,13 +349,13 @@ def test_load_psms_binds_rows_and_digest_to_one_file_snapshot(tmp_path, monkeypa
         replacement.replace(predictions)
         return raw
 
-    monkeypatch.setattr(cli_module, "_read_prediction_rows", replace_after_read)
-    psms = load_psms(str(predictions), min_len=9, max_len=40)
+    monkeypatch.setattr(pipeline_module, "_read_prediction_rows", replace_after_read)
+    loaded = load_psms(str(predictions), min_len=9, max_len=40)
 
-    assert psms["Score"].tolist() == [0.1]
-    assert psms.attrs["prediction_identity"]["path"] == str(predictions.resolve())
-    assert psms.attrs["prediction_identity"]["sha256"] == original_digest
-    assert psms.attrs["score_population_complete"] is True
+    assert loaded.psms["Score"].tolist() == [0.1]
+    assert loaded.prediction_identity["path"] == str(predictions.resolve())
+    assert loaded.prediction_identity["sha256"] == original_digest
+    assert loaded.score_population_complete is True
 
 
 def test_content_snapshot_binds_same_size_atomic_replacement_to_open_inode(tmp_path):
@@ -201,7 +363,7 @@ def test_content_snapshot_binds_same_size_atomic_replacement_to_open_inode(tmp_p
     source.write_text(">1\nAAAA\n")
     source_stat = source.stat()
 
-    with cli_module.content_file_snapshot(source) as (parser_path, identity):
+    with content_file_snapshot(source) as (parser_path, identity):
         replacement = tmp_path / "replacement.fa"
         replacement.write_text(">1\nTTTT\n")
         os.utime(replacement, ns=(source_stat.st_atime_ns, source_stat.st_mtime_ns))
@@ -230,10 +392,10 @@ def test_load_psms_excludes_unsupported_peptide_residues(tmp_path):
         "spec_idx,peptide_prediction_detokenized_unmodified,score\n0,ACDEFGHIX,0.9\n1,ACDEFGHIK,0.8\n"
     )
 
-    psms = load_psms(str(predictions), min_len=9, max_len=40)
+    loaded = load_psms(str(predictions), min_len=9, max_len=40)
 
-    assert psms["spec_idx"].tolist() == [1]
-    assert psms.attrs["unsupported_sequence_psms"] == 1
+    assert loaded.psms["spec_idx"].tolist() == [1]
+    assert loaded.unsupported_sequence_psms == 1
 
 
 def test_load_psms_excludes_unsupported_rows_before_modified_sequence_parsing(tmp_path):
@@ -245,13 +407,13 @@ def test_load_psms_excludes_unsupported_rows_before_modified_sequence_parsing(tm
         "1,ACDEFGHIK,ACDEFGHIK,0.8\n"
     )
 
-    psms = load_psms(str(predictions), min_len=9, max_len=40)
+    loaded = load_psms(str(predictions), min_len=9, max_len=40)
 
-    assert psms["spec_idx"].tolist() == [1]
-    assert psms.attrs["unsupported_sequence_psms"] == 1
+    assert loaded.psms["spec_idx"].tolist() == [1]
+    assert loaded.unsupported_sequence_psms == 1
 
 
-def test_load_psms_aggregates_modified_residue_protections_per_query(tmp_path):
+def test_load_psms_preserves_modified_residue_protections_per_spectrum(tmp_path):
     predictions = tmp_path / "predictions.csv"
     predictions.write_text(
         "spec_idx,peptide_prediction_detokenized_unmodified,"
@@ -260,12 +422,11 @@ def test_load_psms_aggregates_modified_residue_protections_per_query(tmp_path):
         "1,ACMSAAAAA,AC[Oxidation@M]SAAAAA,[ACMS]AAAAA,0.8\n"
     )
 
-    psms = load_psms(str(predictions), min_len=9, max_len=40)
-    queries, _scores, _fragments, protected_residues = search_inputs(psms)
+    loaded = load_psms(str(predictions), min_len=9, max_len=40)
+    queries, _scores, _fragments = search_inputs(loaded.psms)
 
-    assert psms["ProtectedResidues"].tolist() == [("C",), ("M",)]
+    assert loaded.psms["ProtectedResidues"].tolist() == [("C",), ("M",)]
     assert queries == {"[ACMS]AAAAA": ("ACMSAAAAA",)}
-    assert protected_residues == {("[ACMS]AAAAA", "ACMSAAAAA"): frozenset({"C", "M"})}
 
 
 def test_load_psms_validates_modified_sequence_after_il_normalization(tmp_path):
@@ -276,10 +437,10 @@ def test_load_psms_validates_modified_sequence_after_il_normalization(tmp_path):
         "0,ACDEIFGHK,ACDE[Oxidation@L]FGHK,0.9\n"
     )
 
-    psms = load_psms(str(predictions), min_len=9, max_len=40)
+    loaded = load_psms(str(predictions), min_len=9, max_len=40)
 
-    assert psms.loc[0, "Sequence"] == "ACDEIFGHK"
-    assert psms.loc[0, "ProtectedResidues"] == ("I",)
+    assert loaded.psms.loc[0, "Sequence"] == "ACDEIFGHK"
+    assert loaded.psms.loc[0, "ProtectedResidues"] == ("I",)
 
 
 @pytest.mark.parametrize(
@@ -347,8 +508,37 @@ def test_run_subcommand_exposes_only_q_based_acceptance():
     assert {"--manta-vcf", "--mutect2-vcf", "--variant-preparation", "--min-score"}.isdisjoint(options)
 
 
-def test_cli_exposes_the_run_and_cohort_commands():
-    assert [command.name for command in app.registered_commands] == ["run", "cohort-fdr"]
+def test_cli_exposes_exactly_the_three_published_commands():
+    assert [command.name for command in app.registered_commands] == ["run", "cohort-fdr", "cohort-attribution"]
+
+
+@pytest.mark.parametrize(
+    "sample",
+    ["", " ", "sample a", "a/b", "/a", ".", "..", "=cmd", "+cmd", "-cmd", "@cmd", "tab\tsample", "bell\x07"],
+)
+def test_unsafe_sample_labels_are_refused(sample):
+    assert not is_safe_sample_id(sample)
+
+
+@pytest.mark.parametrize("sample", ["sample-a", "sample_a", "20260301_OA3_Plasma_Ind10_A10", "C7"])
+def test_publishable_sample_labels_are_accepted(sample):
+    assert is_safe_sample_id(sample)
+
+
+def test_run_pipeline_refuses_an_unsafe_sample_label_before_touching_inputs(tmp_path):
+    out = tmp_path / "out"
+
+    with pytest.raises(ValueError, match="sample must carry no whitespace"):
+        run_pipeline(
+            predictions="missing-predictions.csv",
+            spectrum_hdf="missing-spectra.hdf",
+            ref_fasta="missing-reference.fasta",
+            gtf="missing.gtf",
+            out_dir=str(out),
+            sample="=SUM(A1:A9)",
+        )
+
+    assert not out.exists()
 
 
 def test_slurm_launcher_maps_eight_column_manifest_to_run_arguments(tmp_path):
@@ -428,9 +618,9 @@ def test_run_pipeline_prepares_small_variants_internally(tmp_path):
         "##fileformat=VCFv4.2\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n1\t4\tsomatic-1\tG\tA\t.\tPASS\t.\n"
     )
 
-    spectrum_hdf = _spectrum_hdf_for(DATA / "toy_predictions.csv", root=tmp_path)
+    predictions, spectrum_hdf = _toy_prediction_inputs(tmp_path)
     out = run_pipeline(
-        predictions=str(DATA / "toy_predictions.csv"),
+        predictions=str(predictions),
         spectrum_hdf=str(spectrum_hdf),
         ref_fasta=str(_reference_for(tmp_path, "MACKDEFGHIK")),
         gtf=str(DATA / "toy_features.gtf"),
@@ -463,6 +653,21 @@ def test_run_pipeline_rejects_invalid_genomic_length_bounds(min_len, max_len):
         )
 
 
+@pytest.mark.parametrize("variant_sample", [None, "", "   "])
+def test_run_pipeline_requires_explicit_variant_sample_identity(tmp_path, variant_sample):
+    with pytest.raises(ValueError, match="non-empty variant_sample"):
+        run_pipeline(
+            predictions="predictions.csv",
+            spectrum_hdf="spectra.hdf",
+            ref_fasta="reference.fa",
+            gtf="features.gtf",
+            out_dir=str(tmp_path / "out"),
+            sample="sample",
+            somatic_vcf="somatic.vcf",
+            variant_sample=variant_sample,
+        )
+
+
 def _assert_statistical_control(control: dict) -> None:
     """Check the published statistical-control contract."""
     assert control["reported_score"] == "raw AlphaNovo score"
@@ -486,9 +691,9 @@ def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
     ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
     vcf = None
 
-    spectrum_hdf = _spectrum_hdf_for(DATA / "toy_predictions.csv", root=tmp_path)
+    predictions, spectrum_hdf = _toy_prediction_inputs(tmp_path)
     out = run_pipeline(
-        predictions=str(DATA / "toy_predictions.csv"),
+        predictions=str(predictions),
         spectrum_hdf=str(spectrum_hdf),
         ref_fasta=str(ref_fasta),
         gtf=str(DATA / "toy_features.gtf"),
@@ -531,7 +736,7 @@ def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
     assert summary["physical_loci_before_fdr"] == 1
     assert summary["psm_mapping_links_before_fdr"] == 4
     assert summary["target_mappings_after_fdr"] == 0
-    assert summary["bag_min_seed"] == 3
+    assert summary["bag_min_seed"] == 6
 
     contract = read_parquet_contract(out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)
     assert set(contract) == {
@@ -655,6 +860,52 @@ def test_run_pipeline_preserves_every_bag_source_mapping(tmp_path):
     assert not psm_results["accepted"].any()
 
 
+def test_run_pipeline_isolates_modified_residue_protection_per_spectrum(tmp_path):
+    anchor = "DEFGHIKMNPQRSTVWY"
+    source = f"AC{anchor}"
+    alternate = f"SS{anchor}"
+    pattern = f"[AC]{anchor}"
+    ref_fasta = _reference_for(tmp_path, f"M{alternate}K")
+    end = (len(alternate) + 2) * 3
+    attributes = 'gene_id "gene"; transcript_id "tx"; gene_biotype "protein_coding";'
+    gtf = tmp_path / "features.gtf"
+    gtf.write_text(
+        f"1\ttest\tgene\t1\t{end}\t.\t+\t.\t{attributes}\n"
+        f"1\ttest\texon\t1\t{end}\t.\t+\t.\t{attributes}\n"
+        f"1\ttest\tCDS\t1\t{end}\t.\t+\t0\t{attributes}\n"
+    )
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text(
+        "spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,"
+        "peptide_prediction_detokenized,sequence_with_bags,score,"
+        "score_population_complete\n"
+        f"0,0,{source},A[Carbamidomethyl@C]{anchor},{pattern},0.9,true\n"
+        f"1,0,{source},{source},{pattern},0.8,true\n"
+    )
+    spectrum_hdf = _spectrum_hdf_for(predictions)
+
+    out = run_pipeline(
+        predictions=str(predictions),
+        spectrum_hdf=str(spectrum_hdf),
+        ref_fasta=str(ref_fasta),
+        gtf=str(gtf),
+        somatic_vcf=None,
+        out_dir=str(tmp_path / "out"),
+        sample="sample",
+        min_len=9,
+        q_cutoff=1.0,
+        n_workers=1,
+    )
+
+    results = pd.read_parquet(out / "psm_results.parquet").set_index("spec_idx")
+    assert results["competition_state"].to_dict() == {0: "unmapped", 1: "target"}
+    mappings = pd.read_parquet(out / "psm_mappings.parquet")
+    assert set(mappings["spec_idx"]) == {1}
+    provenance = pd.read_parquet(out / "provenance.parquet")
+    mapped = provenance.loc[provenance["mapping_id"].isin(mappings["mapping_id"])]
+    assert mapped["resolved_seq"].unique().tolist() == [alternate]
+
+
 def test_optional_airr_is_a_separate_competition_pool(tmp_path):
     genomic_loci = {
         "airr_dark": ("AGHFDSYPYS", False),
@@ -768,7 +1019,7 @@ def test_airr_null_generation_always_searches_fixed_replicate_count(monkeypatch)
             "Sequence": ["PEPTIDEAA"] * 100,
         }
     )
-    monkeypatch.setattr(cli_module, "AIRR_NULL_REPLICATES", 6)
+    monkeypatch.setattr(pipeline_module, "AIRR_NULL_REPLICATES", 6)
 
     def fake_null_realizations(*_args, replicate, **_kwargs):
         return pd.DataFrame({"replicate": [replicate]})
@@ -783,10 +1034,10 @@ def test_airr_null_generation_always_searches_fixed_replicate_count(monkeypatch)
             }
         )
 
-    monkeypatch.setattr(cli_module, "airr_null_realizations", fake_null_realizations)
-    monkeypatch.setattr(cli_module, "compatible_realizations", fake_compatible)
+    monkeypatch.setattr(pipeline_module, "airr_null_realizations", fake_null_realizations)
+    monkeypatch.setattr(pipeline_module, "compatible_realizations", fake_compatible)
 
-    scores, summary = cli_module._build_airr_null_scores(
+    scores, summary = pipeline_module._build_airr_null_scores(
         [],
         object(),
         pd.DataFrame({"spec_idx": range(100), "Sequence": ["PEPTIDEAA"] * 100}),
@@ -814,19 +1065,19 @@ def test_airr_null_generation_records_zero_matches_after_fixed_replicates(monkey
             "Sequence": ["PEPTIDEAA"] * 100,
         }
     )
-    monkeypatch.setattr(cli_module, "AIRR_NULL_REPLICATES", 6)
+    monkeypatch.setattr(pipeline_module, "AIRR_NULL_REPLICATES", 6)
     monkeypatch.setattr(
-        cli_module,
+        pipeline_module,
         "airr_null_realizations",
         lambda *_args, **_kwargs: pd.DataFrame({"replicate": [0]}),
     )
     monkeypatch.setattr(
-        cli_module,
+        pipeline_module,
         "compatible_realizations",
         lambda *_args, **_kwargs: pd.DataFrame(columns=["spec_idx", "Sequence", "Score"]),
     )
 
-    scores, summary = cli_module._build_airr_null_scores(
+    scores, summary = pipeline_module._build_airr_null_scores(
         [],
         object(),
         pd.DataFrame({"spec_idx": range(100), "Sequence": ["PEPTIDEAA"] * 100}),
@@ -843,19 +1094,13 @@ def test_airr_null_generation_records_zero_matches_after_fixed_replicates(monkey
     assert summary["null_matches_by_length"] == {"9": 0}
 
 
-def test_a_failed_write_leaves_a_partial_result_that_the_next_run_replaces(tmp_path, monkeypatch):
-    """Results are written straight into the output directory, so a crash mid-write is visible.
-
-    The scratch-and-rename dance that used to hide this was removed deliberately: it existed only
-    to keep a half-written result out of `out`, and the window it protected is the few seconds
-    spent writing at the end of a run measured in minutes. What must still hold is that the next
-    run replaces the wreckage completely, leaving no file from the failed attempt behind.
-    """
+def test_a_failed_write_is_not_published_and_the_next_run_can_publish(tmp_path, monkeypatch):
     ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
     out = tmp_path / "out"
+    predictions, spectrum_hdf = _toy_prediction_inputs(tmp_path)
     arguments = {
-        "spectrum_hdf": str(_spectrum_hdf_for(DATA / "toy_predictions.csv", root=tmp_path)),
-        "predictions": str(DATA / "toy_predictions.csv"),
+        "spectrum_hdf": str(spectrum_hdf),
+        "predictions": str(predictions),
         "ref_fasta": str(ref_fasta),
         "gtf": str(DATA / "toy_features.gtf"),
         "out_dir": str(out),
@@ -869,12 +1114,11 @@ def test_a_failed_write_leaves_a_partial_result_that_the_next_run_replaces(tmp_p
         raise RuntimeError("simulated final writer failure")
 
     with monkeypatch.context() as patch:
-        patch.setattr(cli_module, "write_parquet", fail_to_parquet)
+        patch.setattr(pipeline_module, "write_parquet", fail_to_parquet)
         with pytest.raises(RuntimeError, match="simulated final writer failure"):
             run_pipeline(**arguments)
-    # The CSVs land before the first parquet, so the failed attempt leaves an incomplete directory.
-    assert out.is_dir()
-    assert not (out / "psm_results.parquet").exists()
+    assert not out.exists()
+    assert not any(path.name.startswith(".out.") for path in tmp_path.iterdir())
 
     arguments["n_workers"] = 2
     published = run_pipeline(**arguments)
@@ -883,30 +1127,27 @@ def test_a_failed_write_leaves_a_partial_result_that_the_next_run_replaces(tmp_p
     contract = read_parquet_contract(out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)
     assert {path.name for path in out.iterdir()} == set(contract["artifacts"])
     assert contract["execution"]["workers"] == 2
-    assert run_pipeline(**arguments) == out
+    before = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in out.iterdir()}
+    with pytest.raises(FileExistsError, match="immutable output path already exists"):
+        run_pipeline(**arguments)
+    after = {path.name: hashlib.sha256(path.read_bytes()).hexdigest() for path in out.iterdir()}
+    assert after == before
 
 
-def test_input_mutation_during_a_run_is_rejected_before_the_output_is_touched(tmp_path, monkeypatch):
-    """An input edited while the run is working must abort before the previous result is removed.
-
-    Results are written straight into the output directory, so the input-integrity check has to
-    run before the write rather than between staging and publication. That covers the whole search
-    of minutes, and leaves the seconds spent writing unguarded.
-    """
-    predictions = DATA / "toy_predictions.csv"
+def test_input_mutation_during_a_run_aborts_before_publication(tmp_path, monkeypatch):
+    predictions, spectrum_hdf = _toy_prediction_inputs(tmp_path)
     ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
-    spectrum_hdf = _spectrum_hdf_for(predictions, root=tmp_path)
     out = tmp_path / "out"
-    out.mkdir()
-    (out / "previous.txt").write_text("previous result")
-    annotate = cli_module.annotate_psm_locations
+    sibling = tmp_path / "unrelated.txt"
+    sibling.write_text("keep")
+    annotate = pipeline_module.annotate_psm_locations
 
     def mutate_reference_mid_run(*args, **kwargs):
         annotated = annotate(*args, **kwargs)
         ref_fasta.write_text(">1\n" + "N" * 60 + "\n")
         return annotated
 
-    monkeypatch.setattr(cli_module, "annotate_psm_locations", mutate_reference_mid_run)
+    monkeypatch.setattr(pipeline_module, "annotate_psm_locations", mutate_reference_mid_run)
     with pytest.raises(ValueError, match="run input changed while it was being processed"):
         run_pipeline(
             predictions=str(predictions),
@@ -920,7 +1161,8 @@ def test_input_mutation_during_a_run_is_rejected_before_the_output_is_touched(tm
             n_workers=1,
         )
 
-    assert (out / "previous.txt").read_text() == "previous result"
+    assert not out.exists()
+    assert sibling.read_text() == "keep"
 
 
 def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp_path):
@@ -938,7 +1180,7 @@ def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp
         "gtf": "missing.gtf",
         "sample": "sample-a",
     }
-    with pytest.raises(ValueError, match="directory or absent"):
+    with pytest.raises(FileExistsError, match="immutable output path already exists"):
         run_pipeline(out_dir=str(output_file), **common)
     with pytest.raises(ValueError, match="must not be a symlink"):
         run_pipeline(out_dir=str(output_link), **common)
@@ -947,18 +1189,24 @@ def test_run_pipeline_rejects_file_and_symlink_outputs_before_loading_inputs(tmp
     assert output_link.is_symlink()
 
 
-def test_validate_output_path_rejects_only_paths_that_are_not_a_prior_result(tmp_path, monkeypatch):
+def test_validate_output_path_rejects_ancestors_and_existing_results(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
+    nested = tmp_path / "nested"
+    nested.mkdir()
     with pytest.raises(ValueError, match="working directory"):
         validate_output_path(Path("."))
+    with pytest.raises(ValueError, match="working directory"):
+        validate_output_path(Path("nested/.."))
+    alias = tmp_path / "alias"
+    alias.symlink_to(nested, target_is_directory=True)
+    with pytest.raises(ValueError, match="working directory"):
+        validate_output_path(Path("alias/.."))
 
-    # Publishing removes whatever is at `out`, so the guard's job is to keep that removal pointed
-    # at an old result. An existing result directory is fine and gets replaced; a symlink or a
-    # file is not, because removing it would take something the caller never meant to hand over.
     existing = tmp_path / "existing"
     existing.mkdir()
     (existing / "keep.txt").write_text("keep")
-    validate_output_path(existing)
+    with pytest.raises(FileExistsError, match="immutable output path already exists"):
+        validate_output_path(existing)
 
     link = tmp_path / "link"
     link.symlink_to(existing)
@@ -968,9 +1216,10 @@ def test_validate_output_path_rejects_only_paths_that_are_not_a_prior_result(tmp
 
 def test_repeated_local_runs_publish_identical_tables_and_request_digest(tmp_path):
     ref_fasta = _reference_for(tmp_path, "MACKDEFGHIK")
+    predictions, spectrum_hdf = _toy_prediction_inputs(tmp_path)
     arguments = {
-        "spectrum_hdf": str(_spectrum_hdf_for(DATA / "toy_predictions.csv", root=tmp_path)),
-        "predictions": str(DATA / "toy_predictions.csv"),
+        "spectrum_hdf": str(spectrum_hdf),
+        "predictions": str(predictions),
         "ref_fasta": str(ref_fasta),
         "gtf": str(DATA / "toy_features.gtf"),
         "sample": "sample-a",
@@ -987,12 +1236,12 @@ def test_repeated_local_runs_publish_identical_tables_and_request_digest(tmp_pat
         == second_out
     )
 
-    for filename in cli_module.RUN_PARQUET_FILES:
+    for filename in RUN_PARQUET_FILES:
         pd.testing.assert_frame_equal(
             pd.read_parquet(second_out / filename),
             pd.read_parquet(first_out / filename),
         )
-    for filename in cli_module.RUN_CSV_FILES:
+    for filename in RUN_CSV_FILES:
         pd.testing.assert_frame_equal(
             pd.read_csv(second_out / filename),
             pd.read_csv(first_out / filename),

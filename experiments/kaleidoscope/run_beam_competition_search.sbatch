@@ -32,7 +32,8 @@ REF_FASTA="$PWD/.context/bag-seed-benchmark/subset/reference.fa"
 GTF="$PWD/.context/bag-seed-benchmark/subset/annotation.gtf"
 OUT_DIR="$PWD/.context/beam-competition/runs/${STEM}/${RANK}"
 
-mkdir -p "$OUT_DIR" .context/beam-competition/logs
+[[ ! -e "$OUT_DIR" ]] || { echo "FATAL: immutable result path already exists: $OUT_DIR" >&2; exit 1; }
+mkdir -p "${OUT_DIR%/*}" .context/beam-competition/logs
 echo "RUN: rank=${SLURM_ARRAY_TASK_ID} stem=$STEM predictions=$PREDICTIONS"
 
 uv run kaleidoscope run \

@@ -4,6 +4,7 @@ import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 GERMLINE_CANDIDATE_CONTRACT = {
     "source_limitation": "unfiltered tumor-only Mutect2 without matched normal or population resource",
@@ -47,6 +48,28 @@ class SmallVariant:
     def __post_init__(self) -> None:
         if self.display_id is None:
             object.__setattr__(self, "display_id", self.event_id)
+
+
+class _SortableVariant(Protocol):
+    pos: int
+    ref: str
+    event_id: str
+
+
+def variant_sort_key(variant: _SortableVariant) -> tuple[int, int, int, str]:
+    """Return the canonical structural ordering for a normalized variant.
+
+    Parameters
+    ----------
+    variant : _SortableVariant
+        Variant-like record with position, REF allele, and stable event identity.
+
+    Returns
+    -------
+    tuple[int, int, int, str]
+        Position, insertion priority, descending REF length, and stable identity.
+    """
+    return (variant.pos, 0 if variant.ref == "" else 1, -len(variant.ref), variant.event_id)
 
 
 def normalize_allele(pos: int, ref: str, alt: str) -> tuple[int, str, str]:
@@ -128,5 +151,5 @@ def read_small_variants(path: str) -> dict[str, list[SmallVariant]]:
             display_id = vid if vid not in {"", "."} else f"{chrom}:{pos0 + 1}:{r or '-'}>{a or '-'}"
             out.setdefault(chrom, []).append(SmallVariant(pos0, r, a, event_id, display_id))
     for variants in out.values():
-        variants.sort(key=lambda variant: (variant.pos, variant.event_id))
+        variants.sort(key=variant_sort_key)
     return out

@@ -48,6 +48,18 @@ TOP_RESIDUE_FRACTION_MAX = 1.0
 COMPOSITION_ENTROPY_MIN = 8.0
 
 
+def _commonest_share(counts: Counter, length: int) -> float:
+    """Return the commonest residue's share of a peptide of ``length``."""
+    return max(counts.values()) / length
+
+
+def _entropy_bits(counts: Counter, length: int) -> float:
+    """Return ``L * H`` in bits for a peptide of ``length`` with residue ``counts``."""
+    # Summing ``c * log2(L / c)`` is ``L * H`` without a negation, so a homopolymer lands on
+    # positive zero rather than the -0.0 that would leak into every downstream comparison.
+    return sum(count * np.log2(length / count) for count in counts.values())
+
+
 def top_residue_fractions(sequences: np.ndarray) -> np.ndarray:
     """Return each peptide's commonest-residue share of its own length.
 
@@ -72,7 +84,7 @@ def top_residue_fractions(sequences: np.ndarray) -> np.ndarray:
     fractions = np.zeros(len(sequences), dtype=float)
     for index, sequence in enumerate(sequences):
         assert len(sequence) >= 1, "an empty peptide has no complexity"
-        fractions[index] = Counter(sequence).most_common(1)[0][1] / len(sequence)
+        fractions[index] = _commonest_share(Counter(sequence), len(sequence))
     assert ((fractions > 0) & (fractions <= 1)).all(), "a residue share is a fraction of the peptide"
     return fractions
 
@@ -109,9 +121,7 @@ def composition_entropy(sequences: np.ndarray) -> np.ndarray:
     for index, sequence in enumerate(sequences):
         length = len(sequence)
         assert length >= 1, "an empty peptide has no complexity"
-        # Summing ``c * log2(L / c)`` is ``L * H`` without a negation, so a homopolymer lands on
-        # positive zero rather than the -0.0 that would leak into every downstream comparison.
-        entropies[index] = sum(count * np.log2(length / count) for count in Counter(sequence).values())
+        entropies[index] = _entropy_bits(Counter(sequence), length)
     assert (entropies >= 0).all(), "an entropy is a non-negative number of bits"
     return entropies
 
@@ -126,6 +136,10 @@ def is_low_complexity(
     A peptide fails if either rule fires. The two catch different things: the residue share
     catches a peptide dominated by one residue at any length, while the entropy catches a
     peptide whose composition is impoverished however its commonest residue is diluted.
+
+    At the shipped constants the share rule is contained in the entropy rule, since a pure
+    homopolymer carries zero bits: it screens nothing the entropy floor would not, and stays as
+    an independently tunable floor of its own.
 
     Parameters
     ----------
@@ -151,8 +165,17 @@ def is_low_complexity(
     """
     assert 0.0 < max_top_residue_fraction <= 1.0, "a residue-share threshold is a fraction"
     assert min_composition_entropy >= 0.0, "an entropy threshold is a non-negative number of bits"
-    if len(sequences) == 0:
-        return np.zeros(0, dtype=bool)
-    repetitive = top_residue_fractions(sequences) >= max_top_residue_fraction
-    impoverished = composition_entropy(sequences) < min_composition_entropy
+    assert sequences.ndim == 1, "sequences must be a one-dimensional array"
+    shares = np.zeros(len(sequences), dtype=float)
+    entropies = np.zeros(len(sequences), dtype=float)
+    # Both rules read the same residue counts, so the screen counts each peptide once. It runs
+    # over every rank-zero PSM of a run, ahead of the search.
+    for index, sequence in enumerate(sequences):
+        length = len(sequence)
+        assert length >= 1, "an empty peptide has no complexity"
+        counts = Counter(sequence)
+        shares[index] = _commonest_share(counts, length)
+        entropies[index] = _entropy_bits(counts, length)
+    repetitive = shares >= max_top_residue_fraction
+    impoverished = entropies < min_composition_entropy
     return repetitive | impoverished

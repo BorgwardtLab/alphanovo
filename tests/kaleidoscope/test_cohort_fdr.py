@@ -6,6 +6,7 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
+from alphanovo.utils.prediction_provenance import canonical_json_digest
 from kaleidoscope.cli import app
 from kaleidoscope.cohort_fdr import (
     ACCEPTANCE_RULE,
@@ -23,7 +24,7 @@ from kaleidoscope.competition import (
     cast_psm_result_schema,
     statistical_control_contract,
 )
-from kaleidoscope.result_io import RUN_CONTRACT_KEY, contract_digest, read_parquet_contract, write_parquet
+from kaleidoscope.result_io import RUN_CONTRACT_KEY, read_parquet_contract, write_parquet
 
 Q_CUTOFF = 0.01
 
@@ -94,6 +95,22 @@ def _psm_results(
     return cast_psm_result_schema(calibrate_competition_table(frame, Q_CUTOFF))
 
 
+def _prediction_generation() -> dict[str, object]:
+    score_config = {"model": {"prediction_method": "greedy"}}
+    implementation_files = [{"path": "scripts/inference.py", "sha256": "e" * 64, "size": 1}]
+    return {
+        "provenance_file": {"path": "predictions.provenance.json", "sha256": "1" * 64, "size": 1},
+        "checkpoint": {"path": "model.ckpt", "sha256": "c" * 64, "size": 1},
+        "score_generation_config": score_config,
+        "score_generation_config_sha256": canonical_json_digest(score_config),
+        "generation_implementation_manifest": {
+            "sha256": canonical_json_digest(implementation_files),
+            "files": implementation_files,
+        },
+        "source_input_sha256": ["2" * 64],
+    }
+
+
 def _run_contract(sample: str) -> dict[str, object]:
     return {
         "sample": sample,
@@ -102,6 +119,7 @@ def _run_contract(sample: str) -> dict[str, object]:
         "inputs": {
             "ref_fasta": {"path": "reference.fa", "sha256": "a" * 64},
             "gtf": {"path": "annotation.gtf", "sha256": "b" * 64},
+            "predictions": {"generation": _prediction_generation()},
         },
         "statistical_control": statistical_control_contract(Q_CUTOFF, score_population_complete=True),
     }
@@ -250,6 +268,22 @@ def test_different_reference_is_rejected(tmp_path):
         calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
 
 
+@pytest.mark.parametrize("difference", ["checkpoint", "score_config"])
+def test_different_prediction_generation_is_rejected(tmp_path, difference):
+    contract = _run_contract("sample_b")
+    generation = contract["inputs"]["predictions"]["generation"]
+    if difference == "checkpoint":
+        generation["checkpoint"] = {**generation["checkpoint"], "sha256": "f" * 64}
+    else:
+        score_config = {"model": {"prediction_method": "beam"}}
+        generation["score_generation_config"] = score_config
+        generation["score_generation_config_sha256"] = canonical_json_digest(score_config)
+    runs = [_write_run(tmp_path, "sample_a", 0), _write_run(tmp_path, "sample_b", 1, contract=contract)]
+
+    with pytest.raises(ValueError, match="was not searched like"):
+        calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
+
+
 def test_incomplete_score_population_is_rejected(tmp_path):
     contract = _run_contract("sample_b")
     contract["statistical_control"] = statistical_control_contract(Q_CUTOFF, score_population_complete=False)
@@ -329,6 +363,17 @@ def test_a_run_missing_a_column_cohort_calibration_reads_is_rejected(tmp_path):
         calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
 
 
+def test_a_run_whose_published_sample_label_is_unpublishable_is_rejected(tmp_path):
+    """A label carrying a path component or a spreadsheet formula prefix never reaches an output."""
+    runs = [
+        _write_run(tmp_path, "sample_a", 0),
+        _write_run(tmp_path, "sample_b", 1, directory="unsafe", contract=_run_contract("=cmd|calc")),
+    ]
+
+    with pytest.raises(ValueError, match="no publishable sample identity"):
+        calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
+
+
 def test_summary_counts_each_sample_and_the_cohort(cohort):
     calibration = calibrate_cohort(cohort, q_cutoff=Q_CUTOFF)
     summary = calibration.summary
@@ -365,9 +410,15 @@ def test_written_result_carries_the_cohort_contract(tmp_path, cohort):
         assert result_identity == {
             "path": str(path.resolve()),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "run_contract_sha256": contract_digest(_run_contract(sample)),
+            "run_contract_sha256": canonical_json_digest(_run_contract(sample)),
         }
-    assert (out / COHORT_SUMMARY_FILE).is_file()
+    summary_path = out / COHORT_SUMMARY_FILE
+    assert contract["csv_artifacts"] == {
+        COHORT_SUMMARY_FILE: {
+            "sha256": hashlib.sha256(summary_path.read_bytes()).hexdigest(),
+            "size": summary_path.stat().st_size,
+        }
+    }
     assert len(pd.read_parquet(out / COHORT_PSM_FILE)) == len(calibrate_cohort(cohort, q_cutoff=Q_CUTOFF).psms)
 
 

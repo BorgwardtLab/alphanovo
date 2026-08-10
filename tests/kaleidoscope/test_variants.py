@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from kaleidoscope.variants import read_small_variants
+from kaleidoscope.variants import SmallVariant, read_small_variants, variant_sort_key
 
 VCF = str(Path(__file__).parent / "test_data" / "toy.mutect2.vcf")
 
@@ -106,6 +106,20 @@ def test_duplicate_normalized_variant_alleles_are_rejected(tmp_path):
 def test_sorted_by_pos():
     positions = [v.pos for v in read_small_variants(VCF)["1"]]
     assert positions == sorted(positions)
+
+
+def test_structural_sort_orders_insertions_then_longest_reference_span():
+    variants = [
+        SmallVariant(4, "A", "T", "snv"),
+        SmallVariant(4, "", "C", "insertion"),
+        SmallVariant(4, "AAA", "", "deletion"),
+    ]
+
+    assert [variant.event_id for variant in sorted(variants, key=variant_sort_key)] == [
+        "insertion",
+        "deletion",
+        "snv",
+    ]
 
 
 def test_compressed_vcf_suffix_is_rejected(tmp_path):

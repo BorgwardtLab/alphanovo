@@ -85,6 +85,46 @@ def test_fragment_evidence_is_bound_to_each_spectrum():
     assert compatible.set_index("spec_idx")["fragment_exact"].to_dict() == {1: True, 2: False}
 
 
+def test_bag_seeded_protections_are_bound_to_each_spectrum():
+    source = "ACDEFGHIK"
+    alternate = "SSDEFGHIK"
+    pattern = "[AC]DEFGHIK"
+    psms = pd.DataFrame(
+        {
+            "spec_idx": [1, 2, 3],
+            "Sequence": [source, source, source],
+            "FragmentSequence": [source, source, alternate],
+            "Pattern": [pattern, pattern, pattern],
+            "ProtectedResidues": [("C",), (), ("C",)],
+            "Score": [0.9, 0.8, 0.7],
+        }
+    )
+    realizations = pd.DataFrame(
+        {
+            "pattern": [pattern],
+            "query_sequence": [source],
+            "resolved_seq": [alternate],
+            "match_mode": ["bag_resolved"],
+            "fragment_exact": [True],
+            "bag_seeded": [True],
+            "category": ["CDS"],
+            "is_decoy": [False],
+            "locus_type": ["genome"],
+            "allele_path": ["reference"],
+        }
+    )
+
+    competitions, compatible = build_competition_table(psms, realizations)
+
+    assert compatible["spec_idx"].tolist() == [2, 3]
+    assert compatible.set_index("spec_idx")["fragment_exact"].to_dict() == {2: False, 3: True}
+    assert competitions.set_index("spec_idx")["competition_state"].to_dict() == {
+        1: "unmapped",
+        2: "target",
+        3: "target",
+    }
+
+
 def test_fdr_preserves_negative_source_scores_during_calibration(monkeypatch):
     competitions, _ = build_competition_table(_psms(), _realizations())
     observed_fdr_scores: list[float] = []

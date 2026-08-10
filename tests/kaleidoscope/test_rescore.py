@@ -394,6 +394,75 @@ def test_the_summary_says_what_ranked_each_subset():
     assert set(summarize(rescoring)["scored_by"]) <= legal
 
 
+def _write_merge_inputs(tmp_path):
+    features_root = tmp_path / "features"
+    runs_root = tmp_path / "runs"
+    spectral_path = features_root / "spectral" / "run_a.parquet"
+    koina_path = features_root / "koina" / "run_a.parquet"
+    psm_path = runs_root / "run_a" / "psm_results.parquet"
+    spectral_path.parent.mkdir(parents=True)
+    koina_path.parent.mkdir()
+    psm_path.parent.mkdir(parents=True)
+
+    carried = pd.DataFrame(
+        {
+            "sample": ["run_a", "run_a"],
+            "spec_idx": [1, 2],
+            "Sequence": ["PEPTIDE", "SEQUENCE"],
+            "Decoy": ["T", "D"],
+            "Annotation": ["CDS", "intronic"],
+            "competition_state": ["target", "decoy"],
+        }
+    )
+    carried.assign(feat_a=[1.0, -1.0]).to_parquet(spectral_path)
+    carried.assign(feat_spectral_angle=[0.9, 0.1]).to_parquet(koina_path)
+    carried.assign(Score=[0.8, 0.2]).to_parquet(psm_path)
+    paths = {"spectral": spectral_path, "koina": koina_path, "psm_results": psm_path}
+    return InputRoots(features_root, runs_root), paths
+
+
+@pytest.mark.parametrize("producer", ["spectral", "koina"])
+@pytest.mark.parametrize(
+    ("column", "replacement"),
+    [
+        ("Sequence", "STALEPEPTIDE"),
+        ("Decoy", "D"),
+        ("Annotation", "intronic"),
+        ("competition_state", "decoy"),
+    ],
+)
+def test_stale_feature_carried_fields_are_rejected(tmp_path, producer, column, replacement):
+    roots, paths = _write_merge_inputs(tmp_path)
+    stale = pd.read_parquet(paths[producer])
+    stale.loc[0, column] = replacement
+    stale.to_parquet(paths[producer])
+
+    with pytest.raises(ValueError, match=rf"{producer}/run_a\.parquet carried fields differ.*'{column}'"):
+        load_feature_table(["run_a"], roots)
+
+
+@pytest.mark.parametrize("producer", ["spectral", "koina"])
+def test_feature_identity_drift_names_the_stale_file(tmp_path, producer):
+    roots, paths = _write_merge_inputs(tmp_path)
+    stale = pd.read_parquet(paths[producer])
+    stale.loc[0, "spec_idx"] = 99
+    stale.to_parquet(paths[producer])
+
+    with pytest.raises(ValueError, match=rf"{producer}/run_a\.parquet identities differ.*1 missing and 1 extra"):
+        load_feature_table(["run_a"], roots)
+
+
+@pytest.mark.parametrize("producer", ["spectral", "koina", "psm_results"])
+def test_duplicate_merge_identities_name_the_invalid_file(tmp_path, producer):
+    roots, paths = _write_merge_inputs(tmp_path)
+    duplicated = pd.read_parquet(paths[producer])
+    duplicated = pd.concat([duplicated, duplicated.iloc[[0]]], ignore_index=True)
+    duplicated.to_parquet(paths[producer])
+
+    with pytest.raises(ValueError, match=rf"{paths[producer].name} has 2 rows with duplicate"):
+        load_feature_table(["run_a"], roots)
+
+
 def test_run_rescoring_reads_the_shared_feature_root_and_writes_three_files(tmp_path):
     """The end-to-end path: two producers' parquets plus the run's own Score, out to one directory.
 
@@ -410,17 +479,24 @@ def test_run_rescoring_reads_the_shared_feature_root_and_writes_three_files(tmp_
         part = table.copy()
         part["sample"] = name
         part["spec_idx"] = part["spec_idx"] + index * 10_000_000
-        identity = ["sample", "spec_idx"]
+        merge_columns = ["sample", "spec_idx", "Sequence", "Decoy", "Annotation", "competition_state"]
         part.drop(columns=["feat_score"]).to_parquet(features_root / "spectral" / f"{name}.parquet")
         (runs_root / name).mkdir(parents=True)
-        scores = part[identity].assign(Score=part["feat_score"])
+        scores = part[merge_columns].assign(Score=part["feat_score"])
         scores.to_parquet(runs_root / name / "psm_results.parquet")
         if name == "run_a":
-            koina = part[identity].assign(feat_spectral_angle=part["feat_b"])
+            koina = part[merge_columns].assign(feat_spectral_angle=part["feat_b"])
             koina.to_parquet(features_root / "koina" / f"{name}.parquet")
 
     pooled = load_feature_table(["run_a", "run_b"], InputRoots(features_root, runs_root))
     assert "feat_score" in pooled.columns
+    assert list(pooled.columns) == [
+        *merge_columns,
+        "feat_a",
+        "feat_b",
+        "feat_spectral_angle",
+        "feat_score",
+    ]
     # Present on one of two runs, so 50% missing: above MAX_MISSING_FRACTION, hence dropped as a
     # feature rather than costing half the rows.
     assert pooled["feat_spectral_angle"].isna().mean() == 0.5
