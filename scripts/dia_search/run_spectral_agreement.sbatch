@@ -28,7 +28,7 @@ cd "$REPO"
 # --python 3.11 pins the interpreter so uv resolves for this platform. Without it, script
 # mode resolves across the whole requires-python range and falls back to the numpy source
 # distribution, which needs GCC >= 8.4 and fails on every node here.
-uv run --script --python 3.11 scripts/dia_search/spectral_agreement.py run \
+uv run --script --python 3.11 scripts/dia_search/spectral_agreement.py \
   --peptides-tsv "$PEPTIDES" \
   --predictions-dir "$PREDICTIONS" \
   --hdf-dir "$HDF" \

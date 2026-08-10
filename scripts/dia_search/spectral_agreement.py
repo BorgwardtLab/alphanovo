@@ -137,41 +137,53 @@ def sample_matched_control(
 
 
 def score_frame(frame: pd.DataFrame, model_manager: ModelManager, hdf_dir: Path) -> pd.DataFrame:
-    """Predict MS2 for every row and score it against that row's observed spectrum."""
+    """Predict MS2 for every row and score it against that row's observed spectrum.
+
+    peptdeep batches by peptide length and returns ``precursor_df`` in its own order, so
+    rows are tracked by an explicit key rather than by position. The intensity and m/z
+    frames are reindexed onto the same columns before flattening: they are wide frames of
+    one column per charged fragment type, and pairing them by position silently compares
+    a b-ion m/z against a y-ion intensity if the column orders ever differ.
+    """
     charged_types = get_charged_frag_types(FRAGMENT_TYPES, MAX_FRAGMENT_CHARGE)
-    precursor_df = frame[["sequence", "mods", "mod_sites", "charge", "nAA"]].copy().reset_index(drop=True)
+    frame = frame.reset_index(drop=True)
+    precursor_df = frame[["sequence", "mods", "mod_sites", "charge", "nAA"]].copy()
+    precursor_df["row_key"] = np.arange(len(precursor_df))
 
     logger.info(f"predicting MS2 for {len(precursor_df):,} precursors")
     predicted = model_manager.predict_all(
         precursor_df, predict_items=["ms2"], frag_types=charged_types, multiprocessing=False
     )
-    intensity_df = predicted["fragment_intensity_df"]
-    precursor_df = predicted["precursor_df"]
-    mz_df = create_fragment_mz_dataframe(precursor_df, charged_types)
+    predicted_precursors = predicted["precursor_df"]
+    mz_df = create_fragment_mz_dataframe(predicted_precursors, charged_types)
+    intensity_df = predicted["fragment_intensity_df"][mz_df.columns]
 
-    cosines, matched_counts = np.full(len(frame), np.nan), np.zeros(len(frame), dtype=int)
-    for source_file, block in frame.reset_index(drop=True).groupby("source_file"):
+    cosines = np.full(len(frame), np.nan)
+    matched_counts = np.zeros(len(frame), dtype=int)
+    predicted_precursors = predicted_precursors.set_index("row_key")
+
+    for source_file, block in frame.groupby("source_file"):
         path = hdf_dir / f"{source_file}.hdf"
         if not path.exists():
             logger.warning(f"no spectrum HDF for {source_file}; skipping {len(block):,} rows")
             continue
         with h5py.File(path, "r") as handle:
-            hdf_spec_idx = handle["library"]["precursor_df"]["spec_idx"][:]
-            row_of_spec = {int(s): i for i, s in enumerate(hdf_spec_idx)}
-            for position, row in block.iterrows():
+            spec_idx = handle["library"]["precursor_df"]["spec_idx"][:]
+            row_of_spec = {int(s): i for i, s in enumerate(spec_idx)}
+            for key, row in block.iterrows():
                 hdf_row = row_of_spec.get(int(row["spec_idx"]))
-                if hdf_row is None:
+                if hdf_row is None or key not in predicted_precursors.index:
                     continue
-                obs_mz, obs_int = observed_spectrum(handle, hdf_row)
-                start = int(precursor_df.loc[position, "frag_start_idx"])
-                stop = int(precursor_df.loc[position, "frag_stop_idx"])
-                cosines[position], matched_counts[position] = cosine_against_observed(
+                observed_mz, observed_intensity = observed_spectrum(handle, hdf_row)
+                start = int(predicted_precursors.loc[key, "frag_start_idx"])
+                stop = int(predicted_precursors.loc[key, "frag_stop_idx"])
+                cosines[key], matched_counts[key] = cosine_against_observed(
                     mz_df.iloc[start:stop].to_numpy().ravel(),
                     intensity_df.iloc[start:stop].to_numpy().ravel(),
-                    obs_mz,
-                    obs_int,
+                    observed_mz,
+                    observed_intensity,
                 )
-    out = frame.reset_index(drop=True).copy()
+    out = frame.copy()
     out["cosine"] = cosines
     out["matched_fragments"] = matched_counts
     return out
@@ -183,7 +195,12 @@ def run(  # noqa: PLR0913
     predictions_dir: Path = typer.Option(..., help="Directory of *_predictions.csv for the cohort."),
     hdf_dir: Path = typer.Option(..., help="Directory of <source_file>.hdf spectrum files."),
     out_dir: Path = typer.Option(..., help="Destination directory."),
-    min_score: float = typer.Option(0.9, help="Confidence cutoff on the de novo call."),
+    min_score: float = typer.Option(
+        0.0,
+        help="Confidence cutoff on the de novo call. Defaults to off: PRISM already "
+        "accepted these peptides at 1% FDR, and filtering again on de novo score "
+        "discards most of them.",
+    ),
     max_per_group: int = typer.Option(4000, help="Cap per group; predicting MS2 is the slow step."),
 ) -> None:
     """Compare predicted and observed MS2 for non-CDS peptides against a CDS control."""
@@ -191,22 +208,27 @@ def run(  # noqa: PLR0913
     logger.add(sys.stdout, level="INFO")
 
     wanted = pd.read_csv(peptides_tsv, sep="\t")
-    non_cds = set(wanted.loc[wanted["category"] != "CDS", "peptide"].astype(str))
-    cds = set(wanted.loc[wanted["category"] == "CDS", "peptide"].astype(str))
+    # PRISM reports the sequence it resolved against the genome, which fixes I/L that the
+    # de novo call could not. Join on the I/L-collapsed form or most peptides never match.
+    collapse = lambda s: s.str.upper().str.replace("I", "L", regex=False)  # noqa: E731
+    wanted["key"] = collapse(wanted["peptide"].astype(str))
+    non_cds = set(wanted.loc[wanted["category"] != "CDS", "key"])
+    cds = set(wanted.loc[wanted["category"] == "CDS", "key"]) - non_cds
     logger.info(f"{len(non_cds):,} non-CDS and {len(cds):,} CDS peptides requested")
 
     frames = []
     for path in sorted(predictions_dir.glob("*_predictions.csv")):
         d = pd.read_csv(path, usecols=["peptide_prediction_detokenized_unmodified", "score", "spec_idx", "prec_charge"])
         d = d[d["score"] >= min_score]
-        d["sequence"] = d["peptide_prediction_detokenized_unmodified"].astype(str)
+        d["sequence"] = d["peptide_prediction_detokenized_unmodified"].astype(str).str.upper()
+        d["key"] = collapse(d["sequence"])
         d["source_file"] = path.name.replace("_predictions.csv", "")
-        frames.append(d[d["sequence"].isin(non_cds | cds)])
+        frames.append(d[d["key"].isin(non_cds | cds)])
     d = pd.concat(frames, ignore_index=True)
     # One spectrum per peptide: the highest-scoring call, so a peptide seen many times is
     # judged once and abundant peptides do not dominate the histogram.
-    d = d.sort_values("score", ascending=False).drop_duplicates("sequence", keep="first")
-    d["group"] = np.where(d["sequence"].isin(non_cds), "non-CDS", "CDS control")
+    d = d.sort_values("score", ascending=False).drop_duplicates("key", keep="first")
+    d["group"] = np.where(d["key"].isin(non_cds), "non-CDS", "CDS control")
     d = d.rename(columns={"prec_charge": "charge"})
     d["nAA"] = d["sequence"].str.len()
     d["mods"] = ""
