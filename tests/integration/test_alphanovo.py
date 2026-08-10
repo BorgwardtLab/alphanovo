@@ -16,11 +16,12 @@ import lightning.pytorch as pl
 import pytest
 import torch
 from pyprojroot import here
+from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet, to_canonical_token_order
 
 # Configure multiprocessing sharing strategy to avoid shared memory issues
 with contextlib.suppress(RuntimeError):
@@ -306,6 +307,74 @@ class TestSingleGPUCPUFallback:
         # Verify validation returned results
         assert len(results) > 0
         assert "val/valid_greedy_loss" in results[0]
+
+    def test_reverse_checkpoint_train_save_load_infer_round_trip(
+        self,
+        integration_alphabet: Alphabet,
+        test_data_path: Path,
+        tiny_alphanovo_config: dict,
+        tiny_datamodule_config: dict,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        model = create_tiny_model(
+            {**tiny_alphanovo_config, "decode_direction": "c_to_n", "use_kv_cache": False},
+            integration_alphabet,
+        )
+        datamodule = create_datamodule(
+            {**tiny_datamodule_config, "decode_direction": "c_to_n"},
+            integration_alphabet,
+            test_data_path,
+        )
+        trainer = pl.Trainer(
+            accelerator="cpu",
+            max_epochs=1,
+            enable_checkpointing=False,
+            logger=False,
+            enable_model_summary=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            limit_train_batches=1,
+            limit_val_batches=0,
+            default_root_dir=str(tmp_path),
+        )
+        trainer.fit(model, datamodule=datamodule)
+        checkpoint_path = tmp_path / "reverse.ckpt"
+        trainer.save_checkpoint(checkpoint_path)
+
+        loaded = AlphaNovo.load_from_checkpoint(
+            checkpoint_path,
+            alphabet=integration_alphabet,
+            weights_only=False,
+        ).eval()
+        batch = next(iter(datamodule.val_dataloader()))
+        expected_truth = to_canonical_token_order(batch["gt_tokens"], "c_to_n", integration_alphabet)
+
+        token_a = integration_alphabet.tok_to_idx["A"]
+        token_e = integration_alphabet.tok_to_idx["E"]
+        token_p = integration_alphabet.tok_to_idx["P"]
+        model_order = [token_p, token_e, token_a, integration_alphabet.eos_idx]
+
+        def decoder_forward(input_ids, *_args, **_kwargs):
+            next_token = model_order[input_ids.shape[1] - 1]
+            logits = torch.full(
+                (input_ids.shape[0], input_ids.shape[1] + 1, integration_alphabet.vocab_size),
+                -20.0,
+            )
+            logits[:, -1, next_token] = 20.0
+            return ModelOutput(logits=logits)
+
+        monkeypatch.setattr(loaded.decoder, "forward", decoder_forward)
+        output = loaded.inference_step(batch, prediction_method="greedy")
+
+        expected_prediction = torch.full_like(output.prediction, integration_alphabet.padding_idx)
+        expected_prediction[:, :4] = torch.tensor(
+            [token_a, token_e, token_p, integration_alphabet.eos_idx],
+            dtype=expected_prediction.dtype,
+        )
+        assert loaded.decode_direction == "c_to_n"
+        assert torch.equal(output.prediction, expected_prediction)
+        assert torch.equal(output.gt_tokens, expected_truth)
 
 
 @pytest.fixture(autouse=True)

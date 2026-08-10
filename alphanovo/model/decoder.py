@@ -23,6 +23,7 @@ from alphanovo.model.rope import (
     compute_cumulative_mass,
     negate_rope,
 )
+from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.tokenizers import Alphabet
 
@@ -115,6 +116,8 @@ class PeptideDecoder(nn.Module):
     partial_rotary_factor : float, optional
         Fraction of head dimensions that receive RoPE (0, 1]. The remaining
         dimensions are position-free content channels. Default: 1.0 (full RoPE).
+    decode_direction : DecodeDirection, optional
+        Biological token order fixed for this checkpoint.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -141,6 +144,7 @@ class PeptideDecoder(nn.Module):
         partial_rotary_factor: float = 1.0,
         token_dropout: float = 0.0,
         cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
+        decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
         self.alphabet = alphabet
@@ -148,8 +152,9 @@ class PeptideDecoder(nn.Module):
         self.use_context = use_context
         self.scale_embeddings = scale_embeddings
         self.cross_attn_geometry_mode = cross_attn_geometry_mode
+        self.decode_direction = validate_decode_direction(decode_direction)
         self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
-        self.batch_converter = BatchConverter(self.alphabet)
+        self.batch_converter = BatchConverter(self.alphabet, decode_direction=self.decode_direction)
 
         self.pos_embedding = nn.Embedding(max_length + 2, dim_model)
 
@@ -220,6 +225,7 @@ class PeptideDecoder(nn.Module):
                     dropout=dropout,
                     activation=activation,
                     cross_attn_geometry_mode=self.cross_attn_geometry_mode,
+                    decode_direction=self.decode_direction,
                 )
                 for _ in range(n_layers)
             ]

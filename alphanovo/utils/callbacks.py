@@ -283,64 +283,34 @@ class LogDecodedPeptides(pl.Callback):
         dataloader_idx: int = 0,
     ) -> None:
         """Log the decoded peptides for debugging."""
-        if trainer.log_every_n_steps is not None:
-            if not isinstance(outputs, dict):
-                raise TypeError(f"LogDecodedPeptides needs dict validation outputs, got {type(outputs).__name__}.")
-            alphabet = cast("Alphabet", pl_module.alphabet)
-            spectra = batch["spectra"]
-            truth = batch["gt_tokens"]
+        if trainer.log_every_n_steps is None:
+            return
 
-            batch_size = spectra.shape[0]
-            seq_len = truth.shape[1]
-            pred = outputs["pred"]
+        wandb_logger = get_wandb_logger(trainer)
+        if wandb_logger is None:
+            return
 
-            eos_idx = alphabet.eos_idx
-            seq_len = pred.shape[1]
-            batch_size = pred.shape[0]
+        if not isinstance(outputs, dict):
+            raise TypeError(f"LogDecodedPeptides needs dict validation outputs, got {type(outputs).__name__}.")
 
-            device = pred.device
+        pred = outputs["pred"]
+        truth = outputs["gt_tokens"]
+        if pred is None or truth is None:
+            raise RuntimeError("Decoded-peptide logging requires predictions and canonical ground truth.")
 
-            eos_mask = pred == eos_idx
+        alphabet = cast("Alphabet", pl_module.alphabet)
+        predictions = self._decode_rows(pred, alphabet, self.limit_rows)
+        truths = self._decode_rows(truth, alphabet, self.limit_rows)
+        df = pd.DataFrame({"truth": truths, "prediction": predictions})
 
-            positions = (
-                torch.arange(seq_len, device=device).unsqueeze(0).expand(batch_size, -1)
-            )  # [batch_size, seq_len]
+        logger.trace("Decoded validation peptides:\n{}", df)
+        wandb_logger.log_text(key="decoded validation peptides", dataframe=df)
 
-            seq_len_tensor = torch.tensor(seq_len, device=device)
-
-            eos_positions = torch.where(eos_mask, positions, seq_len_tensor)
-            first_eos_positions = eos_positions.min(dim=1)[0]
-
-            valid_mask = positions <= first_eos_positions.unsqueeze(1)
-
-            pred_masked = pred.masked_fill(~valid_mask, alphabet.padding_idx)
-
-            predictions = []
-            for seq in pred_masked:
-                peptide = "".join(
-                    [alphabet.idx_to_tok[idx.item()] for idx in seq if idx.item() != alphabet.padding_idx]
-                )
-                predictions.append(peptide)
-
-            truths = []
-            for seq in truth:
-                peptide = "".join(
-                    [alphabet.idx_to_tok[idx.item()] for idx in seq if idx.item() != alphabet.padding_idx]
-                )
-                truths.append(peptide)
-
-            data = [[truths[i], predictions[i]] for i in range(len(predictions))]
-            df = pd.DataFrame(data, columns=["truth", "prediction"])
-
-            logger.trace("df")
-            logger.trace(df)
-            wandb_logger = get_wandb_logger(trainer)
-            if wandb_logger is not None:
-                wandb_logger.log_text(
-                    key="decoded validation peptides",
-                    dataframe=df[: self.limit_rows],
-                )
-                logger.trace("Logged decoded peptides to wandb")
+    @staticmethod
+    def _decode_rows(tokens: torch.Tensor, alphabet: Alphabet, limit_rows: int) -> list[str]:
+        """Decode token rows after one batched device-to-host transfer."""
+        rows = tokens[:limit_rows].detach().cpu().tolist()
+        return ["".join(alphabet.idx_to_tok[idx] for idx in row if idx != alphabet.padding_idx) for row in rows]
 
 
 class GradCheck(pl.Callback):

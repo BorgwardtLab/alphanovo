@@ -286,6 +286,25 @@ class TestMultiObjectiveEnabled:
         torch.testing.assert_close(targets, expected)
         assert position_mask.tolist() == [[False, True, True, False, False]]
 
+    def test_remaining_composition_follows_checkpoint_order(self, alphabet):
+        special_ids = torch.tensor(sorted(alphabet.special_indices), dtype=torch.long)
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        forward = torch.tensor([[alphabet.cls_idx, token_a, token_c, alphabet.eos_idx]])
+        reverse = torch.tensor([[alphabet.cls_idx, token_c, token_a, alphabet.eos_idx]])
+
+        forward_targets, _ = build_remaining_composition_targets(
+            forward, alphabet.vocab_size, special_ids, alphabet.padding_idx
+        )
+        reverse_targets, _ = build_remaining_composition_targets(
+            reverse, alphabet.vocab_size, special_ids, alphabet.padding_idx
+        )
+
+        assert forward_targets[0, 2, token_a] == 0
+        assert forward_targets[0, 2, token_c] == 1
+        assert reverse_targets[0, 2, token_a] == 1
+        assert reverse_targets[0, 2, token_c] == 0
+
     def test_training_step_scalar_with_grad(self, mo_model, create_annotated_test_batch):
         batch = create_annotated_test_batch(batch_size=2)
         loss = mo_model.training_step(batch)

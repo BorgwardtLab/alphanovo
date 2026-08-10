@@ -1,5 +1,6 @@
 # Test model configuration - minimal size for fast testing
 name: alphanovo
+decode_direction: n_to_c
 use_constraints: true
 # Number of PSMs for each spectrum
 top_match: 1

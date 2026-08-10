@@ -4,6 +4,7 @@ import pytest
 import torch
 
 from alphanovo.constants import METAPTCM_MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.tokenizers import BatchConverter, reverse_peptide_token_tensors, to_canonical_token_order
 
 
 class TestAlphabetTokenMapping:
@@ -804,3 +805,93 @@ class TestAlphabetPadToLength:
         truncated = alphabet.pad_to_length(logits, 4, dim=1)
         assert truncated.shape == (2, 4, 5)
         assert torch.equal(truncated, logits[:, :4])
+
+
+class TestDecodeDirection:
+    """Tests for checkpoint-order targets and canonical output conversion."""
+
+    def test_reverse_batch_converter_reverses_only_biological_tokens(self, alphabet):
+        batch = {
+            "sequence": ["PEPTIDE"],
+            "mods": ["Acetyl@Any_N-term;Amidated@Any_C-term"],
+            "mod_sites": ["0;-1"],
+        }
+
+        _, forward = BatchConverter(alphabet, decode_direction="n_to_c")(batch)
+        _, reverse = BatchConverter(alphabet, decode_direction="c_to_n")(batch)
+
+        assert reverse[0, 0] == alphabet.cls_idx
+        assert reverse[0, -1] == alphabet.eos_idx
+        assert torch.equal(reverse[0, 1:-1], forward[0, 1:-1].flip(0))
+        assert reverse[0, 1] in alphabet.possible_c_term_mod_tokens
+        assert reverse[0, -2] in alphabet.possible_n_term_mod_tokens
+
+    def test_reverse_tensor_preserves_cls_eos_and_padding(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        tokens = torch.tensor(
+            [
+                [alphabet.cls_idx, token_a, token_c, alphabet.eos_idx, alphabet.padding_idx],
+                [alphabet.cls_idx, token_c, alphabet.eos_idx, alphabet.padding_idx, alphabet.padding_idx],
+            ]
+        )
+
+        reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [
+            [alphabet.cls_idx, token_c, token_a, alphabet.eos_idx, alphabet.padding_idx],
+            [alphabet.cls_idx, token_c, alphabet.eos_idx, alphabet.padding_idx, alphabet.padding_idx],
+        ]
+
+    def test_reverse_tensor_supports_one_dimensional_tokens_without_eos(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        tokens = torch.tensor([alphabet.cls_idx, token_a, token_c])
+
+        reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [alphabet.cls_idx, token_c, token_a]
+
+    def test_reverse_tensor_includes_padding_before_eos_in_peptide_span(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        token_g = alphabet.tok_to_idx["G"]
+        tokens = torch.tensor(
+            [[token_a, token_c, alphabet.padding_idx, token_g, alphabet.eos_idx, alphabet.padding_idx]]
+        )
+
+        reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [
+            [token_g, alphabet.padding_idx, token_c, token_a, alphabet.eos_idx, alphabet.padding_idx]
+        ]
+
+    def test_reverse_tensor_does_not_extract_device_scalars(self, alphabet, monkeypatch):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        tokens = torch.tensor(
+            [
+                [alphabet.cls_idx, token_a, token_c, alphabet.eos_idx],
+                [token_c, token_a, alphabet.padding_idx, alphabet.padding_idx],
+            ]
+        )
+
+        with monkeypatch.context() as context:
+            context.setattr(torch.Tensor, "item", lambda *_args, **_kwargs: pytest.fail("unexpected Tensor.item()"))
+            reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [
+            [alphabet.cls_idx, token_c, token_a, alphabet.eos_idx],
+            [token_a, token_c, alphabet.padding_idx, alphabet.padding_idx],
+        ]
+
+    def test_canonicalization_supports_beam_and_greedy_shapes(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        greedy = torch.tensor([[token_c, token_a, alphabet.eos_idx]])
+        beams = torch.tensor([[[alphabet.cls_idx, token_c, token_a, alphabet.eos_idx]]])
+
+        assert to_canonical_token_order(greedy, "c_to_n", alphabet).tolist() == [[token_a, token_c, alphabet.eos_idx]]
+        assert to_canonical_token_order(beams, "c_to_n", alphabet).tolist() == [
+            [[alphabet.cls_idx, token_a, token_c, alphabet.eos_idx]]
+        ]

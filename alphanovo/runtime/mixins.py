@@ -237,6 +237,7 @@ class TrainingMixin:
 
         model_params = {
             "dim_model": self.config.model.dim_model,
+            "decode_direction": self.config.model.decode_direction,
             "n_head": self.config.model.n_head,
             "dim_feedforward": self.config.model.dim_feedforward,
             "n_layers": self.config.model.n_layers,
@@ -372,6 +373,7 @@ class TrainingMixin:
             train_peak_field_columns=train_peak_field_columns,
             enable_peak_features=self.config.model.enable_peak_features,
             max_length=self.config.model.max_length,
+            decode_direction=self.config.model.decode_direction,
         )
 
     def _get_strategy(self) -> str | DDPStrategy:
@@ -478,6 +480,7 @@ class TrainingMixin:
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
+        self.model.validate_checkpoint_decode_direction(checkpoint, check_point_path)
 
         state_dict = checkpoint["state_dict"]
         if self._is_compiled_checkpoint(checkpoint):

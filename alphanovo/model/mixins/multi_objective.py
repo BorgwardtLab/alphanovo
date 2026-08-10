@@ -213,6 +213,7 @@ class MultiObjectiveMixin:
                     padding_idx=self.alphabet.padding_idx,
                     cls_idx=self.alphabet.cls_idx,
                     eos_idx=self.alphabet.eos_idx,
+                    decode_direction=self.decode_direction,
                 )
             fragment_losses, fragment_metrics = self.fragment_annotation_head(
                 peak_memory,
