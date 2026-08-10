@@ -1,15 +1,19 @@
+import re
 from pathlib import Path
 
 import pandas as pd
 import pytest
 import torch
+from alphabase.constants.modification import MOD_MASS
 from alphabase.peptide.precursor import update_precursor_mz
 from alphabase.spectral_library.flat import SpecLibFlat
 
+from alphanovo.constants import METAPTCM_MODIFICATIONS
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import Results
 from alphanovo.utils.prediction_speclib_writer import (
     FragmentConfig,
+    _alphabase_mod_names,
     _build_enriched_library,
     export_predictions_as_speclib,
 )
@@ -200,6 +204,15 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     [
         ("ANK", "", "", [72.044388, 261.155731, 186.087311, 147.112808], ["b", "y"], "A[N]K", "ANK"),
         (
+            "AR",
+            "",
+            "",
+            [72.044388, 175.107712, 129.065857, 118.086258],
+            ["b", "y"],
+            "AR",
+            "AR",
+        ),
+        (
             "ANK",
             "",
             "",
@@ -280,3 +293,123 @@ def test_fragment_evidence_resolves_mass_equivalent_realizations(
     result = enriched.precursor_df.iloc[0]
     assert result["sequence_with_bags"] == expected_pattern
     assert result["fragment_resolved_sequence"] == expected_resolved_sequence
+
+
+@pytest.mark.parametrize(
+    ("fragment_type", "peaks"),
+    [
+        ("a", [44.049477, 101.070938, 158.092407]),
+        ("b", [72.044380, 129.065857, 186.087311]),
+        ("c", [89.070938, 146.092407, 203.113861]),
+        ("x", [173.092072, 230.113525, 287.135010]),
+        ("y", [147.112823, 204.134262, 261.155731]),
+        ("z", [131.094086, 188.115540, 245.137009]),
+    ],
+)
+def test_each_canonical_ion_series_resolves_mass_equivalent_candidate(fragment_type, peaks):
+    precursor_df = pd.DataFrame(
+        {
+            "sequence": ["ANK"],
+            "mods": [""],
+            "mod_sites": [""],
+            "charge": [2],
+            "spec_idx": [7],
+            "nAA": [3],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [len(peaks)],
+            "rt": [1.0],
+        }
+    )
+    update_precursor_mz(precursor_df)
+    fragment_df = pd.DataFrame({"mz": peaks, "intensity": [1.0] * len(peaks)})
+    source = SpecLibFlat()
+    source._protein_df = pd.DataFrame()
+
+    enriched = _build_enriched_library(
+        precursor_df,
+        fragment_df,
+        source,
+        FragmentConfig(base_fragment_types=[fragment_type], max_fragment_charge=1),
+    )
+
+    result = enriched.precursor_df.iloc[0]
+    assert result["sequence_with_bags"] == "AGGK"
+    assert result["fragment_resolved_sequence"] == "AGGK"
+
+
+def test_export_keeps_one_bag_per_beam_candidate(tmp_path, alphabet, encode_tokens):
+    """Every beam candidate of a spectrum keeps a bag describing its own peptide.
+
+    Keeping all ten decoded candidates is what gives a spectrum competing interpretations to score,
+    so the export has to survive ten precursor rows sharing one observed spectrum. It reorders
+    precursors by peptide length internally and then reads mods and mass-equivalent candidates back
+    out of the caller's table, so the risk is a row silently inheriting another peptide's evidence.
+    Bags partition the peptide they came from, so comparing residue multisets catches that.
+    """
+    beams = 10
+    dataset = InMemoryDataset(str(Path(__file__).resolve().parent / "test_data" / "Apis_mellifera.hdf"))
+    source = dataset.speclib_flat.precursor_df
+    tail_residues = "ACDEFGHKLM"
+
+    rows = []
+    candidates: list[str] = []
+    for source_position in range(len(source)):
+        precursor = source.iloc[source_position]
+        sequence = str(precursor["sequence"])
+        for beam_rank in range(beams):
+            # Vary both the length and the last residue. Length matters because the export groups
+            # precursors by it, so equal-length candidates would never exercise the reordering this
+            # test exists to catch; composition matters so a misaligned bag cannot pass unnoticed.
+            trimmed = sequence[: len(sequence) - beam_rank % 3]
+            candidate = trimmed[:-1] + tail_residues[beam_rank]
+            candidates.append(candidate)
+            rows.append(
+                {
+                    "spec_idx": int(precursor["spec_idx"]),
+                    "beam_rank": beam_rank,
+                    "peptide_prediction": encode_tokens(candidate),
+                    "score": 1.0 - 0.01 * beam_rank,
+                    "aa_scores": [0.9] * len(candidate),
+                    "prec_charge": int(precursor["charge"]),
+                    "prec_mz": float(precursor["precursor_mz"]),
+                    "predicted_mz": float(precursor["precursor_mz"]),
+                }
+            )
+
+    results = Results(metrics=None, predictions=pd.DataFrame(rows), name="beam_export")
+    _, enriched = export_predictions_as_speclib(
+        results=results,
+        alphabet=alphabet,
+        dataset=dataset,
+        output_path=tmp_path / "beam_export.hdf",
+    )
+
+    assert enriched is not None
+    exported = enriched.precursor_df.copy()
+    for column in ("sequence", "sequence_with_bags"):
+        exported[column] = exported[column].map(lambda v: v.decode() if isinstance(v, bytes) else v)
+
+    assert len(set(candidates)) == len(candidates), "candidates must be distinct for the check below"
+    assert len(exported) == len(source) * beams
+    assert exported.groupby("source_spec_idx")["sequence"].nunique().eq(beams).all()
+    # Prove the permutation actually happened, otherwise this passes for the wrong reason.
+    assert exported["sequence"].tolist() != candidates
+
+    for _, row in exported.iterrows():
+        bagged = re.sub(r"[\[\]]", "", row["sequence_with_bags"])
+        assert sorted(bagged) == sorted(row["sequence"]), (
+            f"bag {row['sequence_with_bags']!r} does not partition {row['sequence']!r}"
+        )
+
+
+def test_every_vocabulary_modification_has_an_alphabase_mass():
+    """Every modification the model can emit must be mass-computable by alphabase.
+
+    The export hands ``mods`` to alphabase's fragment mass calculator, which raises ``KeyError`` on
+    a name it does not know. A name only the model knows therefore kills a whole run, and only once
+    decoding has finished and only for the spectra carrying it: the ubiquitination remnant is
+    ``GlyGly@K`` in the model's vocabulary and ``GG@K`` in alphabase's, and it reaches the export
+    only through lower-ranked candidates, so single-beam runs never surfaced it.
+    """
+    unknown = [mod for mod in METAPTCM_MODIFICATIONS if _alphabase_mod_names(mod) not in MOD_MASS]
+    assert unknown == [], f"modifications alphabase cannot mass-calculate: {unknown}"

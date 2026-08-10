@@ -81,6 +81,19 @@ class Alphabet:
         self.unmapped_modification_indices = {
             idx for idx in self.modification_indices.tolist() if idx not in self.mod_to_unmod_idx
         }
+        # Strip modifications with two gathers instead of one pass per modification. The table has
+        # grown to 109 modifications, and `_remove_modified_residues` used to compare the whole
+        # token tensor against every one of them, which measured as the largest single cost in the
+        # speclib export (9.1 s of 160 s over 15,000 calls). Unmapped modification tokens all
+        # contain "@" and unmodified residues never do, so no mapped value can collide with a
+        # dropped one and the keep mask can be read off the original indices.
+        self._stripped_token_lookup = torch.arange(self.vocab_size, dtype=torch.long)
+        for mod_idx, unmod_idx in self.mod_to_unmod_idx.items():
+            self._stripped_token_lookup[mod_idx] = unmod_idx
+        self._stripped_token_keep = torch.ones(self.vocab_size, dtype=torch.bool)
+        for idx in self.unmapped_modification_indices:
+            self._stripped_token_keep[idx] = False
+        self._stripped_lookup_by_device: dict[torch.device, tuple[torch.Tensor, torch.Tensor]] = {}
         self.token_masses = torch.zeros(self.vocab_size, dtype=torch.float32)
         for idx, aa in self.idx_to_tok.items():
             self.token_masses[idx] = self.masses.get(aa, 100)
@@ -720,16 +733,18 @@ class Alphabet:
         This function does two things:
         1. it swaps modified residues for their unmodified counterparts
         2. it removes any modification token that does not have a corresponding unmodified residue
+
+        Both are table lookups over the token vocabulary, precomputed in ``__init__``.
         """
-        stripped_indices = indices.clone()
-        for mod_idx, unmod_idx in self.mod_to_unmod_idx.items():
-            stripped_indices[stripped_indices == mod_idx] = unmod_idx
-
-        mask = torch.ones_like(stripped_indices, dtype=torch.bool)
-        for idx in self.unmapped_modification_indices:
-            mask = mask & (stripped_indices != idx)
-
-        return stripped_indices[mask]
+        lookup = self._stripped_lookup_by_device.get(indices.device)
+        if lookup is None:
+            lookup = (
+                self._stripped_token_lookup.to(indices.device),
+                self._stripped_token_keep.to(indices.device),
+            )
+            self._stripped_lookup_by_device[indices.device] = lookup
+        stripped_token, keep_token = lookup
+        return stripped_token[indices][keep_token[indices]]
 
     def pad_to_length(
         self,

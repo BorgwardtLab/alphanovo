@@ -35,6 +35,7 @@ from alphabase.spectral_library.annotate import add_dense_lib, annotate_spectrum
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
+from alphanovo.constants import MODIFICATION_ALIASES
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import (
@@ -47,8 +48,9 @@ from alphanovo.utils.anchor_bag import (
 from alphanovo.utils.data import Results
 from alphanovo.utils.mass_equivalent import (
     MassEquivalentVariant,
-    build_swap_table,
     generate_variant_occurrences,
+    peptide_neutral_mass,
+    swap_table_for_precursor,
 )
 from alphanovo.utils.windows import (
     ISOLATION_WINDOW_COLUMNS,
@@ -184,6 +186,20 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     return source_precursor, source_fragment
 
 
+def _alphabase_mod_names(mods: str) -> str:
+    """Rename modifications to the names alphabase computes masses under.
+
+    The model's vocabulary and alphabase disagree on one name: the ubiquitination remnant is
+    ``GlyGly@K`` here and ``GG@K`` there. Everything downstream of this function hands ``mods`` to
+    alphabase's mass calculator, which raises ``KeyError`` on a name it does not know, so the
+    translation has to happen before the export rather than at the token table alone. Single-beam
+    runs never reached this: the remnant appears only in lower-ranked candidates.
+    """
+    if not mods:
+        return mods
+    return ";".join(MODIFICATION_ALIASES.get(name, name) for name in mods.split(";"))
+
+
 def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataFrame | None:
     """Convert predictions to alphabase format with sequence/mods/mod_sites columns.
 
@@ -238,7 +254,7 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     predictions["mods"] = list(mods)
     predictions["mod_sites"] = list(mod_sites)
     predictions["sequence"] = predictions["sequence"].fillna("").astype(str)
-    predictions["mods"] = predictions["mods"].fillna("").astype(str)
+    predictions["mods"] = predictions["mods"].fillna("").astype(str).map(_alphabase_mod_names)
     predictions["mod_sites"] = predictions["mod_sites"].fillna("").astype(str)
     predictions["nAA"] = predictions["sequence"].apply(len).astype(int)
 
@@ -482,6 +498,17 @@ def _finalize_precursor_table(joined: pd.DataFrame) -> pd.DataFrame:
         joined.sort_values(by=["spec_idx", "score"], ascending=[True, False], inplace=True, ignore_index=True)
     else:
         joined.sort_values(by="spec_idx", inplace=True, ignore_index=True)
+
+    # A spectral library row is one (spectrum, peptide) pair, and alphabase's dense build keeps only
+    # its own schema, so two candidates of one spectrum that decode to the same annotated peptide
+    # cannot be told apart downstream. They are also not two interpretations of anything: a bag is a
+    # function of the peptide and the spectrum. Collapse them, keeping the best-scoring row, which
+    # the sort above has already put first.
+    identity = ["spec_idx", "sequence", "mods", "mod_sites", "charge"]
+    duplicates = int(joined.duplicated(identity).sum())
+    if duplicates:
+        logger.info(f"Collapsing {duplicates} duplicate (spectrum, peptide) candidate rows before SpecLib export.")
+        joined = joined.drop_duplicates(identity, ignore_index=True)
     return joined
 
 
@@ -628,21 +655,14 @@ def _annotate_candidate_batch(  # noqa: PLR0913
         return
     candidate_precursors = pd.DataFrame([row for _source, _variant, row in records])
     update_precursor_mz(candidate_precursors)
-    compatible = np.fromiter(
-        (
-            np.any(
-                (precursor_lower[source_position] <= float(candidate["precursor_mz"]))
-                & (float(candidate["precursor_mz"]) <= precursor_upper[source_position])
-            )
-            for (source_position, _variant, _row), (_index, candidate) in zip(
-                records,
-                candidate_precursors.iterrows(),
-                strict=True,
-            )
-        ),
-        dtype=bool,
-        count=len(records),
-    )
+    # One gather per bound instead of a pandas row per candidate. This filter reads a single float
+    # from each candidate, and doing that through `iterrows` measured as 21.8 s of a 160 s export
+    # profile. Bounds are (precursor, isotope), so the isotope axis is reduced after broadcasting.
+    source_positions = np.fromiter((source for source, _variant, _row in records), dtype=np.intp, count=len(records))
+    candidate_mz = candidate_precursors["precursor_mz"].to_numpy(dtype=np.float64)[:, None]
+    compatible = (
+        (precursor_lower[source_positions] <= candidate_mz) & (candidate_mz <= precursor_upper[source_positions])
+    ).any(axis=1)
     if not compatible.any():
         return
     compatible_records = [record for record, keep in zip(records, compatible, strict=True) if keep]
@@ -660,30 +680,52 @@ def _annotate_candidate_batch(  # noqa: PLR0913
         pd.DataFrame(),
     )
 
-    observed_by_source: dict[int, pd.DataFrame] = {}
-    for annotation_id, candidate in candidate_precursors.iterrows():
-        source_position, variant, _row = compatible_records[annotation_id]
-        if source_position not in observed_by_source:
-            source = precursor_df.iloc[source_position]
-            observed = fragment_df.iloc[int(source["flat_frag_start_idx"]) : int(source["flat_frag_stop_idx"])]
-            observed_by_source[source_position] = observed[observed["intensity"] > 0]
-        observed = observed_by_source[source_position]
-        theoretical = theoretical_fragments.iloc[
-            int(candidate["flat_frag_start_idx"]) : int(candidate["flat_frag_stop_idx"])
-        ]
+    assert len(candidate_precursors) == len(compatible_records), (
+        "flatten_fragments must preserve one row per compatible candidate, in order"
+    )
+
+    # Read every column once as an array and slice views inside the loop. The loop needs three
+    # integers and six fragment columns per candidate; taking them through `iterrows` and per-row
+    # `.iloc[...].to_numpy()` rebuilt pandas objects hundreds of thousands of times.
+    source_starts = precursor_df["flat_frag_start_idx"].to_numpy(dtype=np.int64)
+    source_stops = precursor_df["flat_frag_stop_idx"].to_numpy(dtype=np.int64)
+    observed_mz_all = fragment_df["mz"].to_numpy()
+    observed_intensity_all = fragment_df["intensity"].to_numpy()
+    candidate_starts = candidate_precursors["flat_frag_start_idx"].to_numpy(dtype=np.int64)
+    candidate_stops = candidate_precursors["flat_frag_stop_idx"].to_numpy(dtype=np.int64)
+    candidate_n_aa = candidate_precursors["nAA"].to_numpy(dtype=np.int64)
+    theoretical_mz = theoretical_fragments["mz"].to_numpy()
+    theoretical_type = theoretical_fragments["type"].to_numpy()
+    theoretical_loss_type = theoretical_fragments["loss_type"].to_numpy()
+    theoretical_charge = theoretical_fragments["charge"].to_numpy()
+    theoretical_number = theoretical_fragments["number"].to_numpy()
+    theoretical_position = theoretical_fragments["position"].to_numpy()
+
+    # Keyed by fragment block, not by candidate: every candidate of one spectrum was annotated
+    # against the same observed peaks, so a per-row key repeated the same filter ten times.
+    observed_by_block: dict[tuple[int, int], np.ndarray] = {}
+    for annotation_id, (source_position, variant, _row) in enumerate(compatible_records):
+        block = (int(source_starts[source_position]), int(source_stops[source_position]))
+        observed_mz = observed_by_block.get(block)
+        if observed_mz is None:
+            intensity = observed_intensity_all[block[0] : block[1]]
+            observed_mz = observed_mz_all[block[0] : block[1]][intensity > 0]
+            observed_by_block[block] = observed_mz
         # Any annotated ion at a position covers that cleavage, matching the dense anchor-bag
         # rule. Scoring candidates more strictly than the source peptide would bias every
         # competition toward keeping the original.
-        observed_bonds = np.zeros(int(candidate["nAA"]) - 1, dtype=bool)
-        if len(observed):
+        observed_bonds = np.zeros(int(candidate_n_aa[annotation_id]) - 1, dtype=bool)
+        if observed_mz.size:
+            start = int(candidate_starts[annotation_id])
+            stop = int(candidate_stops[annotation_id])
             annotated = annotate_spectrum(
-                observed["mz"].to_numpy(),
-                theoretical["mz"].to_numpy(),
-                theoretical["type"].to_numpy(),
-                theoretical["loss_type"].to_numpy(),
-                theoretical["charge"].to_numpy(),
-                theoretical["number"].to_numpy(),
-                theoretical["position"].to_numpy(),
+                observed_mz,
+                theoretical_mz[start:stop],
+                theoretical_type[start:stop],
+                theoretical_loss_type[start:stop],
+                theoretical_charge[start:stop],
+                theoretical_number[start:stop],
+                theoretical_position[start:stop],
                 mass_error_ppm=20.0,
             )
             positions = annotated[4]
@@ -707,11 +749,11 @@ def _candidate_fragment_coverages(
         position: [] for position in range(len(precursor_df))
     }
     precursor_lower, precursor_upper = _precursor_bounds(precursor_df, fragment_config)
-    swaps = build_swap_table()
     batch: list[tuple[int, MassEquivalentVariant, dict[str, object]]] = []
 
     for source_position, row in enumerate(precursor_df.itertuples(index=False)):
         sequence = str(row.sequence)
+        swaps = swap_table_for_precursor(peptide_neutral_mass(sequence))
         mods = str(row.mods)
         mod_sites = str(row.mod_sites)
         for variant in generate_variant_occurrences(sequence, swaps):
@@ -757,6 +799,45 @@ def _candidate_fragment_coverages(
     return candidates_by_source
 
 
+def _source_positions_for_enriched(
+    enriched_precursor: pd.DataFrame, precursor_df: pd.DataFrame, identity_columns: list[str]
+) -> list[int]:
+    """Map every enriched precursor row back to the source row it came from.
+
+    ``add_dense_lib`` groups precursors by peptide length, so the table it returns is a permutation
+    of the one it was given. Anything the caller then reads positionally out of the source table --
+    mods, mod sites, mass-equivalent candidates -- would belong to a different peptide.
+
+    Parameters
+    ----------
+    enriched_precursor : pd.DataFrame
+        Precursor table returned by ``add_dense_lib``, after metadata is merged back on.
+    precursor_df : pd.DataFrame
+        Source precursor table, in the order the per-row candidate coverages were built in.
+    identity_columns : list of str
+        Columns that identify a row in both tables.
+
+    Returns
+    -------
+    list of int
+        Source row position for each enriched row, in enriched row order.
+    """
+    position_by_identity = {
+        identity: position
+        for position, identity in enumerate(precursor_df[identity_columns].itertuples(index=False, name=None))
+    }
+    positions = [
+        position_by_identity.get(identity)
+        for identity in enriched_precursor[identity_columns].itertuples(index=False, name=None)
+    ]
+    if len(position_by_identity) != len(precursor_df):
+        raise ValueError(f"Precursor rows are not uniquely identified by {identity_columns}")
+    unmatched = positions.count(None)
+    if unmatched:
+        raise ValueError(f"{unmatched} enriched precursor rows have no source row keyed by {identity_columns}")
+    return [position for position in positions if position is not None]
+
+
 def _build_enriched_library(
     precursor_df: pd.DataFrame,
     fragment_df: pd.DataFrame,
@@ -792,7 +873,9 @@ def _build_enriched_library(
     True
     """
     flatlib = SpecLibFlat()
-    flatlib._precursor_df = precursor_df
+    # Hand over a copy: add_dense_lib overwrites `spec_idx` on the frame it is given, and this one
+    # belongs to the caller.
+    flatlib._precursor_df = precursor_df.copy()
     flatlib._fragment_df = fragment_df
     if hasattr(speclib_flat, "protein_df") and speclib_flat.protein_df is not None:
         flatlib._protein_df = speclib_flat.protein_df.copy()
@@ -802,27 +885,31 @@ def _build_enriched_library(
     charged_frag_types = _charged_fragment_types(fragment_config)
     enriched = add_dense_lib(flatlib, charged_frag_types)
 
-    key_columns = [
-        "sequence",
-        "mods",
-        "mod_sites",
-        "charge",
-        "precursor_mz",
-        "flat_frag_start_idx",
-        "flat_frag_stop_idx",
-    ]
+    # add_dense_lib rewrites the flat fragment indices and returns rows grouped by peptide length,
+    # so neither those indices nor row position survive it. What does survive is the peptide's own
+    # identity, and that is what has to carry the join: every decoded candidate of one spectrum
+    # shares its spectrum, its charge and the fragment block it was annotated against, differing
+    # only in the peptide itself.
+    identity_columns = ["spec_idx", "sequence", "mods", "mod_sites", "charge"]
     non_serializable = {"peptide_prediction", "aa_scores", "truth"}
-    extra_columns = [
+    stale_after_reindex = {"peak_start_idx", "peak_stop_idx", "flat_frag_start_idx", "flat_frag_stop_idx"}
+    # Columns the dense build already owns keep its values; re-merging them would only produce
+    # _x/_y pairs that later lookups would miss.
+    carried_columns = [
         col
         for col in precursor_df.columns
-        if col not in key_columns
-        and col not in {"spec_idx", "peak_start_idx", "peak_stop_idx"}
+        if col not in identity_columns
+        and col not in enriched.precursor_df.columns
+        and col not in stale_after_reindex
         and col not in non_serializable
     ]
-    metadata_df = precursor_df[key_columns + extra_columns].copy()
-    if metadata_df.duplicated(key_columns).any():
-        raise ValueError("Duplicate key combinations detected when reattaching metadata to SpecLibFlat.")
-    enriched_precursor = enriched.precursor_df.merge(metadata_df, on=key_columns, how="left")
+    metadata_df = precursor_df[identity_columns + carried_columns].copy()
+    if metadata_df.duplicated(identity_columns).any():
+        raise ValueError(f"Precursor rows are not uniquely identified by {identity_columns}")
+    enriched_precursor = enriched.precursor_df.merge(metadata_df, on=identity_columns, how="left")
+    # Resolve the permutation while both tables still hold comparable Python values: the loop below
+    # reads mods and mass-equivalent candidates out of `precursor_df` by position.
+    source_positions = _source_positions_for_enriched(enriched_precursor, precursor_df, identity_columns)
 
     for col in [c for c in enriched_precursor.columns if enriched_precursor[c].dtype == object]:
         enriched_precursor[col] = enriched_precursor[col].fillna("").astype("S")
@@ -839,19 +926,22 @@ def _build_enriched_library(
         fragment_config,
     )
     mass_aware_bags = []
-    for position, anchor_bag in enumerate(anchor_bags):
+    for enriched_position, anchor_bag in enumerate(anchor_bags):
+        source_position = source_positions[enriched_position]
+        candidates = candidate_coverages[source_position]
         resolved = resolve_mass_equivalent_candidates(
             anchor_bag.original_sequence,
             anchor_bag.bond_coverage,
-            candidate_coverages[position],
+            candidates,
         )
+        source = precursor_df.iloc[source_position]
         mass_aware_bags.append(
             _anchor_modified_residues(
                 resolved,
                 anchor_bag.original_sequence,
-                str(precursor_df.iloc[position]["mods"]),
-                str(precursor_df.iloc[position]["mod_sites"]),
-                candidate_coverages[position],
+                str(source["mods"]),
+                str(source["mod_sites"]),
+                candidates,
             )
         )
     enriched._precursor_df["sequence_with_bags"] = [anchor_bag.to_string() for anchor_bag in mass_aware_bags]

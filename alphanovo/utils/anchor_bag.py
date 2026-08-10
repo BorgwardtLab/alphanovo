@@ -386,10 +386,10 @@ def compute_anchor_bag_for_library(
     """Compute anchor bags for every precursor in a spectral library.
 
     A cleavage counts as observed when any annotated fragment ion exceeds the threshold. Requiring
-    complementary evidence from both termini was measured on the eight MPNST samples and rejected:
-    it cost 11.8% of accepted PSMs while leaving the decoy-to-target ratio unchanged at 0.177, so
-    it discarded real identifications without improving the target/decoy separation it was meant
-    to protect. One ion plus the precursor mass already fixes both flanking masses.
+    evidence from both termini is not justified by the controlled yield runs: compared with this
+    rule, it removed 335 accepted PSMs and 138 pooled distinct peptides from the eight MPNST
+    samples, and removed 326 PSMs while adding only eight pooled distinct peptides in the 18 plasma
+    samples. One ion plus the precursor mass already fixes both flanking masses.
 
     Parameters
     ----------

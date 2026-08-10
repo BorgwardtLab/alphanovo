@@ -121,7 +121,13 @@ def main(config: DictConfig) -> None:  # noqa: C901
         lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True, remove_modifications=True)
     )
 
-    # Export speclib first (if enabled) to compute sequence_with_bags
+    # Persist the decode before enriching it. Decoding is the expensive half -- an hour of GPU for
+    # a large run at ten candidates per spectrum -- while the speclib export is minutes of pandas
+    # and alphabase. Writing here means an export failure costs the export, not the decode, and the
+    # final save below rewrites this file with the bag columns added.
+    results.save(Path(config.inference.output_path))
+
+    # Export speclib to compute sequence_with_bags
     if config.inference.save_speclib:
         if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
             raise RuntimeError("Test dataset is not initialized; cannot export SpecLib.")
