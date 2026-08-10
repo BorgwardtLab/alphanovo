@@ -1,4 +1,29 @@
-"""Spectrum-level target/decoy competition and calibration."""
+"""Spectrum-level target/decoy competition and calibration.
+
+A **spectrum** is one mass-spectrometry measurement of one peptide: the intact
+peptide's mass (its **precursor** mass) plus the masses of the pieces it broke
+into (its **fragment** ions). ``spec_idx`` identifies one spectrum. A **PSM**
+(peptide-spectrum match) is one spectrum paired with one proposed peptide
+sequence; this pipeline keeps exactly one PSM per spectrum, the de novo model's
+top-ranked call. A **target** sequence comes from the real reference; a **decoy**
+sequence is the same reference read backwards, so a match to it is a match that
+cannot be biologically real and is counted as a false-positive draw.
+
+"Competition" here is **not** the classical target/decoy competition of database
+search, in which one search scores every candidate from the combined target and
+decoy databases and keeps the winner. Nothing is scored against anything: the de
+novo model produced its peptide without seeing either database, so the
+exchangeability argument that classical competition rests on does not apply.
+What this module computes is set membership. Each spectrum's one predicted
+peptide is looked up in the target sequences and in the reversed decoy
+sequences, and the spectrum is labelled by which lookups hit -- target, decoy,
+both, or neither. "Both" (``target_decoy_collision``) is refused rather than
+resolved in the target's favour, so a sequence that reads the same forwards and
+backwards costs one target observation and one decoy observation instead of
+silently becoming a target. Read "competition" as "database membership"
+throughout; the word survives only because ``competition_state`` and its five
+values are a published column.
+"""
 
 import hashlib
 import json
@@ -11,7 +36,7 @@ import numpy as np
 import pandas as pd
 from pandas.api.types import infer_dtype
 
-from kaleidoscope.annotate import CATEGORY_PRIORITY, collapse_priority
+from kaleidoscope.annotate import collapse_priority, ordered_origins_json
 from kaleidoscope.fdr import (
     CALIBRATION_ALPHA,
     CALIBRATION_DECOYS_MIN,
@@ -24,6 +49,12 @@ from kaleidoscope.fdr import (
 AIRR_NULL_SEED = 12_345
 AIRR_NULL_REPLICATES = 1_000
 
+# One row of ``airr_null_scores.parquet`` records that one shuffled AIRR repertoire matched one
+# spectrum: the pair ``(null_replicate, spec_idx)`` is the whole observation. ``Sequence`` and
+# ``Score`` are copied from that spectrum's own de novo prediction, because a candidate matches a
+# spectrum by equalling its de novo call and inherits its score, so nothing in this table describes
+# the shuffled sequence that hit it. Trap: ``Score`` here is drawn from the target score
+# distribution, not from a null one. Plotting it as "the null scores" plots the targets.
 AIRR_NULL_SCORE_DTYPES = {
     "sample": "string",
     "null_replicate": "int64",
@@ -76,6 +107,19 @@ def airr_null_summary_metrics(summary: Mapping[str, object]) -> dict[str, int]:
     }
 
 
+# The five published values of ``competition_state``. ``cross_pool_decoy`` -- one spectrum's decoy
+# evidence realized in both the genomic and the AIRR pool -- is currently unreachable, because the
+# AIRR track builds no decoy database at all (``ig.map_airr_records`` emits ``is_decoy=False`` for
+# every record). All six published cohort slices report zero of them, and that zero is structural,
+# not empirical. The value stays for two reasons. It is a fail-closed refusal that goes live the
+# day an AIRR decoy database is added, and removing it would change a published vocabulary:
+# ``experiments/kaleidoscope/cohort_attribution.py`` mirrors this set and validates ``has_decoy``
+# against it, and ``statistical_control_contract`` publishes a ``cross_pool_decoy`` key inside the
+# contract embedded in every existing ``psm_results.parquet``. Its target twin ``cross_pool_target``
+# was deleted from this set and from the state machine: a dual-pool *target* is kept and routed by
+# ``_competition_row`` rather than refused, so the asymmetry is deliberate. ``deliverables.py`` still
+# filters ``cross_pool_no_call_psms`` on the deleted name, which is why that metric is structurally
+# zero twice over.
 COMPETITION_STATES = frozenset(
     {
         "unmapped",
@@ -97,9 +141,11 @@ _COMPETITION_DTYPES = {
     "n_target_realizations": "int64",
     "n_decoy_realizations": "int64",
     "compatible_origins": "string",
+    "decoy_origins": "string",
     "precursor_origins": "string",
     "fragment_unresolved_origins": "string",
     "primary_origin": "string",
+    "decoy_primary_origin": "string",
 }
 
 PSM_RESULT_DTYPES = {
@@ -115,10 +161,13 @@ PSM_RESULT_DTYPES = {
             "Annotation",
             "Decoy",
             "compatible_origins",
+            "decoy_origins",
             "precursor_origins",
             "fragment_unresolved_origins",
             "primary_origin",
+            "decoy_primary_origin",
             "calibration_reason",
+            "calibration_length_stratum",
             "primary_physical_locus_id",
         ),
         "string",
@@ -175,6 +224,7 @@ CALIBRATION_RESULT_COLUMNS = (
     "Q",
     "calibration_valid",
     "calibration_reason",
+    "calibration_length_stratum",
     "calibration_n_targets",
     "calibration_n_decoys",
     "calibration_n_anchor_decoys",
@@ -184,6 +234,21 @@ CALIBRATION_RESULT_COLUMNS = (
     "calibration_gof_distance",
     "calibration_gof_bound",
 )
+
+# What every calibration diagnostic reads before a stratum has been assessed. `calibration_reason`
+# is absent because a no-call row publishes its `competition_state` there instead, which is a
+# checked contract rather than a default.
+_UNCALIBRATED_DEFAULTS: dict[str, object] = {
+    "calibration_length_stratum": pd.NA,
+    "calibration_n_targets": 0,
+    "calibration_n_decoys": 0,
+    "calibration_n_anchor_decoys": 0,
+    "calibration_target_decoy_auc": np.nan,
+    "calibration_target_decoy_pvalue": np.nan,
+    "calibration_component_separation": np.nan,
+    "calibration_gof_distance": np.nan,
+    "calibration_gof_bound": np.nan,
+}
 
 
 def cast_psm_result_schema(table: pd.DataFrame) -> pd.DataFrame:
@@ -201,24 +266,20 @@ def _empty_competition_table(psms: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-_CATEGORY_RANK = {category: position for position, category in enumerate(CATEGORY_PRIORITY)}
-_UNRANKED_CATEGORY = len(CATEGORY_PRIORITY)
+# Indexed by a boolean flag, so entry [False] comes first and entry [True] second.
 _MEMBER_KINDS = ("target", "decoy")
 _MEMBER_POOLS = ("genomic", "airr")
 
 
 @lru_cache(maxsize=4096)
 def _ordered_json(values: frozenset[object]) -> str:
-    """Serialise distinct origin categories in annotation-priority order.
+    """Cache ``annotate.ordered_origins_json`` per distinct origin set.
 
-    Consumers compare origin sets as strings, so the encoding must not depend on
-    candidate row order. Origins come from a fixed vocabulary, so caching turns
-    one serialisation per spectrum into one per distinct origin set.
+    Origins come from a fixed vocabulary, so caching turns one serialisation per
+    spectrum into one per distinct origin set.
     """
     assert isinstance(values, frozenset), "an order-free hashable key keeps the cache sound"
-    ordered = sorted(values, key=lambda value: (_CATEGORY_RANK.get(value, _UNRANKED_CATEGORY), value))
-    assert len(ordered) == len(values), "ordering must not drop a category"
-    return json.dumps(ordered)
+    return ordered_origins_json(values)
 
 
 def _candidate_set_id(members: Collection[tuple[str, str, str, str]]) -> str:
@@ -460,6 +521,7 @@ def _competition_state(evidence: _GroupEvidence) -> str:
     if evidence.has_target and evidence.has_decoy:
         return "target_decoy_collision"
     if evidence.decoy_airr and evidence.decoy_genomic:
+        # Unreachable until an AIRR decoy database exists; see the note on COMPETITION_STATES.
         return "cross_pool_decoy"
     if evidence.has_target:
         return "target"
@@ -498,9 +560,15 @@ def _competition_row(psm_fields: dict[str, object], evidence: _GroupEvidence) ->
         "n_target_realizations": len(evidence.target_resolved),
         "n_decoy_realizations": len(evidence.decoy_resolved),
         "compatible_origins": _ordered_json(evidence.target_categories),
+        # The decoy side is published for every state that has decoy evidence, collisions
+        # included, while ``Annotation`` stays a no-call for them. A collision's decoy
+        # category is what makes the per-category FDR numerator identifiable: without it a
+        # spectrum with decoy evidence contributes to no stratum's decoy count at all.
+        "decoy_origins": _ordered_json(evidence.decoy_categories),
         "precursor_origins": _ordered_json(evidence.precursor_categories),
         "fragment_unresolved_origins": _ordered_json(evidence.fragment_categories),
         "primary_origin": collapse_priority(evidence.target_categories) if evidence.has_target else pd.NA,
+        "decoy_primary_origin": collapse_priority(evidence.decoy_categories) if evidence.has_decoy else pd.NA,
     }
 
 
@@ -588,16 +656,27 @@ def statistical_control_contract(
     if not isinstance(score_population_complete, bool):
         raise TypeError("score_population_complete must be boolean")
     return {
+        # The unit names two of the three screens that decide which predictions are searched:
+        # residue alphabet and length bounds. ``_screen_sequences`` (cli.py) also drops
+        # low-complexity sequences, and it is that third survivor count which ``deliverables.py``
+        # publishes as ``length_valid_psms``. The string is compared for equality against the
+        # contract stored in every published run manifest, so correcting it in place would
+        # invalidate those runs; the fix belongs in the metric's name.
         "unit": "one rank-zero, supported-residue, length-valid AlphaNovo prediction per spec_idx",
         "candidate": "one composite unresolved realization set",
         "reported_score": "raw AlphaNovo score",
         "calibration_score": "raw AlphaNovo score",
         "target_decoy_collision": "no-call",
         "mixed_target_pool_routing": "CDS target to genomic; otherwise AIRR target to airr; retain every origin",
+        # No spectrum can trigger this rule today, for the reason given on COMPETITION_STATES. It
+        # is published as a rule the pipeline would apply, not as a description of observed rows.
         "cross_pool_decoy": "no-call",
         "calibration_pools": ["genomic", "airr"],
         "pooling": "separate",
-        "calibration_grouping": "pool and peptide length",
+        "calibration_grouping": (
+            "pool-specific: genomic adjacent peptide lengths merge when their decoy score "
+            "distributions are unresolved; AIRR remains exact peptide length"
+        ),
         "genomic_calibration": "CDS-anchored ECDF mixture against genomic decoys",
         "airr_calibration": (
             "empirical expected FDR against independent AIRR null repertoires that keep each "
@@ -614,13 +693,14 @@ def statistical_control_contract(
         "genomic_minimum_decoys": CALIBRATION_DECOYS_MIN,
         "genomic_minimum_target_decoy_auc_exclusive": 0.5,
         "genomic_target_decoy_alpha": CALIBRATION_ALPHA,
-        "genomic_anchor_reference": "requires at least one CDS decoy and positive target-minus-decoy count",
+        "genomic_anchor_reference": (
+            "requires positive target-minus-decoy count; zero CDS decoys is the clean "
+            "limiting case and pooled genomic decoy gates still apply"
+        ),
         "genomic_uncertainty_method": (
-            "family-wise Bonferroni-DKW bands evaluated at every observed score. The family is "
-            "one calibration group, so the budget covers the bands inside a single peptide "
-            "length and groups are not corrected against each other. A run holds G of them and "
-            "its coverage is 1 - G * the alpha above; G is 0 to 2 across the 26 published "
-            "samples, because only that many lengths clear the minimum target and decoy counts"
+            "family-wise Bonferroni-DKW bands evaluated at every observed score within one "
+            "calibration group. Groups are not corrected against each other, so the pipeline "
+            "does not claim simultaneous coverage across every group in a run"
         ),
         "genomic_mixture_target_fraction": "lower confidence bound",
         "airr_expected_false_discoveries": (
@@ -628,22 +708,16 @@ def statistical_control_contract(
         ),
         "airr_q_value": "cumulative minimum of expected false discoveries / target discoveries",
         "airr_q_granularity": (
-            "per length group, not per peptide. A candidate matches a spectrum by equalling its "
-            "de novo call and takes that spectrum's score, so the score cannot tell a real match "
-            "from a lucky one. Measured on 18 plasma samples, 222 of 259 groups give every "
-            "peptide in them the same Q. Use it for the accepted set and its count, not to rank "
-            "peptides, take a top N, or compare groups, since Q falls as 1 / group size on the "
-            "same evidence"
+            "per length group, not per peptide. Use it for the accepted set and its count, not "
+            "to rank peptides, take a top N, or compare groups: its evidence and denominator "
+            "belong to the whole length group"
         ),
         "airr_target_null_diagnostics": "descriptive only; not acceptance gates",
         "airr_acceptance_meaning": (
-            "an accepted AIRR target means the de novo call appears verbatim in this donor's own "
-            "sequenced repertoire and is not a residue-order collision. It is not evidence that "
-            "the peptide is specific to that donor. Measured on the 18 plasma donors and "
-            "published in ig_peptide_prevalence.csv: an accepted peptide is present in 9 of 18 "
-            "repertoires at the median, only 480 of 4,544 occur in a single donor, 734 occur in "
-            "all 18, and 86% never overlap the junction. Use the prevalence table for donor "
-            "specificity, not Q"
+            "an accepted AIRR target means at least one compatible realization of the rank-zero "
+            "de novo call matches this donor's retained I/L-normalized repertoire, survives "
+            "target/decoy competition, and passes the per-donor AIRR Q threshold. It is not proof "
+            "of antibody origin or donor specificity; those are separate attribution questions"
         ),
         "calibration_count_semantics": (
             "calibration_n_targets and calibration_n_decoys mean different things per pool. "
@@ -713,21 +787,38 @@ def calibrate_competition_table(  # noqa: C901
     if airr_null_replicates == 0 and airr_null_scores is not None and not airr_null_scores.empty:
         raise ValueError("AIRR null scores require the fixed null replicate count")
     result = competitions.copy().reset_index(drop=True)
+    # ``fdr_score`` is the score column the FDR stage ranks on. It is ``Score`` -- the raw de novo
+    # score -- copied verbatim, in every row of every published run; there is no transform and never
+    # has been. Two names for one number survive because ``ecdf_fdr`` and ``empirical_replicate_fdr``
+    # read a column named ``Score``, so the branches below hand them ``Score=fdr_score`` while this
+    # frame's published ``Score`` stays untouched, and because the column is consumed:
+    # ``experiments/kaleidoscope/cohort_attribution.py`` recomputes AIRR calibration and requires the
+    # published ``fdr_score`` to equal its own, so deleting it is a schema change to
+    # ``psm_results.parquet``. Trap: this is not a calibrated score. Targets and decoys draw their
+    # scores from the same distribution here, so no per-row calibrated score exists; ``PEP`` and
+    # ``Q`` are the calibrated outputs.
     result["fdr_score"] = result["Score"].astype(float)
     result["pi"] = np.nan
     result["pi_lower"] = np.nan
     result["PEP"] = np.nan
     result["Q"] = np.nan
     result["calibration_valid"] = False
+    # ``calibration_reason`` says why a row has no Q-value, or ``ok`` when it has one. Its initial
+    # value is the row's ``competition_state``, so a no-call publishes ``unmapped``,
+    # ``target_decoy_collision`` or ``cross_pool_decoy`` in a field whose other values are all
+    # statistical refusals. That is the intended answer for those rows: only ``target`` and ``decoy``
+    # rows are calibration-eligible, so calibration was never attempted, and the state names the
+    # membership fact that stopped it. The equality is a checked contract rather than an accident --
+    # ``experiments/kaleidoscope/cohort_attribution.py`` rejects any published sample whose no-call
+    # ``calibration_reason`` differs from its ``competition_state`` -- which is also why the wording
+    # cannot be changed here alone. ``fdr.py`` seeds the same column with ``not_evaluated`` for rows
+    # it has not reached yet. Trap: the column carries two vocabularies. Tabulate it over eligible
+    # rows only, or every unmapped spectrum lands in a bucket that reads like a failed gate.
     result["calibration_reason"] = result["competition_state"]
-    result["calibration_n_targets"] = 0
-    result["calibration_n_decoys"] = 0
-    result["calibration_n_anchor_decoys"] = 0
-    result["calibration_target_decoy_auc"] = np.nan
-    result["calibration_target_decoy_pvalue"] = np.nan
-    result["calibration_component_separation"] = np.nan
-    result["calibration_gof_distance"] = np.nan
-    result["calibration_gof_bound"] = np.nan
+    # A no-call row was never stratified, so it has no length stratum to name. pd.NA rather than
+    # the row's own length: the column records which lengths were merged to calibrate the row, and
+    # for a row that was never calibrated that set is empty, not a singleton.
+    result = result.assign(**_UNCALIBRATED_DEFAULTS)
     if not score_population_complete:
         result["calibration_reason"] = "score_population_incomplete"
         result["accepted"] = False

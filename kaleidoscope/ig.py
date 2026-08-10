@@ -1,4 +1,10 @@
-"""Optional AIRR target track and residue-order-shuffled empirical nulls."""
+"""Search an optional AIRR repertoire and build its residue-order-shuffled empirical nulls.
+
+AIRR (Adaptive Immune Receptor Repertoire) data is a separate sequencing readout of the same
+donor's own antibody and T-cell-receptor genes. Those genes are assembled by cutting and
+rejoining germline segments, so their sequences are not in the reference genome and can only be
+searched against the donor's own sequenced repertoire.
+"""
 
 import csv
 import hashlib
@@ -380,7 +386,7 @@ def airr_peptide_presence_snapshot(
 
 def _airr_orf(sequence: str, *, is_decoy: bool) -> Orf:
     locus = OrfLocus(
-        track="airr",
+        locus_type="airr",
         strand="+",
         frame=0,
         chrom_len=len(sequence),
@@ -719,7 +725,7 @@ def map_airr_peptides(
     *,
     min_len: int,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Search an AIRR repertoire as an optional target protein track.
+    """Search an AIRR repertoire as an optional target protein sequence database.
 
     Provenance keeps every rearrangement and every peptide occurrence.
     Realization rows are deduplicated: they name the candidate spectrum-level

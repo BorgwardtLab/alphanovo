@@ -331,6 +331,8 @@ def _complete_mapping_outputs(
                 "precursor_origins": json.dumps([origin]) if has_target else "[]",
                 "fragment_unresolved_origins": "[]",
                 "primary_origin": origin if has_target else pd.NA,
+                "decoy_origins": json.dumps([origin]) if has_decoy else "[]",
+                "decoy_primary_origin": origin if has_decoy else pd.NA,
                 "fdr_score": 0.9,
                 "pi": 0.8 if valid_for_cast else float("nan"),
                 "pi_lower": 0.7 if valid_for_cast else float("nan"),
@@ -338,6 +340,7 @@ def _complete_mapping_outputs(
                 "Q": values.get("Q", 0.005 if valid_for_cast else float("nan")),
                 "calibration_valid": valid_for_cast,
                 "calibration_reason": "ok" if valid_for_cast else "fixture_invalid",
+                "calibration_length_stratum": "8-40" if valid_for_cast else pd.NA,
                 "calibration_n_targets": 100 if valid_for_cast else 0,
                 "calibration_n_decoys": 100 if valid_for_cast else 0,
                 "calibration_n_anchor_decoys": 100 if valid_for_cast else 0,
@@ -1855,6 +1858,7 @@ def test_cohort_main_publishes_traceable_direct_artifacts(tmp_path: Path) -> Non
         }
     )
     assert contract["accepted_spectra"] == 1
+    assert len(contract["attribution_implementation"]["sha256"]) == 64
     assert contract["artifacts"] == [
         "cohort_origin_records.parquet",
         "ig_peptide_prevalence.csv",

@@ -102,10 +102,12 @@ Every compatible origin remains in Q-free provenance regardless of which pool wi
 
 ### Genomic pool
 
-Genomic decoys reverse complete reference and local variant paths; transcript targets use reversed
-transcript decoys. `ecdf_fdr` fits a CDS-anchored target/decoy ECDF mixture independently at each
-peptide length. A group requires at least 100 targets and 100 decoys and passes identifiability and
-uncertainty checks; failed groups retain `Q=NA`.
+Genomic decoys come from the same translated search axes after their nucleotide sequence is
+reversed; transcript targets use transcript-derived reversed axes. `ecdf_fdr` fits a CDS-anchored
+target/decoy ECDF mixture, merging adjacent peptide lengths whose decoy score distributions cannot
+be distinguished at their measured resolution. A resulting group requires at least 100 targets
+and 100 pooled decoys and passes identifiability and uncertainty checks; failed groups retain
+`Q=NA`.
 
 ### AIRR pool
 
@@ -113,16 +115,20 @@ Each of 1,000 deterministic null replicates contains equal-cardinality, target-d
 of canonical AIRR source sequences, preserving full-sequence length and residue composition. Every
 target-containing peptide length is calibrated independently, including zero-match lengths.
 
-For threshold \(t\), with \(D(t)\) target discoveries and \(K(t)\) pooled null matches:
+For threshold \(t\), let \(D(t)\) be target discoveries and \(K(t)\) be matches pooled across
+\(R=1000\) complete null searches. The expected number of false discoveries is bounded with a
+one-sided 95% Poisson limit:
 
 $$
-\widehat V(t)=\frac{K(t)+1}{1000},
+\widehat V_{\mathrm{upper}}(t)=
+\frac{\operatorname{gammaincinv}(K(t)+1,\,0.95)}{R},
 \qquad
-\widehat{\operatorname{FDR}}(t)=\min\left(1,\frac{\widehat V(t)}{D(t)}\right).
+\widehat{\operatorname{FDR}}(t)=
+\min\left(1,\frac{\widehat V_{\mathrm{upper}}(t)}{D(t)}\right).
 $$
 
-Q is the cumulative minimum over score thresholds. The `+1` finite-null correction keeps Q strictly
-positive; zero observed null matches are evidence, not a perfect-zero estimate. `PEP` is a local
+Q is the cumulative minimum over score thresholds. The upper bound keeps Q strictly positive:
+with zero observed null matches it is \(2.9957/1000\), not zero or \(1/1000\). `PEP` is a local
 score-window diagnostic and is not the acceptance criterion.
 
 A spectrum is accepted only when its state is `target`, calibration is valid, and

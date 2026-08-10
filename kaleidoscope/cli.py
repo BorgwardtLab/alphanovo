@@ -1,12 +1,52 @@
-"""End-to-end per-sample proteogenomic mapping CLI."""
+"""Command-line entry point for the Kaleidoscope proteogenomic mapping pipeline.
+
+One run takes the de novo peptide predictions for a single mass-spectrometry sample and asks
+where in that sample's genome each predicted peptide could have come from, then reports which of
+those answers survive statistical control. Everything lands in one immutable output directory
+whose Parquet files embed the identity of every input the run read, so a published result names
+the inputs and the code that produced it.
+
+``run_pipeline`` executes these stages in order:
+
+1. Validate the arguments, then load one certified top-ranked prediction per spectrum
+   (``load_psms``, :mod:`kaleidoscope.prediction_validation`).
+2. Pin every input file to one open, unchanged inode (``content_file_snapshot``) and hash the
+   resulting request into the digest published with the results
+   (:mod:`kaleidoscope.result_io`).
+3. Read the reference genome, and merge any supplied VCFs into the per-sample variant set the
+   search walks (:mod:`kaleidoscope.variant_preparation`, :mod:`kaleidoscope.variants`).
+4. Search that genome: index the GTF (:mod:`kaleidoscope.annotate`), group its exons by
+   transcript (:mod:`kaleidoscope.transcriptome`), build the peptide matcher
+   (:mod:`kaleidoscope.search`) and run it over the genome, transcript and variant tracks in
+   parallel (:mod:`kaleidoscope.parallel`).
+5. Optionally search the sample's antibody repertoire as a second target track
+   (:mod:`kaleidoscope.ig`).
+6. Reduce the per-locus matches to one row per spectrum, where target and decoy explanations
+   compete for that row (:mod:`kaleidoscope.competition`).
+7. Estimate false-discovery rates, refusing to publish q-values the data cannot support
+   (:mod:`kaleidoscope.fdr`).
+8. Build the published tables and write them (:mod:`kaleidoscope.deliverables`,
+   ``_write_run_result``).
+
+``airr_null_scores.parquet`` is named for the null repertoire but holds none of its sequences. Each
+row is one hit of one shuffled repertoire on one spectrum, and the pair ``(null_replicate,
+spec_idx)`` is the whole observation; the row's ``Sequence`` and ``Score`` are copied from that
+spectrum's own de novo prediction. Plotting ``Score`` from that file plots the target score
+distribution.
+
+Domain terms are defined by the module that owns them: spectrum, PSM, target and decoy in
+:mod:`kaleidoscope.competition`; the genomic category vocabulary in
+:mod:`kaleidoscope.annotate`; FDR, q-value and PEP in :mod:`kaleidoscope.fdr`; anchors and bags
+in :mod:`kaleidoscope.search`; AIRR repertoires in :mod:`kaleidoscope.ig`.
+"""
 
 import hashlib
 import json
 import multiprocessing as mp
 import os
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
-from dataclasses import asdict
+from dataclasses import asdict, dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from time import monotonic
@@ -21,6 +61,7 @@ from alphanovo.utils.data import canonicalize_predictions
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.mass_equivalent import parse_modified_peptide
 from kaleidoscope.annotate import GtfIndex
+from kaleidoscope.cohort_fdr import read_run_manifest, run_cohort_fdr
 from kaleidoscope.competition import (
     AIRR_NULL_REPLICATES,
     AIRR_NULL_SCORE_DTYPES,
@@ -32,7 +73,7 @@ from kaleidoscope.competition import (
     compatible_realizations,
     statistical_control_contract,
 )
-from kaleidoscope.complexity import TOP_RESIDUE_FRACTION_MAX, is_low_complexity
+from kaleidoscope.complexity import COMPOSITION_ENTROPY_MIN, TOP_RESIDUE_FRACTION_MAX, is_low_complexity
 from kaleidoscope.deliverables import (
     add_mapping_ids,
     annotate_psm_locations,
@@ -285,7 +326,9 @@ def _screen_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> tu
     """Normalize peptide sequences and drop those the search cannot use.
 
     Screens on residue alphabet, length bounds, and complexity. Screened rows stay in the
-    completeness evidence because certification already ran on the full population.
+    completeness evidence because certification already ran on the full population. The survivors
+    are what ``deliverables.py`` publishes as ``length_valid_psms``, a name that covers one of the
+    three screens; the two rejected counts are published beside it so the arithmetic reconciles.
 
     Returns
     -------
@@ -306,9 +349,11 @@ def _screen_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> tu
     low_complexity_n = int(repetitive.sum())
     if low_complexity_n:
         logger.warning(
-            "excluded {} rank-zero predictions whose commonest residue covers at least {:.0%} of the peptide",
+            "excluded {} rank-zero predictions that are a pure {:.0%} homopolymer or fall below "
+            "{} bits of composition entropy",
             low_complexity_n,
             TOP_RESIDUE_FRACTION_MAX,
+            COMPOSITION_ENTROPY_MIN,
         )
     assert low_complexity_n <= len(rank_zero), "the screen cannot exclude more rows than it saw"
     return rank_zero.loc[~repetitive].copy(), unsupported_n, low_complexity_n
@@ -370,6 +415,45 @@ def _format_psm_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -
     return result
 
 
+_POPULATION_COMPLETE_MARKERS = {"true": True, "1": True, "false": False, "0": False}
+
+
+def _declared_score_population_complete(raw: pd.DataFrame) -> bool:
+    """Read the inference job's own completeness declaration from the prediction CSV.
+
+    A complete score population means the CSV holds a score for every spectrum that was measured.
+    That is what lets the AIRR empirical null be read as a null rather than as a lower bound, so an
+    incomplete population is refused rather than calibrated. Two independent pieces of evidence
+    exist. :func:`certify_prediction_population` checks completeness directly, by requiring a
+    rank-zero prediction for every ``spec_idx`` in the paired source spectrum HDF, and raises when
+    that fails. The optional ``score_population_complete`` CSV column is the upstream inference
+    job's separate claim about its own output, and it can only veto, never vouch: an absent column
+    leaves the HDF certification as the sole evidence, while a ``false`` on any row makes
+    :func:`kaleidoscope.competition.calibrate_competition_table` publish no Q-values at all.
+
+    The three certified prediction CSVs under ``outputs/kaleidoscope_audit/`` carry this column as a
+    boolean that is ``True`` on every one of their 172,527 rows, so reading it changes no published
+    number for them.
+
+    Parameters
+    ----------
+    raw : pandas.DataFrame
+        Prediction rows as parsed from the CSV.
+
+    Returns
+    -------
+    bool
+        Whether the input is declared to hold the complete eligible score population.
+    """
+    if "score_population_complete" not in raw:
+        return True
+    markers = raw["score_population_complete"].astype(str).str.strip().str.lower()
+    unrecognized = sorted(set(markers) - set(_POPULATION_COMPLETE_MARKERS))
+    if unrecognized:
+        raise ValueError(f"score_population_complete must be boolean; got {unrecognized}")
+    return bool(markers.map(_POPULATION_COMPLETE_MARKERS).all())
+
+
 def load_psms(
     path: str,
     min_len: int,
@@ -378,8 +462,9 @@ def load_psms(
 ) -> pd.DataFrame:
     """Load one certified rank-zero, length-eligible prediction per spectrum.
 
-    Raw AlphaNovo scores are kept unclipped. The paired spectrum HDF certifies the
-    complete rank-zero population in memory.
+    Raw AlphaNovo scores are kept unclipped. Completeness of the score population is certified
+    against the paired spectrum HDF and vetoed by the CSV's own marker column; see
+    :func:`_declared_score_population_complete`.
 
     Parameters
     ----------
@@ -410,7 +495,7 @@ def load_psms(
         {
             "raw_prediction_rows": raw_n,
             "rank0_psms": rank0_n,
-            "score_population_complete": True,
+            "score_population_complete": _declared_score_population_complete(raw),
             "prediction_integrity": prediction_integrity,
             "prediction_identity": prediction_snapshot,
             "spectrum_hdf_identity": spectrum_hdf_identity,
@@ -490,6 +575,9 @@ def _airr_null_replicates(bounds: tuple[int, int]) -> tuple[list[tuple[int, obje
         realizations = airr_null_realizations(plan, searcher, replicate=replicate, seed=AIRR_NULL_SEED, min_len=min_len)
         if realizations.empty:
             continue
+        # A null candidate matches a spectrum by equalling its de novo call and inherits that
+        # spectrum's score, so the matched row carries the prediction's sequence and score, never
+        # the shuffled sequence's. The null evidence in a row is the hit itself.
         matched = compatible_realizations(eligible, realizations)[["spec_idx", "Sequence", "Score"]].drop_duplicates(
             "spec_idx"
         )
@@ -584,6 +672,8 @@ def _build_airr_null_scores(  # noqa: PLR0913
     )
 
     if rows:
+        # `Sequence` and `Score` are the matched spectrum's own de novo prediction, not the null's;
+        # see the note on AIRR_NULL_SCORE_DTYPES in competition.py.
         null_scores = pd.DataFrame(rows, columns=["null_replicate", "spec_idx", "Sequence", "Score"])
         null_scores.insert(0, "sample", sample)
     else:
@@ -624,18 +714,24 @@ def _attach_variant_display_ids(
     provenance["variant_display_ids"] = provenance["variant_ids"].map(encoded)
 
 
-def _append_search_metrics(
-    summary: pd.DataFrame,
-    search_summary: dict[str, int],
-    bag_min_seed: int,
-) -> pd.DataFrame:
-    """Append search diagnostics to the mapping summary."""
+def _append_metrics(summary: pd.DataFrame, metrics: Mapping[str, object]) -> pd.DataFrame:
+    """Append one metric row per entry to the mapping summary.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Mapping summary. Its first row carries the run settings every metric row repeats.
+    metrics : Mapping[str, object]
+        Metric name to value, appended in iteration order.
+
+    Returns
+    -------
+    pandas.DataFrame
+        New summary with one appended row per metric.
+    """
     settings = summary.loc[0, ["q_cutoff"]].to_dict()
-    tuning_rows = [
-        {"metric": "bag_min_seed", "count": bag_min_seed, **settings},
-        *[{"metric": metric, "count": value, **settings} for metric, value in search_summary.items()],
-    ]
-    return pd.concat([summary, pd.DataFrame(tuning_rows)], ignore_index=True)
+    rows = [{"metric": metric, "count": value, **settings} for metric, value in metrics.items()]
+    return pd.concat([summary, pd.DataFrame(rows)], ignore_index=True)
 
 
 def _result_contract(  # noqa: PLR0913
@@ -704,6 +800,7 @@ def _write_run_result(  # noqa: PLR0913
         "category_split.csv": category_public_personal(psm_results),
         "category_summary.csv": category_summary(psm_results, psm_mappings, provenance),
     }
+    assert set(csv_outputs) == set(RUN_CSV_FILES), "every published CSV must be hashed"
     for filename, table in csv_outputs.items():
         table.to_csv(staged / filename, index=False)
     published_contract = {
@@ -726,7 +823,420 @@ def _write_run_result(  # noqa: PLR0913
     return staged
 
 
-def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
+def _validate_run_arguments(  # noqa: PLR0913
+    sample: str,
+    min_len: int,
+    max_len: int,
+    ig_min_len: int,
+    ig_airr: str | None,
+    out_dir: str,
+    somatic_vcf: str | None,
+    germline_candidate_vcf: str | None,
+    variant_sample: str | None,
+) -> Path:
+    """Reject an unrunnable argument set and settle where the result will be written.
+
+    A separate first step so that every rejection happens before the run opens an input
+    snapshot, creates scratch space, or touches the previous result in ``out_dir``. Creating the
+    parent of ``out_dir`` is the only side effect.
+
+    Parameters
+    ----------
+    sample : str
+        Stable mass-spectrometry sample label.
+    min_len, max_len : int
+        Inclusive source peptide length bounds for the genomic search.
+    ig_min_len : int
+        Minimum AIRR source and realized target/null sequence length.
+    ig_airr : str or None
+        Optional AIRR TSV. When it is given, ``ig_min_len`` must fit within ``max_len``.
+    out_dir : str
+        Final immutable result directory.
+    somatic_vcf, germline_candidate_vcf, variant_sample : str or None
+        Optional variant inputs and the variant-source sample identity.
+
+    Returns
+    -------
+    pathlib.Path
+        Validated output directory.
+
+    Raises
+    ------
+    ValueError
+        If a length bound, the output path, or the variant argument set is unusable.
+    """
+    assert isinstance(sample, str)
+    assert sample
+    if (
+        not isinstance(min_len, int)
+        or isinstance(min_len, bool)
+        or not isinstance(max_len, int)
+        or isinstance(max_len, bool)
+        or min_len < 1
+        or max_len < min_len
+    ):
+        raise ValueError("min_len and max_len must be integers satisfying 1 <= min_len <= max_len")
+    if (
+        not isinstance(ig_min_len, int)
+        or isinstance(ig_min_len, bool)
+        or ig_min_len < 9
+        or (ig_airr is not None and ig_min_len > max_len)
+    ):
+        raise ValueError("ig_min_len must be at least 9 and no greater than max_len when AIRR is assayed")
+    out = Path(out_dir)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    validate_output_path(out)
+    if somatic_vcf is None and (germline_candidate_vcf is not None or variant_sample is not None):
+        raise ValueError("germline candidates and variant_sample require a somatic VCF")
+    if somatic_vcf is not None and variant_sample is None:
+        raise ValueError("somatic VCF input requires variant_sample")
+    return out
+
+
+def _build_search_request(  # noqa: PLR0913
+    sample: str,
+    request_inputs: dict[str, object],
+    implementation_identity: dict[str, object],
+    bag_min_seed: int,
+    ig_min_len: int,
+    min_len: int,
+    max_len: int,
+    variant_sample: str | None,
+    q_cutoff: float,
+    window_size: int,
+) -> dict[str, object]:
+    """Collect everything that determines what this run searches and how.
+
+    A separate step because the digest of this object is the run's identity: two runs with the
+    same digest read the same inputs with the same code and the same parameters. Anything that
+    can change a result has to appear here, so it is assembled in one place rather than
+    accumulated across the pipeline.
+
+    Parameters
+    ----------
+    sample : str
+        Stable mass-spectrometry sample label.
+    request_inputs : dict[str, object]
+        Content identity of every input file, including absent optional ones.
+    implementation_identity : dict[str, object]
+        Identity of the loaded search implementation.
+    bag_min_seed : int
+        Minimum exact anchor for the extra bag-order search.
+    ig_min_len, min_len, max_len : int
+        AIRR and genomic peptide length bounds.
+    variant_sample : str or None
+        Variant-source sample identity.
+    q_cutoff : float
+        Inclusive spectrum-level Q-value cutoff.
+    window_size : int
+        Genomic bases per parallel work unit.
+
+    Returns
+    -------
+    dict[str, object]
+        Digestible description of the request.
+    """
+    return {
+        "sample": sample,
+        "inputs": request_inputs,
+        "search_implementation": implementation_identity,
+        "parameters": {
+            "bag_min_seed": bag_min_seed,
+            "ig_min_len": ig_min_len,
+            "max_len": max_len,
+            "min_len": min_len,
+            "variant_sample": variant_sample,
+            "q_cutoff": q_cutoff,
+            "work_units": {
+                "reference_bases": window_size,
+                "transcript_target_cost": TARGET_UNIT_COST,
+                "variant_anchors": VARIANT_ANCHORS_PER_UNIT,
+                "same_position_variants_atomic": True,
+            },
+        },
+    }
+
+
+def _load_reference_and_variants(  # noqa: PLR0913
+    ref_source: str,
+    *,
+    somatic_source: str | None,
+    germline_source: str | None,
+    somatic_vcf: str | None,
+    germline_candidate_vcf: str | None,
+    variant_sample: str | None,
+    ref_identity: dict[str, object],
+    somatic_identity: dict[str, object] | None,
+    germline_identity: dict[str, object] | None,
+    prepared_input_root: Path,
+) -> tuple[dict[str, str], dict[str, list[SmallVariant]], dict[str, object] | None]:
+    """Read the reference genome and the sample's small variants the search will walk.
+
+    A separate step because it is where the run's two largest inputs are turned into the two
+    in-memory structures every later stage reads, and because variant preparation is only
+    meaningful once the reference it is normalized against exists.
+
+    Parameters
+    ----------
+    ref_source : str
+        Snapshot-bound reference FASTA path.
+    somatic_source, germline_source : str or None
+        Snapshot-bound VCF paths, or ``None`` when that VCF was not supplied.
+    somatic_vcf, germline_candidate_vcf : str or None
+        Original VCF paths; only their filenames are recorded in the preparation summary.
+    variant_sample : str or None
+        Variant-source sample identity the VCFs must carry.
+    ref_identity : dict[str, object]
+        Content identity of the reference FASTA.
+    somatic_identity, germline_identity : dict[str, object] or None
+        Content identity of each supplied VCF.
+    prepared_input_root : Path
+        Run scratch directory that receives the merged VCF.
+
+    Returns
+    -------
+    tuple[dict[str, str], dict[str, list[SmallVariant]], dict[str, object] or None]
+        Chromosome sequences, small variants keyed by chromosome, and the variant-preparation
+        summary, which is ``None`` when no somatic VCF was supplied.
+    """
+    with _stage("load-reference-fasta"):
+        # Ensembl FASTA is soft-masked (lowercase repeats) -> uppercase so repeats translate
+        # normally. Uppercasing into a second dict holds both copies at once and doubles a
+        # 3.1 GB genome; rebinding existing keys does not resize the dict.
+        ref = parse_fasta(ref_source)
+        for chrom in ref:
+            ref[chrom] = ref[chrom].upper()
+    if somatic_source is None:
+        return ref, {}, None
+    assert somatic_identity is not None
+    assert variant_sample is not None
+    assert somatic_vcf is not None
+    prepared_vcf = prepared_input_root / "variants.vcf"
+    preparation_summary = prepare_variants(
+        variant_sample,
+        Path(somatic_source),
+        Path(germline_source) if germline_source is not None else None,
+        ref,
+        prepared_vcf,
+        somatic_name=Path(somatic_vcf).name,
+        germline_candidate_name=(Path(germline_candidate_vcf).name if germline_candidate_vcf is not None else None),
+        input_identities={
+            "somatic_vcf": somatic_identity,
+            "germline_candidate_vcf": germline_identity,
+            "reference_fasta": ref_identity,
+        },
+    )
+    with _stage("prepare-and-read-variants"):
+        small = read_small_variants(prepared_vcf)
+    return ref, small, preparation_summary
+
+
+def _run_genomic_search(  # noqa: PLR0913
+    psms: pd.DataFrame,
+    ref: dict[str, str],
+    small: dict[str, list[SmallVariant]],
+    gtf_source: str,
+    *,
+    sample: str,
+    bag_min_seed: int,
+    window_size: int,
+    workers: int,
+) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, int]]:
+    """Search the reference genome, its transcripts and its variant paths for every prediction.
+
+    A separate step because it owns every large intermediate the search needs and nothing else
+    does: the GTF index, the exon table, the matcher and its query tables. They die with this
+    frame instead of surviving in the caller's, which is what keeps the parent process at the
+    peak `kaleidoscope.parallel` sizes the search was budgeted against.
+
+    Parameters
+    ----------
+    psms : pandas.DataFrame
+        Searchable predictions, one row per spectrum.
+    ref : dict[str, str]
+        Uppercase chromosome sequences.
+    small : dict[str, list[SmallVariant]]
+        Small variants keyed by chromosome.
+    gtf_source : str
+        Snapshot-bound annotation GTF path.
+    sample : str
+        Stable mass-spectrometry sample label.
+    bag_min_seed : int
+        Minimum exact anchor for the extra bag-order search.
+    window_size : int
+        Genomic bases per parallel work unit.
+    workers : int
+        Worker process count.
+
+    Returns
+    -------
+    tuple[pandas.DataFrame, pandas.DataFrame, dict[str, int]]
+        Provenance rows, realization rows, and the matcher's pattern-classification counts.
+    """
+    with _stage("build-gtf-index"):
+        gtf_idx = GtfIndex.from_file(gtf_source)
+    with _stage("group-exons-by-transcript"):
+        exons = exons_from_index(gtf_idx)
+        validate_exons_against_reference(exons, ref)
+    with _stage("build-searcher"):
+        queries, query_scores, fragment_sequences, protected_residues = search_inputs(psms)
+        searcher = PeptideSearcher(
+            queries,
+            fragment_sequences=fragment_sequences,
+            protected_residues=protected_residues,
+            bag_min_seed=bag_min_seed,
+        )
+
+    logger.info(
+        "searching {} patterns across the genome with {} local workers",
+        len(queries),
+        workers,
+    )
+    with _stage("genomic-search"):
+        provenance, realizations = map_peptides(
+            ref,
+            small,
+            exons,
+            gtf_idx,
+            searcher,
+            query_scores,
+            sample=sample,
+            window_size=window_size,
+            n_workers=workers,
+        )
+    return provenance, realizations, asdict(searcher.summary)
+
+
+@dataclass(frozen=True)
+class _AirrTrack:
+    """What the optional AIRR target track contributes to the rest of the run.
+
+    The four fields are produced together by one search and are read at four later points. They
+    travel as one object so that "the AIRR track ran" is a single condition rather than four
+    independent ``is not None`` tests that could disagree.
+
+    Attributes
+    ----------
+    records : list[AirrRecord]
+        Selected AIRR rows, reused to build the composition-preserving null.
+    searcher : PeptideSearcher
+        Matcher over the AIRR-eligible predictions, reused by the null search.
+    input_selection : dict[str, int]
+        Row counts describing which AIRR rows were selected; published as summary metrics.
+    search_summary : dict[str, int]
+        Pattern-classification counts from ``searcher``; published as summary metrics.
+    """
+
+    records: list[AirrRecord]
+    searcher: PeptideSearcher
+    input_selection: dict[str, int]
+    search_summary: dict[str, int]
+
+
+def _run_airr_search(  # noqa: PLR0913
+    psms: pd.DataFrame,
+    airr_source: str,
+    airr_identity: dict[str, object],
+    *,
+    sample: str,
+    min_len: int,
+    ig_min_len: int,
+    bag_min_seed: int,
+) -> tuple[_AirrTrack, pd.DataFrame, pd.DataFrame]:
+    """Search the sample's antibody repertoire as a second, optional target track.
+
+    A separate step because the whole track is conditional on an AIRR file being supplied, and
+    because it builds its own matcher over a longer-peptide subset of the predictions: the
+    genomic matcher cannot be reused.
+
+    Parameters
+    ----------
+    psms : pandas.DataFrame
+        Searchable predictions, one row per spectrum.
+    airr_source : str
+        Snapshot-bound AIRR TSV path.
+    airr_identity : dict[str, object]
+        Content identity recorded when the AIRR snapshot was taken.
+    sample : str
+        Stable mass-spectrometry sample label.
+    min_len, ig_min_len : int
+        Genomic and AIRR minimum lengths; the longer of the two selects the predictions.
+    bag_min_seed : int
+        Minimum exact anchor for the extra bag-order search.
+
+    Returns
+    -------
+    tuple[_AirrTrack, pandas.DataFrame, pandas.DataFrame]
+        The track, plus its provenance and realization rows for the caller to merge.
+
+    Raises
+    ------
+    RuntimeError
+        If the AIRR file changed between snapshot validation and parsing.
+    """
+    with _stage("airr-target-search"):
+        logger.info("searching optional AIRR target track at source and realized length >= {}", ig_min_len)
+        airr_psms = psms.loc[psms["Sequence"].str.len().ge(max(min_len, ig_min_len))]
+        airr_queries, airr_scores, airr_fragments, airr_protected_residues = search_inputs(airr_psms)
+        airr_searcher = PeptideSearcher(
+            airr_queries,
+            fragment_sequences=airr_fragments,
+            protected_residues=airr_protected_residues,
+            bag_min_seed=bag_min_seed,
+        )
+        airr_records, parsed_airr_identity, airr_input_selection = read_airr_with_selection(airr_source)
+        if any(parsed_airr_identity[name] != airr_identity[name] for name in ("sha256", "size")):
+            raise RuntimeError("AIRR source changed between snapshot validation and parsing")
+        airr_provenance, airr_realizations = map_airr_records(
+            airr_records,
+            airr_searcher,
+            airr_scores,
+            sample,
+            min_len=ig_min_len,
+        )
+        track = _AirrTrack(
+            records=airr_records,
+            searcher=airr_searcher,
+            input_selection=airr_input_selection,
+            search_summary=asdict(airr_searcher.summary),
+        )
+    return track, airr_provenance, airr_realizations
+
+
+def _append_airr_metrics(
+    summary: pd.DataFrame,
+    airr_track: _AirrTrack,
+    airr_null_summary: dict[str, object] | None,
+) -> pd.DataFrame:
+    """Append the AIRR track's selection, search and null metrics to the mapping summary.
+
+    A separate step because these rows exist only when the optional track ran, and because their
+    names are prefixed so they cannot collide with the genomic metrics already in the summary.
+
+    Parameters
+    ----------
+    summary : pandas.DataFrame
+        Mapping summary to extend.
+    airr_track : _AirrTrack
+        The track that ran.
+    airr_null_summary : dict[str, object] or None
+        Null-search diagnostics, or ``None`` when no null was searched.
+
+    Returns
+    -------
+    pandas.DataFrame
+        New summary with the AIRR metric rows appended.
+    """
+    airr_metrics: dict[str, object] = {
+        **{f"airr_input_{name}": value for name, value in airr_track.input_selection.items()},
+        **{f"airr_search_{name}": value for name, value in airr_track.search_summary.items()},
+    }
+    if airr_null_summary is not None:
+        airr_metrics.update(airr_null_summary_metrics(airr_null_summary))
+    return _append_metrics(summary, airr_metrics)
+
+
+def run_pipeline(  # noqa: PLR0913, PLR0915
     predictions: str,
     ref_fasta: str,
     gtf: str,
@@ -744,7 +1254,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     q_cutoff: float = 0.01,
     window_size: int = WINDOW_SIZE_DEFAULT,
     n_workers: int | None = None,
-    bag_min_seed: int = 6,
+    bag_min_seed: int = 3,
 ) -> Path:
     """Run spectrum-level proteogenomic mapping and write auditable outputs.
 
@@ -787,38 +1297,25 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     n_workers : int | None
         Worker count; ``None`` uses the scheduler or local CPU count.
     bag_min_seed : int
-        Minimum anchor for additional bag-order search.
+        Minimum exact anchor for the extra bag-order search. Defaults to 3, the matcher's widest
+        setting; higher values trade bag coverage for search time.
 
     Returns
     -------
     pathlib.Path
         Published output directory.
     """
-    assert isinstance(sample, str)
-    assert sample
-    if (
-        not isinstance(min_len, int)
-        or isinstance(min_len, bool)
-        or not isinstance(max_len, int)
-        or isinstance(max_len, bool)
-        or min_len < 1
-        or max_len < min_len
-    ):
-        raise ValueError("min_len and max_len must be integers satisfying 1 <= min_len <= max_len")
-    if (
-        not isinstance(ig_min_len, int)
-        or isinstance(ig_min_len, bool)
-        or ig_min_len < 9
-        or (ig_airr is not None and ig_min_len > max_len)
-    ):
-        raise ValueError("ig_min_len must be at least 9 and no greater than max_len when AIRR is assayed")
-    out = Path(out_dir)
-    out.parent.mkdir(parents=True, exist_ok=True)
-    validate_output_path(out)
-    if somatic_vcf is None and (germline_candidate_vcf is not None or variant_sample is not None):
-        raise ValueError("germline candidates and variant_sample require a somatic VCF")
-    if somatic_vcf is not None and variant_sample is None:
-        raise ValueError("somatic VCF input requires variant_sample")
+    out = _validate_run_arguments(
+        sample,
+        min_len,
+        max_len,
+        ig_min_len,
+        ig_airr,
+        out_dir,
+        somatic_vcf,
+        germline_candidate_vcf,
+        variant_sample,
+    )
     psms = load_psms(predictions, min_len, max_len, spectrum_hdf=spectrum_hdf)
     raw_n = int(psms.attrs["raw_prediction_rows"])
     rank0_n = int(psms.attrs["rank0_psms"])
@@ -828,10 +1325,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
     prediction_identity = psms.attrs["prediction_identity"]
     prediction_identity["integrity"] = psms.attrs["prediction_integrity"]
     spectrum_hdf_identity = psms.attrs["spectrum_hdf_identity"]
-    airr_search_summary: dict[str, int] | None = None
-    airr_input_selection: dict[str, int] | None = None
-    airr_records: list[AirrRecord] | None = None
-    airr_searcher: PeptideSearcher | None = None
+    airr_track: _AirrTrack | None = None
     airr_null_scores = _empty_airr_null_scores()
     airr_null_summary: dict[str, object] | None = None
     snapshots = ExitStack()
@@ -857,122 +1351,68 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
         }
         workers = n_workers or default_workers()
         implementation_identity = search_implementation_identity()
-        search_request = {
-            "sample": sample,
-            "inputs": request_inputs,
-            "search_implementation": implementation_identity,
-            "parameters": {
-                "bag_min_seed": bag_min_seed,
-                "ig_min_len": ig_min_len,
-                "max_len": max_len,
-                "min_len": min_len,
-                "variant_sample": variant_sample,
-                "q_cutoff": q_cutoff,
-                "work_units": {
-                    "reference_bases": window_size,
-                    "transcript_target_cost": TARGET_UNIT_COST,
-                    "variant_anchors": VARIANT_ANCHORS_PER_UNIT,
-                    "same_position_variants_atomic": True,
-                },
-            },
-        }
+        search_request = _build_search_request(
+            sample,
+            request_inputs,
+            implementation_identity,
+            bag_min_seed,
+            ig_min_len,
+            min_len,
+            max_len,
+            variant_sample,
+            q_cutoff,
+            window_size,
+        )
         request_digest = contract_digest(search_request)
         # The only intermediate a run needs on disk is the merged VCF; results go straight to `out`.
         prepared_input_root = Path(scratch.enter_context(TemporaryDirectory(prefix="kaleidoscope-inputs-")))
-        with _stage("load-reference-fasta"):
-            ref = {chrom: sequence.upper() for chrom, sequence in parse_fasta(ref_source).items()}
-        preparation_summary: dict[str, object] | None = None
-        if somatic_source is not None:
-            assert somatic_identity is not None
-            assert variant_sample is not None
-            assert somatic_vcf is not None
-            prepared_vcf = prepared_input_root / "variants.vcf"
-            preparation_summary = prepare_variants(
-                variant_sample,
-                Path(somatic_source),
-                Path(germline_source) if germline_source is not None else None,
-                ref,
-                prepared_vcf,
-                somatic_name=Path(somatic_vcf).name,
-                germline_candidate_name=(
-                    Path(germline_candidate_vcf).name if germline_candidate_vcf is not None else None
-                ),
-                input_identities={
-                    "somatic_vcf": somatic_identity,
-                    "germline_candidate_vcf": germline_identity,
-                    "reference_fasta": ref_identity,
-                },
-            )
-            with _stage("prepare-and-read-variants"):
-                small = read_small_variants(prepared_vcf)
-        else:
-            small = {}
+        ref, small, preparation_summary = _load_reference_and_variants(
+            ref_source,
+            somatic_source=somatic_source,
+            germline_source=germline_source,
+            somatic_vcf=somatic_vcf,
+            germline_candidate_vcf=germline_candidate_vcf,
+            variant_sample=variant_sample,
+            ref_identity=ref_identity,
+            somatic_identity=somatic_identity,
+            germline_identity=germline_identity,
+            prepared_input_root=prepared_input_root,
+        )
         input_contract = {
             **request_inputs,
             "variant_preparation": preparation_summary,
         }
-        with _stage("build-gtf-index"):
-            gtf_idx = GtfIndex.from_file(gtf_source)
-        with _stage("group-exons-by-transcript"):
-            exons = exons_from_index(gtf_idx)
-            validate_exons_against_reference(exons, ref)
-        with _stage("build-searcher"):
-            queries, query_scores, fragment_sequences, protected_residues = search_inputs(psms)
-            searcher = PeptideSearcher(
-                queries,
-                fragment_sequences=fragment_sequences,
-                protected_residues=protected_residues,
+        provenance, realizations, genomic_search_summary = _run_genomic_search(
+            psms,
+            ref,
+            small,
+            gtf_source,
+            sample=sample,
+            bag_min_seed=bag_min_seed,
+            window_size=window_size,
+            workers=workers,
+        )
+        # `map_peptides` releases its own worker state before returning, so this frame is the
+        # last holder of the reference genome.
+        del ref
+        if airr_source is not None:
+            assert airr_identity is not None
+            airr_track, airr_provenance, airr_realizations = _run_airr_search(
+                psms,
+                airr_source,
+                airr_identity,
+                sample=sample,
+                min_len=min_len,
+                ig_min_len=ig_min_len,
                 bag_min_seed=bag_min_seed,
             )
-
-        logger.info(
-            "searching {} patterns across the genome with {} local workers",
-            len(queries),
-            workers,
-        )
-        with _stage("genomic-search"):
-            provenance, realizations = map_peptides(
-                ref,
-                small,
-                exons,
-                gtf_idx,
-                searcher,
-                query_scores,
-                sample=sample,
-                window_size=window_size,
-                n_workers=workers,
-            )
-        genomic_search_summary = asdict(searcher.summary)
-        del exons, fragment_sequences, gtf_idx, protected_residues, queries, query_scores, ref, searcher
-        if airr_source is not None:
-            with _stage("airr-target-search"):
-                logger.info("searching optional AIRR target track at source and realized length >= {}", ig_min_len)
-                airr_psms = psms.loc[psms["Sequence"].str.len().ge(max(min_len, ig_min_len))]
-                airr_queries, airr_scores, airr_fragments, airr_protected_residues = search_inputs(airr_psms)
-                airr_searcher = PeptideSearcher(
-                    airr_queries,
-                    fragment_sequences=airr_fragments,
-                    protected_residues=airr_protected_residues,
-                    bag_min_seed=bag_min_seed,
-                )
-                airr_records, parsed_airr_identity, airr_input_selection = read_airr_with_selection(airr_source)
-                if any(parsed_airr_identity[name] != airr_identity[name] for name in ("sha256", "size")):
-                    raise RuntimeError("AIRR source changed between snapshot validation and parsing")
-                airr_provenance, airr_realizations = map_airr_records(
-                    airr_records,
-                    airr_searcher,
-                    airr_scores,
-                    sample,
-                    min_len=ig_min_len,
-                )
-                airr_search_summary = asdict(airr_searcher.summary)
-                # No collapse here. Both sides arrive collapsed (genomic from the single parent
-                # `_RowAccumulator` in `parallel._merge`, AIRR from `map_airr_records`) and cannot
-                # collide, since `locus_type` is part of the identity: "airr" against
-                # "genome"/"transcript". A collapse on a real 401,854-row provenance returned its
-                # own input in 8.2 s, 105x the concat. `add_mapping_ids` still raises on duplicates.
-                provenance = pd.concat([provenance, airr_provenance], ignore_index=True)
-                realizations = pd.concat([realizations, airr_realizations], ignore_index=True)
+            # No collapse here. Both sides arrive collapsed (genomic from the single parent
+            # `_RowAccumulator` in `parallel._merge`, AIRR from `map_airr_records`) and cannot
+            # collide, since `locus_type` is part of the identity: "airr" against
+            # "genome"/"transcript". A collapse on a real 401,854-row provenance returned its
+            # own input in 8.2 s, 105x the concat. `add_mapping_ids` still raises on duplicates.
+            provenance = pd.concat([provenance, airr_provenance], ignore_index=True)
+            realizations = pd.concat([realizations, airr_realizations], ignore_index=True)
 
         with _stage("attach-variant-display-ids"):
             _attach_variant_display_ids(provenance, small)
@@ -986,11 +1426,11 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 realizations,
             )
         del realizations
-        if airr_records is not None and airr_searcher is not None:
+        if airr_track is not None:
             with _stage("airr-null-scores"):
                 airr_null_scores, airr_null_summary = _build_airr_null_scores(
-                    airr_records,
-                    airr_searcher,
+                    airr_track.records,
+                    airr_track.searcher,
                     competition_psms,
                     competitions,
                     compatible,
@@ -1003,7 +1443,7 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
                 competitions,
                 q_cutoff,
                 score_population_complete=score_population_complete,
-                airr_null_scores=airr_null_scores if airr_records is not None else None,
+                airr_null_scores=airr_null_scores if airr_track is not None else None,
                 airr_null_replicates=(
                     int(airr_null_summary["replicates_searched"]) if airr_null_summary is not None else 0
                 ),
@@ -1042,28 +1482,13 @@ def run_pipeline(  # noqa: C901, PLR0912, PLR0913, PLR0915
             "ig_min_len": ig_min_len,
             "max_len": max_len,
         }
-        summary = _append_search_metrics(summary, genomic_search_summary, bag_min_seed)
-        if airr_input_selection is not None and airr_search_summary is not None:
-            settings = summary.loc[0, ["q_cutoff"]].to_dict()
-            airr_metrics = {
-                **{f"airr_input_{name}": value for name, value in airr_input_selection.items()},
-                **{f"airr_search_{name}": value for name, value in airr_search_summary.items()},
-            }
-            if airr_null_summary is not None:
-                airr_metrics.update(airr_null_summary_metrics(airr_null_summary))
-            summary = pd.concat(
-                [
-                    summary,
-                    pd.DataFrame(
-                        [{"metric": metric, "count": value, **settings} for metric, value in airr_metrics.items()]
-                    ),
-                ],
-                ignore_index=True,
-            )
+        summary = _append_metrics(summary, {"bag_min_seed": bag_min_seed, **genomic_search_summary})
+        if airr_track is not None:
+            summary = _append_airr_metrics(summary, airr_track, airr_null_summary)
         search_summary: dict[str, object] = {
             "genomic": genomic_search_summary,
-            "airr": airr_search_summary,
-            "airr_input_selection": airr_input_selection,
+            "airr": airr_track.search_summary if airr_track is not None else None,
+            "airr_input_selection": airr_track.input_selection if airr_track is not None else None,
             "airr_null": airr_null_summary,
         }
         contract = _result_contract(
@@ -1136,7 +1561,7 @@ def run_cmd(  # noqa: PLR0913
     ),
     n_workers: int = typer.Option(0, help="0 = $SLURM_CPUS_PER_TASK or all local CPUs"),
     bag_min_seed: int = typer.Option(
-        6,
+        3,
         min=3,
         help=(
             "minimum exact anchor for extra bag-order search; source and selected-fragment exact searches are retained"
@@ -1162,6 +1587,32 @@ def run_cmd(  # noqa: PLR0913
         n_workers=n_workers or None,
         bag_min_seed=bag_min_seed,
     )
+
+
+@app.command("cohort-fdr")
+def cohort_fdr_cmd(
+    run_dir: list[str] | None = typer.Option(
+        None,
+        "--run-dir",
+        help="completed `kaleidoscope run` output directory; repeat once per sample",
+    ),
+    manifest: str | None = typer.Option(
+        None,
+        help="alternative to --run-dir: text file with one completed run directory per line",
+    ),
+    out_dir: str = typer.Option(..., help="cohort result directory; a previous result there is replaced"),
+    q_cutoff: float = typer.Option(0.01, help="inclusive cohort Q-value threshold for the recomputed accepted flag"),
+) -> None:
+    """Recalibrate several completed runs as one cohort.
+
+    The cohort Q-value it publishes describes the pooled cohort, not any single sample, and is a
+    different claim from the per-sample Q-value `kaleidoscope run` writes. Both are kept, as
+    `cohort_Q` and `sample_Q`.
+    """
+    if bool(run_dir) == (manifest is not None):
+        raise ValueError("give either --run-dir, repeated once per run, or --manifest, but not both")
+    run_dirs = read_run_manifest(Path(manifest)) if manifest is not None else [Path(entry) for entry in run_dir or []]
+    run_cohort_fdr(run_dirs, Path(out_dir), q_cutoff=q_cutoff)
 
 
 def main() -> None:

@@ -1,15 +1,16 @@
 import json
 
 import pandas as pd
+import pytest
 
 import kaleidoscope.deliverables as deliverables_module
+import kaleidoscope.parallel as parallel_module
 from kaleidoscope.annotate import GtfIndex
 from kaleidoscope.coordinate_map import Block, CoordinateMap
 from kaleidoscope.deliverables import (
     PROVENANCE_COLUMNS,
     add_mapping_ids,
     annotate_psm_locations,
-    build_provenance_table,
     build_psm_mapping_links,
     cast_provenance_schema,
     cast_psm_mapping_schema,
@@ -33,6 +34,45 @@ def _hit(pattern, orf, aa_start, match_len, resolved_seq):
         resolved_seq=resolved_seq,
         match_mode="resolved_sequence",
     )
+
+
+@pytest.fixture
+def shipped_tables(monkeypatch):
+    """Build provenance and realizations through the code the pipeline actually runs.
+
+    There is no public provenance builder. Production reaches every provenance row through
+    ``parallel._project_hits`` -> ``parallel._reduce`` -> ``deliverables._project_hit`` /
+    ``deliverables._provenance_row``, then merges the compact rows with ``parallel._merge``.
+    ``parallel.map_peptides`` is the only entry point above that, and it needs a genome, a variant
+    callset and a worker pool. Driving the three inner functions over a hit list keeps these tests
+    on the shipped composition instead of a second builder that exists only for tests.
+
+    Two shipped behaviours come with it, and the tests below rely on both: ``_reduce`` writes a
+    provenance row only for non-decoy hits, and ``_merge`` collapses rows that are identical
+    outside ``match_mode``, so hits at the same locus yield one row, not one row per hit.
+
+    Returns
+    -------
+    callable
+        ``build(hits, query_scores, gtf, ref, sample)`` -> ``(provenance, realizations)``, the
+        same uncast pair ``map_peptides`` returns.
+    """
+
+    def build(hits, query_scores, gtf, ref, sample):
+        state = {"gtf": gtf, "query_scores": query_scores, "ref": ref, "sample": sample}
+        for key, value in state.items():
+            monkeypatch.setitem(parallel_module._STATE, key, value)
+        rows = parallel_module._RowAccumulator()
+        hit_count = parallel_module._reduce(parallel_module._project_hits(hits), rows)
+        provenance_rows, realization_rows = rows.drain()
+        # ``_run_unit`` is what times a unit in production; here one synthetic unit stands in for it,
+        # so the duration is a placeholder zero rather than a measurement. ``_merge`` reads only the
+        # two row lists, and no test below asserts on the unit, the duration or the hit count.
+        unit = parallel_module._Unit("genome", "1", "reference")
+        completion = parallel_module._UnitResult(unit, 0.0, hit_count, provenance_rows, realization_rows)
+        return parallel_module._merge([completion])
+
+    return build
 
 
 def _base_psm_results() -> pd.DataFrame:
@@ -93,43 +133,38 @@ def _identified_provenance(rows: list[dict[str, object]]) -> pd.DataFrame:
     return provenance.astype({"mapping_id": "string", "physical_locus_id": "string"})
 
 
-def test_provenance_fans_out_rows_and_uses_explicit_max_source_score(tmp_path):
+def test_provenance_fans_out_one_row_per_locus_and_uses_explicit_max_source_score(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text('1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n')
     gtf = GtfIndex.from_file(str(gtf_path))
     coordinate_map = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
-    hits = [
-        _hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE"),
-        _hit("PEP[TI]DE", Orf("ZPEPTIDEW", 0, locus), 1, 7, "PEPTIDE"),
-    ]
+    # The same peptide read off two places in one ORF. Two hits at one locus would be one row:
+    # `_merge` collapses rows that are identical outside `match_mode`.
+    orf = Orf("XPEPTIDEYPEPTIDEZ", 0, locus)
+    hits = [_hit("PEP[TI]DE", orf, 1, 7, "PEPTIDE"), _hit("PEP[TI]DE", orf, 9, 7, "PEPTIDE")]
 
-    table = build_provenance_table(
-        {"PEP[TI]DE": hits},
-        {("PEP[TI]DE", "PEPTIDE"): 0.7},
-        gtf,
-        {"1": "A" * 90},
-        sample="d",
-    )
+    table, _ = shipped_tables(hits, {("PEP[TI]DE", "PEPTIDE"): 0.7}, gtf, {"1": "A" * 90}, "d")
 
     assert len(table) == 2
+    assert table["start"].nunique() == 2
     assert set(table["resolved_seq"]) == {"PEPTIDE"}
     assert (table["max_source_score"] == 0.7).all()
     assert "score" not in table
 
 
-def test_add_mapping_ids_collapses_track_representations_only_at_physical_id(tmp_path):
+def test_add_mapping_ids_collapses_track_representations_only_at_physical_id(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text('1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n')
     coordinate_map = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
     hit = _hit("PEPTIDE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE")
-    table = build_provenance_table(
-        {"PEPTIDE": [hit]},
+    table, _ = shipped_tables(
+        [hit],
         {("PEPTIDE", "PEPTIDE"): 0.7},
         GtfIndex.from_file(str(gtf_path)),
         {"1": "A" * 90},
-        sample="d",
+        "d",
     )
     transcript = table.assign(locus_type="transcript")
 
@@ -139,18 +174,18 @@ def test_add_mapping_ids_collapses_track_representations_only_at_physical_id(tmp
     assert len(set(identified["physical_locus_id"])) == 1
 
 
-def test_add_mapping_ids_distinguishes_frame_evidence(tmp_path):
+def test_add_mapping_ids_distinguishes_frame_evidence(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text('1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n')
     coordinate_map = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
     hit = _hit("PEPTIDE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE")
-    table = build_provenance_table(
-        {"PEPTIDE": [hit]},
+    table, _ = shipped_tables(
+        [hit],
         {("PEPTIDE", "PEPTIDE"): 0.7},
         GtfIndex.from_file(str(gtf_path)),
         {"1": "A" * 90},
-        sample="d",
+        "d",
     )
 
     identified = add_mapping_ids(pd.concat([table, table.assign(frame=1)], ignore_index=True))
@@ -159,21 +194,20 @@ def test_add_mapping_ids_distinguishes_frame_evidence(tmp_path):
     assert len(set(identified["physical_locus_id"])) == 1
 
 
-def test_mapping_links_keep_all_locations_without_copying_q_values(tmp_path):
+def test_mapping_links_keep_all_locations_without_copying_q_values(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text('1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n')
     coordinate_map = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
     hit = _hit("PEPTIDE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE")
-    provenance = add_mapping_ids(
-        build_provenance_table(
-            {"PEPTIDE": [hit]},
-            {("PEPTIDE", "PEPTIDE"): 0.7},
-            GtfIndex.from_file(str(gtf_path)),
-            {"1": "A" * 90},
-            sample="d",
-        )
+    table, _ = shipped_tables(
+        [hit],
+        {("PEPTIDE", "PEPTIDE"): 0.7},
+        GtfIndex.from_file(str(gtf_path)),
+        {"1": "A" * 90},
+        "d",
     )
+    provenance = add_mapping_ids(table)
     compatible = pd.DataFrame(
         {
             "spec_idx": [7],
@@ -417,12 +451,30 @@ def test_category_tables_use_accepted_psm_state():
     links = pd.DataFrame({"spec_idx": [0], "mapping_id": ["m1"], "physical_locus_id": ["l1"]})
     provenance = pd.DataFrame({"mapping_id": ["m1"], "category": ["CDS"], "variant_supported": [True]})
 
-    split = category_public_personal(psm_results).set_index("category")
+    split = category_public_personal(psm_results).set_index(["category", "evidence"])
     summary = category_summary(psm_results, links, provenance)
 
-    assert split.loc["CDS", "n_spectra"] == 1
-    assert split.loc["CDS", "variant_dependent_spectra"] == 1
+    assert split.loc[("CDS", "preferred"), "n_spectra"] == 1
+    assert split.loc[("CDS", "preferred"), "variant_dependent_spectra"] == 1
     assert summary.to_dict("records") == [{"category": "CDS", "variant_supported": True, "count": 1}]
+
+
+def test_accepted_psm_is_counted_under_every_compatible_origin():
+    """A dark locus on a peptide the priority calls coding still reaches the published table.
+
+    ``primary_origin`` is CDS-first, so a peptide with evidence at both a coding and a non-coding
+    locus published as coding only, and its non-canonical locus was invisible. The compatible view
+    counts it under both.
+    """
+    psm_results = _base_psm_results()
+    psm_results.loc[0, "compatible_origins"] = '["CDS", "ncRNA"]'
+
+    split = category_public_personal(psm_results).set_index(["category", "evidence"])
+
+    assert split.loc[("CDS", "preferred"), "n_spectra"] == 1
+    assert ("ncRNA", "preferred") not in split.index
+    assert split.loc[("CDS", "compatible"), "n_spectra"] == 1
+    assert split.loc[("ncRNA", "compatible"), "n_spectra"] == 1
 
 
 def test_peptide_candidates_use_only_accepted_psms_for_reported_origin():
@@ -439,7 +491,7 @@ def test_peptide_candidates_use_only_accepted_psms_for_reported_origin():
     assert pd.isna(candidates.loc["C", "origin"])
 
 
-def test_genomic_provenance_does_not_infer_ig_from_gtf(tmp_path):
+def test_genomic_provenance_does_not_infer_ig_from_gtf(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text(
         '1\ts\tgene\t1\t30\t.\t+\t.\tgene_biotype "IG_C_gene";\n'
@@ -449,68 +501,65 @@ def test_genomic_provenance_does_not_infer_ig_from_gtf(tmp_path):
     locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
     hit = _hit("PEP[TI]DE", Orf("XPEPTIDEY", 0, locus), 1, 7, "PEPTIDE")
 
-    table = build_provenance_table(
-        {"PEP[TI]DE": [hit]},
+    table, _ = shipped_tables(
+        [hit],
         {("PEP[TI]DE", "PEPTIDE"): 0.7},
         GtfIndex.from_file(str(gtf_path)),
         {"1": "A" * 120},
-        sample="sample-a",
+        "sample-a",
     )
 
     assert table.loc[0, "category"] == "CDS"
 
 
-def test_provenance_table_empty_keeps_schema():
+def test_decoy_hit_is_searched_but_publishes_no_provenance_row(shipped_tables):
+    """A decoy still competes; it just never reaches the target provenance table.
+
+    `parallel._reduce` is where the decoy filter lives, so the empty-but-typed provenance table
+    and the surviving realization row are one behaviour, not two.
+    """
     coordinate_map = CoordinateMap("1", [Block(0, 30, "1", 0, "match", None)])
     decoy = OrfLocus("genome", "+", 0, 30, coordinate_map, is_decoy=True)
-    table = build_provenance_table(
-        {"MK": [_hit("MK", Orf("MK", 0, decoy), 0, 2, "MK")]},
-        {("MK", "MK"): 0.5},
-        GtfIndex(),
-        {},
-        sample="d",
-    )
+    hit = _hit("MK", Orf("MK", 0, decoy), 0, 2, "MK")
+
+    table, realizations = shipped_tables([hit], {("MK", "MK"): 0.5}, GtfIndex(), {}, "d")
 
     assert table.empty
     assert {"sample", "peptide", "pattern", "resolved_seq", "category", "variant_supported"} <= set(table.columns)
+    assert len(realizations) == 1
+    assert bool(realizations.loc[0, "is_decoy"])
 
 
-def test_build_provenance_table_resolved_seq_is_il_canonical(tmp_path):
+def test_provenance_resolved_seq_is_il_canonical(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text('1\ts\tgene\t1\t100\t.\t+\t.\tgene_biotype "protein_coding";\n')
     coordinate_map = CoordinateMap("1", [Block(0, 90, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 90, coordinate_map, is_decoy=False)
     hits = [_hit("PEPTLDE", Orf("XPEPTLDEY", 0, locus), 1, 7, "PEPTLDE")]
 
-    table = build_provenance_table(
-        {"PEPTLDE": hits},
+    table, _ = shipped_tables(
+        hits,
         {("PEPTLDE", "PEPTLDE"): 0.8},
         GtfIndex.from_file(str(gtf_path)),
         {"1": "A" * 90},
-        sample="d",
+        "d",
     )
 
     assert table.iloc[0]["resolved_seq"] == "PEPTIDE"
 
 
-def test_reference_mitochondrial_provenance_is_not_variant_supported():
+def test_reference_mitochondrial_provenance_is_not_variant_supported(shipped_tables):
     coordinate_map = CoordinateMap("MT", [Block(0, 6, "MT", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 6, coordinate_map, is_decoy=False)
     hit = _hit("MW", Orf("MW", 0, locus), 0, 2, "MW")
 
-    table = build_provenance_table(
-        {"MW": [hit]},
-        {("MW", "MW"): 0.8},
-        GtfIndex(),
-        {"MT": "ATATGA"},
-        sample="sample-a",
-    )
+    table, _ = shipped_tables([hit], {("MW", "MW"): 0.8}, GtfIndex(), {"MT": "ATATGA"}, "sample-a")
 
     assert table.loc[0, "allele_path"] == "reference"
     assert not table.loc[0, "variant_supported"]
 
 
-def test_provenance_emits_half_open_multipart_segments(tmp_path):
+def test_provenance_emits_half_open_multipart_segments(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text('1\ts\tgene\t1\t20\t.\t+\t.\tgene_biotype "protein_coding";\n')
     coordinate_map = CoordinateMap(
@@ -522,12 +571,12 @@ def test_provenance_emits_half_open_multipart_segments(tmp_path):
     )
     hit = _hit("MA", Orf("MA", 0, OrfLocus("transcript", "+", 0, 6, coordinate_map)), 0, 2, "MA")
 
-    table = build_provenance_table(
-        {"MA": [hit]},
+    table, _ = shipped_tables(
+        [hit],
         {("MA", "MA"): 0.8},
         GtfIndex.from_file(str(gtf_path)),
         {"1": "A" * 20},
-        sample="sample-a",
+        "sample-a",
     )
 
     assert (table.loc[0, "start"], table.loc[0, "end"]) == (0, 13)
@@ -537,7 +586,7 @@ def test_provenance_emits_half_open_multipart_segments(tmp_path):
     ]
 
 
-def test_insertion_start_uses_event_coordinate_for_annotation_and_segments(tmp_path):
+def test_insertion_start_uses_event_coordinate_for_annotation_and_segments(tmp_path, shipped_tables):
     gtf_path = tmp_path / "g.gtf"
     gtf_path.write_text(
         '1\ts\tgene\t7\t20\t.\t+\t.\tgene_biotype "protein_coding";\n'
@@ -552,12 +601,12 @@ def test_insertion_start_uses_event_coordinate_for_annotation_and_segments(tmp_p
     )
     hit = _hit("MA", Orf("MA", 0, OrfLocus("genome", "+", 0, 6, coordinate_map)), 0, 2, "MA")
 
-    table = build_provenance_table(
-        {"MA": [hit]},
+    table, _ = shipped_tables(
+        [hit],
         {("MA", "MA"): 0.8},
         GtfIndex.from_file(str(gtf_path)),
         {"1": "A" * 20},
-        sample="sample-a",
+        "sample-a",
     )
 
     assert table.loc[0, "category"] == "CDS"
@@ -568,7 +617,7 @@ def test_insertion_start_uses_event_coordinate_for_annotation_and_segments(tmp_p
     assert table.loc[0, "allele_path"] == "alternate"
 
 
-def test_provenance_uses_hit_query_sequence_and_pair_score():
+def test_provenance_uses_hit_pattern_query_sequence_and_pair_score(shipped_tables):
     coordinate_map = CoordinateMap("1", [Block(0, 21, "1", 0, "match", None)])
     locus = OrfLocus("genome", "+", 0, 21, coordinate_map)
     hit = Hit(
@@ -581,14 +630,15 @@ def test_provenance_uses_hit_query_sequence_and_pair_score():
         match_mode="bag_resolved",
     )
 
-    table = build_provenance_table(
-        {hit.pattern: [hit]},
+    table, _ = shipped_tables(
+        [hit],
         {(hit.pattern, hit.query_sequence): 0.73},
         GtfIndex(),
         {"1": "A" * 21},
-        sample="sample-a",
+        "sample-a",
     )
 
+    assert table.loc[0, "pattern"] == "PEP[TI]DE"
     assert table.loc[0, "peptide"] == "PEPITDE"
     assert table.loc[0, "max_source_score"] == 0.73
     assert table.loc[0, "match_mode"] == "bag_resolved"

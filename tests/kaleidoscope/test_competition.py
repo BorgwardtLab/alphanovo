@@ -399,9 +399,18 @@ def _state_matrix_expected() -> pd.DataFrame:
                 "[]",
                 "[]",
             ],
+            "decoy_origins": [
+                "[]",
+                "[]",
+                '["CDS", "intronic"]',
+                '["CDS"]',
+                '["IG", "antisense"]',
+                "[]",
+            ],
             "precursor_origins": ['["CDS"]', '["IG", "intergenic"]', "[]", '["CDS"]', "[]", "[]"],
             "fragment_unresolved_origins": ['["off-frame-CDS", "ncRNA"]', "[]", "[]", "[]", "[]", "[]"],
             "primary_origin": ["CDS", "IG", pd.NA, "CDS", pd.NA, pd.NA],
+            "decoy_primary_origin": [pd.NA, pd.NA, "CDS", "CDS", "IG", pd.NA],
         }
     )
 
@@ -414,6 +423,34 @@ def test_competition_table_publishes_every_state_with_stable_columns():
     pd.testing.assert_frame_equal(competitions, _state_matrix_expected())
     assert set(competitions["competition_state"]) == competition_module.COMPETITION_STATES
     assert compatible["spec_idx"].tolist() == [5, 5, 5, 40, 40, 11, 11, 27, 27, 3, 3]
+
+
+def test_collision_publishes_decoy_origins_while_staying_a_no_call():
+    """Decoy evidence survives the collision no-call.
+
+    A per-category FDR numerator is unidentifiable when a spectrum carrying decoy
+    evidence publishes no decoy category, so the collision must publish one even
+    though ``Annotation`` still refuses to call it.
+    """
+    psms, realizations = _state_matrix_inputs()
+
+    competitions = build_competition_table(psms, realizations)[0].set_index("spec_idx")
+    collision, pure_target, pure_decoy = competitions.loc[27], competitions.loc[5], competitions.loc[11]
+
+    assert collision["competition_state"] == "target_decoy_collision"
+    assert collision["decoy_primary_origin"] == "CDS"
+    assert json.loads(collision["decoy_origins"]) == ["CDS"]
+    assert pd.isna(collision["Annotation"])
+    assert pd.isna(collision["Decoy"])
+    assert pd.isna(collision["calibration_pool"])
+
+    assert pure_target["competition_state"] == "target"
+    assert pd.isna(pure_target["decoy_primary_origin"])
+    assert json.loads(pure_target["decoy_origins"]) == []
+
+    assert pure_decoy["competition_state"] == "decoy"
+    assert pure_decoy["decoy_primary_origin"] == pure_decoy["Annotation"] == "CDS"
+    assert json.loads(pure_decoy["decoy_origins"]) == ["CDS", "intronic"]
 
 
 def test_shuffled_candidate_rows_preserve_output_and_input_order(monkeypatch):

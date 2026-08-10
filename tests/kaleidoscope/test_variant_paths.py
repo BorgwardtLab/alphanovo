@@ -286,6 +286,23 @@ def test_reversed_map_mirrors_the_forward_map_for_the_decoy_track():
     ]
 
 
+def test_reversed_axis_returns_the_triple_the_decoy_track_translates():
+    """The reversed sequence, its map, and the offset the flip puts it at on the full axis."""
+    for path in _mixed_paths():
+        sequence, coordinate_map, axis_start = path.reversed_axis()
+
+        assert sequence == path.sequence[::-1]
+        assert axis_start == path.axis_length - path.axis_start - len(path.sequence)
+        # A decoy covers the target's genomic coordinates in the opposite order.
+        forward = [path.coordinate_map.personalized_to_ref(i) for i in range(len(path.sequence))]
+        assert [coordinate_map.personalized_to_ref(i) for i in range(len(sequence))] == forward[::-1]
+
+    spanning = next(path for path in _mixed_paths() if path.sequence == "TACGCGCG")
+    # axis_start 7, length 8 on a 16-base axis: one base remains to the right of the target, so the
+    # decoy starts one base from the left.
+    assert spanning.reversed_axis()[2] == 1
+
+
 # Captured from the recursive traversal, which explored the REF branch of every downstream
 # variant before its ALT branch.  Six mutually reachable variants give one anchor 2**5 paths;
 # the iterative worklist must reproduce this order frame for frame.

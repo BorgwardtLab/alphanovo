@@ -1,4 +1,5 @@
 from collections import Counter
+from dataclasses import replace
 
 import numpy as np
 import pandas as pd
@@ -51,6 +52,17 @@ def _queries(*patterns):
 
 def _query_scores(scores):
     return {(pattern, normalize_il(pattern)): score for pattern, score in scores.items()}
+
+
+def _unit_result(provenance_rows, realization_rows, *, unit=None, elapsed=0.0, hits=0):
+    """Wrap drained rows the way ``_run_unit`` does, so ``_merge`` sees a real completion record."""
+    return parallel_module._UnitResult(
+        unit if unit is not None else parallel_module._Unit("genome", "1", "reference"),
+        elapsed,
+        hits,
+        provenance_rows,
+        realization_rows,
+    )
 
 
 def test_projection_resolves_once_and_skips_annotation_for_rejected_anchor_hits(tmp_path, monkeypatch):
@@ -108,7 +120,7 @@ def test_projection_resolves_once_and_skips_annotation_for_rejected_anchor_hits(
             active_path = "variant"
         elif locus.coord_map is rejected_map:
             active_path = "rejected"
-        elif locus.track == "transcript":
+        elif locus.locus_type == "transcript":
             active_path = "transcript"
         elif locus.is_decoy:
             active_path = "decoy"
@@ -134,7 +146,7 @@ def test_projection_resolves_once_and_skips_annotation_for_rejected_anchor_hits(
     rows = parallel_module._RowAccumulator()
     parallel_module._reduce(parallel_module._project_hits(ordinary_hits), rows)
     parallel_module._reduce(parallel_module._anchor_hits((rejected_hit, variant_hit), "v1"), rows)
-    provenance, realizations = parallel_module._merge([rows.drain()])
+    provenance, realizations = parallel_module._merge([_unit_result(*rows.drain())])
 
     expected_resolve_calls = Counter({"genome": 1, "decoy": 1, "transcript": 1, "rejected": 1, "variant": 1})
     expected_categorize_calls = Counter({"genome": 1, "decoy": 1, "transcript": 1, "variant": 1})
@@ -296,21 +308,110 @@ def test_projection_resolves_once_and_skips_annotation_for_rejected_anchor_hits(
     pd.testing.assert_frame_equal(realizations, expected_realizations)
 
 
-def test_progress_results_report_periodically_and_at_completion(monkeypatch):
-    times = iter([0.0, 30.0, 61.0, 62.0])
-    messages = []
-    units = [parallel_module._Unit("genome", "1", "reference", index, index + 1) for index in range(3)]
-    results = [([], []), ([], []), ([], [])]
-    monkeypatch.setattr(parallel_module, "monotonic", lambda: next(times))
-    monkeypatch.setattr(
-        parallel_module.logger,
-        "info",
-        lambda message, *args: messages.append((message, args)),
-    )
+def _capture_progress(monkeypatch, results, units, worker_count, times):
+    """Drain ``_progress_results`` with a scripted clock, returning the drained results and logs."""
+    clock = iter(times)
+    messages: list[tuple[str, tuple]] = []
+    monkeypatch.setattr(parallel_module, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(parallel_module.logger, "info", lambda message, *args: messages.append((message, args)))
+    drained = list(parallel_module._progress_results(iter(results), units, worker_count=worker_count))
+    return drained, messages
 
-    assert list(parallel_module._progress_results(iter(results), units, worker_count=2)) == results
+
+def _progress_args(messages):
+    return [args for message, args in messages if message.startswith("search progress")]
+
+
+def test_progress_results_report_periodically_and_at_completion(monkeypatch):
+    units = [parallel_module._Unit("genome", "1", "reference", index, index + 1) for index in range(3)]
+    results = [_unit_result([], [], unit=unit) for unit in units]
+
+    drained, messages = _capture_progress(monkeypatch, results, units, 2, [0.0, 30.0, 61.0, 62.0])
+
+    assert drained == results
     assert messages[0][1][:2] == (3, 2)
-    assert [args[:2] for _message, args in messages[1:]] == [(2, 3), (3, 3)]
+    assert [args[:2] for args in _progress_args(messages)] == [(2, 3), (3, 3)]
+
+
+def test_progress_report_names_the_slowest_unit_and_its_hit_count(monkeypatch):
+    units = [parallel_module._Unit("genome", "1", "reference", index, index + 1) for index in range(3)]
+    results = [
+        _unit_result([], [], unit=units[0], elapsed=1.0, hits=4),
+        _unit_result([], [], unit=units[1], elapsed=90.0, hits=7),
+        _unit_result([], [], unit=units[2], elapsed=2.0, hits=1),
+    ]
+
+    _drained, messages = _capture_progress(monkeypatch, results, units, 2, [0.0, 30.0, 61.0, 62.0])
+
+    # Two reports: one at the 60 s throttle, one at completion. Each names the running maximum and
+    # every hit projected so far, so an operator watching the tail can see which unit is the cost.
+    reports = [args[-3:] for args in _progress_args(messages)]
+    assert reports == [(11, "genome:1:1-2", 90.0), (12, "genome:1:1-2", 90.0)]
+
+
+def test_progress_report_names_outstanding_units_once_below_the_worker_count(monkeypatch):
+    units = [parallel_module._Unit("genome", "1", "reference", index, index + 1) for index in range(3)]
+    results = [_unit_result([], [], unit=unit) for unit in units]
+
+    _drained, messages = _capture_progress(monkeypatch, results, units, 4, [0.0, 61.0, 122.0, 183.0])
+
+    waiting = [args for message, args in messages if message.startswith("search is waiting")]
+    # Two reports, not three: at completion nothing is outstanding and that is not a stall.
+    assert [args[0] for args in waiting] == [2, 1]
+    assert waiting[0][2] == "genome:1:1-2, genome:1:2-3"
+
+
+def test_cost_model_report_names_the_slowest_units_and_the_rank_correlation(monkeypatch):
+    units = [
+        parallel_module._Unit("genome", "1", "reference", index, index + 1, estimated_cost=index + 1)
+        for index in range(3)
+    ]
+    # Cheapest estimate is the slowest unit: a perfectly inverted schedule.
+    results = [
+        _unit_result([], [], unit=units[0], elapsed=30.0),
+        _unit_result([], [], unit=units[1], elapsed=20.0),
+        _unit_result([], [], unit=units[2], elapsed=10.0),
+    ]
+
+    _drained, messages = _capture_progress(monkeypatch, results, units, 2, [0.0, 61.0, 122.0, 183.0])
+
+    cost_model = [args for message, args in messages if message.startswith("work-unit cost model")]
+    assert len(cost_model) == 1  # exactly one report, at the end of the search
+    correlation, unit_count, worker_minutes, slowest = cost_model[0]
+    assert correlation == "-1.000"
+    assert (unit_count, worker_minutes) == (3, 1.0)
+    assert slowest == "genome:1:0-1 30.0s, genome:1:1-2 20.0s, genome:1:2-3 10.0s"
+
+
+def test_cost_model_report_says_so_when_there_is_no_cost_spread(monkeypatch):
+    units = [parallel_module._Unit("genome", "1", "reference", index, index + 1) for index in range(2)]
+    results = [_unit_result([], [], unit=unit, elapsed=5.0) for unit in units]
+
+    _drained, messages = _capture_progress(monkeypatch, results, units, 2, [0.0, 1.0, 2.0])
+
+    cost_model = [args for message, args in messages if message.startswith("work-unit cost model")]
+    assert cost_model[0][0] == "undefined, no spread"
+    assert cost_model[0][1] == 2
+
+
+def test_unit_label_truncates_a_large_transcript_batch():
+    batch = parallel_module._Unit("transcript", "7", "reference", transcript_ids=tuple(f"t{i}" for i in range(5)))
+
+    assert parallel_module._unit_label(batch) == "transcript:7:t0,t1,t2+2"
+
+
+def test_run_unit_records_its_own_duration_unit_and_hit_count(monkeypatch):
+    unit = parallel_module._Unit("genome", "3", "reference", 0, 9)
+    clock = iter([100.0, 104.5])
+    monkeypatch.setattr(parallel_module, "monotonic", lambda: next(clock))
+    monkeypatch.setitem(parallel_module._UNIT_HANDLERS, "genome", lambda _unit: (12, [("a",)], [("b",)]))
+
+    result = parallel_module._run_unit(unit)
+
+    assert result.unit is unit
+    assert result.elapsed_seconds == pytest.approx(4.5)
+    assert result.hit_count == 12
+    assert (result.provenance_rows, result.realization_rows) == ([("a",)], [("b",)])
 
 
 def test_variant_genome_units_are_count_bounded_without_splitting_one_position(monkeypatch):
@@ -378,8 +479,10 @@ def test_dense_variant_unit_outranks_a_sparse_one_with_a_far_larger_span(monkeyp
     by_start = {start: cost for start, _end, cost in costs}
     assert spans[0] == 90_000  # the sparse unit spans 90_000x more reference than the dense one
     assert spans[90_000] == 1
-    assert by_start[0] == 2 * overlap + 1  # one anchor, one path, one flank window
-    assert by_start[90_000] == 16 * (2 * overlap + 1)  # one anchor branching on four neighbours
+    # One path costs its flank window plus the fixed setup of the one search it invokes.
+    path_cost = 2 * overlap + 1 + parallel_module.SEARCH_INVOCATION_COST
+    assert by_start[0] == path_cost  # one anchor, one path
+    assert by_start[90_000] == 16 * path_cost  # one anchor branching on four neighbours
     assert by_start[90_000] > by_start[0]
 
 
@@ -407,7 +510,8 @@ def test_dense_cluster_branching_saturates_at_the_shared_path_ceiling(monkeypatc
         variants = [SmallVariant(100 + offset, "A", "C", f"v{offset}") for offset in range(cluster_size)]
         return _variant_genome_costs(variants, 10_000, overlap)[0][2]
 
-    assert owner_cost(40) == PATHS_PER_ANCHOR_MAX * (2 * overlap + 1)
+    saturated = PATHS_PER_ANCHOR_MAX * (2 * overlap + 1 + parallel_module.SEARCH_INVOCATION_COST)
+    assert owner_cost(40) == saturated
     assert owner_cost(60) == owner_cost(40)  # saturated: extra reachable branches add nothing
     assert owner_cost(40) < parallel_module._ESTIMATED_COST_MAX
 
@@ -422,7 +526,7 @@ def test_variant_transcript_cost_tracks_projected_anchors_not_exon_length():
     short_cost = parallel_module._variant_transcript_cost(exons["short"], variants, positions, overlap)
 
     assert long_cost == 0  # 300x the exon length, no projected variant, no ALT work at all
-    assert short_cost == (4 + 2 + 1) * (2 * overlap + 1)
+    assert short_cost == (4 + 2 + 1) * (2 * overlap + 1 + parallel_module.SEARCH_INVOCATION_COST)
     assert short_cost > long_cost
 
 
@@ -444,8 +548,94 @@ def test_alternate_transcript_units_price_the_per_transcript_floor():
     assert set(alternate[0].transcript_ids) == {"long", "short"}
     # Both transcripts pay the iteration floor even though only "short" does any ALT work,
     # because the searcher bisects and attempts a projection for every transcript handed to it.
-    anchor_work = (4 + 2 + 1) * (2 * overlap + 1)
+    anchor_work = (4 + 2 + 1) * (2 * overlap + 1 + parallel_module.SEARCH_INVOCATION_COST)
     assert alternate[0].estimated_cost == 2 * parallel_module.TRANSCRIPT_FLOOR_COST + anchor_work
+
+
+def _provenance_stub(start):
+    """One distinct provenance row, differing from its siblings only in ``start``."""
+    row = ["x"] * len(PROVENANCE_COLUMNS)
+    row[PROVENANCE_COLUMNS.index("match_mode")] = "resolved_sequence"
+    row[PROVENANCE_COLUMNS.index("max_source_score")] = 0.5
+    row[PROVENANCE_COLUMNS.index("start")] = start
+    return tuple(row)
+
+
+def test_provenance_accumulation_fails_loudly_at_its_bound_and_names_the_row(monkeypatch):
+    monkeypatch.setattr(parallel_module, "_PROVENANCE_TABLE", replace(parallel_module._PROVENANCE_TABLE, row_limit=2))
+    rows = parallel_module._RowAccumulator()
+    rows.add_provenance(_provenance_stub(0))
+    rows.add_provenance(_provenance_stub(1))
+
+    with pytest.raises(RuntimeError, match="more than 2 distinct provenance rows") as excinfo:
+        rows.add_provenance(_provenance_stub(2))
+
+    assert "'start': 2" in str(excinfo.value)
+
+
+def test_deduplicated_rows_do_not_count_against_the_bound(monkeypatch):
+    monkeypatch.setattr(parallel_module, "_PROVENANCE_TABLE", replace(parallel_module._PROVENANCE_TABLE, row_limit=1))
+    rows = parallel_module._RowAccumulator()
+
+    # An identity already present only ORs in another match-mode bit, so it can never cross a bound.
+    for _repeat in range(100):
+        rows.add_provenance(_provenance_stub(7))
+
+    assert len(rows.drain_provenance()) == 1
+
+
+def test_realization_accumulation_has_its_own_bound(monkeypatch):
+    monkeypatch.setattr(parallel_module, "_REALIZATION_TABLE", replace(parallel_module._REALIZATION_TABLE, row_limit=1))
+    rows = parallel_module._RowAccumulator()
+
+    def realization(resolved_seq):
+        row = ["x"] * len(REALIZATION_COLUMNS)
+        row[REALIZATION_COLUMNS.index("match_mode")] = "resolved_sequence"
+        row[REALIZATION_COLUMNS.index("resolved_seq")] = resolved_seq
+        return tuple(row)
+
+    rows.add_realization(realization("MACK"))
+
+    with pytest.raises(RuntimeError, match="more than 1 distinct realization rows"):
+        rows.add_realization(realization("MACR"))
+
+
+def test_every_unit_kind_is_priced_in_the_same_currency():
+    overlap = 122
+    exons = {"tx": [Exon("1", 0, 6_000, "+")]}
+    variants = [SmallVariant(1_000 + 5_000 * offset, "A", "C", f"v{offset}") for offset in range(600)]
+
+    _paths, units = parallel_module._build_work_units(
+        {"1": "A" * 3_000_000},
+        {"1": variants},
+        exons,
+        window_size=parallel_module.WINDOW_SIZE_DEFAULT,
+        overlap=overlap,
+    )
+
+    by_kind = {}
+    for unit in units:
+        by_kind.setdefault(unit.kind, []).append(unit)
+    # A 512-anchor variant unit invokes 512 searches over ~245 bases each. Priced only by those
+    # bases it came to 125,440 against a 375,000-base window and sorted behind every window and
+    # every transcript batch; with one invocation priced per path it is comparable instead.
+    window_cost = by_kind["genome"][0].estimated_cost
+    variant_cost = by_kind["variant_genome"][0].estimated_cost
+    assert window_cost == parallel_module.WINDOW_SIZE_DEFAULT + parallel_module.SEARCH_INVOCATION_COST
+    assert variant_cost == 512 * (2 * overlap + 1 + parallel_module.SEARCH_INVOCATION_COST)
+    assert variant_cost > parallel_module.VARIANT_ANCHORS_PER_UNIT * (2 * overlap + 1)
+
+
+def test_reference_transcript_bases_are_cheaper_than_genomic_bases():
+    spliced_bases = 100_000
+
+    transcript_cost = parallel_module._reference_transcript_cost([Exon("1", 0, spliced_bases, "+")])
+    window_cost = parallel_module._unit_cost(spliced_bases, 1)
+
+    assert transcript_cost < window_cost
+    assert transcript_cost == spliced_bases * parallel_module._SPLICED_BASE_COST_PER_MILLE // 1_000 + (
+        parallel_module.SEARCH_INVOCATION_COST
+    )
 
 
 def test_rejects_variant_contigs_absent_from_reference():
@@ -580,6 +770,57 @@ def test_all_records_are_window_size_independent(tmp_path):
 
     pd.testing.assert_frame_equal(_sorted_frame(whole[0]), _sorted_frame(windowed[0]))
     pd.testing.assert_frame_equal(_sorted_frame(whole[1]), _sorted_frame(windowed[1]))
+
+
+def _flat_base_cost_model(monkeypatch):
+    """Reduce ``_unit_cost`` to the flat per-translated-base rate the refit replaced."""
+    monkeypatch.setattr(parallel_module, "SEARCH_INVOCATION_COST", 0)
+    monkeypatch.setattr(parallel_module, "TRANSCRIPT_FLOOR_COST", 1_500)
+    monkeypatch.setattr(parallel_module, "_SPLICED_BASE_COST_PER_MILLE", 1_000)
+
+
+def test_cost_model_changes_the_schedule_and_not_one_published_row(tmp_path, monkeypatch):
+    rng = np.random.default_rng(19)
+    seq = "".join(rng.choice(list("ACGT"), size=3_000))
+    target = sorted(_kmers(seq) - _kmers(seq[::-1]))[0]
+    decoy = sorted(_kmers(seq[::-1]) - _kmers(seq))[0]
+    variants = [
+        SmallVariant(position, seq[position], "ACGT"[(ord(seq[position]) + 1) % 4], f"v{position}")
+        for position in (300, 1_200, 2_100)
+    ]
+    exons = {
+        "tx-a": [Exon("1", 0, 900, "+")],
+        "tx-b": [Exon("1", 1_000, 1_600, "+")],
+        "tx-c": [Exon("1", 2_000, 2_900, "+")],
+    }
+    gtf = _coding_gtf(tmp_path, len(seq))
+    searcher = PeptideSearcher(_queries(target, decoy))
+    common = (
+        {"1": seq},
+        {"1": variants},
+        exons,
+        gtf,
+        searcher,
+        _query_scores({target: 0.9, decoy: 0.8}),
+        "d",
+    )
+    plan_args = ({"1": seq}, {"1": variants}, exons, 400, searcher.max_realized_len * 3 + 2)
+
+    def plan():
+        units = parallel_module._build_work_units(*plan_args)[1]
+        return [(unit.kind, unit.transcript_ids, unit.start, unit.end, unit.estimated_cost) for unit in units]
+
+    refitted = map_peptides(*common, window_size=400, n_workers=1)
+    refitted_plan = plan()
+
+    _flat_base_cost_model(monkeypatch)
+    flat = map_peptides(*common, window_size=400, n_workers=1)
+    flat_plan = plan()
+
+    assert refitted_plan != flat_plan  # the refit really did reprice and repack the plan
+    pd.testing.assert_frame_equal(_sorted_frame(refitted[0]), _sorted_frame(flat[0]))
+    pd.testing.assert_frame_equal(_sorted_frame(refitted[1]), _sorted_frame(flat[1]))
+    assert len(refitted[0]) and len(refitted[1])  # an empty comparison would prove nothing
 
 
 def test_reference_and_alternate_paths_are_both_reported(tmp_path):
@@ -760,7 +1001,7 @@ def test_transcript_frames_have_distinct_mapping_ids_for_one_physical_locus(tmp_
 
 
 def test_transcript_batches_are_worker_equivalent(tmp_path, monkeypatch):
-    monkeypatch.setattr(parallel_module, "TARGET_UNIT_COST", 2 * 45)
+    monkeypatch.setattr(parallel_module, "TARGET_UNIT_COST", 2 * parallel_module.SEARCH_INVOCATION_COST)
     peptide = normalize_il("MACK")
     sequence = "GGG" * 10 + "".join(_INV[amino_acid] for amino_acid in peptide) + "TAA"
     exons = {f"tx-{index}": [Exon("1", index, len(sequence), "+")] for index in range(5)}
@@ -970,7 +1211,9 @@ def test_transcript_orfs_are_built_in_bounded_batches(tmp_path, monkeypatch):
         del pool, worker_count
         return map(parallel_module._run_unit, units)
 
-    monkeypatch.setattr(parallel_module, "TARGET_UNIT_COST", 2 * 45)
+    # Close a batch at the second transcript, whatever `_reference_transcript_cost` prices one at.
+    two_transcripts = 2 * parallel_module._reference_transcript_cost(exons["tx0"]) - 1
+    monkeypatch.setattr(parallel_module, "TARGET_UNIT_COST", two_transcripts)
     monkeypatch.setattr(parallel_module, "build_transcript_orfs", recording_build)
     monkeypatch.setattr(parallel_module, "_pool_results", in_process_results)
     map_peptides(
@@ -1046,4 +1289,8 @@ def test_search_implementation_identity_binds_search_modules():
     assert "kaleidoscope.parallel" in identity["modules"]
     assert "kaleidoscope.cli" in identity["modules"]
     assert "kaleidoscope.variant_preparation" in identity["modules"]
+    assert "kaleidoscope.competition" in identity["modules"]
+    assert "kaleidoscope.fdr" in identity["modules"]
+    assert "kaleidoscope.ig" in identity["modules"]
+    assert "kaleidoscope.prediction_validation" in identity["modules"]
     assert "alphanovo.utils.mass_equivalent" in identity["modules"]

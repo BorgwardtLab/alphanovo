@@ -1476,8 +1476,8 @@ def classify_origin_status(  # noqa: C901
 ) -> tuple[dict[str, pd.DataFrame], pd.DataFrame]:
     """Assign genomic variant status and repertoire-based IG status.
 
-    For samples with a bound small-variant assay, genomic status follows the
-    selected-origin realization definitions used by :mod:`kaleidoscope.deliverables`.
+    For samples with a bound small-variant assay, genomic status uses every
+    compatible genomic realization retained by :mod:`kaleidoscope.deliverables`.
     Reference-only non-IG records have unavailable genomic variant status. IG status
     is based on exact presence of compatible peptide realizations across the bound
     AIRR repertoires, not on cross-sample mass-spectrometry detection.
@@ -1653,32 +1653,30 @@ def main(  # noqa: PLR0913
                     "the sample's completed source run has no bound small-variant assay"
                 ),
                 "genomic_reference_compatible": (
-                    "the sample has a bound small-variant assay and no selected-origin genomic realization "
-                    "requires a variant"
+                    "the sample has a bound small-variant assay and at least one compatible "
+                    "genomic realization is reference-compatible"
                 ),
                 "genomic_mixed_reference_variant": (
-                    "the sample has a bound small-variant assay and selected-origin genomic realizations include "
-                    "both reference-compatible and variant-supported paths"
+                    "the sample has a bound small-variant assay and compatible genomic "
+                    "realizations include both reference-compatible and variant-supported paths"
                 ),
                 "genomic_variant_dependent_unphased": (
-                    "the sample has a bound small-variant assay and every selected-origin genomic realization is "
-                    "variant-supported; phase is not modeled"
+                    "the sample has a bound small-variant assay and every compatible genomic "
+                    "realization is variant-supported; phase is not modeled"
                 ),
                 "ig_repertoire_shared": (
                     "compatible peptide realization occurs in at least two distinct bound donor AIRR repertoires"
                 ),
                 "ig_repertoire_unique": (
-                    "compatible peptide realization occurs in exactly one distinct bound donor AIRR repertoire. "
-                    "Presence is evaluated on the sequenced repertoire, not the underlying one, so it is "
-                    "depth-dependent: across this cohort the number of accepted peptides detected in a donor "
-                    "tracks that donor's distinct-sequence count at Spearman rho 0.88 over a 1.74x depth spread. "
-                    "The cohort-level count is conservative, because rarefying every donor to the shallowest "
-                    "depth raises the unique count rather than lowering it, and attribution is not biased toward "
-                    "deep donors (rho 0.14, p 0.59). An individual label is not robust: 4.3% of shared peptides "
-                    "become unique under a depth perturbation smaller than the spread between donors, so a single "
-                    "peptide's unique/shared call should not carry weight on its own."
+                    "compatible peptide realization occurs in exactly one distinct bound donor "
+                    "AIRR repertoire. Presence is evaluated only in the assayed cohort and at its "
+                    "observed sequencing depth, so this is not universal privacy"
                 ),
                 "n_ms_detected": "distinct donor IDs with an accepted IG-origin PSM for the peptide",
+            },
+            "attribution_implementation": {
+                "path": str(Path(__file__).resolve()),
+                "sha256": _content_identity(Path(__file__))["sha256"],
             },
             "artifacts": sorted(_ATTRIBUTION_RESULT_FILES),
         }

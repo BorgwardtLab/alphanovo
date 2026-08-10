@@ -92,6 +92,33 @@ def test_load_psms_selects_rank_zero_and_preserves_raw_scores(tmp_path):
     assert psms.attrs["prediction_integrity"]["completion_verified"] is True
 
 
+def test_load_psms_honours_a_declared_incomplete_score_population(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text(
+        "spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score,score_population_complete\n"
+        "2,0,ACDEFGHIK,1.4,true\n"
+        "3,0,LMNPQRSTV,-0.2,false\n"
+    )
+
+    psms = load_psms(str(predictions), min_len=9, max_len=40)
+
+    # The HDF certification still passes: the CSV covers every measured spectrum. One row declaring
+    # its own population incomplete is a veto on top of that, and it costs the run every Q-value.
+    assert psms.attrs["prediction_integrity"]["completion_verified"] is True
+    assert psms.attrs["score_population_complete"] is False
+
+
+def test_load_psms_rejects_a_non_boolean_completeness_marker(tmp_path):
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text(
+        "spec_idx,beam_rank,peptide_prediction_detokenized_unmodified,score,score_population_complete\n"
+        "2,0,ACDEFGHIK,1.4,probably\n"
+    )
+
+    with pytest.raises(ValueError, match="score_population_complete must be boolean"):
+        load_psms(str(predictions), min_len=9, max_len=40)
+
+
 def test_load_psms_rejects_incomplete_source_hdf_population(tmp_path):
     predictions = tmp_path / "predictions.csv"
     predictions.write_text(
@@ -320,8 +347,8 @@ def test_run_subcommand_exposes_only_q_based_acceptance():
     assert {"--manta-vcf", "--mutect2-vcf", "--variant-preparation", "--min-score"}.isdisjoint(options)
 
 
-def test_cli_exposes_only_the_current_run_command():
-    assert [command.name for command in app.registered_commands] == ["run"]
+def test_cli_exposes_the_run_and_cohort_commands():
+    assert [command.name for command in app.registered_commands] == ["run", "cohort-fdr"]
 
 
 def test_slurm_launcher_maps_eight_column_manifest_to_run_arguments(tmp_path):
@@ -504,7 +531,7 @@ def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
     assert summary["physical_loci_before_fdr"] == 1
     assert summary["psm_mapping_links_before_fdr"] == 4
     assert summary["target_mappings_after_fdr"] == 0
-    assert summary["bag_min_seed"] == 6
+    assert summary["bag_min_seed"] == 3
 
     contract = read_parquet_contract(out / "psm_results.parquet", metadata_key=RUN_CONTRACT_KEY)
     assert set(contract) == {

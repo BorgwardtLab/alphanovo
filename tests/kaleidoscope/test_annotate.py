@@ -1,8 +1,17 @@
+import random
 from pathlib import Path
 
 import pytest
 
-from kaleidoscope.annotate import GtfIndex, collapse_priority
+from kaleidoscope.annotate import (
+    CATEGORY_PRIORITY,
+    CATEGORY_RANK,
+    GtfIndex,
+    _Feat,
+    _IntervalIndex,
+    collapse_priority,
+    ordered_origins_json,
+)
 from kaleidoscope.coordinate_map import RefPos
 
 GTF = str(Path(__file__).parent / "test_data" / "toy_features.gtf")
@@ -118,6 +127,29 @@ def test_utr_in_envelope_alt_exon_uses_own_transcript(tmp_path):
     assert idx.categorize("1", 1549, "+") == "5'UTR"
 
 
+def test_utr_falls_back_to_the_gene_cds_extent_for_a_transcript_without_cds(tmp_path):
+    p = tmp_path / "retained.gtf"
+    p.write_text(
+        '1\ts\tgene\t1\t2000\t.\t+\t.\tgene_biotype "protein_coding";\n'
+        '1\ts\texon\t100\t200\t.\t+\t.\ttranscript_id "coding"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t100\t200\t.\t+\t0\ttranscript_id "coding"; gene_biotype "protein_coding";\n'
+        '1\ts\texon\t400\t500\t.\t+\t.\ttranscript_id "coding"; gene_biotype "protein_coding";\n'
+        '1\ts\tCDS\t400\t500\t.\t+\t0\ttranscript_id "coding"; gene_biotype "protein_coding";\n'
+        '1\ts\texon\t20\t80\t.\t+\t.\ttranscript_id "retained"; gene_biotype "protein_coding";\n'
+        '1\ts\texon\t250\t350\t.\t+\t.\ttranscript_id "retained"; gene_biotype "protein_coding";\n'
+        '1\ts\texon\t700\t800\t.\t+\t.\ttranscript_id "retained"; gene_biotype "protein_coding";\n'
+    )
+    idx = GtfIndex.from_file(str(p))
+
+    # "retained" carries no CDS, so the per-transcript extent is unavailable and the gene's own
+    # coding extent (99..500 half-open) decides the side.
+    assert idx.categorize("1", 50, "+") == "5'UTR"
+    assert idx.categorize("1", 750, "+") == "3'UTR"
+    # Inside the gene's coding extent but in no coding exon: no side is determined, so the
+    # 3'UTR default stands.
+    assert idx.categorize("1", 300, "+") == "3'UTR"
+
+
 def test_gtf_index_rejects_transcript_ids_reused_across_strands(tmp_path):
     path = tmp_path / "mixed.gtf"
     path.write_text(
@@ -161,7 +193,9 @@ def test_interval_index_preserves_boundaries_strands_duplicates_and_order(tmp_pa
         '1\ttest\texon\t21\t30\t.\t+\t.\ttranscript_id "same-b"; gene_biotype "protein_coding";\n'
     )
     idx = GtfIndex.from_file(str(path))
-    interval_index = idx._exon_indexes["1"]
+    stranded_index = idx._exon_indexes["1"]
+    # Only the gene index is built unstranded, so an either-strand query needs an index built for one.
+    unstranded_index = _IntervalIndex.build(idx.exons["1"], unstranded=True)
 
     assert [feature.transcript_id for feature in idx.exons["1"]] == [
         "long",
@@ -171,7 +205,7 @@ def test_interval_index_preserves_boundaries_strands_duplicates_and_order(tmp_pa
         "same-b",
         "same-b",
     ]
-    all_hits = idx._overlaps(interval_index, 20, None)
+    all_hits = unstranded_index.overlaps(20, None)
     assert [feature.transcript_id for feature in all_hits] == [
         "same-b",
         "same-b",
@@ -181,16 +215,66 @@ def test_interval_index_preserves_boundaries_strands_duplicates_and_order(tmp_pa
         "long",
     ]
     assert all_hits[0] is not all_hits[1]
-    assert [feature.transcript_id for feature in idx._overlaps(interval_index, 20, "+")] == [
+    assert [feature.transcript_id for feature in stranded_index.overlaps(20, "+")] == [
         "same-b",
         "same-b",
         "same-a",
         "mid",
         "long",
     ]
-    assert [feature.transcript_id for feature in idx._overlaps(interval_index, 20, "-")] == ["minus"]
-    assert [feature.transcript_id for feature in idx._overlaps(interval_index, 30, None)] == ["mid", "long"]
-    assert idx._overlaps(interval_index, 100, None) == []
+    assert [feature.transcript_id for feature in stranded_index.overlaps(20, "-")] == ["minus"]
+    assert [feature.transcript_id for feature in unstranded_index.overlaps(30, None)] == ["mid", "long"]
+    assert unstranded_index.overlaps(100, None) == []
+
+
+def test_stranded_index_refuses_an_either_strand_query(tmp_path):
+    path = tmp_path / "stranded.gtf"
+    path.write_text('1\ttest\texon\t1\t100\t.\t+\t.\ttranscript_id "t"; gene_biotype "protein_coding";\n')
+    idx = GtfIndex.from_file(str(path))
+
+    assert idx._exon_indexes["1"].all_features is None
+    with pytest.raises(AssertionError, match="unstranded=True"):
+        idx._exon_indexes["1"].overlaps(20, None)
+
+
+def test_range_query_returns_the_point_query_list_element_for_element():
+    """A span query filtered per position must reproduce each point query exactly, order included.
+
+    `categorize_path` replaces one tree descent per nucleotide with one per hit, so this is the
+    property the whole optimisation rests on. Compare by object identity, never by category: a
+    reordered feature list leaves most categories unchanged, then diverges on the hits where
+    `_utr_category` reads the first coding transcript among the exon hits, or where
+    CATEGORY_PRIORITY has to pick between two categories a hit spans.
+    """
+    rng = random.Random(4)
+    features = [
+        _Feat(start, start + rng.choice((1, 3, 40, 900)), rng.choice(("+", "-")), True)
+        for start in (rng.randrange(0, 4_000) for _ in range(400))
+    ]
+    features.sort(key=lambda feature: feature.start)
+    index = _IntervalIndex.build(features, unstranded=True)
+
+    covered = 0
+    for span_start in range(0, 4_000, 13):
+        for strand in ("+", "-", None):
+            window = index.overlaps_range(span_start, span_start + 35, strand)
+            for pos in range(span_start, span_start + 36):
+                point = index.overlaps(pos, strand)
+                filtered = [feature for feature in window if feature.start <= pos < feature.end]
+                assert [id(feature) for feature in point] == [id(feature) for feature in filtered]
+                covered += len(point)
+    # Duplicate starts, nesting and long features are all in the sample, so the comparison is not vacuous.
+    assert covered > 10_000
+
+
+def test_a_prefetched_window_categorizes_a_position_exactly_as_a_lone_lookup_does(tmp_path):
+    idx = GtfIndex.from_file(write_gtf(tmp_path))
+    window = idx._span_window("1", 0, 319, "+")
+
+    # -1 is an unmapped position, which is categorised without consulting the window at all.
+    for pos in range(-1, 320):
+        position = RefPos("1", pos, None, False)
+        assert idx.categorize_locus(position, "+", window) == idx.categorize_locus(position, "+")
 
 
 def test_path_fallback_categorizes_each_position_once(monkeypatch):
@@ -199,7 +283,7 @@ def test_path_fallback_categorizes_each_position_once(monkeypatch):
     categories = {0: "CDS", 1: "intronic", 2: "intergenic"}
     calls = []
 
-    def categorize_locus(position, strand):
+    def categorize_locus(position, strand, window=None):
         calls.append((position, strand))
         return categories[position.pos]
 
@@ -213,6 +297,21 @@ def test_collapse_priority():
     assert collapse_priority(["intronic", "IG", "CDS"]) == "CDS"
     assert collapse_priority(["intronic", "IG"]) == "IG"
     assert collapse_priority(["intergenic", "antisense"]) == "intergenic"
+
+
+def test_category_rank_follows_the_published_priority_order():
+    assert [CATEGORY_RANK[category] for category in CATEGORY_PRIORITY] == list(range(len(CATEGORY_PRIORITY)))
+
+
+def test_ordered_origins_json_sorts_by_priority_then_alphabetically():
+    assert ordered_origins_json({"antisense", "CDS", "intronic"}) == '["CDS", "intronic", "antisense"]'
+    # Every published origin column is compared as a string, so the encoding must not depend on set order.
+    assert ordered_origins_json(frozenset({"intronic", "CDS"})) == ordered_origins_json(["CDS", "intronic"])
+    assert ordered_origins_json([]) == "[]"
+
+
+def test_ordered_origins_json_puts_an_unknown_category_last():
+    assert ordered_origins_json({"zebra", "apple", "antisense"}) == '["antisense", "apple", "zebra"]'
 
 
 @pytest.mark.parametrize(

@@ -126,6 +126,23 @@ class VariantPath:
     axis_start: int
     axis_length: int
 
+    def reversed_axis(self) -> tuple[str, PositionMap, int]:
+        """Return this path read back to front, as its decoy counterpart is translated.
+
+        A decoy occupies exactly the genomic coordinates of the target it mirrors, traversed
+        antiparallel, so only the residue order differs and the amino-acid composition is
+        preserved. Reversing also flips the path's offset on the full axis: a path starting
+        ``axis_start`` bases from the left of a length-``axis_length`` axis starts
+        ``axis_length - axis_start - len(sequence)`` bases from the right.
+
+        Returns
+        -------
+        tuple[str, PositionMap, int]
+            The reversed sequence, its reversed coordinate map, and its start on the full axis.
+        """
+        flipped_start = max(0, self.axis_length - self.axis_start - len(self.sequence))
+        return self.sequence[::-1], self.coordinate_map.reversed(), flipped_start
+
 
 @dataclass(frozen=True)
 class _Axis:

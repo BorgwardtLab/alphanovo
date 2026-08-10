@@ -38,6 +38,8 @@ dependencies = [
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
     "scipy>=1.17.1",
+    "koinapy>=0.0.10",
+    "mokapot>=0.10.0",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -168,6 +170,7 @@ ignore = [
     "PERF401", # explicit loops in test data builders read clearer
     "FBT003",  # positional booleans in RefPos assertions/fixtures
     "N802",    # test name encodes the "X" unknown-codon case
+    "S311",    # a seeded random.Random builds test fixtures; no cryptography here
 ]
 "nbs/**.ipynb" = [
     "D",

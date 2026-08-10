@@ -135,6 +135,31 @@ def test_seeded_bag_search_rejects_cumulative_mass_error_across_bags():
     assert not any(hit.pattern == pattern and hit.resolved_seq == reference for hit in hits)
 
 
+def test_fragment_realization_uses_precursor_relative_mass_tolerance():
+    pattern = "ACDEFGHIK[GV]"
+    source = "ACDEFGHIKR"
+    realization = "ACDEFGHIKGV"
+    searcher = PeptideSearcher(
+        {pattern: (source,)},
+        fragment_sequences={(pattern, source): (realization,)},
+    )
+
+    hits = searcher.search(_orfs_for(realization))
+
+    assert any(hit.pattern == pattern and hit.resolved_seq == realization for hit in hits)
+
+
+def test_short_fragment_realization_rejects_the_same_mass_gap():
+    pattern = "A[GV]"
+    source = "AR"
+
+    with pytest.raises(ValueError, match="is not mass-equivalent"):
+        PeptideSearcher(
+            {pattern: (source,)},
+            fragment_sequences={(pattern, source): ("AGV",)},
+        )
+
+
 def test_verify_matches_bag_in_genome_order():
     elements = parse_pattern("PE[IPT]DE")  # bag {I,P,T} in any order
     seq = "PEPTIDE"  # genome order P,T,I inside the bag window
@@ -329,8 +354,8 @@ def test_seeded_bag_realized_length_bounds_expand_only_bag_elements():
 
     assert searcher.min_realized_len == 6
     assert searcher.max_realized_len == 7
-    assert {hit.resolved_seq for hit in hits} == {"NWCCCC", "NADCCCC"}
-    assert {hit.match_len for hit in hits} == {6, 7}
+    assert {hit.resolved_seq for hit in hits} == {"NADCCCC"}
+    assert {hit.match_len for hit in hits} == {7}
     assert all(searcher.min_realized_len <= hit.match_len <= searcher.max_realized_len for hit in hits)
 
 
@@ -418,9 +443,10 @@ def test_bag_seeded_swaps_preserve_modified_residue_counts(
     alternate_fragment: str,
     protected_residue: str,
 ) -> None:
-    pattern = f"[{source_fragment}]AAAAAA"
-    source = f"{source_fragment}AAAAAA"
-    alternate = f"{alternate_fragment}AAAAAA"
+    anchor = "A" * 30
+    pattern = f"[{source_fragment}]{anchor}"
+    source = f"{source_fragment}{anchor}"
+    alternate = f"{alternate_fragment}{anchor}"
     unprotected = PeptideSearcher({pattern: (source,)})
     protected = PeptideSearcher(
         {pattern: (source,)},
@@ -453,9 +479,10 @@ def test_modified_residue_protection_allows_count_preserving_bag_reordering() ->
 
 
 def test_modified_residue_protection_allows_swaps_on_other_residues() -> None:
-    pattern = "M[AC]AAAAAA"
-    source = "MACAAAAAA"
-    alternate = "MSSAAAAAA"
+    anchor = "A" * 30
+    pattern = f"M[AC]{anchor}"
+    source = f"MAC{anchor}"
+    alternate = f"MSS{anchor}"
     searcher = PeptideSearcher(
         {pattern: (source,)},
         protected_residues={(pattern, source): frozenset({"M"})},
@@ -468,9 +495,10 @@ def test_modified_residue_protection_allows_swaps_on_other_residues() -> None:
 
 
 def test_modified_residue_protection_is_query_specific() -> None:
-    pattern = "[AC]AAAAAA"
-    protected_source = "ACAAAAAA"
-    unprotected_source = "SSAAAAAA"
+    anchor = "A" * 30
+    pattern = f"[AC]{anchor}"
+    protected_source = f"AC{anchor}"
+    unprotected_source = f"SS{anchor}"
     searcher = PeptideSearcher(
         {pattern: (protected_source, unprotected_source)},
         protected_residues={

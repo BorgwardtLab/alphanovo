@@ -16,7 +16,7 @@ def revcomp(seq: str) -> str:
 
 @dataclass(frozen=True)
 class OrfLocus:
-    track: str
+    locus_type: str
     strand: str
     frame: int
     chrom_len: int

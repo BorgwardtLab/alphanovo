@@ -1,5 +1,18 @@
 """Aho-Corasick search of anchor-bag patterns against translated ORFs.
 
+A de novo model reads a peptide off its spectrum. Where fragment ions break the
+peptide, the residue order is pinned down; where they do not, only the total mass of
+the run is known, so its composition is determined but its order is not. Such a run is
+written as a bracketed **bag** -- an unordered multiset of residues, ``PE[IPT]DE`` --
+and the pinned-down runs between bags are **anchors**. A bag is therefore an explicit
+statement that the measurement did not resolve this region, which is why it is the only
+place a mass-equivalent substitution is allowed.
+
+Two residue strings are **isobaric** (mass-equivalent) when they weigh the same and the
+spectrum therefore cannot tell them apart -- ``N`` against ``GG``, ``Q`` against ``AG``,
+and about 880 further two-residue swaps enumerated by
+:func:`~alphanovo.utils.mass_equivalent.build_swap_table`.
+
 Each source prediction is searched exactly after I/L normalization. Its
 fragment-derived pattern is searched separately: anchors stay exact, while
 mass-equivalent substitutions and residue reordering apply only inside
@@ -17,15 +30,14 @@ from typing import Literal
 
 import ahocorasick
 
-from alphanovo.utils.anchor_bag_matcher import (
-    _compute_element_lengths,
-    _select_seed_anchor,
-    _select_seed_anchors_spaced,
-    is_searchable_pattern,
+from alphanovo.utils.anchor_bag_matcher import parse_pattern, select_seed_anchor
+from alphanovo.utils.mass_equivalent import (
+    AA_MASS,
+    SWAP_TOLERANCE_PPM,
+    WATER_MASS,
+    build_swap_table,
     normalize_il,
-    parse_pattern,
 )
-from alphanovo.utils.mass_equivalent import AA_MASS, MASS_TOL, build_swap_table
 from kaleidoscope.orf import Orf
 
 __all__ = [
@@ -48,6 +60,10 @@ def _peptide_mass(sequence: str) -> float:
         raise ValueError(f"unsupported amino acid in peptide sequence {sequence!r}") from error
 
 
+def _peptide_mass_tolerance(residue_mass: float) -> float:
+    return (residue_mass + WATER_MASS) * SWAP_TOLERANCE_PPM * 1e-6
+
+
 @cache
 def normalized_swaps() -> tuple[tuple[str, str], ...]:
     """Return the full two-residue mass-equivalent swap table, I/L-normalized.
@@ -56,7 +72,7 @@ def normalized_swaps() -> tuple[tuple[str, str], ...]:
     -------
     tuple[tuple[str, str], ...]
         Each element is ``(orig, repl)``, both normalized by
-        :func:`~alphanovo.utils.anchor_bag_matcher.normalize_il`.
+        :func:`~alphanovo.utils.mass_equivalent.normalize_il`.
     """
     return tuple((normalize_il(orig), normalize_il(repl)) for orig, repl in build_swap_table())
 
@@ -153,6 +169,14 @@ class _CompiledAnchor:
 
 @dataclass(frozen=True, slots=True)
 class _CompiledBag:
+    """One bag's candidate realizations, as ``(length, residue counts, swap cost)`` triples.
+
+    ``length`` is always the sum of the candidate's residue counts, so a window of exactly
+    ``length`` characters that holds each named residue exactly ``count`` times has no room
+    left for any unnamed residue. The verifiers rely on that to test a candidate with bounded
+    ``str.count`` calls instead of materializing the window.
+    """
+
     candidates: tuple[tuple[int, tuple[tuple[str, int], ...], int], ...]
 
 
@@ -210,10 +234,6 @@ def _compile_elements(
     )
 
 
-def _counter_matches(window: Counter, expected: tuple[tuple[str, int], ...]) -> bool:
-    return len(window) == len(expected) and all(window[aa] == count for aa, count in expected)
-
-
 def _verify_compiled_pattern(  # noqa: C901, PLR0913
     elements: tuple[_CompiledElement, ...],
     seq: str,
@@ -244,18 +264,13 @@ def _verify_compiled_pattern(  # noqa: C901, PLR0913
                     return resolved
         return None
 
-    windows: dict[int, Counter] = {}
     for length, expected, cost in element.candidates:
         if substitutions + cost > max_substitutions:
             continue
         end = start + length
         if end > len(seq):
             continue
-        window = windows.get(length)
-        if window is None:
-            window = Counter(seq[start:end])
-            windows[length] = window
-        if _counter_matches(window, expected):
+        if all(seq.count(residue, start, end) == count for residue, count in expected):
             resolved = _verify_compiled_pattern(
                 elements,
                 seq,
@@ -301,18 +316,13 @@ def _verify_compiled_prefix_backward(  # noqa: C901, PLR0913
                     return resolved
         return None
 
-    windows: dict[int, Counter] = {}
     for length, expected, cost in element.candidates:
         if substitutions + cost > max_substitutions:
             continue
         start = end - length
         if start < 0:
             continue
-        window = windows.get(length)
-        if window is None:
-            window = Counter(seq[start:end])
-            windows[length] = window
-        if _counter_matches(window, expected):
+        if all(seq.count(residue, start, end) == count for residue, count in expected):
             resolved = _verify_compiled_prefix_backward(
                 elements,
                 seq,
@@ -393,10 +403,346 @@ class _Seed:
     pattern: str
     query_sequences: tuple[str, ...]
     query_masses: tuple[float, ...]
+    query_mass_tolerances: tuple[float, ...]
     anchor_len: int
     seed_idx: int
     elements: tuple[_CompiledElement, ...]
     query_protected_counts: tuple[tuple[tuple[str, int], ...], ...]
+
+
+_PatternClass = Literal[
+    "no_bag_patterns",
+    "bag_eligible_patterns",
+    "bag_skipped_by_threshold_patterns",
+    "structurally_subfloor_patterns",
+]
+
+
+@dataclass(frozen=True)
+class _NormalizedQueries:
+    """The searcher's queries after I/L normalization and validation.
+
+    ``fragments`` is ``None`` when the caller supplied no fragment table, which means the
+    fragment realizations are inferred from the pattern and the source sequence instead.
+    """
+
+    sources: dict[str, tuple[str, ...]]
+    fragments: dict[tuple[str, str], tuple[str, ...]] | None
+    protected: dict[tuple[str, str], frozenset[str]]
+
+
+def _normalize_queries(pattern_sequences: Mapping[str, Collection[str]]) -> dict[str, tuple[str, ...]]:
+    """Return each pattern's source sequences, I/L-normalized, deduplicated and sorted.
+
+    Parameters
+    ----------
+    pattern_sequences : Mapping[str, Collection[str]]
+        Each de novo pattern mapped to its source sequences.
+
+    Returns
+    -------
+    dict[str, tuple[str, ...]]
+        The same patterns, each with at least one normalized source sequence.
+    """
+    queries = {
+        pattern: tuple(sorted({normalize_il(sequence) for sequence in sequences}))
+        for pattern, sequences in pattern_sequences.items()
+    }
+    empty_patterns = sorted(pattern for pattern, sequences in queries.items() if not sequences)
+    if empty_patterns:
+        raise ValueError(f"patterns must have at least one source sequence: {empty_patterns}")
+    return queries
+
+
+def _normalize_fragment_queries(
+    fragment_sequences: Mapping[tuple[str, str], Collection[str]] | None,
+    expected_pairs: set[tuple[str, str]],
+) -> dict[tuple[str, str], tuple[str, ...]] | None:
+    """Return the caller's fragment realizations, normalized and checked against the query pairs.
+
+    Parameters
+    ----------
+    fragment_sequences : Mapping[tuple[str, str], Collection[str]] or None
+        Exact fragment-derived realizations per ``(pattern, source sequence)`` pair.
+    expected_pairs : set[tuple[str, str]]
+        Every ``(pattern, normalized source sequence)`` pair the searcher registers.
+
+    Returns
+    -------
+    dict[tuple[str, str], tuple[str, ...]] or None
+        ``None`` when the caller supplied no table, so realizations are inferred instead.
+    """
+    if fragment_sequences is None:
+        return None
+    normalized_fragments: dict[tuple[str, str], tuple[str, ...]] = {}
+    for (pattern, source_sequence), fragments in fragment_sequences.items():
+        if isinstance(fragments, str):
+            raise TypeError("fragment sequence values must be collections, not strings")
+        key = (pattern, normalize_il(source_sequence))
+        values = tuple(sorted({normalize_il(fragment) for fragment in fragments}))
+        if not values:
+            raise ValueError(f"fragment sequence collection must not be empty: {key}")
+        normalized_fragments[key] = values
+    if set(normalized_fragments) != expected_pairs:
+        missing = sorted(expected_pairs - set(normalized_fragments))
+        extra = sorted(set(normalized_fragments) - expected_pairs)
+        raise ValueError(f"fragment sequence keys must match pattern/source pairs; missing={missing}, extra={extra}")
+    return normalized_fragments
+
+
+def _normalize_protected_residues(residues: Collection[str], key: tuple[str, str]) -> set[str]:
+    """Return one pair's protected residues as single normalized amino acids.
+
+    Parameters
+    ----------
+    residues : Collection[str]
+        Residues whose counts a bag-seeded realization must keep.
+    key : tuple[str, str]
+        The ``(pattern, normalized source sequence)`` pair, quoted in error messages.
+
+    Returns
+    -------
+    set[str]
+        One normalized single-character residue per input residue.
+    """
+    normalized: set[str] = set()
+    for residue in residues:
+        if not isinstance(residue, str):
+            raise TypeError(f"protected residues must be strings: {key}")
+        normalized_residue = normalize_il(residue)
+        if len(normalized_residue) != 1 or normalized_residue not in AA_MASS:
+            raise ValueError(f"unsupported protected residue {residue!r}: {key}")
+        normalized.add(normalized_residue)
+    return normalized
+
+
+def _normalize_protected_queries(
+    protected_residues: Mapping[tuple[str, str], Collection[str]] | None,
+    expected_pairs: set[tuple[str, str]],
+) -> dict[tuple[str, str], frozenset[str]]:
+    """Return the protected residues per query pair, checked against the query pairs.
+
+    Parameters
+    ----------
+    protected_residues : Mapping[tuple[str, str], Collection[str]] or None
+        Residues whose counts a bag-seeded realization must keep, per pair. ``None``
+        protects nothing.
+    expected_pairs : set[tuple[str, str]]
+        Every ``(pattern, normalized source sequence)`` pair the searcher registers.
+
+    Returns
+    -------
+    dict[tuple[str, str], frozenset[str]]
+        One entry per expected pair.
+    """
+    if protected_residues is None:
+        return {pair: frozenset() for pair in expected_pairs}
+
+    normalized_protections: dict[tuple[str, str], set[str]] = {}
+    for (pattern, source_sequence), residues in protected_residues.items():
+        if isinstance(residues, str) or not isinstance(residues, Collection):
+            raise TypeError("protected residue values must be collections, not strings")
+        key = (pattern, normalize_il(source_sequence))
+        normalized_protections.setdefault(key, set()).update(_normalize_protected_residues(residues, key))
+    if set(normalized_protections) != expected_pairs:
+        missing = sorted(expected_pairs - set(normalized_protections))
+        extra = sorted(set(normalized_protections) - expected_pairs)
+        raise ValueError(f"protected residue keys must match pattern/source pairs; missing={missing}, extra={extra}")
+
+    protected_queries = {key: frozenset(residues) for key, residues in normalized_protections.items()}
+    for key, residues in protected_queries.items():
+        absent = sorted(residue for residue in residues if residue not in key[1])
+        if absent:
+            raise ValueError(f"protected residues must occur in source sequence {key[1]!r}: {absent}")
+    return protected_queries
+
+
+class _EntryTable:
+    """Automaton keys under construction, with the realized lengths they imply.
+
+    ``entries`` maps an I/L-normalized literal to the queries that key on it, in insertion
+    order, which is the order the automaton is then built in. ``min_len``/``max_len`` bound
+    the residue length any registered query can realize; they stay ``None`` while the table
+    is empty.
+    """
+
+    def __init__(self) -> None:
+        self.entries: dict[str, list[_Exact | _Seed]] = {}
+        self.min_len: int | None = None
+        self.max_len: int | None = None
+        self.bag_exact_keys: set[tuple[str, str, str]] = set()
+
+    def include_bounds(self, lower: int, upper: int) -> None:
+        """Widen the realized-length bounds to cover ``lower`` through ``upper``."""
+        self.min_len = lower if self.min_len is None else min(self.min_len, lower)
+        self.max_len = upper if self.max_len is None else max(self.max_len, upper)
+
+    def include_seeded_bounds(self, elements: tuple[_CompiledElement, ...]) -> None:
+        """Widen the bounds by the shortest and longest realization of a compiled pattern."""
+        lower = 0
+        upper = 0
+        for element in elements:
+            lengths = tuple(candidate[0] for candidate in element.candidates)
+            lower += min(lengths)
+            upper += max(lengths)
+        self.include_bounds(lower, upper)
+
+    def add_exact(
+        self,
+        literal: str,
+        pattern: str,
+        query_sequence: str,
+        search_route: SearchRoute,
+        *,
+        bagged: bool = False,
+    ) -> None:
+        """Register ``literal`` as an exact key, merging it into an equal entry if one exists.
+
+        Two routes reaching the same literal for the same query are one entry whose match
+        mode is promoted to ``"both"`` and whose routes are unioned. This is the only place
+        match-mode evidence is merged at registration time.
+        """
+        match_mode: MatchMode = "resolved_sequence" if search_route == "source_exact" else "bag_resolved"
+        key = normalize_il(literal)
+        self.include_bounds(len(key), len(key))
+        exact = _Exact(pattern, query_sequence, len(key), match_mode, frozenset({search_route}))
+        key_entries = self.entries.setdefault(key, [])
+        for index, entry in enumerate(key_entries):
+            if (
+                isinstance(entry, _Exact)
+                and entry.pattern == pattern
+                and entry.query_sequence == query_sequence
+                and entry.klen == len(key)
+            ):
+                combined_mode = entry.match_mode if entry.match_mode == match_mode else "both"
+                key_entries[index] = _Exact(
+                    pattern,
+                    query_sequence,
+                    len(key),
+                    combined_mode,
+                    entry.search_routes | exact.search_routes,
+                )
+                break
+        else:
+            key_entries.append(exact)
+        if bagged:
+            self.bag_exact_keys.add((key, pattern, query_sequence))
+
+    def add_seed(self, key: str, seed: _Seed) -> None:
+        """Register a bag pattern under the anchor key an automaton pass will hit."""
+        self.entries.setdefault(key, []).append(seed)
+
+
+def _default_fragment_literals(
+    pattern: str,
+    elements: list[str | Counter],
+    query_sequence: str,
+    *,
+    has_bag: bool,
+) -> tuple[str, ...]:
+    """Return the fragment realizations to register when the caller gave no fragment table.
+
+    A bag-free pattern is already a literal, so it is its own realization. A bag pattern
+    contributes the source sequence only when that sequence already satisfies the bracket
+    layout with no swap; otherwise there is no exact fragment realization to register.
+    """
+    if not has_bag:
+        return (pattern,)
+    if _matches_identity_elements(elements, query_sequence):
+        return (query_sequence,)
+    return ()
+
+
+def _check_fragment_realization(
+    pattern: str,
+    elements: list[str | Counter],
+    literal: str,
+    query_sequence: str,
+) -> None:
+    """Raise unless ``literal`` satisfies the pattern exactly and weighs the same as the source."""
+    if not _matches_identity_elements(elements, literal):
+        raise ValueError(f"fragment realization {literal!r} does not satisfy pattern {pattern!r}")
+    query_mass = _peptide_mass(query_sequence)
+    if abs(_peptide_mass(literal) - query_mass) > _peptide_mass_tolerance(query_mass):
+        raise ValueError(
+            f"fragment realization {literal!r} is not mass-equivalent to source sequence {query_sequence!r}"
+        )
+
+
+def _register_pattern(
+    pattern: str,
+    queries: _NormalizedQueries,
+    table: _EntryTable,
+    swaps: tuple[tuple[str, str], ...],
+    bag_min_seed: int,
+) -> _PatternClass:
+    """Register one pattern's keys into ``table`` and return the class it falls into.
+
+    Every source sequence and every exact fragment realization is registered first, whatever
+    the class. Only a bag pattern that survives both gates -- enough exact sequence to seed a
+    search at all, and an anchor at least ``bag_min_seed`` long -- also gets a seed entry for
+    the extra bag-order verification.
+
+    Returns
+    -------
+    _PatternClass
+        The ``SearchSummary`` field this pattern counts towards.
+    """
+    elements = parse_pattern(pattern)
+    source_sequences = queries.sources[pattern]
+    has_bag = any(isinstance(element, Counter) for element in elements)
+
+    for query_sequence in source_sequences:
+        table.add_exact(query_sequence, pattern, query_sequence, "source_exact")
+        if queries.fragments is None:
+            fragment_literals = _default_fragment_literals(pattern, elements, query_sequence, has_bag=has_bag)
+        else:
+            fragment_literals = queries.fragments[(pattern, query_sequence)]
+        for literal in fragment_literals:
+            _check_fragment_realization(pattern, elements, literal, query_sequence)
+            table.add_exact(literal, pattern, query_sequence, "fragment_exact", bagged=has_bag)
+
+    if not has_bag:
+        return "no_bag_patterns"
+    seed = select_seed_anchor(elements)
+    if seed is None:
+        return "structurally_subfloor_patterns"
+
+    longest_anchor = max((len(element) for element in elements if isinstance(element, str)), default=0)
+    if bag_min_seed > 3 and longest_anchor < bag_min_seed:
+        return "bag_skipped_by_threshold_patterns"
+
+    seed_idx, anchor = seed
+    compiled_elements = _compile_elements(elements, swaps)
+    table.include_seeded_bounds(compiled_elements)
+    key = normalize_il(anchor)
+    query_masses = tuple(_peptide_mass(sequence) for sequence in source_sequences)
+    table.add_seed(
+        key,
+        _Seed(
+            pattern,
+            source_sequences,
+            query_masses,
+            tuple(_peptide_mass_tolerance(mass) for mass in query_masses),
+            len(key),
+            seed_idx,
+            compiled_elements,
+            tuple(
+                tuple((residue, sequence.count(residue)) for residue in sorted(queries.protected[(pattern, sequence)]))
+                for sequence in source_sequences
+            ),
+        ),
+    )
+    return "bag_eligible_patterns"
+
+
+def _build_automaton(entries: Mapping[str, list[_Exact | _Seed]]) -> ahocorasick.Automaton:
+    """Return a finalized Aho-Corasick automaton over the registered keys."""
+    automaton = ahocorasick.Automaton()
+    for key, value in entries.items():
+        automaton.add_word(key, value)
+    automaton.make_automaton()
+    return automaton
 
 
 class PeptideSearcher:
@@ -428,244 +774,61 @@ class PeptideSearcher:
         Apply mass-equivalent substitutions inside bracketed bags. Anchors stay
         exact. The default is ``True``.
     bag_min_seed : int, optional
-        Minimum exact anchor length for the extra bag-order verification. ``3`` gives the
-        matcher's widest spaced-anchor behaviour. Below 3 is invalid. Default 6.
+        Minimum exact anchor length for the extra bag-order verification. ``3``, the default,
+        gives the matcher's widest spaced-anchor behaviour. Below 3 is invalid. Measured on the
+        mleb_05396 plasma subset: raising it to 6 skips 4,673 of 23,129 bag patterns and loses 26
+        mapped PSMs, saving four minutes of a five-minute search.
     """
 
-    def __init__(  # noqa: C901, PLR0912, PLR0915
+    def __init__(
         self,
         pattern_sequences: Mapping[str, Collection[str]],
         *,
         fragment_sequences: Mapping[tuple[str, str], Collection[str]] | None = None,
         protected_residues: Mapping[tuple[str, str], Collection[str]] | None = None,
         isobaric: bool = True,
-        bag_min_seed: int = 6,
+        bag_min_seed: int = 3,
     ) -> None:
         if bag_min_seed < 3:
             raise ValueError(f"bag_min_seed must be at least 3, got {bag_min_seed}")
 
         self._swaps = normalized_swaps() if isobaric else ()
-        entries: dict[str, list] = {}
-        min_realized_len: int | None = None
-        max_realized_len: int | None = None
-        queries = {
-            pattern: tuple(sorted({normalize_il(sequence) for sequence in sequences}))
-            for pattern, sequences in pattern_sequences.items()
-        }
-        empty_patterns = sorted(pattern for pattern, sequences in queries.items() if not sequences)
-        if empty_patterns:
-            raise ValueError(f"patterns must have at least one source sequence: {empty_patterns}")
+        sources = _normalize_queries(pattern_sequences)
+        expected_pairs = {(pattern, sequence) for pattern, sequences in sources.items() for sequence in sequences}
+        queries = _NormalizedQueries(
+            sources=sources,
+            fragments=_normalize_fragment_queries(fragment_sequences, expected_pairs),
+            protected=_normalize_protected_queries(protected_residues, expected_pairs),
+        )
 
-        expected_pairs = {(pattern, sequence) for pattern, sequences in queries.items() for sequence in sequences}
-        fragment_queries: dict[tuple[str, str], tuple[str, ...]] | None = None
-        if fragment_sequences is not None:
-            normalized_fragments: dict[tuple[str, str], tuple[str, ...]] = {}
-            for (pattern, source_sequence), fragments in fragment_sequences.items():
-                if isinstance(fragments, str):
-                    raise TypeError("fragment sequence values must be collections, not strings")
-                key = (pattern, normalize_il(source_sequence))
-                values = tuple(sorted({normalize_il(fragment) for fragment in fragments}))
-                if not values:
-                    raise ValueError(f"fragment sequence collection must not be empty: {key}")
-                normalized_fragments[key] = values
-            if set(normalized_fragments) != expected_pairs:
-                missing = sorted(expected_pairs - set(normalized_fragments))
-                extra = sorted(set(normalized_fragments) - expected_pairs)
-                raise ValueError(
-                    f"fragment sequence keys must match pattern/source pairs; missing={missing}, extra={extra}"
-                )
-            fragment_queries = normalized_fragments
-        protected_queries: dict[tuple[str, str], frozenset[str]]
-        if protected_residues is None:
-            protected_queries = {pair: frozenset() for pair in expected_pairs}
-        else:
-            normalized_protections: dict[tuple[str, str], set[str]] = {}
-            for (pattern, source_sequence), residues in protected_residues.items():
-                if isinstance(residues, str) or not isinstance(residues, Collection):
-                    raise TypeError("protected residue values must be collections, not strings")
-                key = (pattern, normalize_il(source_sequence))
-                values = normalized_protections.setdefault(key, set())
-                for residue in residues:
-                    if not isinstance(residue, str):
-                        raise TypeError(f"protected residues must be strings: {key}")
-                    normalized_residue = normalize_il(residue)
-                    if len(normalized_residue) != 1 or normalized_residue not in AA_MASS:
-                        raise ValueError(f"unsupported protected residue {residue!r}: {key}")
-                    values.add(normalized_residue)
-            if set(normalized_protections) != expected_pairs:
-                missing = sorted(expected_pairs - set(normalized_protections))
-                extra = sorted(set(normalized_protections) - expected_pairs)
-                raise ValueError(
-                    f"protected residue keys must match pattern/source pairs; missing={missing}, extra={extra}"
-                )
-            protected_queries = {key: frozenset(residues) for key, residues in normalized_protections.items()}
-            for key, residues in protected_queries.items():
-                absent = sorted(residue for residue in residues if residue not in key[1])
-                if absent:
-                    raise ValueError(f"protected residues must occur in source sequence {key[1]!r}: {absent}")
+        table = _EntryTable()
+        pattern_classes: Counter[_PatternClass] = Counter()
+        for pattern in queries.sources:
+            pattern_classes[_register_pattern(pattern, queries, table, self._swaps, bag_min_seed)] += 1
 
-        def include_bounds(lower: int, upper: int) -> None:
-            nonlocal min_realized_len, max_realized_len
-            min_realized_len = lower if min_realized_len is None else min(min_realized_len, lower)
-            max_realized_len = upper if max_realized_len is None else max(max_realized_len, upper)
-
-        def include_seeded_bounds(elements: tuple[_CompiledElement, ...]) -> None:
-            lower = 0
-            upper = 0
-            for element in elements:
-                lengths = tuple(candidate[0] for candidate in element.candidates)
-                lower += min(lengths)
-                upper += max(lengths)
-            include_bounds(lower, upper)
-
-        bag_exact_keys: set[tuple[str, str, str]] = set()
-
-        def add_exact(
-            literal: str,
-            pattern: str,
-            query_sequence: str,
-            search_route: SearchRoute,
-            *,
-            bagged: bool = False,
-        ) -> None:
-            match_mode: MatchMode = "resolved_sequence" if search_route == "source_exact" else "bag_resolved"
-            key = normalize_il(literal)
-            include_bounds(len(key), len(key))
-            exact = _Exact(pattern, query_sequence, len(key), match_mode, frozenset({search_route}))
-            key_entries = entries.setdefault(key, [])
-            for index, entry in enumerate(key_entries):
-                if (
-                    isinstance(entry, _Exact)
-                    and entry.pattern == pattern
-                    and entry.query_sequence == query_sequence
-                    and entry.klen == len(key)
-                ):
-                    combined_mode = entry.match_mode if entry.match_mode == match_mode else "both"
-                    key_entries[index] = _Exact(
-                        pattern,
-                        query_sequence,
-                        len(key),
-                        combined_mode,
-                        entry.search_routes | exact.search_routes,
-                    )
-                    break
-            else:
-                key_entries.append(exact)
-            if bagged:
-                bag_exact_keys.add((key, pattern, query_sequence))
-
-        no_bag_patterns = 0
-        bag_eligible_patterns = 0
-        bag_skipped_by_threshold_patterns = 0
-        structurally_subfloor_patterns = 0
-
-        for pattern, source_sequences in queries.items():
-            elements = parse_pattern(pattern)
-            has_bag = any(isinstance(element, Counter) for element in elements)
-
-            for query_sequence in source_sequences:
-                add_exact(
-                    query_sequence,
-                    pattern,
-                    query_sequence,
-                    "source_exact",
-                )
-                if fragment_queries is None:
-                    fragment_literals = (
-                        (pattern,)
-                        if not has_bag
-                        else ((query_sequence,) if _matches_identity_elements(elements, query_sequence) else ())
-                    )
-                else:
-                    fragment_literals = fragment_queries[(pattern, query_sequence)]
-                for literal in fragment_literals:
-                    if not _matches_identity_elements(elements, literal):
-                        raise ValueError(f"fragment realization {literal!r} does not satisfy pattern {pattern!r}")
-                    if abs(_peptide_mass(literal) - _peptide_mass(query_sequence)) >= MASS_TOL:
-                        raise ValueError(
-                            f"fragment realization {literal!r} is not mass-equivalent "
-                            f"to source sequence {query_sequence!r}"
-                        )
-                    add_exact(
-                        literal,
-                        pattern,
-                        query_sequence,
-                        "fragment_exact",
-                        bagged=has_bag,
-                    )
-
-            if not has_bag:
-                no_bag_patterns += 1
-                continue
-            if not is_searchable_pattern(pattern):
-                structurally_subfloor_patterns += 1
-                continue
-
-            longest_anchor = max((len(element) for element in elements if isinstance(element, str)), default=0)
-            if bag_min_seed > 3 and longest_anchor < bag_min_seed:
-                bag_skipped_by_threshold_patterns += 1
-                continue
-
-            bag_eligible_patterns += 1
-            compiled_elements = _compile_elements(elements, self._swaps)
-            lengths = _compute_element_lengths(elements)
-            seed = _select_seed_anchor(elements)
-            if seed is not None:
-                seed_idx, anchor = seed
-            else:
-                # `is_searchable_pattern` above already rejected every pattern with no spaced
-                # seed, so this is neither None nor empty. The guarantee crosses a function
-                # boundary, so it is asserted rather than left to the reader.
-                spaced = _select_seed_anchors_spaced(elements, lengths)
-                assert spaced is not None, "is_searchable_pattern guarantees a spaced seed"
-                assert spaced, "is_searchable_pattern guarantees at least one spaced anchor"
-                seed_idx, anchor, _offset = spaced[0]
-            include_seeded_bounds(compiled_elements)
-            key = normalize_il(anchor)
-            entries.setdefault(key, []).append(
-                _Seed(
-                    pattern,
-                    source_sequences,
-                    tuple(_peptide_mass(sequence) for sequence in source_sequences),
-                    len(key),
-                    seed_idx,
-                    compiled_elements,
-                    tuple(
-                        tuple(
-                            (residue, sequence.count(residue))
-                            for residue in sorted(protected_queries[(pattern, sequence)])
-                        )
-                        for sequence in source_sequences
-                    ),
-                )
-            )
-
-        # Each pattern takes exactly one of the four branches above, so the counts cover the whole
-        # query set. SearchSummary goes into the run manifest, so a future `continue` added without
-        # a counter would silently under-report the search population.
-        assert (
-            no_bag_patterns + structurally_subfloor_patterns + bag_skipped_by_threshold_patterns + bag_eligible_patterns
-            == len(queries)
-        ), "every query must land in exactly one pattern class"
-        self._auto = ahocorasick.Automaton()
-        for key, value in entries.items():
-            self._auto.add_word(key, value)
-        self._auto.make_automaton()
+        # Each pattern returns exactly one of the four classes, so the counts cover the whole
+        # query set. SearchSummary reaches the published mapping summary and the embedded result
+        # contract, so a future early return added without a class would silently under-report
+        # the search population.
+        assert sum(pattern_classes.values()) == len(queries.sources), (
+            "every query must land in exactly one pattern class"
+        )
+        self._auto = _build_automaton(table.entries)
         # Every path that adds an entry records its bounds first, so unset bounds mean an empty
         # searcher. That is normal for a sample whose predictions all screened out, not a bug, and
         # the zero default is only read then. The assert stops a future entry path that skips
         # include_bounds from silently leaving min_realized_len = 0, which would make
         # iter_six_frame_orfs emit every inter-stop chunk.
-        assert not entries or min_realized_len is not None, "a registered entry must have recorded a lower bound"
-        assert not entries or max_realized_len is not None, "a registered entry must have recorded an upper bound"
-        self._min_realized_len = min_realized_len if min_realized_len is not None else 0
-        self._max_realized_len = max_realized_len if max_realized_len is not None else 0
+        assert not table.entries or table.min_len is not None, "a registered entry must have recorded a lower bound"
+        assert not table.entries or table.max_len is not None, "a registered entry must have recorded an upper bound"
+        self._min_realized_len = table.min_len if table.min_len is not None else 0
+        self._max_realized_len = table.max_len if table.max_len is not None else 0
         self._summary = SearchSummary(
-            no_bag_patterns=no_bag_patterns,
-            bag_eligible_patterns=bag_eligible_patterns,
-            bag_skipped_by_threshold_patterns=bag_skipped_by_threshold_patterns,
-            structurally_subfloor_patterns=structurally_subfloor_patterns,
-            bag_resolved_sequence_keys=len(bag_exact_keys),
+            no_bag_patterns=pattern_classes["no_bag_patterns"],
+            bag_eligible_patterns=pattern_classes["bag_eligible_patterns"],
+            bag_skipped_by_threshold_patterns=pattern_classes["bag_skipped_by_threshold_patterns"],
+            structurally_subfloor_patterns=pattern_classes["structurally_subfloor_patterns"],
+            bag_resolved_sequence_keys=len(table.bag_exact_keys),
         )
 
     @property
@@ -734,13 +897,14 @@ class PeptideSearcher:
                     resolved_sequence = orf.seq[start:end]
                     resolved_mass = _peptide_mass(text[start:end])
                     resolved_counts = Counter(text[start:end]) if any(entry.query_protected_counts) else None
-                    for query_sequence, query_mass, protected_counts in zip(
+                    for query_sequence, query_mass, query_mass_tolerance, protected_counts in zip(
                         entry.query_sequences,
                         entry.query_masses,
+                        entry.query_mass_tolerances,
                         entry.query_protected_counts,
                         strict=True,
                     ):
-                        within_mass_tolerance = abs(resolved_mass - query_mass) < MASS_TOL
+                        within_mass_tolerance = abs(resolved_mass - query_mass) <= query_mass_tolerance
                         if not within_mass_tolerance:
                             continue
                         if protected_counts and (

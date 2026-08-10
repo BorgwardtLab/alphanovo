@@ -5,7 +5,14 @@ import pandas as pd
 import pytest
 from scipy.stats import chi2
 
-from kaleidoscope.fdr import NULL_TAIL_ALPHA, _binomial_upper_bound, ecdf_fdr, empirical_replicate_fdr
+from kaleidoscope.fdr import (
+    CALIBRATION_DECOYS_MIN,
+    NULL_TAIL_ALPHA,
+    _binomial_upper_bound,
+    _merged_length_runs,
+    ecdf_fdr,
+    empirical_replicate_fdr,
+)
 
 
 def _poisson_limit(count: int) -> float:
@@ -45,6 +52,7 @@ def test_valid_group_adds_positive_q_and_diagnostics():
         "calibration_n_targets",
         "calibration_n_decoys",
         "calibration_target_decoy_auc",
+        "calibration_length_stratum",
     } <= set(result.columns)
     # Q is defined over target rows, so only they are calibrated. The 200 CDS decoy rows are the
     # null reference and now carry Q=NA with `q_defined_over_targets_only`; before that change all
@@ -68,18 +76,144 @@ def test_q_is_nonincreasing_as_score_increases():
     assert np.all(np.diff(ordered["Q"].to_numpy()) <= 1e-12)
 
 
-def test_sparse_group_fails_closed_without_neighbor_borrowing():
+def test_sparse_group_with_its_own_decoy_distribution_fails_closed_without_borrowing():
+    """A stratum the merge rule keeps separate must live on its own evidence or fail closed.
+
+    Its 120 decoys sit far enough above the length-10 decoys that no DKW band reaches across, so
+    the two lengths stay two strata and the 40 anchor targets are all this one has.
+    """
+    rng = np.random.default_rng(101)
     valid = make_df()
-    sparse = valid.head(40).assign(Sequence="P" * 9)
+    sparse = pd.DataFrame(
+        {
+            "Annotation": "CDS",
+            "Decoy": ["T"] * 40 + ["D"] * 120,
+            "Score": np.r_[rng.normal(1.8, 0.08, 40), rng.normal(1.5, 0.08, 120)],
+            "UniqueGenome": "All",
+            "Sequence": "P" * 9,
+        }
+    )
 
     result = ecdf_fdr(pd.concat([valid, sparse], ignore_index=True))
     sparse_result = result.loc[result["Sequence"].str.len().eq(9)]
 
+    assert set(sparse_result["calibration_length_stratum"]) == {"9"}
     assert not sparse_result["calibration_valid"].any()
     assert sparse_result["Q"].isna().all()
     assert set(sparse_result["calibration_reason"]) == {"fewer_than_100_anchor_targets"}
     valid_group = result.loc[result["Sequence"].str.len().eq(10)]
+    assert set(valid_group["calibration_length_stratum"]) == {"10"}
     assert valid_group.loc[valid_group["Decoy"].eq("T"), "calibration_valid"].all()
+
+
+def _decoy_sample(rng: np.random.Generator, count: int, centre: float = 0.0) -> np.ndarray:
+    """Draw one stratum's decoy scores. Unit spread keeps ``centre`` readable as an effect size."""
+    return rng.normal(centre, 1.0, count)
+
+
+def test_adjacent_lengths_drawn_from_one_distribution_merge():
+    rng = np.random.default_rng(11)
+
+    runs = _merged_length_runs({8: _decoy_sample(rng, 400), 9: _decoy_sample(rng, 400)})
+
+    assert runs == [[8, 9]]
+
+
+def test_adjacent_lengths_drawn_from_different_distributions_stay_apart():
+    rng = np.random.default_rng(11)
+
+    runs = _merged_length_runs({8: _decoy_sample(rng, 400), 9: _decoy_sample(rng, 400, centre=5.0)})
+
+    assert runs == [[8], [9]]
+
+
+def test_merging_is_transitive_along_a_run_of_adjacent_lengths():
+    """Four indistinguishable lengths become one stratum, not two pairs and a leftover."""
+    rng = np.random.default_rng(3)
+
+    runs = _merged_length_runs({length: _decoy_sample(rng, 300) for length in (8, 9, 10, 11)})
+
+    assert runs == [[8, 9, 10, 11]]
+
+
+def test_a_run_of_merged_lengths_ends_where_the_decoy_distribution_moves():
+    rng = np.random.default_rng(4)
+    by_length = {
+        8: _decoy_sample(rng, 300),
+        9: _decoy_sample(rng, 300),
+        10: _decoy_sample(rng, 300, centre=5.0),
+        11: _decoy_sample(rng, 300, centre=5.0),
+    }
+
+    assert _merged_length_runs(by_length) == [[8, 9], [10, 11]]
+
+
+def test_stratum_below_the_decoy_minimum_merges_upward_untested():
+    """The documented fallback, shown where it costs something.
+
+    Length 9 is drawn 50 units away from length 8 and would never survive the KS test, but it
+    holds one decoy fewer than the floor every calibration gate needs, so it is merged rather than
+    left to fail alone. Length 10 has the same distribution as 9 and enough decoys to be tested,
+    and is duly kept apart.
+    """
+    rng = np.random.default_rng(5)
+    by_length = {
+        8: _decoy_sample(rng, 400),
+        9: _decoy_sample(rng, CALIBRATION_DECOYS_MIN - 1, centre=50.0),
+        10: _decoy_sample(rng, 400, centre=50.0),
+    }
+
+    assert _merged_length_runs(by_length) == [[8, 9], [10]]
+
+
+def test_stratum_at_the_decoy_minimum_is_tested_and_can_refuse():
+    rng = np.random.default_rng(5)
+    by_length = {8: _decoy_sample(rng, 400), 9: _decoy_sample(rng, CALIBRATION_DECOYS_MIN, centre=50.0)}
+
+    assert _merged_length_runs(by_length) == [[8], [9]]
+
+
+def test_length_with_no_decoys_of_its_own_joins_its_neighbour():
+    """A length carrying only target rows is still a stratum and still has to be placed."""
+    rng = np.random.default_rng(6)
+
+    runs = _merged_length_runs({8: np.empty(0, dtype=float), 9: _decoy_sample(rng, 400)})
+
+    assert runs == [[8, 9]]
+
+
+def test_published_length_stratum_names_the_lengths_calibrated_together():
+    rng = np.random.default_rng(23)
+    frames = []
+    for length, centre in ((8, 0.0), (9, 0.0), (12, 1.5)):
+        frames.append(
+            pd.DataFrame(
+                {
+                    "Annotation": ["CDS"] * 350 + ["intronic"] * 100,
+                    "Decoy": ["T"] * 200 + ["D"] * 150 + ["T"] * 100,
+                    "Score": np.r_[
+                        rng.normal(centre + 0.8, 0.08, 200),
+                        rng.normal(centre, 0.08, 150),
+                        rng.normal(centre + 0.4, 0.3, 100),
+                    ],
+                    "Sequence": "P" * length,
+                }
+            )
+        )
+    table = pd.concat(frames, ignore_index=True)
+
+    result = ecdf_fdr(table)
+
+    assert set(result["calibration_length_stratum"]) == {"8-9", "12"}
+    for label, stratum in result.groupby("calibration_length_stratum"):
+        lengths = sorted(set(stratum["Sequence"].str.len()))
+        assert label == (str(lengths[0]) if len(lengths) == 1 else f"{lengths[0]}-{lengths[-1]}")
+        # The label is only auditable if the calibration really used those rows and no others: the
+        # decoy count each row was assessed on is every decoy of the labelled lengths.
+        assert set(stratum["calibration_n_decoys"]) == {int(stratum["Decoy"].eq("D").sum())}
+    merged = result.loc[result["calibration_length_stratum"].eq("8-9")]
+    assert int(merged["calibration_n_decoys"].iloc[0]) == 300
+    assert merged.loc[merged["Decoy"].eq("T"), "calibration_valid"].all()
 
 
 def test_equal_target_decoy_scores_fail_closed():
@@ -149,7 +283,16 @@ def test_misspecified_annotation_mixture_fails_goodness_of_fit():
     assert intronic["calibration_gof_distance"].iloc[0] > intronic["calibration_gof_bound"].iloc[0]
 
 
-def test_missing_anchor_decoys_fail_closed() -> None:
+def test_zero_anchor_decoys_calibrates_instead_of_refusing() -> None:
+    """An anchor set with no decoys of its own is calibrated against the pooled null.
+
+    Zero anchor decoys is the clean limiting case of the Peptide-PRISM subtraction, not a
+    degenerate one: it says the anchor holds no measured false members, so the subtracted target
+    ECDF is the plain target ECDF. Refusing only at exactly zero, while trusting the same point
+    estimate at one, denied a Q-value to 21% of the corpus's known-real CDS controls -- and did so
+    on the samples whose anchor sets were cleanest. Error control is unaffected: the pooled decoys
+    below, not the anchor decoys, are the null the Q-value is measured against.
+    """
     rng = np.random.default_rng(12)
     table = pd.DataFrame(
         [
@@ -162,9 +305,11 @@ def test_missing_anchor_decoys_fail_closed() -> None:
 
     result = ecdf_fdr(table)
 
-    assert not result["calibration_valid"].any()
-    assert result["Q"].isna().all()
-    assert set(result["calibration_reason"]) == {"no_anchor_decoys"}
+    targets = result[result["Decoy"].eq("T")]
+    assert (result["calibration_n_anchor_decoys"] == 0).all()
+    assert targets["calibration_valid"].all()
+    assert targets["Q"].notna().all()
+    assert "no_anchor_decoys" not in set(result["calibration_reason"])
 
 
 def test_anchor_component_with_no_positive_count_is_not_identifiable() -> None:

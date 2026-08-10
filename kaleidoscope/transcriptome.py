@@ -1,7 +1,6 @@
 """Splice-aware ORFs from personalized transcripts, composed back to the genome."""
 
 import bisect
-import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 
@@ -11,8 +10,6 @@ from kaleidoscope.orf import Orf, OrfLocus, revcomp
 from kaleidoscope.translate import is_mitochondrial_contig, iter_orfs, translate_frame
 from kaleidoscope.variant_paths import SequenceVariant, enumerate_variant_paths
 from kaleidoscope.variants import SmallVariant
-
-_TX = re.compile(r'transcript_id "([^"]+)"')
 
 
 @dataclass(frozen=True)
@@ -187,6 +184,7 @@ def build_transcript_orfs(
         if chrom not in personalized:
             continue
         seq, gmap = personalized[chrom]
+        mitochondrial = is_mitochondrial_contig(chrom)
         # Exon coordinates are reference half-open intervals. Mapping both boundaries to the
         # personalized axis keeps every inserted base inside the interval, including insertions
         # at the start and excluding those at the end.
@@ -214,7 +212,7 @@ def build_transcript_orfs(
                 strand,
                 min_len,
                 is_decoy=False,
-                mitochondrial=is_mitochondrial_contig(chrom),
+                mitochondrial=mitochondrial,
             )
         )
         if include_decoys:
@@ -226,7 +224,7 @@ def build_transcript_orfs(
                     strand,
                     min_len,
                     is_decoy=True,
-                    mitochondrial=is_mitochondrial_contig(chrom),
+                    mitochondrial=mitochondrial,
                 )
             )
     return orfs
@@ -343,6 +341,7 @@ def iter_variant_transcript_orfs(  # noqa: PLR0913 (pre-indexed positions avoid 
         sequence, positions, strand = _reference_transcript(exons, reference)
         assert len(sequence) == transcript_length
         assert len(positions) == transcript_length
+        mitochondrial = is_mitochondrial_contig(chrom)
         for path in enumerate_variant_paths(
             sequence,
             projected,
@@ -356,16 +355,16 @@ def iter_variant_transcript_orfs(  # noqa: PLR0913 (pre-indexed positions avoid 
                 min_len,
                 axis_start=path.axis_start,
                 is_decoy=False,
-                mitochondrial=is_mitochondrial_contig(chrom),
+                mitochondrial=mitochondrial,
             )
-            decoy_map = path.coordinate_map.reversed()
+            decoy_sequence, decoy_map, decoy_axis_start = path.reversed_axis()
             decoy_orfs = _sequence_orfs(
-                path.sequence[::-1],
+                decoy_sequence,
                 decoy_map,
                 strand,
                 min_len,
-                axis_start=max(0, path.axis_length - path.axis_start - len(path.sequence)),
+                axis_start=decoy_axis_start,
                 is_decoy=True,
-                mitochondrial=is_mitochondrial_contig(chrom),
+                mitochondrial=mitochondrial,
             )
             yield path.anchor_id, target_orfs + decoy_orfs

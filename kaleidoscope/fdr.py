@@ -1,4 +1,39 @@
-"""Empirical FDR estimators for spectrum-level competitions."""
+"""Empirical FDR estimators for spectrum-level competitions.
+
+"Anchor" here means something different from the anchors in ``kaleidoscope.search``, which are
+exactly-ordered residue runs. Nothing in this module's use of the word refers to sequence. Here the
+**anchor annotation** is one genomic category -- ``CDS``, the peptides the reference genome already
+predicts -- used as the reference class: its targets and decoys are the only rows assumed to stand in
+1:1 correspondence, and subtracting its decoy ECDF out of its target ECDF is what yields an estimate
+of the true-target score distribution. Every other annotation is then fitted as a mixture of that
+estimate and the pooled decoy distribution.
+
+Two decoy row sets therefore do two disjoint jobs, and the published columns count them
+separately. The **anchor decoys** (``calibration_n_anchor_decoys``) are only subtracted out of the
+anchor targets to estimate the shape of the true-target distribution; that subtraction is the one
+place assuming a 1:1 target:decoy correspondence. The **pooled decoys** (``calibration_n_decoys``,
+every decoy row in the stratum) are the null distribution the mixture is fitted against and the
+denominator of the Clopper-Pearson tail bound, where the ratio to targets is explicitly not 1:1.
+
+**FDR** is the expected fraction of false positives among the rows a threshold accepts. **``Q``** is
+the smallest FDR at which a given row would still be accepted, computed as the running minimum of the
+estimated FDR down the score ranking. **``PEP``** (posterior error probability) is the same quantity
+for a single row rather than for a tail: the chance that *this one* row is false, estimated in a
+narrow score window of half-width ``eps``. **``pi``** is the mixture weight fitted by the genomic
+estimator: the fraction of an annotation's rows drawn from the true-target score distribution rather
+than the decoy one. ``pi_lower`` is its lower confidence bound, and every FDR here uses ``pi_lower``
+rather than ``pi`` so a finite sample can never report a false fraction of exactly zero.
+
+Calibration is stratified: the rows are partitioned, and each part is fitted against its own null
+reference. The partition starts at one part per peptide length and then merges adjacent lengths
+whose decoy scores cannot be told apart, so the pipeline splits only where the decoy distribution
+actually moves with length. ``_merge_length_strata`` states that rule. Every row publishes the
+lengths in its own part as ``calibration_length_stratum``, a label such as ``"8-11"``.
+
+The genomic estimator follows Peptide-PRISM: model each annotation's score ECDF as a two-component
+mixture of a true-target component and a decoy component, where the true-target component is obtained
+by subtracting the decoy ECDF out of the reference annotation's target ECDF.
+"""
 
 from dataclasses import dataclass
 
@@ -18,6 +53,9 @@ CALIBRATION_ALPHA = 0.01
 # q-value past the 0.01 cutoff and accepted nothing. At 0.05 it is the rule of three and costs 12%
 # of genomic acceptances on C7 (1,436 -> 1,265).
 NULL_TAIL_ALPHA = 0.05
+# A length that contributed no decoy row still has to be placed by the stratum sweep, so it needs
+# a decoy sample of size zero rather than a missing entry.
+_NO_DECOYS = np.empty(0, dtype=float)
 
 
 def _ecdf(values: np.ndarray, grid: np.ndarray) -> np.ndarray:
@@ -130,10 +168,19 @@ def _subtracted_target_ecdf(
     on MPNST, 31:1 to 52:1 on plasma. Getting the subtracted count wrong by 2x moves MPNST
     acceptances by 2.1%.
     """
-    if len(anchor_decoys) == 0 or len(anchor_targets) <= len(anchor_decoys):
+    # Zero anchor decoys is the clean limiting case, not a degenerate one: the formula below
+    # reduces to the plain target ECDF, which is what "this anchor set holds no measured false
+    # members" should mean. Only having at least as many decoys as targets leaves nothing to
+    # estimate from.
+    if len(anchor_decoys) and len(anchor_targets) <= len(anchor_decoys):
         raise ValueError("anchor target ECDF is not identifiable from the available anchor decoys")
     n_targets, n_decoys = len(anchor_targets), len(anchor_decoys)
-    raw = (n_targets * _ecdf(anchor_targets, grid) - n_decoys * _ecdf(anchor_decoys, grid)) / (n_targets - n_decoys)
+    if n_decoys == 0:
+        # Written out rather than left to the formula: `_ecdf` of an empty array is NaN, and
+        # multiplying that by a zero count gives NaN rather than the nothing it represents.
+        raw = _ecdf(anchor_targets, grid)
+    else:
+        raw = (n_targets * _ecdf(anchor_targets, grid) - n_decoys * _ecdf(anchor_decoys, grid)) / (n_targets - n_decoys)
     monotone = np.minimum(1.0, np.maximum(0.0, np.maximum.accumulate(raw)))
     monotone = monotone / max(monotone[-1], np.finfo(float).eps)
     return np.minimum(1.0, monotone)
@@ -145,8 +192,11 @@ def _subtracted_target_error(
     alpha: float,
 ) -> float:
     target_error = _dkw_radius(len(anchor_targets), alpha)
-    decoy_error = _dkw_radius(len(anchor_decoys), alpha)
-    numerator = len(anchor_targets) * target_error + len(anchor_decoys) * decoy_error
+    numerator = len(anchor_targets) * target_error
+    if len(anchor_decoys):
+        # Guarded because `_dkw_radius(0)` divides by zero, and the term it would contribute is
+        # zero anyway: no decoys, no decoy sampling error to propagate.
+        numerator += len(anchor_decoys) * _dkw_radius(len(anchor_decoys), alpha)
     return min(1.0, numerator / (len(anchor_targets) - len(anchor_decoys)))
 
 
@@ -200,36 +250,29 @@ class _AnnotationCalibration:
         return self.reason == "ok"
 
 
-def _assess_group(targets: np.ndarray, decoys: np.ndarray) -> _GroupCalibration:
-    if len(targets) < CALIBRATION_TARGETS_MIN:
-        return _GroupCalibration(
-            len(targets),
-            len(decoys),
-            np.nan,
-            np.nan,
-            "fewer_than_100_anchor_targets",
-        )
-    if len(decoys) < CALIBRATION_DECOYS_MIN:
-        return _GroupCalibration(len(targets), len(decoys), np.nan, np.nan, "fewer_than_100_decoys")
-    auc = _probability_target_exceeds_decoy(targets, decoys)
+def _assess_group(anchor_targets: np.ndarray, pooled_decoys: np.ndarray) -> _GroupCalibration:
+    """Run the four group-level gates that decide whether a stratum may be calibrated at all.
+
+    The gates are sequential and fail closed, and each is named by the ``calibration_reason`` it
+    publishes: enough anchor targets, enough pooled decoys, anchor targets scoring above the pooled
+    decoys, and that ordering being significant. Failing any one leaves the whole stratum, decoy
+    rows included, uncalibrated.
+    """
+
+    def reject(reason: str, *, auc: float = np.nan, pvalue: float = np.nan) -> _GroupCalibration:
+        return _GroupCalibration(len(anchor_targets), len(pooled_decoys), auc, pvalue, reason)
+
+    if len(anchor_targets) < CALIBRATION_TARGETS_MIN:
+        return reject("fewer_than_100_anchor_targets")
+    if len(pooled_decoys) < CALIBRATION_DECOYS_MIN:
+        return reject("fewer_than_100_decoys")
+    auc = _probability_target_exceeds_decoy(anchor_targets, pooled_decoys)
     if auc <= 0.5:
-        return _GroupCalibration(
-            len(targets),
-            len(decoys),
-            auc,
-            np.nan,
-            "anchor_targets_not_better_than_decoys",
-        )
-    pvalue = float(mannwhitneyu(targets, decoys, alternative="greater", method="asymptotic").pvalue)
+        return reject("anchor_targets_not_better_than_decoys", auc=auc)
+    pvalue = float(mannwhitneyu(anchor_targets, pooled_decoys, alternative="greater", method="asymptotic").pvalue)
     if pvalue > CALIBRATION_ALPHA:
-        return _GroupCalibration(
-            len(targets),
-            len(decoys),
-            auc,
-            pvalue,
-            "anchor_target_decoy_separation_not_significant",
-        )
-    return _GroupCalibration(len(targets), len(decoys), auc, pvalue, "ok")
+        return reject("anchor_target_decoy_separation_not_significant", auc=auc, pvalue=pvalue)
+    return _GroupCalibration(len(anchor_targets), len(pooled_decoys), auc, pvalue, "ok")
 
 
 def _prepare_result(df: pd.DataFrame, seq_col: str, out_col: str) -> pd.DataFrame:
@@ -252,12 +295,18 @@ def _prepare_result(df: pd.DataFrame, seq_col: str, out_col: str) -> pd.DataFram
     if invalid_labels:
         raise ValueError(f"FDR target/decoy labels must be T or D: {sorted(invalid_labels, key=str)}")
     result["Score"] = scores
+    # Nothing in the repository writes a `UniqueGenome` column, so this fallback always fires and
+    # the genome dimension of the key is constant: today the stratum is peptide length alone. The
+    # published contract already says so -- `statistical_control_contract` in
+    # `kaleidoscope.competition` reports `"calibration_grouping": "pool and peptide length"`.
     if "UniqueGenome" not in result.columns:
         result["UniqueGenome"] = "All"
-    elif result["UniqueGenome"].isna().any():
-        raise ValueError("FDR grouping labels must not be missing")
     result["_length"] = result[seq_col].str.len()
-    result["_group"] = result["UniqueGenome"].astype(str) + "_" + result["_length"].astype(str)
+    # The starting partition: one stratum per peptide length, each row labelled with its own
+    # length. `ecdf_fdr` merges the lengths it cannot tell apart and rewrites both columns;
+    # `empirical_replicate_fdr` calibrates every length on its own and leaves them as written.
+    result["calibration_length_stratum"] = result["_length"].astype(str)
+    result["_group"] = result["UniqueGenome"].astype(str) + "_" + result["calibration_length_stratum"]
     result["pi"] = np.nan
     result["pi_lower"] = np.nan
     result["PEP"] = np.nan
@@ -273,6 +322,100 @@ def _prepare_result(df: pd.DataFrame, seq_col: str, out_col: str) -> pd.DataFram
     result["calibration_gof_distance"] = np.nan
     result["calibration_gof_bound"] = np.nan
     return result
+
+
+def _merge_length_strata(result: pd.DataFrame) -> None:
+    """Merge adjacent peptide lengths whose decoy scores are indistinguishable, in place.
+
+    One stratum per peptide length is only worth paying for where the decoy score distribution
+    really does move with length, and across this project's 25 completed runs it does so in one
+    cohort and not the other: MPNST decoy scores differ across lengths (Kruskal-Wallis
+    p = 6e-135), plasma decoy scores do not (p = 0.14). Splitting where there is nothing to split
+    costs calibration outright, because every gate downstream needs 100 decoys in the stratum it
+    is handed: plasma shreds 3,210 decoys over 33 length strata, only 2 of which clear that floor,
+    and calibrates 0% of its rows. Pooling those lengths instead calibrates 57.7%. One rule has to
+    produce both answers from the decoys alone -- nothing here may read which cohort it is looking
+    at.
+
+    Lengths are merged within each ``UniqueGenome`` value, since that is the other dimension of
+    the calibration key. Both the key and the published ``calibration_length_stratum`` label are
+    rewritten.
+    """
+    for _genome, rows in result.groupby("UniqueGenome", sort=False):
+        decoy_rows = rows.loc[rows["Decoy"] == "D"]
+        # Every length in the frame needs an entry, including the lengths that contributed no
+        # decoy row at all: those are strata the sweep must still place somewhere.
+        decoys_by_length = {int(length): _NO_DECOYS for length in rows["_length"].unique()}
+        for length, decoy_group in decoy_rows.groupby("_length", sort=False):
+            decoys_by_length[int(length)] = decoy_group["Score"].to_numpy()
+        for merged in _merged_length_runs(decoys_by_length):
+            label = str(merged[0]) if len(merged) == 1 else f"{merged[0]}-{merged[-1]}"
+            result.loc[rows.index[rows["_length"].isin(merged)], "calibration_length_stratum"] = label
+    result["_group"] = result["UniqueGenome"].astype(str) + "_" + result["calibration_length_stratum"]
+
+
+def _merged_length_runs(decoys_by_length: dict[int, np.ndarray]) -> list[list[int]]:
+    """Group peptide lengths into runs of adjacent lengths that share one decoy distribution.
+
+    ``decoys_by_length`` maps every length in the frame to its decoy scores, empty where a length
+    contributed none. The returned runs are ascending, disjoint, and cover every key. "Adjacent"
+    means neighbouring in the sorted lengths present, so a length no peptide happens to have does
+    not break a run.
+
+    Two samples are merged when the two-sample Kolmogorov-Smirnov distance between them is no
+    larger than the sum of their two DKW radii. The KS distance is the largest gap between the two
+    empirical CDFs and each DKW radius is how far one such curve can sit from the truth, so a gap
+    inside that sum is smaller than the error in drawing either curve and splitting on it would be
+    modelling noise. This is the yardstick the ``reference_components_not_separated`` gate already
+    applies to the two reference components in ``_calibrate_group``, reused here on two decoy
+    samples at ``_dkw_radius``'s own CALIBRATION_ALPHA / 4. That alpha is deliberately not divided
+    again across the sweep's comparisons: dividing widens every band, a wider band merges more
+    strata, and over-merging is the direction with measured harm. Pooling all MPNST lengths into
+    one stratum gives non-coding peptides the same median q of 0.957 at every length, hiding that
+    12-mers and longer sit at 0.219 while 8- and 9-mers are chance matches at 0.998.
+
+    The sweep runs from the shortest length upward and tests the pool of everything merged so far
+    against the next length, so a run of indistinguishable lengths transitively becomes one
+    stratum. Only adjacent lengths are ever compared: 8- and 9-mers are comparable populations in
+    a way that 8- and 30-mers are not, and a non-adjacent merge would let two unlike ends be
+    joined through an unrelated middle group. Testing the accumulated pool rather than the
+    previous length alone keeps such a chain from drifting, because what has to be
+    indistinguishable is the stratum that will actually be calibrated.
+
+    Below CALIBRATION_DECOYS_MIN decoys on either side the test is skipped and the lengths are
+    merged. That is the safe fallback: merging only adds decoys, and it is the same 100 decoys
+    ``_assess_group`` demands before it will calibrate anything, so a stratum under the floor has
+    no future standing alone. The test would have little to say there in any case -- the DKW
+    radius at 99 decoys is 0.184, over half the largest length effect in the corpus (KS 0.343
+    between MPNST's shortest and longest strata).
+    """
+    runs: list[list[int]] = []
+    pooled = _NO_DECOYS
+    for length in sorted(decoys_by_length):
+        decoys = decoys_by_length[length]
+        if not runs:
+            runs.append([length])
+            pooled = decoys
+            continue
+        too_sparse_to_test = len(pooled) < CALIBRATION_DECOYS_MIN or len(decoys) < CALIBRATION_DECOYS_MIN
+        if too_sparse_to_test or _ks_distance(pooled, decoys) <= _dkw_radius(len(pooled)) + _dkw_radius(len(decoys)):
+            runs[-1].append(length)
+            pooled = np.concatenate((pooled, decoys))
+        else:
+            runs.append([length])
+            pooled = decoys
+    return runs
+
+
+def _ks_distance(left: np.ndarray, right: np.ndarray) -> float:
+    """Return the two-sample Kolmogorov-Smirnov distance: the largest gap between two ECDFs.
+
+    Evaluated on the union of the observed values, which is the only place an ECDF steps, so the
+    maximum is exact rather than sampled. ``_calibrate_group`` measures its ``component_separation``
+    the same way, on its own grid of observed scores. Both samples must be non-empty.
+    """
+    grid = np.union1d(left, right)
+    return float(np.max(np.abs(_ecdf(left, grid) - _ecdf(right, grid))))
 
 
 def _fit_annotation(
@@ -352,6 +495,21 @@ def _calibrate_group(  # noqa: PLR0913
     out_col: str,
     anchor_annotation: str,
 ) -> None:
+    """Calibrate one stratum in place, or record which gate refused it.
+
+    Six gates run in order and every one of them fails the whole stratum closed. The first four
+    are the group-level gates of ``_assess_group``. Then: the anchor annotation must contribute
+    strictly fewer decoys than targets, because the subtracted target component holds
+    ``len(anchor_targets) - len(anchor_decoys)`` members and there is nothing to estimate from at
+    zero or below (``anchor_target_component_not_identifiable``); and the two reference components
+    must be further apart than the sum of their own DKW band widths, so that the mixture weight is
+    telling them apart rather than reading sampling error (``reference_components_not_separated``).
+    A stratum that clears all six still faces one goodness-of-fit gate per annotation inside
+    ``_fit_annotation``.
+
+    Group diagnostics are written for every row of the stratum whatever the verdict, so a refused
+    row carries the reason its Q is missing.
+    """
     anchor_targets = group.loc[
         (group["Annotation"] == anchor_annotation) & (group["Decoy"] == "T"),
         "Score",
@@ -369,9 +527,6 @@ def _calibrate_group(  # noqa: PLR0913
     result.loc[group.index, "calibration_target_decoy_auc"] = assessment.target_decoy_auc
     result.loc[group.index, "calibration_target_decoy_pvalue"] = assessment.target_decoy_pvalue
     if not assessment.valid:
-        return
-    if len(anchor_decoys) == 0:
-        result.loc[group.index, "calibration_reason"] = "no_anchor_decoys"
         return
     if len(anchor_targets) <= len(anchor_decoys):
         result.loc[group.index, "calibration_reason"] = "anchor_target_component_not_identifiable"
@@ -454,12 +609,17 @@ def ecdf_fdr(  # noqa: PLR0913
 ) -> pd.DataFrame:
     """Compute uncertainty-gated, fail-closed ECDF mixture-model Q-values.
 
-    Every ``(UniqueGenome, peptide length)`` group is calibrated on its own. A
-    group needs at least 100 anchor targets, 100 pooled decoys, one or more
-    anchor-annotation decoys, more anchor targets than anchor decoys, significant
-    target/decoy separation, and reference components that can be told apart.
+    Each stratum is calibrated on its own. Strata are ``UniqueGenome`` crossed
+    with peptide length, except that adjacent lengths whose decoy scores cannot
+    be told apart are merged first, so the pipeline splits only where the decoy
+    distribution moves with length (``_merge_length_strata``). The lengths a row
+    was calibrated with are published as ``calibration_length_stratum``. A
+    stratum needs at least 100 anchor targets, 100 pooled decoys, more anchor targets
+    than anchor decoys, significant target/decoy separation, and reference components
+    that can be told apart. Zero anchor decoys is the clean limiting case: there is no
+    measured anchor contamination to subtract, but the pooled decoy gates still apply.
     Each annotation mixture is checked at every observed score against
-    family-wise Bonferroni-DKW bands. Groups or annotations that fail keep
+    family-wise Bonferroni-DKW bands. Strata or annotations that fail keep
     ``NaN`` Q-values and a machine-readable ``calibration_reason``.
 
     ``Q`` is the false discovery rate among target rows. Each annotation's mixture is fit on its
@@ -503,6 +663,7 @@ def ecdf_fdr(  # noqa: PLR0913
         raise ValueError("anchor_annotation must not be empty")
 
     result = _prepare_result(df, seq_col, out_col)
+    _merge_length_strata(result)
     for _group, group in result.groupby("_group", sort=False):
         _calibrate_group(
             result,

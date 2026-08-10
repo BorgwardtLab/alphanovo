@@ -487,6 +487,32 @@ def _select_seed_anchors_spaced(
     return anchors
 
 
+def select_seed_anchor(elements: list[str | Counter]) -> tuple[int, str] | None:
+    """Return the (element index, anchor) an Aho-Corasick pass should key on.
+
+    Prefers the longest exact anchor of at least MIN_ANCHOR_LENGTH residues. When no
+    anchor is that long, falls back to the longest of several shorter anchors, which is
+    allowed only when the anchors jointly resolve MIN_ANCHOR_LENGTH residues and the
+    longest reaches MIN_SPACED_ANCHOR_LENGTH.
+
+    Args:
+        elements: Parsed pattern (list of str anchors or Counter bags)
+
+    Returns:
+        Tuple of (element_index, anchor_string), or None when the pattern carries too
+        little exact sequence to seed a search at all.
+    """
+    seed = _select_seed_anchor(elements)
+    if seed is not None:
+        return seed
+
+    spaced = _select_seed_anchors_spaced(elements, _compute_element_lengths(elements))
+    if spaced is None:
+        return None
+    index, anchor, _offset = spaced[0]
+    return index, anchor
+
+
 def is_searchable_pattern(
     pattern: str,
     normalizer: Callable[[str], str] = normalize_il,
@@ -504,17 +530,7 @@ def is_searchable_pattern(
     Returns:
         True if pattern can be searched, False otherwise
     """
-    elements = parse_pattern(pattern, normalizer)
-    if not elements:
-        return False
-
-    # Check for standard matching (single anchor >= 4)
-    if _select_seed_anchor(elements) is not None:
-        return True
-
-    # Check for spaced matching (multiple anchors with longest >= 3)
-    lengths = _compute_element_lengths(elements)
-    return _select_seed_anchors_spaced(elements, lengths) is not None
+    return select_seed_anchor(parse_pattern(pattern, normalizer)) is not None
 
 
 def _verify_pattern_at_position(
