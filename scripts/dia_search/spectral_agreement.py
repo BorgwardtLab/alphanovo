@@ -1,22 +1,12 @@
 # /// script
 # requires-python = "==3.11.*"
 # dependencies = [
-#     "peptdeep==1.4.2",
+#     "peptdeep[hla]==1.4.2",
 #     "torch==2.11.0",
 #     "pandas==2.3.3",
 #     "typer==0.24.1",
 #     "loguru==0.7.3",
-#     "h5py==3.12.1",
-#     "matplotlib==3.9.2",
 # ]
-#
-# [[tool.uv.index]]
-# name = "pytorch-cu130"
-# url = "https://download.pytorch.org/whl/cu130"
-# explicit = true
-#
-# [tool.uv.sources]
-# torch = { index = "pytorch-cu130" }
 # ///
 """Score de novo peptides against their own spectra by predicted-vs-observed cosine.
 
@@ -34,24 +24,23 @@ distribution. Non-CDS peptides agreeing as well as CDS peptides are as spectrum-
 as the peptides nobody doubts; a distribution shifted low is de novo error.
 
 Run via ``uv run --script``: peptdeep pins numpy<2 on Python 3.11 and cannot share the
-repository's Python 3.13 environment.
+repository's Python 3.13 environment. torch comes from PyPI rather than the cu130 index
+that ``generate_speclib.py`` declares. Resolving against that index currently drives numpy
+onto its source distribution, which fails to build everywhere on this cluster because
+numpy 1.26 needs GCC >= 8.4 and the nodes ship 7.5. PyPI torch bundles its own CUDA and
+predicts MS2 on the GPU just as well.
 """
 
 import sys
 from pathlib import Path
 
 import h5py
-import matplotlib as mpl
-import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import typer
 from alphabase.peptide.fragment import create_fragment_mz_dataframe, get_charged_frag_types
 from loguru import logger
 from peptdeep.pretrained_models import ModelManager
-
-# Headless: this runs as a SLURM batch job with no display.
-mpl.use("Agg")
 
 app = typer.Typer(add_completion=False)
 
@@ -188,31 +177,6 @@ def score_frame(frame: pd.DataFrame, model_manager: ModelManager, hdf_dir: Path)
     return out
 
 
-def plot_histogram(scored: pd.DataFrame, out_path: Path) -> None:
-    """Draw overlaid cosine distributions for each peptide group."""
-    fig, ax = plt.subplots(figsize=(5.2, 3.2), dpi=200)
-    bins = np.linspace(0, 1, 41)
-    for group, colour in (("non-CDS", "#bf616a"), ("CDS control", "#5e81ac")):
-        values = scored.loc[scored["group"] == group, "cosine"].dropna()
-        if values.empty:
-            continue
-        ax.hist(
-            values,
-            bins=bins,
-            alpha=0.55,
-            color=colour,
-            density=True,
-            label=f"{group} (n={len(values):,}, median {values.median():.2f})",
-        )
-    ax.set_xlabel("cosine similarity, predicted vs observed MS2")
-    ax.set_ylabel("density")
-    ax.legend(frameon=False, fontsize=7)
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(out_path, bbox_inches="tight")
-    logger.info(f"wrote {out_path}")
-
-
 @app.command()
 def run(  # noqa: PLR0913
     peptides_tsv: Path = typer.Option(..., help="TSV with columns peptide and category."),
@@ -260,7 +224,7 @@ def run(  # noqa: PLR0913
 
     out_dir.mkdir(parents=True, exist_ok=True)
     scored.to_csv(out_dir / "spectral_agreement.tsv", sep="\t", index=False)
-    plot_histogram(scored, out_dir / "spectral_agreement.png")
+    logger.info("plot with: uv run scripts/dia_search/plot_spectral_agreement.py <out-dir>")
 
     summary = scored.groupby("group")["cosine"].describe()[["count", "25%", "50%", "75%"]]
     logger.info(f"cosine by group:\n{summary.to_string()}")
