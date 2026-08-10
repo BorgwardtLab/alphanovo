@@ -65,6 +65,12 @@ Autoregressive inference uses the decoder KV cache by default. Set
 `model.use_kv_cache=false` to use full-prefix recomputation, for example when
 comparing numerical behavior or performance.
 
+Peptide decoding direction is fixed per checkpoint with
+`model.decode_direction=n_to_c` (default) or `model.decode_direction=c_to_n`.
+Use the same setting when resuming or loading a checkpoint; explicit mismatches
+are rejected. Reverse checkpoints train and decode C-to-N internally, while
+inference outputs are always returned in canonical N-to-C order.
+
 ## Debugging
 
 For debugging the training process, you can use the following command:

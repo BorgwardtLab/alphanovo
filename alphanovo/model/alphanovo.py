@@ -1,5 +1,6 @@
 """AlphaNovo model implementation."""
 
+from pathlib import Path
 from typing import Any, Literal, cast
 
 import einops
@@ -27,8 +28,15 @@ from alphanovo.model.mixins import (
 from alphanovo.model.optimizers import AdamWConfig, OptimizerConfig, build_optimizer
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import create_lr_scheduler
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import (
+    Alphabet,
+    DecodeDirection,
+    to_canonical_token_order,
+    validate_decode_direction,
+)
 from alphanovo.utils.windows import PrecursorMatchMode, validate_precursor_match_mode
+
+_CHECKPOINT_DECODE_DIRECTION_KEY = "alphanovo_decode_direction"
 
 
 class AlphaNovo(
@@ -99,6 +107,8 @@ class AlphaNovo(
         If >= 1.0, absolute number of warmup steps.
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
+    decode_direction : DecodeDirection, optional
+        Biological token order fixed for training and decoding this checkpoint.
     use_kv_cache : bool, optional
         Whether autoregressive inference uses an incremental decoder KV cache.
     context_config : ContextConfig
@@ -141,6 +151,7 @@ class AlphaNovo(
         partial_rotary_factor: float = 1.0,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
+        decode_direction: DecodeDirection = "n_to_c",
         alphabet: Alphabet | None = None,
         do_sample: bool = False,
         varlen: bool = False,
@@ -166,6 +177,8 @@ class AlphaNovo(
         **kwargs: Any,
     ) -> None:
         super().__init__()
+        decode_direction = validate_decode_direction(decode_direction)
+        self.decode_direction = decode_direction
         self.alphabet = alphabet
         self.save_hyperparameters(ignore=["alphabet"])
 
@@ -274,6 +287,7 @@ class AlphaNovo(
             partial_rotary_factor=partial_rotary_factor,
             token_dropout=self.token_dropout,
             cross_attn_geometry_mode=self.cross_attn_geometry_mode,
+            decode_direction=self.decode_direction,
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -630,7 +644,8 @@ class AlphaNovo(
         -------
         dict[str, torch.Tensor | None]
             A dict with keys ``val/valid_greedy_loss`` (the validation greedy loss)
-            and ``pred`` (the greedy prediction).
+            ``pred`` (the canonical greedy prediction), and ``gt_tokens``
+            (canonical ground truth for callbacks).
         """
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]  # Ground truth sequences
@@ -640,6 +655,12 @@ class AlphaNovo(
         if outputs.logits is None:
             msg = "Greedy inference must return logits for validation loss computation."
             raise RuntimeError(msg)
+        if outputs.logits_decode_direction != self.decode_direction:
+            raise RuntimeError(
+                "Greedy logits use the wrong coordinate system: "
+                f"logits_decode_direction={outputs.logits_decode_direction!r}, "
+                f"model.decode_direction={self.decode_direction!r}."
+            )
 
         val_targets, val_logits = self._align_logits_with_targets(gt_tokens, outputs.logits)
 
@@ -658,21 +679,22 @@ class AlphaNovo(
         )
 
         # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
-        outputs.gt_tokens = gt_tokens
         outputs.precursors = precursors
         outputs.spec_idx = batch["spec_idx"]
         self._store_eval_outputs(self._val_outputs, outputs)
 
-        return {"val/valid_greedy_loss": valid_loss, "pred": outputs.prediction}
+        return {
+            "val/valid_greedy_loss": valid_loss,
+            "pred": outputs.prediction,
+            "gt_tokens": outputs.gt_tokens,
+        }
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
         precursors = batch["precursors"]
-        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
         outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
 
         # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
-        outputs.gt_tokens = gt_tokens
         outputs.precursors = precursors
         outputs.spec_idx = batch["spec_idx"]
         self._store_eval_outputs(self._test_outputs, outputs)
@@ -687,7 +709,7 @@ class AlphaNovo(
         gt_tokens = batch.get("gt_tokens")
         inference_batch: BatchDict = {**batch, "gt_tokens": None}
         output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
-        output.gt_tokens = gt_tokens
+        output.gt_tokens = to_canonical_token_order(gt_tokens, self.decode_direction, self.alphabet)
         return output
 
     def on_train_epoch_end(self) -> None:
@@ -745,8 +767,69 @@ class AlphaNovo(
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step", "name": "lr"}
 
+    def validate_checkpoint_decode_direction(
+        self,
+        checkpoint: dict[str, Any],
+        checkpoint_path: str | Path | None = None,
+    ) -> None:
+        """Ensure a checkpoint was trained in the configured decode direction.
+
+        Parameters
+        ----------
+        checkpoint : dict[str, Any]
+            Loaded Lightning checkpoint.
+        checkpoint_path : str | pathlib.Path | None, optional
+            Source path used to make validation errors actionable.
+
+        Raises
+        ------
+        ValueError
+            If the checkpoint direction differs from the model direction, or
+            if a legacy checkpoint without direction metadata is loaded as
+            C-to-N.
+        """
+        checkpoint_source = f" {str(checkpoint_path)!r}" if checkpoint_path is not None else ""
+        checkpoint_direction = checkpoint.get(_CHECKPOINT_DECODE_DIRECTION_KEY)
+        if checkpoint_direction is None:
+            if self.decode_direction == "c_to_n":
+                raise ValueError(
+                    f"Checkpoint{checkpoint_source} has no {_CHECKPOINT_DECODE_DIRECTION_KEY!r} metadata and cannot "
+                    "be loaded with model.decode_direction='c_to_n'. Legacy checkpoints are n_to_c."
+                )
+            logger.warning(
+                "Checkpoint{} has no {!r} metadata; treating it as legacy n_to_c.",
+                checkpoint_source,
+                _CHECKPOINT_DECODE_DIRECTION_KEY,
+            )
+            return
+
+        checkpoint_direction = validate_decode_direction(checkpoint_direction)
+        if checkpoint_direction != self.decode_direction:
+            raise ValueError(
+                f"Checkpoint{checkpoint_source} decode_direction mismatch: "
+                f"{_CHECKPOINT_DECODE_DIRECTION_KEY}={checkpoint_direction!r}, "
+                f"model.decode_direction={self.decode_direction!r}."
+            )
+
+    def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
+        """Store immutable direction metadata outside Lightning hyperparameters.
+
+        Parameters
+        ----------
+        checkpoint : dict[str, Any]
+            Lightning checkpoint being assembled.
+
+        Notes
+        -----
+        Lightning merges ``load_from_checkpoint`` keyword overrides into the
+        checkpoint's hyperparameter dictionary before ``on_load_checkpoint``.
+        Top-level metadata remains unchanged and can therefore detect an
+        explicit direction override that does not match the saved weights.
+        """
+        checkpoint[_CHECKPOINT_DECODE_DIRECTION_KEY] = self.decode_direction
+
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
-        """Override checkpoint optimizer LRs with current config values.
+        """Validate checkpoint direction and optionally override optimizer LRs.
 
         When resuming with a different learning-rate schedule (e.g. switching
         from cosine decay to constant LR at the floor value), the checkpoint's
@@ -755,9 +838,12 @@ class AlphaNovo(
         the scheduler's ``base_lrs`` so the new scheduler drives the intended
         rates from step 0 of the resumed run.
 
-        Gated by ``override_checkpoint_lr``.  When ``False`` (default), the
-        checkpoint is left untouched.
+        Direction validation always runs. LR rewriting is gated by
+        ``override_checkpoint_lr``; when ``False`` (default), optimizer and
+        scheduler state are left untouched.
         """
+        self.validate_checkpoint_decode_direction(checkpoint)
+
         if not self.override_checkpoint_lr:
             return
 

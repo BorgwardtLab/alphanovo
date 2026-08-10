@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 import torch
 from alphabase.constants.atom import MASS_PROTON
+from lightning import __version__ as lightning_version
 from loguru import logger
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
@@ -210,6 +211,7 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     result = alphanovo_model.validation_step(batch, 0)
     assert "val/valid_greedy_loss" in result, f"Loss should be in result, got {result.keys()}"
     assert "pred" in result, f"Prediction should be in result, got {result.keys()}"
+    assert "gt_tokens" in result, f"Canonical ground truth should be in result, got {result.keys()}"
     assert isinstance(result["val/valid_greedy_loss"], torch.Tensor), (
         f"Loss should be a tensor, got {type(result['val/valid_greedy_loss'])}"
     )
@@ -347,6 +349,7 @@ def test_validation_step_loss_scenarios(
     def mock_inference_step(batch: BatchDict, **kwargs) -> InferenceOutput:
         return InferenceOutput(
             logits=logits,
+            logits_decode_direction=alphanovo_model.decode_direction,
             prediction=predictions,
             conf=torch.ones(batch_size, device=device),
             spec_idx=batch["spec_idx"],
@@ -389,6 +392,59 @@ def test_test_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int,
     assert output.conf is not None
 
 
+@pytest.mark.parametrize("step_method", ["validation_step", "test_step"])
+def test_eval_steps_do_not_recanonicalize_inference_ground_truth(
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+    step_method: str,
+) -> None:
+    """Inference owns canonicalization; evaluation wrappers must reuse its ground truth."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    canonical_gt = batch["gt_tokens"].clone()
+    output = InferenceOutput(
+        logits=torch.zeros(2, canonical_gt.shape[1], alphanovo_model.alphabet.vocab_size),
+        logits_decode_direction=alphanovo_model.decode_direction,
+        prediction=canonical_gt[:, 1:],
+        conf=torch.ones(2),
+        spec_idx=batch["spec_idx"],
+        gt_tokens=canonical_gt,
+        precursors=batch["precursors"],
+    )
+
+    with (
+        patch.object(alphanovo_model, "inference_step", return_value=output),
+        patch.object(alphanovo_model, "_store_eval_outputs"),
+        patch("alphanovo.model.alphanovo.to_canonical_token_order") as canonicalize,
+    ):
+        getattr(alphanovo_model, step_method)(batch, 0)
+
+    canonicalize.assert_not_called()
+    assert output.gt_tokens is canonical_gt
+
+
+def test_validation_rejects_logits_from_wrong_coordinate_system(
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    gt_tokens = batch["gt_tokens"]
+    output = InferenceOutput(
+        logits=torch.zeros(2, gt_tokens.shape[1], alphanovo_model.alphabet.vocab_size),
+        logits_decode_direction="c_to_n",
+        prediction=gt_tokens[:, 1:],
+        conf=torch.ones(2),
+        spec_idx=batch["spec_idx"],
+        gt_tokens=gt_tokens,
+        precursors=batch["precursors"],
+    )
+
+    with (
+        patch.object(alphanovo_model, "inference_step", return_value=output),
+        pytest.raises(RuntimeError, match="wrong coordinate system"),
+    ):
+        alphanovo_model.validation_step(batch, 0)
+
+
 def test_inference_step_with_logits(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
@@ -400,6 +456,43 @@ def test_inference_step_with_logits(
     assert output.logits is not None
     assert output.conf is not None
     assert output.prediction is not None
+
+
+def test_reverse_greedy_inference_returns_canonical_tokens(tiny_model_kwargs: dict) -> None:
+    """C-to-N decoding is converted back to N-to-C at the inference boundary."""
+    model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n", "use_kv_cache": False}).eval()
+    alphabet = model.alphabet
+    token_a = alphabet.tok_to_idx["A"]
+    token_e = alphabet.tok_to_idx["E"]
+    token_p = alphabet.tok_to_idx["P"]
+    model_order = [token_p, token_e, token_a, alphabet.eos_idx]
+    gt_model_order = torch.tensor([[alphabet.cls_idx, *model_order]])
+    batch = {
+        "spectra": torch.zeros(1, 2, 2),
+        "precursors": torch.tensor([[300.0, 2.0, 151.0]]),
+        "gt_tokens": gt_model_order,
+        "spec_idx": torch.tensor([7]),
+    }
+    encoder_outputs = BaseModelOutput(last_hidden_state=torch.zeros(1, 3, model.dim_model))
+    encoder_mask = torch.zeros(1, 3, dtype=torch.bool)
+    encoder_mz = torch.zeros(1, 3)
+
+    def decoder_forward(input_ids, *_args, **_kwargs):
+        next_token = model_order[input_ids.shape[1] - 1]
+        logits = torch.full((1, input_ids.shape[1] + 1, alphabet.vocab_size), -20.0)
+        logits[:, -1, next_token] = 20.0
+        return ModelOutput(logits=logits)
+
+    with patch.object(model.decoder, "forward", side_effect=decoder_forward):
+        output = model._autoregressive_greedy_decode(
+            encoder_outputs,
+            encoder_mask,
+            batch,
+            encoder_mz=encoder_mz,
+        )
+
+    assert output.prediction.tolist() == [[token_a, token_e, token_p, alphabet.eos_idx, alphabet.padding_idx]]
+    assert output.gt_tokens.tolist() == [[alphabet.cls_idx, token_a, token_e, token_p, alphabet.eos_idx]]
 
 
 def test_inference_step_with_generation(
@@ -828,6 +921,8 @@ def adamw_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[
     model._trainer = mock_trainer
 
     checkpoint = {
+        "alphanovo_decode_direction": "n_to_c",
+        "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [{"param_groups": [{"lr": 1e-3, "initial_lr": 1e-3}]}],
         "lr_schedulers": [{"base_lrs": [1e-3], "last_epoch": 5000}],
     }
@@ -847,6 +942,8 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
     model._trainer = mock_trainer
 
     checkpoint = {
+        "alphanovo_decode_direction": "n_to_c",
+        "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [
             {
                 "muon": {
@@ -862,6 +959,55 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
         "lr_schedulers": [{"base_lrs": [1e-3, 3e-4], "last_epoch": 5000}],
     }
     return model, checkpoint
+
+
+class TestCheckpointDecodeDirection:
+    """Tests for fixed per-checkpoint decoding direction."""
+
+    def test_direction_is_saved_in_hyperparameters(self, tiny_model_kwargs):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
+
+        assert model.hparams.decode_direction == "c_to_n"
+        assert model.decoder.decode_direction == "c_to_n"
+
+    def test_direction_is_saved_as_immutable_checkpoint_metadata(self, tiny_model_kwargs):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
+        checkpoint = {}
+
+        model.on_save_checkpoint(checkpoint)
+
+        assert checkpoint["alphanovo_decode_direction"] == "c_to_n"
+
+    def test_mismatched_checkpoint_direction_is_rejected(self, tiny_model_kwargs):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
+
+        with pytest.raises(ValueError, match="decode_direction mismatch"):
+            model.validate_checkpoint_decode_direction({"alphanovo_decode_direction": "n_to_c"})
+
+    def test_legacy_checkpoint_cannot_be_loaded_as_reverse(self, tiny_model_kwargs):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
+
+        with pytest.raises(ValueError, match="Legacy checkpoints are n_to_c"):
+            model.validate_checkpoint_decode_direction({"hyper_parameters": {}})
+
+    def test_load_from_checkpoint_rejects_direction_override(self, tiny_model_kwargs, tmp_path):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "n_to_c"})
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "hyper_parameters": dict(model.hparams),
+            "pytorch-lightning_version": lightning_version,
+        }
+        model.on_save_checkpoint(checkpoint)
+        checkpoint_path = tmp_path / "forward.ckpt"
+        torch.save(checkpoint, checkpoint_path)
+
+        with pytest.raises(ValueError, match="decode_direction mismatch"):
+            AlphaNovo.load_from_checkpoint(
+                checkpoint_path,
+                alphabet=model.alphabet,
+                decode_direction="c_to_n",
+                weights_only=False,
+            )
 
 
 class TestOnLoadCheckpointLROverride:

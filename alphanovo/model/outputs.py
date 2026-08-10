@@ -1,13 +1,13 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
 from dataclasses import dataclass
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 import pandas as pd
 import torch
 from transformers.utils.generic import ModelOutput
 
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet, DecodeDirection, validate_decode_direction
 from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 
@@ -19,26 +19,31 @@ class InferenceOutput(ModelOutput):
     ----------
     logits : torch.Tensor | None
         Autoregressive decoder logits with shape ``(batch, seq_len, vocab)`` when
-        greedy decoding is used.
+        greedy decoding is used. Logits remain aligned to checkpoint model order.
     conf : torch.Tensor | None
         Confidence or sequence score tensor. This is ``None`` when the decoding
         path does not emit scores (for example, when mocks only provide tokens or
         when a generation backend omits sequence probabilities).
     prediction : torch.Tensor | None
-        Predicted token ids. Beam-search outputs keep the beam dimension
+        Predicted token ids in canonical N-to-C order. Beam-search outputs keep the beam dimension
         (``batch, num_return_sequences, seq_len``).
     spec_idx : torch.Tensor | None
         Spectrum indices corresponding to each prediction.
     gen_config : dict[str, Any] | None
         Hugging Face generation configuration used for constrained decoding.
     gt_tokens : torch.Tensor | None
-        Ground-truth token ids for supervised evaluation.
+        Ground-truth token ids in canonical N-to-C order for supervised evaluation.
     precursors : torch.Tensor | None
         Precursor information (neutral mass, charge, m/z) aligned with each spectrum.
     isolation_windows : torch.Tensor | None
         Optional per-spectrum isolation windows with columns
         ``[target_mz, lower_offset, upper_offset]``.
+    logits_decode_direction : DecodeDirection | None
+        Checkpoint coordinate system for ``logits``. Required exactly when
+        ``logits`` is present. Predictions and ground truth are always N-to-C.
     """
+
+    canonical_decode_direction: ClassVar[DecodeDirection] = "n_to_c"
 
     logits: torch.Tensor | None = None
     conf: torch.Tensor | None = None
@@ -48,6 +53,15 @@ class InferenceOutput(ModelOutput):
     gt_tokens: torch.Tensor | None = None
     precursors: torch.Tensor | None = None
     isolation_windows: torch.Tensor | None = None
+    logits_decode_direction: DecodeDirection | None = None
+
+    def __post_init__(self) -> None:
+        """Validate tensor coordinate-system metadata."""
+        if (self.logits is None) != (self.logits_decode_direction is None):
+            raise ValueError("logits and logits_decode_direction must either both be set or both be None")
+        if self.logits_decode_direction is not None:
+            self.logits_decode_direction = validate_decode_direction(self.logits_decode_direction)
+        super().__post_init__()
 
     def to_cpu(self) -> Self:
         def _cpu(x: torch.Tensor | None) -> torch.Tensor | None:
@@ -64,6 +78,7 @@ class InferenceOutput(ModelOutput):
             gt_tokens=_cpu(self.gt_tokens),
             precursors=_cpu(self.precursors),
             isolation_windows=_cpu(self.isolation_windows),
+            logits_decode_direction=self.logits_decode_direction,
         )
 
     @classmethod
@@ -174,8 +189,14 @@ class InferenceOutput(ModelOutput):
             conf = cls._gather_attribute(outputs_cpu, "conf")
         else:
             conf = None
+        logits = cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "logits")
+        logits_directions = {output.logits_decode_direction for output in outputs_cpu if output.logits is not None}
+        if len(logits_directions) > 1:
+            raise ValueError(f"logits_decode_direction differs between outputs: {sorted(logits_directions)}")
+        logits_decode_direction = next(iter(logits_directions), None)
+
         return cls(
-            logits=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "logits"),
+            logits=logits,
             conf=conf,
             prediction=prediction,
             spec_idx=cls._gather_attribute(outputs_cpu, "spec_idx"),
@@ -183,6 +204,7 @@ class InferenceOutput(ModelOutput):
             gt_tokens=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "gt_tokens"),
             precursors=cls._gather_attribute(outputs_cpu, "precursors"),
             isolation_windows=cls._gather_attribute(outputs_cpu, "isolation_windows"),
+            logits_decode_direction=logits_decode_direction,
         )
 
     def to_df(self) -> pd.DataFrame:

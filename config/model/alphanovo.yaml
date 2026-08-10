@@ -1,4 +1,6 @@
 name: alphanovo
+# A checkpoint is trained and decoded in exactly one direction.
+decode_direction: n_to_c
 # Enable Casanovo-style constraints during generation
 use_constraints: true
 

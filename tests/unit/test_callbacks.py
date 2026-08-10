@@ -1,13 +1,13 @@
 """Tests for custom PyTorch Lightning callbacks."""
 
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 import pytest
 import torch
 from lightning import LightningModule, Trainer
 from lightning.pytorch.callbacks import Callback
 
-from alphanovo.utils.callbacks import GradCheck
+from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides
 
 
 @pytest.fixture
@@ -138,7 +138,7 @@ class TestGradCheck:
         assert scale == 1.0
 
     def test_get_grad_scale_with_scaler(self, mock_trainer):
-        """Test _get_grad_scale returns the correct scale from scaler."""
+        """Test that _get_grad_scale returns the correct scale from scaler."""
         callback = GradCheck()
         mock_scaler = MagicMock()
         mock_scaler.get_scale.return_value = 4.0
@@ -151,8 +151,36 @@ class TestGradCheck:
     def test_get_grad_scale_without_scaler_attribute(self, mock_trainer):
         """Test _get_grad_scale returns 1.0 when precision_plugin has no scaler attribute."""
         callback = GradCheck()
-        # Remove scaler attribute entirely
         delattr(mock_trainer.precision_plugin, "scaler")
 
         scale = callback._get_grad_scale(mock_trainer)
         assert scale == 1.0
+
+
+class TestLogDecodedPeptides:
+    """Tests for canonical validation peptide logging."""
+
+    def test_uses_canonical_ground_truth_from_validation_output(self, mock_trainer, alphabet):
+        callback = LogDecodedPeptides(limit_rows=2)
+        module = MagicMock(spec=LightningModule)
+        module.alphabet = alphabet
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        canonical = torch.tensor([[alphabet.cls_idx, token_a, token_c, alphabet.eos_idx]])
+        model_order = torch.tensor([[alphabet.cls_idx, token_c, token_a, alphabet.eos_idx]])
+        wandb_logger = MagicMock()
+
+        with patch("alphanovo.utils.callbacks.get_wandb_logger", return_value=wandb_logger):
+            callback.on_validation_batch_end(
+                mock_trainer,
+                module,
+                {"pred": canonical, "gt_tokens": canonical},
+                {"gt_tokens": model_order},
+                0,
+            )
+
+        dataframe = wandb_logger.log_text.call_args.kwargs["dataframe"]
+        expected = "".join(alphabet.idx_to_tok[idx] for idx in canonical[0].tolist())
+        reversed_truth = "".join(alphabet.idx_to_tok[idx] for idx in model_order[0].tolist())
+        assert dataframe.to_dict("records") == [{"truth": expected, "prediction": expected}]
+        assert dataframe.loc[0, "truth"] != reversed_truth

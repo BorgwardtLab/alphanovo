@@ -12,12 +12,13 @@ from alphanovo.dataset.types import BatchDict
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
-    NTerminalModificationLogitsProcessor,
     PadTokenLogitsProcessor,
     PrecursorMassLogitsProcessor,
+    TerminalModificationLogitsProcessor,
 )
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.rope import compute_cumulative_mass
+from alphanovo.tokenizers import to_canonical_token_order
 from alphanovo.utils.windows import (
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_tensor,
@@ -218,9 +219,12 @@ class InferenceHelpersMixin:
         # Calculate confidence scores
         mask = greedy_prediction != self.alphabet.padding_idx
         conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
+        greedy_prediction = to_canonical_token_order(greedy_prediction, self.decode_direction, self.alphabet)
+        gt_tokens = to_canonical_token_order(gt_tokens, self.decode_direction, self.alphabet)
 
         return InferenceOutput(
             logits=logits,
+            logits_decode_direction=self.decode_direction,
             conf=conf,
             prediction=greedy_prediction,
             spec_idx=spec_idx,
@@ -450,13 +454,15 @@ class InferenceHelpersMixin:
             # Enforce minimum length before allowing EOS
             MinimumLengthLogitsProcessor(
                 min_length=self.min_peptide_len,
-                bos_token_id=self.alphabet.cls_idx,
                 eos_token_id=self.alphabet.eos_idx,
             ),
-            # Prevent invalid N-terminal modifications
-            NTerminalModificationLogitsProcessor(
+            # Keep standalone terminal modifications at the correct model-order boundary.
+            TerminalModificationLogitsProcessor(
                 n_term_indices=self.alphabet.possible_n_term_mod_tokens,
-                bos_token_id=self.alphabet.cls_idx,
+                c_term_indices=self.alphabet.possible_c_term_mod_tokens,
+                eos_token_id=self.alphabet.eos_idx,
+                min_length=self.min_peptide_len,
+                decode_direction=self.decode_direction,
             ),
         ]
 
@@ -561,6 +567,8 @@ class InferenceHelpersMixin:
             isolation_windows=isolation_windows,
         )
         gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
+        gen_ids = to_canonical_token_order(gen_ids, self.decode_direction, self.alphabet)
+        gt_tokens = to_canonical_token_order(gt_tokens, self.decode_direction, self.alphabet)
 
         return InferenceOutput(
             prediction=gen_ids,

@@ -7,8 +7,8 @@ from transformers.generation import LogitsProcessorList
 
 from alphanovo.model.constraints import (
     MinimumLengthLogitsProcessor,
-    NTerminalModificationLogitsProcessor,
     PrecursorMassLogitsProcessor,
+    TerminalModificationLogitsProcessor,
 )
 
 
@@ -34,7 +34,6 @@ def test_masks_eos_before_min_length(alphabet):
     processor = MinimumLengthLogitsProcessor(
         min_length=5,
         eos_token_id=alphabet.eos_idx,
-        bos_token_id=alphabet.cls_idx,
     )
 
     # Sequence length: BOS + 3 tokens = 4 total (3 excluding BOS)
@@ -53,7 +52,6 @@ def test_allows_eos_after_min_length(alphabet):
     processor = MinimumLengthLogitsProcessor(
         min_length=3,
         eos_token_id=alphabet.eos_idx,
-        bos_token_id=alphabet.cls_idx,
     )
 
     # Sequence length: BOS + 5 tokens = 6 total (5 excluding BOS)
@@ -67,52 +65,50 @@ def test_allows_eos_after_min_length(alphabet):
     assert processed_scores[0, alphabet.eos_idx] == 5.0
 
 
-def test_prevents_consecutive_n_term_mods(alphabet):
-    """Test that consecutive N-terminal modifications are prevented."""
-    # Get N-terminal modification indices
-    n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
-    if len(n_term_indices) == 0:
-        pytest.skip("No N-terminal modifications in alphabet")
-
-    processor = NTerminalModificationLogitsProcessor(
-        n_term_indices=n_term_indices,
-        bos_token_id=alphabet.cls_idx,
+@pytest.mark.parametrize(
+    ("decode_direction", "start_attr", "end_attr"),
+    [
+        ("n_to_c", "possible_n_term_mod_tokens", "possible_c_term_mod_tokens"),
+        ("c_to_n", "possible_c_term_mod_tokens", "possible_n_term_mod_tokens"),
+    ],
+)
+def test_terminal_modification_start_follows_decode_direction(alphabet, decode_direction, start_attr, end_attr):
+    """Only the checkpoint's starting-terminal modification is available after CLS."""
+    start_indices = getattr(alphabet, start_attr)
+    end_indices = getattr(alphabet, end_attr)
+    processor = TerminalModificationLogitsProcessor(
+        n_term_indices=alphabet.possible_n_term_mod_tokens,
+        c_term_indices=alphabet.possible_c_term_mod_tokens,
+        eos_token_id=alphabet.eos_idx,
+        min_length=1,
+        decode_direction=decode_direction,
     )
+    scores = torch.zeros(1, alphabet.vocab_size)
 
-    # Sequence with N-term mod at the end
-    input_ids = torch.tensor([[alphabet.cls_idx, n_term_indices[0].item()]])
+    processed_scores = processor(torch.tensor([[alphabet.cls_idx]]), scores)
+
+    assert torch.all(processed_scores[0, start_indices] == 0)
+    assert torch.all(processed_scores[0, end_indices] == float("-inf"))
+
+
+def test_terminal_modification_at_end_forces_eos(alphabet):
+    """An ending-terminal token cannot be followed by another residue."""
+    end_token = alphabet.possible_c_term_mod_tokens[0]
+    processor = TerminalModificationLogitsProcessor(
+        n_term_indices=alphabet.possible_n_term_mod_tokens,
+        c_term_indices=alphabet.possible_c_term_mod_tokens,
+        eos_token_id=alphabet.eos_idx,
+        min_length=1,
+        decode_direction="n_to_c",
+    )
+    input_ids = torch.tensor([[alphabet.cls_idx, alphabet.tok_to_idx["A"], end_token]])
     scores = torch.zeros(1, alphabet.vocab_size)
 
     processed_scores = processor(input_ids, scores)
 
-    # All N-term indices should be masked
-    for idx in n_term_indices:
-        assert processed_scores[0, idx] == float("-inf")
-
-
-def test_allows_n_term_at_start(alphabet):
-    """Test that N-terminal modifications are allowed at the start."""
-    n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
-    if len(n_term_indices) == 0:
-        pytest.skip("No N-terminal modifications in alphabet")
-
-    processor = NTerminalModificationLogitsProcessor(
-        n_term_indices=n_term_indices,
-        bos_token_id=alphabet.cls_idx,
-    )
-
-    # Just BOS token
-    input_ids = torch.tensor([[alphabet.cls_idx]])
-    scores = torch.zeros(1, alphabet.vocab_size)
-    scores[:, n_term_indices] = 5.0
-
-    processed_scores = processor(input_ids, scores)
-
-    # N-term should NOT be masked at the start
-    for idx in n_term_indices:
-        assert processed_scores[0, idx] == 5.0
+    assert processed_scores[0, alphabet.eos_idx] == 0
+    allowed = torch.isfinite(processed_scores[0]).nonzero(as_tuple=False).flatten().tolist()
+    assert allowed == [alphabet.eos_idx]
 
 
 def test_masks_tokens_exceeding_mass(alphabet, precursors):
@@ -255,18 +251,18 @@ def test_batch_processing(alphabet):
 def test_joint_constraints_work_together(alphabet, precursors):
     """Test that multiple constraints can be applied together."""
 
-    n_term_indices = torch.tensor([alphabet.tok_to_idx[aa] for aa in alphabet.masses if "@Any_N-term" in aa])
-
     processors = LogitsProcessorList(
         [
             MinimumLengthLogitsProcessor(
                 min_length=5,
                 eos_token_id=alphabet.eos_idx,
-                bos_token_id=alphabet.cls_idx,
             ),
-            NTerminalModificationLogitsProcessor(
-                n_term_indices=n_term_indices,
-                bos_token_id=alphabet.cls_idx,
+            TerminalModificationLogitsProcessor(
+                n_term_indices=alphabet.possible_n_term_mod_tokens,
+                c_term_indices=alphabet.possible_c_term_mod_tokens,
+                eos_token_id=alphabet.eos_idx,
+                min_length=5,
+                decode_direction="n_to_c",
             ),
             PrecursorMassLogitsProcessor(
                 precursors=precursors[:1],

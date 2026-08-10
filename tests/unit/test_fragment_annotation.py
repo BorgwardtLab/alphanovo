@@ -163,6 +163,37 @@ class TestBuildGroupPriors:
 
 
 class TestFragmentRetrieval:
+    @pytest.mark.parametrize(
+        ("decode_direction", "expected_nterm_candidate", "expected_cterm_candidate"),
+        [("n_to_c", 0, 3), ("c_to_n", 1, 2)],
+    )
+    def test_positive_fragment_numbers_follow_decoded_terminus(
+        self,
+        head,
+        decode_direction,
+        expected_nterm_candidate,
+        expected_cterm_candidate,
+    ):
+        cand_types = torch.tensor([[98, 98, 121, 121]])
+        cand_charges = torch.ones_like(cand_types)
+        cand_numbers = torch.tensor([[1, 4, 1, 4]])
+
+        positive_masks, supervised = head._retrieval_positive_masks(
+            cand_types,
+            cand_charges,
+            cand_numbers,
+            residue_counts=torch.tensor([5]),
+            max_cleavage_steps=4,
+            decode_direction=decode_direction,
+        )
+
+        nterm_group = RETRIEVAL_GROUP_NAMES.index("nterm_charge1")
+        cterm_group = RETRIEVAL_GROUP_NAMES.index("cterm_charge1")
+        assert positive_masks[0, 0, expected_nterm_candidate, nterm_group]
+        assert positive_masks[0, 0, expected_cterm_candidate, cterm_group]
+        assert supervised[0, 0, nterm_group]
+        assert supervised[0, 0, cterm_group]
+
     # TODO: Extract focused fixtures/helpers so the PLR0915 suppression can be removed.
     def test_fragment_retrieval_matches_naive_loop(self):  # noqa: PLR0915
         class DummyDecoderLayer(nn.Module):

@@ -273,6 +273,17 @@ class TestModelInitialization:
         assert call_kwargs["warmup_iters"] == 0.1
         assert call_kwargs["precursor_match_mode"] == controller.config.inference.precursor_match_mode
 
+    def test_non_default_decode_direction_reaches_model_and_datamodule(self, controller):
+        controller.config.model.decode_direction = "c_to_n"
+
+        controller.initialize_model(load_weights=False)
+        controller.initialize_data_module()
+
+        assert controller.model.decode_direction == "c_to_n"
+        assert controller.model.decoder.decode_direction == "c_to_n"
+        assert controller.datamodule.decode_direction == "c_to_n"
+        assert controller.datamodule.collate_fn.decode_direction == "c_to_n"
+
 
 class TestDataModuleInitialization:
     """Test data module initialization."""
@@ -692,6 +703,27 @@ class TestLoadModel:
 
         controller.config.inference.model.checkpoint = str(checkpoint_path)
         controller._load_model()
+
+    def test_load_model_rejects_mismatched_direction_with_actionable_error(self, controller, tmp_path):
+        controller.config.model.decode_direction = "c_to_n"
+        controller.initialize_model(load_weights=False)
+        checkpoint_path = tmp_path / "forward.ckpt"
+        torch.save(
+            {
+                "state_dict": controller.model.state_dict(),
+                "alphanovo_decode_direction": "n_to_c",
+            },
+            checkpoint_path,
+        )
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+
+        with pytest.raises(ValueError) as error:
+            controller._load_model()
+
+        message = str(error.value)
+        assert str(checkpoint_path) in message
+        assert "alphanovo_decode_direction='n_to_c'" in message
+        assert "model.decode_direction='c_to_n'" in message
 
 
 def test_committed_checkpoint_loads_into_current_model(controller) -> None:

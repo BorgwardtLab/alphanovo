@@ -86,7 +86,11 @@ class Alphabet:
             self.token_masses[idx] = self.masses.get(aa, 100)
         self.aa_neg_mass = [aa for aa, mass in self.masses.items() if mass < 0]
         self.possible_n_term_mod_tokens = torch.tensor(
-            [self.tok_to_idx[aa] for aa in self.masses if "@Any_N-term" in aa],
+            [self.tok_to_idx[aa] for aa in self.masses if "_N-term" in aa and "^" not in aa],
+            dtype=torch.long,
+        )
+        self.possible_c_term_mod_tokens = torch.tensor(
+            [self.tok_to_idx[aa] for aa in self.masses if "_C-term" in aa and "^" not in aa],
             dtype=torch.long,
         )
 

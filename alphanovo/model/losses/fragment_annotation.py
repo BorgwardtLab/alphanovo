@@ -31,6 +31,7 @@ from alphanovo.model.rope import (
     apply_rope_split,
     negate_rope,
 )
+from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
 
 ION_FAMILIES = tuple(SERIES_MAPPING.keys())
 IGNORE_INDEX = -100
@@ -67,6 +68,7 @@ class FragmentRetrievalInputs:
     padding_idx: int
     cls_idx: int
     eos_idx: int
+    decode_direction: DecodeDirection = "n_to_c"
 
 
 def _map_fragment_types(raw_labels: Tensor) -> Tensor:
@@ -465,7 +467,12 @@ class FragmentAnnotationHead(nn.Module):
             q_spec, k_spec, prior_spec, candidate_valid, retrieval_inputs.decoder_layer
         )
         positive_masks, supervised = self._retrieval_positive_masks(
-            cand_types, cand_charges, cand_numbers, residue_counts, max_cleavage_steps
+            cand_types,
+            cand_charges,
+            cand_numbers,
+            residue_counts,
+            max_cleavage_steps,
+            retrieval_inputs.decode_direction,
         )
         if not supervised.any():
             return self._zero_like(cross_tgt, peak_memory)
@@ -608,15 +615,17 @@ class FragmentAnnotationHead(nn.Module):
         ) / self.retrieval_temperature
         return group_scores.masked_fill(~candidate_valid[:, None, :, None], float("-inf"))
 
-    def _retrieval_positive_masks(
+    def _retrieval_positive_masks(  # noqa: PLR0913
         self,
         cand_types: Tensor,
         cand_charges: Tensor,
         cand_numbers: Tensor,
         residue_counts: Tensor,
         max_cleavage_steps: int,
+        decode_direction: DecodeDirection = "n_to_c",
     ) -> tuple[Tensor, Tensor]:
         """Build per-query positive candidate masks for each retrieval group."""
+        decode_direction = validate_decode_direction(decode_direction)
         cleavage_steps = torch.arange(
             1,
             max_cleavage_steps + 1,
@@ -625,18 +634,16 @@ class FragmentAnnotationHead(nn.Module):
         ).view(1, max_cleavage_steps, 1)
         valid_queries = cleavage_steps.squeeze(-1) <= (residue_counts - 1).unsqueeze(1)
         complement_steps = residue_counts.view(-1, 1, 1) - cleavage_steps
+        nterm_numbers = cleavage_steps if decode_direction == "n_to_c" else complement_steps
+        cterm_numbers = complement_steps if decode_direction == "n_to_c" else cleavage_steps
         nterm_mask = self._is_nterm_type(cand_types)
         cterm_mask = self._is_cterm_type(cand_types)
         positive_masks = torch.stack(
             (
-                (cand_numbers[:, None, :] == cleavage_steps) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 1),
-                (cand_numbers[:, None, :] == cleavage_steps) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 2),
-                (cand_numbers[:, None, :] == complement_steps)
-                & cterm_mask[:, None, :]
-                & (cand_charges[:, None, :] == 1),
-                (cand_numbers[:, None, :] == complement_steps)
-                & cterm_mask[:, None, :]
-                & (cand_charges[:, None, :] == 2),
+                (cand_numbers[:, None, :] == nterm_numbers) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 1),
+                (cand_numbers[:, None, :] == nterm_numbers) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 2),
+                (cand_numbers[:, None, :] == cterm_numbers) & cterm_mask[:, None, :] & (cand_charges[:, None, :] == 1),
+                (cand_numbers[:, None, :] == cterm_numbers) & cterm_mask[:, None, :] & (cand_charges[:, None, :] == 2),
             ),
             dim=-1,
         )
