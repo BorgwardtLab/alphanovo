@@ -24,9 +24,103 @@ from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metr
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
+from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+
+
+def resolve_inference_checkpoint_path(checkpoint_path: str | Path) -> Path:
+    """Resolve the checkpoint file inference will load.
+
+    Lightning versions repeated ``last.ckpt`` writes as ``last-vN.ckpt``. The selected file must
+    be resolved once so provenance and model loading cannot diverge if the directory changes.
+
+    Parameters
+    ----------
+    checkpoint_path : str or pathlib.Path
+        Configured checkpoint path.
+
+    Returns
+    -------
+    pathlib.Path
+        Absolute checkpoint path selected by the existing ``last*.ckpt`` convention.
+    """
+    configured = Path(checkpoint_path)
+    if not configured.exists():
+        raise FileNotFoundError(f"Checkpoint file not found: {configured}")
+
+    other_lasts = sorted(configured.parent.glob("last*.ckpt"), reverse=True)
+    if not other_lasts:
+        selected = configured
+    elif len(other_lasts) == 1:
+        selected = other_lasts[0]
+    else:
+        selected = other_lasts[1]
+    return selected.resolve(strict=True)
+
+
+def _repeat_prediction_rows(
+    name: str,
+    tensor: torch.Tensor | None,
+    batch_size: int,
+    num_beams: int,
+    expected_dimensions: int,
+) -> torch.Tensor | None:
+    """Repeat spectrum-level metadata once per returned beam."""
+    if tensor is None:
+        return None
+    if tensor.dim() != expected_dimensions or tensor.shape[0] != batch_size:
+        raise ValueError(
+            f"Prediction response {name} must have {expected_dimensions} dimensions "
+            f"and batch size {batch_size}, got shape {tuple(tensor.shape)}"
+        )
+    return tensor.repeat_interleave(num_beams, dim=0)
+
+
+def _flatten_prediction_response(output: InferenceOutput) -> tuple[InferenceOutput, list[int]]:
+    """Normalize greedy and beam responses to one row per returned sequence."""
+    prediction = output.prediction
+    if prediction is None:
+        raise ValueError("Prediction response is missing predicted token ids")
+    if prediction.dim() == 2:
+        prediction = prediction.unsqueeze(1)
+    elif prediction.dim() != 3:
+        raise ValueError(
+            "Prediction response token ids must have shape (batch, sequence) or "
+            f"(batch, beams, sequence), got {tuple(prediction.shape)}"
+        )
+
+    batch_size, num_beams, sequence_length = prediction.shape
+    if batch_size < 1 or num_beams < 1 or sequence_length < 1:
+        raise ValueError(f"Prediction response token ids cannot have an empty dimension: {tuple(prediction.shape)}")
+
+    confidence = output.conf
+    if confidence is not None and confidence.dim() == 1:
+        if num_beams == 1 and confidence.shape[0] == batch_size:
+            confidence = confidence.unsqueeze(1)
+        elif batch_size == 1 and confidence.shape[0] == num_beams:
+            confidence = confidence.unsqueeze(0)
+    if confidence is not None and confidence.shape != prediction.shape[:2]:
+        raise ValueError(
+            "Prediction response confidence must match the batch and beam dimensions "
+            f"{tuple(prediction.shape[:2])}, got {tuple(confidence.shape)}"
+        )
+
+    row_count = batch_size * num_beams
+    beam_ranks = torch.arange(num_beams).repeat(batch_size)
+    flattened = InferenceOutput(
+        prediction=prediction.reshape(row_count, sequence_length),
+        conf=confidence.reshape(row_count) if confidence is not None else None,
+        spec_idx=_repeat_prediction_rows("spec_idx", output.spec_idx, batch_size, num_beams, 1),
+        gt_tokens=_repeat_prediction_rows("gt_tokens", output.gt_tokens, batch_size, num_beams, 2),
+        precursors=_repeat_prediction_rows("precursors", output.precursors, batch_size, num_beams, 2),
+        isolation_windows=_repeat_prediction_rows(
+            "isolation_windows", output.isolation_windows, batch_size, num_beams, 2
+        ),
+    )
+    assert flattened.prediction.shape[0] == row_count
+    assert beam_ranks.numel() == row_count
+    return flattened, beam_ranks.tolist()
 
 
 class SetupMixin:
@@ -292,10 +386,9 @@ class TrainingMixin:
             workers=self.config.training.seed.workers,
         )
 
-        if "alphanovo" in self.config.model.name:  # Can be different variants of the model, e.g. alphanovo_reducer
-            self.model = self._initialize_alphanovo_model()
-        else:
+        if self.config.model.name != "alphanovo":
             raise ValueError(f"Unknown model name: {self.config.model.name}")
+        self.model = self._initialize_alphanovo_model()
 
         if load_weights:
             self._load_model()
@@ -454,36 +547,15 @@ class TrainingMixin:
 
         return n_devices
 
-    @staticmethod
-    def _get_latest_checkpoint(checkpoint_path: str | Path) -> str:
-        """Get the latest checkpoint from a checkpoint directory.
-
-        Sometimes the checkpoint dir looks like this:
-        .
-        ├── last.ckpt
-        ├── last-v1.ckpt
-        ├── model-epoch06-step186750-vloss1.3842.ckpt
-        └── model-epoch09-step295687-vloss1.2790.ckpt.
-
-        This function returns the real last checkpoint.
-        """
-        checkpoint_path = Path(checkpoint_path)
-
-        if not checkpoint_path.exists():
-            raise FileNotFoundError(f"Checkpoint file not found: {checkpoint_path}")
-
-        other_lasts = sorted(checkpoint_path.parent.glob("last*.ckpt"), reverse=True)
-        if len(other_lasts) == 0:
-            return str(checkpoint_path)
-        if len(other_lasts) == 1:
-            return str(other_lasts[0])
-        return str(other_lasts[1])
-
-    def _load_model(self) -> None:
-        """Load the model from the checkpoint."""
-        check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
-        logger.info(f"Loading model from {check_point_path}")
-        checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
+    def _load_model(self, checkpoint_path: str | Path | None = None) -> None:
+        """Load model weights from one exact checkpoint."""
+        selected = (
+            resolve_inference_checkpoint_path(self.config.inference.model.checkpoint)
+            if checkpoint_path is None
+            else Path(checkpoint_path).resolve(strict=True)
+        )
+        logger.info(f"Loading model from {selected}")
+        checkpoint = torch.load(selected, map_location="cpu", weights_only=False)
 
         state_dict = checkpoint["state_dict"]
         if self._is_compiled_checkpoint(checkpoint):
@@ -523,46 +595,11 @@ class InferenceMixin:
         pd.DataFrame
             Processed predictions with predicted_mz and tensors converted to lists
         """
-        if self.config.model.name == "alphanovo":
-            output = InferenceOutput.concat(predictions, self.model.alphabet)
-            if output.prediction.dim() == 2:
-                output.prediction = output.prediction.unsqueeze(1)
-            if output.conf is not None and output.conf.dim() == 1:
-                output.conf = output.conf.unsqueeze(1)
-
-            num_beams = output.prediction.shape[1]
-            batch_size = output.prediction.shape[0]
-
-            pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
-            conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
-            spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
-            gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
-            prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
-            isolation_windows_flat = (
-                output.isolation_windows.repeat_interleave(num_beams, dim=0)
-                if output.isolation_windows is not None
-                else None
-            )
-            beam_ranks = torch.arange(num_beams).repeat(batch_size)
-
-            flat_output = InferenceOutput(
-                prediction=pred_flat,
-                conf=conf_flat,
-                spec_idx=spec_idx_flat,
-                gt_tokens=gt_flat,
-                precursors=prec_flat,
-                isolation_windows=isolation_windows_flat,
-            )
-            predictions_df = InferenceOutput.to_df(flat_output)
-            predictions_df["beam_rank"] = beam_ranks.tolist()
-            predictions_df.rename(columns={"conf": "score"}, inplace=True)
-        else:
-            predictions = flatten_lists(predictions)
-            predictions_df = pd.DataFrame(
-                predictions,
-                columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
-            )
-            predictions_df["beam_rank"] = 0
+        output = InferenceOutput.concat(predictions, self.model.alphabet)
+        flat_output, beam_ranks = _flatten_prediction_response(output)
+        predictions_df = flat_output.to_df()
+        predictions_df["beam_rank"] = beam_ranks
+        predictions_df.rename(columns={"conf": "score"}, inplace=True)
 
         if "peptide_prediction" in predictions_df.columns and "prec_charge" in predictions_df.columns:
             predictions_df = canonicalize_predictions(predictions_df, beam_zero_only=False)

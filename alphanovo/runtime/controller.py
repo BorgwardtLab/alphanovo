@@ -349,7 +349,12 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         )
         log_rank_zero("info", "Wrapped up training loop.")
 
-    def evaluate(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
+    def evaluate(
+        self,
+        peak_path: Iterable[str | Path],
+        name: str | None = None,
+        checkpoint_path: str | Path | None = None,
+    ) -> Results | None:
         """Evaluate peptide sequence predictions from a trained model.
 
         This method requires annotated data (ground truth peptide sequences) to compute
@@ -368,6 +373,9 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             The data must include ground truth peptide sequence annotations.
         name : str, optional
             Name for this evaluation run, used in the returned Results object.
+        checkpoint_path : str or pathlib.Path, optional
+            Exact checkpoint selected by a provenance-aware caller. When omitted, resolve the
+            configured ``last*.ckpt`` family immediately before loading.
 
         Returns
         -------
@@ -384,7 +392,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         predict : For making predictions on unannotated data without computing metrics.
         """
         self._initialize_inference_trainer()
-        self.initialize_model(load_weights=True)
+        if checkpoint_path is None:
+            self.initialize_model(load_weights=True)
+        else:
+            self.initialize_model(load_weights=False)
+            self._load_model(checkpoint_path)
         self.initialize_data_module(test_paths=peak_path)
 
         self.datamodule.setup(stage="test")

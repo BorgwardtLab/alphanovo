@@ -14,7 +14,7 @@ from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime import ModelController, resolve_inference_checkpoint_path
 from alphanovo.tokenizers import Alphabet
 
 
@@ -248,11 +248,12 @@ class TestModelInitialization:
 
         assert controller.datamodule.test_dataset is not None
 
-    def test_initialize_model_unknown_name(self, controller):
+    @pytest.mark.parametrize("model_name", ["unknown_model", "alphanovo_typo"])
+    def test_initialize_model_unknown_name(self, controller, model_name):
         """Test that initializing with unknown model name raises error."""
-        controller.config.model.name = "unknown_model"
+        controller.config.model.name = model_name
         controller.initialize_trainer()
-        with pytest.raises(ValueError, match="Unknown model name"):
+        with pytest.raises(ValueError, match=f"Unknown model name: {model_name}"):
             controller.initialize_model(load_weights=False)
 
     def test_model_receives_scheduler_config(self, controller):
@@ -428,6 +429,32 @@ class TestProcessPredictions:
         assert "peptide_prediction" in predictions_df.columns
         assert "predicted_mz" in predictions_df.columns
 
+    def test_process_predictions_normalizes_flat_single_spectrum_beam_scores(self, controller):
+        controller.model = MagicMock(alphabet=controller.alphabet)
+        mock_output = InferenceOutput(
+            prediction=torch.tensor([[[1, 2, 3, 0], [1, 2, 4, 0]]]),
+            precursors=torch.tensor([[500.0, 2.0, 250.0]]),
+            conf=torch.tensor([0.9, 0.8]),
+            spec_idx=torch.tensor([7]),
+        )
+
+        predictions_df = controller._process_predictions([mock_output])
+
+        assert predictions_df["spec_idx"].tolist() == [7, 7]
+        assert predictions_df["beam_rank"].tolist() == [0, 1]
+        assert predictions_df["score"].tolist() == pytest.approx([0.9, 0.8])
+
+    def test_process_predictions_rejects_extra_response_dimensions(self, controller):
+        controller.model = MagicMock(alphabet=controller.alphabet)
+        mock_output = InferenceOutput(
+            prediction=torch.ones((1, 2, 2, 4), dtype=torch.long),
+            conf=torch.ones((1, 2)),
+            spec_idx=torch.tensor([7]),
+        )
+
+        with pytest.raises(ValueError, match="token ids must have shape"):
+            controller._process_predictions([mock_output])
+
     def test_process_predictions_preserves_isolation_windows_per_beam(self, controller):
         """Each beam of a spectrum must carry that spectrum's isolation window.
 
@@ -492,32 +519,30 @@ class TestProcessPredictions:
         assert predictions_df["beam_rank"].tolist() == [0, 0]
 
 
-class TestGetLatestCheckpoint:
-    """Test latest checkpoint retrieval."""
+class TestResolveInferenceCheckpoint:
+    """Test inference checkpoint resolution."""
 
-    def test_get_latest_checkpoint_single(self, tmp_path):
-        """Test getting latest checkpoint when only one exists."""
+    def test_single_checkpoint(self, tmp_path):
         checkpoint = tmp_path / "last.ckpt"
         checkpoint.touch()
 
-        result = ModelController._get_latest_checkpoint(checkpoint)
-        assert result == str(checkpoint)
+        result = resolve_inference_checkpoint_path(checkpoint)
 
-    def test_get_latest_checkpoint_multiple_versions(self, tmp_path):
-        """Test getting latest checkpoint with multiple versions."""
-        # Create multiple versions
+        assert result == checkpoint
+
+    def test_multiple_versions(self, tmp_path):
         (tmp_path / "last.ckpt").touch()
         (tmp_path / "last-v1.ckpt").touch()
-        (tmp_path / "last-v2.ckpt").touch()
+        expected = tmp_path / "last-v2.ckpt"
+        expected.touch()
 
-        result = ModelController._get_latest_checkpoint(tmp_path / "last.ckpt")
-        # Should return the second-to-last in sorted order (last-v2.ckpt)
-        assert "last-v2.ckpt" in result
+        result = resolve_inference_checkpoint_path(tmp_path / "last.ckpt")
 
-    def test_get_latest_checkpoint_not_found(self, tmp_path):
-        """Test that FileNotFoundError is raised when checkpoint doesn't exist."""
+        assert result == expected
+
+    def test_checkpoint_not_found(self, tmp_path):
         with pytest.raises(FileNotFoundError):
-            ModelController._get_latest_checkpoint(tmp_path / "nonexistent.ckpt")
+            resolve_inference_checkpoint_path(tmp_path / "nonexistent.ckpt")
 
 
 class TestIsCompiledCheckpoint:

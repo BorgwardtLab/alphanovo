@@ -81,12 +81,10 @@ class Alphabet:
         self.unmapped_modification_indices = {
             idx for idx in self.modification_indices.tolist() if idx not in self.mod_to_unmod_idx
         }
-        # Strip modifications with two gathers instead of one pass per modification. The table has
-        # grown to 109 modifications, and `_remove_modified_residues` used to compare the whole
-        # token tensor against every one of them, which measured as the largest single cost in the
-        # speclib export (9.1 s of 160 s over 15,000 calls). Unmapped modification tokens all
-        # contain "@" and unmodified residues never do, so no mapped value can collide with a
-        # dropped one and the keep mask can be read off the original indices.
+        # Two gathers keep stripping cost independent of the 109-entry modification table; scanning
+        # the token tensor once per modification measured as the largest speclib-export cost
+        # (9.1 s of 160 s over 15,000 calls). Unmapped modification tokens all contain "@", so no
+        # mapped value can collide with a dropped one and the keep mask is defined by original indices.
         self._stripped_token_lookup = torch.arange(self.vocab_size, dtype=torch.long)
         for mod_idx, unmod_idx in self.mod_to_unmod_idx.items():
             self._stripped_token_lookup[mod_idx] = unmod_idx
@@ -566,69 +564,79 @@ class Alphabet:
             ]  # TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
         return _decode(indices)  # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
-    def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
-        """
-        Convert a sequence of token indices into (sequence, mods, mod_sites).
+    def tokens_to_prediction_annotations(
+        self,
+        indices: torch.Tensor | list[int],
+    ) -> tuple[str, str, str, str]:
+        """Decode one prediction and derive its Alphabase annotations.
 
         Parameters
         ----------
-        indices
-            Token indices representing a peptide, potentially containing special tokens
-            and modification tokens following the Alphabase convention.
+        indices : torch.Tensor or list[int]
+            One tokenized peptide, potentially containing modifications.
+
+        Returns
+        -------
+        tuple[str, str, str, str]
+            Modified sequence, bare sequence, modification names, and modification sites.
+        """
+        tokens = torch.tensor(indices, dtype=torch.long) if not torch.is_tensor(indices) else indices.detach()
+        stripped = self.remove_special_tokens(tokens)
+        if isinstance(stripped, list):
+            if not stripped:
+                return "", "", "", ""
+            stripped = torch.cat(stripped)
+
+        modified_tokens: list[str] = []
+        bare_tokens: list[str] = []
+        mods: list[str] = []
+        mod_sites: list[str] = []
+        position = 0
+        for index in stripped.tolist():
+            token_index = int(index)
+            token_str = self.idx_to_tok[token_index]
+            modified_tokens.append(token_str)
+            if bool(self._stripped_token_keep[token_index]):
+                bare_index = int(self._stripped_token_lookup[token_index])
+                bare_tokens.append(self.idx_to_tok[bare_index])
+            if "@" not in token_str:
+                position += 1
+                continue
+            mod_name = token_str.strip("[]")
+            location = mod_name.rsplit("@", 1)[-1]
+            residue_location = location.split("^", 1)[0]
+            if len(residue_location) == 1:
+                position += 1
+                mods.append(mod_name)
+                mod_sites.append(str(position))
+            elif "N-term" in mod_name:
+                mods.append(mod_name)
+                mod_sites.append("0")
+            elif "C-term" in mod_name:
+                mods.append(mod_name)
+                mod_sites.append("-1")
+            else:
+                position += 1
+                mods.append(mod_name)
+                mod_sites.append(str(position))
+
+        return "".join(modified_tokens), "".join(bare_tokens), ";".join(mods), ";".join(mod_sites)
+
+    def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
+        """Derive the bare sequence, modification names, and modification sites.
+
+        Parameters
+        ----------
+        indices : torch.Tensor or list[int]
+            One tokenized peptide, potentially containing modifications.
 
         Returns
         -------
         tuple[str, str, str]
-            A tuple with the unmodified amino acid sequence, the semicolon-delimited
-            modification names, and the corresponding modification sites.
+            Bare sequence, semicolon-delimited modification names, and modification sites.
         """
-        if not torch.is_tensor(indices):
-            tokens = torch.tensor(indices, dtype=torch.long)
-        else:
-            tokens = indices.clone().detach()
-
-        stripped = self.remove_special_tokens(tokens)
-        if isinstance(stripped, list):
-            if not stripped:
-                return "", "", ""
-            stripped = torch.cat(stripped)
-
-        position = 0
-        mods: list[str] = []
-        mod_sites: list[str] = []
-
-        for idx in stripped.tolist():
-            token_str = self.idx_to_tok[int(idx)]
-            if "@" in token_str:
-                mod_name = token_str.strip("[]")
-                location = mod_name.rsplit("@", 1)[-1]
-                residue_location = location.split("^", 1)[0]
-                if len(residue_location) == 1:
-                    position += 1
-                    mods.append(mod_name)
-                    mod_sites.append(str(position))
-                    continue
-                if "N-term" in mod_name:
-                    mods.append(mod_name)
-                    mod_sites.append("0")
-                    continue
-                if "C-term" in mod_name:
-                    mods.append(mod_name)
-                    mod_sites.append("-1")
-                    continue
-                position += 1
-                mods.append(mod_name)
-                mod_sites.append(str(position))
-                continue
-            position += 1
-
-        sequence = self.decode(tokens, remove_special_tokens=True, remove_modifications=True)
-
-        return (
-            sequence if isinstance(sequence, str) else "",
-            ";".join(mods),
-            ";".join(mod_sites),
-        )
+        _, sequence, mods, mod_sites = self.tokens_to_prediction_annotations(indices)
+        return sequence, mods, mod_sites
 
     def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """
