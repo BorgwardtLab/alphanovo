@@ -18,7 +18,7 @@ Example
 """
 
 from collections import Counter, defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from functools import cache
 from typing import Literal
@@ -168,6 +168,47 @@ def parse_pattern(
 
     _flush_anchor(current_anchor, elements, normalizer)
     return elements
+
+
+def iter_distinct_orderings(bag: Counter) -> Iterator[str]:
+    """Yield every distinct ordering of one bag once, in ascending order.
+
+    A bag is a multiset, so repeated residues collapse orderings that spell the same string:
+    ``AAG`` has three orderings and not six. This is a next-permutation walk seeded with the
+    bag's smallest arrangement, and it is lazy: it holds one ordering at a time, so a caller
+    that has already capped the count pays for what it takes rather than for the whole bag.
+
+    Parameters
+    ----------
+    bag : collections.Counter
+        Residue counts for one unresolved region.
+
+    Yields
+    ------
+    str
+        Each distinct ordering of the bag, ascending. An empty bag yields one empty string.
+
+    Example
+    -------
+    >>> from collections import Counter
+    >>> from alphanovo.utils.anchor_bag_matcher import iter_distinct_orderings
+    >>> list(iter_distinct_orderings(Counter("AAG")))
+    ['AAG', 'AGA', 'GAA']
+    """
+    assert all(count > 0 for count in bag.values()), "a bag residue count must be positive"
+    residues = sorted(bag.elements())
+    while True:
+        yield "".join(residues)
+        pivot = len(residues) - 2
+        while pivot >= 0 and residues[pivot] >= residues[pivot + 1]:
+            pivot -= 1
+        if pivot < 0:
+            return
+        successor = len(residues) - 1
+        while residues[successor] <= residues[pivot]:
+            successor -= 1
+        residues[pivot], residues[successor] = residues[successor], residues[pivot]
+        residues[pivot + 1 :] = reversed(residues[pivot + 1 :])
 
 
 def _merge_adjacent_anchors(elements: list) -> list:

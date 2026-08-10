@@ -10,13 +10,12 @@ which the tool expands internally.
 """
 
 import gzip
-import math
 import re
 from collections import Counter, defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from glob import glob
-from itertools import permutations, product
+from itertools import product
 from pathlib import Path
 
 import pandas as pd
@@ -26,6 +25,7 @@ from loguru import logger
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_search,
     is_searchable_pattern,
+    iter_distinct_orderings,
     normalize_il,
     parse_pattern,
 )
@@ -44,6 +44,24 @@ PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
+
+
+def _distinct_realizations_up_to(bag: Counter, maximum: int | None) -> int:
+    """Count multiset orderings, stopping as soon as a finite maximum is exceeded."""
+    assert maximum is None or maximum >= 0
+    total = 1
+    placed = 0
+    for count in sorted(bag.values(), reverse=True):
+        assert count > 0, "bag residue counts must be positive"
+        choose = min(placed, count)
+        combination = 1
+        for index in range(1, choose + 1):
+            combination = combination * (placed + count - index + 1) // index
+            if maximum is not None and combination > maximum // total:
+                return maximum + 1
+        total *= combination
+        placed += count
+    return total
 
 
 def distinct_realizations(bag: Counter) -> int:
@@ -69,10 +87,7 @@ def distinct_realizations(bag: Counter) -> int:
     >>> distinct_realizations(Counter("QV")), distinct_realizations(Counter("AAG"))
     (2, 3)
     """
-    total = math.factorial(sum(bag.values()))
-    for count in bag.values():
-        total //= math.factorial(count)
-    return total
+    return _distinct_realizations_up_to(bag, None)
 
 
 def expand_bag_pattern(pattern: str, max_realizations: int) -> list[str]:
@@ -117,18 +132,20 @@ def expand_bag_pattern(pattern: str, max_realizations: int) -> list[str]:
     if not elements:
         return []
     total = 1
+    choices: list[list[str]] = []
     for element in elements:
-        if isinstance(element, Counter):
-            total *= distinct_realizations(element)
-            if total > max_realizations:
-                return []
-    choices = [
-        [element]
-        if isinstance(element, str)
-        else sorted({"".join(order) for order in permutations(element.elements())})
-        for element in elements
-    ]
-    return sorted("".join(parts) for parts in product(*choices))
+        if isinstance(element, str):
+            choices.append([element])
+            continue
+        remaining = max_realizations // total
+        count = _distinct_realizations_up_to(element, remaining)
+        if count > remaining:
+            return []
+        total *= count
+        orderings = list(iter_distinct_orderings(element))
+        assert len(orderings) == count, "a bag must yield exactly as many orderings as it was counted for"
+        choices.append(orderings)
+    return ["".join(parts) for parts in product(*choices)]
 
 
 def _extract_sample_id(path: Path) -> str:

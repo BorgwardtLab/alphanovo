@@ -52,6 +52,7 @@ def invoke_extend_fasta(
     min_score: str | float,
     use_anchor_bags: bool,
     mass_equiv: bool | None = None,
+    expand_bags_max: int | None = None,
 ):
     args = [
         "--predictions",
@@ -66,6 +67,8 @@ def invoke_extend_fasta(
     args.append("--use-anchor-bags" if use_anchor_bags else "--no-use-anchor-bags")
     if mass_equiv is not None:
         args.append("--mass-equiv" if mass_equiv else "--no-mass-equiv")
+    if expand_bags_max is not None:
+        args.extend(["--expand-bags-max", str(expand_bags_max)])
 
     result = runner.invoke(app, args)
     assert result.exit_code == 0
@@ -129,6 +132,42 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
 
     assert "unique_after_filters=0" in result.stdout
     assert "appended=0" in result.stdout
+
+
+def test_extend_fasta_appends_one_entry_per_bag_ordering(
+    extend_fasta_paths: tuple[Path, Path, Path],
+) -> None:
+    """A bag fixes composition and not order, so every ordering under the cap earns an entry."""
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    reference = "MACDEFGHKMNPQRSTVWY"
+    write_fasta(fasta_path, {"prot1": reference})
+
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["KVPQVSTDE", "NEWPEPTAK"],
+            "score": [0.92, 0.95],
+            "sequence_with_bags": ["KVP[QV]STDE", "NEWPEPTAK"],
+        }
+    ).to_csv(predictions_path, index=False)
+
+    result = invoke_extend_fasta(
+        predictions_path,
+        fasta_path,
+        output_path,
+        min_score=0.8,
+        use_anchor_bags=False,
+        mass_equiv=False,
+        expand_bags_max=2,
+    )
+
+    entries = read_fasta_entries(output_path)
+    novel = {sequence for identifier, sequence in entries.items() if identifier.startswith("a|alphanovo_")}
+
+    # Both orderings of the bag are library entries; the unbagged prediction expands to itself
+    # rather than being dropped for having nothing to expand.
+    assert novel == {"KVPQVSTDE", "KVPVQSTDE", "NEWPEPTAK"}
+    assert entries["prot1"] == reference
+    assert "unique_after_filters=3" in result.stdout
 
 
 class TestHasSearchableAnchor:

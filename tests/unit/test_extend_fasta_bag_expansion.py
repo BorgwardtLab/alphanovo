@@ -28,6 +28,12 @@ def test_expansion_deduplicates_repeated_residues() -> None:
     assert expand_bag_pattern("A[AAG]K", 24) == ["AAAGK", "AAGAK", "AGAAK"]
 
 
+def test_expansion_visits_one_ordering_for_a_large_single_residue_bag() -> None:
+    repeated = "A" * 128
+
+    assert expand_bag_pattern(f"[{repeated}]", 1) == [repeated]
+
+
 def test_a_pattern_over_the_cap_yields_nothing_rather_than_a_subset() -> None:
     """A truncated expansion would assert a resolution the spectrum does not support."""
     assert expand_bag_pattern("KVP[QV]ST", 1) == []

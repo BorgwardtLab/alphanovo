@@ -24,6 +24,19 @@ def test_dataset_profiles_use_shared_accessible_dotnet_root(hydra_config, datase
     assert config.tools.dotnet_root == "/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8"
 
 
+@pytest.mark.parametrize(
+    "dataset",
+    ["humanp1", "humanp1_ifng", "humanp2", "lab_cohort_tryptic", "mouse"],
+)
+def test_dataset_profiles_choose_bag_expansion_explicitly(hydra_config, dataset: str) -> None:
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[f"dia_search/dataset={dataset}"],
+    )
+
+    assert config.filter.expand_bags_max == 0
+
+
 @pytest.fixture
 def dia_config(hydra_config, tmp_path: Path):
     return hydra_config(
@@ -239,6 +252,32 @@ def test_run_search_job_refuses_existing_search_directory(
         dia_search._run_search_job(dia_config, [Path("sample.raw")])
 
     assert subprocess_calls == []
+
+
+def test_run_extend_fasta_job_wires_filter_config_into_options(
+    dia_config,
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    """The bag-expansion cap is a dataset choice, so a nonzero config value must reach the filter."""
+    dia_config.filter.expand_bags_max = 3
+    captured = {}
+
+    def capture(predictions, fasta, output, min_score, options):
+        captured.update(predictions=predictions, fasta=fasta, output=output, min_score=min_score, options=options)
+        return SimpleNamespace(stats=SimpleNamespace(appended=0))
+
+    monkeypatch.setattr(dia_search, "extend_fasta", capture)
+
+    dia_search._run_extend_fasta_job(dia_config, tmp_path)
+
+    options = captured["options"]
+    assert options.expand_bags_max == 3
+    assert options.use_anchor_bags is True
+    assert options.mass_equiv is bool(dia_config.filter.mass_equiv)
+    assert options.require_full_coverage is bool(dia_config.filter.require_full_coverage)
+    assert captured["min_score"] == pytest.approx(float(dia_config.filter.min_score))
+    assert captured["output"] == Path(dia_config.paths.output_dir) / "extended.fasta"
 
 
 def test_diann_environment_isolates_dotnet_cli_writes(hydra_config, tmp_path: Path) -> None:

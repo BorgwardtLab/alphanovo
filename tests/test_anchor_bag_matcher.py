@@ -4,6 +4,7 @@ TDD approach: tests written first, then implementation.
 """
 
 from collections import Counter
+from itertools import islice
 
 import pytest
 
@@ -18,6 +19,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     build_protein_index,
     expand_pattern_variants,
     find_anchor_occurrences,
+    iter_distinct_orderings,
     match_pattern,
     normalize_il,
     parse_pattern,
@@ -99,6 +101,31 @@ class TestParsePattern:
 
         result = parse_pattern("A[]B")
         assert result == ["A", Counter(), "B"]
+
+
+class TestIterDistinctOrderings:
+    """The one generator behind FASTA bag expansion and AIRR null planning."""
+
+    def test_distinct_residues_yield_every_ordering_ascending(self):
+        assert list(iter_distinct_orderings(Counter("QVS"))) == ["QSV", "QVS", "SQV", "SVQ", "VQS", "VSQ"]
+
+    def test_repeated_residues_collapse_orderings_that_spell_the_same_string(self):
+        """A bag is a multiset, so `AAG` has three orderings and not six."""
+        assert list(iter_distinct_orderings(Counter("AAG"))) == ["AAG", "AGA", "GAA"]
+
+    def test_one_repeated_residue_yields_a_single_ordering(self):
+        assert list(iter_distinct_orderings(Counter("A" * 8))) == ["A" * 8]
+
+    def test_an_empty_bag_yields_one_empty_ordering(self):
+        assert list(iter_distinct_orderings(Counter())) == [""]
+
+    def test_generation_is_lazy_so_a_capped_caller_never_pays_for_the_whole_bag(self):
+        """Twenty A and twenty G have 137 billion orderings; taking the first three must be cheap."""
+        orderings = list(islice(iter_distinct_orderings(Counter("A" * 20 + "G" * 20)), 3))
+
+        assert orderings[0] == "A" * 20 + "G" * 20
+        assert len(set(orderings)) == 3
+        assert orderings == sorted(orderings)
 
 
 class TestProteinIndex:
