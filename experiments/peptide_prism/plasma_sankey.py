@@ -311,8 +311,8 @@ def render(
     logger.info("Wrote {}.{{pdf,png}}", stem)
 
 
-# Level-1 groups in reading order: CDS, IG, dark, unknown. Children are (label, data key,
-# hex); counts come from the data at render time.
+# Level-1 groups in reading order: coding sequence, immunoglobulin, dark, unknown. Children
+# are (label, data key, hex); counts come from the data at render time.
 #
 # Variant peptides sit under CDS rather than beside it. They are coding sequence, differing
 # from the reference at one residue because the donor carries it, so splitting CDS into
@@ -320,7 +320,7 @@ def render(
 # protein, or this donor's version of it.
 GROUPS: list[tuple[str, str, list[tuple[str, str, str]]]] = [
     (
-        "CDS",
+        "Coding sequence",
         "#9aa7b1",
         [
             ("SwissProt", "CDS/shared_reference", "#9aa7b1"),
@@ -330,14 +330,17 @@ GROUPS: list[tuple[str, str, list[tuple[str, str, str]]]] = [
         ],
     ),
     (
-        "IG",
+        "Immunoglobulin",
         "#EE6677",
         [("public", "IG/public", "#EE6677"), ("private", "IG/private", "#AA3377")],
     ),
     (
         "Dark",
         "#5a6b78",
-        [("ncRNA", "dark/ncRNA", "#66CCEE"), ("3\u2032UTR", "dark/UTR3", "#4477AA")],
+        [
+            ("non-coding RNA", "dark/ncRNA", "#66CCEE"),
+            ("3\u2032 untranslated region", "dark/UTR3", "#4477AA"),
+        ],
     ),
     ("Unknown", "#BBBBBB", []),
 ]

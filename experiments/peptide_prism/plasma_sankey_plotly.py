@@ -53,7 +53,7 @@ UNEXPLAINED = "Unknown"
 # Without this the reader cannot tell 41,355 is what survived, not what was searched.
 FUNNEL = (
     "869,600 predictions  \u2192  332,133 at score \u2265 0.9  \u2192  90,026 novel library entries<br>"
-    "\u2192  41,355 accepted at 1% FDR, of which 27,020 went unplaced. The {explained:,} placed:"
+    "\u2192  41,355 accepted at 1% false discovery rate; 27,020 unplaced, {explained:,} placed:"
 )
 
 
