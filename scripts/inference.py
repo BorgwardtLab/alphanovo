@@ -112,6 +112,12 @@ def _score_generation_config(resolved: Mapping[str, object]) -> dict[str, object
     }
     data = {"dataset_type": groups["data"].get("dataset_type")}
     loaders = {"is_preprocessed": groups["loaders"].get("is_preprocessed")}
+    training = {key: value for key, value in groups["training"].items() if key != "resume_from_checkpoint"}
+    checkpoint = training.get("checkpoint")
+    if checkpoint is not None:
+        if not isinstance(checkpoint, dict):
+            raise TypeError("resolved training checkpoint configuration must be a mapping")
+        training["checkpoint"] = {key: value for key, value in checkpoint.items() if key != "model_save_folder_path"}
     return {
         "model": groups["model"],
         "preprocessing": groups["preprocessing"],
@@ -120,7 +126,7 @@ def _score_generation_config(resolved: Mapping[str, object]) -> dict[str, object
         "loaders": loaders,
         "debug": groups["debug"],
         "compute": groups["compute"],
-        "training": groups["training"],
+        "training": training,
     }
 
 

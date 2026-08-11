@@ -310,6 +310,8 @@ def test_score_generation_identity_excludes_paths_and_includes_compute_and_train
     source = tmp_path / "sample.hdf"
     source.write_bytes(b"spectra")
     resolved = OmegaConf.to_container(_inference_config(tmp_path, checkpoint, source), resolve=True)
+    resolved["training"]["checkpoint"] = {"model_save_folder_path": "/first-checkpoint-output"}
+    resolved["training"]["resume_from_checkpoint"] = "/first-resume.ckpt"
     moved = json.loads(json.dumps(resolved))
     moved["inference"].update(
         {
@@ -319,6 +321,8 @@ def test_score_generation_identity_excludes_paths_and_includes_compute_and_train
         }
     )
     moved["data"]["context_path"] = "/second-context.json"
+    moved["training"]["checkpoint"]["model_save_folder_path"] = "/second-checkpoint-output"
+    moved["training"]["resume_from_checkpoint"] = "/second-resume.ckpt"
 
     assert _score_generation_config(resolved) == _score_generation_config(moved)
     changed_compute = json.loads(json.dumps(moved))
