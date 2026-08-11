@@ -1,0 +1,148 @@
+"""Compact plotly Sankey of the plasma peptide-origin split.
+
+Separate from ``plasma_sankey.py`` because plotly is not a project dependency: importing it
+at module top level, as the repository style requires, would break that file's matplotlib
+commands for anyone without it. ``dark_proteome.py`` is laid out the same way.
+
+Static export needs kaleido below version 1; from 1.0 kaleido drives a real Chrome, which
+is not installed on the compute nodes:
+
+    uv run --with plotly --with 'kaleido<1' python experiments/peptide_prism/plasma_sankey_plotly.py
+"""
+
+import sys
+from pathlib import Path
+
+import plotly.graph_objects as go
+import typer
+from loguru import logger
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from plasma_sankey import DATA_ROOT, TOTAL_COLOR, load_validated
+
+app = typer.Typer(add_completion=False)
+
+
+# Funnel above the source node. Everything the Sankey shows is downstream of these steps,
+# and without them a reader cannot tell that 41,355 is what survived rather than what was
+# searched. Counts are for the lab_cohort_holdout run.
+FUNNEL = (
+    "869,600 de novo predictions  \u2192  332,133 at score \u2265 0.9  \u2192  "
+    "90,026 novel library entries (+42,439 reference)  \u2192  41,355 accepted at 1% FDR"
+)
+
+
+def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]], total: int, height: int):  # noqa: ANN201
+    """Build a compact plotly Sankey of the peptide-origin split.
+
+    Link width uses ``sqrt(count)``, the convention already used for the dark-proteome
+    Sankey in ``dark_proteome.py``: at true scale a 2-peptide stratum beside a 27,020-peptide
+    one is thinner than a hairline. Node labels carry the exact counts, so the true numbers
+    are never inferred from a ribbon.
+
+    Parameters
+    ----------
+    groups : list[tuple[str, str, list[tuple[str, int, str]]]]
+        ``(label, hex, [(child_label, count, hex), ...])`` from :func:`load_validated`.
+    total : int
+        Accepted peptides, for the source node label.
+    height : int
+        Figure height in pixels.
+
+    Returns
+    -------
+    plotly.graph_objects.Figure
+        The Sankey figure; export with ``write_image``.
+    """
+    labels = [f"{total:,} accepted<br>peptides"]
+    colours = [TOTAL_COLOR]
+    sources: list[int] = []
+    targets: list[int] = []
+    values: list[float] = []
+    link_colours: list[str] = []
+
+    def rgba(hex_colour: str, alpha: float) -> str:
+        h = hex_colour.lstrip("#")
+        return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
+
+    for group_label, group_hex, children in groups:
+        group_total = sum(n for _, n, _ in children)
+        group_index = len(labels)
+        labels.append(f"{group_label}<br>{group_total:,}")
+        colours.append(group_hex)
+        sources.append(0)
+        targets.append(group_index)
+        values.append(group_total**0.5)
+        link_colours.append(rgba(group_hex, 0.45))
+
+        # A single child repeating its parent adds a column of duplicated labels.
+        if len(children) == 1 and children[0][0] == group_label:
+            continue
+        for child_label, count, child_hex in children:
+            labels.append(f"{child_label}  {count:,}")
+            colours.append(child_hex)
+            sources.append(group_index)
+            targets.append(len(labels) - 1)
+            values.append(count**0.5)
+            link_colours.append(rgba(child_hex, 0.45))
+
+    figure = go.Figure(
+        go.Sankey(
+            arrangement="snap",
+            node={
+                "label": labels,
+                "color": colours,
+                "pad": 8,
+                "thickness": 11,
+                "line": {"width": 0},
+            },
+            link={"source": sources, "target": targets, "value": values, "color": link_colours},
+        )
+    )
+    figure.update_layout(
+        font={"family": "DejaVu Sans, Arial", "size": 9, "color": "#222222"},
+        margin={"l": 6, "r": 6, "t": 46, "b": 6},
+        paper_bgcolor="white",
+        height=height,
+    )
+    figure.add_annotation(
+        text=FUNNEL,
+        xref="paper",
+        yref="paper",
+        x=0,
+        y=1.10,
+        showarrow=False,
+        align="left",
+        font={"size": 8, "color": "#555555"},
+    )
+    return figure
+
+
+@app.command()
+def render(
+    data_root: Path = typer.Option(DATA_ROOT, help="Cohort figure-data root."),
+    out_dir: Path = typer.Option(None, help="Output directory (default: <data-root>/panels)."),
+    width: int = typer.Option(620, help="Figure width in pixels; kept small for a paper panel."),
+    height: int = typer.Option(360, help="Figure height in pixels."),
+) -> None:
+    """Render the origin Sankey with plotly to ``plasma_sankey_plotly.{pdf,png,html}``.
+
+    Needs plotly and kaleido, which are not project dependencies:
+    ``uv run --with plotly --with kaleido python experiments/peptide_prism/plasma_sankey.py render-plotly``
+    """
+    groups, total = load_validated(data_root)
+    out_dir = out_dir or data_root / "panels"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    figure = build_plotly_sankey(groups, total, height)
+    stem = out_dir / "plasma_sankey_plotly"
+    for suffix in (".pdf", ".svg"):
+        figure.write_image(str(stem.with_suffix(suffix)), width=width, height=height)
+    figure.write_image(str(stem.with_suffix(".png")), width=width, height=height, scale=3)
+    figure.write_html(str(stem.with_suffix(".html")))
+    logger.info("Wrote {}.{{pdf,svg,png,html}} at {}x{} px", stem, width, height)
+
+
+if __name__ == "__main__":
+    app()
