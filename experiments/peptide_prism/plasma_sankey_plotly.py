@@ -29,22 +29,18 @@ from plasma_sankey import DATA_ROOT, TOTAL_COLOR, load_validated
 app = typer.Typer(add_completion=False)
 
 
-# Smallest drawn link width, in the same sqrt-of-count units the widths use. A 4-peptide
-# stratum is 0.5% of the figure at sqrt scale, thinner than its own label; this lifts it to
-# roughly 3%. Widths are therefore not proportional to counts, which is why every node
-# label carries the exact number.
+# Widths are sqrt(count) clamped into this range, so they are not proportional; the exact
+# count is on every label. The floor keeps a 4-peptide stratum thicker than its own text.
+# The ceiling applies only to childless groups: Unknown would otherwise spend a third of
+# the height saying one thing.
 MIN_LINK_WIDTH = 14.0
+MAX_TERMINAL_WIDTH = 48.0
+GROUP_GAP = 0.055
+LEAF_GAP = 0.034
 
-# Vertical breathing room, as a fraction of the figure. Leaf labels sit at the right edge
-# with nothing beyond them, so they can afford real separation; groups get more still.
-GROUP_GAP = 0.05
-LEAF_GAP = 0.018
-
-# Funnel above the source node. Everything the Sankey shows is downstream of these steps,
-# and without them a reader cannot tell that 41,355 is what survived rather than what was
-# searched. Counts are for the lab_cohort_holdout run.
+# Without this the reader cannot tell 41,355 is what survived, not what was searched.
 FUNNEL = (
-    "869,600 de novo predictions  \u2192  332,133 at score \u2265 0.9  \u2192  "
+    "869,600 de novo predictions  \u2192  332,133 at score \u2265 0.9  \u2192<br>"
     "90,026 novel library entries (+42,439 reference)  \u2192  41,355 accepted at 1% FDR"
 )
 
@@ -84,21 +80,18 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         h = hex_colour.lstrip("#")
         return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
 
-    # Positions are pinned rather than left to plotly. With `snap` it reorders rows to
-    # reduce crossings, which floated the 27,020 unknown band to the top and broke the
-    # CDS, IG, dark, unknown reading order the figure is arranged around.
-    #
-    # Widths are floored as well as square-rooted. sqrt alone still leaves a 4-peptide
-    # stratum at 0.5% of the height, too thin to carry its own label, and the labels then
-    # overlap into illegibility. The floor is applied to the children and the parent link
-    # is their sum, so every node still balances.
+    # Pinned, not `snap`: snap reorders rows and floats Unknown to the top.
     def width_of(count: int) -> float:
         return max(count**0.5, MIN_LINK_WIDTH)
 
-    widths = [sum(width_of(n) for _, n, _ in kids) for _, _, kids in groups]
+    def group_width(kids: list[tuple[str, int, str]], label: str) -> float:
+        total_width = sum(width_of(n) for _, n, _ in kids)
+        terminal = len(kids) == 1 and kids[0][0] == label
+        return min(total_width, MAX_TERMINAL_WIDTH) if terminal else total_width
+
+    widths = [group_width(kids, label) for label, _, kids in groups]
     drawn = sum(widths)
-    # Siblings need their own gap, not just the groups: four CDS children stacked flush
-    # put four labels against each other. Reserve the gaps first so the bands still fit.
+    # Reserve the gaps before sizing bands, or they overflow.
     leaf_gaps = sum(max(0, len(kids) - 1) for _, _, kids in groups if len(kids) > 1)
     usable = 1.0 - GROUP_GAP * (len(groups) - 1) - LEAF_GAP * leaf_gaps
     top = 0.0
@@ -113,8 +106,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         ys.append(min(0.999, max(0.001, top + band / 2)))
         sources.append(0)
         targets.append(group_index)
-        # The incoming link must equal the sum of the outgoing ones, or plotly sizes the
-        # node by the larger side and the bar no longer lines up with its ribbons.
+        # In must equal out, or plotly sizes the node by the larger side.
         values.append(width)
         link_colours.append(rgba(group_hex, 0.45))
 
@@ -128,7 +120,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
             child_band = band * child_width / width
             labels.append(f"{child_label}  {count:,}")
             colours.append(child_hex)
-            xs.append(0.999)
+            xs.append(0.965)
             ys.append(min(0.999, max(0.001, child_top + child_band / 2)))
             sources.append(group_index)
             targets.append(len(labels) - 1)
@@ -150,11 +142,12 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
                 "line": {"width": 0},
             },
             link={"source": sources, "target": targets, "value": values, "color": link_colours},
+            textfont={"color": "#111111", "size": 10, "family": "DejaVu Sans, Arial"},
         )
     )
     figure.update_layout(
-        font={"family": "DejaVu Sans, Arial", "size": 9, "color": "#222222"},
-        margin={"l": 6, "r": 6, "t": 46, "b": 6},
+        font={"family": "DejaVu Sans, Arial", "size": 10, "color": "#111111"},
+        margin={"l": 6, "r": 10, "t": 54, "b": 6},
         paper_bgcolor="white",
         height=height,
     )
@@ -163,10 +156,10 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         xref="paper",
         yref="paper",
         x=0,
-        y=1.10,
+        y=1.16,
         showarrow=False,
         align="left",
-        font={"size": 8, "color": "#555555"},
+        font={"size": 8.5, "color": "#333333"},
     )
     return figure
 
@@ -175,8 +168,8 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
 def render(
     data_root: Path = typer.Option(DATA_ROOT, help="Cohort figure-data root."),
     out_dir: Path = typer.Option(None, help="Output directory (default: <data-root>/panels)."),
-    width: int = typer.Option(620, help="Figure width in pixels; kept small for a paper panel."),
-    height: int = typer.Option(420, help="Figure height in pixels; below ~400 the small strata lose their labels."),
+    width: int = typer.Option(560, help="Figure width in pixels; kept small for a paper panel."),
+    height: int = typer.Option(330, help="Figure height in pixels; below ~400 the small strata lose their labels."),
 ) -> None:
     """Render the origin Sankey with plotly to ``plasma_sankey_plotly.{pdf,png,html}``.
 
