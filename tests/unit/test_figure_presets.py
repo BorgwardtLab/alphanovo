@@ -1,16 +1,22 @@
-"""Contract for the Nature figure-size presets in ``alphanovo.utils.figures.defaults``."""
+"""Contract for the figure-size presets in ``alphanovo.utils.figures.defaults``."""
 
 import pytest
 
-from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.defaults import (
+    MAX_FONT_PT,
+    MAX_LINEWIDTH_PT,
+    MIN_FONT_PT,
+    MIN_LINEWIDTH_PT,
+    plot_settings,
+)
 
 
 def _fractional_presets() -> dict[str, float]:
-    """The fractional rungs only: keys like ``"0.33"``, not the named Nature widths."""
+    """The fractional rungs only: keys like ``"0.33"``, not the named column widths."""
     return {key: width for key, width in plot_settings.preset_sizes.items() if key.replace(".", "").isdigit()}
 
 
-def test_presets_expose_natures_published_column_widths() -> None:
+def test_presets_expose_the_published_column_widths() -> None:
     assert plot_settings.preset_sizes["single"] == 89.0
     assert plot_settings.preset_sizes["one_and_half"] == 136.0
     assert plot_settings.preset_sizes["double"] == 183.0
@@ -55,14 +61,16 @@ def test_the_ladder_reaches_well_below_a_single_column() -> None:
 def test_the_ladder_stops_at_the_measured_floor() -> None:
     """No rung below 0.125.
 
-    Axis furniture does not shrink below Nature's 5 pt, so it costs a fixed ~17 mm whatever the canvas: a
+    Axis furniture does not shrink below the 5 pt floor, so it costs a fixed ~17 mm whatever the canvas: a
     labelled panel keeps 13.6% of its area for data at 0.125 and 4.0% at 0.1, and below 0.1
     ``tight_layout`` returns an axes wider than the figure without raising.
     """
     assert min(float(key) for key in _fractional_presets()) == 0.125
 
 
-def test_strokes_and_text_stay_inside_natures_printable_bands() -> None:
-    assert all(0.25 <= width <= 1.0 for width in plot_settings.linewidths.values())
-    assert all(5 <= size <= 7 for size in plot_settings.font_sizes.values())
-    assert all(5 <= size <= 7 for size in plot_settings.axes.values())
+def test_strokes_and_text_stay_inside_the_printable_bands() -> None:
+    assert (MIN_LINEWIDTH_PT, MAX_LINEWIDTH_PT) == (0.25, 1.0)
+    assert (MIN_FONT_PT, MAX_FONT_PT) == (5, 7)
+    assert all(MIN_LINEWIDTH_PT <= width <= MAX_LINEWIDTH_PT for width in plot_settings.linewidths.values())
+    assert all(MIN_FONT_PT <= size <= MAX_FONT_PT for size in plot_settings.font_sizes.values())
+    assert all(MIN_FONT_PT <= size <= MAX_FONT_PT for size in plot_settings.axes.values())

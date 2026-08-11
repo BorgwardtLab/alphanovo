@@ -182,7 +182,10 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 ## Figures
 
-- **Nature's bands are hard limits.** All text 5–7 pt, strokes 0.25–1 pt, width ≤183 mm, height ≤170 mm,
+The sizes and bands below come from the target journal's artwork requirements:
+https://www.nature.com/nature/for-authors/final-submission
+
+- **The artwork bands are hard limits.** All text 5–7 pt, strokes 0.25–1 pt, width ≤183 mm, height ≤170 mm,
   300 dpi. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
   writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
   out of the band one panel at a time.

@@ -13,7 +13,7 @@ __all__ = ["AxisManager", "create_figure", "label_axes", "save_figure", "stylize
 
 
 def _parse_figsize(figsize: tuple[float, float] | tuple[str, str] | None = None) -> tuple[float, float]:
-    """Resolve Nature column-width presets to inches before delegating upstream."""
+    """Resolve named column-width presets to inches before delegating upstream."""
     valid_preset_sizes = plot_settings.preset_sizes
     if figsize is None:
         # Widest legal figure; a square at 183 mm would exceed the 170 mm ceiling.

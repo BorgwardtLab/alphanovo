@@ -1,8 +1,8 @@
-"""Match figure text to *Nature*'s artwork requirements.
+"""Match figure text to the manuscript artwork requirements.
 
-*Nature* requires figure lettering in a sans-serif typeface, preferably
-Helvetica or Arial, and the same font across every figure in a paper:
-https://www.nature.com/nature/for-authors/final-submission
+The target journal requires figure lettering in a sans-serif typeface,
+preferably Helvetica or Arial, and the same font across every figure in a
+paper: https://www.nature.com/nature/for-authors/final-submission
 
 Neither Helvetica nor Arial can be redistributed, so this module registers
 vendored Arimo: the Apache-2.0 Arial-metric face, so a figure typeset with it
@@ -21,9 +21,9 @@ either way -- but a ``.otf`` source is transcoded, while a ``.ttf`` is embedded
 as the file a compositor can install and match by name. The only non-CID
 alternative is ``fonttype: 3``, which is outlines and destroys editability.
 
-Vector export keeps text as font references rather than outlines, which Nature
-requires and Illustrator needs to keep labels editable. PDF embeds the font;
-SVG does not, so rendering an exported SVG needs the font installed.
+Vector export keeps text as font references rather than outlines, which the
+guidelines require and Illustrator needs to keep labels editable. PDF embeds
+the font; SVG does not, so rendering an exported SVG needs the font installed.
 """
 
 import os
@@ -46,7 +46,7 @@ MANUSCRIPT_FONT_FILES = ("Arimo.ttf", "Arimo-Bold.ttf", "Arimo-Italic.ttf")
 # raised on any machine that was not the cluster -- CI included, which is where it was
 # caught. The host chain is what let eight published panels render in DejaVu Sans before
 # anyone read an embedded font list, and a chain whose winner depends on the machine cannot
-# honour Nature's "same font across every figure". ALPHANOVO_FONT_DIR still overrides, for a
+# honour the "same font across every figure" rule. ALPHANOVO_FONT_DIR still overrides, for a
 # render host that keeps the faces somewhere else.
 VENDORED_FONT_DIR = Path(os.environ.get("ALPHANOVO_FONT_DIR", str(Path(__file__).resolve().parent / "fonts")))
 
@@ -70,7 +70,7 @@ MANUSCRIPT_RCPARAMS = {
     "mathtext.tt": "sans",
     "mathtext.default": "regular",
     # Matplotlib's relative size keywords resolve against a 10 pt default, so an
-    # unstyled axis label renders above Nature's 7 pt ceiling.
+    # unstyled axis label renders above the 7 pt ceiling.
     "font.size": plot_settings.font_sizes["large"],
     "axes.labelsize": plot_settings.axes["label_size"],
     "axes.titlesize": plot_settings.axes["title_size"],
@@ -94,7 +94,7 @@ def register_manuscript_fonts() -> None:
     Raises
     ------
     FileNotFoundError
-        If any face in :data:`_ARIMO_FILES` is absent from :data:`VENDORED_FONT_DIR`.
+        If any face in :data:`MANUSCRIPT_FONT_FILES` is absent from :data:`VENDORED_FONT_DIR`.
     """
     registered = {font.fname for font in font_manager.fontManager.ttflist}
     missing = [VENDORED_FONT_DIR / name for name in MANUSCRIPT_FONT_FILES if not (VENDORED_FONT_DIR / name).is_file()]
