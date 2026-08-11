@@ -303,7 +303,9 @@ def _prepare_result(df: pd.DataFrame, seq_col: str, out_col: str) -> pd.DataFram
     missing = required - set(df.columns)
     if missing:
         raise ValueError(f"FDR input is missing required columns: {sorted(missing)}")
-    result = df.copy().reset_index(drop=True)
+    result = df.copy()
+    result.reset_index(drop=True, inplace=True)
+    result.drop(columns="_group", errors="ignore", inplace=True)
     scores = pd.to_numeric(result["Score"], errors="raise").to_numpy(dtype=float)
     if not np.isfinite(scores).all():
         raise ValueError("FDR scores must all be finite")
@@ -318,18 +320,10 @@ def _prepare_result(df: pd.DataFrame, seq_col: str, out_col: str) -> pd.DataFram
     if invalid_labels:
         raise ValueError(f"FDR target/decoy labels must be T or D: {sorted(invalid_labels, key=str)}")
     result["Score"] = scores
-    # Nothing in the repository writes a `UniqueGenome` column, so this fallback always fires and
-    # the genome dimension of the key is constant: today the stratum is peptide length alone. The
-    # published contract already says so -- `statistical_control_contract` in
-    # `kaleidoscope.competition` reports `"calibration_grouping": "pool and peptide length"`.
-    if "UniqueGenome" not in result.columns:
-        result["UniqueGenome"] = "All"
     result["_length"] = result[seq_col].str.len()
-    # The starting partition: one stratum per peptide length, each row labelled with its own
-    # length. `ecdf_fdr` merges the lengths it cannot tell apart and rewrites both columns;
-    # `empirical_replicate_fdr` calibrates every length on its own and leaves them as written.
+    # Start with one stratum per observed peptide length. Genomic and AIRR pools reach this function
+    # separately, so no second grouping axis is needed here.
     result["calibration_length_stratum"] = result["_length"].astype(str)
-    result["_group"] = result["UniqueGenome"].astype(str) + "_" + result["calibration_length_stratum"]
     result["pi"] = np.nan
     result["pi_lower"] = np.nan
     result["PEP"] = np.nan
@@ -350,31 +344,23 @@ def _prepare_result(df: pd.DataFrame, seq_col: str, out_col: str) -> pd.DataFram
 def _merge_length_strata(result: pd.DataFrame) -> None:
     """Merge adjacent peptide lengths whose decoy scores are indistinguishable, in place.
 
-    One stratum per peptide length is only worth paying for where the decoy score distribution
-    really does move with length, and across this project's 25 completed runs it does so in one
-    cohort and not the other: MPNST decoy scores differ across lengths (Kruskal-Wallis
-    p = 6e-135), plasma decoy scores do not (p = 0.14). Splitting where there is nothing to split
-    costs calibration outright, because every gate downstream needs 100 decoys in the stratum it
-    is handed: plasma shreds 3,210 decoys over 33 length strata, only 2 of which clear that floor,
-    and calibrates 0% of its rows. Pooling those lengths instead calibrates 57.7%. One rule has to
-    produce both answers from the decoys alone -- nothing here may read which cohort it is looking
-    at.
-
-    Lengths are merged within each ``UniqueGenome`` value, since that is the other dimension of
-    the calibration key. Both the key and the published ``calibration_length_stratum`` label are
-    rewritten.
+    One stratum per peptide length is useful only where the decoy score distribution moves with
+    length. Across the 25 measured runs, MPNST decoys differ by length (Kruskal-Wallis p = 6e-135)
+    while plasma decoys do not (p = 0.14). Splitting plasma's 3,210 decoys over 33 lengths leaves
+    only two groups above the 100-decoy floor and calibrates no rows; merging indistinguishable
+    lengths calibrates 57.7%. The decision therefore uses the decoy distributions, not a cohort
+    label.
     """
-    for _genome, rows in result.groupby("UniqueGenome", sort=False):
-        decoy_rows = rows.loc[rows["Decoy"] == "D"]
-        # Every length in the frame needs an entry, including the lengths that contributed no
-        # decoy row at all: those are strata the sweep must still place somewhere.
-        decoys_by_length = {int(length): _NO_DECOYS for length in rows["_length"].unique()}
-        for length, decoy_group in decoy_rows.groupby("_length", sort=False):
-            decoys_by_length[int(length)] = decoy_group["Score"].to_numpy()
-        for merged in _merged_length_runs(decoys_by_length):
-            label = str(merged[0]) if len(merged) == 1 else f"{merged[0]}-{merged[-1]}"
-            result.loc[rows.index[rows["_length"].isin(merged)], "calibration_length_stratum"] = label
-    result["_group"] = result["UniqueGenome"].astype(str) + "_" + result["calibration_length_stratum"]
+    decoy_rows = result.loc[result["Decoy"] == "D"]
+    # Include lengths with no decoy row so every input row belongs to a merged run.
+    decoys_by_length = {int(length): _NO_DECOYS for length in result["_length"].unique()}
+    for length, decoy_group in decoy_rows.groupby("_length", sort=False):
+        decoys_by_length[int(length)] = decoy_group["Score"].to_numpy()
+    labels_by_length: dict[int, str] = {}
+    for merged in _merged_length_runs(decoys_by_length):
+        label = str(merged[0]) if len(merged) == 1 else f"{merged[0]}-{merged[-1]}"
+        labels_by_length.update(dict.fromkeys(merged, label))
+    result["calibration_length_stratum"] = result["_length"].map(labels_by_length)
 
 
 def _merged_length_runs(decoys_by_length: dict[int, np.ndarray]) -> list[list[int]]:
@@ -567,12 +553,12 @@ def _calibrate_group(  # noqa: PLR0913
     # leave the decoys in as a safety margin. The margins here are already visible and auditable
     # (`pi_lower`, the tail bound, the DKW bands); a hidden one that grows with the stratum's
     # decoy-to-target ratio is not, and it counts evidence no reported row can have.
-    annotation_groups = list(group.loc[group["Decoy"] == "T"].groupby("Annotation", sort=False))
+    annotation_groups = group.loc[group["Decoy"] == "T"].groupby("Annotation", sort=False)
     # Three group-wide ECDF bands plus one per annotation share this budget: two DKW bands in
     # `_subtracted_target_error`, one for the pooled decoy ECDF, one goodness-of-fit band per
     # annotation. The Clopper-Pearson tail bound is deliberately NOT in this family, see
     # NULL_TAIL_ALPHA.
-    dkw_alpha = CALIBRATION_ALPHA / (len(annotation_groups) + 3)
+    dkw_alpha = CALIBRATION_ALPHA / (annotation_groups.ngroups + 3)
     score_min = float(group["Score"].min())
     score_max = float(group["Score"].max())
     score_grid = np.linspace(score_min, score_max, grid_size)
@@ -633,10 +619,9 @@ def ecdf_fdr(  # noqa: PLR0913
 ) -> pd.DataFrame:
     """Compute uncertainty-gated, fail-closed ECDF mixture-model Q-values.
 
-    Each stratum is calibrated on its own. Strata are ``UniqueGenome`` crossed
-    with peptide length, except that adjacent lengths whose decoy scores cannot
-    be told apart are merged first, so the pipeline splits only where the decoy
-    distribution moves with length (``_merge_length_strata``). The lengths a row
+    Each peptide-length stratum is calibrated on its own, except that adjacent lengths whose decoy
+    scores cannot be told apart are merged first. The pipeline therefore splits only where the
+    decoy distribution moves with length (``_merge_length_strata``). The lengths a row
     was calibrated with are published as ``calibration_length_stratum``. A
     stratum needs at least 100 anchor targets, 100 pooled decoys, more anchor targets
     than anchor decoys, significant target/decoy separation, and reference components
@@ -688,7 +673,7 @@ def ecdf_fdr(  # noqa: PLR0913
 
     result = _prepare_result(df, seq_col, out_col)
     _merge_length_strata(result)
-    for _group, group in result.groupby("_group", sort=False):
+    for _stratum, group in result.groupby("calibration_length_stratum", sort=False):
         _calibrate_group(
             result,
             group,
@@ -697,7 +682,7 @@ def ecdf_fdr(  # noqa: PLR0913
             out_col=out_col,
             anchor_annotation=anchor_annotation,
         )
-    return result.drop(columns=["_length", "_group"])
+    return result.drop(columns="_length")
 
 
 def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
@@ -760,7 +745,8 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
     if missing_null:
         raise ValueError(f"empirical null scores are missing columns: {sorted(missing_null)}")
 
-    null = null_scores.copy().reset_index(drop=True)
+    null = null_scores.copy()
+    null.reset_index(drop=True, inplace=True)
     null["Score"] = pd.to_numeric(null["Score"], errors="raise").to_numpy(dtype=float)
     if not np.isfinite(null["Score"].to_numpy(dtype=float)).all():
         raise ValueError("empirical null scores must all be finite")
@@ -793,7 +779,7 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
 
     for length, target_group in result.loc[target_mask].groupby("_length", sort=False):
         target_scores = target_group["Score"].to_numpy()
-        group_null = null_by_length.get(int(length), np.empty(0, dtype=float))
+        group_null = null_by_length.get(int(length), _NO_DECOYS)
         result.loc[target_group.index, "calibration_n_targets"] = len(target_scores)
         result.loc[target_group.index, "calibration_n_decoys"] = len(group_null)
 
@@ -807,10 +793,7 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
                     method="asymptotic",
                 ).pvalue
             )
-            diagnostic_grid = np.unique(np.concatenate((target_scores, group_null)))
-            component_separation = float(
-                np.max(np.abs(_ecdf(target_scores, diagnostic_grid) - _ecdf(group_null, diagnostic_grid)))
-            )
+            component_separation = _ks_distance(target_scores, group_null)
             result.loc[target_group.index, "calibration_target_decoy_auc"] = auc
             result.loc[target_group.index, "calibration_target_decoy_pvalue"] = pvalue
             result.loc[target_group.index, "calibration_component_separation"] = component_separation
@@ -843,4 +826,4 @@ def empirical_replicate_fdr(  # noqa: C901, PLR0913, PLR0915
         # set rather than ranking it, so the published reason says which case it is.
         result.loc[target_group.index, "calibration_reason"] = "ok" if len(group_null) else "ok_null_unobserved"
 
-    return result.drop(columns=["_length", "_group"])
+    return result.drop(columns="_length")

@@ -395,11 +395,11 @@ def run_inference(
     _annotate_predictions(results, model_controller.model.alphabet)
     _export_fragment_annotations(config, model_controller, results)
     _certify_score_population(config, model_controller, results)
+    provenance_path = _publish_results(config, results, provenance, require_generation_snapshot)
     if results.metrics_df is not None:
         output_path = Path(config.inference.output_path)
-        output_path.mkdir(parents=True, exist_ok=True)
         atomic_csv(results.metrics_df, output_path / f"{results.name}_metrics.csv", index=True)
-    return _publish_results(config, results, provenance, require_generation_snapshot)
+    return provenance_path
 
 
 @hydra.main(version_base="1.3", config_path=str(here() / "config"), config_name="inference")

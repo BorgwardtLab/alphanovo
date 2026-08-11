@@ -102,14 +102,12 @@ In plain terms, the KS distance says how different the observed curves are. The 
 well the available rows can measure that difference. The code keeps a boundary only when the
 difference is larger than the measurement noise.
 
-The sweep has four important details:
+The sweep has three important details:
 
 1. It compares only neighbouring observed lengths. A missing length does not break a group.
 2. It compares the full group built so far with the next length. This stops a chain of weak pairwise
    matches from joining two clearly different ends.
-3. The implementation can group separate `UniqueGenome` values, but the current pipeline does not
-   write that column. Its fallback is constant, so production grouping is by peptide length alone.
-4. It writes the chosen label, such as `11-14`, to every row as
+3. It writes the chosen label, such as `11-14`, to every row as
    `calibration_length_stratum`. A reader can therefore see the decision without reconstructing it
    from the code.
 
@@ -212,18 +210,18 @@ model returned, so the pipeline does not use it.
 ## Independent check of the MPNST dark spectra
 
 FDR calibration asks whether a match is unlikely under the search null. It does not directly ask
-whether a sequence predicts the observed fragment intensities. We therefore repeated the
-Peptide-PRISM predicted-versus-observed MS2 cosine check on all 54 distinct accepted MPNST dark
-peptides.
+whether a sequence predicts the observed fragment intensities. The
+[`spectral_agreement`](../experiments/kaleidoscope/spectral_agreement/) experiment therefore
+compared all 54 distinct accepted MPNST dark peptides with accepted CDS peptide identities of the
+same length and precursor charge.
 
-Each dark peptide was compared with one accepted CDS peptide of the same length and precursor
-charge. The dark median cosine was 0.917, compared with 0.901 for the CDS control. Their 25th to
-75th percentile ranges were 0.845-0.952 and 0.831-0.940. Every dark representative had at least nine
-matched fragments.
+The dark median cosine was 0.917, compared with 0.906 for the CDS control. Their 25th to 75th
+percentile ranges were 0.845-0.952 and 0.845-0.946. Every dark representative had at least nine
+matched fragments. Every representative on both sides was verified as an accepted cohort PSM.
 
-The two distributions are consistent with comparable sequence-spectrum support. The result does
-not choose one genomic origin and is not an independent estimate of FDR. Analysis files are stored
-at `/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/dark-cosine-validation/`.
+The median difference was +0.011, with a bootstrap 95% interval from -0.035 to +0.034. The two
+distributions are consistent with comparable sequence-spectrum support. The result does not choose
+one genomic origin and is not an independent estimate of FDR.
 
 ## Limits on interpretation
 

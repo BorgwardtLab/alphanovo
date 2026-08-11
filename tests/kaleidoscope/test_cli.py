@@ -725,12 +725,12 @@ def test_run_pipeline_writes_spectrum_and_mapping_outputs(tmp_path):
     assert peptide["n_spectra"] == 2
     assert peptide["max_score"] == pytest.approx(0.3)
     assert bool(peptide["mapped"])
-    assert not bool(peptide["accepted"])
+    assert not bool(peptide["has_accepted_psm"])
 
     summary = pd.read_csv(out / "mapping_summary.csv").set_index("metric")["count"]
     assert summary["input_prediction_rows"] == 3
     assert summary["rank0_psms"] == 3
-    assert summary["length_valid_psms"] == 2
+    assert summary["search_eligible_psms"] == 2
     assert summary["accepted_psms_after_fdr"] == 0
     assert summary["target_mappings_before_fdr"] == 2
     assert summary["physical_loci_before_fdr"] == 1

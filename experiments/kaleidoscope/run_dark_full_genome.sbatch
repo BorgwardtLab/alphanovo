@@ -2,11 +2,11 @@
 #SBATCH --job-name=kscope_dark_full
 #SBATCH --partition=p.hpcl94c
 #SBATCH --cpus-per-task=24
-#SBATCH --mem=48G
+#SBATCH --mem=12G
 #SBATCH --time=03:00:00
 #SBATCH --array=0-24%8
-#SBATCH --output=.context/dark-full-genome/logs/%A_%a.out
-#SBATCH --error=.context/dark-full-genome/logs/%A_%a.err
+#SBATCH --output=dark_full_%A_%a.out
+#SBATCH --error=dark_full_%A_%a.err
 
 # Re-run the dark-proteome cohort against the whole genome.
 #
@@ -24,12 +24,12 @@
 # the named `.context/dark-full-genome` measurement.
 #
 # Sizing is measured, not guessed: one full-genome sample at 32 workers took 25:58 wall and 5.14 GB
-# peak RSS, so 24 workers and 48 GB carry a wide margin. Whole-genome runs are no slower than the
-# subset runs they replace -- the search is bounded by reference size, and the subset spent its time
-# on a denser hit rate.
+# peak RSS. Twelve GB leaves more than twice the observed memory at 24 workers. Whole-genome runs
+# are no slower than the subset runs they replace: the search is bounded by reference size, and the
+# subset spent its time on a denser hit rate.
 set -euo pipefail
 
-MANIFEST=.context/cohort-annotation-check/samples.tsv
+MANIFEST=${MANIFEST:-.context/cohort-annotation-check/samples.tsv}
 [[ -f "$MANIFEST" ]] || { echo "FATAL: missing $MANIFEST" >&2; exit 1; }
 
 TASK_ID="${SLURM_ARRAY_TASK_ID:?submit this launcher as its declared SLURM array}"
@@ -37,7 +37,7 @@ LINE=$(sed -n "$((TASK_ID + 1))p" "$MANIFEST")
 [[ -n "$LINE" ]] || { echo "FATAL: no manifest row $TASK_ID" >&2; exit 1; }
 IFS=$'\t' read -r COHORT STEM <<< "$LINE"
 
-PRED_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_mleb_05396
+PRED_ROOT=${PRED_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_mleb_05396}
 PREDICTIONS="$PRED_ROOT/$COHORT/${STEM}_predictions.csv"
 if [[ "$COHORT" == "plasma" ]]; then
   SPECTRUM_HDF="/fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/hdf/${STEM}.hdf"
@@ -47,21 +47,17 @@ else
   SPECTRUM_HDF="/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/hdf/${STEM}.hdf"
 fi
 
-GENOME=/fs/pool/pool-hartout/alphanovo/tools/genome
-REF_FASTA="$GENOME/homo_sapiens.110.fasta"
-GTF="$GENOME/homo_sapiens.110.gtf"
-OUT_DIR="$PWD/.context/dark-full-genome/runs/${COHORT}_${STEM}"
+GENOME=${GENOME:-/fs/pool/pool-hartout/alphanovo/tools/genome}
+REF_FASTA=${REF_FASTA:-"$GENOME/homo_sapiens.110.fasta"}
+GTF=${GTF:-"$GENOME/homo_sapiens.110.gtf"}
+OUT_DIR=${OUT_DIR:-"$PWD/results/kaleidoscope/dark-full-genome/runs/${COHORT}_${STEM}"}
 
 for path in "$PREDICTIONS" "$SPECTRUM_HDF" "$REF_FASTA" "$GTF"; do
   [[ -f "$path" ]] || { echo "FATAL: missing $path" >&2; exit 1; }
 done
 
-if [[ -f "$OUT_DIR/psm_results.parquet" ]]; then
-  echo "SKIP: complete output for $COHORT/$STEM: $OUT_DIR"
-  exit 0
-fi
 
-mkdir -p "$OUT_DIR" .context/dark-full-genome/logs
+mkdir -p "$(dirname "$OUT_DIR")"
 echo "RUN: task=$TASK_ID cohort=$COHORT stem=$STEM workers=$SLURM_CPUS_PER_TASK"
 
 /usr/bin/time -v uv run kaleidoscope run \

@@ -114,7 +114,6 @@ def test_airr_null_repertoires_are_reproducible_and_composition_preserving():
     record = AirrRecord(
         record_id="record-1",
         sequence="ACDEFGHKMNPQRSTVWY",
-        chain="IGH",
         source_locus="{}",
     )
     plan = build_airr_null_plan([record])
@@ -133,7 +132,6 @@ def test_airr_null_plan_rejects_non_disjoint_il_only_composition():
     record = AirrRecord(
         record_id="record-1",
         sequence="ILIL",
-        chain="IGH",
         source_locus="{}",
     )
 
@@ -143,8 +141,8 @@ def test_airr_null_plan_rejects_non_disjoint_il_only_composition():
 
 def test_airr_null_plan_deduplicates_sources_in_matcher_space():
     records = [
-        AirrRecord(record_id="record-1", sequence="AIL", chain="IGH", source_locus="{}"),
-        AirrRecord(record_id="record-2", sequence="ALL", chain="IGH", source_locus="{}"),
+        AirrRecord(record_id="record-1", sequence="AIL", source_locus="{}"),
+        AirrRecord(record_id="record-2", sequence="ALL", source_locus="{}"),
     ]
     plan = build_airr_null_plan(records)
 
@@ -160,7 +158,6 @@ def test_airr_null_realizations_use_standard_decoy_schema():
     record = AirrRecord(
         record_id="record-1",
         sequence="ACDEFGHKMNPQRSTVWY",
-        chain="IGH",
         source_locus="{}",
     )
     plan = build_airr_null_plan([record])

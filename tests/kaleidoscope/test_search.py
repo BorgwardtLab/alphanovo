@@ -76,6 +76,16 @@ def test_bag_pattern_resolves_to_genome_order():
     assert any("PEPTIDE" in hit.resolved_seq and hit.match_mode == "bag_resolved" for hit in hits)
 
 
+def test_seeded_bag_search_normalizes_il_inside_bags() -> None:
+    pattern = "MACKPE[LPT]DEK"
+    source = "MACKPELPTDEK"
+    reference = "MACKPEPTIDEK"
+
+    hits = PeptideSearcher({pattern: (source,)}).search(_orfs_for(reference))
+
+    assert any(hit.pattern == pattern and hit.resolved_seq == reference for hit in hits)
+
+
 def test_sub_floor_pattern_searches_resolved_sequence():
     orfs = _orfs_for("MACKADNCEK")
     searcher = PeptideSearcher(_queries("AD[N]CE"))

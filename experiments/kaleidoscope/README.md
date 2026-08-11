@@ -196,23 +196,37 @@ variant evidence is unavailable. It does not call the sample reference-compatibl
 ## Observed check of the dark MPNST calls
 
 The reviewed current MPNST cohort output accepted 95 non-CDS spectra representing 54 distinct
-peptides. We repeated the Peptide-PRISM predicted-versus-observed MS2 check. For each
-dark peptide, we scored its highest-confidence accepted spectrum and selected one coding peptide
-with the same length and precursor charge.
+peptides. The separate [`spectral_agreement`](spectral_agreement/) experiment predicts b/y fragment
+intensities and compares them with the observed spectrum. For each accepted dark peptide identity,
+it scores the highest-confidence accepted spectrum and samples one accepted CDS peptide identity
+with the same length and precursor charge. The summary checks that every chosen spectrum is itself
+an accepted cohort call in its reported group.
 
 | Group | Peptides | 25th percentile | Median cosine | 75th percentile | Median matched fragments |
 |---|---:|---:|---:|---:|---:|
 | non-CDS | 54 | 0.845 | 0.917 | 0.952 | 14 |
-| matched CDS control | 54 | 0.831 | 0.901 | 0.940 | 13 |
+| matched CDS control | 54 | 0.845 | 0.906 | 0.946 | 13 |
 
-The dark distribution was not shifted below the coding control. All dark representatives were real
-accepted calls and had at least nine matched fragments. The median difference was +0.016; its
-bootstrap 95% interval was -0.025 to +0.056. This supports comparable sequence-spectrum agreement.
-It does not prove that dark peptides are better, choose one biological origin, or provide an
-independent FDR estimate.
+The dark distribution was not shifted below the coding control. All dark representatives had at
+least nine matched fragments. The median difference was +0.011; its bootstrap 95% interval was
+-0.035 to +0.034. This supports comparable sequence-spectrum agreement. It does not prove that
+dark peptides are better, choose one biological origin, or provide an independent FDR estimate.
 
-The plasma cohort had no accepted non-CDS spectra, so there was no dark set to validate. The scores,
-plot, logs, and summary are stored at
+The experiment is not imported by the production package. Its scorer uses a Python 3.11 PEP 723
+environment because AlphaPeptDeep requires NumPy 1.x; the summary and plot use the repository
+environment. Submit it from the repository root:
+
+```bash
+mkdir -p logs
+COHORT_RESULTS=/path/to/cohort_psm_results.parquet \
+MANIFEST=/path/to/cohort-manifest.tsv \
+OUT=/path/to/spectral-agreement \
+  sbatch experiments/kaleidoscope/spectral_agreement/run.sbatch
+```
+
+It writes `spectral_agreement.tsv`, `validation_summary.json`, and PNG/PDF distribution plots. The
+plasma cohort had no accepted non-CDS spectra, so there was no dark set to validate. The reviewed
+MPNST scores, plots, logs, and summary are stored at
 `/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/dark-cosine-validation/`.
 
 ## Code and checks
@@ -230,6 +244,7 @@ plot, logs, and summary are stored at
 | Completed-run validation | `kaleidoscope/cohort_validation.py` |
 | Cohort attribution | `kaleidoscope/cohort_attribution.py` |
 | Cohort recalibration | `kaleidoscope/cohort_fdr.py` |
+| Spectrum-level validation | `experiments/kaleidoscope/spectral_agreement/` |
 
 Focused checks:
 

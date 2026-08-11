@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=24
 #SBATCH --mem=32G
 #SBATCH --time=02:00:00
-#SBATCH --output=logs/kaleidoscope_%x_%A_%a.out
+#SBATCH --output=kaleidoscope_%x_%A_%a.out
 
 # One sample per task, one process, one local fork pool. The search is roughly one core-hour
 # per sample, so a task is not resumable by design: a failed sample is simply resubmitted.
@@ -20,7 +20,7 @@ if [[ -z "$SAMPLE_INDEX" ]]; then
   exit 1
 fi
 
-OUT_ROOT=${OUT_ROOT:-results_kaleidoscope}
+OUT_ROOT=${OUT_ROOT:-results/kaleidoscope}
 row_number=$((SAMPLE_INDEX + 1))
 row=$(awk -F '\t' -v row="$row_number" 'NR == row { print; exit }' "$MANIFEST")
 if [[ -z "$row" ]]; then

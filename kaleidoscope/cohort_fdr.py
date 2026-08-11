@@ -52,10 +52,12 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
+import kaleidoscope.cohort_validation as cohort_validation_module
 import kaleidoscope.competition as competition_module
 import kaleidoscope.fdr as fdr_module
 import kaleidoscope.result_io as result_io_module
 from alphanovo.utils.prediction_provenance import canonical_json_digest
+from kaleidoscope.cohort_validation import load_run_contract
 from kaleidoscope.competition import CALIBRATION_RESULT_COLUMNS, PSM_RESULT_DTYPES
 from kaleidoscope.fdr import ecdf_fdr
 from kaleidoscope.prediction_validation import validate_prediction_generation_identity
@@ -74,6 +76,7 @@ COHORT_SUMMARY_FILE = "cohort_summary.csv"
 COHORT_RESULT_FILES = (COHORT_PSM_FILE, COHORT_SUMMARY_FILE)
 _COHORT_IMPLEMENTATION_DEPENDENCIES: tuple[ModuleType, ...] = (
     competition_module,
+    cohort_validation_module,
     fdr_module,
     result_io_module,
 )
@@ -497,6 +500,20 @@ def _result_identity(path: Path, contract: Mapping[str, object]) -> dict[str, ob
     }
 
 
+def _validate_competition_labels(sample: str, table: pd.DataFrame) -> None:
+    """Reject calibration labels that disagree with a target or decoy state."""
+    state = table["competition_state"]
+    eligible = state.isin(("target", "decoy"))
+    selected = table.loc[eligible]
+    expected_labels = state.loc[eligible].map({"target": "T", "decoy": "D"})
+    if not selected["Decoy"].astype("string").equals(expected_labels.astype("string")):
+        raise ValueError(f"{sample}: target/decoy labels disagree with competition state")
+    if selected[["calibration_pool", "Annotation"]].isna().any().any():
+        raise ValueError(f"{sample}: calibration-eligible rows contain missing labels")
+    if not set(selected["calibration_pool"]) <= {"genomic", "airr"}:
+        raise ValueError(f"{sample}: calibration-eligible rows contain an unknown pool")
+
+
 @dataclass(frozen=True)
 class _Run:
     """One completed run, reduced to what pooling needs."""
@@ -516,11 +533,12 @@ def _load_run(run_dir: Path) -> _Run:
     path = run_dir / "psm_results.parquet"
     if not path.is_file():
         raise ValueError(f"run directory holds no psm_results.parquet: {run_dir}")
-    contract = read_parquet_contract(path, metadata_key=RUN_CONTRACT_KEY)
-    sample = contract.get("sample")
+    embedded_contract = read_parquet_contract(path, metadata_key=RUN_CONTRACT_KEY)
+    sample = embedded_contract.get("sample")
     if not is_safe_sample_id(sample):
         raise ValueError(f"run contract carries no publishable sample identity: {sample!r} in {path}")
     assert isinstance(sample, str)
+    contract = load_run_contract(sample, run_dir)
     table = pd.read_parquet(path)
     schema = tuple((str(name), str(dtype)) for name, dtype in table.dtypes.items())
     published_samples = set(table["sample"].unique()) if "sample" in table.columns else set()
@@ -529,6 +547,7 @@ def _load_run(run_dir: Path) -> _Run:
     missing = _REQUIRED_COLUMNS - set(table.columns)
     if missing:
         raise ValueError(f"{sample}: psm_results lacks columns cohort calibration reads: {sorted(missing)}")
+    _validate_competition_labels(sample, table)
     rows = table[table["competition_state"].isin(("target", "decoy"))].reset_index(drop=True)
     identity, q_cutoff = _search_identity(sample, contract)
     return _Run(sample, rows, schema, identity, q_cutoff, _result_identity(path, contract))

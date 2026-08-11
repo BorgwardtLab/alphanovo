@@ -53,6 +53,18 @@ def test_unresolved_realizations_remain_one_spectrum_competition():
     assert all(json.loads(value) == ["CDS"] for value in competitions["compatible_origins"])
 
 
+def test_candidate_set_identity_distinguishes_allele_paths():
+    psms = _psms().iloc[[0]]
+    reference = _realizations().iloc[[0]]
+    reference_id = build_competition_table(psms, reference)[0].loc[0, "candidate_set_id"]
+    both_paths = pd.concat([reference, reference.assign(allele_path="alternate")], ignore_index=True)
+
+    competitions, compatible = build_competition_table(psms, both_paths)
+
+    assert len(compatible) == 2
+    assert competitions.loc[0, "candidate_set_id"] != reference_id
+
+
 def test_fragment_evidence_is_bound_to_each_spectrum():
     psms = pd.DataFrame(
         {
@@ -409,11 +421,11 @@ def _state_matrix_expected() -> pd.DataFrame:
             "Pattern": ["AAA[KR]", "BBB[KR]", "CCC[KR]", "DDD[KR]", "EEE[KR]", "FFF[KR]"],
             "Score": [0.9, 0.8, 0.7, 0.6, 0.5, 0.4],
             "candidate_set_id": [
-                "03d9622569229ff61306353c86554fb2647b9b56058dcb7f39a12c2a22546c4b",
-                "cd0741f2e0906b53bbca2471ecf5a79099e1d631d0a53f8673c4311c85e132d1",
-                "9f7fb1507e61212365195f33b6898d54dbba546a4f830781e62f37c378125c7f",
-                "124292e865d1aa38afceaa48ee37fe1a4fff474e1ed39f5019ba3b5cfb0f202d",
-                "d405e9a81e1e0713491c5562b6e575bcc819e8b113d6d680fe63048aa4bbcd2e",
+                "ee009f2fd7f3f13339f49aed117017d5d8cd5e7652bce34ec17c92bc4fdbf89b",
+                "4c9d2f195d4b3bc1d693801382716bc0b30931a12bb69c2152e70aa1ecb5fbfd",
+                "4eb94eac33b36fb258fe4e585a4b2ff94711564c4218432c7ca8b6c1e61266f8",
+                "18bd6bf534b358e585216b2e329fcb0048c7d03ddb3a5891e9eb4701a3162968",
+                "6a2094ed3c3a01dea6700f6040bce6f2a4d669447b477fc9ca9b45cca2902cd8",
                 "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
             ],
             "competition_state": [

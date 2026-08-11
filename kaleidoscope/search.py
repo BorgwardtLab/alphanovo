@@ -211,13 +211,23 @@ def _compile_bag(bag_key: tuple[tuple[str, int], ...], swaps: tuple[tuple[str, s
     return _compile_cached_bag(bag_key, swaps)
 
 
+def _normalize_bag_key(bag_key: tuple[tuple[str, int], ...]) -> tuple[tuple[str, int], ...]:
+    """Merge I/L-equivalent residue counts before compiling a bag."""
+    normalized: Counter[str] = Counter()
+    for residue, count in bag_key:
+        normalized[normalize_il(residue)] += count
+    return tuple(sorted(normalized.items()))
+
+
 def _compile_elements(
     elements: list[str | Counter] | tuple[str | Counter, ...],
     swaps: tuple[tuple[str, str], ...],
 ) -> tuple[_CompiledElement, ...]:
-    """Compile each element's candidates once so verification can reuse them."""
+    """Compile normalized anchors and bags once so verification can reuse them."""
     return tuple(
-        _compile_anchor(element) if isinstance(element, str) else _compile_bag(tuple(sorted(element.items())), swaps)
+        _compile_anchor(normalize_il(element))
+        if isinstance(element, str)
+        else _compile_bag(_normalize_bag_key(tuple(sorted(element.items()))), swaps)
         for element in elements
     )
 

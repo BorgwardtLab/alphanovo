@@ -76,12 +76,12 @@ def test_mapping_summary_counts_spectrum_states_without_score_gate():
 
     assert counts["input_prediction_rows"] == 6
     assert counts["rank0_psms"] == 5
-    assert counts["length_valid_psms"] == 4
+    assert counts["search_eligible_psms"] == 4
     assert counts["mapped_psms_before_fdr"] == 3
     assert counts["target_decoy_collision_psms"] == 1
     assert counts["calibration_failed_psms"] == 1
     assert counts["accepted_psms_after_fdr"] == 1
-    assert counts["accepted_peptides_after_fdr"] == 1
+    assert counts["peptides_with_accepted_psms"] == 1
 
 
 def test_cross_pool_no_call_counts_only_the_published_cross_pool_state():
@@ -204,7 +204,7 @@ def test_peptide_candidates_use_only_accepted_psms_for_reported_origin():
 
     assert (candidates.loc["A", "n_spectra"], candidates.loc["A", "max_score"]) == (2, 0.9)
     assert bool(candidates.loc["A", "mapped"])
-    assert bool(candidates.loc["A", "accepted"])
+    assert bool(candidates.loc["A", "has_accepted_psm"])
     assert candidates.loc["A", "origin"] == "CDS"
     assert json.loads(candidates.loc["A", "compatible_origins"]) == ["CDS", "IG"]
     assert not bool(candidates.loc["C", "mapped"])
@@ -237,12 +237,7 @@ def test_peptide_candidates_union_origins_over_every_spectrum_in_priority_order(
     assert json.loads(candidates.loc["A", "fragment_unresolved_origins"]) == ["intergenic"]
 
 
-def test_origin_ambiguous_flags_route_disagreement_at_a_single_compatible_origin():
-    """The flag fuses two conditions, and the route-disagreement one fires on its own.
-
-    A peptide with exactly one compatible origin is still ambiguous when the precursor and
-    fragment routes disagree, including when one route contributed nothing at all.
-    """
+def test_peptide_candidates_separate_origin_count_from_route_disagreement() -> None:
     candidates = peptide_candidates(
         _psm_results(
             [
@@ -254,9 +249,12 @@ def test_origin_ambiguous_flags_route_disagreement_at_a_single_compatible_origin
     ).set_index("peptide")
 
     assert json.loads(candidates.loc["ROUTES", "compatible_origins"]) == ["CDS"]
-    assert bool(candidates.loc["ROUTES", "origin_ambiguous"])
-    assert not bool(candidates.loc["AGREED", "origin_ambiguous"])
-    assert bool(candidates.loc["MANY", "origin_ambiguous"])
+    assert not bool(candidates.loc["ROUTES", "multiple_compatible_origins"])
+    assert bool(candidates.loc["ROUTES", "origin_route_disagreement"])
+    assert not bool(candidates.loc["AGREED", "multiple_compatible_origins"])
+    assert not bool(candidates.loc["AGREED", "origin_route_disagreement"])
+    assert bool(candidates.loc["MANY", "multiple_compatible_origins"])
+    assert not bool(candidates.loc["MANY", "origin_route_disagreement"])
 
 
 def test_dark_exclusivity_reads_accepted_spectra_only():

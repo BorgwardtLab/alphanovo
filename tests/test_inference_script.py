@@ -462,12 +462,8 @@ def test_fragment_attachment_accepts_no_library_when_every_sequence_is_unexporta
     assert predictions["fragment_resolved_sequence"].isna().all()
 
 
-def test_failed_pair_publication_keeps_the_prior_csv_and_provenance(tmp_path, monkeypatch):
+def test_failed_pair_staging_leaves_no_partial_artifacts(tmp_path, monkeypatch):
     prediction_path = tmp_path / "sample_predictions.csv"
-    provenance = {"schema": "test"}
-    publish_prediction_csv(pd.DataFrame({"spec_idx": [0]}), prediction_path, provenance)
-    prior_csv = prediction_path.read_bytes()
-    prior_provenance = prediction_provenance_path(prediction_path).read_bytes()
 
     def fail_after_partial_write(_self, path, **_kwargs):
         Path(path).write_text("partial")
@@ -475,6 +471,21 @@ def test_failed_pair_publication_keeps_the_prior_csv_and_provenance(tmp_path, mo
 
     monkeypatch.setattr(pd.DataFrame, "to_csv", fail_after_partial_write)
     with pytest.raises(RuntimeError, match="simulated interrupted CSV write"):
+        publish_prediction_csv(pd.DataFrame({"spec_idx": [1]}), prediction_path, {"schema": "test"})
+
+    assert not prediction_path.exists()
+    assert not prediction_provenance_path(prediction_path).exists()
+    assert not list(tmp_path.glob(".*.tmp"))
+
+
+def test_prediction_pair_is_immutable(tmp_path):
+    prediction_path = tmp_path / "sample_predictions.csv"
+    provenance = {"schema": "test"}
+    publish_prediction_csv(pd.DataFrame({"spec_idx": [0]}), prediction_path, provenance)
+    prior_csv = prediction_path.read_bytes()
+    prior_provenance = prediction_provenance_path(prediction_path).read_bytes()
+
+    with pytest.raises(FileExistsError, match="immutable prediction artifact already exists"):
         publish_prediction_csv(pd.DataFrame({"spec_idx": [1]}), prediction_path, provenance)
 
     assert prediction_path.read_bytes() == prior_csv

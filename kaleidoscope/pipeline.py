@@ -200,9 +200,8 @@ def _screen_sequences(rank_zero: pd.DataFrame, min_len: int, max_len: int) -> tu
 
     Screens on residue alphabet, length bounds, and complexity. Screened rows stay in the
     completeness evidence because certification already ran on the full population. The survivors
-    are what :mod:`kaleidoscope.reporting` publishes as ``length_valid_psms``, a name that covers
-    one of the three screens; the two rejected counts are published beside it so the arithmetic
-    reconciles.
+    are published as ``search_eligible_psms``; the two rejected counts are published beside it so
+    the arithmetic reconciles.
 
     Returns
     -------

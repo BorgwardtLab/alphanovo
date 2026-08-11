@@ -463,7 +463,7 @@ def load_mapping_summary(sample: str, sample_root: Path) -> tuple[pd.DataFrame, 
         raise ValueError(f"{sample}: mapping summary is missing columns {sorted(missing_columns)}")
     if summary["metric"].duplicated().any():
         raise ValueError(f"{sample}: mapping summary contains duplicate metrics")
-    required_metrics = {"accepted_psms_after_fdr", "length_valid_psms", "bag_min_seed"}
+    required_metrics = {"accepted_psms_after_fdr", "search_eligible_psms", "bag_min_seed"}
     missing_metrics = required_metrics.difference(summary["metric"])
     if missing_metrics:
         raise ValueError(f"{sample}: mapping summary is missing metrics {sorted(missing_metrics)}")
@@ -1015,19 +1015,19 @@ def validate_accepted_peptides(sample: str, sample_root: Path, accepted_psms: pd
     """
     path = sample_root / "peptide_candidates.csv"
     columns = pd.read_csv(path, nrows=0).columns
-    required_columns = {"peptide", "accepted"}
+    required_columns = {"peptide", "has_accepted_psm"}
     missing_columns = required_columns.difference(columns)
     if missing_columns:
         raise ValueError(f"{sample}: peptide candidates are missing columns {sorted(missing_columns)}")
     try:
-        candidates = pd.read_csv(path, dtype={"peptide": "string", "accepted": "boolean"})
+        candidates = pd.read_csv(path, dtype={"peptide": "string", "has_accepted_psm": "boolean"})
     except (TypeError, ValueError) as error:
-        raise ValueError(f"{sample}: peptide candidate acceptance column is not boolean") from error
+        raise ValueError(f"{sample}: peptide candidate has_accepted_psm column is not boolean") from error
     if candidates["peptide"].isna().any() or candidates["peptide"].duplicated().any():
         raise ValueError(f"{sample}: peptide candidates contain missing or duplicate peptide identities")
-    if candidates["accepted"].isna().any():
-        raise ValueError(f"{sample}: peptide candidate acceptance column is not non-null boolean")
-    expected = set(candidates.loc[candidates["accepted"], "peptide"])
+    if candidates["has_accepted_psm"].isna().any():
+        raise ValueError(f"{sample}: peptide candidate has_accepted_psm column is not non-null boolean")
+    expected = set(candidates.loc[candidates["has_accepted_psm"], "peptide"])
     reconstructed = set(accepted_psms["peptide"])
     if reconstructed != expected:
         raise ValueError(f"{sample}: reconstructed accepted peptide identities do not match run outputs")
@@ -1061,9 +1061,9 @@ def validate_psm_table(  # noqa: C901, PLR0912, PLR0915
         raise ValueError(f"{sample}: PSM result spectrum identifiers must be integers")
     if len(psm_results) and set(psm_results["sample"]) != {sample}:
         raise ValueError(f"{sample}: PSM result sample does not match the cohort manifest")
-    expected_length_valid = metric_count(summary, sample, "length_valid_psms")
-    if len(psm_results) != expected_length_valid:
-        raise ValueError(f"{sample}: PSM results contain {len(psm_results)} rows; expected {expected_length_valid}")
+    expected_search_eligible = metric_count(summary, sample, "search_eligible_psms")
+    if len(psm_results) != expected_search_eligible:
+        raise ValueError(f"{sample}: PSM results contain {len(psm_results)} rows; expected {expected_search_eligible}")
 
     boolean_columns = tuple(column for column, dtype in PSM_RESULT_DTYPES.items() if dtype == "bool")
     for column in boolean_columns:

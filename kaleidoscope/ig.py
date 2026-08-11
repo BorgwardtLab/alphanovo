@@ -11,7 +11,6 @@ import hashlib
 import io
 import json
 import os
-import re
 from collections import Counter, defaultdict
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -47,7 +46,6 @@ class AirrRecord:
 
     record_id: str
     sequence: str
-    chain: str
     source_locus: str
 
 
@@ -92,10 +90,10 @@ class _JunctionAnnotationError(ValueError):
 
 
 def _unique_subsequence_interval(sequence: str, subsequence: str, *, field: str, row_number: int) -> tuple[int, int]:
-    starts = [match.start() for match in re.finditer(f"(?={re.escape(subsequence)})", sequence)]
-    if len(starts) != 1:
+    start = sequence.find(subsequence)
+    if start < 0 or sequence.rfind(subsequence) != start:
         raise ValueError(f"AIRR row {row_number} {field} must occur exactly once in sequence_alignment_aa")
-    return starts[0], starts[0] + len(subsequence)
+    return start, start + len(subsequence)
 
 
 def _junction_interval(row: Mapping[str, object], sequence: str, *, row_number: int) -> tuple[int, int]:
@@ -223,11 +221,10 @@ def _read_airr_rows(handle: TextIO) -> tuple[list[AirrRecord], dict[str, int]]: 
             AirrRecord(
                 record_id=record_id,
                 sequence=sequence,
-                chain=chain,
                 source_locus=source_locus,
             )
         )
-        selection["retained_records"] += 1
+    selection["retained_records"] = len(records)
     return records, selection
 
 
@@ -401,7 +398,6 @@ def _airr_orf(sequence: str, *, is_decoy: bool) -> Orf:
 class _AirrNullComposition:
     residue_counts: tuple[tuple[str, int], ...]
     source_sequences: frozenset[str]
-    permutation_count: int
     candidates: tuple[str, ...] | None
 
 
@@ -475,7 +471,6 @@ def build_airr_null_plan(records: list[AirrRecord]) -> AirrNullPlan:
             _AirrNullComposition(
                 residue_counts=residue_counts,
                 source_sequences=source_set,
-                permutation_count=permutation_count,
                 candidates=candidates,
             )
         )
@@ -604,6 +599,7 @@ def _provenance_row(
     *,
     sample: str,
     max_source_score: float,
+    source_sequence_hash: str,
 ) -> dict[str, object]:
     start = hit.aa_start
     end = start + hit.match_len
@@ -620,7 +616,7 @@ def _provenance_row(
         "allele_path": "not_applicable",
         "source_record_id": record.record_id,
         "source_locus": record.source_locus,
-        "source_sequence_hash": hashlib.sha256(record.sequence.encode()).hexdigest(),
+        "source_sequence_hash": source_sequence_hash,
         "source_start": start,
         "source_end": end,
         "chrom": "AIRR",
@@ -668,9 +664,7 @@ def map_airr_records(
         raise ValueError("AIRR realized-sequence min_len must be a positive integer")
     if not records:
         raise ValueError("AIRR assay contains no productive IGH/IGK/IGL rearrangements passing selection")
-    # One search and one realization row per distinct sequence: a sequence carried by several
-    # records used to emit the same realization row once per record and leave
-    # `collapse_match_modes` to throw the copies away.
+    # Search each distinct sequence once, then fan its matches back out to every source record.
     positions_by_sequence: dict[str, list[int]] = defaultdict(list)
     for position, record in enumerate(records):
         positions_by_sequence[record.sequence].append(position)
@@ -679,6 +673,7 @@ def map_airr_records(
     rows_by_position: dict[int, list[dict[str, object]]] = defaultdict(list)
     realization_rows: list[dict[str, object]] = []
     for sequence, positions in positions_by_sequence.items():
+        source_sequence_hash = hashlib.sha256(sequence.encode()).hexdigest()
         for hit in searcher.iter_search([_airr_orf(sequence, is_decoy=False)]):
             if len(hit.resolved_seq) < min_len:
                 continue
@@ -691,6 +686,7 @@ def map_airr_records(
                         records[position],
                         sample=sample,
                         max_source_score=max_source_score,
+                        source_sequence_hash=source_sequence_hash,
                     )
                 )
     provenance_rows = [row for position in sorted(rows_by_position) for row in rows_by_position[position]]
@@ -736,43 +732,3 @@ def map_airr_peptides(
     """
     records = read_airr(path)
     return map_airr_records(records, searcher, query_scores, sample, min_len=min_len)
-
-
-def map_airr_peptides_with_selection(
-    path: str | Path,
-    searcher: PeptideSearcher,
-    query_scores: Mapping[tuple[str, str], float],
-    sample: str,
-    *,
-    min_len: int,
-) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, int]]:
-    """Search AIRR records and return the source-selection counts.
-
-    Parameters
-    ----------
-    path : str or pathlib.Path
-        AIRR TSV containing productive immunoglobulin rearrangements.
-    searcher : PeptideSearcher
-        Configured peptide searcher.
-    query_scores : Mapping[tuple[str, str], float]
-        Maximum de novo score keyed by ``(pattern, query_sequence)``.
-    sample : str
-        Sample label written to provenance.
-    min_len : int
-        Minimum realized target sequence length.
-
-    Returns
-    -------
-    tuple[pandas.DataFrame, pandas.DataFrame, dict[str, int]]
-        AIRR target provenance, target realizations, and non-overlapping
-        source-row selection counts.
-    """
-    records, _identity, selection = read_airr_with_selection(path)
-    provenance, realizations = map_airr_records(
-        records,
-        searcher,
-        query_scores,
-        sample,
-        min_len=min_len,
-    )
-    return provenance, realizations, selection

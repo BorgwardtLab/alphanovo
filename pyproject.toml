@@ -38,8 +38,6 @@ dependencies = [
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
     "scipy>=1.17.1",
-    "koinapy>=0.0.10",
-    "mokapot>=0.10.0",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}

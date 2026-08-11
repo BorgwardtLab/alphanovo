@@ -5,14 +5,6 @@ accepts, rejects, calibrates or annotates a spectrum: error control lives in ``c
 ``fdr``, mapping identity and PSM location annotation live in ``deliverables``. Cost scales with
 published rows, not with search hits.
 
-Two published shapes do not mean what their names suggest. Read these before using them.
-
-``origin_ambiguous`` (one per peptide, set in :func:`peptide_candidates`) is the disjunction of two
-unrelated conditions: more than one compatible origin, or a disagreement between the
-precursor-supported and fragment-supported category sets. A peptide with exactly one compatible
-origin is still flagged when the two evidence routes disagree, including when one route contributes
-nothing.
-
 The peptide, mapping and locus counts in :func:`mapping_summary` and
 :func:`mapping_location_summary` are collapsed over spectra accepted at the PSM-level cutoff. They
 are "distinct X among accepted PSMs", not quantities controlled at their own unit, so their
@@ -37,14 +29,15 @@ PEPTIDE_CANDIDATE_COLUMNS = [
     "n_spectra",
     "max_score",
     "mapped",
-    "accepted",
+    "has_accepted_psm",
     "origin",
     "compatible_origins",
     "precursor_origins",
     "fragment_unresolved_origins",
     "dark_precursor_exclusive",
     "dark_fragment_exclusive",
-    "origin_ambiguous",
+    "multiple_compatible_origins",
+    "origin_route_disagreement",
 ]
 
 
@@ -94,9 +87,8 @@ def _peptide_columns(psm_results: pd.DataFrame) -> _PeptideColumns:
 class _PeptideEvidence:
     """One peptide's aggregates, advanced once per spectrum row.
 
-    Sets rather than JSON text: the published columns are encoded once per peptide at the end, and
-    ``origin_ambiguous`` compares the two evidence routes as sets. ``ordered_origins_json`` orders
-    a set deterministically, so set equality and encoded-text equality decide the same way.
+    Sets rather than JSON text let route disagreement use set equality before the published
+    columns are encoded once per peptide.
     """
 
     n_spectra: int = 0
@@ -156,7 +148,7 @@ def _candidate_row(peptide: object, evidence: _PeptideEvidence) -> dict[str, obj
         "n_spectra": evidence.n_spectra,
         "max_score": evidence.max_score,
         "mapped": evidence.mapped,
-        "accepted": evidence.accepted,
+        "has_accepted_psm": evidence.accepted,
         "origin": collapse_priority(origins) if origins else pd.NA,
         "compatible_origins": ordered_origins_json(evidence.compatible),
         "precursor_origins": ordered_origins_json(evidence.precursor),
@@ -165,10 +157,8 @@ def _candidate_row(peptide: object, evidence: _PeptideEvidence) -> dict[str, obj
         and evidence.accepted_precursor.isdisjoint(_ANNOTATED_ORIGINS),
         "dark_fragment_exclusive": bool(evidence.accepted_fragment)
         and evidence.accepted_fragment.isdisjoint(_ANNOTATED_ORIGINS),
-        # Two conditions in one flag: multi-origin, or evidence-route disagreement. An empty route
-        # set differs from a populated one, so a peptide with a single compatible origin is
-        # flagged when only one route contributed.
-        "origin_ambiguous": len(evidence.compatible) > 1 or evidence.precursor != evidence.fragment,
+        "multiple_compatible_origins": len(evidence.compatible) > 1,
+        "origin_route_disagreement": evidence.precursor != evidence.fragment,
     }
 
 
@@ -185,13 +175,9 @@ def peptide_candidates(psm_results: pd.DataFrame) -> pd.DataFrame:
     categories reached through fragment-level routes, where residue order is not fully pinned down.
     A category can appear in one route and not the other.
 
-    ``origin_ambiguous`` is the disjunction of two unrelated conditions, so it does not mean "more
-    than one origin". It is true when ``compatible_origins`` holds more than one category, and also
-    when ``precursor_origins`` and ``fragment_unresolved_origins`` differ. A peptide with exactly
-    one compatible origin is therefore flagged whenever the two evidence routes disagree, including
-    when only one route contributed anything and the other set is empty. Nothing in the repository
-    reads the column, so the two conditions stay fused rather than split into two published columns
-    nobody consumes.
+    ``multiple_compatible_origins`` reports whether the peptide maps to more than one annotation
+    category. ``origin_route_disagreement`` separately reports whether precursor-supported and
+    fragment-supported category sets differ, including when only one route contributed evidence.
 
     Parameters
     ----------
@@ -236,11 +222,11 @@ def mapping_summary(
 ) -> pd.DataFrame:
     """Report spectrum-level mapping, competition, and FDR counts.
 
-    Error control is per spectrum. `accepted_peptides_after_fdr` and the other collapsed counts
-    are "distinct X among PSMs accepted at the PSM-level q_cutoff", not counts controlled at their
-    own unit. Collapsing inflates the realized rate by the spectra-per-peptide multiplicity,
-    published implicitly as `accepted_psms_after_fdr / accepted_peptides_after_fdr`; it measured
-    1.083 on the eight MPNST samples, so the peptide-level rate is 1.08% at a 1% PSM-level cutoff.
+    Error control is per spectrum. ``peptides_with_accepted_psms`` and the other collapsed counts
+    are distinct entities observed among PSMs accepted at the PSM-level cutoff, not counts
+    controlled at their own unit. The collapse factor is published implicitly as
+    ``accepted_psms_after_fdr / peptides_with_accepted_psms``; it measured 1.083 on the eight MPNST
+    samples, so the peptide-level rate is 1.08% at a 1% PSM-level cutoff.
 
     Parameters
     ----------
@@ -268,9 +254,7 @@ def mapping_summary(
     counts = {
         "input_prediction_rows": raw_n,
         "rank0_psms": rank0_n,
-        # Survivors of three screens, not the one the name gives: alphabet, length bounds, and
-        # composition entropy.
-        "length_valid_psms": len(psm_results),
+        "search_eligible_psms": len(psm_results),
         "mapped_psms_before_fdr": int(target.sum()),
         "target_only_psms_before_fdr": int(psm_results["competition_state"].eq("target").sum()),
         "decoy_only_psms_before_fdr": int(psm_results["competition_state"].eq("decoy").sum()),
@@ -285,9 +269,9 @@ def mapping_summary(
             (psm_results["competition_state"].isin(("target", "decoy")) & ~psm_results["calibration_valid"]).sum()
         ),
         "accepted_psms_after_fdr": int(accepted.sum()),
-        "length_valid_peptides": psm_results["Sequence"].nunique(),
+        "search_eligible_peptides": psm_results["Sequence"].nunique(),
         "mapped_peptides_before_fdr": psm_results.loc[target, "Sequence"].nunique(),
-        "accepted_peptides_after_fdr": psm_results.loc[accepted, "Sequence"].nunique(),
+        "peptides_with_accepted_psms": psm_results.loc[accepted, "Sequence"].nunique(),
     }
     return pd.DataFrame(
         [(metric, int(count), q_cutoff) for metric, count in counts.items()],

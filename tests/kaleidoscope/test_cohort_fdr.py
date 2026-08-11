@@ -25,6 +25,7 @@ from kaleidoscope.competition import (
     statistical_control_contract,
 )
 from kaleidoscope.result_io import RUN_CONTRACT_KEY, read_parquet_contract, write_parquet
+from kaleidoscope.run_contract import RUN_CSV_FILES, RUN_PARQUET_FILES, RUN_RESULT_FILES, artifact_identity
 
 Q_CUTOFF = 0.01
 
@@ -136,12 +137,24 @@ def _write_run(
 ) -> Path:
     run_dir = root / (directory or sample)
     run_dir.mkdir(parents=True, exist_ok=True)
-    write_parquet(
-        _psm_results(sample, seed) if table is None else table,
-        run_dir / "psm_results.parquet",
-        metadata_key=RUN_CONTRACT_KEY,
-        contract=contract or _run_contract(sample),
-    )
+    for filename in RUN_CSV_FILES:
+        (run_dir / filename).write_text("fixture\n")
+    completed_contract = {
+        **(contract or _run_contract(sample)),
+        "request_digest": "d" * 64,
+        "search_summary": {},
+        "execution": {},
+        "artifacts": sorted(RUN_RESULT_FILES),
+        "csv_artifacts": {filename: artifact_identity(run_dir / filename) for filename in RUN_CSV_FILES},
+    }
+    psm_results = _psm_results(sample, seed) if table is None else table
+    for filename in RUN_PARQUET_FILES:
+        write_parquet(
+            psm_results if filename == "psm_results.parquet" else pd.DataFrame(),
+            run_dir / filename,
+            metadata_key=RUN_CONTRACT_KEY,
+            contract=completed_contract,
+        )
     return run_dir
 
 
@@ -293,12 +306,33 @@ def test_incomplete_score_population_is_rejected(tmp_path):
         calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
 
 
+def test_inconsistent_target_decoy_label_is_rejected(tmp_path):
+    inconsistent = _psm_results("sample_b", 1)
+    target_index = inconsistent.index[inconsistent["competition_state"].eq("target")][0]
+    inconsistent.loc[target_index, "Decoy"] = "D"
+    runs = [
+        _write_run(tmp_path, "sample_a", 0),
+        _write_run(tmp_path, "sample_b", 1, table=inconsistent),
+    ]
+
+    with pytest.raises(ValueError, match="target/decoy labels disagree"):
+        calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
+
+
 def test_directory_without_psm_results_is_rejected(tmp_path):
     empty = tmp_path / "empty"
     empty.mkdir()
     runs = [_write_run(tmp_path, "sample_a", 0), empty]
 
     with pytest.raises(ValueError, match=r"no psm_results\.parquet"):
+        calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
+
+
+def test_incomplete_run_artifact_inventory_is_rejected(tmp_path: Path) -> None:
+    runs = [_write_run(tmp_path, "sample_a", 0), _write_run(tmp_path, "sample_b", 1)]
+    (runs[1] / "category_summary.csv").unlink()
+
+    with pytest.raises(ValueError, match="unexpected artifacts"):
         calibrate_cohort(runs, q_cutoff=Q_CUTOFF)
 
 
@@ -399,6 +433,7 @@ def test_written_result_carries_the_cohort_contract(tmp_path, cohort):
     implementation = contract["cohort_implementation"]
     assert set(implementation["modules"]) == {
         "kaleidoscope.cohort_fdr",
+        "kaleidoscope.cohort_validation",
         "kaleidoscope.competition",
         "kaleidoscope.fdr",
         "kaleidoscope.result_io",
@@ -407,10 +442,11 @@ def test_written_result_carries_the_cohort_contract(tmp_path, cohort):
     for sample, run_dir in zip(("sample_a", "sample_b"), cohort, strict=True):
         path = run_dir / "psm_results.parquet"
         result_identity = contract["run_results"][sample]
+        source_contract = read_parquet_contract(path, metadata_key=RUN_CONTRACT_KEY)
         assert result_identity == {
             "path": str(path.resolve()),
             "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
-            "run_contract_sha256": canonical_json_digest(_run_contract(sample)),
+            "run_contract_sha256": canonical_json_digest(source_contract),
         }
     summary_path = out / COHORT_SUMMARY_FILE
     assert contract["csv_artifacts"] == {

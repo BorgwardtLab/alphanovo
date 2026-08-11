@@ -37,7 +37,6 @@ def make_df(seed: int = 0) -> pd.DataFrame:
         *[("intronic", "T", float(score)) for score in noncoding],
     ]
     table = pd.DataFrame(rows, columns=["Annotation", "Decoy", "Score"])
-    table["UniqueGenome"] = "All"
     table["Sequence"] = "P" * 10
     return table
 
@@ -56,9 +55,8 @@ def test_valid_group_adds_positive_q_and_diagnostics():
         "calibration_target_decoy_auc",
         "calibration_length_stratum",
     } <= set(result.columns)
-    # Q is defined over target rows, so only they are calibrated. The 200 CDS decoy rows are the
-    # null reference and now carry Q=NA with `q_defined_over_targets_only`; before that change all
-    # 700 rows in this fixture were marked calibration_valid.
+    # Q is defined over target rows. The 200 CDS decoy rows are target-only null references, so
+    # they carry Q=NA with `q_defined_over_targets_only`.
     targets = result.loc[result["Decoy"].eq("T")]
     decoys = result.loc[result["Decoy"].eq("D")]
     assert targets["calibration_valid"].all()
@@ -91,7 +89,6 @@ def test_sparse_group_with_its_own_decoy_distribution_fails_closed_without_borro
             "Annotation": "CDS",
             "Decoy": ["T"] * 40 + ["D"] * 120,
             "Score": np.r_[rng.normal(1.8, 0.08, 40), rng.normal(1.5, 0.08, 120)],
-            "UniqueGenome": "All",
             "Sequence": "P" * 9,
         }
     )

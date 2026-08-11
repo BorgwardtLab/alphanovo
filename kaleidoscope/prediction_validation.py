@@ -12,12 +12,12 @@ import h5py
 import numpy as np
 import pandas as pd
 
+from alphanovo.utils.mass_equivalent import normalize_il
 from alphanovo.utils.prediction_provenance import (
     PREDICTION_PROVENANCE_SCHEMA,
     canonical_json_digest,
     prediction_provenance_path,
 )
-from kaleidoscope.search import normalize_il
 
 _HDF_SPEC_IDX = "library/precursor_df/spec_idx"
 _SUPPORTED_SEQUENCE = re.compile(r"[ACDEFGHIKMNPQRSTVWY]+")

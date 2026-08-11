@@ -20,7 +20,7 @@ class OrfLocus:
     strand: str
     frame: int
     chrom_len: int
-    coord_map: SupportsRefLookup
+    coord_map: SupportsRefLookup | None
     is_decoy: bool = False
     genomic_strand: str | None = None
     local_frame: int | None = None
@@ -37,6 +37,7 @@ class OrfLocus:
         return [self.chrom_len - 1 - position for position in positions]
 
     def resolve(self, aa_start: int, aa_len: int) -> list[RefPos]:
+        assert self.coord_map is not None, "AIRR ORFs have no reference-coordinate axis"
         return [self.coord_map.personalized_to_ref(position) for position in self.axis_positions(aa_start, aa_len)]
 
 

@@ -50,6 +50,7 @@ from kaleidoscope.run_contract import (
     RUN_CSV_FILES,
     RUN_PARQUET_FILES,
     RUN_RESULT_FILES,
+    artifact_identity,
     build_search_request,
     content_file_identity,
 )
@@ -326,7 +327,7 @@ def _complete_mapping_outputs(
         origin = str(values.get("primary_origin", "CDS"))
         calibration_valid = values.get("calibration_valid", True)
         valid_for_cast = bool(calibration_valid) if pd.notna(calibration_valid) else True
-        has_target = state in {"target", "target_decoy_collision", "cross_pool_target"}
+        has_target = state in {"target", "target_decoy_collision"}
         has_decoy = state in {"decoy", "target_decoy_collision", "cross_pool_decoy"}
         pool = "airr" if origin == "IG" else "genomic"
         rows.append(
@@ -454,16 +455,9 @@ def _fixture_airr_null(
     *,
     airr_assayed: bool,
 ) -> tuple[pd.DataFrame, dict[str, object]]:
-    columns = ["sample", "null_replicate", "spec_idx", "Sequence", "Score"]
-    dtypes = {
-        "sample": "string",
-        "null_replicate": "int64",
-        "spec_idx": "int64",
-        "Sequence": "string",
-        "Score": "float64",
-    }
+    columns = list(AIRR_NULL_SCORE_DTYPES)
     if not airr_assayed:
-        empty = pd.DataFrame({column: pd.Series(dtype=dtypes[column]) for column in columns})
+        empty = pd.DataFrame({column: pd.Series(dtype=dtype) for column, dtype in AIRR_NULL_SCORE_DTYPES.items()})
         return empty, {"genomic": {}, "airr": None, "airr_input_selection": None, "airr_null": None}
 
     airr_targets = results.loc[results["competition_state"].eq("target") & results["calibration_pool"].eq("airr")]
@@ -489,7 +483,7 @@ def _fixture_airr_null(
                 "Score": float(representative["Score"]),
             }
         )
-    null_scores = pd.DataFrame(rows, columns=columns).astype(dtypes)
+    null_scores = pd.DataFrame(rows, columns=columns).astype(AIRR_NULL_SCORE_DTYPES)
     observed_matches = {
         int(length): int(count) for length, count in null_scores["Sequence"].str.len().value_counts().items()
     }
@@ -585,7 +579,7 @@ def _write_run_contract(
         results = cast_psm_result_schema(results)
     summary_rows = [
         ("accepted_psms_after_fdr", int(results["accepted"].sum()), q_cutoff),
-        ("length_valid_psms", len(results), q_cutoff),
+        ("search_eligible_psms", len(results), q_cutoff),
         ("bag_min_seed", 3, q_cutoff),
     ]
     if isinstance(null_summary, dict):
@@ -597,7 +591,7 @@ def _write_run_contract(
         index=False,
     )
     accepted_peptides = results.loc[results["accepted"], "Sequence"].drop_duplicates()
-    pd.DataFrame({"peptide": accepted_peptides, "accepted": True}).to_csv(
+    pd.DataFrame({"peptide": accepted_peptides, "has_accepted_psm": True}).to_csv(
         sample_root / "peptide_candidates.csv",
         index=False,
     )
@@ -645,13 +639,7 @@ def _write_run_contract(
         ),
         "artifacts": sorted(RUN_RESULT_FILES),
         "execution": execution,
-        "csv_artifacts": {
-            filename: {
-                "sha256": hashlib.sha256((sample_root / filename).read_bytes()).hexdigest(),
-                "size": (sample_root / filename).stat().st_size,
-            }
-            for filename in RUN_CSV_FILES
-        },
+        "csv_artifacts": {filename: artifact_identity(sample_root / filename) for filename in RUN_CSV_FILES},
     }
     for filename, table in {
         "psm_results.parquet": results,
@@ -691,10 +679,7 @@ def _refresh_output_identity(sample_root: Path, filename: str) -> None:
         artifact = sample_root / filename
 
         def update(contract):
-            contract["csv_artifacts"][filename] = {
-                "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
-                "size": artifact.stat().st_size,
-            }
+            contract["csv_artifacts"][filename] = artifact_identity(artifact)
 
         _rewrite_run_contract(sample_root, update)
         return
@@ -1829,7 +1814,7 @@ def test_rejects_fractional_required_mapping_count(tmp_path: Path) -> None:
     pd.DataFrame(
         [
             ("accepted_psms_after_fdr", 0, 0.01),
-            ("length_valid_psms", 0, 0.01),
+            ("search_eligible_psms", 0, 0.01),
             ("bag_min_seed", 3.5, 0.01),
         ],
         columns=["metric", "count", "q_cutoff"],

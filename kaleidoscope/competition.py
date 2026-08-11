@@ -25,8 +25,6 @@ throughout; the word survives only because ``competition_state`` and its five
 values are a published column.
 """
 
-import hashlib
-import json
 from collections.abc import Collection, Mapping
 from functools import lru_cache
 from itertools import compress
@@ -36,6 +34,7 @@ import numpy as np
 import pandas as pd
 from pandas.api.types import infer_dtype
 
+from alphanovo.utils.prediction_provenance import canonical_json_digest
 from kaleidoscope.annotate import collapse_priority, ordered_origins_json
 from kaleidoscope.fdr import (
     CALIBRATION_ALPHA,
@@ -281,17 +280,14 @@ def _ordered_json(values: frozenset[object]) -> str:
     return ordered_origins_json(values)
 
 
-def _candidate_set_id(members: Collection[tuple[str, str, str, str]]) -> str:
+def _candidate_set_id(members: set[tuple[str, str, str, str, str]]) -> str:
     """Hash the distinct candidate identities backing one spectrum.
 
     Spectra with the same candidate set need the same id so audits can group them
     without rebuilding membership from the search output.
     """
-    assert not isinstance(members, str), "members must be candidate identity tuples"
-    ordered = sorted(set(members))
-    assert len(ordered) <= len(members), "deduplication cannot invent candidates"
-    payload = json.dumps(ordered, separators=(",", ":"))
-    return hashlib.sha256(payload.encode()).hexdigest()
+    assert isinstance(members, set), "candidate identities are already deduplicated"
+    return canonical_json_digest(sorted(members))
 
 
 def _as_text(values: np.ndarray, listed: list[object]) -> list[str]:
@@ -334,6 +330,7 @@ class _CandidateColumns(NamedTuple):
     member_kind: list[str]
     member_pool: list[str]
     member_category: list[str]
+    member_allele_path: list[str]
 
 
 def _candidate_columns(psms: pd.DataFrame, compatible: pd.DataFrame) -> _CandidateColumns:
@@ -359,8 +356,10 @@ def _candidate_columns(psms: pd.DataFrame, compatible: pd.DataFrame) -> _Candida
     ordered_airr = airr[order].tolist()
     ordered_category = compatible["category"].to_numpy(dtype=object)[order]
     ordered_resolved = raw_resolved[order]
+    ordered_allele_path = compatible["allele_path"].to_numpy(dtype=object)[order]
     category = ordered_category.tolist()
     resolved = ordered_resolved.tolist()
+    allele_path = ordered_allele_path.tolist()
     return _CandidateColumns(
         starts=(stops - counts).tolist(),
         stops=stops.tolist(),
@@ -379,6 +378,7 @@ def _candidate_columns(psms: pd.DataFrame, compatible: pd.DataFrame) -> _Candida
         member_kind=[_MEMBER_KINDS[flag] for flag in ordered_decoy],
         member_pool=[_MEMBER_POOLS[flag] for flag in ordered_airr],
         member_category=_as_text(ordered_category, category),
+        member_allele_path=_as_text(ordered_allele_path, allele_path),
     )
 
 
@@ -486,7 +486,7 @@ def compatible_realizations(psms: pd.DataFrame, realizations: pd.DataFrame) -> p
 class _GroupEvidence(NamedTuple):
     """One spectrum's candidate aggregates, derived without constructing a pandas object."""
 
-    members: set[tuple[str, str, str, str]]
+    members: set[tuple[str, str, str, str, str]]
     target_categories: frozenset[object]
     decoy_categories: frozenset[object]
     precursor_categories: frozenset[object]
@@ -520,6 +520,7 @@ def _group_evidence(columns: _CandidateColumns, start: int, stop: int) -> _Group
                 columns.member_kind[start:stop],
                 columns.member_pool[start:stop],
                 columns.member_category[start:stop],
+                columns.member_allele_path[start:stop],
                 strict=True,
             )
         ),
@@ -563,20 +564,21 @@ def _competition_row(psm_fields: dict[str, object], evidence: _GroupEvidence) ->
     Prediction fields come first so the competition columns extend the prediction
     schema in a stable order instead of displacing part of it.
     """
-    assert "spec_idx" in psm_fields, "a competition row is keyed by its spectrum"
     state = _competition_state(evidence)
     assert state in COMPETITION_STATES, "the state machine must only emit published states"
     pool: object = pd.NA
     label: object = pd.NA
     annotation: object = pd.NA
+    primary_origin: object = collapse_priority(evidence.target_categories) if evidence.has_target else pd.NA
+    decoy_primary_origin: object = collapse_priority(evidence.decoy_categories) if evidence.has_decoy else pd.NA
     if state == "target":
         pool = "genomic" if "CDS" in evidence.target_categories or not evidence.target_airr else "airr"
         label = "T"
-        annotation = collapse_priority(evidence.target_categories)
+        annotation = primary_origin
     elif state == "decoy":
         pool = "airr" if evidence.decoy_airr else "genomic"
         label = "D"
-        annotation = collapse_priority(evidence.decoy_categories)
+        annotation = decoy_primary_origin
     return {
         **psm_fields,
         "candidate_set_id": _candidate_set_id(evidence.members),
@@ -596,8 +598,8 @@ def _competition_row(psm_fields: dict[str, object], evidence: _GroupEvidence) ->
         "decoy_origins": _ordered_json(evidence.decoy_categories),
         "precursor_origins": _ordered_json(evidence.precursor_categories),
         "fragment_unresolved_origins": _ordered_json(evidence.fragment_categories),
-        "primary_origin": collapse_priority(evidence.target_categories) if evidence.has_target else pd.NA,
-        "decoy_primary_origin": collapse_priority(evidence.decoy_categories) if evidence.has_decoy else pd.NA,
+        "primary_origin": primary_origin,
+        "decoy_primary_origin": decoy_primary_origin,
     }
 
 
@@ -686,13 +688,10 @@ def statistical_control_contract(
     if not isinstance(score_population_complete, bool):
         raise TypeError("score_population_complete must be boolean")
     return {
-        # The unit names two of the three screens that decide which predictions are searched:
-        # residue alphabet and length bounds. ``_screen_sequences`` (cli.py) also drops
-        # low-complexity sequences, and it is that third survivor count which ``deliverables.py``
-        # publishes as ``length_valid_psms``. The string is compared for equality against the
-        # contract stored in every published run manifest, so correcting it in place would
-        # invalidate those runs; the fix belongs in the metric's name.
-        "unit": "one rank-zero, supported-residue, length-valid AlphaNovo prediction per spec_idx",
+        "unit": (
+            "one rank-zero AlphaNovo prediction per spec_idx that passed supported-residue, "
+            "length, and composition-complexity screens"
+        ),
         "candidate": "one composite unresolved realization set",
         "reported_score": "raw AlphaNovo score",
         "calibration_score": "raw AlphaNovo score",
@@ -817,7 +816,8 @@ def calibrate_competition_table(  # noqa: C901
         raise ValueError(f"airr_null_replicates must be zero or the fixed policy count of {AIRR_NULL_REPLICATES}")
     if airr_null_replicates == 0 and airr_null_scores is not None and not airr_null_scores.empty:
         raise ValueError("AIRR null scores require the fixed null replicate count")
-    result = competitions.copy().reset_index(drop=True)
+    result = competitions.copy()
+    result.reset_index(drop=True, inplace=True)
     # ``fdr_score`` is the score column the FDR stage ranks on. It is ``Score`` -- the raw de novo
     # score -- copied verbatim, in every row of every published run; there is no transform and never
     # has been. Two names for one number survive because ``ecdf_fdr`` and ``empirical_replicate_fdr``
@@ -849,20 +849,19 @@ def calibrate_competition_table(  # noqa: C901
     # A no-call row was never stratified, so it has no length stratum to name. pd.NA rather than
     # the row's own length: the column records which lengths were merged to calibrate the row, and
     # for a row that was never calibrated that set is empty, not a singleton.
-    result = result.assign(**_UNCALIBRATED_DEFAULTS)
+    result[list(_UNCALIBRATED_DEFAULTS)] = list(_UNCALIBRATED_DEFAULTS.values())
     if not score_population_complete:
         result["calibration_reason"] = "score_population_incomplete"
         result["accepted"] = False
         return result
 
     diagnostic_columns = list(CALIBRATION_RESULT_COLUMNS)
+    calibration_input_columns = ["Sequence", "fdr_score", "Annotation", "Decoy"]
     eligible = result["competition_state"].isin(("target", "decoy"))
     genomic_index = result.index[eligible & result["calibration_pool"].eq("genomic")]
     if len(genomic_index):
-        genomic_input = result.loc[genomic_index].assign(
-            Score=result.loc[genomic_index, "fdr_score"],
-            _competition_index=genomic_index,
-        )
+        genomic_input = result.loc[genomic_index, calibration_input_columns].rename(columns={"fdr_score": "Score"})
+        genomic_input["_competition_index"] = genomic_index
         genomic = ecdf_fdr(
             genomic_input,
             seq_col="Sequence",
@@ -885,10 +884,8 @@ def calibrate_competition_table(  # noqa: C901
                 result.loc[length_index, "calibration_n_targets"] = len(length_index)
                 result.loc[length_index, "calibration_reason"] = "airr_null_unavailable"
         else:
-            airr_input = result.loc[airr_index].assign(
-                Score=result.loc[airr_index, "fdr_score"],
-                _competition_index=airr_index,
-            )
+            airr_input = result.loc[airr_index, calibration_input_columns].rename(columns={"fdr_score": "Score"})
+            airr_input["_competition_index"] = airr_index
             airr = empirical_replicate_fdr(
                 airr_input,
                 airr_null_scores,

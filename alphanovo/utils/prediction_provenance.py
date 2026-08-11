@@ -193,9 +193,11 @@ def _replace_prediction_pair(
         fcntl.flock(directory_descriptor, fcntl.LOCK_EX)
         if prediction_csv.is_symlink() or provenance_path.is_symlink():
             raise ValueError("prediction CSV publication destinations must not be symbolic links")
-        provenance_path.unlink(missing_ok=True)
+        if prediction_csv.exists() or provenance_path.exists():
+            raise FileExistsError(f"immutable prediction artifact already exists: {prediction_csv}")
         os.replace(csv_temporary, prediction_csv)
         os.replace(json_temporary, provenance_path)
+        os.fsync(directory_descriptor)
     finally:
         os.close(directory_descriptor)
 
@@ -208,7 +210,7 @@ def publish_prediction_csv(
     index: bool = False,
     before_commit: Callable[[], None] | None = None,
 ) -> Path:
-    """Publish a CSV and matching provenance without exposing a mismatched pair.
+    """Publish a new CSV and provenance pair that readers certify together.
 
     Parameters
     ----------
@@ -222,6 +224,8 @@ def publish_prediction_csv(
         Whether to serialize the DataFrame index.
     before_commit : collections.abc.Callable, optional
         Validation invoked after staging and immediately before pair replacement.
+
+        The callback runs while both final paths are still absent.
 
     Returns
     -------
