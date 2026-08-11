@@ -40,8 +40,8 @@ LEAF_GAP = 0.034
 
 # Without this the reader cannot tell 41,355 is what survived, not what was searched.
 FUNNEL = (
-    "869,600 de novo predictions  \u2192  332,133 at score \u2265 0.9  \u2192<br>"
-    "90,026 novel library entries (+42,439 reference)  \u2192  41,355 accepted at 1% FDR"
+    "869,600 predictions  \u2192  332,133 at score \u2265 0.9  \u2192  "
+    "90,026 novel library entries  \u2192  41,355 accepted at 1% FDR"
 )
 
 
@@ -67,7 +67,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
     plotly.graph_objects.Figure
         The Sankey figure; export with ``write_image``.
     """
-    labels = [f"{total:,} accepted<br>peptides"]
+    labels = [f"{total:,}<br>peptides"]
     colours = [TOTAL_COLOR]
     xs = [0.001]
     ys = [0.5]
@@ -102,7 +102,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         group_index = len(labels)
         labels.append(f"{group_label}<br>{group_total:,}")
         colours.append(group_hex)
-        xs.append(0.5)
+        xs.append(0.34)
         ys.append(min(0.999, max(0.001, top + band / 2)))
         sources.append(0)
         targets.append(group_index)
@@ -147,7 +147,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
     )
     figure.update_layout(
         font={"family": "DejaVu Sans, Arial", "size": 10, "color": "#111111"},
-        margin={"l": 6, "r": 10, "t": 54, "b": 6},
+        margin={"l": 6, "r": 10, "t": 38, "b": 6},
         paper_bgcolor="white",
         height=height,
     )
@@ -156,7 +156,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         xref="paper",
         yref="paper",
         x=0,
-        y=1.16,
+        y=1.12,
         showarrow=False,
         align="left",
         font={"size": 8.5, "color": "#333333"},

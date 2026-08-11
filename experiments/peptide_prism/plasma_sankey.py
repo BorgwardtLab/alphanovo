@@ -323,10 +323,10 @@ GROUPS: list[tuple[str, str, list[tuple[str, str, str]]]] = [
         "CDS",
         "#9aa7b1",
         [
-            ("SwissProt reference", "CDS/shared_reference", "#9aa7b1"),
-            ("genome CDS,\nnot in SwissProt", "dark/CDS", "#c3ccd3"),
-            ("variant, public", "CDS_variant/public", "#228833"),
-            ("variant, private", "CDS_variant/private", "#66CCAA"),
+            ("SwissProt", "CDS/shared_reference", "#9aa7b1"),
+            ("not in SwissProt", "dark/CDS", "#c3ccd3"),
+            ("variant public", "CDS_variant/public", "#228833"),
+            ("variant private", "CDS_variant/private", "#66CCAA"),
         ],
     ),
     (
