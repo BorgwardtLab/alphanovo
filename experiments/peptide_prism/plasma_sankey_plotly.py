@@ -35,6 +35,11 @@ app = typer.Typer(add_completion=False)
 # label carries the exact number.
 MIN_LINK_WIDTH = 14.0
 
+# Vertical breathing room, as a fraction of the figure. Leaf labels sit at the right edge
+# with nothing beyond them, so they can afford real separation; groups get more still.
+GROUP_GAP = 0.05
+LEAF_GAP = 0.018
+
 # Funnel above the source node. Everything the Sankey shows is downstream of these steps,
 # and without them a reader cannot tell that 41,355 is what survived rather than what was
 # searched. Counts are for the lab_cohort_holdout run.
@@ -92,8 +97,10 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
 
     widths = [sum(width_of(n) for _, n, _ in kids) for _, _, kids in groups]
     drawn = sum(widths)
-    gap = 0.03
-    usable = 1.0 - gap * (len(groups) - 1)
+    # Siblings need their own gap, not just the groups: four CDS children stacked flush
+    # put four labels against each other. Reserve the gaps first so the bands still fit.
+    leaf_gaps = sum(max(0, len(kids) - 1) for _, _, kids in groups if len(kids) > 1)
+    usable = 1.0 - GROUP_GAP * (len(groups) - 1) - LEAF_GAP * leaf_gaps
     top = 0.0
 
     for (group_label, group_hex, children), width in zip(groups, widths, strict=True):
@@ -113,7 +120,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
 
         # A single child repeating its parent adds a column of duplicated labels.
         if len(children) == 1 and children[0][0] == group_label:
-            top += band + gap
+            top += band + GROUP_GAP
             continue
         child_top = top
         for child_label, count, child_hex in children:
@@ -127,8 +134,8 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
             targets.append(len(labels) - 1)
             values.append(child_width)
             link_colours.append(rgba(child_hex, 0.45))
-            child_top += child_band
-        top += band + gap
+            child_top += child_band + LEAF_GAP
+        top += band + LEAF_GAP * (len(children) - 1) + GROUP_GAP
 
     figure = go.Figure(
         go.Sankey(
