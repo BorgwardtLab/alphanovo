@@ -15,6 +15,7 @@ Pinning ``kaleido<1`` avoids the Chrome dependency and renders the same figure, 
 line is unmaintained, so prefer installing Chrome once.
 """
 
+import math
 import sys
 from pathlib import Path
 
@@ -29,36 +30,40 @@ from plasma_sankey import DATA_ROOT, TOTAL_COLOR, load_validated
 app = typer.Typer(add_completion=False)
 
 
-# Widths are sqrt(count) clamped into this range, so they are not proportional; the exact
-# count is on every label. The floor keeps a 4-peptide stratum thicker than its own text.
-# The ceiling applies only to childless groups: Unknown would otherwise spend a third of
-# the height saying one thing.
-MIN_LINK_WIDTH = 14.0
-MAX_TERMINAL_WIDTH = 48.0
+# Widths are log10(count + 1). Counts span 2 to 6,554, which no linear axis survives in a
+# 330 px panel, and sqrt still needed a floor and a ceiling to stay legible. The floor here
+# is a guard against a degenerate 1-peptide stratum, not a layout device: separation between
+# leaves comes from LEAF_GAP, so a band only has to be visible, not label-height.
+MIN_LINK_WIDTH = 0.30
 GROUP_GAP = 0.055
 LEAF_GAP = 0.034
 
+# Peptides PRISM could not place in the genome. Terminal, 65% of the total, and one number:
+# in the flow it dictated the scale everything else was drawn against, so it is stated in
+# the funnel instead and the Sankey covers the explained remainder.
+UNEXPLAINED = "Unknown"
+
 # Without this the reader cannot tell 41,355 is what survived, not what was searched.
 FUNNEL = (
-    "869,600 predictions  \u2192  332,133 at score \u2265 0.9  \u2192  "
-    "90,026 novel library entries  \u2192  41,355 accepted at 1% FDR"
+    "869,600 predictions  \u2192  332,133 at score \u2265 0.9  \u2192  90,026 novel library "
+    "entries  \u2192  41,355 accepted at 1% FDR,<br>of which 27,020 could not be placed in the "
+    "genome. The {explained:,} that could are shown below."
 )
 
 
 def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]], total: int, height: int):  # noqa: ANN201
     """Build a compact plotly Sankey of the peptide-origin split.
 
-    Link width uses ``sqrt(count)``, the convention already used for the dark-proteome
-    Sankey in ``dark_proteome.py``: at true scale a 2-peptide stratum beside a 27,020-peptide
-    one is thinner than a hairline. Node labels carry the exact counts, so the true numbers
-    are never inferred from a ribbon.
+    Link width is ``log10(count + 1)``: monotone, so a wider ribbon always means more
+    peptides, and it holds a 3,277-fold spread inside one panel. Widths are still not
+    proportional, so every node label carries its exact count.
 
     Parameters
     ----------
     groups : list[tuple[str, str, list[tuple[str, int, str]]]]
         ``(label, hex, [(child_label, count, hex), ...])`` from :func:`load_validated`.
     total : int
-        Accepted peptides, for the source node label.
+        Explained peptides, for the source node label.
     height : int
         Figure height in pixels.
 
@@ -67,7 +72,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
     plotly.graph_objects.Figure
         The Sankey figure; export with ``write_image``.
     """
-    labels = [f"{total:,}<br>peptides"]
+    labels = [f"{total:,}<br>explained"]
     colours = [TOTAL_COLOR]
     xs = [0.001]
     ys = [0.5]
@@ -80,23 +85,20 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         h = hex_colour.lstrip("#")
         return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
 
-    # Pinned, not `snap`: snap reorders rows and floats Unknown to the top.
+    # Pinned, not `snap`: snap reorders rows to reduce crossings and breaks the reading order.
     def width_of(count: int) -> float:
-        return max(count**0.5, MIN_LINK_WIDTH)
+        return max(math.log10(count + 1), MIN_LINK_WIDTH)
 
-    def group_width(kids: list[tuple[str, int, str]], label: str) -> float:
-        total_width = sum(width_of(n) for _, n, _ in kids)
-        terminal = len(kids) == 1 and kids[0][0] == label
-        return min(total_width, MAX_TERMINAL_WIDTH) if terminal else total_width
-
-    widths = [group_width(kids, label) for label, _, kids in groups]
+    widths = [sum(width_of(n) for _, n, _ in kids) for _, _, kids in groups]
     drawn = sum(widths)
     # Reserve the gaps before sizing bands, or they overflow.
     leaf_gaps = sum(max(0, len(kids) - 1) for _, _, kids in groups if len(kids) > 1)
     usable = 1.0 - GROUP_GAP * (len(groups) - 1) - LEAF_GAP * leaf_gaps
     top = 0.0
 
-    for (group_label, group_hex, children), width in zip(groups, widths, strict=True):
+    last = len(groups) - 1
+    for index, ((group_label, group_hex, children), width) in enumerate(zip(groups, widths, strict=True)):
+        gap_after = GROUP_GAP if index < last else 0.0
         group_total = sum(n for _, n, _ in children)
         band = usable * width / drawn
         group_index = len(labels)
@@ -112,7 +114,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
 
         # A single child repeating its parent adds a column of duplicated labels.
         if len(children) == 1 and children[0][0] == group_label:
-            top += band + GROUP_GAP
+            top += band + gap_after
             continue
         child_top = top
         for child_label, count, child_hex in children:
@@ -127,7 +129,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
             values.append(child_width)
             link_colours.append(rgba(child_hex, 0.45))
             child_top += child_band + LEAF_GAP
-        top += band + LEAF_GAP * (len(children) - 1) + GROUP_GAP
+        top += band + LEAF_GAP * (len(children) - 1) + gap_after
 
     figure = go.Figure(
         go.Sankey(
@@ -147,12 +149,12 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
     )
     figure.update_layout(
         font={"family": "DejaVu Sans, Arial", "size": 10, "color": "#111111"},
-        margin={"l": 6, "r": 10, "t": 38, "b": 6},
+        margin={"l": 6, "r": 10, "t": 44, "b": 12},
         paper_bgcolor="white",
         height=height,
     )
     figure.add_annotation(
-        text=FUNNEL,
+        text=FUNNEL.format(explained=total),
         xref="paper",
         yref="paper",
         x=0,
@@ -177,10 +179,13 @@ def render(
     ``uv run --with plotly --with kaleido python experiments/peptide_prism/plasma_sankey.py render-plotly``
     """
     groups, total = load_validated(data_root)
+    groups = [g for g in groups if g[0] != UNEXPLAINED]
+    explained = sum(n for _, _, kids in groups for _, n, _ in kids)
+    logger.info("{:,} explained of {:,} accepted; {} omitted from the flow", explained, total, UNEXPLAINED)
     out_dir = out_dir or data_root / "panels"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    figure = build_plotly_sankey(groups, total, height)
+    figure = build_plotly_sankey(groups, explained, height)
     stem = out_dir / "plasma_sankey_plotly"
     for suffix in (".pdf", ".svg"):
         figure.write_image(str(stem.with_suffix(suffix)), width=width, height=height)
