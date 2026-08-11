@@ -1,172 +1,182 @@
-# Building the genomes for the Peptide-PRISM proteogenomic search
+# Build inputs for the Peptide-PRISM comparison
 
-How the reference genome index and the personalized variant call sets used by this
-pipeline were built: the choices we made, where every artifact lives, and the exact
-commands to reproduce each one. This is the *genome construction* record; the
-downstream search, FDR, and figure decisions live in
-[`METHODS_DECISIONS.md`](./METHODS_DECISIONS.md).
+This directory records how the Peptide-PRISM reference index and personalized variant files were
+built. It is a reproducibility record for the legacy comparison. The current proteogenomic mapper
+is [Kaleidoscope](../kaleidoscope/README.md), which reads FASTA, GTF, and VCF files directly.
 
-Peptide-PRISM does not search a peptide database — it searches the **genome** in six
-reading frames and projects hits back through the Ensembl annotation. So there are two
-kinds of "genome" to build:
+Peptide-PRISM searches a genome in all six reading frames rather than searching a fixed peptide
+database. Each run needs:
 
-1. one **reference genome index** (`h.ens110`), shared by every run, and
-2. one **personalized variant set** per sample/cohort, supplied to PRISM via `-var`, which
-   overlays that sample's SNVs/indels onto the reference during the search.
+1. one shared reference genome and annotation index, named `h.ens110`; and
+2. optionally, one personalized VCF file whose variants are applied to that reference.
 
-## What gets built
+VCF is the standard text format for sequence variants. WES means whole-exome sequencing and WGS
+means whole-genome sequencing.
 
-| Artifact | Purpose | Script | Output path |
-| --- | --- | --- | --- |
-| `h.ens110` GEDI index | reference 6-frame genome + Ensembl annotation | `index_genome.sh` | `$PRISM_GENOME_DIR` (default `/fs/pool/pool-hartout/alphanovo/tools/genome/`) + `~/.gedi/genomic/h.ens110.oml` |
-| A375 WES variant set | coding-only A375 personalization | `normalize_vcf.sh` | `<out>.vcf` (caller-chosen, under `figure_data`) |
-| A375 WGS variant set | genome-wide A375 personalization | `normalize_wgs_vcf.sh` | `<out>.vcf` (caller-chosen, under `figure_data`) |
-| Plasma P1044 WGS sets | per-donor personalization (paired cohort) | `normalize_plasma_wgs.sbatch` | `…/figure_data/peptide_prism/plasma_lab_wgs/sNN.normalized.vcf` |
+## Outputs
 
-All build outputs are large and live in **scratch / ignored `figure_data`** areas, never
-in the repo and never written into the read-only `pool-mann-projects` inputs.
+| Output | Why it exists | Script | Location |
+|---|---|---|---|
+| `h.ens110` GEDI index | Shared GRCh38 sequence and Ensembl annotation | `index_genome.sh` | `$PRISM_GENOME_DIR` and `~/.gedi/genomic/h.ens110.oml` |
+| A375 WES variants | Coding-focused A375 personalization | `normalize_vcf.sh` | Caller-chosen `*.vcf` under `figure_data` |
+| A375 WGS variants | Genome-wide A375 personalization | `normalize_wgs_vcf.sh` | Caller-chosen `*.vcf` under `figure_data` |
+| Plasma P1044 WGS variants | One personalized file per donor | `normalize_plasma_wgs.sbatch` | `…/figure_data/peptide_prism/plasma_lab_wgs/sNN.normalized.vcf` |
 
-## Prerequisites
+The generated index and VCF files are large. They live in shared scratch or ignored `figure_data`
+directories, not in Git. The normalization scripts never write into the read-only source-data
+directories.
 
-- **GEDI / Peptide-PRISM** built from source at `/fs/pool/pool-hartout/alphanovo/tools/bin`
-  (`gedi` launcher + `gedi.jar`). The index and search both go through this launcher.
-- **bcftools 1.23** and **samtools 1.23** for VCF normalization (login node, or as SLURM
-  modules — the normalize scripts `module load` them when not already on `PATH`).
-- **aws CLI** for the DepMap download only: `/fs/pool/pool-hartout/.software/v2/2.18.3/bin/aws`,
-  with `AWS_REGION=us-east-1`.
-- Compute nodes have **no internet**: the index download and the DepMap pull must run on a
-  **login node**.
+## Required software
 
----
+- GEDI and Peptide-PRISM built at `/fs/pool/pool-hartout/alphanovo/tools/bin`. Both indexing and
+  searching use the `gedi` launcher in that directory.
+- `bcftools` 1.23 and `samtools` 1.23. The normalization scripts load the matching cluster modules
+  when the commands are not already on `PATH`.
+- The AWS CLI for the one DepMap download:
+  `/fs/pool/pool-hartout/.software/v2/2.18.3/bin/aws`.
 
-## 1. Reference genome index `h.ens110`
+Run the one-time Ensembl and DepMap downloads from a login node.
 
-**Decision — Ensembl release 110, GRCh38.p14 primary assembly.** Ensembl (not UCSC/GENCODE)
-because PRISM's annotation model and the `feat/dna_mapping` mapper both key off Ensembl
-contig names (`1`, `MT`), and pinning a single release makes every personalized run and the
-parallel mapper directly comparable. The named index is `h.ens110`.
+## 1. Build the shared reference index
 
-**Decision — genome-only index, no aligner indices.** `index_genome.sh` passes
-`-nostar -nobowtie -nokallisto`: PRISM needs the genome sequence + annotation OML, not the
-read-aligner indices GEDI can also build, so we skip them (faster, far less disk).
+The index uses Ensembl release 110 and the GRCh38.p14 primary assembly. Ensembl chromosome names,
+such as `1` and `MT`, match the names used by PRISM and by this repository's coordinate mapper.
+Pinning one release keeps every personalized search on the same coordinates.
 
-**Paths**
-- Index + reference FASTA: `$PRISM_GENOME_DIR` (default `/fs/pool/pool-hartout/alphanovo/tools/genome/`).
-  The primary-assembly FASTA GEDI downloads is `homo_sapiens.110.fasta` — this is the
-  `-f`/`REF` FASTA every normalize script left-aligns against.
-- Index registry entry: `~/.gedi/genomic/h.ens110.oml` (this is what `gedi -e Prism -g h.ens110` resolves).
+`index_genome.sh` passes `-nostar -nobowtie -nokallisto`. PRISM needs the genome sequence and
+annotation, but not the read-alignment indexes that GEDI can also build. Skipping those indexes
+saves time and disk space.
 
-**Reproduce** (login node, one time; downloads genome + annotation from Ensembl):
+The default locations are:
+
+- index and reference FASTA: `/fs/pool/pool-hartout/alphanovo/tools/genome/`;
+- reference FASTA: `homo_sapiens.110.fasta`; and
+- GEDI registry entry: `~/.gedi/genomic/h.ens110.oml`.
+
+The registry entry is what `gedi -e Prism -g h.ens110` resolves.
+
+Build the index once on a login node:
+
 ```bash
 ./index_genome.sh
-# or with a different output dir:
+```
+
+To use another output directory:
+
+```bash
 PRISM_GENOME_DIR=/path/to/genome ./index_genome.sh
 ```
 
----
+## 2. Normalize every personalized VCF the same way
 
-## Shared normalization decisions
+The following rules make each variant file compatible with the reference index:
 
-Every personalized set is normalized for PRISM `-var` the same way, with these constraints:
+- Keep the `.vcf` extension. PRISM chooses its parser from the extension; naming this file `.var`
+  sends valid VCF records to the wrong parser.
+- Split records that contain several alternate alleles with `bcftools norm -m-`.
+- Left-align insertions and deletions against `homo_sapiens.110.fasta`. Left alignment gives the
+  same repeated sequence change one consistent coordinate.
+- Exclude records whose reference allele disagrees with the Ensembl FASTA. The scripts use
+  `bcftools norm -c x` so one incompatible scaffold does not stop the entire build.
+- Use Ensembl chromosome names such as `1` and `MT`. A source that uses UCSC names such as `chr1`
+  and `chrM` must be renamed first.
+- Reject malformed body rows with fewer than the eight required VCF columns. This guards against a
+  rare `bcftools norm` output observed on chromosome X that crashes PRISM's parser.
 
-- **`.vcf` extension is mandatory.** PRISM's `-var` dispatches on extension; a `.var` file is
-  sent to a parser that throws on VCF lines. Keep the output named `*.vcf`.
-- **Decompose + left-align:** `bcftools norm -m-` splits multiallelic sites; left-alignment is
-  against the Ensembl-110 primary FASTA so indel representation matches the index.
-- **Drop REF-mismatch records** with `bcftools norm -c x` (exclude) rather than failing the
-  whole file, so patch-scaffold or assembly-discordant records are skipped cleanly. QC the
-  `Read N variants!` line in the PRISM log at run time.
-- **Contig naming must be Ensembl-style** (`1`, `MT`). Sources already in Ensembl style
-  (MoCaSeq WES/WGS) need no renaming; the UCSC-style DepMap WGS does (see §3).
-- **Malformed-record guard:** `bcftools norm` can rarely emit a `<8`-column body line
-  (observed on chrX) that crashes PRISM's `-var` parser; the plasma script filters with
-  `awk -F'\t' '/^#/ || NF >= 8'`.
+At search time, check PRISM's `Read N variants!` log line. It confirms how many records PRISM
+actually accepted.
 
----
+## 3. A375 WES variants
 
-## 2. A375 WES variant set (coding-only personalization)
+Source, read only:
 
-**Source** — MoCaSeq tumour-only Mutect2 call set already on the cluster:
-`/fs/pool/pool-mann-projects/MaxZ/WES/A375/results/Mutect2/A375.Tumor.Mutect2.vcf` (read-only).
+```text
+/fs/pool/pool-mann-projects/MaxZ/WES/A375/results/Mutect2/A375.Tumor.Mutect2.vcf
+```
 
-**Decision — `PASS`-only.** This is the conservative coding-only personalization; contigs are
-already Ensembl-style so no renaming. Used when genome-wide personalization is not required.
+This file already uses Ensembl chromosome names. `normalize_vcf.sh` keeps only records marked
+`PASS`, then applies the shared normalization rules above. Use it for the conservative,
+coding-focused A375 comparison.
 
-**Reproduce**
 ```bash
-module load bcftools/1.23     # if not already on PATH
+module load bcftools/1.23  # Only when bcftools is not already on PATH.
 ./normalize_vcf.sh /path/under/figure_data/a375_wes.normalized.vcf
 ```
 
-## 3. A375 WGS variant set (genome-wide personalization)
+## 4. A375 WGS variants
 
-**Decision — DepMap-Omics CCLE, not COSMIC or Cell Model Passports.** A375 = Cellosaurus
-`CVCL_0132` / DepMap `ACH-000219` / WGS sample `CDS-mnXp3k`. DepMap's genome-wide hg38
-Mutect2 VCF is the **only openly downloadable, genome-wide** A375 call set (anonymous, no
-registration); COSMIC is exome-only and gated, Cell Model Passports is WES-only. Genome-wide
-calls are what make non-coding (intronic/intergenic/UTR) personalization possible.
+A375 is Cellosaurus `CVCL_0132`, DepMap `ACH-000219`, and DepMap WGS sample `CDS-mnXp3k`. The
+DepMap-Omics CCLE call set was chosen because it is an openly downloadable genome-wide A375 Mutect2
+VCF. COSMIC requires registration and is exome-focused; Cell Model Passports provides WES rather
+than WGS. Genome-wide calls are required to personalize intronic, intergenic, and UTR sequence.
 
-**Download** (login node; manual one-off, not scripted):
+Download the source once on a login node:
+
 ```bash
 AWS_REGION=us-east-1 /fs/pool/pool-hartout/.software/v2/2.18.3/bin/aws s3 cp \
   --no-sign-request \
   s3://depmap-omics-ccle/data/wgs/vcf/CDS-mnXp3k.vcf.gz \
   /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/a375_depmap_wgs.vcf.gz
 ```
-(≈187 MB, 4,062,957 raw variants. The matching raw WGS BAM, ≈102 GiB, is also open if ever needed.)
 
-**Normalization decisions** (`normalize_wgs_vcf.sh`) — the DepMap VCF needs more work than the
-MoCaSeq sets because it is UCSC-style and tumour-only:
-1. **Keep `FILTER ∈ {PASS, germline}`.** The germline records are the variants the A375 genome
-   actually carries (inherited germline + high-confidence acquired somatic); artefact/PoN flags
-   are dropped. A tumour-only call set folds germline into the output, and for *personalization*
-   that germline is signal, not noise.
-2. **Rename UCSC → Ensembl contigs** (`chr1`→`1` … `chrX`→`X`, `chrM`→`MT`).
-3. **Restrict to the 25 primary contigs**, dropping alt/random/decoy scaffolds.
-4. **Decompose + left-align** against `homo_sapiens.110.fasta`, `-c x` to drop REF-mismatch.
+The compressed VCF is about 187 MB and contains 4,062,957 raw records. The matching raw WGS BAM is
+also public but is about 102 GiB and is not needed for this build.
 
-Result on the committed run: **3,893,093** normalized records, **0** REF-mismatch (hg38 REF
-agrees with GRCh38/Ensembl-110); PRISM reported `Read 3,879,847 variants!`.
+`normalize_wgs_vcf.sh` makes four source-specific changes:
 
-**Reproduce**
+1. Keep records marked `PASS` or `germline`. This is a tumour-only call set, so inherited variants
+   are part of the cell line being personalized rather than contamination to remove.
+2. Rename UCSC chromosomes to Ensembl names: `chr1` to `1`, `chrX` to `X`, and `chrM` to `MT`.
+3. Keep the 25 primary chromosomes and drop alternate, random, and decoy scaffolds.
+4. Apply the shared split, left-alignment, and reference-match checks.
+
+The recorded normalization run produced 3,893,093 records with no reference-allele mismatch. PRISM
+reported `Read 3,879,847 variants!` when it loaded the result.
+
 ```bash
-# defaults: SRC=…/figure_data/peptide_prism/a375_depmap_wgs.vcf.gz, REF=…/homo_sapiens.110.fasta
-./normalize_wgs_vcf.sh /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/a375_depmap.normalized.vcf
+./normalize_wgs_vcf.sh \
+  /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/a375_depmap.normalized.vcf
 ```
 
-## 4. Plasma P1044 WGS sets (paired cohort, per donor)
+Unless overridden, the script reads the downloaded DepMap VCF and the Ensembl 110 FASTA from the
+locations listed above.
 
-**Source** — P1044 MoCaSeq tumour-only Mutect2 VCFs, one per sample:
-`/fs/pool/pool-mann-projects/MaxZ/WGS/WGS_cohort/sNN/results/Mutect2/sNN.Tumor.Mutect2.vcf`.
+## 5. Plasma P1044 WGS variants
 
-**Decision — `Ind_i = s_i`, 1:1 by identity** (cohort-pairing default). Each plasma Lab_cohort
-donor `Ind_i` and WGS sample `s_i` are the same individual, so each donor is personalized with
-**their own** VCF. `s04` is absent (Ind4 → reference-only); `s19` has no plasma.
+Each source is a tumour-only Mutect2 VCF:
 
-**Decision — `PASS`, germline-inclusive.** Contigs are Ensembl-style, including scaffolds absent
-from the Ensembl-110 FASTA. The legacy Prism normalizer filters those unsupported contigs before
-decomposition and left-alignment, then publishes the output atomically. Outputs from the earlier
-unfiltered normalization attempt are incomplete and must not be reused. Kaleidoscope reads the
-complete upstream Mutect2 VCFs directly and performs its own reference-bound normalization.
+```text
+/fs/pool/pool-mann-projects/MaxZ/WGS/WGS_cohort/sNN/results/Mutect2/sNN.Tumor.Mutect2.vcf
+```
 
-**Reproduce legacy Prism inputs** (SLURM array, one task per sample):
+Plasma donor `IndN` is paired with WGS sample `sNN` from the same person. `s04` is absent, so `Ind4`
+uses the reference genome without a personalized VCF. `s19` exists but has no matching plasma
+donor.
+
+The source files already use Ensembl chromosome names. The script keeps `PASS` records, including
+germline calls, removes chromosomes absent from the Ensembl 110 FASTA, normalizes the remaining
+records, and publishes each output atomically. Earlier outputs made before unsupported chromosomes
+were filtered are incomplete and must not be reused.
+
+Build the 18 legacy PRISM inputs as a SLURM array:
+
 ```bash
 sbatch --array=0-17 normalize_plasma_wgs.sbatch
 ```
 
-> Note (see `METHODS_DECISIONS.md` §"Plasma + WGS: PRISM is the wrong tool"): these paired
-> sets were built and searched, but PRISM does not separate variant-supported peptides from
-> de-novo 1-mismatches, so plasma personalized-variant recovery moved to the FASTA-based E6
-> panel. The genome build itself is correct and reusable; the negative cross-check is retained.
+These files were built and searched, but PRISM does not reliably distinguish a peptide supported by
+a personalized variant from a de novo one-mismatch match. The plasma variant-recovery analysis was
+therefore moved to a separate FASTA-based comparison. The normalized files remain useful as a
+reproducible negative cross-check.
 
----
+Kaleidoscope does not use these normalized copies. It reads the complete upstream Mutect2 VCFs and
+performs its own reference-bound normalization.
 
-## Where the artifacts live
+## Artifact locations
 
-- **Reference index / FASTA / GEDI binaries:** `/fs/pool/pool-hartout/alphanovo/tools/`
-  (`bin/`, `genome/`, `Rlib/`) + `~/.gedi/genomic/`. User scratch, outside the repo.
-- **Downloaded + normalized VCFs:** under
-  `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/` (shared, git-ignored).
-- **Read-only inputs (never written):** MoCaSeq WES/WGS under `pool-mann-projects/MaxZ/`.
-- **In the repo:** only these build scripts + this README + `METHODS_DECISIONS.md`. The genomes
-  and VCFs are reproducible from the commands above, so they are not versioned.
+- GEDI binaries, reference index, and FASTA:
+  `/fs/pool/pool-hartout/alphanovo/tools/` and `~/.gedi/genomic/`.
+- Downloaded and normalized VCFs:
+  `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/peptide_prism/`.
+- Read-only WES and WGS inputs: `pool-mann-projects/MaxZ/`.
+- Versioned files: the build and normalization scripts in this directory plus this README.

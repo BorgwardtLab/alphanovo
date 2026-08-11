@@ -1,23 +1,32 @@
-# Kaleidoscope: personalized-genome proteogenomic mapping
+# Kaleidoscope: map peptide predictions to possible origins
 
-Kaleidoscope maps rank-zero AlphaNovo peptide predictions to exact per-sample genomic, transcript,
-variant, and optional AIRR origins. It retains complete locus provenance while calibrating confidence
-once per spectrum.
+Kaleidoscope starts with AlphaNovo's best peptide prediction for each mass spectrum. It asks where
+that sequence could come from in one sample. It can search:
 
-Package: `kaleidoscope/`. CLI: `kaleidoscope run`.
+- the reference genome in all six reading frames;
+- annotated transcripts and splice junctions;
+- optional small variants from that sample; and
+- an optional productive immunoglobulin repertoire in AIRR tabular format.
 
-Kaleidoscope reimplements the scientific core of Peptide-PRISM; it is not a wrapper or drop-in CLI
-replacement. It reads FASTA, GTF, and Mutect2 VCF inputs directly, supports sequence-resolved
-SNVs, MNVs, indels, and delins, and makes candidate competition and run provenance explicit.
+The output keeps every compatible location. A sequence match means that an origin is possible. It
+does not prove that the peptide came from that origin. Confidence is calculated once per spectrum,
+not once per location.
 
-## Pipeline
+Package: `kaleidoscope/`. Command: `kaleidoscope run`.
 
-1. Validate one finite rank-zero prediction per spectrum in the paired HDF.
-2. Search the reference six-frame genome, splice-aware transcripts, local REF/ALT paths, and an
-   optional productive IGH/IGK/IGL repertoire.
-3. Collapse every compatible realization and locus into one target/decoy competition per spectrum.
-4. Calibrate genomic and AIRR candidates in separate peptide-length-specific pools.
-5. Publish spectrum-level statistics and Q-free mapping provenance into one result directory.
+Kaleidoscope implements the scientific search used by Peptide-PRISM, but it is not a wrapper around
+Peptide-PRISM. It reads FASTA genome sequences, GTF gene annotations, Mutect2 VCF variant calls, and
+AIRR repertoire tables directly. It supports single- and multi-nucleotide substitutions,
+insertions, deletions, and replacements whose sequence can be written explicitly. Structural
+variants are not supported.
+
+## What one run does
+
+1. Check that the prediction CSV and spectrum HDF describe the same complete acquisition.
+2. Search the genome, transcripts, optional variants, and optional antibody repertoire.
+3. Put every explanation for one spectrum into one target-versus-decoy competition.
+4. Estimate confidence separately for genomic and antibody-repertoire matches.
+5. Write the spectrum results and all compatible origins into one complete result directory.
 
 ## Run one sample
 
@@ -37,45 +46,45 @@ kaleidoscope run \
   --out-dir /path/to/results/sample-a
 ```
 
-Omit all variant options for reference-only mapping. A variant-enabled run requires
-`--variant-sample`; genotypes and phase are intentionally ignored, so nearby records branch
-independently to REF and ALT.
+Leave out all variant options for a reference-only search. A variant search requires
+`--variant-sample`. Kaleidoscope does not use genotypes or phase, so nearby records can contribute
+reference and alternative paths independently.
 
-The run snapshots every input, searches one sample with a local fork pool, writes the result to a
-private sibling directory, and atomically publishes the complete result. Published directories are
-immutable: resubmit a failed sample at the same path, but give every completed rerun a new path.
+A run first writes to a private temporary directory. It publishes the result only after every stage
+finishes. A failed run can be submitted again at the same path. A completed result must not be
+changed; give a rerun a new output path.
 
-### Input and search contracts
+### Input rules
 
-- The prediction CSV, its sibling `.provenance.json` file, and spectrum HDF must describe the same
-  acquisition and complete rank-zero population. `scripts/inference.py` writes the provenance file,
-  binding the CSV to its checkpoint, score-generation configuration, source HDF, and generator
-  implementation. Missing provenance, duplicate identifiers, missing searchable spectra,
-  non-finite scores, and changed sources fail the run.
-- `sequence_with_bags` is authoritative when present. I/L is canonicalized globally; exact
-  mass-equivalent substitutions and residue reorderings expand only bracketed bags. Resolved anchors
-  never expand.
-- `--bag-min-seed` controls only seeded genome-order search for bags. The production default is 6;
-  values below 3 are rejected. Exact source and fragment-resolved sequences remain searchable below
-  the threshold.
-- Somatic calls must be literal `PASS`. Optional tumor-only calls are filtered under the recorded
-  depth and quality contract and labeled `germline_candidate`, not confirmed germline.
-- AIRR input retains productive, consistently annotated IGH/IGK/IGL amino-acid rearrangements with
-  unique record IDs. `--ig-min-len` defaults to 9.
+- The prediction CSV needs its sibling `.provenance.json` file. `scripts/inference.py` writes this
+  file. It records the checkpoint, score settings, source HDF, and inference code that produced the
+  CSV. Kaleidoscope stops if the provenance is missing, the source changed, a spectrum is missing,
+  identifiers are duplicated, or a score is not finite.
+- `sequence_with_bags` is the sequence to search when that column is present. `I` and `L` are treated
+  as equivalent. Exact mass-equivalent substitutions and residue reorderings expand only inside a
+  bracketed bag. Residues outside a bag stay fixed.
+- `--bag-min-seed` affects only the fast genome-order search for bags. The default is 6 and values
+  below 3 are rejected. The source sequence and fragment-resolved sequences remain searchable even
+  when their seed is shorter.
+- Somatic variants must have the literal VCF filter `PASS`. Optional tumour-only variants are
+  filtered with the recorded depth and quality rules. They are labelled `germline_candidate`, not
+  confirmed germline.
+- AIRR input keeps productive, consistently annotated IGH, IGK, and IGL amino-acid rearrangements.
+  Every source record needs a unique identifier. `--ig-min-len` defaults to 9.
 
-Local variant branching is bounded to the nucleotide span that can produce one queried peptide.
-The authoritative locus field is `segments`: 0-based, half-open intervals that preserve splice
-junctions and zero-width insertion events.
+Variant combinations are considered only within the nucleotide span that could make one searched
+peptide. Output loci use `segments`: zero-based, half-open intervals that keep splice junctions and
+zero-width insertion positions explicit.
 
-## Cohort execution
+## Run a cohort
 
-The tab-separated manifest columns are:
+The tab-separated manifest has these columns:
 
 ```text
 sample  predictions  spectrum_hdf  somatic_vcf  germline_candidate_vcf  ig_airr  donor  variant_sample
 ```
 
-Use `-` for omitted optional inputs. Submit one sample per array task:
+Use `-` for an optional input that is absent. Submit one independent sample per array task:
 
 ```bash
 mkdir -p logs
@@ -84,85 +93,84 @@ sbatch --array=1-N%4 \
   experiments/kaleidoscope/run.sbatch
 ```
 
-Override SLURM resources at submission rather than editing the launcher. Samples are independent and
-share no runtime state.
+Set SLURM resources when submitting the job rather than editing the launcher. Samples share no
+runtime state.
 
+Cohort calibration checks how each prediction file was made. Runs cannot be pooled when they used
+different checkpoint contents, score settings, or inference implementations.
 
-Cohort calibration also compares prediction-generation identity. Runs produced by different
-checkpoint contents, score-generation settings, or inference implementations cannot be pooled.
+## How confidence is calculated
 
-## Statistical model
+The statistical unit is one **spectrum**. Kaleidoscope uses that spectrum's top AlphaNovo score
+without changing it. All compatible sequences and locations form one candidate set with one of five
+outcomes:
 
-The statistical unit is the **spectrum**, not a peptide, realization, or locus. The retained
-rank-zero AlphaNovo score is used unchanged. All compatible realizations form one candidate set with
-one state: `unmapped`, `target`, `decoy`, `target_decoy_collision`, or `cross_pool_decoy`.
-Collisions are no-calls.
+- `unmapped`: no sequence matched;
+- `target`: at least one reportable sequence matched;
+- `decoy`: only a deliberately wrong search sequence matched;
+- `target_decoy_collision`: target and decoy evidence tied; or
+- `cross_pool_decoy`: evidence crossed the genomic and AIRR control pools.
 
-Pool routing is deterministic:
+The last two outcomes are no-calls. They cannot be accepted.
 
-1. A CDS-compatible target uses genomic calibration.
-2. Otherwise, an AIRR-compatible target uses AIRR calibration.
-3. Otherwise, a genomic target uses genomic calibration under its non-CDS annotation.
+A coding-sequence (`CDS`) target uses genomic calibration. Otherwise, an AIRR-compatible target uses
+AIRR calibration. Any remaining genomic target uses the genomic pool under its non-CDS annotation.
+The result still keeps every compatible origin, even when one pool decides the spectrum's q-value.
 
-Every compatible origin remains in Q-free provenance regardless of which pool wins.
+### Genomic matches
 
-### Genomic pool
+Genomic decoys come from reversed genome and transcript search axes. They pass through the same
+search code as targets. The calibration uses known coding regions as its reference class.
 
-Genomic decoys come from the same translated search axes after their nucleotide sequence is
-reversed; transcript targets use transcript-derived reversed axes. `ecdf_fdr` fits a CDS-anchored
-target/decoy ECDF mixture, merging adjacent peptide lengths whose decoy score distributions cannot
-be distinguished at their measured resolution. A resulting group requires at least 100 targets
-and 100 pooled decoys and passes identifiability and uncertainty checks; failed groups retain
-`Q=NA`.
+Wrong-match scores depend on peptide length. The pipeline therefore starts with one group per
+length, then joins neighbouring lengths when their decoy score distributions are too similar to
+resolve with the available data. A group needs at least 100 targets and 100 pooled decoys. It must
+also pass separation and uncertainty checks. A group that fails a check gets no q-value (`Q=NA`)
+rather than an over-precise value.
 
-### AIRR pool
+See [`docs/fdr_stratification.md`](../../docs/fdr_stratification.md) for the reason, measurements, and
+q-value limits behind this rule.
 
-Each of 1,000 deterministic null replicates contains equal-cardinality, target-disjoint permutations
-of canonical AIRR source sequences, preserving full-sequence length and residue composition. Every
-target-containing peptide length is calibrated independently, including zero-match lengths.
+### Antibody-repertoire matches
 
-For threshold \(t\), let \(D(t)\) be target discoveries and \(K(t)\) be matches pooled across
-\(R=1000\) complete null searches. The expected number of false discoveries is bounded with a
-one-sided 95% Poisson limit:
+AIRR calibration uses 1,000 deterministic shuffled copies of that donor's source repertoire. Each
+copy preserves sequence length and residue composition, and none can reproduce a real target.
+Peptide lengths are calibrated separately, including lengths with zero shuffled matches.
 
-$$
-\widehat V_{\mathrm{upper}}(t)=
-\frac{\operatorname{gammaincinv}(K(t)+1,\,0.95)}{R},
-\qquad
-\widehat{\operatorname{FDR}}(t)=
-\min\left(1,\frac{\widehat V_{\mathrm{upper}}(t)}{D(t)}\right).
-$$
+The false-match count is an upper 95% Poisson bound, not the raw average number of shuffled matches.
+With zero matches in 1,000 null searches, the upper expected count is 2.9957/1,000 rather than zero.
+This prevents a small null sample from reporting impossible certainty.
 
-Q is the cumulative minimum over score thresholds. The upper bound keeps Q strictly positive:
-with zero observed null matches it is \(2.9957/1000\), not zero or \(1/1000\). `PEP` is a local
-score-window diagnostic and is not the acceptance criterion.
+A spectrum is accepted only when it is a target, its calibration is valid, and its q-value is at or
+below the requested cutoff. The q-value belongs to the spectrum-level competition. It is never
+copied onto individual locations.
 
-A spectrum is accepted only when its state is `target`, calibration is valid, and
-`Q <= q_cutoff`. Q applies only to the spectrum-level competition and is never copied to loci.
+### What an accepted result means
 
-Interpretation limits:
-
-- nominal Q still needs held-out or entrapment validation before it is treated as empirical FDP;
-- an AIRR-compatible peptide is not proof of antibody origin;
-- `IG repertoire-unique` means unique among the assayed cohort repertoires, not universally private;
-- variant paths are unphased allele opportunities, not phased personal genomes.
+- A q-value controls the reported spectrum group. It does not prove one biological origin.
+- A cohort q-value describes the pooled cohort, not one patient.
+- An AIRR-compatible peptide is not proof that an antibody produced it.
+- `IG repertoire-unique` means unique among the repertoires tested in this cohort.
+- Variant paths are possible unphased alleles, not reconstructed phased genomes.
+- Nominal q-values still need held-out, entrapment, or orthogonal validation before they are treated
+  as measured false-discovery proportions.
 
 ## Outputs
 
-| file | purpose |
+| File | What it contains |
 |---|---|
-| `psm_results.parquet` | Authoritative one-row-per-spectrum competition, calibration, Q, and acceptance table. |
-| `psm_mappings.parquet` | Spectrum candidate-set to target-`mapping_id` links; deliberately Q-free. |
-| `provenance.parquet` | Complete target realizations and loci, including `segments`, `mapping_id`, and `physical_locus_id`. |
-| `airr_null_scores.parquet` | AIRR null-replicate spectrum matches used for calibration; an empty complete table is valid evidence. |
-| `peptide_candidates.csv` | Descriptive peptide-level handoff without statistical confidence claims. |
-| `mapping_summary.csv` | Input, mapping, competition, calibration, acceptance, bag-search, and AIRR-null counts. |
+| `psm_results.parquet` | One authoritative row per spectrum: competition, calibration, q-value, and acceptance. |
+| `psm_mappings.parquet` | Links from each spectrum candidate set to target `mapping_id` values. It has no q-values. |
+| `provenance.parquet` | Every target sequence and location, including `segments`, `mapping_id`, and `physical_locus_id`. |
+| `airr_null_scores.parquet` | Matches from the AIRR null searches. A complete empty table is valid evidence. |
+| `peptide_candidates.csv` | A peptide-level summary with no statistical confidence claim. |
+| `mapping_summary.csv` | Counts for inputs, mapping, competition, calibration, acceptance, bag search, and AIRR nulls. |
 | `category_summary.csv`, `category_split.csv` | Accepted counts by biological category and variant evidence. |
 
-Every Parquet file embeds the same `kaleidoscope.run_contract`, binding source identities, effective
-parameters, statistical semantics, and the final artifact inventory. Cohort attribution checks that
-inventory against the files on disk, so a truncated or hand-edited directory fails loudly instead of
-being read as a smaller result.
+Every Parquet file stores the same `kaleidoscope.run_contract`. This record binds the result to its
+inputs, effective settings, statistical rules, and expected file list. Cohort tools compare the
+record with the files on disk. They reject a truncated or hand-edited directory instead of reading
+it as a smaller valid result.
 
 ## Cohort origin attribution
 
@@ -173,35 +181,57 @@ uv run kaleidoscope cohort-attribution \
   --out-dir /path/to/cohort-attribution
 ```
 
-Repeat `--exclude-sample` to drop manifest rows from the cohort.
+Repeat `--exclude-sample` to leave out a manifest row.
 
-Attribution validates each sample contract, recomputes AIRR statistics from raw target and null
-scores, and writes:
+Attribution checks every sample result, recomputes AIRR statistics from the target and null scores,
+and writes:
 
 - `sample_origin_status.csv`: accepted spectra by sample, preferred origin, and evidence status;
-- `ig_peptide_prevalence.csv`: repertoire prevalence and MS-detected donor counts;
-- `cohort_origin_records.parquet`: accepted source records plus the attribution contract.
+- `ig_peptide_prevalence.csv`: repertoire prevalence and the number of donors with MS evidence; and
+- `cohort_origin_records.parquet`: accepted source records and the attribution contract.
 
-Reference-only samples may remain in the cohort, but lack of a variant assay is reported as
-unavailable rather than reference-compatible.
+A reference-only sample can remain in a cohort. If it has no variant assay, the output says that
+variant evidence is unavailable. It does not call the sample reference-compatible.
 
-## Implementation and checks
+## Observed check of the dark MPNST calls
 
-| concern | implementation |
+The reviewed current MPNST cohort output accepted 95 non-CDS spectra representing 54 distinct
+peptides. We repeated the Peptide-PRISM predicted-versus-observed MS2 check. For each
+dark peptide, we scored its highest-confidence accepted spectrum and selected one coding peptide
+with the same length and precursor charge.
+
+| Group | Peptides | 25th percentile | Median cosine | 75th percentile | Median matched fragments |
+|---|---:|---:|---:|---:|---:|
+| non-CDS | 54 | 0.845 | 0.917 | 0.952 | 14 |
+| matched CDS control | 54 | 0.831 | 0.901 | 0.940 | 13 |
+
+The dark distribution was not shifted below the coding control. All dark representatives were real
+accepted calls and had at least nine matched fragments. The median difference was +0.016; its
+bootstrap 95% interval was -0.025 to +0.056. This supports comparable sequence-spectrum agreement.
+It does not prove that dark peptides are better, choose one biological origin, or provide an
+independent FDR estimate.
+
+The plasma cohort had no accepted non-CDS spectra, so there was no dark set to validate. The scores,
+plot, logs, and summary are stored at
+`/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/dark-cosine-validation/`.
+
+## Code and checks
+
+| Concern | Main code |
 |---|---|
-| Typer adapters | `kaleidoscope/cli.py` |
-| Pipeline orchestration and stages | `kaleidoscope/pipeline.py` |
-| Run request, input identities, and RUN artifact constants | `kaleidoscope/run_contract.py` |
-| Embedded result contracts and atomic publication | `kaleidoscope/result_io.py` |
-| Competition and calibration | `kaleidoscope/competition.py`, `kaleidoscope/fdr.py` |
+| Commands | `kaleidoscope/cli.py` |
+| Pipeline stages | `kaleidoscope/pipeline.py` |
+| Input identities and run request | `kaleidoscope/run_contract.py` |
+| Complete result publication | `kaleidoscope/result_io.py` |
+| Competition and confidence | `kaleidoscope/competition.py`, `kaleidoscope/fdr.py` |
 | Genome, transcript, variant, and AIRR search | `kaleidoscope/search.py`, `kaleidoscope/variant_paths.py`, `kaleidoscope/ig.py` |
-| Work-unit planning and parallel execution | `kaleidoscope/work_units.py`, `kaleidoscope/parallel.py` |
-| Provenance, mapping identities, and descriptive summaries | `kaleidoscope/deliverables.py`, `kaleidoscope/reporting.py` |
-| Completed-run and manifest validation | `kaleidoscope/cohort_validation.py` |
+| Parallel work | `kaleidoscope/work_units.py`, `kaleidoscope/parallel.py` |
+| Locations and summaries | `kaleidoscope/deliverables.py`, `kaleidoscope/reporting.py` |
+| Completed-run validation | `kaleidoscope/cohort_validation.py` |
 | Cohort attribution | `kaleidoscope/cohort_attribution.py` |
 | Cohort recalibration | `kaleidoscope/cohort_fdr.py` |
 
-Focused executable specifications:
+Focused checks:
 
 ```bash
 uv run pytest -q tests/kaleidoscope

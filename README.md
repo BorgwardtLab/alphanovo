@@ -65,6 +65,17 @@ Autoregressive inference uses the decoder KV cache by default. Set
 `model.use_kv_cache=false` to use full-prefix recomputation, for example when
 comparing numerical behavior or performance.
 
+### Proteogenomic analysis
+
+The `kaleidoscope` command maps AlphaNovo peptide predictions to reference-genome, transcript,
+sample-variant, and optional immune-repertoire origins. It competes all possible origins once per
+spectrum, estimates genomic and repertoire q-values against separate controls, and can combine
+compatible runs for cohort-level calibration.
+
+Start with the [Kaleidoscope workflow guide](experiments/kaleidoscope/README.md). The statistical
+grouping and interpretation of its q-values are explained in
+[How Kaleidoscope groups scores for genomic FDR](docs/fdr_stratification.md).
+
 ## Debugging
 
 For debugging the training process, you can use the following command:
