@@ -198,6 +198,20 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
     legend-only panel roughly 28% of its height.
   - Verify by measurement, not by eye: threshold the emitted PNG and compare the ink bounding box with
     the canvas.
+- **Reserved space is measured, not guessed, and the gap holds exactly what is in it.** The width rule
+  above governs the panel; this one governs everything around it. A band or gap set to a round number is
+  a number that will be wrong the first time the content changes, and on a grid whose cells are pinned
+  nothing absorbs the error — it leaves the page.
+  - Size each band from the artist it holds, at draw time: measure the rendered title and grow the top
+    band to fit it. A 24 pt band under a three-line column title runs the title 3 pt off the top.
+  - A row gap holds the next row's title, so it cannot be smaller than one; a column gap between cells
+    that share their y axis holds nothing and only has to read as a gap. Do not spend the same number on
+    both. Grids whose inner rows are untitled say so and close to the floor.
+  - Wrap an axis label only when the axis is short of room in that direction. A label wrapped onto two
+    lines to save height costs width once the bars turn vertical and it becomes the y label.
+  - Size the page and place the content from **one** call. Sizing a five-row stack for a 74 pt cell and
+    then pinning an 80 pt one puts 30 pt through the bottom of the page, and both numbers look right in
+    isolation.
 - Any background histogram (the pale count bars behind a metric panel, `shared/panel_style.count_backdrop`) must
   label every bar with its sample size. There is no opt-out: an unlabelled bar forces the reader to guess
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
