@@ -64,6 +64,8 @@ dev = [
     "upsetplot",
     "seaborn",
     "matplotlib_venn",
+    "openpyxl",
+    "scipy",
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
