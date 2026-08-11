@@ -78,7 +78,10 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         colours.append(group_hex)
         sources.append(0)
         targets.append(group_index)
-        values.append(group_total**0.5)
+        # The incoming link must equal the sum of the outgoing ones, or plotly sizes the
+        # node by the larger side and the bar no longer lines up with its ribbons. sqrt is
+        # not additive, so sqrt(group_total) is not that sum: add the children's widths.
+        values.append(sum(n**0.5 for _, n, _ in children))
         link_colours.append(rgba(group_hex, 0.45))
 
         # A single child repeating its parent adds a column of duplicated labels.
