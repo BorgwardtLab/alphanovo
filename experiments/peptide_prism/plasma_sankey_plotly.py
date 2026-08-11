@@ -45,10 +45,17 @@ LEAF_GAP = 0.034
 SANKEY_RIGHT = 0.62
 LABEL_OFFSET = 0.012
 
-# Peptides PRISM could not place in the genome. Terminal, 65% of the total, and one number:
-# in the flow it dictated the scale everything else was drawn against, so it is stated in
-# the funnel instead and the Sankey covers the explained remainder.
-UNEXPLAINED = "Unknown"
+# Groups the Sankey does not draw, for two different reasons.
+#
+# Unknown is the 27,020 peptides PRISM could not place in the genome. Terminal, 65% of the
+# total, and one number: in the flow it dictated the scale everything else was drawn
+# against.
+#
+# Dark is 8 peptides over two strata that target/decoy barely separates -- ncRNA is 11
+# targets against 5 decoys and 3' untranslated region is 8 against 6, versus 73 against 3
+# for coding sequence. Drawing them beside strata an order of magnitude better supported
+# invites a reader to weigh them equally.
+OMITTED = ("Unknown", "Dark")
 
 
 def _annotate_leaves(figure, notes: list[tuple[float, str]]) -> None:  # noqa: ANN001
@@ -88,7 +95,7 @@ def _layout_nodes(groups: list[tuple[str, str, list[tuple[str, int, str]]]], tot
     peptides, and it holds a 3,277-fold spread inside one panel. Widths are still not
     proportional, so every leaf label carries its exact count.
     """
-    labels = [f"{total:,}<br>explained"]
+    labels = [f"{total:,}<br>peptides"]
     colours = [TOTAL_COLOR]
     xs = [0.001]
     ys = [0.5]
@@ -167,7 +174,7 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
     groups : list[tuple[str, str, list[tuple[str, int, str]]]]
         ``(label, hex, [(child_label, count, hex), ...])`` from :func:`load_validated`.
     total : int
-        Explained peptides, for the source node label.
+        Peptides drawn, for the source node label.
     height : int
         Figure height in pixels.
 
@@ -220,13 +227,13 @@ def render(
     ``uv run --with plotly --with kaleido python experiments/peptide_prism/plasma_sankey.py render-plotly``
     """
     groups, total = load_validated(data_root)
-    groups = [g for g in groups if g[0] != UNEXPLAINED]
-    explained = sum(n for _, _, kids in groups for _, n, _ in kids)
-    logger.info("{:,} explained of {:,} accepted; {} omitted from the flow", explained, total, UNEXPLAINED)
+    groups = [g for g in groups if g[0] not in OMITTED]
+    drawn = sum(n for _, _, kids in groups for _, n, _ in kids)
+    logger.info("drawing {:,} of {:,} accepted peptides; {} omitted", drawn, total, ", ".join(OMITTED))
     out_dir = out_dir or data_root / "panels"
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    figure = build_plotly_sankey(groups, explained, height)
+    figure = build_plotly_sankey(groups, drawn, height)
     stem = out_dir / "plasma_sankey_plotly"
     for suffix in (".pdf", ".svg"):
         figure.write_image(str(stem.with_suffix(suffix)), width=width, height=height)
