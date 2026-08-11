@@ -311,5 +311,160 @@ def render(
     logger.info("Wrote {}.{{pdf,png}}", stem)
 
 
+# Level-1 groups in assignment-priority order, each with its level-2 children.
+# Children are (label, hex); their counts come from the data at render time.
+GROUPS: list[tuple[str, str, list[tuple[str, str, str]]]] = [
+    (
+        "Canonical CDS",
+        "#9aa7b1",
+        [
+            ("SwissProt reference", "CDS/shared_reference", "#9aa7b1"),
+            ("genome CDS,\nnot in SwissProt", "dark/CDS", "#c3ccd3"),
+        ],
+    ),
+    (
+        "Personalized variant",
+        "#228833",
+        [("public", "CDS_variant/public", "#228833"), ("private", "CDS_variant/private", "#66CCAA")],
+    ),
+    (
+        "IG repertoire",
+        "#EE6677",
+        [("public", "IG/public", "#EE6677"), ("private", "IG/private", "#AA3377")],
+    ),
+    (
+        "Dark proteome",
+        "#5a6b78",
+        [("ncRNA", "dark/ncRNA", "#66CCEE"), ("3\u2032UTR", "dark/UTR3", "#4477AA")],
+    ),
+    ("Unexplained", "#BBBBBB", []),
+]
+
+
+def load_validated(data_root: Path) -> tuple[list[tuple[str, str, list[tuple[str, int, str]]]], int]:
+    """Read search-validated peptides into level-1 groups with their level-2 children.
+
+    Counts come from ``personal_origins/peptide_origins.tsv``, one row per peptide accepted
+    at 1% identification FDR, rather than from the prediction set: a prediction is a claim,
+    an accepted peptide is a measurement. The genomic sub-strata that PRISM resolved out of
+    the unassigned pool are added from ``prism_dark/dark_categories.tsv``.
+
+    Returns
+    -------
+    tuple[list[tuple[str, str, list[tuple[str, int, str]]]], int]
+        Groups as ``(label, hex, [(child_label, count, hex), ...])`` and the total.
+    """
+    origins = pd.read_csv(data_root / "personal_origins" / "peptide_origins.tsv", sep="\t")
+    total = len(origins)
+    counts = {f"{o}/{s}": int(n) for (o, s), n in origins.groupby(["origin", "sharing"]).size().items()}
+
+    dark = pd.read_csv(data_root / "prism_dark" / "dark_categories.tsv", sep="\t")
+    counts.update({f"dark/{row.annotation}": int(row.n_peptides) for row in dark.itertuples()})
+    # PRISM resolves part of the unassigned pool; whatever it cannot place stays unexplained.
+    placed = sum(v for k, v in counts.items() if k.startswith("dark/"))
+    counts["unexplained"] = counts.get("unassigned/none", 0) - placed
+
+    groups = []
+    for label, colour, children in GROUPS:
+        if not children:
+            groups.append((label, colour, [(label, counts["unexplained"], colour)]))
+            continue
+        resolved = [(name, counts.get(key, 0), hexc) for name, key, hexc in children]
+        # A stratum with no peptides is dropped rather than drawn as a zero-width ribbon,
+        # which would read as a category that was searched and found empty when several
+        # were never populated at all.
+        resolved = [c for c in resolved if c[1] > 0]
+        if resolved:
+            groups.append((label, colour, resolved))
+    return groups, total
+
+
+def draw_grouped(ax: mpl.axes.Axes, groups: list[tuple[str, str, list[tuple[str, int, str]]]], total: int) -> None:
+    """Render the three-level Sankey: all peptides, origin class, then subdivision."""
+    ax.set_xlim(0, 1)
+    ax.set_ylim(0, 1)
+    ax.axis("off")
+
+    leaves = [(g_label, c_label, n, c_hex) for g_label, _, kids in groups for c_label, n, c_hex in kids]
+    gap = 0.012
+    span = 1.0 - gap * (len(leaves) + len(groups) - 1)
+    scale = span / total
+    # Same clamp as the flat panel: strata of 2-70 peptides vanish beside 27,020.
+    heights = [max(MIN_THICKNESS, n * scale) for _, _, n, _ in leaves]
+    heights = [h * span / sum(heights) if sum(heights) > span else h for h in heights]
+
+    x_total, x_group, x_leaf = 0.045, 0.34, 0.62
+    node(ax, (x_total, 0.5, 0.055, 0.92), TOTAL_COLOR)
+    ax.text(
+        x_total,
+        0.5,
+        f"{total:,}",
+        rotation=90,
+        ha="center",
+        va="center",
+        fontsize=8,
+        fontweight="bold",
+        color="white",
+        zorder=4,
+    )
+
+    # Each group leaves the source node from its own band, ordered as the targets are.
+    # Emitting every ribbon from the source's centre makes the largest group sweep across
+    # all the others, which reads as flow between categories that never mix.
+    source_top, source_bottom = 0.96, 0.04
+    source_y = source_top
+    y = 1.0
+    leaf_index = 0
+    for g_label, g_hex, kids in groups:
+        g_heights = heights[leaf_index : leaf_index + len(kids)]
+        g_height = sum(g_heights) + gap * (len(kids) - 1)
+        g_centre = y - g_height / 2
+        source_share = (source_top - source_bottom) * g_height
+        source_centre = source_y - source_share / 2
+
+        node(ax, (x_group, g_centre, 0.05, g_height), g_hex)
+        ribbon(ax, (x_total + 0.028, source_centre), (x_group - 0.025, g_centre), g_height, g_hex)
+        ax.text(x_group - 0.04, g_centre, g_label, ha="right", va="center", fontsize=6.4, color="#222222")
+
+        child_y = y
+        for (c_label, n, c_hex), h in zip(kids, g_heights, strict=True):
+            centre = child_y - h / 2
+            node(ax, (x_leaf, centre, 0.045, h), c_hex)
+            ribbon(ax, (x_group + 0.025, g_centre), (x_leaf - 0.022, centre), h, c_hex)
+            shown = c_label if len(kids) > 1 or c_label != g_label else "not in the genome"
+            ax.text(x_leaf + 0.032, centre, shown, ha="left", va="center", fontsize=6.2, color="#222222")
+            ax.text(0.995, centre, f"{n:,}", ha="right", va="center", fontsize=6.6, fontweight="bold", color=c_hex)
+            child_y -= h + gap
+        leaf_index += len(kids)
+        y -= g_height + gap * 2
+        source_y -= source_share
+
+
+@app.command("render-grouped")
+def render_grouped(
+    data_root: Path = typer.Option(DATA_ROOT, help="Cohort figure-data root."),
+    out_dir: Path = typer.Option(None, help="Output directory (default: <data-root>/panels)."),
+    width: float = typer.Option(5.2, help="Figure width in inches."),
+    height: float = typer.Option(3.6, help="Figure height in inches."),
+) -> None:
+    """Render the grouped origin Sankey to ``plasma_sankey_grouped.{pdf,png}``."""
+    groups, total = load_validated(data_root)
+    out_dir = out_dir or data_root / "panels"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    _apply_style()
+    fig, ax = plt.subplots(figsize=(width, height))
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    draw_grouped(ax, groups, total)
+
+    stem = out_dir / "plasma_sankey_grouped"
+    for suffix, dpi in ((".pdf", 300), (".png", 400)):
+        fig.savefig(stem.with_suffix(suffix), dpi=dpi, bbox_inches="tight")
+    plt.close(fig)
+    drawn = sum(n for _, _, kids in groups for _, n, _ in kids)
+    logger.info("drew {:,} of {:,} accepted peptides across {} groups", drawn, total, len(groups))
+    logger.info("Wrote {}.{{pdf,png}}", stem)
+
+
 if __name__ == "__main__":
     app()
