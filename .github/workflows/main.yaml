@@ -35,8 +35,6 @@ jobs:
         restore-keys: |
           pre-commit-${{ runner.os }}-
 
-    # ty resolves types against .venv (see [tool.ty.environment] in pyproject.toml), so the
-    # environment must exist before the pre-commit ty hook runs.
     - name: Sync environment
       run: uv sync --extra dev --no-extra flash
 
