@@ -41,10 +41,14 @@ MANUSCRIPT_FONT_FAMILY = "Arimo"
 # would be a fourth file to keep in step for no rendered glyph.
 MANUSCRIPT_FONT_FILES = ("Arimo.ttf", "Arimo-Bold.ttf", "Arimo-Italic.ttf")
 
-# Vendored rather than resolved from a system font path. The host chain is what let eight
-# published panels render in DejaVu Sans before anyone read an embedded font list: a chain
-# whose winner depends on the machine cannot honour Nature's "same font across every figure".
-VENDORED_FONT_DIR = Path(os.environ.get("ALPHANOVO_FONT_DIR", "/fs/pool/pool-mann-borgwardt/alphanovo/fonts"))
+# Vendored beside this module rather than resolved from a system font path, and rather than
+# from a cluster mount: the faces used to default to /fs/pool/..., so every figure test
+# raised on any machine that was not the cluster -- CI included, which is where it was
+# caught. The host chain is what let eight published panels render in DejaVu Sans before
+# anyone read an embedded font list, and a chain whose winner depends on the machine cannot
+# honour Nature's "same font across every figure". ALPHANOVO_FONT_DIR still overrides, for a
+# render host that keeps the faces somewhere else.
+VENDORED_FONT_DIR = Path(os.environ.get("ALPHANOVO_FONT_DIR", str(Path(__file__).resolve().parent / "fonts")))
 
 MANUSCRIPT_RCPARAMS = {
     "font.family": "sans-serif",
