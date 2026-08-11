@@ -7,7 +7,7 @@ from alphapepttools.pl.figure import AxisManager, label_axes, save_figure, styli
 from alphapepttools.pl.figure import create_figure as _create_figure
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, register_manuscript_fonts
+from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font, register_manuscript_fonts
 
 __all__ = ["AxisManager", "create_figure", "label_axes", "save_figure", "stylize"]
 
@@ -41,6 +41,7 @@ def create_figure(  # noqa: PLR0913
     """Create an auto-styled figure using alphapepttools with manuscript presets."""
     register_manuscript_fonts()
     plt.rcParams.update(MANUSCRIPT_RCPARAMS)
+    assert_manuscript_font()
     return cast(
         "tuple[plt.Figure, AxisManager]",
         _create_figure(

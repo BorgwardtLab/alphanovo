@@ -198,12 +198,29 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
     legend-only panel roughly 28% of its height.
   - Verify by measurement, not by eye: threshold the emitted PNG and compare the ink bounding box with
     the canvas.
-- **Keep vector text editable.** `pdf.fonttype: 42` and `svg.fonttype: "none"` so labels stay selectable
-  text for compositing. Do not flatten text to paths unless a figure needs font-independent embedding,
-  and say why in a comment when it does.
+- Any background histogram (the pale count bars behind a metric panel, `shared/panel_style.count_backdrop`) must
+  label every bar with its sample size. There is no opt-out: an unlabelled bar forces the reader to guess
+  whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
+  than dropping them.
+- State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
 - **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
   lettering is applied by hand during assembly, and a script that stamps its own letters produces an
   artifact that has to be taken apart before it can be used.
+- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
+  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
+  legend per figure family, not one per panel.
+- **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
+  Arial-metric sans) and take model colours, markers and display names from `panel_style`
+  (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
+  list and never patch font rcParams locally after applying a style — a model keeps one colour and one
+  glyph across every panel it appears in. The face is registered and then asserted by
+  `alphanovo/utils/figures/fonts.py`; a missing or substituted font raises rather than falling back.
+- **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
+  labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
+  unless a specific figure needs font-independent embedding, and say why in a comment when it does.
+- **Panels save at their figsize.** `savefig.bbox` stays unset: `"tight"` sizes output to the ink, so
+  tiles authored at one width emit at several and no longer align when placed. `save_tile` raises when
+  content overflows the canvas instead of silently clipping it.
 
 ## Logging
 
