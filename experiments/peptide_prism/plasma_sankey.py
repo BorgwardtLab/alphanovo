@@ -311,33 +311,35 @@ def render(
     logger.info("Wrote {}.{{pdf,png}}", stem)
 
 
-# Level-1 groups in assignment-priority order, each with its level-2 children.
-# Children are (label, hex); their counts come from the data at render time.
+# Level-1 groups in reading order: CDS, IG, dark, unknown. Children are (label, data key,
+# hex); counts come from the data at render time.
+#
+# Variant peptides sit under CDS rather than beside it. They are coding sequence, differing
+# from the reference at one residue because the donor carries it, so splitting CDS into
+# canonical and variant asks the question a reader actually has: is this the reference
+# protein, or this donor's version of it.
 GROUPS: list[tuple[str, str, list[tuple[str, str, str]]]] = [
     (
-        "Canonical CDS",
+        "CDS",
         "#9aa7b1",
         [
             ("SwissProt reference", "CDS/shared_reference", "#9aa7b1"),
             ("genome CDS,\nnot in SwissProt", "dark/CDS", "#c3ccd3"),
+            ("variant, public", "CDS_variant/public", "#228833"),
+            ("variant, private", "CDS_variant/private", "#66CCAA"),
         ],
     ),
     (
-        "Personalized variant",
-        "#228833",
-        [("public", "CDS_variant/public", "#228833"), ("private", "CDS_variant/private", "#66CCAA")],
-    ),
-    (
-        "IG repertoire",
+        "IG",
         "#EE6677",
         [("public", "IG/public", "#EE6677"), ("private", "IG/private", "#AA3377")],
     ),
     (
-        "Dark proteome",
+        "Dark",
         "#5a6b78",
         [("ncRNA", "dark/ncRNA", "#66CCEE"), ("3\u2032UTR", "dark/UTR3", "#4477AA")],
     ),
-    ("Unexplained", "#BBBBBB", []),
+    ("Unknown", "#BBBBBB", []),
 ]
 
 

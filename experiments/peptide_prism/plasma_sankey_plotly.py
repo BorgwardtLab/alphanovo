@@ -29,6 +29,12 @@ from plasma_sankey import DATA_ROOT, TOTAL_COLOR, load_validated
 app = typer.Typer(add_completion=False)
 
 
+# Smallest drawn link width, in the same sqrt-of-count units the widths use. A 4-peptide
+# stratum is 0.5% of the figure at sqrt scale, thinner than its own label; this lifts it to
+# roughly 3%. Widths are therefore not proportional to counts, which is why every node
+# label carries the exact number.
+MIN_LINK_WIDTH = 14.0
+
 # Funnel above the source node. Everything the Sankey shows is downstream of these steps,
 # and without them a reader cannot tell that 41,355 is what survived rather than what was
 # searched. Counts are for the lab_cohort_holdout run.
@@ -62,6 +68,8 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
     """
     labels = [f"{total:,} accepted<br>peptides"]
     colours = [TOTAL_COLOR]
+    xs = [0.001]
+    ys = [0.5]
     sources: list[int] = []
     targets: list[int] = []
     values: list[float] = []
@@ -71,37 +79,66 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
         h = hex_colour.lstrip("#")
         return f"rgba({int(h[0:2], 16)},{int(h[2:4], 16)},{int(h[4:6], 16)},{alpha})"
 
-    for group_label, group_hex, children in groups:
+    # Positions are pinned rather than left to plotly. With `snap` it reorders rows to
+    # reduce crossings, which floated the 27,020 unknown band to the top and broke the
+    # CDS, IG, dark, unknown reading order the figure is arranged around.
+    #
+    # Widths are floored as well as square-rooted. sqrt alone still leaves a 4-peptide
+    # stratum at 0.5% of the height, too thin to carry its own label, and the labels then
+    # overlap into illegibility. The floor is applied to the children and the parent link
+    # is their sum, so every node still balances.
+    def width_of(count: int) -> float:
+        return max(count**0.5, MIN_LINK_WIDTH)
+
+    widths = [sum(width_of(n) for _, n, _ in kids) for _, _, kids in groups]
+    drawn = sum(widths)
+    gap = 0.03
+    usable = 1.0 - gap * (len(groups) - 1)
+    top = 0.0
+
+    for (group_label, group_hex, children), width in zip(groups, widths, strict=True):
         group_total = sum(n for _, n, _ in children)
+        band = usable * width / drawn
         group_index = len(labels)
         labels.append(f"{group_label}<br>{group_total:,}")
         colours.append(group_hex)
+        xs.append(0.5)
+        ys.append(min(0.999, max(0.001, top + band / 2)))
         sources.append(0)
         targets.append(group_index)
         # The incoming link must equal the sum of the outgoing ones, or plotly sizes the
-        # node by the larger side and the bar no longer lines up with its ribbons. sqrt is
-        # not additive, so sqrt(group_total) is not that sum: add the children's widths.
-        values.append(sum(n**0.5 for _, n, _ in children))
+        # node by the larger side and the bar no longer lines up with its ribbons.
+        values.append(width)
         link_colours.append(rgba(group_hex, 0.45))
 
         # A single child repeating its parent adds a column of duplicated labels.
         if len(children) == 1 and children[0][0] == group_label:
+            top += band + gap
             continue
+        child_top = top
         for child_label, count, child_hex in children:
+            child_width = width_of(count)
+            child_band = band * child_width / width
             labels.append(f"{child_label}  {count:,}")
             colours.append(child_hex)
+            xs.append(0.999)
+            ys.append(min(0.999, max(0.001, child_top + child_band / 2)))
             sources.append(group_index)
             targets.append(len(labels) - 1)
-            values.append(count**0.5)
+            values.append(child_width)
             link_colours.append(rgba(child_hex, 0.45))
+            child_top += child_band
+        top += band + gap
 
     figure = go.Figure(
         go.Sankey(
-            arrangement="snap",
+            arrangement="fixed",
             node={
                 "label": labels,
                 "color": colours,
-                "pad": 8,
+                "x": xs,
+                "y": ys,
+                "pad": 6,
                 "thickness": 11,
                 "line": {"width": 0},
             },
@@ -132,7 +169,7 @@ def render(
     data_root: Path = typer.Option(DATA_ROOT, help="Cohort figure-data root."),
     out_dir: Path = typer.Option(None, help="Output directory (default: <data-root>/panels)."),
     width: int = typer.Option(620, help="Figure width in pixels; kept small for a paper panel."),
-    height: int = typer.Option(360, help="Figure height in pixels."),
+    height: int = typer.Option(420, help="Figure height in pixels; below ~400 the small strata lose their labels."),
 ) -> None:
     """Render the origin Sankey with plotly to ``plasma_sankey_plotly.{pdf,png,html}``.
 
