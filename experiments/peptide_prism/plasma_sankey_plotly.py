@@ -4,10 +4,15 @@ Separate from ``plasma_sankey.py`` because plotly is not a project dependency: i
 at module top level, as the repository style requires, would break that file's matplotlib
 commands for anyone without it. ``dark_proteome.py`` is laid out the same way.
 
-Static export needs kaleido below version 1; from 1.0 kaleido drives a real Chrome, which
-is not installed on the compute nodes:
+Static export uses current kaleido, which drives a headless Chrome rather than bundling a
+renderer. Chrome is not on the nodes but plotly fetches its own copy into the user cache,
+no root needed, and it persists across runs:
 
-    uv run --with plotly --with 'kaleido<1' python experiments/peptide_prism/plasma_sankey_plotly.py
+    uv run --with plotly --with kaleido plotly_get_chrome -y
+    uv run --with plotly --with kaleido python experiments/peptide_prism/plasma_sankey_plotly.py
+
+Pinning ``kaleido<1`` avoids the Chrome dependency and renders the same figure, but that
+line is unmaintained, so prefer installing Chrome once.
 """
 
 import sys
