@@ -50,12 +50,6 @@ LABEL_OFFSET = 0.012
 # the funnel instead and the Sankey covers the explained remainder.
 UNEXPLAINED = "Unknown"
 
-# Without this the reader cannot tell 41,355 is what survived, not what was searched.
-FUNNEL = (
-    "869,600 predictions  \u2192  332,133 at score \u2265 0.9  \u2192  90,026 novel library entries<br>"
-    "\u2192  41,355 accepted at 1% false discovery rate; 27,020 unplaced, {explained:,} placed:"
-)
-
 
 def _annotate_leaves(figure, notes: list[tuple[float, str]]) -> None:  # noqa: ANN001
     """Write each leaf label into the strip to the right of the Sankey domain."""
@@ -205,21 +199,11 @@ def build_plotly_sankey(groups: list[tuple[str, str, list[tuple[str, int, str]]]
     )
     figure.update_layout(
         font={"family": "DejaVu Sans, Arial", "size": 10, "color": "#111111"},
-        margin={"l": 4, "r": 4, "t": 36, "b": 8},
+        margin={"l": 4, "r": 4, "t": 8, "b": 8},
         paper_bgcolor="white",
         height=height,
     )
     _annotate_leaves(figure, leaf_notes)
-    figure.add_annotation(
-        text=FUNNEL.format(explained=total),
-        xref="paper",
-        yref="paper",
-        x=0,
-        y=1.12,
-        showarrow=False,
-        align="left",
-        font={"size": 8, "color": "#333333"},
-    )
     return figure
 
 
@@ -228,7 +212,7 @@ def render(
     data_root: Path = typer.Option(DATA_ROOT, help="Cohort figure-data root."),
     out_dir: Path = typer.Option(None, help="Output directory (default: <data-root>/panels)."),
     width: int = typer.Option(420, help="Figure width in pixels; kept small for a paper panel."),
-    height: int = typer.Option(270, help="Figure height in pixels; below ~400 the small strata lose their labels."),
+    height: int = typer.Option(230, help="Figure height in pixels; below ~200 the small strata collide."),
 ) -> None:
     """Render the origin Sankey with plotly to ``plasma_sankey_plotly.{pdf,png,html}``.
 
