@@ -3,28 +3,14 @@
 Ported from MannLabs ``alphapepttools`` ``pl/defaults.py``:
 https://github.com/MannLabs/alphapepttools/blob/main/src/alphapepttools/pl/defaults.py
 
-Sizes follow the manuscript artwork requirements
-(https://www.nature.com/nature/for-authors/final-submission). See the
-``Figures`` section of ``AGENTS.md`` for the full band list and the policy for
-using these settings when authoring a panel; the exact values are the
-constants below.
+Sizes follow the manuscript artwork requirements:
+https://www.nature.com/nature/for-authors/final-submission
+See the ``Figures`` section of ``AGENTS.md`` for authoring policy.
 
-``preset_sizes`` holds both the named widths above and fractions of the
-double-column measure, the latter for the height slot of a ``figsize`` pair,
-which the guidelines do not standardise. The ladder used to stop at ``0.5``
-and ``0.25`` with nothing between 91.5 mm and 45.7 mm; the intermediate
-fractions (``0.4``, ``0.33``, ``0.2``, ``0.15``) fill the range a small inset,
-a two-series slope, or a short text table actually wants.
-
-``0.125`` is the ladder's floor, and it is measured, not a round number. Axis
-furniture does not shrink below 5 pt, so it costs a fixed ~17 mm whatever the
-canvas: a labelled panel keeps 64.7% of its area for data at ``0.4``, 47.2% at
-``0.25``, 13.6% at ``0.125`` and 4.0% at ``0.1``. Past that ``tight_layout``
-stops coping and returns an axes WIDER than the figure -- 10.6 mm of axes in a
-13.7 mm canvas at ``0.075`` -- silently, with no exception. Do not add a
-smaller rung for a panel carrying ticks or axis labels. Artifacts with no axis
-furniture (swatches, sparklines, legend strips) size themselves from their
-content.
+``preset_sizes`` combines named journal widths with fractions of the
+double-column width. Do not add fractions below ``0.125`` for panels with ticks
+or axis labels: fixed 5 pt axis furniture can make ``tight_layout`` return axes
+wider than the figure.
 """
 
 import matplotlib.colors as mpl_colors
@@ -36,7 +22,6 @@ MIN_LINEWIDTH_PT = 0.25
 MAX_LINEWIDTH_PT = 1.0
 MIN_FONT_PT = 5
 MAX_FONT_PT = 7
-# Ratios, not millimetres, so the ladder tracks any change to the double-column measure.
 _FRACTIONAL_WIDTHS_MM = {
     fraction: COLUMN_WIDTHS_MM["double"] * float(fraction)
     for fraction in ("1", "0.75", "0.5", "0.4", "0.33", "0.25", "0.2", "0.15", "0.125")
