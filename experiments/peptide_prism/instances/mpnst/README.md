@@ -2,8 +2,8 @@
 
 This instance reproduces the Peptide-PRISM proteogenomic search for the MPNST
 HLA-I immunopeptidome. Reusable conversion, parsing, aggregation, GEDI, and
-plotting code lives outside this directory; this directory contains only the
-MPNST contract, filesystem bindings, and SLURM launchers.
+fragment-agreement code lives outside this directory. This directory contains
+only the MPNST contract, filesystem bindings, and SLURM launchers.
 
 ## Analysis contract
 
@@ -70,15 +70,7 @@ bash experiments/peptide_prism/instances/mpnst/aggregate_results.sh
 ```
 
 The wrapper applies the instance's 1% q-value and annotation priority, then
-writes `mpnst_peptides_by_category.tsv`. Render the category panel separately:
-
-```bash
-source experiments/peptide_prism/instances/mpnst/config.sh
-uv run --frozen python scripts/peptide_prism/plot_dark_proteome.py \
-  --breakdown-tsv "$PRISM_PEPTIDES_TSV" \
-  --output-prefix "$PRISM_OUTPUT_DIR/mpnst_dark_proteome" \
-  --title "MPNST dark-proteome HLA ligands"
-```
+writes `mpnst_peptides_by_category.tsv`.
 
 ### 5. Check fragment-spectrum support
 
@@ -92,10 +84,4 @@ PRISM_HDF_DIR=/path/to/spectrum/hdf \
   sbatch experiments/peptide_prism/instances/mpnst/run_spectral_agreement.sbatch
 ```
 
-After the job completes:
-
-```bash
-source experiments/peptide_prism/instances/mpnst/config.sh
-uv run --frozen python scripts/peptide_prism/plot_spectral_agreement.py \
-  "$PRISM_SPECTRAL_OUTPUT_DIR" --min-matched "$PRISM_SPECTRAL_MIN_MATCHED"
-```
+The job writes `spectral_agreement.tsv` and logs per-group cosine quartiles.

@@ -7,8 +7,8 @@ analysis instance:
   target-decoy filtering, and genomic-annotation aggregation.
 - `alphanovo/cli/peptide_prism.py` exposes those operations as Typer commands.
   Every path and measurement-defining cohort value is an explicit option.
-- `scripts/peptide_prism/` contains generic adapters for GEDI, the patched
-  Peptide-PRISM FDR resource, plotting, and the isolated Python 3.11 PeptDeep
+- `scripts/peptide_prism/` contains the generic GEDI adapter, the patched
+  Peptide-PRISM FDR resource, and the isolated Python 3.11 PeptDeep
   fragment-agreement environment.
 - `instances/` contains dataset paths, cohort constants, reference choices,
   compute resources, and launchers.

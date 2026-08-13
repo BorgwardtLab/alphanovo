@@ -277,7 +277,6 @@ def run(  # noqa: PLR0913
 
     out_dir.mkdir(parents=True, exist_ok=True)
     scored.to_csv(out_dir / "spectral_agreement.tsv", sep="\t", index=False)
-    logger.info("plot with: uv run scripts/peptide_prism/plot_spectral_agreement.py <out-dir>")
 
     summary = scored.groupby("group")["cosine"].describe()[["count", "25%", "50%", "75%"]]
     logger.info(f"cosine by group:\n{summary.to_string()}")
