@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build the GRCh38/Ensembl-110 index used by the MPNST instance. Run once on a
+# Build the GRCh38/Ensembl-110 index used by the MPNST analysis. Run once on a
 # login node; GEDI downloads the reference and registers the named genome.
 set -euo pipefail
 

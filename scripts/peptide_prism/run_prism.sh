@@ -33,7 +33,7 @@ command -v "$PRISM_GEDI" >/dev/null 2>&1 || {
   exit 1
 }
 command -v java >/dev/null 2>&1 || {
-  echo "java not available; configure the analysis instance environment" >&2
+  echo "java not available; load Java before running Peptide-PRISM" >&2
   exit 1
 }
 command -v Rscript >/dev/null 2>&1 || {

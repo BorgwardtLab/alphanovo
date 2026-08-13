@@ -12,7 +12,7 @@ DEFAULT_PEPTIDE_COLUMN = "peptide_prediction_detokenized_unmodified"
 
 @dataclass(frozen=True)
 class PeaksConversionOptions:
-    """PEAKS-format options supplied by an analysis instance.
+    """Options for creating a PEAKS-formatted table.
 
     Attributes
     ----------
@@ -29,7 +29,7 @@ class PeaksConversionOptions:
 
 @dataclass(frozen=True)
 class CohortConversionOptions:
-    """Cohort label and score calibration supplied by an analysis instance.
+    """Cohort name, score calibration, and PEAKS-format options.
 
     Attributes
     ----------

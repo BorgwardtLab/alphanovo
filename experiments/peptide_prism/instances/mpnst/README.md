@@ -1,11 +1,14 @@
-# MPNST Peptide-PRISM instance
+# MPNST Peptide-PRISM workflow
 
-This instance reproduces the Peptide-PRISM proteogenomic search for the MPNST
-HLA-I immunopeptidome. Reusable conversion, parsing, aggregation, GEDI, and
-fragment-agreement code lives outside this directory. This directory contains
-only the MPNST contract, filesystem bindings, and SLURM launchers.
+`instances/mpnst/` analyzes AlphaNovo HLA-I predictions from NF90-8, S462,
+ST88-14, D1, and D2. The scripts convert predictions to PEAKS-formatted CSVs,
+map peptides to GRCh38/Ensembl 110 with Peptide-PRISM, filter matches at 1% FDR,
+aggregate genomic annotations, and measure fragment-spectrum agreement. Shared
+code lives in `alphanovo/peptide_prism/` and `scripts/peptide_prism/`; files
+under `instances/mpnst/` set the MPNST paths, analysis options, and SLURM
+resources.
 
-## Analysis contract
+## Fixed MPNST settings
 
 - **Input cohort:** AlphaNovo predictions for NF90-8, S462, and ST88-14 tumour
   cell lines plus the unattributed D1/D2 acquisitions.
@@ -22,12 +25,12 @@ only the MPNST contract, filesystem bindings, and SLURM launchers.
   in-search NetMHCpan filter.
 - **Decoys:** deterministic reverse decoys; `-rnd` is not used.
 
-`config.sh` is the single MPNST binding. It contains the values above plus the
-current Hyde dataset, output, GEDI, R-library, and genome-index paths. Override
-any path in the environment when running elsewhere. No reusable Python or shell
-module contains those defaults.
+`config.sh` sets the MPNST values listed above and the default Hyde paths for
+predictions, outputs, GEDI, R libraries, and the genome index. Environment
+variables can override the paths. Shared package and script files contain no
+MPNST defaults.
 
-## Reproduce
+## Run the MPNST analysis
 
 Run from the repository root. Generated data stays below the ignored output
 location configured by `PRISM_OUTPUT_DIR`.
@@ -47,14 +50,14 @@ PRISM_OUTPUT_DIR=/path/to/ignored/output \
   bash experiments/peptide_prism/instances/mpnst/convert_predictions.sh
 ```
 
-This writes one PEAKS-formatted CSV per acquisition, a two-column
-`manifest.tsv`, and the shared `calibration.json` below
-`peaks_csv/mpnst_holdout/`. The `*.peaks.csv` files are converted AlphaNovo
+`convert_predictions.sh` writes one PEAKS-formatted CSV per acquisition, a
+two-column `manifest.tsv`, and one shared `calibration.json` below
+`peaks_csv/mpnst_holdout/`. The `*.peaks.csv` files contain converted AlphaNovo
 results; they are not outputs from the PEAKS software.
 
 ### 3. Run Peptide-PRISM
 
-The current cohort produces eight manifest rows:
+The MPNST conversion produces eight manifest data rows:
 
 ```bash
 sbatch --array=0-7 experiments/peptide_prism/instances/mpnst/run_prism.sbatch
@@ -71,19 +74,22 @@ generic `scripts/peptide_prism/run_prism.sh` with values exported by
 bash experiments/peptide_prism/instances/mpnst/aggregate_results.sh
 ```
 
-The wrapper applies the instance's 1% q-value and annotation priority, then
-writes `mpnst_peptides_by_category.tsv`.
+`aggregate_results.sh` filters Peptide-PRISM rows at the 1% q-value configured
+in `config.sh`, assigns genomic annotations in the configured priority order,
+and writes `mpnst_peptides_by_category.tsv`.
 
 ### 5. Check fragment-spectrum support
 
 The fragment control scores non-CDS calls and a length-and-charge-matched CDS
 control against the spectra that produced the AlphaNovo calls. PeptDeep runs in
-its isolated Python 3.11 script environment; only the MPNST launcher knows the
-cohort paths and SLURM resources.
+the isolated Python 3.11 environment created by `spectral_agreement.py`;
+`run_spectral_agreement.sbatch` reads MPNST paths and SLURM resources from
+`config.sh`.
 
 ```bash
 PRISM_HDF_DIR=/path/to/spectrum/hdf \
   sbatch experiments/peptide_prism/instances/mpnst/run_spectral_agreement.sbatch
 ```
 
-The job writes `spectral_agreement.tsv` and logs per-group cosine quartiles.
+`run_spectral_agreement.sbatch` writes `spectral_agreement.tsv` and logs
+per-group cosine quartiles.

@@ -95,7 +95,7 @@ def aggregate(
     Parameters
     ----------
     prism_output : Path
-        Directory containing one analysis instance's ``*.pep.csv.gz`` files.
+        Directory containing one Peptide-PRISM run's ``*.pep.csv.gz`` files.
     annotation_priority : Sequence[str]
         Highest-to-lowest annotation precedence for repeated sequences.
     q : float
