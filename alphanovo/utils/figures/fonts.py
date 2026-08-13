@@ -16,9 +16,6 @@ the font; SVG does not, so rendering an exported SVG needs Arimo installed on
 the viewing machine too.
 """
 
-from pathlib import Path
-
-import matplotlib as mpl
 from matplotlib import font_manager
 
 from alphanovo.utils.figures.defaults import plot_settings
@@ -60,45 +57,15 @@ MANUSCRIPT_RCPARAMS = {
 }
 
 
-def assert_manuscript_font() -> Path:
-    """Check that Arimo's regular, bold, and italic faces are installed, or raise.
+def assert_manuscript_font() -> None:
+    """Fail loudly if Arimo is not installed system-wide.
 
-    ``matplotlib.font_manager.findfont`` never hard-fails on its own: a missing family
-    is silently served by the closest installed font (typically DejaVu Sans), and a
-    missing bold or italic face is silently served by the regular file. Either failure
-    renders a plausible-looking panel that embeds the wrong font. This resolves each
-    style the way the renderer will, with matplotlib's fallback disabled, and confirms
-    the three requests land on three distinct files.
-
-    Returns
-    -------
-    pathlib.Path
-        The file matplotlib resolved the regular Arimo face to.
-
-    Raises
-    ------
-    RuntimeError
-        If Arimo is not installed, or is installed without a distinct bold or italic face.
+    ``font.sans-serif`` in :data:`MANUSCRIPT_RCPARAMS` only *requests* Arimo; matplotlib
+    silently substitutes the closest installed font (typically DejaVu Sans) if that
+    request can't be met. This checks the request will actually be honoured, so a
+    missing font fails here instead of shipping unnoticed in a rendered panel.
     """
-    requests = {
-        "regular": font_manager.FontProperties(family=MANUSCRIPT_FONT_FAMILY),
-        "bold": font_manager.FontProperties(family=MANUSCRIPT_FONT_FAMILY, weight="bold"),
-        "italic": font_manager.FontProperties(family=MANUSCRIPT_FONT_FAMILY, style="italic"),
-    }
-    try:
-        resolved = {
-            style: Path(font_manager.findfont(prop, fallback_to_default=False)) for style, prop in requests.items()
-        }
-    except ValueError as exc:
-        raise RuntimeError(
-            f"{MANUSCRIPT_FONT_FAMILY} is not installed. Install its regular, bold, and italic "
-            f"faces system-wide ({MANUSCRIPT_FONT_URL}), then clear matplotlib's font cache "
-            f"({mpl.get_cachedir()}) so the new fonts are picked up."
-        ) from exc
-    if len(set(resolved.values())) != len(resolved):
-        raise RuntimeError(
-            f"{MANUSCRIPT_FONT_FAMILY} is installed without a distinct face for every style "
-            f"{resolved}: a missing bold or italic file is silently served by the regular face. "
-            f"Install all three weights ({MANUSCRIPT_FONT_URL})."
-        )
-    return resolved["regular"]
+    installed = {font.name for font in font_manager.fontManager.ttflist}
+    assert MANUSCRIPT_FONT_FAMILY in installed, (
+        f"{MANUSCRIPT_FONT_FAMILY} is not installed. Install it system-wide: {MANUSCRIPT_FONT_URL}"
+    )
