@@ -584,10 +584,6 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
         "uv",
         "run",
         "--script",
-        # Pin the interpreter so uv resolves for this platform. Left unpinned, script mode
-        # resolves across the whole requires-python range and falls back to the numpy
-        # source distribution, which needs GCC >= 8.4 and builds on no node here. The step
-        # currently survives on a cached environment and would break if that were evicted.
         "--python",
         "3.11",
         str(script),
