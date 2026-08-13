@@ -2,8 +2,8 @@
 # Fixed analysis choices and workstation paths for the MPNST Peptide-PRISM run.
 # Override paths in the environment; the reusable package has no filesystem defaults.
 
-instance_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PRISM_REPO="${PRISM_REPO:-$(cd "$instance_dir/../../../.." && pwd)}"
+mpnst_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+export PRISM_REPO="${PRISM_REPO:-$(cd "$mpnst_dir/../../.." && pwd)}"
 
 export PRISM_COHORT="mpnst_holdout"
 export PRISM_MIN_LENGTH="8"

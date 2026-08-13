@@ -1,12 +1,12 @@
 # MPNST Peptide-PRISM workflow
 
-`instances/mpnst/` analyzes AlphaNovo HLA-I predictions from NF90-8, S462,
+The MPNST workflow analyzes AlphaNovo HLA-I predictions from NF90-8, S462,
 ST88-14, D1, and D2. The scripts convert predictions to PEAKS-formatted CSVs,
 map peptides to GRCh38/Ensembl 110 with Peptide-PRISM, filter matches at 1% FDR,
 aggregate genomic annotations, and measure fragment-spectrum agreement. Shared
-code lives in `alphanovo/peptide_prism/` and `scripts/peptide_prism/`; files
-under `instances/mpnst/` set the MPNST paths, analysis options, and SLURM
-resources.
+code lives in `alphanovo/peptide_prism/` and `scripts/peptide_prism/`. MPNST
+paths, analysis options, and SLURM resources live under
+`experiments/peptide_prism/mpnst/`.
 
 ## Fixed MPNST settings
 
@@ -39,7 +39,7 @@ location configured by `PRISM_OUTPUT_DIR`.
 
 ```bash
 PRISM_GENOME_DIR=/path/to/scratch/genome \
-  bash experiments/peptide_prism/instances/mpnst/index_genome.sh
+  bash experiments/peptide_prism/mpnst/index_genome.sh
 ```
 
 ### 2. Convert AlphaNovo predictions
@@ -47,7 +47,7 @@ PRISM_GENOME_DIR=/path/to/scratch/genome \
 ```bash
 PRISM_PREDICTIONS_DIR=/path/to/mpnst/predictions \
 PRISM_OUTPUT_DIR=/path/to/ignored/output \
-  bash experiments/peptide_prism/instances/mpnst/convert_predictions.sh
+  bash experiments/peptide_prism/mpnst/convert_predictions.sh
 ```
 
 `convert_predictions.sh` writes one PEAKS-formatted CSV per acquisition, a
@@ -58,7 +58,7 @@ results; they are not outputs from the PEAKS software.
 ### 3. Submit Peptide-PRISM searches and aggregation
 
 ```bash
-experiments/peptide_prism/instances/mpnst/submit_prism.sh
+experiments/peptide_prism/mpnst/submit_prism.sh
 ```
 
 `submit_prism.sh` counts the data rows in `manifest.tsv`, submits one
@@ -88,7 +88,7 @@ the isolated Python 3.11 environment created by `spectral_agreement.py`;
 
 ```bash
 PRISM_HDF_DIR=/path/to/spectrum/hdf \
-  sbatch experiments/peptide_prism/instances/mpnst/run_spectral_agreement.sbatch
+  sbatch experiments/peptide_prism/mpnst/run_spectral_agreement.sbatch
 ```
 
 `run_spectral_agreement.sbatch` writes `spectral_agreement.tsv` and logs

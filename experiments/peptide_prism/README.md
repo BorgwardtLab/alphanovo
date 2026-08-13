@@ -10,12 +10,10 @@ Shared code and dataset-specific settings are stored separately:
 - `scripts/peptide_prism/` contains the generic GEDI adapter, the patched
   Peptide-PRISM FDR resource, and the isolated Python 3.11 PeptDeep
   fragment-agreement environment.
-- `instances/` contains one directory per dataset with paths, analysis settings,
-  compute resources, and launchers.
+- `mpnst/` contains the MPNST dataset paths, score calibration, genome choice,
+  annotation priority, compute resources, and launchers.
 
 Shared modules contain no MPNST, A375, plasma, worktree, or cluster-data paths.
-To add another dataset, create a directory under `instances/` that invokes the
-existing converter, parser, and aggregator.
 
 ## Package CLI
 
@@ -55,7 +53,7 @@ fitted decoy/reference model, which can abort or reuse the previous length's
 model. The patch resets model state and skips those uncontrolled lengths
 without modifying the shared GEDI jar.
 
-## Dataset workflows
+## MPNST workflow
 
-- [`instances/mpnst/`](instances/mpnst/README.md): GRCh38/Ensembl-110 MPNST
-  HLA-I search and its fragment-spectrum control.
+[`mpnst/README.md`](mpnst/README.md) documents the GRCh38/Ensembl-110 MPNST
+HLA-I search and fragment-spectrum control.

@@ -17,7 +17,7 @@ mode="${1:-submit}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 config="$script_dir/config.sh"
 if [[ ! -f "$config" && -n "${PRISM_REPO:-}" ]]; then
-  config="$PRISM_REPO/experiments/peptide_prism/instances/mpnst/config.sh"
+  config="$PRISM_REPO/experiments/peptide_prism/mpnst/config.sh"
 fi
 [[ -f "$config" ]] || fail "MPNST config does not exist: $config"
 source "$config"
