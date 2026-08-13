@@ -190,11 +190,10 @@ https://www.nature.com/nature/for-authors/final-submission
   writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
   out of the band one panel at a time.
 - **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
-  `plot_settings.preset_sizes` width that still holds its content at 5–7 pt. The fractional ladder runs
-  `1, 0.75, 0.5, 0.4, 0.33, 0.25, 0.2, 0.15, 0.125` of the double-column measure (183 → 22.9 mm) so a
-  sparse tile is never rounded up to a column. Add a finer ratio inside that range rather than hard-coding
-  a width in a script; do not add one beneath it — `0.125` is a measured floor, and below `0.1`
-  `tight_layout` silently returns an axes wider than the figure.
+  `plot_settings.preset_sizes` width that still holds its content at 5–7 pt, so a sparse tile is never
+  rounded up to a column. Add a finer ratio to the fractional ladder if a panel needs one; never add one
+  below `0.125` — see the docstring in `alphanovo/utils/figures/defaults.py` for why that is the
+  measured floor.
   - Target: the ink bounding box fills **≥92% of both axes**.
   - `bbox_inches="tight"` does **not** guarantee that. It trims to the artists' extents, so padding that
     lives *inside* an artist is invisible to it — matplotlib's default `legend(borderpad=0.4)` costs a

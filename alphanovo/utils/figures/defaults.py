@@ -4,33 +4,27 @@ Ported from MannLabs ``alphapepttools`` ``pl/defaults.py``:
 https://github.com/MannLabs/alphapepttools/blob/main/src/alphapepttools/pl/defaults.py
 
 Sizes follow the manuscript artwork requirements
-(https://www.nature.com/nature/for-authors/final-submission):
-
-- Widths 89 mm (single), 120-136 mm (column-and-a-half), 183 mm (double).
-- Height at most 170 mm, leaving the legend on the page. Page depth 247 mm.
-- Text 5-7 pt; panel labels 8 pt bold upright.
-- Line weights 0.25-1 pt at final size.
-- Raster 300-600 dpi.
+(https://www.nature.com/nature/for-authors/final-submission). See the
+``Figures`` section of ``AGENTS.md`` for the full band list and the policy for
+using these settings when authoring a panel; the exact values are the
+constants below.
 
 ``preset_sizes`` holds both the named widths above and fractions of the
 double-column measure, the latter for the height slot of a ``figsize`` pair,
-which the guidelines do not standardise.
+which the guidelines do not standardise. The ladder used to stop at ``0.5``
+and ``0.25`` with nothing between 91.5 mm and 45.7 mm; the intermediate
+fractions (``0.4``, ``0.33``, ``0.2``, ``0.15``) fill the range a small inset,
+a two-series slope, or a short text table actually wants.
 
-The fractional ladder runs well below a single column on purpose. Author a
-panel at the smallest width that still holds its content at 5-7 pt: a sparse
-tile padded up to a column ships dead margin, and dead margin is only found
-once the panel is placed by hand. The ladder used to stop at ``0.5`` and
-``0.25`` with nothing between 91.5 mm and 45.7 mm, which is the range a small
-inset, a two-series slope or a short text table actually wants.
-
-``0.125`` is the floor, and it is measured, not a round number. Axis furniture
-does not shrink below 5 pt, so it costs a fixed ~17 mm whatever the canvas: a
-labelled panel keeps 64.7% of its area for data at ``0.4``, 47.2% at ``0.25``,
-13.6% at ``0.125`` and 4.0% at ``0.1``. Past that ``tight_layout`` stops coping
-and returns an axes WIDER than the figure -- 10.6 mm of axes in a 13.7 mm
-canvas at ``0.075`` -- silently, with no exception. Do not add a smaller rung
-for a panel carrying ticks or axis labels. Artifacts with no axis furniture
-(swatches, sparklines, legend strips) size themselves from their content.
+``0.125`` is the ladder's floor, and it is measured, not a round number. Axis
+furniture does not shrink below 5 pt, so it costs a fixed ~17 mm whatever the
+canvas: a labelled panel keeps 64.7% of its area for data at ``0.4``, 47.2% at
+``0.25``, 13.6% at ``0.125`` and 4.0% at ``0.1``. Past that ``tight_layout``
+stops coping and returns an axes WIDER than the figure -- 10.6 mm of axes in a
+13.7 mm canvas at ``0.075`` -- silently, with no exception. Do not add a
+smaller rung for a panel carrying ticks or axis labels. Artifacts with no axis
+furniture (swatches, sparklines, legend strips) size themselves from their
+content.
 """
 
 import matplotlib.colors as mpl_colors
