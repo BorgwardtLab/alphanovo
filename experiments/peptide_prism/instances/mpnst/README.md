@@ -55,30 +55,30 @@ two-column `manifest.tsv`, and one shared `calibration.json` below
 `peaks_csv/mpnst_holdout/`. The `*.peaks.csv` files contain converted AlphaNovo
 results; they are not outputs from the PEAKS software.
 
-### 3. Run Peptide-PRISM
-
-The MPNST conversion produces eight manifest data rows:
+### 3. Submit Peptide-PRISM searches and aggregation
 
 ```bash
-sbatch --array=0-7 experiments/peptide_prism/instances/mpnst/run_prism.sbatch
+experiments/peptide_prism/instances/mpnst/submit_prism.sh
 ```
 
-Set `PRISM_TEST=1` and `PRISM_OUT_TAG=_smoke` for GEDI's smoke mode. The array
-requests 16 CPUs, 72 GiB, and eight hours per acquisition. Each task calls the
-generic `scripts/peptide_prism/run_prism.sh` with values exported by
-`config.sh`.
+`submit_prism.sh` counts the data rows in `manifest.tsv`, submits one
+Peptide-PRISM array task per acquisition, and limits the array to four
+concurrent tasks. Each search task requests 16 CPUs, 72 GiB, and eight hours.
+The submitter then schedules the same file in aggregation mode with an
+`afterok` dependency on the complete array. The aggregation job requests one
+CPU, 4 GiB, and 15 minutes and cannot start if any search task fails. The
+submitter prints both SLURM job IDs.
 
-### 4. Aggregate genomic annotations
+The aggregation mode filters Peptide-PRISM rows at the 1% q-value from
+`config.sh`, assigns genomic annotations in the configured priority order, and
+writes `mpnst_peptides_by_category.tsv`.
 
-```bash
-bash experiments/peptide_prism/instances/mpnst/aggregate_results.sh
-```
+For GEDI's smoke mode, set `PRISM_TEST=1` and `PRISM_OUT_TAG=_smoke` before
+running the submitter. Search results go to `prism_out_smoke/`, and
+aggregation writes `mpnst_peptides_by_category_smoke.tsv` instead of replacing
+the complete result.
 
-`aggregate_results.sh` filters Peptide-PRISM rows at the 1% q-value configured
-in `config.sh`, assigns genomic annotations in the configured priority order,
-and writes `mpnst_peptides_by_category.tsv`.
-
-### 5. Check fragment-spectrum support
+### 4. Check fragment-spectrum support
 
 The fragment control scores non-CDS calls and a length-and-charge-matched CDS
 control against the spectra that produced the AlphaNovo calls. PeptDeep runs in
