@@ -6,10 +6,6 @@ repos:
     - id: end-of-file-fixer
     - id: check-yaml
     - id: check-added-large-files
-      # The vendored Arimo italic is 531 KB. The three faces are the one binary this repo
-      # ships on purpose: without them every figure test raises on a machine that is not
-      # the cluster, which is how CI failed.
-      args: [--maxkb=600]
       exclude: ^uv\.lock$
     - id: debug-statements
       name: Check for IPython embed

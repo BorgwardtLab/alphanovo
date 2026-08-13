@@ -230,8 +230,9 @@ https://www.nature.com/nature/for-authors/final-submission
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
   list and never patch font rcParams locally after applying a style — a model keeps one colour and one
-  glyph across every panel it appears in. The face is registered and then asserted by
-  `alphanovo/utils/figures/fonts.py`; a missing or substituted font raises rather than falling back.
+  glyph across every panel it appears in. Arimo must be installed system-wide (not
+  vendored); `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather
+  than falling back.
 - **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
   labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
   unless a specific figure needs font-independent embedding, and say why in a comment when it does.
