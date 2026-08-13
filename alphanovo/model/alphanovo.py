@@ -31,12 +31,13 @@ from alphanovo.model.schedulers import create_lr_scheduler
 from alphanovo.tokenizers import (
     Alphabet,
     DecodeDirection,
-    to_canonical_token_order,
+    reverse_peptide_token_tensors,
     validate_decode_direction,
 )
 from alphanovo.utils.windows import PrecursorMatchMode, validate_precursor_match_mode
 
-_CHECKPOINT_DECODE_DIRECTION_KEY = "alphanovo_decode_direction"
+DECODER_DIRECTIONS: tuple[DecodeDirection, DecodeDirection] = ("n_to_c", "c_to_n")
+_CHECKPOINT_DECODER_DIRECTIONS_KEY = "alphanovo_decoder_directions"
 
 
 class AlphaNovo(
@@ -108,7 +109,11 @@ class AlphaNovo(
     prediction_method : Literal["greedy", "constrained"], optional
         Default decoding strategy for inference, testing, and prediction. Either ``"greedy"`` or ``"constrained"``.
     decode_direction : DecodeDirection, optional
-        Biological token order fixed for training and decoding this checkpoint.
+        Directional loss published under the existing validation-loss name. Both
+        directions are always trained, evaluated, and stored in every checkpoint.
+    gradient_cosine_interval : int or None, optional
+        Log the cosine similarity between N-to-C and C-to-N encoder parameter
+        gradients every this many optimizer steps. ``None`` disables the diagnostic.
     use_kv_cache : bool, optional
         Whether autoregressive inference uses an incremental decoder KV cache.
     context_config : ContextConfig
@@ -158,6 +163,7 @@ class AlphaNovo(
         use_kv_cache: bool = True,
         enable_peak_features: bool = False,
         cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
+        gradient_cosine_interval: int | None = None,
         final_layer_norm: bool = False,
         init_std: float | None = None,
         lr_scaling: bool = False,
@@ -179,6 +185,10 @@ class AlphaNovo(
         super().__init__()
         decode_direction = validate_decode_direction(decode_direction)
         self.decode_direction = decode_direction
+        if gradient_cosine_interval is not None and gradient_cosine_interval <= 0:
+            raise ValueError("gradient_cosine_interval must be positive or None.")
+        self.gradient_cosine_interval = gradient_cosine_interval
+        self._last_gradient_cosine_step: int | None = None
         self.alphabet = alphabet
         self.save_hyperparameters(ignore=["alphabet"])
 
@@ -266,28 +276,33 @@ class AlphaNovo(
             rope_lambda_min=rope_lambda_min,
             partial_rotary_factor=partial_rotary_factor,
         )
-        self.decoder = PeptideDecoder(
-            dim_model=self.dim_model,
-            n_head=self.n_head,
-            dim_feedforward=self.dim_feedforward,
-            n_layers=self.decoder_n_layers,
-            activation=self.activation,
-            dropout=self.dropout,
-            max_charge=self.max_charge,
-            max_length=self.max_length,
-            alphabet=self.alphabet,
-            precursor_encoding_mode=self.precursor_encoding_mode,
-            include_rt=self.include_rt,
-            use_context=use_context_decoder,
-            final_layer_norm=final_layer_norm,
-            scale_embeddings=scale_embeddings,
-            tie_embeddings=tie_embeddings,
-            rope_lambda_max=rope_lambda_max,
-            rope_lambda_min=rope_lambda_min,
-            partial_rotary_factor=partial_rotary_factor,
-            token_dropout=self.token_dropout,
-            cross_attn_geometry_mode=self.cross_attn_geometry_mode,
-            decode_direction=self.decode_direction,
+        decoder_kwargs = {
+            "dim_model": self.dim_model,
+            "n_head": self.n_head,
+            "dim_feedforward": self.dim_feedforward,
+            "n_layers": self.decoder_n_layers,
+            "activation": self.activation,
+            "dropout": self.dropout,
+            "max_charge": self.max_charge,
+            "max_length": self.max_length,
+            "alphabet": self.alphabet,
+            "precursor_encoding_mode": self.precursor_encoding_mode,
+            "include_rt": self.include_rt,
+            "use_context": use_context_decoder,
+            "final_layer_norm": final_layer_norm,
+            "scale_embeddings": scale_embeddings,
+            "tie_embeddings": tie_embeddings,
+            "rope_lambda_max": rope_lambda_max,
+            "rope_lambda_min": rope_lambda_min,
+            "partial_rotary_factor": partial_rotary_factor,
+            "token_dropout": self.token_dropout,
+            "cross_attn_geometry_mode": self.cross_attn_geometry_mode,
+        }
+        self.decoders = torch.nn.ModuleDict(
+            {
+                direction: PeptideDecoder(**decoder_kwargs, decode_direction=direction)
+                for direction in DECODER_DIRECTIONS
+            }
         )
         self.softmax = torch.nn.Softmax(2)
         self.train_teacher_forcing_loss = torch.nn.CrossEntropyLoss(
@@ -309,6 +324,22 @@ class AlphaNovo(
         )
         self.test_metrics = torch.nn.ModuleDict(
             get_batchable_metrics("test", self.alphabet, self.max_length, **metric_match_kwargs)
+        )
+        self.val_direction_metrics = torch.nn.ModuleDict(
+            {
+                direction: torch.nn.ModuleDict(
+                    get_batchable_metrics(f"val/{direction}", self.alphabet, self.max_length, **metric_match_kwargs)
+                )
+                for direction in DECODER_DIRECTIONS
+            }
+        )
+        self.test_direction_metrics = torch.nn.ModuleDict(
+            {
+                direction: torch.nn.ModuleDict(
+                    get_batchable_metrics(f"test/{direction}", self.alphabet, self.max_length, **metric_match_kwargs)
+                )
+                for direction in DECODER_DIRECTIONS
+            }
         )
 
         self.use_kv_cache = use_kv_cache
@@ -344,6 +375,26 @@ class AlphaNovo(
             logger.info(f"Applied custom weight initialization with std={init_std}")
 
         self._init_multi_objective(multi_objective_config)
+
+    @property
+    def decoder(self) -> PeptideDecoder:
+        """Return the configured default decoder."""
+        return self._decoder_for_direction()
+
+    def _decoder_for_direction(self, direction: DecodeDirection | None = None) -> PeptideDecoder:
+        """Return one direction-specific decoder.
+
+        Parameters
+        ----------
+        direction : DecodeDirection or None, optional
+            Decoder direction. ``None`` selects ``self.decode_direction``.
+
+        Returns
+        -------
+        PeptideDecoder
+            The requested decoder module.
+        """
+        return self.decoders[validate_decode_direction(direction or self.decode_direction)]
 
     def _init_weights(self, module: torch.nn.Module) -> None:
         """Initialize weights using BART-style initialization.
@@ -398,70 +449,106 @@ class AlphaNovo(
             default_context=self.default_context,
         )
 
+    def _directional_inference_step(
+        self,
+        batch: BatchDict,
+        *,
+        prediction_method: Literal["greedy", "constrained"],
+    ) -> dict[DecodeDirection, InferenceOutput]:
+        """Encode spectra once and decode them in both directions."""
+        context = self._get_context(batch)
+        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
+            batch["spectra"],
+            precursors=batch["precursors"],
+            context=context,
+            peak_features=batch.get("peak_features"),
+        )
+
+        outputs: dict[DecodeDirection, InferenceOutput] = {}
+        for direction in DECODER_DIRECTIONS:
+            decode_kwargs = {
+                "encoder_outputs": encoder_outputs,
+                "encoder_attention_mask": encoder_attention_mask,
+                "batch": batch,
+                "context": context,
+                "encoder_mz": encoder_mz,
+                "decode_direction": direction,
+            }
+            if prediction_method == "greedy":
+                outputs[direction] = self._autoregressive_greedy_decode(**decode_kwargs)
+            elif prediction_method == "constrained":
+                outputs[direction] = self._constrained_generation(**decode_kwargs)
+            else:
+                raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got {prediction_method!r}")
+        return outputs
+
+    @staticmethod
+    def _top1_prediction_and_confidence(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor]:
+        """Extract one decoder arm's top-ranked prediction and score."""
+        if output.prediction is None or output.conf is None:
+            raise RuntimeError("Bidirectional fusion requires predictions and confidence scores from both decoders.")
+        if output.prediction.dim() == 2 and output.conf.dim() == 1:
+            return output.prediction, output.conf
+        if output.prediction.dim() == 3 and output.conf.dim() == 2:
+            return output.prediction[:, 0], output.conf[:, 0]
+        raise ValueError(
+            "Expected prediction/confidence shapes (B, L)/(B,) or (B, N, L)/(B, N), "
+            f"got {tuple(output.prediction.shape)} and {tuple(output.conf.shape)}."
+        )
+
+    def _fuse_direction_outputs(
+        self,
+        outputs: dict[DecodeDirection, InferenceOutput],
+    ) -> InferenceOutput:
+        """Select each spectrum's higher-scoring decoder top-1 prediction."""
+        n_output = outputs["n_to_c"]
+        c_output = outputs["c_to_n"]
+        n_prediction, n_confidence = self._top1_prediction_and_confidence(n_output)
+        c_prediction, c_confidence = self._top1_prediction_and_confidence(c_output)
+        max_length = max(n_prediction.size(-1), c_prediction.size(-1))
+        n_prediction = self.alphabet.pad_to_length(n_prediction, max_length)
+        c_prediction = self.alphabet.pad_to_length(c_prediction, max_length)
+
+        choose_n_to_c = n_confidence >= c_confidence
+        return InferenceOutput(
+            prediction=torch.where(choose_n_to_c.unsqueeze(-1), n_prediction, c_prediction),
+            conf=torch.where(choose_n_to_c, n_confidence, c_confidence),
+            spec_idx=n_output.spec_idx,
+            gt_tokens=n_output.gt_tokens,
+            precursors=n_output.precursors,
+            isolation_windows=n_output.isolation_windows,
+            gen_config=n_output.gen_config,
+        )
+
     def inference_step(
         self,
         batch: BatchDict,
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
     ) -> InferenceOutput:
-        """
-        Perform inference on a batch of spectra.
+        """Decode in both directions and return the higher-scoring top-1 per spectrum.
 
-        This method processes a batch through the encoder and performs either:
-        1. Autoregressive greedy decoding to compute logits and confidence scores
-        2. Autoregressive generation using beam search with constraints
+        Both decoder arms reuse one spectrum-encoder pass. Each arm computes its
+        existing confidence score independently. Ties select the N-to-C arm.
 
         Parameters
         ----------
         batch : BatchDict
-            A dict containing the keys specified in BatchDict, including:
-            - spectra: Peak intensities and m/z values
-            - precursors: Precursor m/z, charge, and mass
-            - spec_idx: Spectrum indices
-            - gt_tokens: Ground truth sequence tokens
-        prediction_method : Literal["greedy", "constrained"]
-            The prediction method to use. Either ``"greedy"`` for autoregressive greedy
-            decoding or ``"constrained"`` for beam-search generation with constraints.
-            Defaults to ``"greedy"`` when omitted.
+            Batched spectra, precursors, spectrum indices, and optional targets.
+        prediction_method : {"greedy", "constrained"}, optional
+            Decoding strategy used independently by both decoder arms.
 
         Returns
         -------
         InferenceOutput
-            An object containing the inference results, including:
-            - spec_idx: Spectrum indices
-            - gt_tokens: Ground truth sequences
-            - precursors: Precursor information
-            - prediction: Predicted sequences (shape depends on prediction_method)
-            - logits: Autoregressive logits (only if prediction_method="greedy")
-            - conf: Confidence scores (only if prediction_method="greedy")
-            - generate_prediction: Generation configuration (only if prediction_method="constrained")
+            Canonical top-1 predictions and their winning confidence scores.
+            Direction-specific greedy logits remain available only from the
+            directional inference method because fused rows may come from
+            different decoder coordinate systems.
         """
-        context = self._get_context(batch)
-        peak_features = batch.get("peak_features")
-
-        encoder_outputs, encoder_attention_mask, encoder_mz = self.encode_inputs(
-            batch["spectra"],
-            precursors=batch["precursors"],
-            context=context,
-            peak_features=peak_features,
+        return self._fuse_direction_outputs(
+            self._directional_inference_step(batch, prediction_method=prediction_method)
         )
-        if prediction_method == "greedy":
-            return self._autoregressive_greedy_decode(
-                encoder_outputs=encoder_outputs,
-                encoder_attention_mask=encoder_attention_mask,
-                batch=batch,
-                context=context,
-                encoder_mz=encoder_mz,
-            )
-        if prediction_method == "constrained":
-            return self._constrained_generation(
-                encoder_outputs=encoder_outputs,
-                encoder_attention_mask=encoder_attention_mask,
-                batch=batch,
-                context=context,
-                encoder_mz=encoder_mz,
-            )
-        raise ValueError(f"prediction_method must be 'greedy' or 'constrained', got '{prediction_method}'")
 
     def forward(  # noqa: PLR0913
         self,
@@ -472,6 +559,7 @@ class AlphaNovo(
         precursors: torch.Tensor | None = None,  # shape (batch, 3) or (batch, 2) as you use it
         encoder_mz: torch.Tensor | None = None,  # shape (batch, n_peaks+1)
         context: torch.Tensor | None = None,  # projected context vectors, shape (batch, dim_model)
+        decode_direction: DecodeDirection | None = None,
         past_key_values: EncoderDecoderCache | None = None,
         step_mass_last: torch.Tensor | None = None,
         beam_scorer: Any | None = None,
@@ -494,6 +582,8 @@ class AlphaNovo(
             Encoder peak m/z values of shape ``(B, S)``.
         context : torch.Tensor, optional
             Projected context vectors of shape ``(B, D)``.
+        decode_direction : DecodeDirection or None, optional
+            Direction-specific decoder to run. ``None`` uses the configured default.
         past_key_values : EncoderDecoderCache, optional
             Mutable self- and cross-attention cache. An empty cache triggers
             prefill; a populated cache triggers a single-token increment.
@@ -523,7 +613,7 @@ class AlphaNovo(
         memory: torch.Tensor = cast("torch.Tensor", encoder_outputs.last_hidden_state)
         memory_key_padding_mask = encoder_attention_mask
 
-        dec = self.decoder(
+        dec = self._decoder_for_direction(decode_direction)(
             input_ids,
             precursors,
             memory,
@@ -557,7 +647,11 @@ class AlphaNovo(
         """
         spectra = batch["spectra"]
         precursors = batch["precursors"]
-        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
+        canonical_tokens = batch["gt_tokens"]
+        tokens_by_direction = {
+            "n_to_c": canonical_tokens,
+            "c_to_n": reverse_peptide_token_tensors(canonical_tokens, self.alphabet),
+        }
 
         context = self._get_context(batch)
         peak_features = batch.get("peak_features")
@@ -574,24 +668,25 @@ class AlphaNovo(
         )
         need_composition_aux = self._multi_objective_enabled and self._multi_objective_config["composition"]["enabled"]
         need_decoder_aux = need_fragment_retrieval_aux or need_composition_aux
-        decoder_output = self.decoder(
-            gt_tokens,
-            precursors,
-            encoder_output.last_hidden_state,
-            encoder_output.attention_mask,
-            encoder_output.encoder_mz,
-            context=context,
-            packed_encoder=encoder_output.packed_encoder,
-            return_aux_cache=need_decoder_aux,
-        )
-        logits = decoder_output.logits
-        decoder_aux_cache = decoder_output.aux
-
-        train_logits = logits[:, :-1, :]
-        ce_loss = self.train_teacher_forcing_loss(
-            einops.rearrange(train_logits, "b t v -> (b t) v"),
-            einops.rearrange(gt_tokens, "b t -> (b t)"),
-        )
+        decoder_outputs = {
+            direction: self.decoders[direction](
+                tokens,
+                precursors,
+                encoder_output.last_hidden_state,
+                encoder_output.attention_mask,
+                encoder_output.encoder_mz,
+                context=context,
+                packed_encoder=encoder_output.packed_encoder,
+                return_aux_cache=need_decoder_aux,
+            )
+            for direction, tokens in tokens_by_direction.items()
+        }
+        ce_losses = {
+            direction: self._teacher_forcing_loss(output.logits, tokens_by_direction[direction])
+            for direction, output in decoder_outputs.items()
+        }
+        ce_loss = torch.stack(tuple(ce_losses.values())).mean()
+        self._log_encoder_gradient_cosine(ce_losses)
 
         if self._multi_objective_enabled:
             aux_losses, mo_metrics = self._compute_multi_objective_losses(
@@ -599,9 +694,9 @@ class AlphaNovo(
                 encoder_output.last_hidden_state,
                 encoder_output.attention_mask,
                 encoder_output.encoder_mz,
-                gt_tokens,
+                tokens_by_direction,
                 precursors,
-                decoder_aux_cache,
+                {direction: output.aux for direction, output in decoder_outputs.items()},
             )
             loss = self._combine_losses(ce_loss, aux_losses)
             for name, val in {**aux_losses, **mo_metrics}.items():
@@ -609,6 +704,9 @@ class AlphaNovo(
             self.log("train/ce_loss", ce_loss.detach(), on_step=True, sync_dist=True)
         else:
             loss = ce_loss
+
+        for direction, direction_loss in ce_losses.items():
+            self.log(f"train/ce_loss_{direction}", direction_loss.detach(), on_step=True, sync_dist=True)
 
         self.log(
             "train/train_teacher_forcing_loss",
@@ -623,6 +721,52 @@ class AlphaNovo(
 
         return loss
 
+    def _teacher_forcing_loss(self, logits: torch.Tensor, targets: torch.Tensor) -> torch.Tensor:
+        """Compute next-token cross entropy for one decoder direction."""
+        return self.train_teacher_forcing_loss(
+            einops.rearrange(logits[:, :-1, :], "b t v -> (b t) v"),
+            einops.rearrange(targets, "b t -> (b t)"),
+        )
+
+    def _log_encoder_gradient_cosine(self, ce_losses: dict[DecodeDirection, torch.Tensor]) -> None:
+        """Sample exact encoder-parameter gradient agreement without host synchronization."""
+        interval = self.gradient_cosine_interval
+        if interval is None:
+            return
+
+        step = self.global_step
+        if step % interval != 0 or self._last_gradient_cosine_step == step:
+            return
+        self._last_gradient_cosine_step = step
+
+        parameters = tuple(parameter for parameter in self.encoder.parameters() if parameter.requires_grad)
+        forward_grads = torch.autograd.grad(
+            ce_losses["n_to_c"],
+            parameters,
+            retain_graph=True,
+            allow_unused=True,
+        )
+        reverse_grads = torch.autograd.grad(
+            ce_losses["c_to_n"],
+            parameters,
+            retain_graph=True,
+            allow_unused=True,
+        )
+        gradient_pairs = [
+            (forward.float(), reverse.float())
+            for forward, reverse in zip(forward_grads, reverse_grads, strict=True)
+            if forward is not None and reverse is not None
+        ]
+        if not gradient_pairs:
+            raise RuntimeError("No shared encoder parameters received gradients from both decoder losses.")
+
+        dot = torch.stack([torch.sum(forward * reverse) for forward, reverse in gradient_pairs]).sum()
+        forward_norm_sq = torch.stack([torch.sum(forward.square()) for forward, _ in gradient_pairs]).sum()
+        reverse_norm_sq = torch.stack([torch.sum(reverse.square()) for _, reverse in gradient_pairs]).sum()
+        denominator = torch.sqrt(forward_norm_sq * reverse_norm_sq).clamp_min(torch.finfo(dot.dtype).tiny)
+        cosine = dot / denominator
+        self.log("train/encoder_gradient_cosine", cosine.detach(), on_step=True, sync_dist=True)
+
     """
     Note: this decorator is only required when running model.validate()
     _before_ model.fit() to get random weight performance as a sanity check
@@ -632,43 +776,37 @@ class AlphaNovo(
 
     @torch.inference_mode()
     def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor | None]:
-        """
-        A single validation step.
+        """Run both greedy decoder arms, fuse their top-1, and store all three views."""
+        gt_tokens = batch["gt_tokens"]
+        direction_outputs = self._directional_inference_step(batch, prediction_method="greedy")
+        outputs = self._fuse_direction_outputs(direction_outputs)
 
-        Parameters
-        ----------
-        batch : BatchDict
-            A dict containing the keys specified in BatchDict.
-
-        Returns
-        -------
-        dict[str, torch.Tensor | None]
-            A dict with keys ``val/valid_greedy_loss`` (the validation greedy loss)
-            ``pred`` (the canonical greedy prediction), and ``gt_tokens``
-            (canonical ground truth for callbacks).
-        """
-        precursors = batch["precursors"]
-        gt_tokens = batch["gt_tokens"]  # Ground truth sequences
-
-        outputs = self.inference_step(batch, prediction_method="greedy")
-
-        if outputs.logits is None:
-            msg = "Greedy inference must return logits for validation loss computation."
-            raise RuntimeError(msg)
-        if outputs.logits_decode_direction != self.decode_direction:
-            raise RuntimeError(
-                "Greedy logits use the wrong coordinate system: "
-                f"logits_decode_direction={outputs.logits_decode_direction!r}, "
-                f"model.decode_direction={self.decode_direction!r}."
+        direction_losses: dict[DecodeDirection, torch.Tensor] = {}
+        for direction, direction_output in direction_outputs.items():
+            if direction_output.logits is None:
+                raise RuntimeError("Greedy inference must return logits for validation loss computation.")
+            if direction_output.logits_decode_direction != direction:
+                raise RuntimeError(
+                    "Greedy logits use the wrong coordinate system: "
+                    f"logits_decode_direction={direction_output.logits_decode_direction!r}, "
+                    f"decoder direction={direction!r}."
+                )
+            targets = self._tokens_for_direction(gt_tokens, direction)
+            val_targets, val_logits = self._align_logits_with_targets(targets, direction_output.logits)
+            direction_losses[direction] = self.valid_greedy_loss(
+                einops.rearrange(val_logits, "b t v -> (b t) v"),
+                einops.rearrange(val_targets, "b t -> (b t)"),
             )
+            self.log(
+                f"val/valid_greedy_loss_{direction}",
+                direction_losses[direction].detach(),
+                on_step=False,
+                on_epoch=True,
+                sync_dist=True,
+            )
+            self._store_eval_outputs(self._val_direction_outputs[direction], direction_output)
 
-        val_targets, val_logits = self._align_logits_with_targets(gt_tokens, outputs.logits)
-
-        valid_loss = self.valid_greedy_loss(
-            einops.rearrange(val_logits, "b t v -> (b t) v"),
-            einops.rearrange(val_targets, "b t -> (b t)"),
-        )
-
+        valid_loss = direction_losses[self.decode_direction]
         self.log(
             "val/valid_greedy_loss",
             valid_loss.detach(),
@@ -677,10 +815,6 @@ class AlphaNovo(
             sync_dist=True,
             prog_bar=True,
         )
-
-        # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
-        outputs.precursors = precursors
-        outputs.spec_idx = batch["spec_idx"]
         self._store_eval_outputs(self._val_outputs, outputs)
 
         return {
@@ -691,14 +825,12 @@ class AlphaNovo(
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
-        precursors = batch["precursors"]
-        outputs: InferenceOutput = self.inference_step(batch, prediction_method=self.prediction_method)
-
-        # Store outputs for deduplication at epoch end (needed for drop_last=False with DDP)
-        outputs.precursors = precursors
-        outputs.spec_idx = batch["spec_idx"]
+        """Run both decoder arms and store directional plus fused test outputs."""
+        direction_outputs = self._directional_inference_step(batch, prediction_method=self.prediction_method)
+        outputs = self._fuse_direction_outputs(direction_outputs)
+        for direction, direction_output in direction_outputs.items():
+            self._store_eval_outputs(self._test_direction_outputs[direction], direction_output)
         self._store_eval_outputs(self._test_outputs, outputs)
-
         return outputs
 
     def predict_step(
@@ -706,11 +838,18 @@ class AlphaNovo(
         batch: BatchDict,
         *_args: Any,
     ) -> InferenceOutput:
+        """Return the higher-scoring directional top-1 for each spectrum."""
         gt_tokens = batch.get("gt_tokens")
         inference_batch: BatchDict = {**batch, "gt_tokens": None}
         output = self.inference_step(inference_batch, prediction_method=self.prediction_method)
-        output.gt_tokens = to_canonical_token_order(gt_tokens, self.decode_direction, self.alphabet)
+        output.gt_tokens = gt_tokens
         return output
+
+    def _tokens_for_direction(self, canonical_tokens: torch.Tensor, direction: DecodeDirection) -> torch.Tensor:
+        """Convert canonical training targets to one decoder's model order."""
+        if direction == "n_to_c":
+            return canonical_tokens
+        return reverse_peptide_token_tensors(canonical_tokens, self.alphabet)
 
     def on_train_epoch_end(self) -> None:
         """Hook called at the end of each training epoch.
@@ -720,11 +859,23 @@ class AlphaNovo(
         """
 
     def on_validation_epoch_end(self) -> None:
-        """Deduplicate validation outputs and compute metrics at epoch end."""
+        """Deduplicate and report N-to-C, C-to-N, and fused validation metrics."""
+        for direction in DECODER_DIRECTIONS:
+            self._process_epoch_end(
+                self._val_direction_outputs[direction],
+                self.val_direction_metrics[direction],
+                f"val/{direction}",
+            )
         self._process_epoch_end(self._val_outputs, self.val_metrics, "val")
 
     def on_test_epoch_end(self) -> None:
-        """Deduplicate test outputs and compute metrics at epoch end."""
+        """Deduplicate and report N-to-C, C-to-N, and fused test metrics."""
+        for direction in DECODER_DIRECTIONS:
+            self._process_epoch_end(
+                self._test_direction_outputs[direction],
+                self.test_direction_metrics[direction],
+                f"test/{direction}",
+            )
         self._process_epoch_end(self._test_outputs, self.test_metrics, "test")
 
     def configure_optimizers(
@@ -767,12 +918,12 @@ class AlphaNovo(
         )
         return [optimizer], {"scheduler": lr_scheduler, "interval": "step", "name": "lr"}
 
-    def validate_checkpoint_decode_direction(
+    def validate_checkpoint_decoder_directions(
         self,
         checkpoint: dict[str, Any],
         checkpoint_path: str | Path | None = None,
     ) -> None:
-        """Ensure a checkpoint was trained in the configured decode direction.
+        """Ensure a checkpoint contains both direction-specific decoders.
 
         Parameters
         ----------
@@ -784,35 +935,24 @@ class AlphaNovo(
         Raises
         ------
         ValueError
-            If the checkpoint direction differs from the model direction, or
-            if a legacy checkpoint without direction metadata is loaded as
-            C-to-N.
+            If the checkpoint does not declare the joint decoder architecture.
         """
         checkpoint_source = f" {str(checkpoint_path)!r}" if checkpoint_path is not None else ""
-        checkpoint_direction = checkpoint.get(_CHECKPOINT_DECODE_DIRECTION_KEY)
-        if checkpoint_direction is None:
-            if self.decode_direction == "c_to_n":
-                raise ValueError(
-                    f"Checkpoint{checkpoint_source} has no {_CHECKPOINT_DECODE_DIRECTION_KEY!r} metadata and cannot "
-                    "be loaded with model.decode_direction='c_to_n'. Legacy checkpoints are n_to_c."
-                )
-            logger.warning(
-                "Checkpoint{} has no {!r} metadata; treating it as legacy n_to_c.",
-                checkpoint_source,
-                _CHECKPOINT_DECODE_DIRECTION_KEY,
-            )
-            return
-
-        checkpoint_direction = validate_decode_direction(checkpoint_direction)
-        if checkpoint_direction != self.decode_direction:
+        checkpoint_directions = checkpoint.get(_CHECKPOINT_DECODER_DIRECTIONS_KEY)
+        if checkpoint_directions is None:
             raise ValueError(
-                f"Checkpoint{checkpoint_source} decode_direction mismatch: "
-                f"{_CHECKPOINT_DECODE_DIRECTION_KEY}={checkpoint_direction!r}, "
-                f"model.decode_direction={self.decode_direction!r}."
+                f"Checkpoint{checkpoint_source} has no {_CHECKPOINT_DECODER_DIRECTIONS_KEY!r} metadata and is not "
+                "a joint bidirectional AlphaNovo checkpoint."
+            )
+        checkpoint_directions = tuple(validate_decode_direction(direction) for direction in checkpoint_directions)
+        if checkpoint_directions != DECODER_DIRECTIONS:
+            raise ValueError(
+                f"Checkpoint{checkpoint_source} decoder architecture mismatch: "
+                f"{_CHECKPOINT_DECODER_DIRECTIONS_KEY}={checkpoint_directions!r}, expected {DECODER_DIRECTIONS!r}."
             )
 
     def on_save_checkpoint(self, checkpoint: dict[str, Any]) -> None:
-        """Store immutable direction metadata outside Lightning hyperparameters.
+        """Store immutable joint-decoder metadata outside Lightning hyperparameters.
 
         Parameters
         ----------
@@ -821,12 +961,10 @@ class AlphaNovo(
 
         Notes
         -----
-        Lightning merges ``load_from_checkpoint`` keyword overrides into the
-        checkpoint's hyperparameter dictionary before ``on_load_checkpoint``.
-        Top-level metadata remains unchanged and can therefore detect an
-        explicit direction override that does not match the saved weights.
+        The top-level metadata distinguishes joint bidirectional checkpoints
+        from incompatible legacy single-decoder checkpoints.
         """
-        checkpoint[_CHECKPOINT_DECODE_DIRECTION_KEY] = self.decode_direction
+        checkpoint[_CHECKPOINT_DECODER_DIRECTIONS_KEY] = DECODER_DIRECTIONS
 
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         """Validate checkpoint direction and optionally override optimizer LRs.
@@ -838,11 +976,11 @@ class AlphaNovo(
         the scheduler's ``base_lrs`` so the new scheduler drives the intended
         rates from step 0 of the resumed run.
 
-        Direction validation always runs. LR rewriting is gated by
+        Decoder architecture validation always runs. LR rewriting is gated by
         ``override_checkpoint_lr``; when ``False`` (default), optimizer and
         scheduler state are left untouched.
         """
-        self.validate_checkpoint_decode_direction(checkpoint)
+        self.validate_checkpoint_decoder_directions(checkpoint)
 
         if not self.override_checkpoint_lr:
             return

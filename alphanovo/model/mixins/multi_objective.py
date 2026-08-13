@@ -28,6 +28,7 @@ from alphanovo.model.losses.fragment_annotation import FragmentAnnotationHead, F
 from alphanovo.model.peptide_corruptions import PeptideCorruptionOptions, generate_peptide_corruptions
 from alphanovo.model.peptide_encoder import PeptideEncoder
 from alphanovo.model.pooling import MaskedMeanPooler, QueryPooler
+from alphanovo.tokenizers import DecodeDirection
 
 
 class MultiObjectiveMixin:
@@ -85,8 +86,12 @@ class MultiObjectiveMixin:
             dropout=self.dropout,
             max_charge=self.max_charge,
             max_length=self.max_length,
-            vocab_embedding=self.decoder.aa_encoder,
-            token_masses=self.decoder.token_masses,
+            vocab_embedding=nn.Embedding(
+                self.alphabet.vocab_size,
+                self.dim_model,
+                padding_idx=self.alphabet.padding_idx,
+            ),
+            token_masses=self.decoders["n_to_c"].token_masses,
             rope_lambda_max=self.hparams.rope_lambda_max,
             rope_lambda_min=self.hparams.rope_lambda_min,
         )
@@ -126,8 +131,9 @@ class MultiObjectiveMixin:
             raise ValueError(f"Unknown composition pooling mode: {pooling}")
 
         self.encoder_composition_head = CompositionHead(self.dim_model, self.alphabet.vocab_size)
-        self.decoder_composition_head = CompositionHead(self.dim_model, self.alphabet.vocab_size)
-
+        self.decoder_composition_heads = nn.ModuleDict(
+            {direction: CompositionHead(self.dim_model, self.alphabet.vocab_size) for direction in self.decoders}
+        )
         special_indices = {
             self.alphabet.tok_to_idx[token]
             for token in self.alphabet.SPECIAL_TOKENS
@@ -146,9 +152,9 @@ class MultiObjectiveMixin:
         memories: Tensor,
         mem_masks: Tensor,
         encoder_mz: Tensor,
-        gt_tokens: Tensor,
+        tokens_by_direction: dict[DecodeDirection, Tensor],
         precursors: Tensor,
-        decoder_aux_cache: DecoderAuxCache | None = None,
+        decoder_aux_caches: dict[DecodeDirection, DecoderAuxCache | None],
     ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Compute all enabled auxiliary losses.
 
@@ -162,14 +168,12 @@ class MultiObjectiveMixin:
             Boolean padding mask of shape ``(B, P+1)``.
         encoder_mz : Tensor
             Peak m/z values of shape ``(B, P+1)``.
-        gt_tokens : Tensor
-            Ground-truth token indices of shape ``(B, L)``.
+        tokens_by_direction : dict[DecodeDirection, Tensor]
+            Ground-truth tokens in each decoder's model order.
         precursors : Tensor
             Precursor info of shape ``(B, 3+)``.
-        decoder_aux_cache : DecoderAuxCache or None, optional
-            Cached decoder auxiliary tensors. Required (raises ``ValueError``)
-            when fragment retrieval is enabled, and consumed by the
-            composition loss. Defaults to None.
+        decoder_aux_caches : dict[DecodeDirection, DecoderAuxCache or None]
+            Direction-specific decoder auxiliary tensors.
 
         Returns
         -------
@@ -188,33 +192,40 @@ class MultiObjectiveMixin:
                 spectrum_embed,
                 peak_memory,
                 peak_mask,
-                gt_tokens,
+                tokens_by_direction["n_to_c"],
                 precursors,
             )
             losses["contrastive"] = contrastive_loss
             metrics.update({f"contrastive/{k}": v for k, v in contrastive_metrics.items()})
 
         if config["fragment_annotation"]["enabled"]:
-            retrieval_inputs = None
+            retrieval_inputs: tuple[FragmentRetrievalInputs, ...] = ()
             if config["fragment_annotation"]["retrieval_enabled"]:
-                if decoder_aux_cache is None:
-                    raise ValueError("fragment retrieval is enabled but decoder aux cache was not provided.")
-                retrieval_inputs = FragmentRetrievalInputs(
-                    cross_tgt=decoder_aux_cache.cross_tgt,
-                    memory=decoder_aux_cache.memory,
-                    step_mass=decoder_aux_cache.step_mass,
-                    memory_padding_mask=mem_masks,
-                    encoder_mz=encoder_mz,
-                    fragment_numbers=batch["fragment_numbers"],
-                    gt_tokens=gt_tokens,
-                    decoder_layer=self.decoder.layers[-1],
-                    mass_basis=self.decoder.mass_basis,
-                    peak_token_start_idx=self.encoder.peak_token_start_idx,
-                    padding_idx=self.alphabet.padding_idx,
-                    cls_idx=self.alphabet.cls_idx,
-                    eos_idx=self.alphabet.eos_idx,
-                    decode_direction=self.decode_direction,
-                )
+                direction_inputs = []
+                for direction, tokens in tokens_by_direction.items():
+                    decoder_aux_cache = decoder_aux_caches[direction]
+                    if decoder_aux_cache is None:
+                        raise ValueError("fragment retrieval is enabled but a decoder aux cache was not provided.")
+                    decoder = self.decoders[direction]
+                    direction_inputs.append(
+                        FragmentRetrievalInputs(
+                            cross_tgt=decoder_aux_cache.cross_tgt,
+                            memory=decoder_aux_cache.memory,
+                            step_mass=decoder_aux_cache.step_mass,
+                            memory_padding_mask=mem_masks,
+                            encoder_mz=encoder_mz,
+                            fragment_numbers=batch["fragment_numbers"],
+                            gt_tokens=tokens,
+                            decoder_layer=decoder.layers[-1],
+                            mass_basis=decoder.mass_basis,
+                            peak_token_start_idx=self.encoder.peak_token_start_idx,
+                            padding_idx=self.alphabet.padding_idx,
+                            cls_idx=self.alphabet.cls_idx,
+                            eos_idx=self.alphabet.eos_idx,
+                            decode_direction=decoder.decode_direction,
+                        )
+                    )
+                retrieval_inputs = tuple(direction_inputs)
             fragment_losses, fragment_metrics = self.fragment_annotation_head(
                 peak_memory,
                 batch["fragment_types"],
@@ -228,8 +239,8 @@ class MultiObjectiveMixin:
             composition_loss, composition_metrics = self._compute_composition_loss(
                 memories,
                 mem_masks,
-                gt_tokens,
-                decoder_aux_cache,
+                tokens_by_direction,
+                decoder_aux_caches,
             )
             losses["composition"] = composition_loss
             metrics.update({f"composition/{k}": v for k, v in composition_metrics.items()})
@@ -427,8 +438,8 @@ class MultiObjectiveMixin:
         self,
         memories: Tensor,
         mem_masks: Tensor,
-        gt_tokens: Tensor,
-        decoder_aux_cache: DecoderAuxCache | None,
+        tokens_by_direction: dict[DecodeDirection, Tensor],
+        decoder_aux_caches: dict[DecodeDirection, DecoderAuxCache | None],
     ) -> tuple[Tensor, dict[str, Tensor]]:
         """Compute encoder total-composition and decoder remaining-composition loss."""
         config = self._multi_objective_config["composition"]
@@ -436,7 +447,7 @@ class MultiObjectiveMixin:
 
         pooled_memory = self._pool_composition_memory(memories, mem_masks, config["pooling"])
         total_targets = build_composition_targets(
-            gt_tokens,
+            tokens_by_direction["n_to_c"],
             self.alphabet.vocab_size,
             self._composition_special_token_ids,
         )
@@ -448,8 +459,24 @@ class MultiObjectiveMixin:
             beta=beta,
         )
 
+        decoder_losses = {
+            direction: self._compute_decoder_composition_loss(direction, cache, beta)
+            for direction, cache in decoder_aux_caches.items()
+        }
+        decoder_loss = torch.stack(tuple(decoder_losses.values())).mean()
+        metrics = {"encoder": encoder_loss}
+        metrics.update({f"decoder_{direction}": direction_loss for direction, direction_loss in decoder_losses.items()})
+        return encoder_loss + decoder_loss, metrics
+
+    def _compute_decoder_composition_loss(
+        self,
+        direction: DecodeDirection,
+        decoder_aux_cache: DecoderAuxCache | None,
+        beta: float,
+    ) -> Tensor:
+        """Compute remaining-composition loss for one decoder."""
         if decoder_aux_cache is None:
-            raise ValueError("composition loss is enabled but decoder aux cache was not provided.")
+            raise ValueError("composition loss is enabled but a decoder aux cache was not provided.")
 
         decoder_tokens = decoder_aux_cache.tokens
         decoder_hidden = decoder_aux_cache.hidden_states[:, : decoder_tokens.shape[1]]
@@ -465,17 +492,14 @@ class MultiObjectiveMixin:
             self._composition_special_token_ids,
             self.alphabet.padding_idx,
         )
-        decoder_pred = self.decoder_composition_head(decoder_hidden)
-        decoder_loss = masked_smooth_l1_composition_loss(
+        decoder_pred = self.decoder_composition_heads[direction](decoder_hidden)
+        return masked_smooth_l1_composition_loss(
             decoder_pred,
             remaining_targets,
             self._composition_dim_mask,
             beta=beta,
             position_mask=position_mask,
         )
-
-        metrics = {"encoder": encoder_loss, "decoder": decoder_loss}
-        return encoder_loss + decoder_loss, metrics
 
     def _combine_losses(
         self,

@@ -21,7 +21,7 @@ from transformers.utils.generic import ModelOutput
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.tokenizers import Alphabet, to_canonical_token_order
+from alphanovo.tokenizers import Alphabet
 
 # Configure multiprocessing sharing strategy to avoid shared memory issues
 with contextlib.suppress(RuntimeError):
@@ -308,7 +308,7 @@ class TestSingleGPUCPUFallback:
         assert len(results) > 0
         assert "val/valid_greedy_loss" in results[0]
 
-    def test_reverse_checkpoint_train_save_load_infer_round_trip(
+    def test_joint_checkpoint_train_save_load_reverse_infer_round_trip(
         self,
         integration_alphabet: Alphabet,
         test_data_path: Path,
@@ -322,7 +322,7 @@ class TestSingleGPUCPUFallback:
             integration_alphabet,
         )
         datamodule = create_datamodule(
-            {**tiny_datamodule_config, "decode_direction": "c_to_n"},
+            tiny_datamodule_config,
             integration_alphabet,
             test_data_path,
         )
@@ -339,7 +339,7 @@ class TestSingleGPUCPUFallback:
             default_root_dir=str(tmp_path),
         )
         trainer.fit(model, datamodule=datamodule)
-        checkpoint_path = tmp_path / "reverse.ckpt"
+        checkpoint_path = tmp_path / "joint.ckpt"
         trainer.save_checkpoint(checkpoint_path)
 
         loaded = AlphaNovo.load_from_checkpoint(
@@ -348,23 +348,34 @@ class TestSingleGPUCPUFallback:
             weights_only=False,
         ).eval()
         batch = next(iter(datamodule.val_dataloader()))
-        expected_truth = to_canonical_token_order(batch["gt_tokens"], "c_to_n", integration_alphabet)
+        expected_truth = batch["gt_tokens"]
 
         token_a = integration_alphabet.tok_to_idx["A"]
         token_e = integration_alphabet.tok_to_idx["E"]
         token_p = integration_alphabet.tok_to_idx["P"]
-        model_order = [token_p, token_e, token_a, integration_alphabet.eos_idx]
 
-        def decoder_forward(input_ids, *_args, **_kwargs):
-            next_token = model_order[input_ids.shape[1] - 1]
-            logits = torch.full(
-                (input_ids.shape[0], input_ids.shape[1] + 1, integration_alphabet.vocab_size),
-                -20.0,
-            )
-            logits[:, -1, next_token] = 20.0
-            return ModelOutput(logits=logits)
+        def decoder_forward(token_order, selected_logit, other_logit):
+            def forward(input_ids, *_args, **_kwargs):
+                next_token = token_order[input_ids.shape[1] - 1]
+                logits = torch.full(
+                    (input_ids.shape[0], input_ids.shape[1] + 1, integration_alphabet.vocab_size),
+                    other_logit,
+                )
+                logits[:, -1, next_token] = selected_logit
+                return ModelOutput(logits=logits)
 
-        monkeypatch.setattr(loaded.decoder, "forward", decoder_forward)
+            return forward
+
+        monkeypatch.setattr(
+            loaded.decoders["n_to_c"],
+            "forward",
+            decoder_forward([token_e, integration_alphabet.eos_idx], 0.1, 0.0),
+        )
+        monkeypatch.setattr(
+            loaded.decoders["c_to_n"],
+            "forward",
+            decoder_forward([token_p, token_e, token_a, integration_alphabet.eos_idx], 20.0, -20.0),
+        )
         output = loaded.inference_step(batch, prediction_method="greedy")
 
         expected_prediction = torch.full_like(output.prediction, integration_alphabet.padding_idx)

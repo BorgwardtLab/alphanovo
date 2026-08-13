@@ -18,7 +18,7 @@ from alphanovo.model.constraints import (
 )
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.rope import compute_cumulative_mass
-from alphanovo.tokenizers import to_canonical_token_order
+from alphanovo.tokenizers import DecodeDirection, to_canonical_token_order, validate_decode_direction
 from alphanovo.utils.windows import (
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_tensor,
@@ -94,13 +94,14 @@ class InferenceHelpersMixin:
             validate_isolation_window_tensor(isolation_windows, expected_rows=batch["spectra"].size(0))
         return isolation_windows
 
-    def _autoregressive_greedy_decode(
+    def _autoregressive_greedy_decode(  # noqa: PLR0913
         self,
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
         context: torch.Tensor | None = None,
         encoder_mz: torch.Tensor | None = None,
+        decode_direction: DecodeDirection | None = None,
     ) -> InferenceOutput:
         """Perform autoregressive greedy decoding.
 
@@ -122,6 +123,8 @@ class InferenceHelpersMixin:
         InferenceOutput
             Output container with logits, predictions, confidences, and metadata.
         """
+        decode_direction = validate_decode_direction(decode_direction or self.decode_direction)
+        decoder = self.decoders[decode_direction]
         batch_size = batch["spectra"].size(0)
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
@@ -147,7 +150,7 @@ class InferenceHelpersMixin:
             if use_cache:
                 if step == 0:
                     # Prefill: embed the precursor slot + the [cls] seed.
-                    current_logits = self.decoder(
+                    current_logits = decoder(
                         decoder_input,
                         precursors,
                         encoder_outputs.last_hidden_state,
@@ -159,8 +162,8 @@ class InferenceHelpersMixin:
                 else:
                     # Increment: feed only the newest token plus its absolute
                     # cumulative mass computed from the full running sequence.
-                    cum_mass = compute_cumulative_mass(decoder_input, self.decoder.token_masses)
-                    current_logits = self.decoder(
+                    cum_mass = compute_cumulative_mass(decoder_input, decoder.token_masses)
+                    current_logits = decoder(
                         next_token,
                         precursors,
                         encoder_outputs.last_hidden_state,
@@ -171,7 +174,7 @@ class InferenceHelpersMixin:
                         step_mass_last=cum_mass[:, -1:],
                     ).logits[:, -1, :]
             else:
-                current_logits = self.decoder(
+                current_logits = decoder(
                     decoder_input,
                     precursors,
                     encoder_outputs.last_hidden_state,
@@ -219,12 +222,11 @@ class InferenceHelpersMixin:
         # Calculate confidence scores
         mask = greedy_prediction != self.alphabet.padding_idx
         conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
-        greedy_prediction = to_canonical_token_order(greedy_prediction, self.decode_direction, self.alphabet)
-        gt_tokens = to_canonical_token_order(gt_tokens, self.decode_direction, self.alphabet)
+        greedy_prediction = to_canonical_token_order(greedy_prediction, decode_direction, self.alphabet)
 
         return InferenceOutput(
             logits=logits,
-            logits_decode_direction=self.decode_direction,
+            logits_decode_direction=decode_direction,
             conf=conf,
             prediction=greedy_prediction,
             spec_idx=spec_idx,
@@ -426,6 +428,7 @@ class InferenceHelpersMixin:
         self,
         precursors: torch.Tensor,
         isolation_windows: torch.Tensor | None = None,
+        decode_direction: DecodeDirection | None = None,
     ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
         """Create Casanovo-style generation constraints.
 
@@ -448,6 +451,7 @@ class InferenceHelpersMixin:
         stopping_criteria : StoppingCriteriaList
             Empty list since constraints are enforced via LogitsProcessors.
         """
+        decode_direction = validate_decode_direction(decode_direction or self.decode_direction)
         processors = [
             # Prevent generation of the padding token which leads to empty sequences in greedy decoding.
             PadTokenLogitsProcessor(pad_token_id=self.alphabet.padding_idx, eos_token_id=self.alphabet.eos_idx),
@@ -462,7 +466,7 @@ class InferenceHelpersMixin:
                 c_term_indices=self.alphabet.possible_c_term_mod_tokens,
                 eos_token_id=self.alphabet.eos_idx,
                 min_length=self.min_peptide_len,
-                decode_direction=self.decode_direction,
+                decode_direction=decode_direction,
             ),
         ]
 
@@ -485,13 +489,14 @@ class InferenceHelpersMixin:
 
         return logits_processor, stopping_criteria
 
-    def _constrained_generation(
+    def _constrained_generation(  # noqa: PLR0913
         self,
         encoder_outputs: BaseModelOutput,
         encoder_attention_mask: torch.Tensor,
         batch: BatchDict,
         context: torch.Tensor | None = None,
         encoder_mz: torch.Tensor | None = None,
+        decode_direction: DecodeDirection | None = None,
     ) -> InferenceOutput:
         """Perform constrained generation using beam search with optional constraints.
 
@@ -513,6 +518,7 @@ class InferenceHelpersMixin:
         InferenceOutput
             Output container with generated sequences, confidence scores, and config.
         """
+        decode_direction = validate_decode_direction(decode_direction or self.decode_direction)
         batch_size = batch["spectra"].size(0)
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]
@@ -528,6 +534,7 @@ class InferenceHelpersMixin:
             "precursors": precursors,
             "encoder_mz": encoder_mz,
             "context": context,
+            "decode_direction": decode_direction,
             "generation_config": self.generation_config,
         }
 
@@ -535,6 +542,7 @@ class InferenceHelpersMixin:
             logits_processor, stopping_criteria = self._create_generation_constraints(
                 precursors=precursors,
                 isolation_windows=isolation_windows,
+                decode_direction=decode_direction,
             )
             gen_kwargs["logits_processor"] = logits_processor
             gen_kwargs["stopping_criteria"] = stopping_criteria
@@ -567,8 +575,7 @@ class InferenceHelpersMixin:
             isolation_windows=isolation_windows,
         )
         gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
-        gen_ids = to_canonical_token_order(gen_ids, self.decode_direction, self.alphabet)
-        gt_tokens = to_canonical_token_order(gt_tokens, self.decode_direction, self.alphabet)
+        gen_ids = to_canonical_token_order(gen_ids, decode_direction, self.alphabet)
 
         return InferenceOutput(
             prediction=gen_ids,

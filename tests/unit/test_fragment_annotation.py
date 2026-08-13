@@ -1,5 +1,7 @@
 """Tests for the open-set fragment annotation head and target mapping."""
 
+from unittest.mock import MagicMock, patch
+
 import pytest
 import torch
 from alphabase.peptide.fragment import FRAGMENT_TYPES
@@ -163,6 +165,38 @@ class TestBuildGroupPriors:
 
 
 class TestFragmentRetrieval:
+    def test_dual_direction_losses_share_size_read_and_are_averaged(self):
+        head = FragmentAnnotationHead(
+            dim_model=16,
+            open_set_margin=0.0,
+            retrieval_enabled=True,
+        )
+        peak_embeddings = torch.randn(2, 4, 16)
+        raw_types = torch.tensor([[98, 121, 255, 255], [98, 121, 255, 255]])
+        raw_charges = torch.tensor([[1, 2, 255, 255], [1, 2, 255, 255]])
+        forward_inputs = MagicMock(decode_direction="n_to_c")
+        reverse_inputs = MagicMock(decode_direction="c_to_n")
+
+        def direction_loss(*, retrieval_inputs, **_kwargs):
+            return peak_embeddings.new_tensor(2.0 if retrieval_inputs.decode_direction == "n_to_c" else 4.0)
+
+        with (
+            patch.object(head, "_retrieval_sizes", return_value=(3, 2)) as read_sizes,
+            patch.object(head, "_fragment_retrieval_loss", side_effect=direction_loss) as retrieval_loss,
+        ):
+            losses, metrics = head(
+                peak_embeddings,
+                raw_types,
+                raw_charges,
+                retrieval_inputs=(forward_inputs, reverse_inputs),
+            )
+
+        read_sizes.assert_called_once_with(forward_inputs, raw_types, raw_charges)
+        assert retrieval_loss.call_count == 2
+        assert torch.equal(losses["fragment_retrieval"], torch.tensor(3.0))
+        assert torch.equal(metrics["retrieval_n_to_c"], torch.tensor(2.0))
+        assert torch.equal(metrics["retrieval_c_to_n"], torch.tensor(4.0))
+
     @pytest.mark.parametrize(
         ("decode_direction", "expected_nterm_candidate", "expected_cterm_candidate"),
         [("n_to_c", 0, 3), ("c_to_n", 1, 2)],
@@ -407,6 +441,7 @@ class TestFragmentRetrieval:
             raw_types=raw_types,
             raw_charges=raw_charges,
             retrieval_inputs=retrieval_inputs,
+            retrieval_sizes=head._retrieval_sizes(retrieval_inputs, raw_types, raw_charges),
         )
         naive_loss = naive_retrieval_loss(
             head,
@@ -493,7 +528,77 @@ class TestFragmentRetrieval:
             raw_types=raw_types,
             raw_charges=raw_charges,
             retrieval_inputs=retrieval_inputs,
+            retrieval_sizes=head._retrieval_sizes(retrieval_inputs, raw_types, raw_charges),
         )
 
         assert torch.isfinite(loss)
         assert loss.item() > 0
+
+
+class TestBagOfPositivesLoss:
+    def test_all_unsupervised_stays_finite_and_grad_safe(self):
+        """Pinning the torch.where rewrite: an all-unsupervised batch must not raise 0 * inf -> NaN.
+
+        A naive ``masked_fill`` + weighted-mean reduction produces
+        ``logsumexp(all -inf) == -inf`` for every unsupervised row, so
+        ``per_query_loss`` becomes ``+inf`` and ``+inf * weight(=0) == nan``. The
+        ``torch.where`` guard must zero those rows out before the reduction.
+        """
+        group_scores = torch.randn(2, 3, 4, 4, requires_grad=True)
+        positive_masks = torch.zeros(2, 3, 4, 4, dtype=torch.bool)
+        supervised = torch.zeros(2, 3, 4, dtype=torch.bool)
+
+        loss = FragmentAnnotationHead._bag_of_positives_loss(group_scores, positive_masks, supervised)
+
+        assert torch.isfinite(loss)
+        assert loss.item() == 0.0
+
+        loss.backward()
+
+        assert group_scores.grad is not None
+        assert torch.isfinite(group_scores.grad).all()
+        assert torch.equal(group_scores.grad, torch.zeros_like(group_scores.grad))
+
+    def test_mixed_supervised_rows_match_manual_logsumexp_mean(self):
+        """With some supervised and some unsupervised queries, only supervised rows contribute."""
+        group_scores = torch.tensor(
+            [
+                [
+                    [[1.0], [2.0], [3.0]],
+                    [[0.5], [-0.5], [1.5]],
+                ],
+                [
+                    [[2.0], [0.0], [-1.0]],
+                    [[1.0], [1.0], [1.0]],
+                ],
+            ]
+        )
+        positive_masks = torch.tensor(
+            [
+                [
+                    [[True], [False], [False]],
+                    [[False], [True], [False]],
+                ],
+                [
+                    [[False], [False], [True]],
+                    [[True], [True], [False]],
+                ],
+            ]
+        )
+        supervised = torch.tensor(
+            [
+                [[True], [False]],
+                [[True], [True]],
+            ]
+        )
+
+        loss = FragmentAnnotationHead._bag_of_positives_loss(group_scores, positive_masks, supervised)
+
+        per_query_losses = []
+        for batch_idx, query_idx in [(0, 0), (1, 0), (1, 1)]:
+            candidate_scores = group_scores[batch_idx, query_idx, :, 0]
+            positive_scores = candidate_scores[positive_masks[batch_idx, query_idx, :, 0]]
+            per_query_losses.append(torch.logsumexp(candidate_scores, dim=0) - torch.logsumexp(positive_scores, dim=0))
+        expected = torch.stack(per_query_losses).mean()
+
+        assert torch.allclose(loss, expected)

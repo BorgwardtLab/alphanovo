@@ -17,7 +17,7 @@ from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentatio
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.tokenizers import Alphabet, DecodeDirection, validate_decode_direction
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
 from alphanovo.utils.windows import validate_precursor_match_mode
 
@@ -63,8 +63,11 @@ class DeNovoDataModule(pl.LightningDataModule):
         Precursor matching mode (``'ppm'`` or ``'window'``). Isolation windows are
         loaded for the validation/test splits only when this is ``'window'``; the
         training split never loads them.
-    decode_direction : DecodeDirection
-        Biological token order used to construct checkpoint targets.
+
+    Notes
+    -----
+    Ground-truth peptide tokens are always collated in canonical N-to-C order.
+    Direction-specific training targets are constructed by the model.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
@@ -94,7 +97,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         train_peak_field_columns: tuple[str, ...] = (),
         enable_peak_features: bool = False,
         max_length: int | None = None,
-        decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
         self.augmentation_config = augmentation_config
@@ -117,7 +119,6 @@ class DeNovoDataModule(pl.LightningDataModule):
         if alphabet is None:
             raise ValueError("Alphabet is required")
         self.alphabet = alphabet
-        self.decode_direction = validate_decode_direction(decode_direction)
         self.precursor_match_mode = validate_precursor_match_mode(precursor_match_mode)
         self.max_length = max_length
         self.context_path = context_path
@@ -127,7 +128,7 @@ class DeNovoDataModule(pl.LightningDataModule):
             include_rt=include_rt,
             include_context=context_path is not None,
             max_length=max_length,
-            decode_direction=self.decode_direction,
+            decode_direction="n_to_c",
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage

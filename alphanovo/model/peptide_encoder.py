@@ -40,7 +40,7 @@ class PeptideEncoder(nn.Module):
     max_length : int
         Maximum peptide length for position embeddings.
     vocab_embedding : nn.Embedding
-        Shared vocabulary embedding (weight tying with decoder).
+        Vocabulary embedding used by the peptide encoder.
     token_masses : Tensor
         Mass lookup of shape ``(vocab_size,)``.
     rope_lambda_max : float

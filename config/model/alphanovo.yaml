@@ -1,5 +1,5 @@
 name: alphanovo
-# A checkpoint is trained and decoded in exactly one direction.
+# Select the directional loss published as val/valid_greedy_loss; decoding evaluates and fuses both directions.
 decode_direction: n_to_c
 # Enable Casanovo-style constraints during generation
 use_constraints: true

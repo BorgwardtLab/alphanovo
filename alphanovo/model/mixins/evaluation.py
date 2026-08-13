@@ -23,6 +23,14 @@ class DistributedEvalMixin:
         super().__init__(*args, **kwargs)
         self._val_outputs: list[dict[str, torch.Tensor]] = []
         self._test_outputs: list[dict[str, torch.Tensor]] = []
+        self._val_direction_outputs: dict[str, list[dict[str, torch.Tensor]]] = {
+            "n_to_c": [],
+            "c_to_n": [],
+        }
+        self._test_direction_outputs: dict[str, list[dict[str, torch.Tensor]]] = {
+            "n_to_c": [],
+            "c_to_n": [],
+        }
 
     def _store_eval_outputs(
         self,
