@@ -149,20 +149,9 @@ def _load_filtered_peptides(
         df = df[~df["sequence_with_bags"].astype(str).str.contains(r"\[", regex=True, na=False)]
     passed_coverage = len(df)
 
-    sequences = df["peptide_prediction_detokenized_unmodified"].astype(str).str.strip().str.upper()
-    # The detokenizer sometimes emits its own special tokens, so a prediction can read
-    # `YFWGR<UNK>`. Those are not peptides: written into the FASTA they are malformed
-    # records, and downstream they reach a mass calculator that has no residue for `<`.
-    # 310 of 869,600 plasma predictions carry one. The test is punctuation, not membership
-    # of the canonical twenty: selenocysteine and the ambiguity codes are letters and occur
-    # legitimately in UniProt sequences.
-    valid = sequences.str.fullmatch(r"[A-Z]+")
-    if not valid.all():
-        logger.warning(f"{path.name}: dropped {int((~valid).sum())} predictions with non-letter characters.")
-    sequences = sequences[valid]
-    df = df[valid]
-
-    peptides = [normalize_peptide_sequence(peptide) for peptide in sequences]
+    peptides = [
+        normalize_peptide_sequence(peptide) for peptide in df["peptide_prediction_detokenized_unmodified"].astype(str)
+    ]
     bags = df["sequence_with_bags"].astype(str).str.strip().tolist() if load_bags else []
     modified = df["peptide_prediction_detokenized"].astype(str).str.strip().tolist() if load_modified else []
 
