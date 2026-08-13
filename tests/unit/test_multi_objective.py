@@ -9,6 +9,14 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.losses.composition import build_remaining_composition_targets
 from alphanovo.model.peptide_corruptions import PeptideCorruptionResult
 from alphanovo.model.pooling import MaskedMeanPooler, QueryPooler
+from alphanovo.tokenizers import reverse_peptide_token_tensors
+
+
+def _tokens_by_direction(model: AlphaNovo, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+    return {
+        "n_to_c": tokens,
+        "c_to_n": reverse_peptide_token_tensors(tokens, model.alphabet),
+    }
 
 
 def _mo_config(
@@ -251,7 +259,7 @@ class TestMultiObjectiveEnabled:
         model._trainer = mock_trainer
 
         assert hasattr(model, "encoder_composition_head")
-        assert hasattr(model, "decoder_composition_head")
+        assert set(model.decoder_composition_heads) == {"n_to_c", "c_to_n"}
         if expected_pooler_type is None:
             assert not hasattr(model, "composition_pooler")
         else:
@@ -371,10 +379,12 @@ class TestMultiObjectiveEnabled:
 
         assert "train/composition" in logged
         assert "train/composition/encoder" in logged
-        assert "train/composition/decoder" in logged
+        assert "train/composition/decoder_n_to_c" in logged
+        assert "train/composition/decoder_c_to_n" in logged
         assert torch.isfinite(logged["train/composition"])
         assert torch.isfinite(logged["train/composition/encoder"])
-        assert torch.isfinite(logged["train/composition/decoder"])
+        assert torch.isfinite(logged["train/composition/decoder_n_to_c"])
+        assert torch.isfinite(logged["train/composition/decoder_c_to_n"])
 
     @pytest.mark.parametrize("pooling", ["cls", "mean", "query"])
     def test_contrastive_pooling_routes_expected_embeddings(
@@ -421,8 +431,9 @@ class TestMultiObjectiveEnabled:
                 inputs["memories"],
                 inputs["mem_masks"],
                 inputs["encoder_mz"],
-                inputs["gt_tokens"],
+                _tokens_by_direction(model, inputs["gt_tokens"]),
                 inputs["precursors"],
+                {"n_to_c": None, "c_to_n": None},
             )
 
         assert "contrastive" in losses
@@ -508,8 +519,9 @@ class TestMultiObjectiveEnabled:
                 inputs["memories"],
                 inputs["mem_masks"],
                 inputs["encoder_mz"],
-                inputs["gt_tokens"],
+                _tokens_by_direction(model, inputs["gt_tokens"]),
                 inputs["precursors"],
+                {"n_to_c": None, "c_to_n": None},
             )
 
         assert len(encoder_calls) == 2
@@ -613,8 +625,9 @@ class TestMultiObjectiveEnabled:
                 inputs["memories"],
                 inputs["mem_masks"],
                 inputs["encoder_mz"],
-                inputs["gt_tokens"],
+                _tokens_by_direction(model, inputs["gt_tokens"]),
                 inputs["precursors"],
+                {"n_to_c": None, "c_to_n": None},
             )
 
         expected_spectrum, _ = model.spectrum_pooler(

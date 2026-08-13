@@ -135,15 +135,44 @@ class MuonConfig:
 type OptimizerConfig = AdamWConfig | MuonConfig
 
 
+def _unwrap_ddp(model: nn.Module):  # noqa: ANN202
+    """Unwrap a ``DistributedDataParallel``-wrapped model to its underlying module.
+
+    The return type is left unannotated on purpose: annotating it as ``nn.Module``
+    would widen ``model.module`` (resolved through ``nn.Module.__getattr__``) to
+    ``Tensor | Module`` at every call site, which then fails static analysis of
+    downstream attribute access (e.g. ``unwrapped.decoders``) that is otherwise
+    narrowed correctly when the ``hasattr`` guard stays inline.
+    """
+    return model.module if hasattr(model, "module") else model
+
+
+def _unwrap_compiled(module: nn.Module):  # noqa: ANN202
+    """Unwrap a ``torch.compile``-wrapped module to its original module.
+
+    See :func:`_unwrap_ddp` for why the return type is left unannotated.
+    """
+    return module._orig_mod if hasattr(module, "_orig_mod") else module
+
+
+def _decoder_precursor_projection_weights(model: nn.Module) -> Iterator[nn.Parameter]:
+    """Yield each decoder's optional precursor projection weight."""
+    unwrapped_model = _unwrap_ddp(model)
+    for decoder in unwrapped_model.decoders.values():
+        active_decoder = _unwrap_compiled(decoder)
+        if active_decoder.precursor_projection is not None:
+            yield active_decoder.precursor_projection.weight
+
+
 def classify_parameters_for_muon(
     model: nn.Module,
 ) -> tuple[list[nn.Parameter], list[nn.Parameter]]:
     """Classify model parameters into Muon and AdamW groups.
 
     The Muon group contains ``nn.Linear`` weight matrices (>=2D) that live
-    inside ``encoder.layers`` or ``decoder.layers``, plus
-    ``decoder.precursor_projection.weight`` when it exists. Everything else
-    (biases, LayerNorm, embeddings, output head, peak encoder, etc.) goes
+    inside ``encoder.layers`` or either direction in ``decoders``, plus
+    each decoder's ``precursor_projection.weight`` when it exists. Everything
+    else (biases, LayerNorm, embeddings, output head, peak encoder, etc.) goes
     into the AdamW group.
 
     Parameters
@@ -158,6 +187,8 @@ def classify_parameters_for_muon(
     adamw_params : list[nn.Parameter]
         Parameters to be optimised with AdamW.
     """
+    unwrapped_model = _unwrap_ddp(model)
+    layer_prefixes = ("encoder.layers", *(f"decoders.{direction}.layers" for direction in unwrapped_model.decoders))
     normalized_modules = (
         (
             module_name.removeprefix("module.").replace("._orig_mod", ""),
@@ -168,7 +199,7 @@ def classify_parameters_for_muon(
     layer_linear_weights = (
         module.weight
         for name, module in normalized_modules
-        if name.startswith(("encoder.layers", "decoder.layers")) and isinstance(module, nn.Linear)
+        if name.startswith(layer_prefixes) and isinstance(module, nn.Linear)
     )
 
     muon_param_ids: set[int] = set()
@@ -180,14 +211,9 @@ def classify_parameters_for_muon(
         muon_param_ids.add(param_id)
         muon_params.append(param)
 
-    unwrapped_model = model.module if hasattr(model, "module") else model
-    decoder = unwrapped_model.decoder
-    decoder = decoder._orig_mod if hasattr(decoder, "_orig_mod") else decoder
-    if decoder.precursor_projection is not None:
-        precursor_param = decoder.precursor_projection.weight
-        precursor_param_id = id(precursor_param)
-        if precursor_param_id not in muon_param_ids:
-            muon_param_ids.add(precursor_param_id)
+    for precursor_param in _decoder_precursor_projection_weights(model):
+        if id(precursor_param) not in muon_param_ids:
+            muon_param_ids.add(id(precursor_param))
             muon_params.append(precursor_param)
 
     # Catch silent misconfiguration: if the model renames encoder/decoder layers,
@@ -195,7 +221,7 @@ def classify_parameters_for_muon(
     if not muon_params:
         raise RuntimeError(
             "No parameters matched the Muon group. Check that the model has "
-            "'encoder.layers' and/or 'decoder.layers' submodules."
+            "'encoder.layers' and/or 'decoders.<direction>.layers' submodules."
         )
 
     adamw_param_ids: set[int] = set()

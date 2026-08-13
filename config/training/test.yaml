@@ -19,6 +19,7 @@ lr_scaling: false
 reference_batch_size: 256  # Batch size at which base optimizer.lr was tuned
 # Weight initialization: BART uses 0.02, null means PyTorch default (xavier_uniform)
 init_std: null
+gradient_cosine_interval: null
 train_label_smoothing: 0.01
 gradient_clip_val: 1.0
 gradient_clip_algorithm: "norm"
