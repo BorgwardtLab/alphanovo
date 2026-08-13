@@ -1,4 +1,4 @@
-"""Convert AlphaNovo predictions to Peptide-PRISM PEAKS input."""
+"""Convert AlphaNovo predictions to PEAKS-formatted Peptide-PRISM input."""
 
 import json
 from dataclasses import dataclass
@@ -12,7 +12,7 @@ DEFAULT_PEPTIDE_COLUMN = "peptide_prediction_detokenized_unmodified"
 
 @dataclass(frozen=True)
 class PeaksConversionOptions:
-    """PEAKS row-format options supplied by an analysis instance.
+    """PEAKS-format options supplied by an analysis instance.
 
     Attributes
     ----------
@@ -142,7 +142,7 @@ def to_peaks_frame(
     high: float,
     options: PeaksConversionOptions,
 ) -> pd.DataFrame:
-    """Build the PEAKS-style frame consumed by Peptide-PRISM.
+    """Build the PEAKS-formatted table consumed by Peptide-PRISM.
 
     Parameters
     ----------
@@ -182,12 +182,12 @@ def convert_prediction_file(
     high: float,
     options: PeaksConversionOptions,
 ) -> tuple[int, int]:
-    """Convert one AlphaNovo prediction CSV to PEAKS input.
+    """Convert one AlphaNovo prediction CSV to a PEAKS-formatted CSV.
 
     Parameters
     ----------
     source, destination : Path
-        Input AlphaNovo CSV and output PEAKS CSV.
+        Input AlphaNovo CSV and output PEAKS-formatted CSV.
     low, high : float
         Shared cohort score anchors.
     options : PeaksConversionOptions
@@ -223,7 +223,7 @@ def convert_cohort(
     predictions_dir : Path
         Directory containing AlphaNovo prediction CSVs.
     output_dir : Path
-        Destination for PEAKS CSVs, ``manifest.tsv``, and ``calibration.json``.
+        Destination for PEAKS-formatted CSVs, ``manifest.tsv``, and ``calibration.json``.
     options : CohortConversionOptions
         Instance label, score percentiles, peptide column, and length bounds.
 

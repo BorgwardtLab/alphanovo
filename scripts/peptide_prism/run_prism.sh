@@ -1,12 +1,14 @@
 #!/usr/bin/env bash
-# Run Peptide-PRISM on one PEAKS CSV. Analysis choices and executable paths are
-# required environment variables so this runner cannot silently select a cohort.
+# Run Peptide-PRISM on one PEAKS-formatted identification CSV. The CSV may come
+# from any tool, but it must already use Peptide-PRISM's PEAKS-compatible input
+# schema. Analysis choices and executable paths are required environment
+# variables so this runner cannot silently select a cohort.
 #
-# Usage: run_prism.sh <peaks.csv> <output-dir> [extra Prism arguments...]
+# Usage: run_prism.sh <peaks-formatted.csv> <output-dir> [extra Prism arguments...]
 set -euo pipefail
 
 if (( $# < 2 )); then
-  echo "usage: run_prism.sh <peaks.csv> <output-dir> [extra Prism arguments...]" >&2
+  echo "usage: run_prism.sh <peaks-formatted.csv> <output-dir> [extra Prism arguments...]" >&2
   exit 2
 fi
 
@@ -52,7 +54,7 @@ input=$1
 output_dir=$2
 shift 2
 if [[ ! -f "$input" ]]; then
-  echo "PEAKS input does not exist: $input" >&2
+  echo "PEAKS-formatted input CSV does not exist: $input" >&2
   exit 1
 fi
 mkdir -p "$output_dir"

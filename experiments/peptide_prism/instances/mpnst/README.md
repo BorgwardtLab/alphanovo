@@ -47,8 +47,10 @@ PRISM_OUTPUT_DIR=/path/to/ignored/output \
   bash experiments/peptide_prism/instances/mpnst/convert_predictions.sh
 ```
 
-This writes one PEAKS CSV per acquisition, a two-column `manifest.tsv`, and the
-shared `calibration.json` below `peaks_csv/mpnst_holdout/`.
+This writes one PEAKS-formatted CSV per acquisition, a two-column
+`manifest.tsv`, and the shared `calibration.json` below
+`peaks_csv/mpnst_holdout/`. The `*.peaks.csv` files are converted AlphaNovo
+results; they are not outputs from the PEAKS software.
 
 ### 3. Run Peptide-PRISM
 

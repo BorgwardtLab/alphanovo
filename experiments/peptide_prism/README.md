@@ -27,10 +27,10 @@ uv run --frozen python -m alphanovo.cli.peptide_prism --help
 
 The commands are:
 
-- `convert-file`: convert one AlphaNovo prediction CSV with supplied score
-  anchors and peptide-length bounds.
+- `convert-file`: convert one AlphaNovo prediction CSV to Peptide-PRISM's
+  PEAKS-formatted input using supplied score anchors and peptide-length bounds.
 - `convert-cohort`: fit one supplied percentile calibration across an explicit
-  prediction directory, then write PEAKS CSVs, `manifest.tsv`, and
+  prediction directory, then write PEAKS-formatted CSVs, `manifest.tsv`, and
   `calibration.json` (`lo`, `hi`, `min_len`, `max_len`) to an explicit output
   directory.
 - `aggregate`: filter and aggregate an explicit Peptide-PRISM output directory
@@ -38,10 +38,16 @@ The commands are:
 
 ## Generic GEDI runner
 
-`scripts/peptide_prism/run_prism.sh` runs one PEAKS CSV. It requires the
-analysis instance to export `PRISM_GEDI`, `PRISM_GENOME`, `PRISM_XMX`,
+`scripts/peptide_prism/run_prism.sh` runs one CSV that is already in
+Peptide-PRISM's PEAKS-compatible input format. The CSV does not need to come
+from PEAKS: `convert-file` and `convert-cohort` create this format from
+AlphaNovo predictions with `Fraction`, `Scan`, `Peptide`, integer `ALC (%)`,
+and provenance `length` columns. The runner does not convert arbitrary CSV
+schemas.
+
+The analysis instance must export `PRISM_GEDI`, `PRISM_GENOME`, `PRISM_XMX`,
 `PRISM_CATEGORIES`, `PRISM_MIN_LENGTH`, `PRISM_MAX_LENGTH`, and `PRISM_RLIB`.
-It does not select defaults for a cohort.
+The runner does not select defaults for a cohort.
 
 The runner prepends `scripts/peptide_prism/fdr_patch` to GEDI's classpath.
 GEDI 1.0.6f otherwise enters its mixture fit for peptide lengths without a
