@@ -8,8 +8,12 @@ from matplotlib import pyplot as plt
 from pyprojroot import here
 
 from alphanovo.utils.figures.colors import BasePalettes
+from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, label_axes
-from alphanovo.utils.plot import setup_plotting_parameters
+
+# Preserve the 7.8:5.8 aspect ratio at the double-column width.
+_WIDTH_IN = plot_settings.preset_sizes["double"] / 25.4
+_HEIGHT_IN = _WIDTH_IN * 5.8 / 7.8
 
 
 def get_model_size_mapping() -> dict[int, float]:
@@ -59,7 +63,6 @@ def collect_all_data(layer_to_size: dict[int, float]) -> pd.DataFrame:
         if latest_run:
             df = load_metrics_data(latest_run)
             if df is not None:
-                # Add model information to the DataFrame
                 df["model_size"] = size
                 df["n_layers"] = n_layers
                 df["model_label"] = f"{size}x ({n_layers} layers)"
@@ -98,17 +101,13 @@ def save_plot(fig: plt.Figure, filename: str = "scaling_law.pdf") -> None:
 
 def main() -> None:
     """Main function to create the scaling law plot."""
-    # Get data
     layer_to_size = get_model_size_mapping()
     all_data = collect_all_data(layer_to_size)
 
-    # Keep only relevant columns
     cols_to_keep = ["step", "train_loss_step", "model_label"]
     all_data = all_data[cols_to_keep]
 
-    # Create and save plot
-    setup_plotting_parameters()
-    fig, axm = create_figure(figsize=(7.8, 5.8))
+    fig, axm = create_figure(figsize=(_WIDTH_IN, _HEIGHT_IN))
     ax = axm.next()
     create_plot(all_data, ax)
     customize_plot(ax)
