@@ -1,9 +1,10 @@
-"""Parse Peptide-PRISM FDR-filtered output (``*.pep.csv.gz``) into tidy
-identifications. The file carries per-PSM ``Q``; targets are ``Decoy != 'D'`` and
-real hits exclude ``Unknown`` (mirrors Prism's bed/plot filter).
-"""
+"""Normalize Peptide-PRISM's FDR-filtered per-PSM table.
 
-from __future__ import annotations
+Input is a ``*.pep.csv.gz`` frame carrying ``Decoy``, ``Q``, and either
+``Annotation`` or ``Category``. Output retains target rows at the requested
+q-value, excludes ``Unknown``, and exposes the selected stratum as
+``category`` without dropping the remaining PRISM columns.
+"""
 
 from pathlib import Path
 

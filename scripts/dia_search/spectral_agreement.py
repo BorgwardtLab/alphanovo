@@ -8,7 +8,7 @@
 #     "loguru==0.7.3",
 # ]
 # ///
-"""Score de novo peptides against their own spectra by predicted-vs-observed cosine.
+"""Score MPNST de novo peptides by predicted-vs-observed fragment cosine.
 
 Genomic category says where a peptide could come from, not whether the spectrum
 supports the sequence. A cryptic peptide that never occurs in the reference proteome is
@@ -29,6 +29,11 @@ that ``generate_speclib.py`` declares. Resolving against that index currently dr
 onto its source distribution, which fails to build everywhere on this cluster because
 numpy 1.26 needs GCC >= 8.4 and the nodes ship 7.5. PyPI torch bundles its own CUDA and
 predicts MS2 on the GPU just as well.
+
+The command reads a peptide/category TSV, AlphaNovo prediction CSVs, and the
+matching spectrum HDF files. It writes ``spectral_agreement.tsv`` with the
+selected prediction rows plus ``group``, ``cosine``, and
+``matched_fragments``.
 """
 
 import sys

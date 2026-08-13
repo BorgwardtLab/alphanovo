@@ -1,23 +1,7 @@
 #!/usr/bin/env Rscript
 # PATCHED COPY of Peptide-PRISM's resources/nonparametric_fit.R (GEDI 1.0.6f).
-# Prepended on the classpath through GEDI_CP_PREPEND by run_prism.sh; the jar is never
-# modified, so a concurrently running job keeps using the stock script.
-#
-# The stock script fits the decoy and target reference models only when a peptide length
-# carries at least ten decoys, but the mixture loop below uses pFitted/Fitted for every
-# length that has any target. Two failures follow. On the first such length the variables
-# do not exist yet and the run dies with "object 'pFitted' not found", taking the whole
-# file down at the FDR step. On a later length they still hold the PREVIOUS length's fit,
-# so the mixture is silently scored against the wrong model. Searching an antibody
-# repertoire with -extra makes this certain rather than occasional: the Extra stratum
-# draws essentially no reverse decoys, because reversing an antibody destroys the shared
-# V/J framework that makes repertoire sequences look alike.
-#
-# The fix is the haveModel flag: a length whose reference models could not be fit is
-# skipped, so it is reported as uncontrolled rather than crashing the file or borrowing
-# another length's null. Peptide lengths skipped this way are not FDR-controlled and must
-# be excluded from any reported set.
-
+# run_prism.sh prepends this resource on the classpath; the shared jar is unchanged.
+# Functional differences from stock are limited to the three marked blocks below.
 
 suppressPackageStartupMessages({
 	library(uniReg)
@@ -55,6 +39,9 @@ re2=data.frame(Length=c(),Annotation=c(),Genome=c(),TrueTargets.lower=c(),TrueTa
 
 
 for (l in sort(unique(t$Length))) {
+	# ALPHANOVO PATCH 1/3: Stock had only a blank line here before `tt=...`;
+	# it did not reset these fits. A sparse later length could therefore retain
+	# the preceding length's model.
 	haveModel=FALSE
 	Fitted=NULL; CFitted=NULL; pFitted=NULL; pCFitted=NULL
 
@@ -75,9 +62,14 @@ for (l in sort(unique(t$Length))) {
 		pCFitted=rev(cumsum(rev(pmax(0,fit$fitted.values))))/sum(pmax(0,fit$fitted.values))
 
 		print(ggplot(tc,aes(ALC,rev(cumsum(rev(pmax(0,Target-Decoy))))/sum(pmax(0,Target-Decoy))))+geom_point()+ggtitle(sprintf("Target-Decoy score distribution (l=%d)",l))+ylab("Cumulative freq.")+geom_line(aes(y=pCFitted)))
+		# ALPHANOVO PATCH 2/3: Stock closed the decoy-count block immediately
+		# after this print. Record that both reference fits exist for this length.
 		haveModel=TRUE
 	}
 
+	# ALPHANOVO PATCH 3/3: Stock continued directly with `tag = unique(...)`
+	# even when no model was fitted. Skip the length instead; its peptides are
+	# not FDR-controlled and must not enter the reported set.
 	if (!haveModel) {
 		cat(sprintf("Skipping l=%d: fewer than 10 decoys, no reference model, not FDR-controlled\n",l))
 		next

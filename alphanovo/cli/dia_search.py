@@ -569,7 +569,7 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
         output_path,
         float(config.filter.min_score),
         FilterOptions(
-            use_anchor_bags=bool(config.filter.use_anchor_bags),
+            use_anchor_bags=True,
             mass_equiv=bool(config.filter.mass_equiv),
             require_full_coverage=bool(config.filter.require_full_coverage),
         ),
@@ -584,8 +584,6 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
         "uv",
         "run",
         "--script",
-        "--python",
-        "3.11",
         str(script),
         "--fasta",
         str(Path(config.paths.output_dir) / "extended.fasta"),

@@ -1,14 +1,13 @@
 #!/usr/bin/env bash
-# Run Peptide-PRISM on one PEAKS CSV. The heap MUST precede -e (the gedi launcher
-# default is 16G; a full-genome Aho-Corasick search needs more). Outputs are
-# gzipped (*.pep.csv.gz is the FDR-filtered per-PSM table parsed downstream).
+# Run Peptide-PRISM on one MPNST PEAKS CSV. The heap MUST precede -e because
+# the gedi launcher defaults to 16G and the full-genome Aho-Corasick search
+# needs more. The FDR-filtered per-PSM output is ``*.pep.csv.gz``.
 #
-# Usage: run_prism.sh <peaks.csv> <outdir> <cat> [extra prism args...]
-#   A375:   run_prism.sh in.csv out "$A375_CAT"   -maxlen 15 -var a375.normalized.vcf
-#   plasma: run_prism.sh in.csv out "$PLASMA_CAT" -maxlen 25
-#   smoke:  run_prism.sh in.csv out "$A375_CAT"   -test -maxlen 15
-# No -netmhc (binding annotated separately via experiments/hla/predict_binding.py);
-# no -rnd (reverse decoys are deterministic -> reproducible FDR).
+# Usage: run_prism.sh <peaks.csv> <outdir> [extra Prism args...]
+# The MPNST contract is fixed here: GRCh38/Ensembl-110, lengths 8-15, and no
+# personalized variants or additional protein database.
+# No -netmhc: binding is annotated separately. No -rnd: reverse decoys are
+# deterministic, which keeps the FDR estimate reproducible.
 set -euo pipefail
 BIN=/fs/pool/pool-hartout/alphanovo/tools/bin
 GENOME="${PRISM_GENOME:-h.ens110}"
@@ -27,12 +26,11 @@ command -v Rscript >/dev/null 2>&1 || module load "${PRISM_R_MODULE:-R/4.4.1_80x
 command -v java >/dev/null 2>&1 || { echo "java not available; load a JDK 11+ module" >&2; exit 1; }
 command -v Rscript >/dev/null 2>&1 || { echo "Rscript not available; PRISM FDR step would fail" >&2; exit 1; }
 
-# Peptide-PRISM's bundled resources/nonparametric_fit.R dies with "object 'pFitted' not
-# found" on any peptide length that has targets but fewer than ten decoys, and on later
-# lengths silently reuses the previous length's reference model. Both are certain once
-# -extra searches an antibody repertoire, because the Extra stratum draws almost no
-# reverse decoys. Prepending the patched copy on the classpath shadows the jar's version
-# without modifying the jar, so a concurrently running job is unaffected.
+# Peptide-PRISM's bundled script has no model for a peptide length with fewer
+# than ten decoys, but still enters the mixture fit. Sparse MPNST length strata
+# therefore crash or reuse a previous length's model. The patched resource
+# skips those uncontrolled lengths. Classpath prepending avoids modifying the
+# shared GEDI jar used by concurrent jobs.
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 PATCH="${PRISM_FDR_PATCH:-$HERE/prism_fdr_patch}"
 [ -f "$PATCH/resources/nonparametric_fit.R" ] || {
@@ -41,15 +39,15 @@ export GEDI_CP_PREPEND="$PATCH${GEDI_CP_PREPEND:+:$GEDI_CP_PREPEND}"
 
 IN="$1"
 OUT="$2"
-CAT="$3"
-shift 3
+shift 2
+CAT="CDS,UTR5,OffFrame,UTR3,Substitution,Frameshift,ncRNA,CDSintoIntron,OtherIntoIntron,Intronic,Intergenic"
 mkdir -p "$OUT"
 cp "$IN" "$OUT/"
 LOCAL="$OUT/$(basename "$IN")"
 # -progress writes a line per genomic region: about 1.6 MB of log per run, which is noise
-# in an array of eighteen. Opt back in with PRISM_PROGRESS=1 when watching a single run.
+# in an array. Opt back in with PRISM_PROGRESS=1 when watching one run.
 progress=()
 if [ -n "${PRISM_PROGRESS:-}" ]; then progress=(-progress); fi
 "$BIN/gedi" -mem "$XMX" -e Prism \
   -g "$GENOME" -in "$LOCAL" -cat "$CAT" \
-  -minlen 8 -unidentified -deltaNextStats -D "${progress[@]}" "$@"
+  -minlen 8 -maxlen 15 -unidentified -deltaNextStats -D "${progress[@]}" "$@"

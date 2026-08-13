@@ -1,22 +1,17 @@
-"""Aggregate Peptide-PRISM output into the A375 dark-proteome breakdown and render
-the Fig. 2a Sankey.
+"""Aggregate MPNST Peptide-PRISM output into a dark-proteome breakdown.
 
-The dark-proteome story is the *cryptic* (non-canonical genomic origin) HLA-I
-ligands: peptides PRISM resolves to a non-coding stratum (5'/3' UTR, off-frame,
-ncRNA, intronic, intergenic) rather than the canonical CDS proteome. Each peptide
-carries one resolved ``Annotation`` (PRISM's priority pick, CDS first), so distinct
-``Sequence`` per annotation is a clean partition of the FDR-passing ligand set.
+The MPNST result separates canonical CDS peptides from cryptic HLA-I ligands
+assigned to non-coding genomic strata. Distinct ``Sequence`` values are
+partitioned by PRISM annotation priority so a peptide observed in several
+files contributes to exactly one category.
 
-``Substitution``/``Frameshift`` are deliberately *excluded* here: in a reference
-run they are 1-mismatch-to-CDS coding hits (not cryptic loci), and the personalized
-variant axis (Fig. 3a) is built from the WGS ``-var`` run via :mod:`variant_peptides`
-logic in ``build_deliverables``. This module is intentionally self-contained (its own
-style + Sankey primitives) so the draw function ports verbatim into the logo-branch
-``plot_reference_binder_counts.py`` Fig. 2 assembly, which cannot import
-``plasma_bcr.panels``.
+``Substitution`` and ``Frameshift`` remain a separate coding-variant group.
+In a reference-genome search they describe one-mismatch-to-CDS hits, not
+translation from a cryptic locus.
+
+The aggregate command consumes a directory of ``*.pep.csv.gz`` files and
+writes one row per genomic annotation with ``annotation`` and ``n_peptides``.
 """
-
-from __future__ import annotations
 
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -24,11 +19,11 @@ from pathlib import Path
 import matplotlib as mpl
 import numpy as np
 import pandas as pd
-import plotly.graph_objects as go
 import typer
 from loguru import logger
 from matplotlib import pyplot as plt
-from matplotlib.patches import FancyBboxPatch
+from matplotlib.axes import Axes
+from matplotlib.patches import FancyBboxPatch, Rectangle
 from parse_prism_output import load_identifications
 
 app = typer.Typer(add_completion=False)
@@ -188,50 +183,6 @@ def aggregate(prism_out: Path, q: float = 0.01, empirical_fdr: float | None = No
     return _partition_counts(ids)
 
 
-def aggregate_annotated(annotated_csv_gz: Path) -> pd.DataFrame:
-    """Resolve each peptide in a PRISM ``*.annotated.csv.gz`` to its priority genomic
-    category, with reverse-decoy correction.
-
-    For input that is *already* identification-FDR-controlled (e.g. DIA-NN search
-    results), PRISM's de-novo mixture-model FDR is inappropriate — it expects a score
-    that separates correct from incorrect de novo calls. Instead each confirmed
-    peptide is assigned its highest-priority genomic origin (CDS first, so a peptide
-    that maps anywhere to CDS is canonical), and the reverse-decoy matches estimate
-    the per-category chance-assignment rate: a short peptide hits many intronic /
-    intergenic loci by coincidence, and the decoys quantify that. The reported count
-    per category is ``max(0, distinct_targets - distinct_decoys)``.
-
-    Parameters
-    ----------
-    annotated_csv_gz : Path
-        A PRISM per-location ``*.annotated.csv.gz`` (needs ``Peptide``, ``Decoy``,
-        ``Category``).
-
-    Returns
-    -------
-    pd.DataFrame
-        Columns ``annotation, n_peptides, targets, decoys`` sorted by priority;
-        ``n_peptides`` is the decoy-corrected distinct-peptide count.
-    """
-    df = pd.read_csv(annotated_csv_gz, usecols=["Peptide", "Decoy", "Category"])
-    rank = {c: i for i, c in enumerate(_PRIORITY)}
-    df["rank"] = df["Category"].map(lambda c: rank.get(c, len(_PRIORITY)))
-    best = df.sort_values("rank").drop_duplicates(["Peptide", "Decoy"], keep="first")
-    targets = best.loc[best["Decoy"] == "T", "Category"].value_counts()
-    decoys = best.loc[best["Decoy"] == "D", "Category"].value_counts()
-    cats = sorted(set(targets.index) | set(decoys.index), key=lambda c: rank.get(c, len(_PRIORITY)))
-    rows = [
-        {
-            "annotation": cat,
-            "n_peptides": max(0, int(targets.get(cat, 0)) - int(decoys.get(cat, 0))),
-            "targets": int(targets.get(cat, 0)),
-            "decoys": int(decoys.get(cat, 0)),
-        }
-        for cat in cats
-    ]
-    return pd.DataFrame(rows)
-
-
 @dataclass
 class DarkProteomeBreakdown:
     """Grouped dark-proteome counts derived from a per-annotation aggregate."""
@@ -285,7 +236,7 @@ def build_breakdown(counts: pd.DataFrame) -> DarkProteomeBreakdown:
     return DarkProteomeBreakdown(canonical=canonical, groups=groups, variant=variant, per_annotation=per)
 
 
-def _ribbon(ax: mpl.axes.Axes, p0: tuple[float, float], p1: tuple[float, float], width: float, color: str) -> None:
+def _ribbon(ax: Axes, p0: tuple[float, float], p1: tuple[float, float], width: float, color: str) -> None:
     """Draw one cubic-Bezier Sankey ribbon of constant vertical thickness ``width``."""
     (x0, y0), (x1, y1) = p0, p1
     t = np.linspace(0.0, 1.0, 80)
@@ -295,7 +246,7 @@ def _ribbon(ax: mpl.axes.Axes, p0: tuple[float, float], p1: tuple[float, float],
     ax.fill_between(xs, ys - width / 2, ys + width / 2, color=color, alpha=0.32, linewidth=0, zorder=1)
 
 
-def _node(ax: mpl.axes.Axes, box: tuple[float, float, float, float], color: str, count: int, label: str) -> None:
+def _node(ax: Axes, box: tuple[float, float, float, float], color: str, count: int, label: str) -> None:
     """Draw one rounded node box (``box`` = center x, center y, width, height)."""
     x, y, w, h = box
     ax.add_patch(
@@ -324,7 +275,7 @@ def _node(ax: mpl.axes.Axes, box: tuple[float, float, float, float], color: str,
     ax.text(x, y - h * 0.26, label, ha="center", va="center", fontsize=5.8, color="white", linespacing=0.9, zorder=4)
 
 
-def draw_sankey(ax: mpl.axes.Axes, breakdown: DarkProteomeBreakdown, title: str = "Dark-proteome HLA ligands") -> None:
+def draw_sankey(ax: Axes, breakdown: DarkProteomeBreakdown, title: str = "Dark-proteome HLA ligands") -> None:
     """Render the three-column dark-proteome Sankey into ``ax``.
 
     Column 0: all FDR-passing ligands. Column 1: canonical (CDS) vs dark proteome
@@ -345,12 +296,12 @@ def draw_sankey(ax: mpl.axes.Axes, breakdown: DarkProteomeBreakdown, title: str 
     ax.axis("off")
     ax.set_title(title, loc="left", fontsize=7.4, fontweight="semibold", pad=3)
 
-    # The panel depicts canonical (CDS) vs cryptic only; Substitution/Frameshift are
-    # excluded (de-novo 1-mismatch dominated in a reference run; the personalized
-    # variant axis is its own panel), so the trunk equals its two visible children.
+    # Substitution/Frameshift are one-mismatch coding hits in this reference
+    # search, not cryptic loci, so the trunk contains only CDS and non-canonical
+    # strata.
     total = max(breakdown.canonical + breakdown.non_canonical, 1)
     non_canon = breakdown.non_canonical
-    x_total, x_split, x_strata = 0.10, 0.42, 0.80
+    x_total, x_split, x_strata = 0.15, 0.42, 0.80
     nw, nh = 0.16, 0.13
 
     # vertical span available for ribbons
@@ -384,22 +335,20 @@ def draw_sankey(ax: mpl.axes.Axes, breakdown: DarkProteomeBreakdown, title: str 
         _ribbon(ax, (x_split + nw / 2, y_dark), (x_strata - 0.075, y_a), thick, color)
 
     # nodes
-    _node(ax, (x_total, 0.50, nw, nh), TOTAL_COLOR, total, "Mapped ligands\n(1% FDR)")
+    _node(ax, (x_total, 0.50, nw, nh), TOTAL_COLOR, total, "FDR-passed\nligands")
     _node(ax, (x_split, y_canon, nw, max(nh, canon_h)), CANONICAL_COLOR, breakdown.canonical, "Canonical\n(CDS)")
     _node(ax, (x_split, y_dark, nw, max(nh, dark_h)), DARK_TRUNK_COLOR, non_canon, "Dark\nproteome")
 
     # stratum labels (right), with a small swatch and the distinct-peptide count
     for (label, n, color), y_a in zip(breakdown.groups, label_ys, strict=True):
         ax.add_patch(
-            mpl.patches.Rectangle(
-                (x_strata - 0.055, y_a - 0.013), 0.026, 0.026, facecolor=color, edgecolor="none", zorder=3
-            )
+            Rectangle((x_strata - 0.055, y_a - 0.013), 0.026, 0.026, facecolor=color, edgecolor="none", zorder=3)
         )
         ax.text(x_strata - 0.018, y_a, f"{label}", ha="left", va="center", fontsize=6.0, color="#3f3f3f", zorder=4)
         ax.text(0.995, y_a, f"{n:,}", ha="right", va="center", fontsize=6.0, fontweight="bold", color=color, zorder=4)
 
 
-@app.command()
+@app.command("aggregate")
 def aggregate_cmd(
     prism_out: Path = typer.Option(..., "--prism-out", help="Dir with a cohort's *.pep.csv.gz."),
     out_tsv: Path = typer.Option(..., "--out-tsv", help="Output per-annotation breakdown TSV (the figure bridge)."),
@@ -426,26 +375,6 @@ def aggregate_cmd(
 
 
 @app.command()
-def aggregate_annotated_cmd(
-    annotated: Path = typer.Option(..., "--annotated", help="A PRISM *.annotated.csv.gz (per-location)."),
-    out_tsv: Path = typer.Option(..., "--out-tsv", help="Output decoy-corrected per-annotation breakdown TSV."),
-) -> None:
-    """Aggregate an already-FDR'd cohort by priority category + reverse-decoy correction.
-
-    Use for DIA-NN identifications (no de-novo FDR): each confirmed peptide is assigned
-    its priority genomic origin, with reverse decoys subtracting chance assignments.
-    """
-    counts = aggregate_annotated(annotated)
-    b = build_breakdown(counts)
-    out_tsv.parent.mkdir(parents=True, exist_ok=True)
-    counts.to_csv(out_tsv, sep="\t", index=False)
-    logger.info("Wrote {} ({} annotations)", out_tsv, len(counts))
-    logger.info("canonical(CDS)={:,} dark={:,} variant={:,}", b.canonical, b.non_canonical, b.variant)
-    for label, n, _ in b.groups:
-        logger.info("  {:<12} {:,}", label, n)
-
-
-@app.command()
 def render(
     breakdown_tsv: Path = typer.Option(..., "--breakdown-tsv", help="Per-annotation breakdown TSV from aggregate."),
     out_prefix: Path = typer.Option(..., "--out-prefix", help="Output path prefix (writes .pdf/.png/.svg)."),
@@ -463,103 +392,6 @@ def render(
         fig.savefig(out_prefix.with_suffix(f".{fmt}"))
     plt.close(fig)
     logger.info("Wrote {}.{{pdf,png,svg}}", out_prefix)
-
-
-def _rgba(hex_color: str, alpha: float) -> str:
-    """Return an ``rgba(r,g,b,a)`` string for a ``#rrggbb`` color."""
-    h = hex_color.lstrip("#")
-    r, g, b = (int(h[i : i + 2], 16) for i in (0, 2, 4))
-    return f"rgba({r},{g},{b},{alpha})"
-
-
-def build_plotly_sankey(  # noqa: ANN201
-    breakdown: DarkProteomeBreakdown, title: str, *, sqrt_thickness: bool = True, width: int = 560, height: int = 440
-):
-    """Build a plotly dark-proteome Sankey: source -> canonical + cryptic strata.
-
-    Link width uses ``sqrt(count)`` (default) so a small stratum (e.g. intergenic)
-    stays visible next to CDS; the exact distinct-peptide counts live in the node
-    labels, so quantitation is unaffected by the visual transform. A flat
-    source -> leaf fan keeps plotly's flow conservation valid under the sqrt
-    transform (a 3-tier diagram would unbalance the intermediate node).
-
-    Parameters
-    ----------
-    breakdown : DarkProteomeBreakdown
-        Grouped counts from :func:`build_breakdown`.
-    title : str
-        Panel title.
-    sqrt_thickness : bool
-        Use ``sqrt(count)`` link widths (default) instead of linear.
-
-    Returns
-    -------
-    plotly.graph_objects.Figure
-        The Sankey figure (export via ``write_image``).
-    """
-    total = breakdown.canonical + breakdown.non_canonical
-    nodes = [("Canonical (CDS)", breakdown.canonical, CANONICAL_COLOR)]
-    nodes += [(label, n, color) for label, n, color in breakdown.groups if n > 0]
-    labels = ["All ligands"] + [f"{label}  {n:,}" for label, n, _ in nodes]
-    node_colors = [TOTAL_COLOR] + [color for _, _, color in nodes]
-
-    def link_width(n: int) -> float:
-        return float(np.sqrt(n)) if sqrt_thickness else float(n)
-
-    src = [0] * len(nodes)
-    tgt = list(range(1, len(nodes) + 1))
-    val = [link_width(n) for _, n, _ in nodes]
-    link_colors = [_rgba(color, 0.45) for _, _, color in nodes]
-
-    fig = go.Figure(
-        go.Sankey(
-            arrangement="snap",
-            node={
-                "label": labels,
-                "color": node_colors,
-                "pad": 18,
-                "thickness": 16,
-                "line": {"color": "white", "width": 0.6},
-            },
-            link={"source": src, "target": tgt, "value": val, "color": link_colors},
-        )
-    )
-    pct = 100 * breakdown.non_canonical / max(total, 1)
-    transform = "sqrt(peptides)" if sqrt_thickness else "peptides"
-    fig.update_layout(
-        title={
-            "text": f"{title}<br><sup>dark proteome {breakdown.non_canonical:,} / {total:,} ({pct:.0f}%); link width = {transform}</sup>",
-            "font": {"size": 14},
-            "x": 0.01,
-        },
-        font={"family": "DejaVu Sans, Arial", "size": 12, "color": "#3f3f3f"},
-        width=width,
-        height=height,
-        margin={"l": 10, "r": 10, "t": 64, "b": 10},
-        paper_bgcolor="white",
-    )
-    return fig
-
-
-@app.command()
-def render_plotly(  # noqa: PLR0913
-    breakdown_tsv: Path = typer.Option(..., "--breakdown-tsv", help="Per-annotation breakdown TSV from aggregate."),
-    out_prefix: Path = typer.Option(..., "--out-prefix", help="Output path prefix (writes .pdf/.svg/.png/.html)."),
-    title: str = typer.Option("Dark-proteome HLA ligands", "--title"),
-    sqrt_thickness: bool = typer.Option(True, "--sqrt/--linear", help="sqrt link width (default) vs linear count."),  # noqa: FBT001, FBT003
-    width: int = typer.Option(560, "--width", help="Figure width in px."),
-    height: int = typer.Option(440, "--height", help="Figure height in px."),
-    scale: float = typer.Option(2.0, "--scale", help="Raster (png) export scale for crisp embedding."),
-) -> None:
-    """Render the dark-proteome Sankey with plotly (static pdf/svg/png + html)."""
-    counts = pd.read_csv(breakdown_tsv, sep="\t")
-    b = build_breakdown(counts)
-    fig = build_plotly_sankey(b, title, sqrt_thickness=sqrt_thickness, width=width, height=height)
-    out_prefix.parent.mkdir(parents=True, exist_ok=True)
-    for ext in ("pdf", "svg", "png"):
-        fig.write_image(str(out_prefix.with_suffix(f".{ext}")), scale=scale if ext == "png" else None)
-    fig.write_html(str(out_prefix.with_suffix(".html")))
-    logger.info("Wrote {}.{{pdf,svg,png,html}}", out_prefix)
 
 
 if __name__ == "__main__":

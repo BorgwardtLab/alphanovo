@@ -1,17 +1,16 @@
-"""Convert AlphaNovo de novo predictions to the PEAKS-style CSV that
-``gedi -e Prism`` consumes.
+"""Convert MPNST AlphaNovo predictions to Peptide-PRISM input.
 
-Prism reads ``ALC (%)`` with ``Integer.parseInt`` (PEAKS Average Local
-Confidence), so the score must be an integer 0-100. AlphaNovo's ``score`` is a
-higher-is-better, modality-skewed confidence, so it is rescaled per modality by
-anchoring two percentiles of the score distribution to 0 and 100. Prism's delta
-thresholds (``-df 15``/``-dn 16``) are gaps on this 0-100 scale.
+PRISM parses PEAKS ``ALC (%)`` values as integers from 0 to 100. AlphaNovo's
+higher-is-better score is therefore anchored to the 0.5th and 99.5th
+percentiles across the complete MPNST DDA cohort before each run is converted.
+This preserves score ordering and gives every acquisition one calibration.
+The cohort command writes two-column ``manifest.tsv`` (``cohort``,
+``peaks_csv``) and ``calibration.json`` (``lo``, ``hi``, ``min_len``,
+``max_len``) beside the converted CSVs.
+
 """
 
-from __future__ import annotations
-
 import json
-from enum import StrEnum
 from pathlib import Path
 
 import numpy as np
@@ -101,7 +100,7 @@ def to_peaks_frame(  # noqa: PLR0913
     hi: float,
     peptide_col: str = "peptide_prediction_detokenized_unmodified",
     min_len: int = 8,
-    max_len: int = 22,
+    max_len: int = 15,
 ) -> pd.DataFrame:
     """Build a PEAKS-style frame for ``gedi -e Prism -in`` from AlphaNovo rows.
 
@@ -144,15 +143,8 @@ def to_peaks_frame(  # noqa: PLR0913
 app = typer.Typer(add_completion=False)
 
 
-class Cohort(StrEnum):
-    """Length-bound preset selecting Prism ``-minlen``/``-maxlen`` (see ``prism_data.LEN``)."""
-
-    a375 = "a375"
-    plasma = "plasma"
-
-
 @app.command()
-def convert(src: Path, dst: Path, lo: float, hi: float, min_len: int = 8, max_len: int = 22) -> None:  # noqa: PLR0913
+def convert(src: Path, dst: Path, lo: float, hi: float, min_len: int = 8, max_len: int = 15) -> None:  # noqa: PLR0913
     """Convert one AlphaNovo predictions CSV to a PEAKS CSV for Prism."""
     av = pd.read_csv(src)
     out = to_peaks_frame(av, source_file=src.stem, lo=lo, hi=hi, min_len=min_len, max_len=max_len)
@@ -164,23 +156,43 @@ def convert(src: Path, dst: Path, lo: float, hi: float, min_len: int = 8, max_le
 
 
 @app.command("convert-cohort")
-def convert_cohort(key: str, cohort: Cohort = typer.Option(..., help="length-bound preset")) -> None:
-    """Convert all AlphaNovo files for an input key, with per-modality calibration."""
-    files = prism_data.find_predictions(key)
-    min_len, max_len = prism_data.LEN[cohort.value]
-    scores: pd.Series = pd.concat([pd.read_csv(f, usecols=["score"])["score"] for f in files], ignore_index=True)
+def convert_cohort() -> None:
+    """Convert the configured MPNST cohort with one shared score calibration."""
+    files = prism_data.find_predictions()
+    min_len, max_len = prism_data.LENGTH_BOUNDS
+    scores: pd.Series = pd.concat(
+        [pd.read_csv(path, usecols=["score"])["score"] for path in files],
+        ignore_index=True,
+    )
     lo, hi = fit_anchors(scores)
-    outdir = prism_data.PEAKS_DIR / key
+    outdir = prism_data.PEAKS_DIR
     outdir.mkdir(parents=True, exist_ok=True)
     rows = []
-    for f in files:
-        dst = outdir / f"{f.stem}.peaks.csv"
-        convert(f, dst, lo=lo, hi=hi, min_len=min_len, max_len=max_len)
-        rows.append({"key": key, "cohort": cohort.value, "peaks_csv": str(dst)})
+    for path in files:
+        dst = outdir / f"{path.stem}.peaks.csv"
+        convert(path, dst, lo=lo, hi=hi, min_len=min_len, max_len=max_len)
+        rows.append(
+            {
+                "cohort": prism_data.COHORT,
+                "peaks_csv": str(dst),
+            }
+        )
     pd.DataFrame(rows).to_csv(outdir / "manifest.tsv", sep="\t", index=False)
-    calib = {"lo": lo, "hi": hi, "min_len": min_len, "max_len": max_len}
-    (outdir / "calibration.json").write_text(json.dumps(calib))
-    logger.info(f"{key}: {len(files)} files, ALC anchors lo={lo:.3f} hi={hi:.3f} -> {outdir}")
+    calibration = {
+        "lo": lo,
+        "hi": hi,
+        "min_len": min_len,
+        "max_len": max_len,
+    }
+    (outdir / "calibration.json").write_text(json.dumps(calibration))
+    logger.info(
+        "{}: {} files, ALC anchors lo={:.3f} hi={:.3f} -> {}",
+        prism_data.COHORT,
+        len(files),
+        lo,
+        hi,
+        outdir,
+    )
 
 
 if __name__ == "__main__":

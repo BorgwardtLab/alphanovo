@@ -1,9 +1,13 @@
-"""Plot the predicted-vs-observed MS2 cosine distribution.
+"""Plot the MPNST predicted-vs-observed fragment-cosine distributions.
 
 Separate from ``spectral_agreement.py`` because that script runs in a peptdeep-pinned
 Python 3.11 environment where numpy is held below 2; adding matplotlib there perturbs the
 resolution onto a numpy sdist that will not build against the cluster's GCC 7.5. This runs
 in the repository environment and only needs the TSV.
+Input is ``spectral_agreement.tsv`` from that script. Outputs are
+``spectral_agreement.pdf``, ``spectral_agreement.png``, and the logged
+per-group quartiles.
+
 """
 
 from pathlib import Path
