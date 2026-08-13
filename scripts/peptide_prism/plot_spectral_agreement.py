@@ -1,4 +1,4 @@
-"""Plot the MPNST predicted-vs-observed fragment-cosine distributions.
+"""Plot predicted-versus-observed fragment-cosine distributions.
 
 Separate from ``spectral_agreement.py`` because that script runs in a peptdeep-pinned
 Python 3.11 environment where numpy is held below 2; adding matplotlib there perturbs the
@@ -30,8 +30,7 @@ GROUP_COLOURS = (("non-CDS", "#bf616a"), ("CDS control", "#5e81ac"))
 def run(
     out_dir: Path = typer.Argument(..., help="Directory holding spectral_agreement.tsv."),
     min_matched: int = typer.Option(
-        3,
-        help="Drop peptides with fewer matched fragments; a cosine over one or two ions is noise.",
+        ..., "--min-matched", help="Minimum matched fragments retained in the plotted comparison."
     ),
 ) -> None:
     """Draw overlaid cosine histograms and report the group medians."""

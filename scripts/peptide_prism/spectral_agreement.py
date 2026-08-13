@@ -8,7 +8,7 @@
 #     "loguru==0.7.3",
 # ]
 # ///
-"""Score MPNST de novo peptides by predicted-vs-observed fragment cosine.
+"""Score de novo peptides by predicted-versus-observed fragment cosine.
 
 Genomic category says where a peptide could come from, not whether the spectrum
 supports the sequence. A cryptic peptide that never occurs in the reference proteome is
@@ -38,6 +38,7 @@ selected prediction rows plus ``group``, ``cosine``, and
 
 import sys
 from pathlib import Path
+from typing import cast
 
 import h5py
 import numpy as np
@@ -141,7 +142,14 @@ def sample_matched_control(
     return pd.concat(picks, ignore_index=True)
 
 
-def score_frame(frame: pd.DataFrame, model_manager: ModelManager, hdf_dir: Path) -> pd.DataFrame:
+def score_frame(
+    frame: pd.DataFrame,
+    model_manager: ModelManager,
+    hdf_dir: Path,
+    *,
+    max_fragment_charge: int,
+    tolerance_ppm: float,
+) -> pd.DataFrame:
     """Predict MS2 for every row and score it against that row's observed spectrum.
 
     peptdeep batches by peptide length and returns ``precursor_df`` in its own order, so
@@ -150,7 +158,7 @@ def score_frame(frame: pd.DataFrame, model_manager: ModelManager, hdf_dir: Path)
     one column per charged fragment type, and pairing them by position silently compares
     a b-ion m/z against a y-ion intensity if the column orders ever differ.
     """
-    charged_types = get_charged_frag_types(FRAGMENT_TYPES, MAX_FRAGMENT_CHARGE)
+    charged_types = get_charged_frag_types(FRAGMENT_TYPES, max_fragment_charge)
     frame = frame.reset_index(drop=True)
     precursor_df = frame[["sequence", "mods", "mod_sites", "charge", "nAA"]].copy()
     precursor_df["row_key"] = np.arange(len(precursor_df))
@@ -175,7 +183,8 @@ def score_frame(frame: pd.DataFrame, model_manager: ModelManager, hdf_dir: Path)
         with h5py.File(path, "r") as handle:
             spec_idx = handle["library"]["precursor_df"]["spec_idx"][:]
             row_of_spec = {int(s): i for i, s in enumerate(spec_idx)}
-            for key, row in block.iterrows():
+            for index, row in block.iterrows():
+                key = cast("int", index)  # reset_index above guarantees an integer row key.
                 hdf_row = row_of_spec.get(int(row["spec_idx"]))
                 if hdf_row is None or key not in predicted_precursors.index:
                     continue
@@ -187,6 +196,7 @@ def score_frame(frame: pd.DataFrame, model_manager: ModelManager, hdf_dir: Path)
                     intensity_df.iloc[start:stop].to_numpy().ravel(),
                     observed_mz,
                     observed_intensity,
+                    tolerance_ppm,
                 )
     out = frame.copy()
     out["cosine"] = cosines
@@ -207,6 +217,16 @@ def run(  # noqa: PLR0913
         "discards most of them.",
     ),
     max_per_group: int = typer.Option(4000, help="Cap per group; predicting MS2 is the slow step."),
+    max_fragment_charge: int = typer.Option(
+        MAX_FRAGMENT_CHARGE,
+        min=1,
+        help="Maximum b/y fragment charge included in each cosine.",
+    ),
+    tolerance_ppm: float = typer.Option(
+        MATCH_TOLERANCE_PPM,
+        min=0.0,
+        help="Half-width of the observed-peak match window in ppm.",
+    ),
 ) -> None:
     """Compare predicted and observed MS2 for non-CDS peptides against a CDS control."""
     logger.remove()
@@ -247,11 +267,17 @@ def run(  # noqa: PLR0913
 
     model_manager = ModelManager(mask_modloss=True)
     model_manager.load_installed_models()
-    scored = score_frame(pd.concat([target, control], ignore_index=True), model_manager, hdf_dir)
+    scored = score_frame(
+        pd.concat([target, control], ignore_index=True),
+        model_manager,
+        hdf_dir,
+        max_fragment_charge=max_fragment_charge,
+        tolerance_ppm=tolerance_ppm,
+    )
 
     out_dir.mkdir(parents=True, exist_ok=True)
     scored.to_csv(out_dir / "spectral_agreement.tsv", sep="\t", index=False)
-    logger.info("plot with: uv run scripts/dia_search/plot_spectral_agreement.py <out-dir>")
+    logger.info("plot with: uv run scripts/peptide_prism/plot_spectral_agreement.py <out-dir>")
 
     summary = scored.groupby("group")["cosine"].describe()[["count", "25%", "50%", "75%"]]
     logger.info(f"cosine by group:\n{summary.to_string()}")
