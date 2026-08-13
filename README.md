@@ -91,7 +91,7 @@ uv run python scripts/inference.py \
 ```
 
 For one metrics row per input file, use `scripts/evaluate_per_file.py`. On the DAIS
-B200 partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
+GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
 checkpoint, input directory, output directory, and run tag as its first four
 arguments.
 

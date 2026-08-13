@@ -12,7 +12,7 @@
 #     <checkpoint> <peak-dir> <out-dir> <tag> [dataset-type] [decode]
 #SBATCH --job-name=joint-eval
 #SBATCH --partition=gpu1
-#SBATCH --gres=gpu:b200:1
+#SBATCH --gres=gpu:1
 #SBATCH --cpus-per-task=12
 #SBATCH --mem=120G
 #SBATCH --time=8:00:00
