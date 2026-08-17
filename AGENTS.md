@@ -12,10 +12,6 @@ Focus on technical implementation, not on owning product decisions. Surface rele
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
 
-Use literal, domain-specific nouns in plans, documentation, and explanations.
-Avoid vague references such as "this", "instance", or "contract" when the exact
-script, dataset, setting, input, output, process, or job can be named instead.
-
 ## Project overview
 
 This repository contains `alphanovo`, a deep learning project for de novo peptide sequencing.
