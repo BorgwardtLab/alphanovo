@@ -72,3 +72,11 @@ def test_build_breakdown_separates_variants_from_non_canonical_counts() -> None:
     breakdown = build_breakdown(counts)
 
     assert (breakdown.canonical, breakdown.non_canonical, breakdown.variant, breakdown.total) == (1000, 42, 5, 1047)
+    assert breakdown.groups == [
+        ("5′ UTR", 30),  # noqa: RUF001
+        ("3′ UTR", 0),  # noqa: RUF001
+        ("Off-frame", 0),
+        ("ncRNA", 0),
+        ("Intronic", 12),
+        ("Intergenic", 0),
+    ]

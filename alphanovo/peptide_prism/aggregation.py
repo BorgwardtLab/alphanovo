@@ -10,13 +10,13 @@ import pandas as pd
 from alphanovo.peptide_prism.parsing import load_identifications
 
 CANONICAL_ANNOTATION = "CDS"
-DARK_GROUPS: tuple[tuple[str, tuple[str, ...], str], ...] = (
-    ("5′ UTR", ("UTR5",), "#4477AA"),  # noqa: RUF001
-    ("3′ UTR", ("UTR3",), "#66CCEE"),  # noqa: RUF001
-    ("Off-frame", ("OffFrame",), "#EE6677"),
-    ("ncRNA", ("ncRNA",), "#228833"),
-    ("Intronic", ("Intronic", "CDSintoIntron", "OtherIntoIntron"), "#CCBB44"),
-    ("Intergenic", ("Intergenic",), "#AA3377"),
+DARK_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    ("5′ UTR", ("UTR5",)),  # noqa: RUF001
+    ("3′ UTR", ("UTR3",)),  # noqa: RUF001
+    ("Off-frame", ("OffFrame",)),
+    ("ncRNA", ("ncRNA",)),
+    ("Intronic", ("Intronic", "CDSintoIntron", "OtherIntoIntron")),
+    ("Intergenic", ("Intergenic",)),
 )
 VARIANT_ANNOTATIONS = ("Substitution", "Frameshift")
 
@@ -138,14 +138,14 @@ class DarkProteomeBreakdown:
     """Grouped canonical, non-canonical, and coding-variant peptide counts."""
 
     canonical: int
-    groups: list[tuple[str, int, str]]
+    groups: list[tuple[str, int]]
     variant: int = 0
     per_annotation: dict[str, int] = field(default_factory=dict)
 
     @property
     def non_canonical(self) -> int:
         """Return the total distinct non-canonical, non-variant peptides."""
-        return sum(count for _, count, _ in self.groups)
+        return sum(count for _, count in self.groups)
 
     @property
     def total(self) -> int:
@@ -169,12 +169,8 @@ def build_breakdown(counts: pd.DataFrame) -> DarkProteomeBreakdown:
     per_annotation = dict(zip(counts["annotation"], counts["n_peptides"], strict=True))
     canonical = int(per_annotation.get(CANONICAL_ANNOTATION, 0))
     groups = [
-        (
-            label,
-            int(sum(per_annotation.get(annotation, 0) for annotation in annotations)),
-            color,
-        )
-        for label, annotations, color in DARK_GROUPS
+        (label, int(sum(per_annotation.get(annotation, 0) for annotation in annotations)))
+        for label, annotations in DARK_GROUPS
     ]
     variant = int(sum(per_annotation.get(annotation, 0) for annotation in VARIANT_ANNOTATIONS))
     return DarkProteomeBreakdown(
