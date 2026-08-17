@@ -1,5 +1,6 @@
 """Tests for the package-level Peptide-PRISM CLI."""
 
+import json
 from pathlib import Path
 
 import pandas as pd
@@ -44,6 +45,11 @@ def test_convert_cohort_cli_requires_and_uses_instance_values(tmp_path: Path) ->
     assert result.exit_code == 0, result.output
     manifest = pd.read_csv(output_dir / "manifest.tsv", sep="\t")
     assert manifest["cohort"].tolist() == ["test_cohort"]
+    assert json.loads((output_dir / "calibration.json").read_text()) == {
+        "files": {"run_predictions.csv": {"lo": 0.0, "hi": 1.0}},
+        "min_len": 8,
+        "max_len": 8,
+    }
 
 
 def test_aggregate_cli_uses_the_supplied_annotation_priority(tmp_path: Path) -> None:

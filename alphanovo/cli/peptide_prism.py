@@ -68,8 +68,8 @@ def convert_cohort_command(  # noqa: PLR0913
     p_high: float = typer.Option(..., "--p-high"),
     peptide_column: str = typer.Option(DEFAULT_PEPTIDE_COLUMN, "--peptide-column"),
 ) -> None:
-    """Convert one explicit cohort with a shared score calibration."""
-    manifest, calibration = convert_cohort(
+    """Convert one explicit cohort with independent per-file score calibration."""
+    manifest, _ = convert_cohort(
         predictions_dir=predictions_dir,
         output_dir=output_dir,
         options=CohortConversionOptions(
@@ -84,11 +84,9 @@ def convert_cohort_command(  # noqa: PLR0913
         ),
     )
     logger.info(
-        "{}: {} files, ALC anchors {:.3f}-{:.3f} -> {}",
+        "{}: {} files with independent ALC anchors -> {}",
         cohort,
         len(manifest),
-        calibration["lo"],
-        calibration["hi"],
         output_dir,
     )
 

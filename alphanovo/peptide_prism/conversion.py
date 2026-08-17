@@ -3,11 +3,28 @@
 import json
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TypedDict
 
 import numpy as np
 import pandas as pd
 
 DEFAULT_PEPTIDE_COLUMN = "peptide_prediction_detokenized_unmodified"
+
+
+class ConversionCalibration(TypedDict):
+    """Calibration metadata emitted for a converted cohort.
+
+    Attributes
+    ----------
+    files : dict[str, dict[str, float]]
+        Per-source lower and upper score anchors.
+    min_len, max_len : int
+        Inclusive peptide-length bounds.
+    """
+
+    files: dict[str, dict[str, float]]
+    min_len: int
+    max_len: int
 
 
 @dataclass(frozen=True)
@@ -29,14 +46,14 @@ class PeaksConversionOptions:
 
 @dataclass(frozen=True)
 class CohortConversionOptions:
-    """Cohort name, score calibration, and PEAKS-format options.
+    """Cohort label, per-file score calibration, and PEAKS-format options.
 
     Attributes
     ----------
     cohort : str
         Label written to every manifest row.
     p_low, p_high : float
-        Score percentiles mapped to PEAKS ALC 0 and 100.
+        Per-file score percentiles mapped to PEAKS ALC 0 and 100.
     peaks : PeaksConversionOptions
         Row-format options shared by every acquisition.
     """
@@ -175,6 +192,26 @@ def to_peaks_frame(
     return output[keep].reset_index(drop=True)
 
 
+def _write_peaks_csv(
+    predictions: pd.DataFrame,
+    source_file: str,
+    destination: Path,
+    score_anchors: tuple[float, float],
+    options: PeaksConversionOptions,
+) -> int:
+    low, high = score_anchors
+    output = to_peaks_frame(
+        predictions,
+        source_file=source_file,
+        low=low,
+        high=high,
+        options=options,
+    )
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    output.to_csv(destination, index=False)
+    return len(output)
+
+
 def convert_prediction_file(
     source: Path,
     destination: Path,
@@ -189,7 +226,7 @@ def convert_prediction_file(
     source, destination : Path
         Input AlphaNovo CSV and output PEAKS-formatted CSV.
     low, high : float
-        Shared cohort score anchors.
+        Score anchors used for this file.
     options : PeaksConversionOptions
         Peptide column and inclusive length bounds.
 
@@ -199,24 +236,22 @@ def convert_prediction_file(
         Input and retained row counts.
     """
     predictions = pd.read_csv(source)
-    output = to_peaks_frame(
+    retained_rows = _write_peaks_csv(
         predictions,
         source_file=source.stem,
-        low=low,
-        high=high,
+        destination=destination,
+        score_anchors=(low, high),
         options=options,
     )
-    destination.parent.mkdir(parents=True, exist_ok=True)
-    output.to_csv(destination, index=False)
-    return len(predictions), len(output)
+    return len(predictions), retained_rows
 
 
 def convert_cohort(
     predictions_dir: Path,
     output_dir: Path,
     options: CohortConversionOptions,
-) -> tuple[pd.DataFrame, dict[str, float | int]]:
-    """Convert a cohort with one score calibration shared by every acquisition.
+) -> tuple[pd.DataFrame, ConversionCalibration]:
+    """Convert a cohort with score calibration fitted independently per acquisition.
 
     Parameters
     ----------
@@ -225,38 +260,43 @@ def convert_cohort(
     output_dir : Path
         Destination for PEAKS-formatted CSVs, ``manifest.tsv``, and ``calibration.json``.
     options : CohortConversionOptions
-        Instance label, score percentiles, peptide column, and length bounds.
+        Cohort label, per-file score percentiles, peptide column, and length bounds.
 
     Returns
     -------
-    tuple[pd.DataFrame, dict[str, float | int]]
-        Manifest and calibration records written to ``output_dir``.
+    tuple[pd.DataFrame, ConversionCalibration]
+        Manifest and per-file calibration records written to ``output_dir``.
     """
     files = find_prediction_files(predictions_dir)
-    scores = pd.concat(
-        [pd.read_csv(path, usecols=["score"])["score"] for path in files],
-        ignore_index=True,
-    )
-    low, high = fit_anchors(scores, p_low=options.p_low, p_high=options.p_high)
+    file_calibrations: dict[str, dict[str, float]] = {}
+    for path in files:
+        score = pd.read_csv(path, usecols=["score"])["score"]
+        low, high = fit_anchors(
+            score,
+            p_low=options.p_low,
+            p_high=options.p_high,
+        )
+        file_calibrations[path.name] = {"lo": low, "hi": high}
 
     output_dir.mkdir(parents=True, exist_ok=True)
     rows: list[dict[str, str]] = []
     for path in files:
-        destination = output_dir / f"{path.stem}.peaks.csv"
+        source_file = path.stem
+        destination = output_dir / f"{source_file}.peaks.csv"
+        anchors = file_calibrations[path.name]
         convert_prediction_file(
-            path,
-            destination,
-            low=low,
-            high=high,
+            source=path,
+            destination=destination,
+            low=anchors["lo"],
+            high=anchors["hi"],
             options=options.peaks,
         )
         rows.append({"cohort": options.cohort, "peaks_csv": str(destination)})
 
     manifest = pd.DataFrame(rows, columns=["cohort", "peaks_csv"])
     manifest.to_csv(output_dir / "manifest.tsv", sep="\t", index=False)
-    calibration: dict[str, float | int] = {
-        "lo": low,
-        "hi": high,
+    calibration: ConversionCalibration = {
+        "files": file_calibrations,
         "min_len": options.peaks.min_length,
         "max_len": options.peaks.max_length,
     }
