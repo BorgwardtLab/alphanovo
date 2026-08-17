@@ -1,4 +1,8 @@
-"""Aggregate Peptide-PRISM identifications by genomic annotation."""
+"""Aggregate Peptide-PRISM matches into distinct-peptide counts.
+
+The module filters peptide-spectrum matches, assigns repeated peptide sequences to
+their highest-priority genomic annotation, and counts each sequence once.
+"""
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
