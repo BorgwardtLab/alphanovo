@@ -7,9 +7,8 @@ Shared code and dataset-specific settings are stored separately:
 - `alphanovo/cli/peptide_prism.py` exposes those operations as Typer commands.
   Callers supply input and output paths, score calibration, peptide-length
   bounds, FDR thresholds, and annotation priorities.
-- `scripts/peptide_prism/` contains the generic GEDI adapter, the patched
-  Peptide-PRISM FDR resource, and the isolated Python 3.11 PeptDeep
-  fragment-agreement environment.
+- `scripts/peptide_prism/` contains the generic GEDI adapter and the patched
+  Peptide-PRISM FDR resource.
 - `mpnst/` contains the MPNST dataset paths, score calibration, genome choice,
   annotation priority, compute resources, and launchers.
 
@@ -27,10 +26,10 @@ The commands are:
 
 - `convert-file`: convert one AlphaNovo prediction CSV to Peptide-PRISM's
   PEAKS-formatted input using supplied score anchors and peptide-length bounds.
-- `convert-cohort`: fit one supplied percentile calibration across an explicit
-  prediction directory, then write PEAKS-formatted CSVs, `manifest.tsv`, and
-  `calibration.json` (`lo`, `hi`, `min_len`, `max_len`) to an explicit output
-  directory.
+- `convert-cohort`: fit the supplied percentile calibration independently for
+  each prediction CSV, then write PEAKS-formatted CSVs, `manifest.tsv`, and
+  `calibration.json` (per-file `lo` and `hi`, plus shared `min_len` and
+  `max_len`) to an explicit output directory.
 - `aggregate`: filter and aggregate an explicit Peptide-PRISM output directory
   using an explicit annotation priority.
 
@@ -56,4 +55,4 @@ without modifying the shared GEDI jar.
 ## MPNST workflow
 
 [`mpnst/README.md`](mpnst/README.md) documents the GRCh38/Ensembl-110 MPNST
-HLA-I search and fragment-spectrum control.
+HLA-I search.

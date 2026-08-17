@@ -3,10 +3,9 @@
 The MPNST workflow analyzes AlphaNovo HLA-I predictions from NF90-8, S462,
 ST88-14, D1, and D2. The scripts convert predictions to PEAKS-formatted CSVs,
 map peptides to GRCh38/Ensembl 110 with Peptide-PRISM, filter matches at 1% FDR,
-aggregate genomic annotations, and measure fragment-spectrum agreement. Shared
-code lives in `alphanovo/peptide_prism/` and `scripts/peptide_prism/`. MPNST
-paths, analysis options, and SLURM resources live under
-`experiments/peptide_prism/mpnst/`.
+and aggregate genomic annotations. Shared code lives in
+`alphanovo/peptide_prism/` and `scripts/peptide_prism/`. MPNST paths, analysis
+options, and SLURM resources live under `experiments/peptide_prism/mpnst/`.
 
 ## Fixed MPNST settings
 
@@ -14,8 +13,8 @@ paths, analysis options, and SLURM resources live under
   cell lines plus the unattributed D1/D2 acquisitions.
 - **Checkpoint:** `no_pxd006939_ptm_holdout`. Outputs from `mleb_05396` are not
   interchangeable: 32% of confident MPNST calls differ.
-- **Score calibration:** the 0.5th and 99.5th percentiles across the complete
-  cohort map to integer PEAKS `ALC (%)` values 0 and 100.
+- **Score calibration:** within each acquisition, the 0.5th and 99.5th score
+  percentiles map to integer PEAKS `ALC (%)` values 0 and 100.
 - **Peptide lengths:** 8–15 residues.
 - **Genome:** GRCh38 with Ensembl release 110, registered as `h.ens110`.
 - **Annotation priority:** `CDS`, `UTR5`, `OffFrame`, `UTR3`, `Substitution`,
@@ -51,9 +50,10 @@ PRISM_OUTPUT_DIR=/path/to/ignored/output \
 ```
 
 `convert_predictions.sh` writes one PEAKS-formatted CSV per acquisition, a
-two-column `manifest.tsv`, and one shared `calibration.json` below
-`peaks_csv/mpnst_holdout/`. The `*.peaks.csv` files contain converted AlphaNovo
-results; they are not outputs from the PEAKS software.
+two-column `manifest.tsv`, and `calibration.json` with score anchors keyed by
+source prediction filename below `peaks_csv/mpnst_holdout/`. The
+`*.peaks.csv` files contain converted AlphaNovo results; they are not outputs
+from the PEAKS software.
 
 ### 3. Submit Peptide-PRISM searches and aggregation
 
@@ -77,19 +77,3 @@ For GEDI's smoke mode, set `PRISM_TEST=1` and `PRISM_OUT_TAG=_smoke` before
 running the submitter. Search results go to `prism_out_smoke/`, and
 aggregation writes `mpnst_peptides_by_category_smoke.tsv` instead of replacing
 the complete result.
-
-### 4. Check fragment-spectrum support
-
-The fragment control scores non-CDS calls and a length-and-charge-matched CDS
-control against the spectra that produced the AlphaNovo calls. PeptDeep runs in
-the isolated Python 3.11 environment created by `spectral_agreement.py`;
-`run_spectral_agreement.sbatch` reads MPNST paths and SLURM resources from
-`config.sh`.
-
-```bash
-PRISM_HDF_DIR=/path/to/spectrum/hdf \
-  sbatch experiments/peptide_prism/mpnst/run_spectral_agreement.sbatch
-```
-
-`run_spectral_agreement.sbatch` writes `spectral_agreement.tsv` and logs
-per-group cosine quartiles.
