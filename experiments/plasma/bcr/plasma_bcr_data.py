@@ -19,6 +19,7 @@ import os
 from pathlib import Path
 
 import pandas as pd
+from bcr import il
 
 SOURCE_DIR = Path(os.environ.get("PLASMA_BCR_SOURCE", "/fs/pool/pool-mann-projects/Johannes/Plasma_BCR"))
 ALPHANOVO_DIR = SOURCE_DIR / "alphanovo"
@@ -129,3 +130,58 @@ def load_classified() -> pd.DataFrame:
     if not fp.exists():
         raise FileNotFoundError(f"Missing {fp}; run 03_per_individual_report.py first.")
     return pd.read_parquet(fp)
+
+
+def load_dia_confirmed(root: Path) -> set[tuple[int, str]]:
+    """Return the (individual, I/L-collapsed peptide) pairs a paired DIA run identified.
+
+    Read from ``peptide_confirmations.tsv`` in a finalized dia_search cohort, where
+    ``confirmed`` means the peptide was accepted at 1% run-level FDR in that donor's Neat or
+    SPEC preparation. The pair, not the peptide, is the unit: a sequence confirmed in one
+    donor is evidence about that donor only.
+    """
+    path = root / "peptide_confirmations.tsv"
+    table = pd.read_csv(path, sep="\t", usecols=["donor", "peptide", "confirmed"])
+    confirmed = table.loc[table["confirmed"].astype(bool)]
+    if confirmed.empty:
+        raise ValueError(f"{path} contains no confirmed peptide")
+    return {
+        (int(str(donor).removeprefix("Ind")), il(str(peptide)))
+        for donor, peptide in zip(confirmed["donor"], confirmed["peptide"], strict=True)
+    }
+
+
+def load_candidates(
+    score_cutoff: float = DEFAULT_SCORE_CUTOFF,
+    min_len: int = DEFAULT_MIN_LEN,
+    dia_confirmed_root: Path | None = None,
+) -> pd.DataFrame:
+    """Return non-reference candidate (individual, peptide) rows for the matching steps.
+
+    Every downstream step - owner matching, depth rarefaction, both nulls, the IMGT
+    partition and WGS recovery - must start from one population, or their counts are not
+    comparable and the nulls stop bounding the observed statistic.
+
+    Passing ``dia_confirmed_root`` restricts candidates to the peptides a paired DIA run
+    independently identified at 1% FDR in the same donor. That trades depth for evidence:
+    a de novo sequence with no DIA support can no longer enter a specificity claim, and the
+    claim is then about peptides two acquisitions agree on.
+    """
+    candidates = load_classified()
+    candidates = candidates[
+        (candidates["score"] >= score_cutoff)
+        & (candidates["category"] == "non_canonical")
+        & (candidates["pep_len"] >= min_len)
+    ].copy()
+    candidates["peptide_il"] = candidates["peptide"].map(il)
+
+    if dia_confirmed_root is not None:
+        confirmed = load_dia_confirmed(dia_confirmed_root)
+        keep = [
+            (int(individual), peptide_il) in confirmed
+            for individual, peptide_il in zip(candidates["individual"], candidates["peptide_il"], strict=True)
+        ]
+        candidates = candidates.loc[keep]
+        if candidates.empty:
+            raise ValueError(f"no candidate survives DIA confirmation from {dia_confirmed_root}")
+    return candidates

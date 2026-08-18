@@ -32,7 +32,6 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import pipeline_core as pc
 import typer
-from bcr import il
 from loguru import logger
 from plasma_bcr_data import (
     DEFAULT_MIN_LEN,
@@ -40,7 +39,7 @@ from plasma_bcr_data import (
     FIGURES_DIR,
     N_INDIVIDUALS,
     RESULTS_DIR,
-    load_classified,
+    load_candidates,
 )
 
 app = typer.Typer(add_completion=False)
@@ -54,17 +53,18 @@ def main(
     min_len: int = typer.Option(DEFAULT_MIN_LEN, "--min-len", help="Minimum candidate peptide length"),
     depths: str = typer.Option(DEFAULT_DEPTHS, "--depths", help="Comma-separated record-count depths to rarefy to"),
     out_dir: Path = typer.Option(RESULTS_DIR / "12_depth_rarefaction", "--out-dir", help="Output directory"),
+    dia_confirmed_root: Path = typer.Option(
+        None,
+        "--dia-confirmed-root",
+        help="dia_search cohort whose peptide_confirmations.tsv gates candidates on 1% DIA FDR.",
+    ),
 ) -> None:
     """Rarefy repertoires over a depth grid and track the individual-specific count."""
     out_dir.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     depth_grid = sorted({int(d) for d in depths.split(",") if d.strip()})
 
-    cand = load_classified()
-    cand = cand[
-        (cand["score"] >= score_cutoff) & (cand["category"] == "non_canonical") & (cand["pep_len"] >= min_len)
-    ].copy()
-    cand["peptide_il"] = cand["peptide"].map(il)
+    cand = load_candidates(score_cutoff, min_len, dia_confirmed_root)
     owners: dict[str, set[int]] = defaultdict(set)
     for ind, p_il in zip(cand["individual"], cand["peptide_il"]):
         owners[p_il].add(int(ind))

@@ -32,7 +32,6 @@ import numpy as np
 import pandas as pd
 import pipeline_core as pc
 import typer
-from bcr import il
 from loguru import logger
 from plasma_bcr_data import (
     BCR_MATCH_DIR,
@@ -40,7 +39,7 @@ from plasma_bcr_data import (
     DEFAULT_SCORE_CUTOFF,
     N_INDIVIDUALS,
     RESULTS_DIR,
-    load_classified,
+    load_candidates,
 )
 
 MATCHING_MARKER = "\n## BCR-seq matching results"
@@ -110,15 +109,16 @@ def main(
     score_cutoff: float = typer.Option(DEFAULT_SCORE_CUTOFF, "--score-cutoff", help="Candidate score cutoff"),
     min_len: int = typer.Option(DEFAULT_MIN_LEN, "--min-len", help="Minimum candidate peptide length"),
     out_dir: Path = typer.Option(BCR_MATCH_DIR, "--out-dir", help="Output directory for match tables"),
+    dia_confirmed_root: Path = typer.Option(
+        None,
+        "--dia-confirmed-root",
+        help="dia_search cohort whose peptide_confirmations.tsv gates candidates on 1% DIA FDR.",
+    ),
 ) -> None:
     """Find self and cross-individual BCR matches and the individual-specific set."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    cand = load_classified()
-    cand = cand[
-        (cand["score"] >= score_cutoff) & (cand["category"] == "non_canonical") & (cand["pep_len"] >= min_len)
-    ].copy()
-    cand["peptide_il"] = cand["peptide"].map(il)
+    cand = load_candidates(score_cutoff, min_len, dia_confirmed_root)
     logger.info(f"Candidate (ind, peptide) rows: {len(cand):,} | unique peptides: {cand['peptide'].nunique():,}")
 
     owners: dict[str, set[int]] = {}

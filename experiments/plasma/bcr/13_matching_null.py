@@ -46,7 +46,7 @@ from plasma_bcr_data import (
     FIGURES_DIR,
     N_INDIVIDUALS,
     RESULTS_DIR,
-    load_classified,
+    load_candidates,
 )
 
 app = typer.Typer(add_completion=False)
@@ -120,17 +120,18 @@ def main(
     workers: int = typer.Option(1, "--workers", help="Parallel worker processes"),
     nulls: str = typer.Option("decoy,repertoire", "--nulls", help="Comma list: decoy, repertoire"),
     out_dir: Path = typer.Option(RESULTS_DIR / "13_matching_null", "--out-dir", help="Output directory"),
+    dia_confirmed_root: Path = typer.Option(
+        None,
+        "--dia-confirmed-root",
+        help="dia_search cohort whose peptide_confirmations.tsv gates candidates on 1% DIA FDR.",
+    ),
 ) -> None:
     """Compute empirical nulls for the individual-specific matching step."""
     out_dir.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     kinds = [k.strip() for k in nulls.split(",") if k.strip()]
 
-    cand = load_classified()
-    cand = cand[
-        (cand["score"] >= score_cutoff) & (cand["category"] == "non_canonical") & (cand["pep_len"] >= min_len)
-    ].copy()
-    cand["peptide_il"] = cand["peptide"].map(il)
+    cand = load_candidates(score_cutoff, min_len, dia_confirmed_root)
     cand_pairs = [(int(ind), pep) for ind, pep in zip(cand["individual"], cand["peptide"])]
     owners_real: dict[str, set[int]] = {}
     for ind, p_il in zip(cand["individual"], cand["peptide_il"]):
