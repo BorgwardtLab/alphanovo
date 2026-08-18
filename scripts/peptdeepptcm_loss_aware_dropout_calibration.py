@@ -75,7 +75,7 @@ def load_nontryptic_precursors(analysis_dir: Path) -> pd.DataFrame:
 
 
 def load_original_rows(train_dir: Path, row_ids: list[str]) -> dict[str, dict[str, Any]]:
-    """Load original Arrow rows referenced by sanity row ids."""
+    """Load the observed peaks for each sampled row, addressed as ``<shard file>:<row index>``."""
     ids_by_shard: dict[str, list[int]] = defaultdict(list)
     for row_id in row_ids:
         shard_name, row_idx_raw = row_id.rsplit(":", maxsplit=1)

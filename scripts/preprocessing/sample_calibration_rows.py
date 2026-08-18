@@ -1,12 +1,12 @@
 """Sample non-tryptic rows for loss-aware dropout calibration.
 
-``peptdeepptcm_loss_aware_dropout_calibration.py`` reads its inputs from an analysis directory
-holding ``sampled_rows.json`` and ``sampled_precursors.parquet``. Those used to be a by-product
-of the sanity-analysis run; this produces them directly from a materialised train split so the
-dropout table can be recalibrated on whichever corpus is current.
-
-Calibration compares predicted ion intensities against which ions were actually observed, so
-rows must come from the real train split (with its peak lists), not from an in-silico library.
+Predicted backbones are too complete: the intensity model emits a value for every fragment
+channel at every position, while a real spectrum shows only some of them. The dropout table
+holds the share of predicted ions that were really measured, per channel and intensity bin, and
+fitting it needs real peaks beside the predictions. So rows come from a train split, each tagged
+with the shard and row index that find its peaks and with the project, partition and raw file
+that select its context vector. Only non-tryptic peptides are sampled, because theirs are the
+only backbones that get replaced.
 
 Usage
 -----
