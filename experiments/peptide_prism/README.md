@@ -57,6 +57,15 @@ without modifying the shared GEDI jar.
 [`mpnst/README.md`](mpnst/README.md) documents the GRCh38/Ensembl-110 MPNST
 HLA-I search.
 
+## Personal proteome generation
+
+[`personal_proteome_panel/`](personal_proteome_panel/) builds the per-donor variant
+proteomes the origin panels search: VEP plus `vcf2maf` turn a Mutect2 VCF into a MAF,
+then `vcf_to_fasta.py` and `merge_cohort_fasta.py` turn that MAF into per-donor and
+cohort FASTAs. Stage 2 runs on a login node because it fetches RefSeq transcripts from
+NCBI Entrez, which compute nodes cannot reach. Submit the SLURM stages from the
+repository root so `SLURM_SUBMIT_DIR` resolves the script directory.
+
 ## Plasma panel series
 
 The plasma plotting commands read finalized tables for the paired 18-donor
