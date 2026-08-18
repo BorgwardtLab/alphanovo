@@ -127,13 +127,11 @@ def test_ig_panel_loaders_reconstruct_frozen_table_contracts(tmp_path: Path) -> 
     pd.DataFrame(
         [
             ("human canonical (SwissProt reference)", 10),
-            ("human canonical (genome CDS, not in SwissProt)", 20),
             ("human variant - public", 3),
             ("human variant - private", 2),
             ("IG public", 40),
             ("IG private", 10),
-            ("dark proteome (cryptic genomic)", 4),
-            ("unexplained (not in genome, any frame)", 50),
+            ("unexplained (no searched database)", 50),
         ],
         columns=["stratum", "peptides"],
     ).to_csv(data_root / "cohort_division.tsv", sep="\t", index=False)
@@ -168,13 +166,12 @@ def test_ig_panel_loaders_reconstruct_frozen_table_contracts(tmp_path: Path) -> 
     spread = ig_panels.load_ig_donor_spread(data_root)
 
     assert [(label, count) for label, count, _ in split.segments] == [
-        ("Canonical CDS", 30),
+        ("Canonical CDS", 10),
         ("Variant", 5),
         ("IG public", 40),
         ("IG private", 10),
-        ("Dark", 4),
     ]
-    assert split.total == 89
+    assert split.total == 65
     assert split.ig == 50
     assert concordance.n_own == 1
     assert concordance.n_total == 2

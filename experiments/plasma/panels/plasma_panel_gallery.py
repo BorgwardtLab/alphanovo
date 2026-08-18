@@ -129,8 +129,7 @@ PANEL_EXPLANATIONS: dict[str, tuple[str, str]] = {
         "X is donors accumulated in random order. Y is the cumulative number of distinct "
         "I/L-collapsed peptides on a logarithmic scale. Lines are medians and shaded bands "
         "are the 2.5th-97.5th percentiles over donor orders. Parentheses in the key give "
-        "fixed 18-donor richness. Unassigned precedes PRISM dark-category reclassification. "
-        "These are sampling-order intervals, not a hypothesis-test null.",
+        "fixed 18-donor richness. These are sampling-order intervals, not a hypothesis-test null.",
     ),
     "plasma_origin_prep_complementarity": (
         "Neat and SPEC recover the same peptide in 90.7% of public-IG and 90.2% of "
@@ -154,9 +153,9 @@ PANEL_EXPLANATIONS: dict[str, tuple[str, str]] = {
         "boundaries. Both permutation p values are 1/201.",
     ),
     PLOTLY_STEM: (
-        "The static Sankey includes the 30,744 search-validated peptides with no "
-        "match in the searched origin sources: 50,312 of 50,341 accepted peptides are "
-        "shown; 14 Dark and 15 CDS-variant assignments are omitted.",
+        "The static Sankey includes the 26,830 search-validated peptides with no match in the "
+        "searched origin sources: 48,975 of 48,995 accepted peptides are shown; the 20 "
+        "CDS-variant assignments are omitted as hairlines.",
         "No numeric axes. Columns are displayed total → Coding sequence, Immunoglobulin, "
         "or Unknown → child strata. Group width is proportional to log10(group count + 1). "
         "Child ribbons split each incoming group width in proportion to log10(child count "
@@ -165,41 +164,38 @@ PANEL_EXPLANATIONS: dict[str, tuple[str, str]] = {
         "the searched origin sources.",
     ),
     "plasma_sankey": (
-        "19,597 of 50,341 accepted peptides (38.9%) receive one of seven displayed origin "
-        "assignments; 30,744 (61.1%) remain unexplained.",
+        "22,165 of 48,995 accepted peptides (45.2%) receive one of five displayed origin "
+        "assignments; 26,830 (54.8%) remain unexplained.",
         "No numeric axes. Left-to-right columns are all accepted peptides → explained or "
-        "unexplained → seven explained strata. Ribbon width is proportional to count "
+        "unexplained → five explained strata. Ribbon width is proportional to count "
         "except strata below the labeled floor are widened for visibility; every node "
         "prints the exact count.",
     ),
     "plasma_sankey_grouped": (
-        "The accepted cohort splits into 8,622 coding-sequence, 10,961 immunoglobulin, "
-        "14 dark, and 30,744 unknown peptides; the second split shows the exact "
-        "subcategory counts.",
-        "No numeric axes. Columns are total → four origin groups → child strata. Vertical "
+        "The accepted cohort splits into 8,689 coding-sequence, 13,476 immunoglobulin, and "
+        "26,830 unknown peptides; the second split shows the exact subcategory counts.",
+        "No numeric axes. Columns are total → three origin groups → child strata. Vertical "
         "position is categorical. Ribbon and node height follows count but is clamped "
         "for tiny strata, then renormalized to fit; printed counts remain exact.",
     ),
     "plasma_origin_strata_pie": (
-        "Of 50,341 accepted cohort-unique peptides, 30,744 (61.1%) are unexplained, "
-        "10,961 (21.8%) are IG, 8,622 (17.1%) are coding-sequence, and 14 (0.028%) are "
-        "dark-proteome assignments.",
-        "No Cartesian axes. Each wedge is one of the seven explained strata plus "
-        "unexplained; angle and area are count / 50,341. External connector callouts "
+        "Of 48,995 accepted cohort-unique peptides, 26,830 (54.8%) are unexplained, "
+        "13,476 (27.5%) are IG, and 8,689 (17.7%) are coding-sequence assignments.",
+        "No Cartesian axes. Each wedge is one of the five explained strata plus "
+        "unexplained; angle and area are count / 48,995. External connector callouts "
         "name every positive stratum and give its exact count and percentage.",
     ),
     "plasma_grouped_origins_pie": (
-        "Unknown is 61.1% of all 50,341 accepted peptides; immunoglobulin contributes "
-        "21.8%, coding sequence 17.1%, and dark categories 0.028%.",
+        "Unknown is 54.8% of all 48,995 accepted peptides; immunoglobulin contributes 27.5% and coding sequence 17.7%.",
         "No Cartesian axes. Wedge angle and area equal each grouped count divided by "
-        "50,341. External connector callouts name Coding sequence, Immunoglobulin, Dark, "
-        "and Unknown and give each group's exact count and percentage.",
+        "48,995. External connector callouts name Coding sequence, Immunoglobulin, and "
+        "Unknown and give each group's exact count and percentage.",
     ),
     "plasma_alphanovo_origin_flow": (
-        "Of 102,598 cohort-unique I/L-collapsed AlphaNovo sequences, 92,237 (89.9%) were "
-        "appended to at least one donor FASTA and 41,834 (40.8%) were confirmed in paired "
-        "DIA; confirmed sequences are dominated by unassigned (28,118), then IG public "
-        "(9,191), canonical reference (2,926), and IG private (1,586).",
+        "Of 102,598 cohort-unique I/L-collapsed AlphaNovo sequences, 87,559 (85.3%) were "
+        "appended to at least one donor FASTA and 40,537 (39.5%) were confirmed in paired "
+        "DIA; confirmed sequences are dominated by unassigned, then IG public, canonical "
+        "reference, and IG private.",
         "No numeric axes. Columns are processing stages: AlphaNovo DDA sequence → "
         "appended or not appended by the canonical-FASTA screen → confirmed or not "
         "confirmed in DIA → origin of confirmed sequences. Ribbon width is linear in "

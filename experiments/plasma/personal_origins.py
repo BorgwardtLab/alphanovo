@@ -1,10 +1,9 @@
 """Split FDR-controlled plasma identifications into shared and donor-private origins.
 
-A DIA-NN search reports peptides at 1% identification FDR, which is the control the de
-novo and Peptide-PRISM route could not supply: the genome search yields about nine decoy
-PSMs per donor, far too few to fit a mixture model, and the antibody track yields none at
-all. Here the identifications are already FDR-controlled, so the remaining question is not
-whether a peptide is real but where it came from.
+A DIA-NN search reports peptides at 1% identification FDR, so the remaining question is not
+whether a peptide is real but where it came from. A genome search cannot answer that here: on
+this cohort it yielded about nine decoy PSMs per donor, too few to fit its own error model,
+and none at all for the antibody track, so it is not part of this assignment.
 
 Each donor has two personal databases the rest of the cohort does not share:
 
@@ -19,8 +18,8 @@ A peptide is assigned to the first origin that explains it, canonical first:
 2. otherwise spanning a variant residue in some donor's personalized proteome ->
    ``CDS_variant``;
 3. otherwise present in some donor's repertoire -> ``IG``;
-4. otherwise ``unassigned``, which is the dark-proteome candidate pool that Peptide-PRISM
-   categorizes against the genome.
+4. otherwise ``unassigned``, meaning no searched database explains it. That is a statement
+   about the databases searched, not a claim that the peptide is absent from the genome.
 
 Within the two personal origins, *private* means exactly one donor's database contains
 it and *public* means several do. That distinction carries the whole donor-specific

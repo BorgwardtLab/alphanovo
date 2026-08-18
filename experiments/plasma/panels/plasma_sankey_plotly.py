@@ -41,10 +41,9 @@ NATIVE_WIDTH_PX = round(plot_settings.preset_sizes["single"] / 25.4 * CSS_DPI)
 NATIVE_HEIGHT_PX = round(plot_settings.preset_sizes["0.33"] / 25.4 * CSS_DPI)
 PNG_SCALE = plot_settings.resolution["dpi"] / CSS_DPI
 
-# Dark has weaker target/decoy separation than coding sequence. The two
-# CDS-variant leaves are omitted because their combined count is too small to
-# remain legible in this compact panel. Unknown retains the full unmatched set.
-OMITTED_GROUPS = frozenset({"Dark"})
+# The two CDS-variant leaves are omitted because their combined count is too small to remain
+# legible in this compact panel. Unknown retains the full unmatched set.
+OMITTED_GROUPS: frozenset[str] = frozenset()
 OMITTED_CHILDREN = frozenset(
     {
         ("Coding sequence", "variant public"),
@@ -148,7 +147,7 @@ def _annotate_context(figure: go.Figure, shown_total: int, accepted_total: int) 
     omitted = accepted_total - shown_total
     figure.add_annotation(
         text=(
-            f"{shown_total:,}/{accepted_total:,} shown; {omitted:,} Dark/CDS-variant assignments omitted"
+            f"{shown_total:,}/{accepted_total:,} shown; {omitted:,} CDS-variant assignments omitted"
             "<br>Group width ∝ log10(group n + 1)"
             "<br>Child share ∝ log10(child n + 1)"
             "<br>Labels: exact peptide counts"
@@ -259,7 +258,7 @@ def build_plotly_sankey(
     shown_total : int
         Coding-sequence, immunoglobulin, and unmatched peptides drawn.
     accepted_total : int
-        Full accepted cohort denominator before omitting Dark and CDS-variant assignments.
+        Full accepted cohort denominator before omitting the CDS-variant leaves.
     width : int
         Figure width in CSS pixels.
     height : int
@@ -366,7 +365,7 @@ def render(
     groups, total = load_grouped_origins(data_root)
     groups = _visible_groups(groups)
     drawn = sum(n for _, _, kids in groups for _, n, _ in kids)
-    logger.info("drawing {:,} of {:,} accepted peptides; Dark and CDS variants omitted", drawn, total)
+    logger.info("drawing {:,} of {:,} accepted peptides; CDS variants omitted", drawn, total)
     out_dir.mkdir(parents=True, exist_ok=True)
 
     figure = build_plotly_sankey(groups, drawn, total, width, height)

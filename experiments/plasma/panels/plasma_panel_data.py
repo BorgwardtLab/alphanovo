@@ -6,8 +6,6 @@ import pandas as pd
 
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
-    DARK_TRUNK_COLOR,
-    GENOME_CDS_COLOR,
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
     PRIVATE_VARIANT_COLOR,
@@ -26,7 +24,6 @@ ORIGIN_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
         CANONICAL_COLOR,
         (
             ("SwissProt", "CDS/shared_reference", CANONICAL_COLOR),
-            ("not in SwissProt", "dark/CDS", GENOME_CDS_COLOR),
             ("variant public", "CDS_variant/public", VARIANT_COLOR),
             ("variant private", "CDS_variant/private", PRIVATE_VARIANT_COLOR),
         ),
@@ -35,14 +32,6 @@ ORIGIN_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
         "Immunoglobulin",
         IG_PUBLIC_COLOR,
         (("public", "IG/public", IG_PUBLIC_COLOR), ("private", "IG/private", IG_PRIVATE_COLOR)),
-    ),
-    (
-        "Dark",
-        DARK_TRUNK_COLOR,
-        (
-            ("non-coding RNA", "dark/ncRNA", GENOME_CDS_COLOR),
-            ("3\u2032 untranslated region", "dark/UTR3", IG_PUBLIC_COLOR),
-        ),
     ),
     ("Unknown", UNEXPLAINED_COLOR, ()),
 )
@@ -53,8 +42,12 @@ def load_grouped_origins(data_root: Path) -> tuple[list[OriginGroup], int]:
 
     Counts come from ``personal_origins/peptide_origins.tsv``, one row per peptide accepted
     at 1% identification FDR, rather than from the prediction set: a prediction is a claim,
-    an accepted peptide is a measurement. Genomic sub-strata resolved from the unassigned
-    pool come from ``prism_dark/dark_categories.tsv``.
+    an accepted peptide is a measurement.
+
+    ``Unknown`` is every peptide no searched database explains. It is not subdivided: a
+    genome search could in principle place some of these, but the one run available for this
+    cohort produced about nine decoy PSMs per donor, too few to fit its own error model, so
+    its categories are not reported here.
 
     Parameters
     ----------
@@ -72,12 +65,7 @@ def load_grouped_origins(data_root: Path) -> tuple[list[OriginGroup], int]:
         f"{origin}/{sharing}": int(count)
         for (origin, sharing), count in origins.groupby(["origin", "sharing"]).size().items()
     }
-
-    dark = pd.read_csv(data_root / "prism_dark" / "dark_categories.tsv", sep="\t")
-    counts.update({f"dark/{row.annotation}": int(row.n_peptides) for row in dark.itertuples()})
-    # PRISM resolves part of the unassigned pool; whatever it cannot place stays unexplained.
-    placed = sum(count for key, count in counts.items() if key.startswith("dark/"))
-    counts["unexplained"] = counts.get("unassigned/none", 0) - placed
+    counts["unexplained"] = counts.get("unassigned/none", 0)
 
     groups: list[OriginGroup] = []
     for label, colour, children in ORIGIN_GROUPS:

@@ -36,7 +36,6 @@ from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
     CHANCE_COLOR,
-    DARK_TRUNK_COLOR,
     DEFAULT_OUT_DIR,
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
@@ -60,15 +59,10 @@ LINE_LARGE = plot_settings.linewidths["large"]
 # Explained strata of cohort_division.tsv, in left-to-right bar order. The unexplained
 # stratum is deliberately absent: this panel divides only what an origin explains.
 EXPLAINED_STRATA: list[tuple[str, list[str], str]] = [
-    (
-        "Canonical CDS",
-        ["human canonical (SwissProt reference)", "human canonical (genome CDS, not in SwissProt)"],
-        CANONICAL_COLOR,
-    ),
+    ("Canonical CDS", ["human canonical (SwissProt reference)"], CANONICAL_COLOR),
     ("Variant", ["human variant - public", "human variant - private"], VARIANT_COLOR),
     ("IG public", ["IG public"], IG_PUBLIC_COLOR),
     ("IG private", ["IG private"], IG_PRIVATE_COLOR),
-    ("Dark", ["dark proteome (cryptic genomic)"], DARK_TRUNK_COLOR),
 ]
 IG_LABELS = ("IG public", "IG private")
 

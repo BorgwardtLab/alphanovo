@@ -50,16 +50,14 @@ def test_build_discloses_transformed_width_and_omitted_assignments(
 
     assert figure.data[0].node.label[0] == "19<br>accepted<br>peptides"
     annotations = [annotation.text for annotation in figure.layout.annotations]
-    assert any("19/21 shown; 2 Dark/CDS-variant assignments omitted" in text for text in annotations)
+    assert any("19/21 shown; 2 CDS-variant assignments omitted" in text for text in annotations)
     assert any("Group width ∝ log10(group n + 1)" in text for text in annotations)
     assert any("Child share ∝ log10(child n + 1)" in text for text in annotations)
 
 
 def test_grouped_origin_loader_conserves_counts_and_omits_zero_children(tmp_path: Path) -> None:
     personal_origins = tmp_path / "personal_origins"
-    prism_dark = tmp_path / "prism_dark"
     personal_origins.mkdir()
-    prism_dark.mkdir()
     pd.DataFrame(
         [
             ("CDS", "shared_reference"),
@@ -71,20 +69,15 @@ def test_grouped_origin_loader_conserves_counts_and_omits_zero_children(tmp_path
         ],
         columns=["origin", "sharing"],
     ).to_csv(personal_origins / "peptide_origins.tsv", sep="\t", index=False)
-    pd.DataFrame(
-        [("CDS", 1), ("ncRNA", 1), ("UTR3", 0)],
-        columns=["annotation", "n_peptides"],
-    ).to_csv(prism_dark / "dark_categories.tsv", sep="\t", index=False)
 
     groups, total = plasma_panel_data.load_grouped_origins(tmp_path)
     grouped_counts = {group: {child: count for child, count, _ in children} for group, _, children in groups}
 
     assert total == 10
     assert grouped_counts == {
-        "Coding sequence": {"SwissProt": 2, "not in SwissProt": 1, "variant public": 1},
+        "Coding sequence": {"SwissProt": 2, "variant public": 1},
         "Immunoglobulin": {"private": 2},
-        "Dark": {"non-coding RNA": 1},
-        "Unknown": {"Unknown": 3},
+        "Unknown": {"Unknown": 5},
     }
     assert sum(sum(children.values()) for children in grouped_counts.values()) == total
 
@@ -141,7 +134,6 @@ def test_render_includes_unmatched_peptides_and_uses_local_default(
                 ("variant private", 1, "#CCBB44"),
             ],
         ),
-        ("Dark", "#5a6b78", [("dark", 2, "#5a6b78")]),
         ("Unknown", "#BBBBBB", [("Unknown", 7, "#BBBBBB")]),
     ]
     captured: dict[str, object] = {}
@@ -174,7 +166,7 @@ def test_render_includes_unmatched_peptides_and_uses_local_default(
 
     assert captured["groups"] == [
         ("Coding sequence", "#4477AA", [("coding", 12, "#4477AA")]),
-        groups[2],
+        groups[1],
     ]
     assert captured["shown_total"] == 19
     assert captured["accepted_total"] == 23

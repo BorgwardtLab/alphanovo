@@ -101,9 +101,9 @@ def test_write_panel_gallery_embeds_complete_ordered_series(tmp_path: Path) -> N
     assert document.count("<svg ") == len(EXPECTED_STEMS)
     assert 'class="plotly-graph-div"' not in document
     assert "<script" not in document
-    assert "30,744 search-validated peptides with no match" in document
-    assert "50,312 of 50,341 accepted peptides are shown" in document
-    assert "14 Dark and 15 CDS-variant assignments are omitted" in document
+    assert "26,830 search-validated peptides with no match" in document
+    assert "48,975 of 48,995 accepted peptides are shown" in document
+    assert "20 CDS-variant assignments are omitted" in document
     assert "<h3>Static peptide-origin Sankey</h3>" in document
     assert "interactive" not in document.casefold()
     for stem in EXPECTED_STEMS:

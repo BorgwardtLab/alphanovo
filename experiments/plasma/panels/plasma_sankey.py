@@ -35,9 +35,7 @@ from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
     CONFIRMED_COLOR,
-    DARK_TRUNK_COLOR,
     DEFAULT_OUT_DIR,
-    GENOME_CDS_COLOR,
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
     MUTED_TEXT_COLOR,
@@ -54,24 +52,18 @@ mpl.use("Agg")
 app = typer.Typer(add_completion=False)
 
 
-UNEXPLAINED_STRATUM = "unexplained (not in genome, any frame)"
+UNEXPLAINED_STRATUM = "unexplained (no searched database)"
 
 # Explained strata in waterfall (assignment-priority) order, top to bottom:
 # TSV ``stratum`` -> (two-line display label, hex). Paul Tol's bright palette
-# is extended with shared neutrals so canonical and cryptic strata retain one
-# color identity across the plasma panels.
+# is extended with shared neutrals so canonical strata retain one color
+# identity across the plasma panels.
 STRATA: list[tuple[str, str, str]] = [
     ("human canonical (SwissProt reference)", "Canonical\nSwissProt reference", CANONICAL_COLOR),
-    (
-        "human canonical (genome CDS, not in SwissProt)",
-        "Canonical\nGenome CDS only",
-        GENOME_CDS_COLOR,
-    ),
     ("human variant - public", "Variant\nPublic", VARIANT_COLOR),
     ("human variant - private", "Variant\nPrivate", PRIVATE_VARIANT_COLOR),
     ("IG public", "IG repertoire\nPublic", IG_PUBLIC_COLOR),
     ("IG private", "IG repertoire\nPrivate", IG_PRIVATE_COLOR),
-    ("dark proteome (cryptic genomic)", "Dark proteome\nCryptic genomic", DARK_TRUNK_COLOR),
 ]
 FONT_SMALL = plot_settings.font_sizes["small"]
 FONT_MEDIUM = plot_settings.font_sizes["medium"]
