@@ -96,6 +96,46 @@ requires rerunning owner matching, the retention screen and both nulls under the
 relation, or the 294-versus-90.82 comparison stops being one test. The PRISM dark track
 stays exact because it is gated on an external Peptide-PRISM run.
 
+## DIA-confirmed population
+
+The repertoire analysis can start from de novo predictions alone or from the subset a
+paired DIA run independently identified at 1% FDR in the same donor. The gate is keyed on
+the (donor, peptide) pair, because a sequence confirmed in one donor says nothing about
+another. `load_candidates` in `bcr/plasma_bcr_data.py` is the one place that decides this,
+so owner matching, depth rarefaction and both nulls cannot drift apart.
+
+```bash
+cd experiments/plasma/bcr
+DIA=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv
+uv run --frozen python 05_match_peptides_to_bcr.py --min-len 9 --dia-confirmed-root "$DIA"
+sbatch --cpus-per-task=32 --mem=200G --time=08:00:00 --export=ALL,STAGE=13 run_dia_confirmed.sbatch
+```
+
+Stage 05 appends its summary to `RESULTS_DIR/REPORT.md` whatever `--out-dir` says, so a
+gated rerun needs its own `PLASMA_BCR_RESULTS_DIR` with the upstream tables symlinked in.
+Writing into the canonical tree truncates the report of the run that produced the frozen
+numbers.
+
+On the full-depth cohort the gate costs depth and buys evidence:
+
+| | All DDA candidates | 1% DIA-confirmed |
+|---|---:|---:|
+| Candidate (donor, peptide) pairs | 153,002 | 44,128 |
+| Own-repertoire hits | 27,285 | 16,062 |
+| Donor-specific peptides | 333 | 217 |
+| Retained after contaminant and human screens | 294 | 217 |
+| CDR consensus | 221 (75.2%) | 163 (75.1%) |
+| Placed on the IMGT V-domain frame | 285 | 212 |
+| Peptide-scramble null mean (FDR) | 0.66 (0.22%) | 0.28 (0.13%) |
+| Repertoire-scramble null mean (FDR) | 90.82 (30.89%) | 52.02 (23.97%) |
+
+Both permutation p values stay at 1/201 in either population. The CDR share barely moves, so
+the gate removes peptides roughly uniformly across regions rather than enriching one class,
+and deeper repertoire sampling still lowers the donor-specific count (280 at 1M records to
+217 at full depth), which is the direction that argues against a depth artifact. The
+composition-preserving null is what the gate really buys: requiring independent DIA evidence
+takes the estimated false-discovery fraction from 30.9% to 24.0%.
+
 ## Gallery
 
 ```bash
