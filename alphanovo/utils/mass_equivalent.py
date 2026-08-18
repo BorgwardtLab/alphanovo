@@ -8,6 +8,7 @@ known sequences or a FASTA proteome.
 """
 
 from collections import defaultdict
+from collections.abc import Callable, Iterable
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
@@ -171,3 +172,125 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
         index = end + 1
 
     return {"".join(parts) for parts in product(*alternatives)}
+
+
+def build_variant_index(
+    peptides: Iterable[str],
+    swap_table: dict[str, tuple[str, ...]] | None = None,
+    *,
+    normalize: Callable[[str], str] = normalize_peptide_sequence,
+) -> dict[str, set[str]]:
+    """Map every searchable string to the peptides it can explain.
+
+    Substring search against a proteome or repertoire needs to know *which* entry
+    matched, so callers build one Aho-Corasick automaton over the returned keys and
+    translate each hit back to its source peptides through this index.
+
+    Each peptide maps to itself as well as to its variants, so an exact hit and a
+    mass-equivalent hit come out of the same scan; a caller that needs to tell them
+    apart compares the matched key with the peptide.
+
+    ``normalize`` is explicit because the keys have to land in the same alphabet as
+    the text being scanned. A single-to-double swap changes length, so a caller that
+    must locate a residue inside the hit has to work in the coordinates of the matched
+    key, not the peptide.
+
+    Parameters
+    ----------
+    peptides : Iterable[str]
+        Observed peptides, already normalized by ``normalize``.
+    swap_table : dict[str, tuple[str, ...]] | None
+        Pre-built swap table. Built automatically if ``None``.
+    normalize : Callable[[str], str]
+        Canonicalizer applied to generated variants.
+
+    Returns
+    -------
+    dict[str, set[str]]
+        Search string to the peptides that generate it.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_variant_index
+    >>> index = build_variant_index(["PEPTN"])
+    >>> sorted(index["PEPTGG"])
+    ['PEPTN']
+    >>> index["PEPTN"]
+    {'PEPTN'}
+    """
+    if swap_table is None:
+        swap_table = build_swap_table()
+
+    index: dict[str, set[str]] = {}
+    for peptide in peptides:
+        index.setdefault(peptide, set()).add(peptide)
+        for variant in generate_variants(peptide, swap_table):
+            index.setdefault(normalize(variant), set()).add(peptide)
+    return index
+
+
+def group_mass_equivalent(
+    peptides: Iterable[str],
+    swap_table: dict[str, tuple[str, ...]] | None = None,
+    *,
+    normalize: Callable[[str], str] = normalize_peptide_sequence,
+) -> dict[str, str]:
+    """Collapse peptides that describe the same mass into one class.
+
+    Counting distinct peptides overstates distinct molecules: two sequences one
+    mass-equivalent substitution apart cannot be told apart by mass, so a de novo
+    model reporting both has reported one observation twice. Peptides are unioned
+    into connected components of the single-substitution graph, restricted to the
+    peptides supplied, and every member of a component maps to its
+    lexicographically smallest member.
+
+    The relation is transitive by construction, so a chain such as N to GG to a
+    further swap lands in one class even though no single substitution links its ends.
+
+    Parameters
+    ----------
+    peptides : Iterable[str]
+        Observed peptides, already normalized by ``normalize``.
+    swap_table : dict[str, tuple[str, ...]] | None
+        Pre-built swap table. Built automatically if ``None``.
+    normalize : Callable[[str], str]
+        Canonicalizer applied to generated variants.
+
+    Returns
+    -------
+    dict[str, str]
+        Peptide to the representative of its mass-equivalence class.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import group_mass_equivalent
+    >>> classes = group_mass_equivalent(["PEPTN", "PEPTGG", "ACDEK"])
+    >>> classes["PEPTN"] == classes["PEPTGG"]
+    True
+    >>> classes["ACDEK"]
+    'ACDEK'
+    """
+    if swap_table is None:
+        swap_table = build_swap_table()
+
+    ordered = sorted(set(peptides))
+    position = {peptide: index for index, peptide in enumerate(ordered)}
+    parent = list(range(len(ordered)))
+
+    def find(node: int) -> int:
+        while parent[node] != node:
+            parent[node] = parent[parent[node]]
+            node = parent[node]
+        return node
+
+    def union(left: int, right: int) -> None:
+        left_root, right_root = find(left), find(right)
+        if left_root != right_root:
+            parent[max(left_root, right_root)] = min(left_root, right_root)
+
+    for peptide, index in position.items():
+        for variant in generate_variants(peptide, swap_table):
+            neighbour = position.get(normalize(variant))
+            if neighbour is not None:
+                union(index, neighbour)
+    return {peptide: ordered[find(index)] for peptide, index in position.items()}
