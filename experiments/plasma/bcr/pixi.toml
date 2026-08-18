@@ -1,0 +1,10 @@
+[project]
+name = "plasma-bcr-tools"
+description = "External bioinformatics toolchain for the plasma BCR-V pipeline (IgBLAST + pRESTO)."
+channels = ["conda-forge", "bioconda"]
+platforms = ["linux-64"]
+
+[dependencies]
+igblast = "==1.22.0"
+presto = "*"
+blast = "*"
