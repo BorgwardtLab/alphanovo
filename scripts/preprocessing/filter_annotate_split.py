@@ -1,7 +1,9 @@
 """Gather a long alphabase fragment table into a split per-PSM Arrow dataset.
 
-Precursor record batches are processed in fixed-size chunks. Fragment shards are read on
-demand, with at most one source shard cached, so memory does not scale with corpus size.
+A speclib stores fragments as one flat table, one row per peak, which each precursor addresses by
+a start and stop offset. Training needs the opposite layout: one row per PSM with its peaks in
+list columns. This script writes that layout, applying optional quality filters and routing each
+row to train, validation, or the benchmark holdout.
 """
 
 import dataclasses

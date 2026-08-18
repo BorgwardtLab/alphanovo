@@ -5,15 +5,14 @@ fits in memory, so it is done as a two-pass scatter instead:
 
 Pass 1 — Scatter
     Stream every input shard and write each row to one of ``--buckets`` randomly chosen
-    bucket files. Randomising at row level is what makes the final order globally shuffled
-    rather than merely locally mixed.
+    bucket files.
 
 Pass 2 — Emit
     Read one bucket at a time, permute it in memory, and cut exact-size output shards,
     carrying the remainder into the next bucket. Peak memory is one bucket plus one shard.
 
 Rows are conserved end to end and the check is explicit. Validation and test splits are
-symlinked, and the input schema is preserved exactly.
+symlinked, and the input schema is preserved.
 
 Usage
 -----

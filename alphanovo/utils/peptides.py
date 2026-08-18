@@ -1,4 +1,4 @@
-"""Shared peptide-sequence normalization helpers."""
+"""Shared peptide-sequence helpers."""
 
 from typing import Literal
 

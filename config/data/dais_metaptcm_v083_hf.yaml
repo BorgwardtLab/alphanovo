@@ -2,10 +2,6 @@ dais_prefix: /dais/fs/scratch/mleb/alphanovo/metaptcm/
 version: v0.8.3_holdout10
 hf_prefix: ${data.dais_prefix}${data.version}/
 training_data_path: ${data.hf_prefix}train_peptdeep_bootstrap_5
-# De-leaked against BOTH v0.8.1 and v0.8.3 train, so recall reflects generalisation rather
-# than memorisation. spec_idx is globally unique here; the per-raw-file spec_idx of the source
-# split collided across its 24 raw files, and both the DDP ownership mask and
-# canonicalize_predictions key on spec_idx, so colliding rows were silently dropped.
 validation_data_path: ${data.hf_prefix}validation_deleaked_by_species/Monodelphis_domestica
 limit_loaded_files: null
 dataset_type: streaming

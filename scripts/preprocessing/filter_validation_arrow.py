@@ -8,9 +8,9 @@ Peptide identity ignores modifications, case, surrounding whitespace, and I/L su
 Isoleucine and leucine are indistinguishable by mass spectrometry and are treated equivalently
 by the evaluation metrics and targeted-holdout pipeline.
 
-Train shards are memory mapped and only their sequence buffers are touched. The validation
-sequence set is held as the lookup set while training batches are scanned with Arrow's
-vectorized membership kernel, so memory scales with validation rather than training size.
+The validation set is smaller than the training set, so it is the set held in memory. Training shards are streamed
+past it: each is memory mapped, only the sequence column is read, and whole batches are tested
+at once. Memory therefore scales with the validation set, not the training corpus.
 
 The output is a materialized Hugging Face dataset root. Without ``--by-species`` it contains a
 ``validation`` split; with it, each recognized species is a split. Evaluation ``spec_idx``

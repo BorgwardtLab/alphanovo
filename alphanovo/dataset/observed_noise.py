@@ -1,4 +1,23 @@
-"""Observed-noise donor matching and spectrum composition utilities."""
+"""Transplant observed noise from donor spectra onto labeled target backbones.
+
+A synthetic PSM keeps its target's annotated peaks and rebuilds the noise around them. Noise comes
+from up to three sources: the target's own unlabeled peaks, kept at a configurable rate; other
+spectra of the same modified peptide; spectra of a different peptide.
+
+Same peptide donors are matched on charge, activation, NCE and precursor m/z, excluding the target
+itself. Different peptide donors come through four fallbacks: same raw file, any raw file in the
+project, same project with looser NCE, then any project. Charge, activation and precursor m/z hold
+throughout. Every fallback widens the RT window first.
+
+The pool is then cleaned. Peaks too close to a labeled m/z are dropped, since they would mark a
+real fragment position as unannotated. Near duplicates are merged. The pool is downsampled to a
+lognormal-scaled multiple of the target's unlabeled count. That keeps density realistic and varies
+it between copies. Intensities are rescaled to the target's original noise sum, so donors supply
+only the shape.
+
+Labeled peaks are untouched here; stage 5 replaces them. See stage 4 of
+``docs/dataset_pipeline.md``.
+"""
 
 import threading
 from collections import OrderedDict, defaultdict
