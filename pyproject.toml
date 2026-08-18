@@ -37,6 +37,7 @@ dependencies = [
     "pyahocorasick",
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
+    "scipy>=1.17.1",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}
@@ -61,6 +62,8 @@ dev = [
     "pytest-cov>=6.2.1",
     "ipykernel>=6.29.5",
     "matplotlib",
+    "plotly>=6.3.0",
+    "kaleido>=1.1.0",
     "upsetplot",
     "seaborn",
     "matplotlib_venn",
