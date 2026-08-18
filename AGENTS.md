@@ -218,10 +218,9 @@ https://www.nature.com/nature/for-authors/final-submission
   - Size the page and place the content from **one** call. Sizing a five-row stack for a 74 pt cell and
     then pinning an 80 pt one puts 30 pt through the bottom of the page, and both numbers look right in
     isolation.
-- Any background histogram (the pale count bars behind a metric panel, `shared/panel_style.count_backdrop`) must
-  label every bar with its sample size. There is no opt-out: an unlabelled bar forces the reader to guess
-  whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
-  than dropping them.
+- Any background histogram (pale count bars behind a metric panel) must label every bar with its sample
+  size. There is no opt-out: an unlabelled bar forces the reader to guess whether a swing sits on 300
+  spectra or 300,000. Panels that share a bin population repeat the labels rather than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
 - **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
   lettering is applied by hand during assembly, and a script that stamps its own letters produces an
@@ -229,19 +228,20 @@ https://www.nature.com/nature/for-authors/final-submission
 - **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.
-- **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
-  Arial-metric sans) and take model colours, markers and display names from `panel_style`
-  (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
-  list and never patch font rcParams locally after applying a style — a model keeps one colour and one
-  glyph across every panel it appears in. Arimo must be installed system-wide (not
-  vendored); `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather
-  than falling back.
+- **One style for a figure family.** Create every Matplotlib manuscript panel with
+  `alphanovo.utils.figures.figure.create_figure()` so the shared rcParams and Arimo font validation are
+  applied. Non-Matplotlib backends cannot use that factory; they are allowed only when needed for an
+  output Matplotlib cannot produce, such as interactive HTML. In that case, document the reason in the
+  module, derive canvas dimensions, font, stroke, resolution, and colours from the shared settings and
+  palette, assert the manuscript font before rendering, and test those shared values. Never hard-code a
+  second per-script palette. Arimo must be installed system-wide (not vendored);
+  `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather than falling back.
 - **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
   labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
   unless a specific figure needs font-independent embedding, and say why in a comment when it does.
 - **Panels save at their figsize.** `savefig.bbox` stays unset: `"tight"` sizes output to the ink, so
-  tiles authored at one width emit at several and no longer align when placed. `save_tile` raises when
-  content overflows the canvas instead of silently clipping it.
+  tiles authored at one width emit at several and no longer align when placed. Render before delivery
+  and verify that every artist stays inside the fixed canvas; `save_figure()` does not perform this check.
 
 ## Logging
 

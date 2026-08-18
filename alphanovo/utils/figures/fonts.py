@@ -38,6 +38,7 @@ MANUSCRIPT_RCPARAMS = {
     "pdf.fonttype": 42,
     "ps.fonttype": 42,
     "svg.fonttype": "none",
+    "svg.hashsalt": "alphanovo",
 }
 
 
