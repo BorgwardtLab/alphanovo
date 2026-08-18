@@ -15,8 +15,8 @@ lognormal-scaled multiple of the target's unlabeled count. That keeps density re
 it between copies. Intensities are rescaled to the target's original noise sum, so donors supply
 only the shape.
 
-Labeled peaks are untouched here; stage 5 replaces them. See stage 4 of
-``docs/dataset_pipeline.md``.
+Labeled peaks are untouched here; ``build_peptdeep_backbone_parallel.py`` replaces them. This
+module is driven by ``build_observed_noise_dataset.py``; see ``docs/dataset_pipeline.md``.
 """
 
 import threading
