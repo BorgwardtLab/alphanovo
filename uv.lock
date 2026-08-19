@@ -169,20 +169,23 @@ dependencies = [
 ]
 
 [package.optional-dependencies]
+dark-immunopeptidome = [
+    { name = "openpyxl" },
+    { name = "pypdf" },
+    { name = "scipy" },
+]
 dev = [
     { name = "commitizen" },
     { name = "ipykernel" },
     { name = "ipython" },
     { name = "matplotlib" },
     { name = "matplotlib-venn" },
-    { name = "openpyxl" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pytest-xdist" },
     { name = "ruff" },
     { name = "scalene" },
-    { name = "scipy" },
     { name = "seaborn" },
     { name = "textual" },
     { name = "ty" },
@@ -192,11 +195,6 @@ dev = [
 ]
 flash = [
     { name = "flash-attn" },
-]
-
-[package.dev-dependencies]
-dev = [
-    { name = "pypdf" },
 ]
 
 [package.metadata]
@@ -220,12 +218,13 @@ requires-dist = [
     { name = "loguru" },
     { name = "matplotlib", marker = "extra == 'dev'" },
     { name = "matplotlib-venn", marker = "extra == 'dev'" },
-    { name = "openpyxl", marker = "extra == 'dev'" },
+    { name = "openpyxl", marker = "extra == 'dark-immunopeptidome'" },
     { name = "pandas", specifier = "<3.0.0" },
     { name = "pre-commit", marker = "extra == 'dev'" },
     { name = "psutil" },
     { name = "pyahocorasick" },
     { name = "pyarrow" },
+    { name = "pypdf", marker = "extra == 'dark-immunopeptidome'", specifier = ">=6.16.1" },
     { name = "pyprojroot" },
     { name = "pyteomics", specifier = ">=4.7.5" },
     { name = "pytest", marker = "extra == 'dev'" },
@@ -235,7 +234,7 @@ requires-dist = [
     { name = "rich" },
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "scalene", marker = "extra == 'dev'" },
-    { name = "scipy", marker = "extra == 'dev'" },
+    { name = "scipy", marker = "extra == 'dark-immunopeptidome'" },
     { name = "seaborn", marker = "extra == 'dev'" },
     { name = "submitit" },
     { name = "tensorboard" },
@@ -251,10 +250,7 @@ requires-dist = [
     { name = "watchdog", specifier = ">=6.0.0" },
     { name = "xdoctest", marker = "extra == 'dev'", specifier = ">=1.1.0" },
 ]
-provides-extras = ["flash", "dev"]
-
-[package.metadata.requires-dev]
-dev = [{ name = "pypdf", specifier = ">=6.16.1" }]
+provides-extras = ["flash", "dev", "dark-immunopeptidome"]
 
 [[package]]
 name = "alphapepttools"

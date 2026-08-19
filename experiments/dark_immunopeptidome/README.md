@@ -21,6 +21,14 @@ the group share at
 ## Rendering
 
 ```bash
+uv sync --extra dev --extra dark-immunopeptidome
+```
+
+`openpyxl` (reads the workbook), `pypdf` (merges panel PDFs) and `scipy` (paired-sample
+stats) live behind the `dark-immunopeptidome` extra, not `dev`. No other script in the
+repo declares them.
+
+```bash
 uv run python -m experiments.dark_immunopeptidome.panels
 uv run python -m experiments.dark_immunopeptidome.composite
 ```
