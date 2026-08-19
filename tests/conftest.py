@@ -17,6 +17,15 @@ os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 os.environ.setdefault("OMP_NUM_THREADS", "1")
 os.environ.setdefault("MKL_NUM_THREADS", "1")
 
+# alphabase.constants.atom JIT-compiles numba kernels and builds numba typed dicts at
+# import time, with no `cache=True`, so every process recompiles them: 4.55s of the
+# 6.0s that module costs, on every xdist worker and every spawned subprocess. Measured
+# on the full suite: 50.8s -> 39.7s with byte-identical results (1112 passed, 48
+# skipped either way). alphanovo itself contains no numba, so this only makes
+# alphabase's isotope helpers run as plain Python, which is ample for test-sized data.
+# Must precede any import that reaches numba.
+os.environ.setdefault("NUMBA_DISABLE_JIT", "1")
+
 import lightning
 import numpy as np
 import pandas as pd
