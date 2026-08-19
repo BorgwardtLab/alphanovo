@@ -39,19 +39,13 @@ else
     echo "Tiny checkpoint already exists. Skipping download."
 fi
 
-# The suite runs in two lanes because Lightning's DDP tests are incompatible with
-# xdist: their launcher starts rank 1 by re-executing this process's argv, so under
-# `-n` each child would spawn its own worker farm.
-#
-# Lane 1 is everything else, parallel (worker count and distribution mode come from
-# pyproject.toml). `./alphanovo/` is passed explicitly so the docstring examples run
-# here too -- naming paths on the command line overrides `testpaths`, which is why
-# they were previously never exercised on the cluster.
+# Two lanes: the parallel bulk, then the `ddp`-marked tests serially, because their
+# launcher re-executes this argv and so cannot carry `-n` (see integration/test_alphanovo.py).
+# Paths are named explicitly to override `testpaths` and pick up the doctests, which were
+# therefore never exercised on the cluster before.
 status=0
 PYTHONUNBUFFERED=1 pytest --durations=25 ./tests/ ./alphanovo/ || status=$?
 
-# Lane 2 is the DDP tests alone, serial. The rank-1 child re-executes this narrow
-# command, so it only collects these tests rather than the whole suite.
 echo "=== DDP lane (serial) ==="
 PYTHONUNBUFFERED=1 pytest --durations=25 -n 0 -m ddp ./tests/ || status=$?
 

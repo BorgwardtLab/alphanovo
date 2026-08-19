@@ -1,19 +1,14 @@
 # Entry points for the common development loops.
 #
-# The test suite is startup-bound rather than CPU-bound: importing lightning costs
-# ~10s and each process pays it, so worker count and process count dominate wall time.
-# Parallelism, worker cap and distribution mode live in pyproject.toml `addopts` so
-# every entry point here inherits them; do not duplicate them in a recipe.
-#
-# Lightning's DDP launcher starts rank 1 by re-executing this process's argv, so the
-# `ddp`-marked tests cannot run under xdist and get their own serial lane.
+# Parallelism, worker cap and distribution mode live in pyproject.toml `addopts`, so every
+# target inherits them; do not duplicate them in a recipe. The `ddp`-marked tests cannot
+# run under xdist (see tests/integration/test_alphanovo.py) and get their own serial lane.
 
 PYTHON := uv run python
 PYTEST := $(PYTHON) -m pytest
 SLURM_SCRIPT := tests/test.sh
 
-# Passing paths on the command line overrides `testpaths`, so name both explicitly:
-# `./alphanovo/` is what runs the docstring examples.
+# Named explicitly because that overrides `testpaths`; `./alphanovo/` runs the doctests.
 TEST_PATHS := ./tests/ ./alphanovo/
 
 .DEFAULT_GOAL := help
