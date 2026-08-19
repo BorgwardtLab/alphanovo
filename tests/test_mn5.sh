@@ -55,16 +55,14 @@ fi
 mkdir -p logs/mn5
 
 # === Download checkpoints (login nodes have internet, compute nodes may not) ===
-CHECKPOINT_PATH="${PROJECT_DIR}/tests/test_data/alphanovo_checkpoint.ckpt"
 CHECKPOINT_PATH_TINY="${PROJECT_DIR}/tests/test_data/tiny_alphanovo.ckpt"
-if [[ ! -f "${CHECKPOINT_PATH}" ]]; then
-    echo "Checkpoint file not found. Downloading..."
+if [[ ! -f "${CHECKPOINT_PATH_TINY}" ]]; then
+    echo "Tiny checkpoint not found. Downloading..."
     mkdir -p "${PROJECT_DIR}/tests/test_data"
-    curl -L -o "${CHECKPOINT_PATH}" 'https://datashare.biochem.mpg.de/s/DzFAqqCo28q5k9D/download'
     curl -L -o "${CHECKPOINT_PATH_TINY}" 'https://datashare.biochem.mpg.de/s/XTHqMJwkm7QknbR/download'
     echo "Download complete."
 else
-    echo "Checkpoint file already exists. Skipping download."
+    echo "Tiny checkpoint already exists. Skipping download."
 fi
 
 # === Load modules ===
@@ -102,7 +100,10 @@ singularity exec \
         hostname; date
         echo \"CUDA_VISIBLE_DEVICES=\${CUDA_VISIBLE_DEVICES:-unset}\"
 
-        PYTHONUNBUFFERED=1 python -m pytest -sv --capture=no --durations=0 ./tests/
+        # Two lanes: the parallel bulk, then the DDP tests serially. Lightning's DDP
+        # launcher re-executes this argv for rank 1, so it must not carry \`-n\`.
+        PYTHONUNBUFFERED=1 python -m pytest --durations=25 ./tests/ ./alphanovo/
+        PYTHONUNBUFFERED=1 python -m pytest --durations=25 -n 0 -m ddp ./tests/
     "
 
 echo "Job finished at $(date)"

@@ -10,6 +10,7 @@ Tests verify:
 """
 
 import contextlib
+import os
 from pathlib import Path
 
 import lightning.pytorch as pl
@@ -405,9 +406,20 @@ def cleanup_distributed():
         torch.cuda.empty_cache()
 
 
+# Lightning's DDP launcher starts rank 1 by re-executing this process's own argv
+# (`_SubprocessScriptLauncher` -> `[sys.executable, sys.argv[0]] + sys.argv[1:]`). Under
+# pytest that argv is the pytest command, so the child re-runs collection and every test
+# that precedes the trainer. Under xdist it would additionally carry `-n`, making each
+# rank-1 child spawn its own worker farm. These tests therefore only run in the serial
+# lane; `tests/test.sh` drives them with `-n 0` after the parallel lane finishes.
+@pytest.mark.ddp
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="Requires at least 2 GPUs",
+)
+@pytest.mark.skipif(
+    os.environ.get("PYTEST_XDIST_WORKER") is not None,
+    reason="Lightning's DDP launcher re-executes the pytest argv; run in the serial lane (-n 0)",
 )
 class TestMultiGPUTraining:
     """Tests for multi-GPU training pipeline using DDP."""

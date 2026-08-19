@@ -185,14 +185,26 @@ invalid-argument-type = "ignore"
 
 
 [tool.pytest.ini_options]
-# addopts = "-n auto"
 testpaths = ["./tests/", "./alphanovo/"]
 python_files = ["test_*.py"]
+# The suite is startup-bound, not CPU-bound: importing lightning alone costs ~10s and
+# the CLI tests pay it per process, so wall time tracks worker count rather than cores.
+# Measured on a 64-core EPYC: serial 414s, `-n 8` 167s, `-n 16` 186s, `-n auto` (64
+# workers) 468s -- worse than serial. Hence `auto` for portability with a hard cap.
+# `--dist loadfile` keeps each module's tests on one worker, which is what serialises
+# the process-group tests that would otherwise race on a rendezvous port.
+# `--xdoctest-modules` collects docstring examples statically (29 items in 0.4s); the
+# builtin `--doctest-modules` cannot be combined with it -- xdoctest unregisters that
+# plugin on startup -- and would import every module, costing 17s and 24 import errors.
 addopts = [
     "--xdoctest-modules",
-    "--doctest-modules",  # Also enable built-in doctest
+    "-n", "auto",
+    "--maxprocesses", "8",
+    "--dist", "loadfile",
 ]
-doctest_optionflags = ["NORMALIZE_WHITESPACE", "ELLIPSIS"]
+markers = [
+    "ddp: launches a Lightning DDP trainer, which re-executes the pytest command in a child process; cannot run under xdist, so these are driven by a dedicated serial lane",
+]
 
 [tool.commitizen]
 name = "cz_conventional_commits"
