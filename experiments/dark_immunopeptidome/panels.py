@@ -121,7 +121,7 @@ _BOXPLOT_WHISKERS = (5, 95)
 
 # Constrained-layout margin, in inches. The default 3 pt border is ~1 mm of white
 # on every edge of a 30 mm panel; Illustrator supplies the inter-panel gutter.
-_LAYOUT_PAD_IN = 0.01
+LAYOUT_PAD_IN = 0.01
 
 _TICK_STYLE = {"length": 1.8, "pad": 1.2, "width": plot_settings.linewidths["small"]}
 _LABEL_PAD_PT = 1.5
@@ -463,6 +463,41 @@ def panel_renderers(source: data.SourceData) -> dict[str, Callable[[plt.Axes], N
     return renderers
 
 
+def style_panel_axes(ax: plt.Axes) -> None:
+    """Apply the family's per-axes treatment: open spines, short ticks, tight label pads.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to style in place.
+    """
+    for spine in ("top", "right"):
+        ax.spines[spine].set_visible(False)
+    ax.tick_params(axis="both", which="both", **_TICK_STYLE)
+    ax.xaxis.labelpad = _LABEL_PAD_PT
+    ax.yaxis.labelpad = _LABEL_PAD_PT
+
+
+def draw_panel_on(ax: plt.Axes, draw: Callable[[plt.Axes], None]) -> None:
+    """Style an axes, draw one panel on it, then settle the title.
+
+    The single place the family's per-axes treatment is applied, so a panel looks
+    the same whether it is rendered on its own canvas by :func:`render_panel` or
+    into a shared sheet by :mod:`experiments.dark_immunopeptidome.composite`.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on.
+    draw : callable
+        Function that draws the panel on an axes.
+    """
+    style_panel_axes(ax)
+    draw(ax)
+    ax.title.set_size(plot_settings.axes["title_size"])
+    ax.title.set_position((0.5, 1.0))
+
+
 def render_panel(name: str, draw: Callable[[plt.Axes], None]) -> plt.Figure:
     """Draw one panel on its own canvas at the size declared in :data:`PANEL_SIZES_MM`.
 
@@ -485,16 +520,8 @@ def render_panel(name: str, draw: Callable[[plt.Axes], None]) -> plt.Figure:
     """
     width_mm, height_mm = PANEL_SIZES_MM[name]
     fig, axm = create_figure(figsize=(width_mm / 25.4, height_mm / 25.4))
-    fig.get_layout_engine().set(w_pad=_LAYOUT_PAD_IN, h_pad=_LAYOUT_PAD_IN)
-    ax = axm.next()
-    for spine in ("top", "right"):
-        ax.spines[spine].set_visible(False)
-    ax.tick_params(axis="both", which="both", **_TICK_STYLE)
-    ax.xaxis.labelpad = _LABEL_PAD_PT
-    ax.yaxis.labelpad = _LABEL_PAD_PT
-    draw(ax)
-    ax.title.set_size(plot_settings.axes["title_size"])
-    ax.title.set_position((0.5, 1.0))
+    fig.get_layout_engine().set(w_pad=LAYOUT_PAD_IN, h_pad=LAYOUT_PAD_IN)
+    draw_panel_on(axm.next(), draw)
     return fig
 
 

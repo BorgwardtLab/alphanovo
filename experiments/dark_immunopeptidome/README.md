@@ -24,28 +24,36 @@ the group share at
 uv sync --extra dev --extra dark-immunopeptidome
 ```
 
-`openpyxl` (reads the workbook), `pypdf` (merges panel PDFs) and `scipy` (paired-sample
-stats) live behind the `dark-immunopeptidome` extra, not `dev`. No other script in the
-repo declares them.
+`openpyxl` (reads the workbook) and `scipy` (paired-sample stats) live behind the
+`dark-immunopeptidome` extra, not `dev`. No other script in the repo declares them.
 
 ```bash
 uv run python -m experiments.dark_immunopeptidome.panels
 uv run python -m experiments.dark_immunopeptidome.composite
 ```
 
-Both read and write the share. Point them somewhere else with `--source-data`,
-`--panel-dir` and `--output-dir`.
+Both read and write the share. Point them somewhere else with `--source-data` and
+`--output-dir`.
 
 The first command writes one PDF per panel at its final printed size, plus a 300 dpi
-PNG proof. The second lays those PDFs onto a sheet at 100 %, stamps the panel letters
-and merges everything into one PDF. It never touches the panel files.
+PNG proof. The second builds each sheet as a single matplotlib figure, re-drawing the
+panels into it through the same renderer callables the tiles use, so a panel on a sheet
+and its own file are the same drawing rather than a copy that can drift. Panel letters
+are stamped by `draw_panel_label` and tagged with a GID, then validators run after the
+draw and raise on a text outside the 5-7 pt band or a letter that overlaps its panel.
+
+This follows the benchmark figure's approach in
+`experiments/benchmark/compositing/render_fig2.py`. Its helpers live in
+`alphanovo/utils/figures/{layout,bands}.py` on the unmerged benchmark branch, so the
+equivalents here are named to match and can be swapped for the shared ones once it
+lands.
 
 ## Sheets
 
 | Sheet | Size | Use |
 | --- | --- | --- |
-| `figure_hl1` | 180 x 102 mm | Manuscript figure. `assemble` checks the envelope |
-| `figure_hl2` | 144 x 84 mm | Manuscript figure. `assemble` checks the envelope |
+| `figure_hl1` | 180 x 102 mm | Manuscript figure. `render_sheet` checks the envelope |
+| `figure_hl2` | 144 x 84 mm | Manuscript figure. `render_sheet` checks the envelope |
 | `figure_hl_all` | 180 x 189 mm | Every panel on one sheet, for review |
 
 The all-panel sheet cannot be artwork. Four rows of panels stand 189 mm tall and the
