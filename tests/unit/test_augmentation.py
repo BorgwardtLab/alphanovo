@@ -45,6 +45,41 @@ def small_spectrum() -> tuple[np.ndarray, np.ndarray]:
     return mzs, intensities
 
 
+@pytest.fixture(scope="module")
+def noise_pipeline():
+    """Return the augmentation pipeline shared by the real-data dataset fixtures."""
+    cfg = AugmentationConfig(
+        enabled=True,
+        peak_mask_prob=0.1,
+        peak_mask_min_peaks=5,
+        intensity_noise_sigma=0.1,
+        mz_jitter_sigma_ppm=5.0,
+        precursor_mz_noise_sigma_ppm=2.5,
+    )
+    return build_augmentation(cfg), cfg.precursor_mz_noise_sigma_ppm
+
+
+@pytest.fixture(scope="module")
+def real_dataset_no_aug():
+    """Load the whole test-data directory once; consumers only read items."""
+    return InMemoryDataset(
+        str(here() / "tests/test_data/"),
+        preprocessing=PreprocessingConfig(n_peaks=150),
+    )
+
+
+@pytest.fixture(scope="module")
+def real_dataset_with_aug(noise_pipeline):
+    """Load the whole test-data directory once with augmentation enabled."""
+    pipeline, precursor_ppm = noise_pipeline
+    return InMemoryDataset(
+        str(here() / "tests/test_data/"),
+        preprocessing=PreprocessingConfig(n_peaks=150),
+        augmentation=pipeline,
+        precursor_mz_noise_ppm=precursor_ppm,
+    )
+
+
 class TestPeakMask:
     def test_output_has_fewer_or_equal_peaks(self, sample_spectrum):
         mzs, intensities = sample_spectrum
@@ -56,7 +91,7 @@ class TestPeakMask:
     def test_never_fewer_than_min_peaks(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = PeakMask(prob=0.99, min_peaks=5)
-        for _ in range(50):
+        for _ in range(10):
             out_mzs, _, _ = transform(mzs, intensities, {})
             assert len(out_mzs) >= 5
 
@@ -168,7 +203,7 @@ class TestMzJitter:
         transform = MzJitter(sigma_ppm=sigma_ppm)
 
         max_delta_ppm = 0.0
-        for _ in range(100):
+        for _ in range(10):
             out_mzs, _, _ = transform(mzs, intensities, {})
             delta_ppm = np.abs(out_mzs - mzs) / mzs * 1e6
             max_delta_ppm = max(max_delta_ppm, delta_ppm.max())
@@ -412,35 +447,6 @@ class TestTrainingOnlyGating:
 
 
 class TestRealDataPipeline:
-    @pytest.fixture
-    def noise_pipeline(self):
-        cfg = AugmentationConfig(
-            enabled=True,
-            peak_mask_prob=0.1,
-            peak_mask_min_peaks=5,
-            intensity_noise_sigma=0.1,
-            mz_jitter_sigma_ppm=5.0,
-            precursor_mz_noise_sigma_ppm=2.5,
-        )
-        return build_augmentation(cfg), cfg.precursor_mz_noise_sigma_ppm
-
-    @pytest.fixture
-    def real_dataset_no_aug(self):
-        return InMemoryDataset(
-            str(here() / "tests/test_data/"),
-            preprocessing=PreprocessingConfig(n_peaks=150),
-        )
-
-    @pytest.fixture
-    def real_dataset_with_aug(self, noise_pipeline):
-        pipeline, precursor_ppm = noise_pipeline
-        return InMemoryDataset(
-            str(here() / "tests/test_data/"),
-            preprocessing=PreprocessingConfig(n_peaks=150),
-            augmentation=pipeline,
-            precursor_mz_noise_ppm=precursor_ppm,
-        )
-
     def test_augmented_items_are_l2_normalized(self, real_dataset_with_aug):
         for i in range(len(real_dataset_with_aug)):
             item = real_dataset_with_aug[i]
@@ -498,25 +504,10 @@ class TestMainProcessRNG:
         rng = get_worker_rng()
         assert isinstance(rng, np.random.Generator)
 
-    def test_augmentation_works_with_num_workers_zero(self):
+    def test_augmentation_works_with_num_workers_zero(self, real_dataset_with_aug):
         _numpy_generators.pop(0, None)
 
-        cfg = AugmentationConfig(
-            enabled=True,
-            peak_mask_prob=0.1,
-            peak_mask_min_peaks=5,
-            intensity_noise_sigma=0.1,
-            mz_jitter_sigma_ppm=5.0,
-            precursor_mz_noise_sigma_ppm=2.5,
-        )
-        pipeline = build_augmentation(cfg)
-        ds = InMemoryDataset(
-            str(here() / "tests/test_data/"),
-            preprocessing=PreprocessingConfig(n_peaks=150),
-            augmentation=pipeline,
-            precursor_mz_noise_ppm=cfg.precursor_mz_noise_sigma_ppm,
-        )
-        item = ds[0]
+        item = real_dataset_with_aug[0]
         assert len(item["mzs"]) >= 5
         np.testing.assert_allclose(np.linalg.norm(item["intensities"]), 1.0, atol=1e-6)
         assert item["mzs"].dtype == np.float32

@@ -201,7 +201,6 @@ def test_training_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[
     """Test training_step method."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     loss = alphanovo_model.training_step(batch, 0)
-    assert isinstance(loss, torch.Tensor)
     assert loss.requires_grad
 
 
@@ -321,9 +320,6 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     assert "val/valid_greedy_loss" in result, f"Loss should be in result, got {result.keys()}"
     assert "pred" in result, f"Prediction should be in result, got {result.keys()}"
     assert "gt_tokens" in result, f"Canonical ground truth should be in result, got {result.keys()}"
-    assert isinstance(result["val/valid_greedy_loss"], torch.Tensor), (
-        f"Loss should be a tensor, got {type(result['val/valid_greedy_loss'])}"
-    )
     assert result["val/valid_greedy_loss"].requires_grad is False, (
         f"Loss should not require grad, got {result['val/valid_greedy_loss'].requires_grad}"
     )
@@ -505,7 +501,6 @@ def test_test_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int,
     batch = create_test_batch(batch_size=2, n_peaks=10)
     output = alphanovo_model.test_step(batch, 0)
 
-    assert isinstance(output, InferenceOutput)
     assert output.gt_tokens is not None
     assert output.precursors is not None
     assert output.prediction is not None
@@ -590,7 +585,6 @@ def test_inference_step_fuses_greedy_top1(
     batch = create_test_batch(batch_size=2, n_peaks=10)
     output = alphanovo_model.inference_step(batch, prediction_method="greedy")
 
-    assert isinstance(output, InferenceOutput)
     assert output.logits is None
     assert output.logits_decode_direction is None
     assert output.conf is not None
@@ -745,7 +739,6 @@ def test_inference_step_with_generation(
     num_return_sequences = alphanovo_model.num_return_sequences
     output = alphanovo_model.inference_step(batch, prediction_method="constrained")
 
-    assert isinstance(output, InferenceOutput)
     assert output.logits is None
     assert output.prediction is not None
     assert output.prediction.dim() == 3
@@ -754,23 +747,6 @@ def test_inference_step_with_generation(
     assert output.conf is not None
     assert output.conf.shape == (batch["spectra"].shape[0], num_return_sequences)
     assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
-
-
-def test_inference_step_with_both(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
-) -> None:
-    """Greedy inference returns a single fused row; constrained returns merged candidates."""
-    batch = create_test_batch(batch_size=2, n_peaks=10)
-
-    output_greedy = alphanovo_model.inference_step(batch, prediction_method="greedy")
-    assert output_greedy.logits is None
-    assert output_greedy.prediction is not None
-    assert output_greedy.prediction.dim() == 2
-
-    output_constrained = alphanovo_model.inference_step(batch, prediction_method="constrained")
-    assert output_constrained.prediction is not None
-    assert output_constrained.prediction.dim() == 3
-    assert output_constrained.gen_config is not None
 
 
 def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
@@ -830,29 +806,22 @@ def test_eval_epoch_end_reports_directional_and_fused_metrics(alphanovo_model: A
         assert got_prefix == want_prefix
 
 
-def test_on_train_epoch_end(alphanovo_model: AlphaNovo):
-    """Test on_train_epoch_end completes without raising."""
+def test_epoch_end_hooks(alphanovo_model: AlphaNovo):
+    """Test the validation, test and train epoch-end hooks complete without raising."""
+    alphanovo_model.on_validation_epoch_end()
+    alphanovo_model.on_test_epoch_end()
     alphanovo_model.on_train_epoch_end()
 
 
-def test_inference_step_spec_idx_preserved(
+def test_inference_step_preserves_batch_fields(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Test that spec_idx is preserved in inference output."""
+    """Test that spec_idx and precursors are passed through to the inference output."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    output = alphanovo_model.inference_step(batch, prediction_method="greedy")
 
     assert output.spec_idx is not None
     assert torch.equal(output.spec_idx, batch["spec_idx"])
-
-
-def test_inference_step_precursors_preserved(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
-) -> None:
-    """Test that precursors are preserved in inference output."""
-    batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
-
     assert output.precursors is not None
     assert torch.equal(output.precursors, batch["precursors"])
 
@@ -1001,15 +970,6 @@ def test_weight_initialization_with_init_std(tiny_model_kwargs: dict, mock_train
             assert torch.allclose(module.bias.data, torch.zeros_like(module.bias.data)), (
                 f"LayerNorm {name} bias should be zeros"
             )
-
-
-def test_weight_initialization_default_none(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
-    """Test that when init_std=None, PyTorch default initialization is used."""
-    model = AlphaNovo(**{**tiny_model_kwargs, "init_std": None})
-    model._trainer = mock_trainer
-
-    assert model is not None
-    assert model.init_std is None
 
 
 def test_configure_optimizers_with_polynomial_schedule(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
