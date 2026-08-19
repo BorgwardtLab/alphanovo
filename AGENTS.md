@@ -223,9 +223,15 @@ https://www.nature.com/nature/for-authors/final-submission
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
-  lettering is applied by hand during assembly, and a script that stamps its own letters produces an
-  artifact that has to be taken apart before it can be used.
+- **Panel files are never lettered; the assembler letters.** Figure scripts emit one panel per file with
+  no `a`/`b`/`c`/`d` label, because a letter baked into a panel has to be removed before that panel can be
+  re-placed or re-ordered. Letters are applied at assembly time, either by hand in Illustrator or by a
+  composite script that reads the emitted panel files and stamps letters onto a sheet without modifying
+  them (`figures/dark_immunopeptidome/composite.py`). A composite that merges two figures must qualify the
+  letters, or a set that runs `a`-`h` twice labels two different panels `c`.
+- **A sheet that cannot be artwork says so.** Composites are checked against the artwork envelope; one
+  that is knowingly over it exists for review only, is named and flagged as such in code, and is excluded
+  from the check rather than quietly shrinking the panels to fit.
 - **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.

@@ -13,6 +13,13 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
+# Inputs and rendered output live beside the other figure data on the group share,
+# not in the repository: the workbook is a deposited binary and the panels are
+# outputs that change on every re-render.
+FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome")
+SOURCE_DATA_PATH = FIGURE_DATA_DIR / "Source Data-1.xlsx"
+ARTIFACTS_DIR = FIGURE_DATA_DIR / "artifacts"
+
 CELL_LINES = ("ST88-14", "ST88-3", "NF90-8", "S462")
 
 AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")

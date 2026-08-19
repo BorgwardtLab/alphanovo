@@ -49,13 +49,6 @@ from alphanovo.utils.figures.figure import create_figure, label_axes, save_figur
 from figures.dark_immunopeptidome import data
 from figures.dark_immunopeptidome.logo import draw_logo, information_matrix
 
-# Inputs and rendered panels live beside the other figure data on the group share,
-# not in the repository: the workbook is a 2.5 MB deposited binary and the panels
-# are outputs that change on every re-render.
-_FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome")
-_SOURCE_DATA_PATH = _FIGURE_DATA_DIR / "Source Data-1.xlsx"
-_ARTIFACTS_DIR = _FIGURE_DATA_DIR / "artifacts"
-
 # Final printed size of every panel, width x height in mm: the smallest box that
 # still holds its labels at 5-7 pt. Heights are shared within a row so the panels
 # align when placed at 100 %, and each row fits a 183 mm double column with 3 mm
@@ -510,9 +503,9 @@ app = typer.Typer(add_completion=False, help=__doc__)
 @app.command()
 def main(
     source_data: Path = typer.Option(
-        _SOURCE_DATA_PATH, "--source-data", help="Path to the published Source Data workbook (.xlsx)."
+        data.SOURCE_DATA_PATH, "--source-data", help="Path to the published Source Data workbook (.xlsx)."
     ),
-    output_dir: Path = typer.Option(_ARTIFACTS_DIR, "--output-dir", help="Directory for the rendered panels."),
+    output_dir: Path = typer.Option(data.ARTIFACTS_DIR, "--output-dir", help="Directory for the rendered panels."),
 ) -> None:
     """Render every reproducible panel of Figures HL1 and HL2 as a vector PDF plus a PNG proof."""
     # Interactive backends snap the canvas to the display's pixel grid: macOS shaves
