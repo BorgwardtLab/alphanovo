@@ -28,7 +28,7 @@ Main paths:
 - `scripts/`: training, inference, and preprocessing entry points.
 - `external_model_evals/`: external model evaluation helpers and CLIs.
 - `tests/`: pytest test suite and small committed fixtures under `tests/test_data/`.
-- `nbs/`, `figures/`, `docs/`: notebooks, figure scripts, and project documentation.
+- `nbs/`, `docs/`: notebooks and project documentation.
 
 When changing repository organization, public workflows, training/inference entry points, or major data/model flow, update the relevant documentation in the same change so docs do not drift.
 
