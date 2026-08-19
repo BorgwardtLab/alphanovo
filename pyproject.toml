@@ -67,8 +67,6 @@ dev = [
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
 ]
-# Reading the deposited xlsx workbook and the paired-sample stats. Not needed to work
-# on anything else in the repo.
 dark-immunopeptidome = [
     "openpyxl",
     "scipy",

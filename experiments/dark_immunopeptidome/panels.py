@@ -1,6 +1,6 @@
 """Redraw the panels of Figures HL1 and HL2 in the project figure style.
 
-The panels started life in Illustrator. This module regenerates them from the deposited
+The panels started in Illustrator. This module regenerates them from the deposited
 source data through the shared figure toolkit, so fonts, line weights and colours follow
 the manuscript artwork rules rather than whatever the original artwork happened to use.
 

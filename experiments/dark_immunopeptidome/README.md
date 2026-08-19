@@ -56,11 +56,10 @@ lands.
 | `figure_hl2` | 144 x 84 mm | Manuscript figure. `render_sheet` checks the envelope |
 | `figure_hl_all` | 180 x 189 mm | Every panel on one sheet, for review |
 
-The all-panel sheet cannot be artwork. Four rows of panels stand 189 mm tall and the
-ceiling is 170 mm. Rather than shrink the panels to fit, `SHEETS` marks that sheet
-`submission=False` and it skips the envelope check. HL1 and HL2 both letter through
-`e`, so on the combined sheet the letters read `HL1a` to `HL2e`. Without the prefix,
-two different panels would both be `c`.
+`figure_hl_all` is 180 x 189 mm, which violates the manuscript artwork limit of
+183 x 170 mm. HL1 and HL2 both letter through `e`, so on the combined sheet the
+letters read `HL1a` to `HL2e`. Without the prefix, two different panels would both
+be `c`.
 
 ## Gaps
 
