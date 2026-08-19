@@ -1,28 +1,26 @@
 """Redraw the panels of Figures HL1 and HL2 in the project figure style.
 
-The panels were originally assembled in Illustrator (``Figure HL1.ai``,
-``Figure HL2.ai``). This module regenerates them from the deposited source data
-through :mod:`alphanovo.utils.figures`, so fonts, line weights and colors follow
-the Nature artwork rules encoded in
+The panels started life in Illustrator (``Figure HL1.ai``, ``Figure HL2.ai``). This
+module regenerates them from the deposited source data through
+:mod:`alphanovo.utils.figures`, so fonts, line weights and colors follow the
+manuscript artwork rules in
 :data:`~alphanovo.utils.figures.defaults.plot_settings`.
 
-Each panel is written as its own PDF at the physical size listed in
-:data:`PANEL_SIZES_MM`, ready to be placed at 100 % in Illustrator: scaling a
-placed PDF also scales its baked-in text, which is what pushes labels out of
-Nature's 5-7 pt window. Panel letters are deliberately not drawn, so they can
-live on a dedicated Illustrator layer. A PNG proof is written alongside each PDF.
+Each panel gets its own PDF at the physical size listed in :data:`PANEL_SIZES_MM`,
+ready to place at 100 % in Illustrator. Scaling a placed PDF scales its baked-in text
+too, and that is how labels leave the 5-7 pt window. Panel letters stay off the panels
+so they can live on a dedicated Illustrator layer. Each PDF gets a PNG proof beside it.
 
-Panels are sized down to what the text needs and no further: ticks are short,
-label padding is minimal, and tick labels stay horizontal wherever they fit, so
-the composited figure spends its area on data rather than on margins. Legends are
-attached to the figure with an ``outside`` location, so constrained layout
-reserves room for them inside the declared panel size instead of letting them
-land on the data.
+Panels are no larger than the text needs. Ticks are short, label padding is minimal,
+and tick labels stay horizontal wherever they fit, so the composited figure spends its
+area on data instead of margins. Legends attach to the figure with an ``outside``
+location, which makes constrained layout reserve room for them inside the declared
+panel size instead of dropping them on the data.
 
-Three panels of Figure HL2 are out of reach and are therefore absent rather than
-faked: ``a`` (a biological schematic plus a FACS density plot), ``b`` and ``f``
-(flow-cytometry histograms). All three need per-event cytometry data, and the
-source-data workbook carries peptide-level tables only.
+Three panels of Figure HL2 are missing rather than faked: ``a`` (a biological
+schematic plus a FACS density plot), ``b`` and ``f`` (flow-cytometry histograms). All
+three need per-event cytometry data, and the workbook carries peptide-level tables
+only.
 
 Usage
 -----
@@ -30,7 +28,7 @@ Usage
 
 Reads the workbook from and writes the panels to
 ``/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome``.
-Override with ``--source-data`` and ``--output-dir`` to work off the share.
+Override with ``--source-data`` and ``--output-dir``.
 
 See ``experiments/dark_immunopeptidome/README.md`` for the layout of the share and
 the gaps in the reproduction.
@@ -308,8 +306,8 @@ def panel_hl1f(ax: plt.Axes, levels: dict[str, np.ndarray], pvalues: dict[str, f
 def panel_hl1g(ax: plt.Axes, response: pd.DataFrame) -> None:
     """IFN-gamma response of the antigen-presentation machinery.
 
-    ERAP2 and CD74 were not quantified in NF90-8; those cell lines simply
-    contribute no dot, and the bar shows the mean of the remaining lines.
+    The study did not quantify ERAP2 and CD74 in NF90-8. Those cell lines contribute
+    no dot, and the bar shows the mean of the remaining lines.
     """
     positions = np.arange(len(response))[::-1]
     ax.barh(

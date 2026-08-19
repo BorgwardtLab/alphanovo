@@ -1,7 +1,7 @@
 """Contracts of the redrawn dark-immunopeptidome panels.
 
-The published source-data workbook is not committed, so these tests exercise the
-derivations and the panel geometry rather than the rendered figures.
+The repository does not carry the published workbook, so these tests exercise the
+derivations and the panel geometry instead of the rendered figures.
 """
 
 import matplotlib.pyplot as plt
@@ -19,7 +19,7 @@ MM_PER_INCH = 25.4
 
 @pytest.fixture(autouse=True)
 def _headless_backend():
-    """Render off-screen: window backends snap the canvas and change panel sizes."""
+    """Render off-screen. Window backends snap the canvas and change panel sizes."""
     plt.switch_backend("Agg")
     yield
     plt.close("all")
@@ -50,7 +50,7 @@ def test_binder_threshold_is_strict(screen: pd.DataFrame) -> None:
 
 
 def test_binder_motifs_only_returns_requested_lengths(screen: pd.DataFrame) -> None:
-    """Lengths outside the requested set are dropped, not silently regrouped."""
+    """The function drops lengths outside the requested set instead of regrouping them."""
     assert binder_motifs(screen, lengths=(9,)) == {9: ["AAAAAAAAA", "CCCCCCCCC"]}
 
 

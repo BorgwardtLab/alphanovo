@@ -187,7 +187,7 @@ invalid-argument-type = "ignore"
 
 
 [tool.pytest.ini_options]
-testpaths = ["./tests/", "./alphanovo/"]
+testpaths = ["./tests/", "./alphanovo/", "./figures/"]
 python_files = ["test_*.py"]
 # No parallelism here: every xdist worker re-imports the whole model stack, which would
 # slow down focused runs (`uv run pytest <file>`). The bulk lanes (Makefile, CI, test.sh)

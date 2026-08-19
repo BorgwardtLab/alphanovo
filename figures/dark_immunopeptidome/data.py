@@ -13,9 +13,9 @@ import numpy as np
 import pandas as pd
 from scipy import stats
 
-# Inputs and rendered output live beside the other figure data on the group share,
-# not in the repository: the workbook is a deposited binary and the panels are
-# outputs that change on every re-render.
+# Inputs and rendered output live beside the other figure data on the group share, not
+# in the repository. The workbook is a deposited binary, and the panels are outputs that
+# change on every re-render.
 FIGURE_DATA_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome")
 SOURCE_DATA_PATH = FIGURE_DATA_DIR / "Source Data-1.xlsx"
 ARTIFACTS_DIR = FIGURE_DATA_DIR / "artifacts"
@@ -24,14 +24,14 @@ CELL_LINES = ("ST88-14", "ST88-3", "NF90-8", "S462")
 
 AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 
-# Weighted log2FC cut that recovers the published screen result exactly: 131
-# binders, splitting 78/28/21 across 9-, 10- and 11-mers (the three motif panels)
-# plus four 8-mers. The cut itself is not recorded in the source data.
+# Weighted log2FC cut that reproduces the published screen counts: 131 binders,
+# splitting 78/28/21 across 9-, 10- and 11-mers (the three motif panels) plus four
+# 8-mers. The source data does not record the cut.
 BINDER_LOG2FC_THRESHOLD = 0.3
 
-# Panel HL1g groups the surveyed genes by their role in antigen presentation.
-# Enumerated rather than pattern-matched so a change in the sheet's gene set
-# fails loudly in :func:`antigen_presentation_response`.
+# Panel HL1g groups the surveyed genes by their role in antigen presentation. Listing
+# them rather than matching a pattern makes a change in the sheet's gene set fail loudly
+# in :func:`antigen_presentation_response`.
 ANTIGEN_PRESENTATION_GROUPS = {
     "Constitutive proteasome": ("PSMB5", "PSMB6", "PSMB7"),
     "Immunoproteasome": ("PSMB8", "PSMB9", "PSMB10"),
@@ -202,8 +202,8 @@ def orf_classes(source: SourceData) -> pd.DataFrame:
 def transcript_levels(source: SourceData) -> dict[str, np.ndarray]:
     """Transcript levels for expressed, canonical-ORF and non-canonical-ORF genes (HL1f).
 
-    The three columns have different lengths, so they are returned as separate
-    arrays rather than a ragged frame.
+    The three columns have different lengths, so this returns separate arrays
+    instead of a ragged frame.
 
     Parameters
     ----------

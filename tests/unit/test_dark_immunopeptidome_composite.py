@@ -29,7 +29,7 @@ SUBMISSION_SHEETS = [name for name, sheet in SHEETS.items() if sheet.submission]
 
 @pytest.fixture(autouse=True)
 def _headless_backend():
-    """Measuring the letter band renders text: window backends change its metrics."""
+    """Measuring the letter band renders text, and window backends change its metrics."""
     plt.switch_backend("Agg")
     yield
     plt.close("all")
@@ -44,7 +44,7 @@ def test_submission_sheet_fits_the_artwork_envelope(name: str) -> None:
 
 
 def test_review_sheet_is_excluded_from_the_envelope_check() -> None:
-    """Every panel on one sheet exceeds the height ceiling, which is why it is review-only."""
+    """Every panel on one sheet exceeds the height ceiling, so the sheet is for review."""
     sheet = SHEETS["figure_hl_all"]
     assert not sheet.submission
     assert sheet_layout(sheet.rows).size_mm[1] > MAX_FIGURE_HEIGHT_MM
@@ -52,7 +52,7 @@ def test_review_sheet_is_excluded_from_the_envelope_check() -> None:
 
 @pytest.mark.parametrize("name", list(SHEETS))
 def test_sheet_places_every_panel_inside_its_bounds(name: str) -> None:
-    """A panel running off the sheet would be silently cropped by the PDF media box."""
+    """The PDF media box crops a panel that runs off the sheet, without warning."""
     layout = sheet_layout(SHEETS[name].rows)
     width_mm, height_mm = layout.size_mm
     for panel, (left_mm, bottom_mm) in layout.placements.items():
@@ -65,7 +65,7 @@ def test_sheet_places_every_panel_inside_its_bounds(name: str) -> None:
 
 @pytest.mark.parametrize("name", list(SHEETS))
 def test_panels_in_a_row_do_not_overlap(name: str) -> None:
-    """Adjacent panels are separated by exactly the declared gutter."""
+    """Adjacent panels sit one declared gutter apart."""
     layout = sheet_layout(SHEETS[name].rows)
     for row in layout.rows:
         for left_panel, right_panel in pairwise(row):
@@ -75,7 +75,7 @@ def test_panels_in_a_row_do_not_overlap(name: str) -> None:
 
 @pytest.mark.parametrize("name", list(SHEETS))
 def test_rows_are_separated_by_the_gap_and_the_next_letter_band(name: str) -> None:
-    """The space under a row must clear the following row's letter, not just the gap."""
+    """The space under a row has to clear the following row's letter as well as the gap."""
     layout = sheet_layout(SHEETS[name].rows)
     expected = ROW_GAP_MM + letter_band_mm()
     for upper, lower in pairwise(layout.rows):
@@ -93,14 +93,14 @@ def test_letters_are_unique_within_a_sheet(name: str) -> None:
 
 @pytest.mark.parametrize("name", list(SHEETS))
 def test_letters_only_label_panels_the_sheet_places(name: str) -> None:
-    """A letter for an absent panel would be drawn at a placement that does not exist."""
+    """A letter for an absent panel would need a placement that does not exist."""
     sheet = SHEETS[name]
     placed = {panel for row in sheet.rows for panel in row}
     assert set(sheet.letters) <= placed
 
 
 def test_every_panel_appears_on_exactly_one_manuscript_sheet() -> None:
-    """The two figures must together place the full panel set, with none placed twice."""
+    """Together the two figures place every panel, and none appears twice."""
     placed = [panel for name in SUBMISSION_SHEETS for row in SHEETS[name].rows for panel in row]
     assert sorted(placed) == sorted(PANEL_SIZES_MM)
 

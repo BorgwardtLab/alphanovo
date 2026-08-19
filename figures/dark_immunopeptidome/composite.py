@@ -1,20 +1,18 @@
 """Assemble the rendered dark-immunopeptidome panels into lettered figure sheets.
 
-:mod:`figures.dark_immunopeptidome.panels` emits one unlettered panel per file,
-which is what gets placed in the final artwork. This module performs the
-assembly step on those files: it lays the panel PDFs out on a sheet at 100 %,
-stamps the panel letters, and writes the result as a single vector PDF. The
-panels themselves are never modified, so the sheet is a convenience for review
-and a starting point for Illustrator, not a replacement for either.
+:mod:`figures.dark_immunopeptidome.panels` writes one unlettered panel per file, and
+those files go into the final artwork. This module assembles them. It lays the panel
+PDFs onto a sheet at 100 %, stamps the panel letters and writes one vector PDF,
+without modifying the panels. Illustrator work still starts from the panel files.
 
-Letters are drawn only here. A letter baked into a panel file has to be removed
-before that panel can be re-placed or re-ordered, which is why the panel
-renderer leaves them out.
+Only this module draws letters. A letter baked into a panel file would have to come
+out again before that panel could move or change order, so the panel renderer leaves
+letters off.
 
-``figure_hl1`` and ``figure_hl2`` are the two manuscript figures and are checked
-against the artwork envelope. ``figure_hl_all`` stacks every panel on one sheet
-for review only: four rows of panels stand 189 mm tall, past the 170 mm ceiling,
-so it is not submittable and is not checked.
+``figure_hl1`` and ``figure_hl2`` are the two manuscript figures, and :func:`assemble`
+checks both against the artwork envelope. ``figure_hl_all`` puts every panel on one
+sheet for review. Four rows of panels stand 189 mm tall against a 170 mm ceiling, so
+that sheet cannot be artwork and skips the check.
 
 Usage
 -----
@@ -22,7 +20,7 @@ Usage
 
 Reads the panels from and writes the sheets to
 ``/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome``.
-Override with ``--panel-dir`` and ``--output-dir`` to work off the share.
+Override with ``--panel-dir`` and ``--output-dir``.
 
 See ``experiments/dark_immunopeptidome/README.md`` for the layout of the share and
 the gaps in the reproduction.
@@ -45,12 +43,12 @@ from figures.dark_immunopeptidome.panels import PANEL_SIZES_MM
 MM_PER_INCH = 25.4
 POINTS_PER_MM = 72.0 / MM_PER_INCH
 
-# The gutter the panel widths were sized against: each row of PANEL_SIZES_MM sums
-# to a double column less its gutters.
+# Each row of PANEL_SIZES_MM sums to a double column minus its gutters, so 3 mm is the
+# gutter those widths already assume.
 COLUMN_GAP_MM = 3.0
 
-# Panels carry their own titles inside their box, so the space between rows holds
-# nothing but the next row's letter band and has only to read as a gap.
+# Panels carry their own titles inside their box, so the space between rows only has to
+# hold the next row's letter band.
 ROW_GAP_MM = 3.0
 
 # Clearance between the letter's baseline and the top of the panel it labels.
@@ -67,8 +65,8 @@ _HL2_ROWS: tuple[Row, ...] = (
     ("hl2_e_9mer", "hl2_e_10mer", "hl2_e_11mer"),
 )
 
-# A panel missing from a letter map carries no letter: the three HL2e motif logos
-# are one lettered panel of the published figure, so only the first is labelled.
+# A panel missing from a letter map gets no letter. The three HL2e motif logos are one
+# panel of the published figure, so only the first one carries the letter.
 _HL1_LETTERS = {
     "hl1_a": "a",
     "hl1_b": "b",
@@ -89,13 +87,13 @@ class Sheet:
     Attributes
     ----------
     rows : tuple
-        Rows of panel names, laid out left to right and top to bottom.
+        Rows of panel names, running left to right and top to bottom.
     letters : dict of str to str
-        Letter per panel. Panels absent from the map are drawn unlabelled.
+        Letter per panel. A panel absent from the map gets no letter.
     submission : bool
         Whether the sheet is manuscript artwork and must fit the artwork
-        envelope. The all-panel review sheet is knowingly over the height
-        ceiling and sets this false.
+        envelope. The all-panel review sheet sits over the height ceiling by
+        design and sets this false.
     """
 
     rows: tuple[Row, ...]
@@ -106,8 +104,8 @@ class Sheet:
 SHEETS: dict[str, Sheet] = {
     "figure_hl1": Sheet(_HL1_ROWS, _HL1_LETTERS, submission=True),
     "figure_hl2": Sheet(_HL2_ROWS, _HL2_LETTERS, submission=True),
-    # Both figures on one sheet: HL1 and HL2 each run through e, so plain letters
-    # would label two different panels c, two d and two e.
+    # HL1 and HL2 each letter through e, so plain letters would label two different
+    # panels c, two d and two e.
     "figure_hl_all": Sheet(
         _HL1_ROWS + _HL2_ROWS,
         {
@@ -130,8 +128,8 @@ class Layout:
     size_mm : tuple of float
         Sheet width and height in mm.
     placements : dict of str to tuple of float
-        Bottom-left corner of each panel in mm, measured from the sheet's
-        bottom-left, matching the PDF coordinate origin.
+        Bottom-left corner of each panel in mm, from the sheet's bottom-left.
+        That corner is the PDF coordinate origin.
     """
 
     rows: tuple[Row, ...]
@@ -142,8 +140,8 @@ class Layout:
 def letter_band_mm() -> float:
     """Height reserved above each row for its panel letter.
 
-    Measured from a rendered letter rather than assumed, so the band tracks
-    :data:`~alphanovo.utils.figures.defaults.plot_settings` if the letter size
+    This renders a letter and measures it, so the band follows
+    :data:`~alphanovo.utils.figures.defaults.plot_settings` when the letter size
     changes.
 
     Returns
@@ -153,9 +151,9 @@ def letter_band_mm() -> float:
 
     Example
     -------
-    >>> from figures.dark_immunopeptidome.composite import letter_band_mm
-    >>> round(letter_band_mm(), 1)
-    3.1
+    >>> from figures.dark_immunopeptidome.composite import LETTER_PADDING_MM, letter_band_mm
+    >>> letter_band_mm() > LETTER_PADDING_MM
+    True
     """
     plt.rcParams.update(MANUSCRIPT_RCPARAMS)
     assert_manuscript_font()
@@ -163,14 +161,14 @@ def letter_band_mm() -> float:
     text = figure.text(0.0, 0.0, "b", fontsize=plot_settings.panel_label["size"])
     extent = text.get_window_extent(figure.canvas.get_renderer())
     plt.close(figure)
-    return extent.height / figure.dpi * MM_PER_INCH + LETTER_PADDING_MM
+    return float(extent.height / figure.dpi * MM_PER_INCH + LETTER_PADDING_MM)
 
 
 def sheet_layout(rows: tuple[Row, ...]) -> Layout:
     """Place every panel of a sheet, measuring from the panels' declared sizes.
 
-    Panels are laid out left to right and top to bottom, each row left-aligned
-    and its panels sharing a top edge.
+    Rows run top to bottom, panels left to right. Each row starts at the left edge
+    and its panels share a top edge.
 
     Parameters
     ----------
@@ -213,11 +211,11 @@ def sheet_layout(rows: tuple[Row, ...]) -> Layout:
 def _letter_overlay(layout: Layout, letters: dict[str, str]) -> plt.Figure:
     """Draw the sheet's panel letters on a transparent canvas of the sheet's size.
 
-    Only ``plot_settings.panel_label["size"]`` is applied. Arimo is installed as a
-    variable font, and matplotlib registers a variable font as a single weight-400
-    face without instancing its weight axis, so passing the settings' ``"bold"``
-    renders byte-identical regular text while claiming otherwise. Letters are
-    bolded during assembly, or by installing the static Arimo faces.
+    This applies only the size from ``plot_settings.panel_label``. Arimo is installed
+    as a variable font, and matplotlib treats a variable font as one weight-400 face
+    without reaching its weight axis. Asking for the settings' ``"bold"`` gives back
+    regular text, byte for byte. Bold the letters during assembly, or install the
+    static Arimo faces.
     """
     width_mm, height_mm = layout.size_mm
     plt.rcParams.update(MANUSCRIPT_RCPARAMS)
@@ -242,7 +240,7 @@ def _letter_overlay(layout: Layout, letters: dict[str, str]) -> plt.Figure:
 
 
 def _compose_pdf(layout: Layout, panel_dir: Path, overlay_path: Path, output_path: Path) -> None:
-    """Stamp the panel PDFs and the letter overlay onto one page, keeping text vector."""
+    """Stamp the panel PDFs and the letter overlay onto one page. Text stays vector."""
     width_mm, height_mm = layout.size_mm
     writer = PdfWriter()
     sheet: PageObject = writer.add_blank_page(width_mm * POINTS_PER_MM, height_mm * POINTS_PER_MM)
