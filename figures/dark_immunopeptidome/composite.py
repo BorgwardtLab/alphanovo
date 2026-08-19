@@ -23,6 +23,9 @@ Usage
 Reads the panels from and writes the sheets to
 ``/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome``.
 Override with ``--panel-dir`` and ``--output-dir`` to work off the share.
+
+See ``experiments/dark_immunopeptidome/README.md`` for the layout of the share and
+the gaps in the reproduction.
 """
 
 from dataclasses import dataclass

@@ -31,6 +31,9 @@ Usage
 Reads the workbook from and writes the panels to
 ``/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome``.
 Override with ``--source-data`` and ``--output-dir`` to work off the share.
+
+See ``experiments/dark_immunopeptidome/README.md`` for the layout of the share and
+the gaps in the reproduction.
 """
 
 from collections.abc import Callable
