@@ -1,10 +1,8 @@
 """Source-data access and derivations for the dark-immunopeptidome figures.
 
-The workbook deposited with the manuscript (``Source Data-1.xlsx``) holds one
-sheet per panel of Figures HL1 and HL2. Every number drawn by
-:mod:`experiments.dark_immunopeptidome.panels` comes from those sheets, so the
-redrawn panels trace back to the deposited data rather than to the Illustrator
-artwork.
+The workbook deposited with the manuscript holds one sheet per panel of Figures HL1 and
+HL2. Every number on a redrawn panel comes from those sheets, so the panels trace back
+to the deposited data rather than to the original artwork.
 """
 
 from pathlib import Path

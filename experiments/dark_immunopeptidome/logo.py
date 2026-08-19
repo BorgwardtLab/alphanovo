@@ -1,8 +1,8 @@
-"""Sequence-logo drawing for the motif panel (HL2e), in plain matplotlib.
+"""Sequence-logo drawing for the motif panel of Figure HL2.
 
-This scales :class:`~matplotlib.text.TextPath` outlines into glyphs instead of calling
-``logomaker``, so the panel takes its font and line weights from the same settings as
-every other panel and adds no dependency.
+Glyphs come from scaled text outlines rather than a dedicated logo library, so the panel
+takes its font and line weights from the same settings as every other panel in the family
+and adds no dependency.
 """
 
 import numpy as np

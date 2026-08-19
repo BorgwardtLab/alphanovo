@@ -1,26 +1,22 @@
 """Redraw the panels of Figures HL1 and HL2 in the project figure style.
 
-The panels started life in Illustrator (``Figure HL1.ai``, ``Figure HL2.ai``). This
-module regenerates them from the deposited source data through
-:mod:`alphanovo.utils.figures`, so fonts, line weights and colors follow the
-manuscript artwork rules in
-:data:`~alphanovo.utils.figures.defaults.plot_settings`.
+The panels started life in Illustrator. This module regenerates them from the deposited
+source data through the shared figure toolkit, so fonts, line weights and colours follow
+the manuscript artwork rules rather than whatever the original artwork happened to use.
 
-Each panel gets its own PDF at the physical size listed in :data:`PANEL_SIZES_MM`,
-ready to place at 100 % in Illustrator. Scaling a placed PDF scales its baked-in text
-too, and that is how labels leave the 5-7 pt window. Panel letters stay off the panels
-so they can live on a dedicated Illustrator layer. Each PDF gets a PNG proof beside it.
+Each panel is written as its own file at its final printed size, ready to place at
+100 %, with a raster proof beside it. Scaling a placed panel scales its text too, and
+that is how labels leave the 5-7 pt window. Letters stay off the panels so they can be
+added during assembly.
 
-Panels are no larger than the text needs. Ticks are short, label padding is minimal,
-and tick labels stay horizontal wherever they fit, so the composited figure spends its
-area on data instead of margins. Legends attach to the figure with an ``outside``
-location, which makes constrained layout reserve room for them inside the declared
-panel size instead of dropping them on the data.
+Panels are no larger than the text needs. Ticks are short, label padding is minimal, and
+tick labels stay horizontal wherever they fit, so the assembled figure spends its area on
+data instead of margins. A panel that carries a legend reserves room for it inside its
+own box rather than letting it land on the data.
 
-Three panels of Figure HL2 are missing rather than faked: ``a`` (a biological
-schematic plus a FACS density plot), ``b`` and ``f`` (flow-cytometry histograms). All
-three need per-event cytometry data, and the workbook carries peptide-level tables
-only.
+Three panels of Figure HL2 are missing rather than faked: a is a biological schematic
+with a FACS density plot, and b and f are flow-cytometry histograms. All three need
+per-event cytometry data, and the workbook carries peptide-level tables only.
 
 Usage
 -----

@@ -1,30 +1,20 @@
 """Assemble the dark-immunopeptidome panels into lettered figure sheets.
 
-The sheet is one matplotlib figure. Panels are re-drawn into it through the same
-:func:`~experiments.dark_immunopeptidome.panels.panel_renderers` callables that
-:mod:`experiments.dark_immunopeptidome.panels` uses for the standalone tiles, so a
-panel on the sheet and its own file are the same drawing, not a copy that can drift.
-Each panel gets a subfigure sized to its entry in ``PANEL_SIZES_MM``, and constrained
-layout fits the axes plus its labels, title and legend inside that box exactly as it
-does on a tile of the same size.
+Each sheet is drawn as a single figure, with every panel redrawn into it rather than
+merged in from a finished file, so a panel on a sheet and that panel's own file stay
+one drawing instead of two that can drift. Letters are added here and nowhere else,
+because only the assembly step knows the final order.
 
-This follows the benchmark figure's approach in
-``experiments/benchmark/compositing/render_fig2.py``: one figure, geometry in points,
-panel letters stamped by a ``draw_panel_label`` helper and tagged with a GID, then a
-battery of validators run after ``fig.canvas.draw()`` and raise rather than emit a
-sheet that breaks the artwork rules. The helpers there live in
-``alphanovo/utils/figures/{layout,bands}.py`` on the benchmark branch, which is not
-merged; the equivalents below are deliberately named and behave the same so the two
-can be reconciled mechanically once it lands.
+Two of the sheets are the manuscript figures HL1 and HL2, and both are checked against
+the artwork limits before they are written. The third puts every panel on one sheet for
+review. It stands past the height ceiling by design, so it is not artwork and skips
+that check rather than shrinking the panels to fit.
 
-Panel files stay unlettered. Letters exist only here, because only the assembly step
-knows the final order, and a letter baked into a panel file would have to come out
-again before that panel could move.
-
-``figure_hl1`` and ``figure_hl2`` are the two manuscript figures, and :func:`assemble`
-checks both against the artwork envelope. ``figure_hl_all`` puts every panel on one
-sheet for review. Four rows of panels stand past the 170 mm ceiling, so that sheet
-cannot be artwork and skips the check.
+The approach follows the benchmark figure's compositing script: one figure, geometry
+fixed in absolute units, letters stamped by a helper and tagged so they can be found
+again, then checks that run after the draw and refuse to write a sheet that breaks the
+artwork rules. Those shared helpers sit on a branch that has not merged, so the
+equivalents here are named to match and can be swapped for the shared ones later.
 
 Usage
 -----
