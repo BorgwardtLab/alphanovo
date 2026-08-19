@@ -1,11 +1,12 @@
 """Tests for distributed multi-positive SigLIP-style contrastive loss."""
 
+import math
 import os
+from datetime import timedelta
 
 import pytest
 import torch
 import torch.distributed as dist
-import torch.multiprocessing as mp
 import torch.nn.functional as F  # noqa: N812
 
 from alphanovo.model.losses.contrastive import (
@@ -14,6 +15,7 @@ from alphanovo.model.losses.contrastive import (
     build_contrastive_pair_masks,
     build_positive_mask,
 )
+from tests.unit.distributed_utils import run_spawn_workers
 
 
 class TestBuildPositiveMask:
@@ -264,111 +266,141 @@ class TestContrastiveLoss:
         assert metrics["corruption_accidental_match_fraction"].item() == pytest.approx(0.125)
 
 
-def _init_dist(rank, world_size):
-    os.environ["MASTER_ADDR"] = "127.0.0.1"
-    os.environ["MASTER_PORT"] = "29501"
-    dist.init_process_group("gloo", rank=rank, world_size=world_size)
+def _gradient_payload(rank: int, state_dict: dict) -> float:
+    """Return the summed absolute gradient this rank's peptide embeddings receive."""
+    loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=10)
+    loss_fn.load_state_dict(state_dict)
+    torch.manual_seed(rank)
+    s = torch.randn(4, 16)
+    p = torch.randn(4, 16, requires_grad=True)
+    tokens = torch.randint(1, 20, (4, 10))
+    charge = torch.randint(1, 5, (4,))
+    loss, _ = loss_fn(s, p, tokens, charge)
+    loss.backward()
+    return float(p.grad.abs().sum().item())
 
 
-def _worker_gradient(rank, world_size, results, shared_state_dict):
-    _init_dist(rank, world_size)
+def _loss_match_payload(rank: int, state_dict: dict) -> float:
+    """Return this rank's loss for its shard of a batch the parent also scores single-process."""
+    loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=10)
+    loss_fn.load_state_dict(state_dict)
+    torch.manual_seed(0)
+    s_full = torch.randn(8, 16)
+    p_full = torch.randn(8, 16)
+    tokens_full = torch.randint(1, 20, (8, 10))
+    charge_full = torch.randint(1, 5, (8,))
+    rows = slice(rank * 4, (rank + 1) * 4)
+    loss, _ = loss_fn(s_full[rows], p_full[rows], tokens_full[rows], charge_full[rows])
+    return float(loss.item())
+
+
+def _variable_length_payload(rank: int, state_dict: dict) -> float:
+    """Return this rank's loss when ranks hold caller-padded token labels of differing true length."""
+    loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=20)
+    loss_fn.load_state_dict(state_dict)
+    seq_len = 7 if rank == 0 else 13
+    s = torch.randn(4, 16)
+    p = torch.randn(4, 16)
+    tokens = torch.randint(1, 20, (4, seq_len))
+    tokens = F.pad(tokens, (0, loss_fn.max_length - tokens.shape[1]), value=0)
+    charge = torch.randint(1, 5, (4,))
+    loss, _ = loss_fn(s, p, tokens, charge)
+    return float(loss.item())
+
+
+def _contrastive_worker(
+    rank: int, world_size: int, init_method: str, state_dict: dict, varlen_state_dict: dict, queue
+) -> None:
+    """Run every distributed contrastive scenario inside one gloo process group.
+
+    Parameters
+    ----------
+    rank : int
+        The rank of the current process.
+    world_size : int
+        The total number of processes.
+    init_method : str
+        URL specifying how to initialize the process group.
+    state_dict : dict
+        Parent-built ``ContrastiveLoss`` state for the ``max_length=10`` scenarios.
+    varlen_state_dict : dict
+        Parent-built ``ContrastiveLoss`` state for the ``max_length=20`` scenario.
+    queue : multiprocessing.Queue
+        Queue used to send ``(rank, payloads)`` back to the parent process.
+    """
     try:
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=10)
-        loss_fn.load_state_dict(shared_state_dict)
-        torch.manual_seed(rank)
-        s = torch.randn(4, 16)
-        p = torch.randn(4, 16, requires_grad=True)
-        tokens = torch.randint(1, 20, (4, 10))
-        charge = torch.randint(1, 5, (4,))
-        loss, _ = loss_fn(s, p, tokens, charge)
-        loss.backward()
-        results[f"grad_{rank}"] = p.grad.clone()
-        results[f"loss_{rank}"] = loss.item()
-    finally:
-        dist.destroy_process_group()
+        timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
+        dist.init_process_group(
+            "gloo",
+            init_method=init_method,
+            rank=rank,
+            world_size=world_size,
+            timeout=timedelta(seconds=timeout_s),
+        )
+        try:
+            payloads = {
+                "gradient": _gradient_payload(rank, state_dict),
+                "loss_match": _loss_match_payload(rank, state_dict),
+                "variable_length": _variable_length_payload(rank, varlen_state_dict),
+            }
+            queue.put((rank, payloads))
+        finally:
+            dist.destroy_process_group()
+    except Exception as exc:  # noqa: BLE001 - surfaced to the parent for a readable failure
+        queue.put((rank, {"__error__": f"{type(exc).__name__}: {exc}"}))
 
 
-def _worker_loss_match(rank, world_size, results, shared_state_dict):
-    _init_dist(rank, world_size)
-    try:
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=10)
-        loss_fn.load_state_dict(shared_state_dict)
-        torch.manual_seed(0)
-        s_full = torch.randn(8, 16)
-        p_full = torch.randn(8, 16)
-        tokens_full = torch.randint(1, 20, (8, 10))
-        charge_full = torch.randint(1, 5, (8,))
-        s_local = s_full[rank * 4 : (rank + 1) * 4]
-        p_local = p_full[rank * 4 : (rank + 1) * 4]
-        tokens_local = tokens_full[rank * 4 : (rank + 1) * 4]
-        charge_local = charge_full[rank * 4 : (rank + 1) * 4]
-        loss, _ = loss_fn(s_local, p_local, tokens_local, charge_local)
-        results[f"loss_{rank}"] = loss.item()
-    finally:
-        dist.destroy_process_group()
-
-
-def _worker_variable_length(rank, world_size, results, shared_state_dict):
-    _init_dist(rank, world_size)
-    try:
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=20)
-        loss_fn.load_state_dict(shared_state_dict)
-        seq_len = 7 if rank == 0 else 13
-        s = torch.randn(4, 16)
-        p = torch.randn(4, 16)
-        tokens = torch.randint(1, 20, (4, seq_len))
-        tokens = F.pad(tokens, (0, loss_fn.max_length - tokens.shape[1]), value=0)
-        charge = torch.randint(1, 5, (4,))
-        loss, _ = loss_fn(s, p, tokens, charge)
-        results[f"loss_{rank}"] = loss.item()
-    finally:
-        dist.destroy_process_group()
-
-
-def _spawn_test(worker_fn, loss_fn, world_size=2):
-    results = mp.Manager().dict()
+@pytest.fixture(scope="module")
+def distributed_contrastive_results() -> dict:
+    """Spawn one 2-rank gloo group that produces every distributed payload, plus the reference loss."""
+    torch.manual_seed(42)
+    loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=10)
+    varlen_loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=20)
     state_dict = {k: v.clone() for k, v in loss_fn.state_dict().items()}
-    mp.spawn(
-        worker_fn,
-        args=(world_size, results, state_dict),
-        nprocs=world_size,
-        join=True,
+    varlen_state_dict = {k: v.clone() for k, v in varlen_loss_fn.state_dict().items()}
+
+    torch.manual_seed(0)
+    s_full = torch.randn(8, 16)
+    p_full = torch.randn(8, 16)
+    tokens_full = torch.randint(1, 20, (8, 10))
+    charge_full = torch.randint(1, 5, (8,))
+    single_process_loss, _ = loss_fn(s_full, p_full, tokens_full, charge_full)
+
+    ranks = dict(
+        run_spawn_workers(
+            _contrastive_worker,
+            extra_args=(state_dict, varlen_state_dict),
+            world_size=2,
+            timeout=60.0,
+            hang_message="Distributed contrastive workers appear to have hung (timeout=60.0s).",
+        )
     )
-    return dict(results)
+    for rank, payloads in ranks.items():
+        assert "__error__" not in payloads, f"rank {rank} failed: {payloads['__error__']}"
+    return {"ranks": ranks, "single_process_loss": float(single_process_loss.item())}
 
 
 @pytest.mark.skipif(not dist.is_gloo_available(), reason="Gloo backend not available")
 class TestDistributedContrastiveLoss:
-    def test_gradient_reaches_remote_peptides(self):
+    def test_gradient_reaches_remote_peptides(self, distributed_contrastive_results):
         """Peptide embeddings on rank 0 should receive gradient from
         spectrum rows computed on rank 1 and vice versa."""
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=10)
-        results = _spawn_test(_worker_gradient, loss_fn)
-        assert results["grad_0"].abs().sum() > 0
-        assert results["grad_1"].abs().sum() > 0
+        ranks = distributed_contrastive_results["ranks"]
+        assert ranks[0]["gradient"] > 0
+        assert ranks[1]["gradient"] > 0
 
-    def test_loss_matches_single_process(self):
+    def test_loss_matches_single_process(self, distributed_contrastive_results):
         """Distributed loss across 2 ranks should equal single-process
         loss on the concatenated batch."""
-        torch.manual_seed(42)
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=10)
-
-        torch.manual_seed(0)
-        s_full = torch.randn(8, 16)
-        p_full = torch.randn(8, 16)
-        tokens_full = torch.randint(1, 20, (8, 10))
-        charge_full = torch.randint(1, 5, (8,))
-        loss_single, _ = loss_fn(s_full, p_full, tokens_full, charge_full)
-
-        results = _spawn_test(_worker_loss_match, loss_fn)
-        dist_loss = (results["loss_0"] + results["loss_1"]) / 2
-        assert abs(dist_loss - loss_single.item()) < 1e-5, (
-            f"Distributed loss {dist_loss:.6f} != single-process {loss_single.item():.6f}"
+        ranks = distributed_contrastive_results["ranks"]
+        loss_single = distributed_contrastive_results["single_process_loss"]
+        dist_loss = (ranks[0]["loss_match"] + ranks[1]["loss_match"]) / 2
+        assert abs(dist_loss - loss_single) < 1e-5, (
+            f"Distributed loss {dist_loss:.6f} != single-process {loss_single:.6f}"
         )
 
-    def test_variable_length_tokens_across_ranks(self):
+    def test_variable_length_tokens_across_ranks(self, distributed_contrastive_results):
         """Ranks with caller-padded token labels should not hang or error."""
-        loss_fn = ContrastiveLoss(dim_model=16, proj_dim=8, max_length=20)
-        results = _spawn_test(_worker_variable_length, loss_fn)
-        assert not torch.isnan(torch.tensor(results["loss_0"]))
-        assert not torch.isnan(torch.tensor(results["loss_1"]))
+        ranks = distributed_contrastive_results["ranks"]
+        assert not math.isnan(ranks[0]["variable_length"])
+        assert not math.isnan(ranks[1]["variable_length"])

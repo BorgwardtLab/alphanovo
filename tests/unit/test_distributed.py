@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from datetime import timedelta
 from types import SimpleNamespace
 
@@ -12,62 +13,11 @@ from alphanovo.model.mixins import DistributedEvalMixin
 from tests.unit.distributed_utils import run_spawn_workers
 
 
-def _dist_worker(rank: int, world_size: int, init_method: str, queue) -> None:
-    """Worker function for basic distributed tests.
+def _body_variable_sizes(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+    """Gather tensors whose length differs per rank.
 
-    This function initializes a distributed process group, creates local tensors
-    of different sizes based on rank, and verifies that `all_gather_variable_tensor`
-    correctly gathers them across all ranks.
-
-    Parameters
-    ----------
-    rank : int
-        The rank of the current process.
-    world_size : int
-        The total number of processes.
-    init_method : str
-        URL specifying how to initialize the process group.
-    queue : multiprocessing.Queue
-        Queue to communicate results back to the main process.
-    """
-    backend = "nccl"
-    torch.cuda.set_device(rank)
-    device = torch.device(f"cuda:{rank}")
-
-    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
-    dist.init_process_group(
-        backend=backend,
-        init_method=init_method,
-        rank=rank,
-        world_size=world_size,
-        timeout=timedelta(seconds=timeout_s),
-    )
-    try:
-        assert int(dist.get_world_size()) == world_size
-        assert int(dist.get_rank()) == rank
-
-        # Make tensor sizes vary across ranks (this is where collectives can hang
-        # if sizes are inconsistent or padding is mishandled).
-        if rank == 0:
-            local = torch.tensor([1.0, 2.0, 3.0], device=device)
-        else:
-            local = torch.tensor([4.0, 5.0], device=device)
-
-        gathered, sizes = all_gather_variable_tensor(local, world_size=world_size, device=device)
-        assert sizes == [3, 2]
-        assert gathered.device == device
-        assert torch.equal(gathered, torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0], device=device))
-
-        queue.put(("ok", rank))
-    finally:
-        dist.destroy_process_group()
-
-
-def _dist_worker_with_empty(rank: int, world_size: int, init_method: str, queue) -> None:
-    """Worker function for testing distributed gather with empty tensors.
-
-    Verifies that `all_gather_variable_tensor` handles cases where some ranks
-    contribute empty tensors (size 0) without hanging or crashing.
+    This is where collectives can hang if sizes are inconsistent or padding is
+    mishandled.
 
     Parameters
     ----------
@@ -75,45 +25,68 @@ def _dist_worker_with_empty(rank: int, world_size: int, init_method: str, queue)
         The rank of the current process.
     world_size : int
         The total number of processes.
-    init_method : str
-        URL specifying how to initialize the process group.
-    queue : multiprocessing.Queue
-        Queue to communicate results back to the main process.
+    device : torch.device
+        The CUDA device owned by this rank.
+
+    Returns
+    -------
+    tuple[str, int]
+        Success token and the reporting rank.
     """
-    backend = "nccl"
-    torch.cuda.set_device(rank)
-    device = torch.device(f"cuda:{rank}")
+    assert int(dist.get_world_size()) == world_size
+    assert int(dist.get_rank()) == rank
 
-    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
-    dist.init_process_group(
-        backend=backend,
-        init_method=init_method,
-        rank=rank,
-        world_size=world_size,
-        timeout=timedelta(seconds=timeout_s),
-    )
-    try:
-        # Rank 0 contributes an empty tensor; rank 1 contributes data.
-        if rank == 0:
-            local = torch.empty(0, device=device, dtype=torch.float32)
-        else:
-            local = torch.tensor([4.0, 5.0], device=device)
+    if rank == 0:
+        local = torch.tensor([1.0, 2.0, 3.0], device=device)
+    else:
+        local = torch.tensor([4.0, 5.0], device=device)
 
-        gathered, sizes = all_gather_variable_tensor(local, world_size=world_size, device=device)
-        assert sizes == [0, 2]
-        assert gathered.device == device
-        assert torch.equal(gathered, torch.tensor([4.0, 5.0], device=device))
+    gathered, sizes = all_gather_variable_tensor(local, world_size=world_size, device=device)
+    assert sizes == [3, 2]
+    assert gathered.device == device
+    assert torch.equal(gathered, torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0], device=device))
 
-        queue.put(("ok_empty", rank))
-    finally:
-        dist.destroy_process_group()
+    return ("ok", rank)
 
 
-def _dist_worker_collective_ordering(rank: int, world_size: int, init_method: str, queue) -> None:
-    """Worker to test that all ranks execute the same collective sequence.
+def _body_rank_with_empty_tensor(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+    """Gather when one rank contributes an empty tensor.
+
+    Verifies that ``all_gather_variable_tensor`` handles ranks contributing size-0
+    tensors without hanging or crashing.
+
+    Parameters
+    ----------
+    rank : int
+        The rank of the current process.
+    world_size : int
+        The total number of processes.
+    device : torch.device
+        The CUDA device owned by this rank.
+
+    Returns
+    -------
+    tuple[str, int]
+        Success token and the reporting rank.
+    """
+    if rank == 0:
+        local = torch.empty(0, device=device, dtype=torch.float32)
+    else:
+        local = torch.tensor([4.0, 5.0], device=device)
+
+    gathered, sizes = all_gather_variable_tensor(local, world_size=world_size, device=device)
+    assert sizes == [0, 2]
+    assert gathered.device == device
+    assert torch.equal(gathered, torch.tensor([4.0, 5.0], device=device))
+
+    return ("ok_empty", rank)
+
+
+def _body_collective_ordering(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+    """Check that all ranks execute the same collective sequence.
 
     This simulates the ``_process_epoch_end`` scenario where some ranks may have
-    empty outputs. The test ensures that all ranks participate in the ALLGATHER
+    empty outputs. It ensures that all ranks participate in the ALLGATHER
     (via ``_compute_ownership_mask`` logic) before the ALLREDUCE (via logging),
     preventing NCCL timeouts due to mismatched collective calls.
 
@@ -123,54 +96,35 @@ def _dist_worker_collective_ordering(rank: int, world_size: int, init_method: st
         The rank of the current process.
     world_size : int
         The total number of processes.
-    init_method : str
-        URL specifying how to initialize the process group.
-    queue : multiprocessing.Queue
-        Queue to communicate results back to the main process.
+    device : torch.device
+        The CUDA device owned by this rank.
+
+    Returns
+    -------
+    tuple[str, int]
+        Success token and the reporting rank.
     """
-    backend = "nccl"
-    torch.cuda.set_device(rank)
-    device = torch.device(f"cuda:{rank}")
+    has_local_outputs = rank == 1
+    if has_local_outputs:
+        local_spec_idx = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
+    else:
+        local_spec_idx = torch.empty(0, device=device, dtype=torch.long)
 
-    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
-    dist.init_process_group(
-        backend=backend,
-        init_method=init_method,
-        rank=rank,
-        world_size=world_size,
-        timeout=timedelta(seconds=timeout_s),
-    )
-    try:
-        # Simulate _process_epoch_end: rank 0 has empty outputs, rank 1 has data.
-        has_local_outputs = rank == 1
-        if has_local_outputs:
-            local_spec_idx = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
-        else:
-            # Ranks with empty outputs must still participate in ALLGATHER
-            local_spec_idx = torch.empty(0, device=device, dtype=torch.long)
+    gathered, sizes = all_gather_variable_tensor(local_spec_idx, world_size=world_size, device=device)
 
-        # CRITICAL: ALL ranks must call all_gather_variable_tensor (ALLGATHER)
-        # This is what _compute_ownership_mask does internally
-        gathered, sizes = all_gather_variable_tensor(local_spec_idx, world_size=world_size, device=device)
+    assert sizes == [0, 3], f"Expected sizes [0, 3], got {sizes}"
+    expected = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
+    assert torch.equal(gathered, expected), f"Gathered mismatch: {gathered} vs {expected}"
 
-        # Verify the gather worked correctly
-        assert sizes == [0, 3], f"Expected sizes [0, 3], got {sizes}"
-        expected = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
-        assert torch.equal(gathered, expected), f"Gathered mismatch: {gathered} vs {expected}"
+    metric_value = torch.tensor([1.0], device=device)
+    dist.all_reduce(metric_value)
+    assert metric_value.item() == float(world_size)
 
-        # Now ALL ranks do ALLREDUCE (simulating sync_dist=True logging)
-        metric_value = torch.tensor([1.0], device=device)
-        dist.all_reduce(metric_value)
-        assert metric_value.item() == float(world_size)
+    metric_value2 = torch.tensor([2.0], device=device)
+    dist.all_reduce(metric_value2)
+    assert metric_value2.item() == float(world_size * 2)
 
-        # Second metric log (multiple metrics in _process_epoch_end)
-        metric_value2 = torch.tensor([2.0], device=device)
-        dist.all_reduce(metric_value2)
-        assert metric_value2.item() == float(world_size * 2)
-
-        queue.put(("ok_ordering", rank))
-    finally:
-        dist.destroy_process_group()
+    return ("ok_ordering", rank)
 
 
 class _DummyDistributedEval(DistributedEvalMixin):
@@ -203,13 +157,57 @@ class _ToySumMetric(torchmetrics.Metric):
         return self.total / self.count.float()
 
 
-def _dist_worker_manual_metric_state_allreduce(rank: int, world_size: int, init_method: str, queue) -> None:
-    """Worker to test manual ALLREDUCE aggregation of TorchMetrics state.
+def _body_manual_metric_state_allreduce(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+    """Aggregate TorchMetrics state manually through ``_sync_metric_states``.
 
-    This tests the `_sync_metric_states` logic in `DistributedEvalMixin`.
-    It simulates a scenario where some ranks (e.g., rank 1) do not have any
-    data to update the metric with, but must still participate in state
-    synchronization to ensure correct global results.
+    Simulates a scenario where some ranks (e.g. rank 1) have no data to update the
+    metric with, but must still participate in state synchronization for the global
+    result to be correct.
+
+    Parameters
+    ----------
+    rank : int
+        The rank of the current process.
+    world_size : int
+        The total number of processes.
+    device : torch.device
+        The CUDA device owned by this rank.
+
+    Returns
+    -------
+    tuple[str, int]
+        Success token and the reporting rank.
+    """
+    dummy = _DummyDistributedEval()
+    dummy.trainer = SimpleNamespace(world_size=world_size, global_rank=rank)
+    dummy.device = device
+
+    metric = _ToySumMetric().to(device)
+    if rank == 0:
+        metric.update(torch.tensor([1.0, 2.0], device=device))
+
+    dummy._sync_metric_states(metric)
+    out = metric.compute()
+    assert torch.allclose(out, torch.tensor(1.5, device=device)), f"Unexpected aggregated value: {out}"
+
+    metric_empty = _ToySumMetric().to(device)
+    dummy._sync_metric_states(metric_empty)
+    out_empty = metric_empty.compute()
+    assert torch.allclose(out_empty, torch.tensor(0.0, device=device)), f"Unexpected empty value: {out_empty}"
+
+    return ("ok_manual_metric_allreduce", rank)
+
+
+_MULTI_GPU_BODIES: dict[str, Callable[[int, int, torch.device], tuple[str, int]]] = {
+    "variable_sizes": _body_variable_sizes,
+    "rank_with_empty_tensor": _body_rank_with_empty_tensor,
+    "collective_ordering": _body_collective_ordering,
+    "manual_metric_state_allreduce": _body_manual_metric_state_allreduce,
+}
+
+
+def _multi_gpu_worker(rank: int, world_size: int, init_method: str, queue) -> None:
+    """Run every multi-GPU scenario inside one NCCL process group.
 
     Parameters
     ----------
@@ -220,43 +218,58 @@ def _dist_worker_manual_metric_state_allreduce(rank: int, world_size: int, init_
     init_method : str
         URL specifying how to initialize the process group.
     queue : multiprocessing.Queue
-        Queue to communicate results back to the main process.
+        Queue used to send ``(rank, payloads)`` back to the parent process.
     """
-    backend = "nccl"
-    torch.cuda.set_device(rank)
-    device = torch.device(f"cuda:{rank}")
-
-    timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
-    dist.init_process_group(
-        backend=backend,
-        init_method=init_method,
-        rank=rank,
-        world_size=world_size,
-        timeout=timedelta(seconds=timeout_s),
-    )
+    payloads: dict[str, tuple[str, int] | str] = {}
     try:
-        dummy = _DummyDistributedEval()
-        dummy.trainer = SimpleNamespace(world_size=world_size, global_rank=rank)
-        dummy.device = device
+        torch.cuda.set_device(rank)
+        device = torch.device(f"cuda:{rank}")
+        timeout_s = int(os.environ.get("DDP_TIMEOUT_SECONDS", "300"))
+        dist.init_process_group(
+            backend="nccl",
+            init_method=init_method,
+            rank=rank,
+            world_size=world_size,
+            timeout=timedelta(seconds=timeout_s),
+        )
+        try:
+            for name, body in _MULTI_GPU_BODIES.items():
+                payloads[name] = body(rank, world_size, device)
+        finally:
+            dist.destroy_process_group()
+    except Exception as exc:  # noqa: BLE001 - surfaced to the parent for a readable failure
+        payloads["__error__"] = f"{type(exc).__name__}: {exc}"
+    queue.put((rank, payloads))
 
-        # Case 1: Only rank 0 updates; rank 1 skips update()
-        metric = _ToySumMetric().to(device)
-        if rank == 0:
-            metric.update(torch.tensor([1.0, 2.0], device=device))
 
-        dummy._sync_metric_states(metric)
-        out = metric.compute()
-        assert torch.allclose(out, torch.tensor(1.5, device=device)), f"Unexpected aggregated value: {out}"
+@pytest.fixture(scope="module")
+def multi_gpu_results() -> dict[str, list[tuple[str, int]]]:
+    """Spawn one 2-rank NCCL group that runs every multi-GPU scenario and collect its payloads.
 
-        # Case 2: Globally empty (no rank updates) => should be 0.0, not NaN
-        metric_empty = _ToySumMetric().to(device)
-        dummy._sync_metric_states(metric_empty)
-        out_empty = metric_empty.compute()
-        assert torch.allclose(out_empty, torch.tensor(0.0, device=device)), f"Unexpected empty value: {out_empty}"
+    Returns
+    -------
+    dict[str, list[tuple[str, int]]]
+        Per-scenario sorted payloads, one entry per rank.
+    """
+    if not dist.is_available() or not dist.is_nccl_available():
+        pytest.skip("torch.distributed NCCL backend not available")
+    if dist.is_initialized():
+        pytest.skip("torch.distributed already initialized in this process")
 
-        queue.put(("ok_manual_metric_allreduce", rank))
-    finally:
-        dist.destroy_process_group()
+    ranks = dict(
+        run_spawn_workers(
+            _multi_gpu_worker,
+            world_size=2,
+            timeout=60.0,
+            hang_message=(
+                "Multi-GPU distributed workers hung (timeout=60.0s). This indicates a collective "
+                "deadlock or a collective order mismatch between ranks."
+            ),
+        )
+    )
+    for rank, payloads in ranks.items():
+        assert "__error__" not in payloads, f"rank {rank} failed: {payloads['__error__']}"
+    return {name: sorted(payloads[name] for payloads in ranks.values()) for name in _MULTI_GPU_BODIES}
 
 
 class TestDistributedUtils:
@@ -314,7 +327,7 @@ class TestAllGatherVariableTensorMultiGPU:
     4. Manual metric state synchronization.
     """
 
-    def test_multi_gpu_variable_sizes_does_not_hang(self):
+    def test_multi_gpu_variable_sizes_does_not_hang(self, multi_gpu_results):
         """End-to-end NCCL `all_gather` on real GPUs (hang regression test).
 
         Verifies that `all_gather_variable_tensor` works correctly when different
@@ -323,39 +336,21 @@ class TestAllGatherVariableTensorMultiGPU:
 
         Notes
         -----
-        This uses a short, explicit timeout so the test suite won't block forever
-        if a collective deadlocks.
+        The shared fixture uses a short, explicit timeout so the test suite won't
+        block forever if a collective deadlocks.
         """
-        if not dist.is_available() or not dist.is_nccl_available():
-            pytest.skip("torch.distributed NCCL backend not available")
-        if dist.is_initialized():
-            pytest.skip("torch.distributed already initialized in this process")
+        assert multi_gpu_results["variable_sizes"] == [("ok", 0), ("ok", 1)]
 
-        results = run_spawn_workers(
-            _dist_worker,
-            hang_message="Distributed all_gather appears to have hung (timeout=30.0s).",
-        )
-        assert sorted(results) == [("ok", 0), ("ok", 1)]
-
-    def test_multi_gpu_rank_can_have_empty_tensor(self):
+    def test_multi_gpu_rank_can_have_empty_tensor(self, multi_gpu_results):
         """Regression test: variable-sized `all_gather` should not deadlock if a rank is empty.
 
         This test ensures that if one rank has no data (empty tensor), it can
         still participate in the collective operation without causing a deadlock
         or error on other ranks.
         """
-        if not dist.is_available() or not dist.is_nccl_available():
-            pytest.skip("torch.distributed NCCL backend not available")
-        if dist.is_initialized():
-            pytest.skip("torch.distributed already initialized in this process")
+        assert multi_gpu_results["rank_with_empty_tensor"] == [("ok_empty", 0), ("ok_empty", 1)]
 
-        results = run_spawn_workers(
-            _dist_worker_with_empty,
-            hang_message="Distributed all_gather appears to have hung (timeout=30.0s).",
-        )
-        assert sorted(results) == [("ok_empty", 0), ("ok_empty", 1)]
-
-    def test_multi_gpu_collective_ordering_with_empty_outputs(self):
+    def test_multi_gpu_collective_ordering_with_empty_outputs(self, multi_gpu_results):
         """Regression test for NCCL collective ordering bug in `_process_epoch_end`.
 
         This test simulates the scenario that caused NCCL timeouts on multi-GPU hardware:
@@ -370,21 +365,9 @@ class TestAllGatherVariableTensorMultiGPU:
         The fix ensures ALL ranks participate in ALLGATHER even when they have no
         local outputs, by passing an empty tensor to `_compute_ownership_mask`.
         """
-        if not dist.is_available() or not dist.is_nccl_available():
-            pytest.skip("torch.distributed NCCL backend not available")
-        if dist.is_initialized():
-            pytest.skip("torch.distributed already initialized in this process")
+        assert multi_gpu_results["collective_ordering"] == [("ok_ordering", 0), ("ok_ordering", 1)]
 
-        results = run_spawn_workers(
-            _dist_worker_collective_ordering,
-            hang_message=(
-                "Collective ordering test hung (timeout=30.0s). "
-                "This indicates a collective order mismatch between ranks."
-            ),
-        )
-        assert sorted(results) == [("ok_ordering", 0), ("ok_ordering", 1)]
-
-    def test_multi_gpu_manual_metric_state_allreduce(self):
+    def test_multi_gpu_manual_metric_state_allreduce(self, multi_gpu_results):
         """Regression test: manual metric state aggregation does not hang and is correct.
 
         This specifically covers the new `_sync_metric_states()` path in
@@ -392,13 +375,7 @@ class TestAllGatherVariableTensorMultiGPU:
         It verifies that even if a rank performs no updates, it still participates
         in the state synchronization so that the global metric value is correct.
         """
-        if not dist.is_available() or not dist.is_nccl_available():
-            pytest.skip("torch.distributed NCCL backend not available")
-        if dist.is_initialized():
-            pytest.skip("torch.distributed already initialized in this process")
-
-        results = run_spawn_workers(
-            _dist_worker_manual_metric_state_allreduce,
-            hang_message="Manual metric state ALLREDUCE appears to have hung (timeout=30.0s).",
-        )
-        assert sorted(results) == [("ok_manual_metric_allreduce", 0), ("ok_manual_metric_allreduce", 1)]
+        assert multi_gpu_results["manual_metric_state_allreduce"] == [
+            ("ok_manual_metric_allreduce", 0),
+            ("ok_manual_metric_allreduce", 1),
+        ]
