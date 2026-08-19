@@ -21,8 +21,8 @@ the group share at
 ## Rendering
 
 ```bash
-uv run python -m figures.dark_immunopeptidome.panels
-uv run python -m figures.dark_immunopeptidome.composite
+uv run python -m experiments.dark_immunopeptidome.panels
+uv run python -m experiments.dark_immunopeptidome.composite
 ```
 
 Both read and write the share. Point them somewhere else with `--source-data`,

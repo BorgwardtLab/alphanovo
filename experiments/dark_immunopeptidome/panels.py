@@ -24,7 +24,7 @@ only.
 
 Usage
 -----
-``uv run python -m figures.dark_immunopeptidome.panels``
+``uv run python -m experiments.dark_immunopeptidome.panels``
 
 Reads the workbook from and writes the panels to
 ``/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome``.
@@ -47,8 +47,8 @@ from matplotlib.legend import Legend
 from alphanovo.utils.figures.colors import BaseColors
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, label_axes, save_figure
-from figures.dark_immunopeptidome import data
-from figures.dark_immunopeptidome.logo import draw_logo, information_matrix
+from experiments.dark_immunopeptidome import data
+from experiments.dark_immunopeptidome.logo import draw_logo, information_matrix
 
 # Final printed size of every panel, width x height in mm: the smallest box that
 # still holds its labels at 5-7 pt. Heights are shared within a row so the panels

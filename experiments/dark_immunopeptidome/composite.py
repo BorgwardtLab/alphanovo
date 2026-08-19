@@ -1,6 +1,6 @@
 """Assemble the rendered dark-immunopeptidome panels into lettered figure sheets.
 
-:mod:`figures.dark_immunopeptidome.panels` writes one unlettered panel per file, and
+:mod:`experiments.dark_immunopeptidome.panels` writes one unlettered panel per file, and
 those files go into the final artwork. This module assembles them. It lays the panel
 PDFs onto a sheet at 100 %, stamps the panel letters and writes one vector PDF,
 without modifying the panels. Illustrator work still starts from the panel files.
@@ -16,7 +16,7 @@ that sheet cannot be artwork and skips the check.
 
 Usage
 -----
-``uv run python -m figures.dark_immunopeptidome.composite``
+``uv run python -m experiments.dark_immunopeptidome.composite``
 
 Reads the panels from and writes the sheets to
 ``/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome``.
@@ -37,8 +37,8 @@ from pypdf import PageObject, PdfReader, PdfWriter, Transformation
 
 from alphanovo.utils.figures.defaults import COLUMN_WIDTHS_MM, MAX_FIGURE_HEIGHT_MM, plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
-from figures.dark_immunopeptidome import data
-from figures.dark_immunopeptidome.panels import PANEL_SIZES_MM
+from experiments.dark_immunopeptidome import data
+from experiments.dark_immunopeptidome.panels import PANEL_SIZES_MM
 
 MM_PER_INCH = 25.4
 POINTS_PER_MM = 72.0 / MM_PER_INCH
@@ -151,7 +151,7 @@ def letter_band_mm() -> float:
 
     Example
     -------
-    >>> from figures.dark_immunopeptidome.composite import LETTER_PADDING_MM, letter_band_mm
+    >>> from experiments.dark_immunopeptidome.composite import LETTER_PADDING_MM, letter_band_mm
     >>> letter_band_mm() > LETTER_PADDING_MM
     True
     """
@@ -182,7 +182,7 @@ def sheet_layout(rows: tuple[Row, ...]) -> Layout:
 
     Example
     -------
-    >>> from figures.dark_immunopeptidome.composite import SHEETS, sheet_layout
+    >>> from experiments.dark_immunopeptidome.composite import SHEETS, sheet_layout
     >>> layout = sheet_layout(SHEETS["figure_hl2"].rows)
     >>> [round(value) for value in layout.size_mm]
     [144, 84]

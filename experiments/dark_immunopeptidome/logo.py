@@ -14,7 +14,7 @@ from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
 
 from alphanovo.utils.figures.colors import BaseColors
-from figures.dark_immunopeptidome.data import AMINO_ACIDS
+from experiments.dark_immunopeptidome.data import AMINO_ACIDS
 
 AA_COLORS = {
     amino_acid: color
@@ -62,7 +62,7 @@ def information_matrix(peptides: list[str]) -> pd.DataFrame:
 
     Example
     -------
-    >>> from figures.dark_immunopeptidome.logo import information_matrix
+    >>> from experiments.dark_immunopeptidome.logo import information_matrix
     >>> info = information_matrix(["AC", "AC", "AD"])
     >>> round(float(info.loc[1, "A"]), 3)
     4.322

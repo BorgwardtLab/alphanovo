@@ -2,7 +2,7 @@
 
 The workbook deposited with the manuscript (``Source Data-1.xlsx``) holds one
 sheet per panel of Figures HL1 and HL2. Every number drawn by
-:mod:`figures.dark_immunopeptidome.panels` comes from those sheets, so the
+:mod:`experiments.dark_immunopeptidome.panels` comes from those sheets, so the
 redrawn panels trace back to the deposited data rather than to the Illustrator
 artwork.
 """
@@ -67,7 +67,7 @@ class SourceData:
 
     Example
     -------
-    >>> from figures.dark_immunopeptidome.data import SourceData  # doctest: +SKIP
+    >>> from experiments.dark_immunopeptidome.data import SourceData  # doctest: +SKIP
     >>> source = SourceData("Source Data-1.xlsx")  # doctest: +SKIP
     >>> source.sheet("Fig. HL1c").shape  # doctest: +SKIP
     (5, 2)
