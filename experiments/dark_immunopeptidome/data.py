@@ -64,13 +64,6 @@ class SourceData:
     ----------
     path : str or pathlib.Path
         Location of ``Source Data-1.xlsx``.
-
-    Example
-    -------
-    >>> from experiments.dark_immunopeptidome.data import SourceData  # doctest: +SKIP
-    >>> source = SourceData("Source Data-1.xlsx")  # doctest: +SKIP
-    >>> source.sheet("Fig. HL1c").shape  # doctest: +SKIP
-    (5, 2)
     """
 
     def __init__(self, path: str | Path):

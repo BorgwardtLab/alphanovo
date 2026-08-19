@@ -198,12 +198,6 @@ def letter_band_mm() -> float:
     -------
     float
         Band height in mm, letter plus :data:`LETTER_PADDING_MM` of clearance.
-
-    Example
-    -------
-    >>> from experiments.dark_immunopeptidome.composite import LETTER_PADDING_MM, letter_band_mm
-    >>> letter_band_mm() > LETTER_PADDING_MM
-    True
     """
     _apply_style()
     figure = plt.figure(figsize=(1.0, 1.0))
@@ -235,15 +229,6 @@ def sheet_layout(rows: tuple[Row, ...]) -> Layout:
     -------
     Layout
         Sheet size, grid spans, panel boxes and letter anchors.
-
-    Example
-    -------
-    >>> from experiments.dark_immunopeptidome.composite import SHEETS, sheet_layout
-    >>> layout = sheet_layout(SHEETS["figure_hl2"].rows)
-    >>> [round(value) for value in layout.size_mm]
-    [144, 84]
-    >>> sorted(layout.boxes_mm)
-    ['hl2_c', 'hl2_d', 'hl2_e_10mer', 'hl2_e_11mer', 'hl2_e_9mer']
     """
     band_mm = letter_band_mm()
     row_heights = [max(PANEL_SIZES_MM[name][1] for name in row) for row in rows]

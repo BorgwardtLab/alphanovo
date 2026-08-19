@@ -59,13 +59,6 @@ def information_matrix(peptides: list[str]) -> pd.DataFrame:
     ------
     ValueError
         If ``peptides`` is empty or the sequences differ in length.
-
-    Example
-    -------
-    >>> from experiments.dark_immunopeptidome.logo import information_matrix
-    >>> info = information_matrix(["AC", "AC", "AD"])
-    >>> round(float(info.loc[1, "A"]), 3)
-    4.322
     """
     if not peptides:
         raise ValueError("Cannot build an information matrix from zero peptides")
