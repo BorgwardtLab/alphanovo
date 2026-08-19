@@ -19,13 +19,13 @@ def _write_stream(path: Path, data: dict[str, list]) -> None:
         writer.write_table(table)
 
 
-def _make_hf_split(tmp_path: Path, name: str, shards: list[dict[str, list]]) -> Path:
-    """Write ``shards`` as Arrow files under ``tmp_path/name/train`` with HF split metadata.
+def _make_hf_split(base_dir: Path, name: str, shards: list[dict[str, list]]) -> Path:
+    """Write ``shards`` as Arrow files under ``base_dir/name/train`` with HF split metadata.
 
     The written ``num_examples`` is the total row count across all shards. Returns the
     split directory.
     """
-    root = tmp_path / name
+    root = base_dir / name
     split_dir = root / "train"
     split_dir.mkdir(parents=True)
     n_shards = len(shards)
@@ -38,9 +38,9 @@ def _make_hf_split(tmp_path: Path, name: str, shards: list[dict[str, list]]) -> 
     return split_dir
 
 
-@pytest.fixture
-def hf_split_with_metadata(tmp_path: Path) -> Path:
-    return _make_hf_split(tmp_path, "hf_dataset", [_sample_shard_data()])
+@pytest.fixture(scope="session")
+def hf_split_with_metadata(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _make_hf_split(tmp_path_factory.mktemp("hf_streaming"), "hf_dataset", [_sample_shard_data()])
 
 
 def _sample_shard_data() -> dict[str, list]:
@@ -71,6 +71,15 @@ def _sample_shard_data_with_isolation_windows() -> dict[str, list]:
         }
     )
     return data
+
+
+@pytest.fixture(scope="session")
+def hf_split_with_isolation_windows(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _make_hf_split(
+        tmp_path_factory.mktemp("hf_streaming"),
+        "hf_dataset_iso",
+        [_sample_shard_data_with_isolation_windows()],
+    )
 
 
 def _sample_shard_data_many(n_rows: int = 10) -> dict[str, list]:
@@ -108,12 +117,12 @@ def _sample_shard_data_precursor_precision() -> dict[str, list]:
     }
 
 
-@pytest.fixture
-def hf_split_with_metadata_many(tmp_path: Path) -> Path:
+@pytest.fixture(scope="session")
+def hf_split_with_metadata_many(tmp_path_factory: pytest.TempPathFactory) -> Path:
     data = _sample_shard_data_many(10)
     first_shard = {key: values[:5] for key, values in data.items()}
     second_shard = {key: values[5:] for key, values in data.items()}
-    return _make_hf_split(tmp_path, "hf_dataset_many", [first_shard, second_shard])
+    return _make_hf_split(tmp_path_factory.mktemp("hf_streaming"), "hf_dataset_many", [first_shard, second_shard])
 
 
 def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
@@ -139,20 +148,18 @@ def _sample_shard_data_coverage_and_overlength() -> dict[str, list]:
     }
 
 
-@pytest.fixture
-def hf_split_coverage_and_overlength(tmp_path: Path) -> Path:
-    return _make_hf_split(tmp_path, "hf_dataset_cov_len", [_sample_shard_data_coverage_and_overlength()])
-
-
-def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(tmp_path: Path) -> None:
-    split_dir = _make_hf_split(
-        tmp_path,
-        "hf_dataset_iso",
-        [_sample_shard_data_with_isolation_windows()],
+@pytest.fixture(scope="session")
+def hf_split_coverage_and_overlength(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    return _make_hf_split(
+        tmp_path_factory.mktemp("hf_streaming"), "hf_dataset_cov_len", [_sample_shard_data_coverage_and_overlength()]
     )
 
+
+def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(
+    hf_split_with_isolation_windows: Path,
+) -> None:
     dataset = StreamingDataset(
-        root_dir=split_dir,
+        root_dir=hf_split_with_isolation_windows,
         is_preprocessed=True,
         shuffle_buffer_size=100,
         seed=42,
@@ -167,15 +174,11 @@ def test_hf_streaming_dataset_includes_isolation_window_columns_when_available(t
         assert items[1][col] is None
 
 
-def test_hf_streaming_dataset_skips_isolation_window_columns_when_disabled(tmp_path: Path) -> None:
-    split_dir = _make_hf_split(
-        tmp_path,
-        "hf_dataset_iso_off",
-        [_sample_shard_data_with_isolation_windows()],
-    )
-
+def test_hf_streaming_dataset_skips_isolation_window_columns_when_disabled(
+    hf_split_with_isolation_windows: Path,
+) -> None:
     dataset = StreamingDataset(
-        root_dir=split_dir,
+        root_dir=hf_split_with_isolation_windows,
         is_preprocessed=True,
         shuffle_buffer_size=100,
         seed=42,
@@ -187,12 +190,10 @@ def test_hf_streaming_dataset_skips_isolation_window_columns_when_disabled(tmp_p
         assert col not in items[0]
 
 
-def test_hf_streaming_dataset_raises_when_iso_requested_but_absent(tmp_path: Path) -> None:
-    split_dir = _make_hf_split(tmp_path, "hf_dataset_no_iso", [_sample_shard_data()])
-
+def test_hf_streaming_dataset_raises_when_iso_requested_but_absent(hf_split_with_metadata: Path) -> None:
     with pytest.raises(IsolationWindowMissing):
         StreamingDataset(
-            root_dir=split_dir,
+            root_dir=hf_split_with_metadata,
             is_preprocessed=True,
             shuffle_buffer_size=100,
             seed=42,
