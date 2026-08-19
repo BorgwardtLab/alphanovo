@@ -5,12 +5,14 @@ import pytest
 import torch
 
 from alphanovo.errors import IsolationWindowInvalid, IsolationWindowMissing
+from alphanovo.utils.window_tensors import (
+    compute_isotope_adjusted_precursor_bounds,
+    validate_isolation_window_tensor,
+)
 from alphanovo.utils.windows import (
     ISOLATION_WINDOW_COLUMNS,
-    compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_completeness,
     validate_isolation_window_metadata,
-    validate_isolation_window_tensor,
 )
 
 

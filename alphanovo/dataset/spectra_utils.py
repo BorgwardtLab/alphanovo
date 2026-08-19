@@ -1,8 +1,7 @@
 """Shared, stateless helpers used by dataset and loader classes.
 
 The functions here SHOULD NOT depend on lightning or class state - that way
-they stay reusable by preprocessing scripts or interactive notebooks. (They do
-pull in Torch transitively via the isolation-window validator.)
+they stay reusable by preprocessing scripts or interactive notebooks.
 """
 
 from collections.abc import Callable, Sequence

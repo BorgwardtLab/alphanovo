@@ -11,11 +11,8 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
 from alphanovo.tokenizers import Alphabet, BatchConverter
-from alphanovo.utils.windows import (
-    ISOLATION_WINDOW_COLUMNS,
-    validate_isolation_window_completeness,
-    validate_isolation_window_tensor,
-)
+from alphanovo.utils.window_tensors import validate_isolation_window_tensor
+from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 def _validate_spectra(spectra: torch.Tensor, intensities: torch.Tensor) -> None:
