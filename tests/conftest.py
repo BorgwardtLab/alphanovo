@@ -10,6 +10,13 @@ from _pytest.logging import LogCaptureFixture
 # This is needed when multiple libraries link against OpenMP
 os.environ.setdefault("KMP_DUPLICATE_LIB_OK", "TRUE")
 
+# Each xdist worker is its own process, and BLAS/OMP default their pools to the full
+# core count, so N workers would otherwise contend for N x cores threads. The suite is
+# dominated by process startup rather than kernel throughput, so single-threaded pools
+# cost nothing here. Must precede `import torch`, which reads these at load time.
+os.environ.setdefault("OMP_NUM_THREADS", "1")
+os.environ.setdefault("MKL_NUM_THREADS", "1")
+
 import lightning
 import numpy as np
 import pandas as pd
@@ -114,8 +121,11 @@ def setup_logging(request):
         enqueue=False,  # Disable async logging to ensure immediate writes
     )
 
+    # Every xdist worker opens this sink, and loguru's rotation/retention rename and
+    # delete the file underneath them, so the path has to be per worker.
+    worker_id = os.environ.get("PYTEST_XDIST_WORKER", "master")
     logger.add(
-        "./logs/tests/test_session.log",
+        f"./logs/tests/test_session_{worker_id}.log",
         rotation="1 day",
         retention="1 week",
         level=log_level,
@@ -487,11 +497,15 @@ def load_test_predictions_torch():
     return preds, target
 
 
-@pytest.fixture
-def test_data():
-    """Set up test environment with paths to test data."""
+@pytest.fixture(scope="session")
+def test_data(alphabet):
+    """Set up test environment with paths to test data.
+
+    Session-scoped: the encoded tokens and loaded spectra are reference values that
+    no consumer mutates, and rebuilding them per test re-ran four ``np.load`` calls
+    and a redundant ``Alphabet()`` construction across ~35 invocations.
+    """
     dataset_path = here() / "tests/test_data/"
-    alphabet = Alphabet()
     batch_converter = BatchConverter(alphabet, truncation_seq_length=100)
 
     # Setup VHKPHK example
@@ -736,8 +750,25 @@ def encode_peptides(alphabet):
     return _encode_peptides
 
 
+@pytest.fixture(scope="session")
+def _spectra_dataset_cache() -> dict[tuple[int, bool], InMemoryDataset]:
+    """Session cache of the HDF-backed datasets used to build test batches.
+
+    Constructing an ``InMemoryDataset`` re-reads ``Homo_sapiens.hdf`` and opens it
+    twice more for column discovery. ``create_test_batch`` is called from ~30 sites,
+    so that read, not the model forward, dominated their setup cost on GPFS. Only
+    ``n_peaks`` and ``enable_peak_features`` change the resulting spectra, so the
+    dataset is keyed on those two values.
+
+    Sharing one instance is safe because the dataset is read-only: ``__getitem__``
+    slices the frame and ``_build_item`` allocates a fresh item dict per call, so no
+    test can observe another test's mutations through it.
+    """
+    return {}
+
+
 @pytest.fixture
-def create_test_batch(alphabet):
+def create_test_batch(alphabet, _spectra_dataset_cache):
     """Create a test batch for AlphaNovo models using real data from HDF files.
 
     Loads actual spectra and sequences from tests/test_data/Homo_sapiens.hdf
@@ -747,6 +778,8 @@ def create_test_batch(alphabet):
     ----------
     alphabet : Alphabet
         The alphabet instance for tokenization.
+    _spectra_dataset_cache : dict
+        Session-scoped dataset cache keyed by ``(n_peaks, enable_peak_features)``.
 
     Returns
     -------
@@ -763,9 +796,12 @@ def create_test_batch(alphabet):
     3. The inner function to access `alphabet` without it being passed as a parameter
     Without this nesting, we couldn't both inject dependencies AND allow test
     parameterization, since pytest fixtures can't accept parameters from test functions.
+
+    The dataset is cached across the session but the returned batch is rebuilt on
+    every call, because consumers mutate it (for example assigning ``gt_tokens``).
     """
 
-    def _create_test_batch(batch_size=2, n_peaks=100, seq_len=None, *, enable_peak_features=False) -> BatchDict:
+    def _create_test_batch(batch_size=2, n_peaks=100, *, enable_peak_features=False) -> BatchDict:
         """Create a test batch using real data from HDF files.
 
         Parameters
@@ -774,9 +810,6 @@ def create_test_batch(alphabet):
             Number of samples in the batch (default: 2).
         n_peaks : int, optional
             Maximum number of peaks per spectrum (default: 100).
-        seq_len : int, optional
-            Not used; kept for backward compatibility. Sequence length is
-            determined by actual peptide sequences in the data.
         enable_peak_features : bool, optional
             Whether the dataset should compute engineered peak features
             (default: False, matching the production default).
@@ -786,15 +819,17 @@ def create_test_batch(alphabet):
         BatchDict
             A dictionary containing spectra, precursors, gt_tokens, and spec_idx.
         """
-        dataset_path = here() / "tests/test_data/Homo_sapiens.hdf"
-
-        dataset = InMemoryDataset(
-            str(dataset_path),
-            preprocessing=PreprocessingConfig(n_peaks=n_peaks),
-            is_preprocessed=False,
-            enable_peak_features=enable_peak_features,
-            load_isolation_windows=True,
-        )
+        key = (n_peaks, enable_peak_features)
+        dataset = _spectra_dataset_cache.get(key)
+        if dataset is None:
+            dataset = InMemoryDataset(
+                str(here() / "tests/test_data/Homo_sapiens.hdf"),
+                preprocessing=PreprocessingConfig(n_peaks=n_peaks),
+                is_preprocessed=False,
+                enable_peak_features=enable_peak_features,
+                load_isolation_windows=True,
+            )
+            _spectra_dataset_cache[key] = dataset
 
         batch = [dataset[i] for i in range(min(batch_size, len(dataset)))]
 
