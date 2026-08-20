@@ -137,8 +137,9 @@ Docstring examples are automatically tested when running `pytest`. The test suit
 Use the pytest-based test suite. Prefer focused pytest runs while iterating, then run broader checks before finishing changes that affect imports, CLIs, data contracts, or training behavior.
 
 ```bash
-uv run pytest <tests-or-files>
-uv run pytest
+uv run pytest <tests-or-files>   # focused; single-process, so it starts fast
+make test                        # quick CPU-only lane over the whole suite
+make test-cluster                # GPU and distributed lanes on SLURM
 ```
 
 Testing guidelines:
@@ -158,7 +159,7 @@ Testing guidelines:
 
 When adding or debugging distributed logic such as DDP, NCCL collectives, or `sync_dist=True` logging, prefer tests that run on real GPUs and skip automatically when the required hardware/backends are not available.
 
-- How to run on the cluster: submit `tests/test.sh`; it requests 2 GPUs and runs `pytest`.
+- How to run on the cluster: `make test-cluster`, or `sbatch tests/test.sh` directly. The script names no partition, account or QoS so it works on any SLURM site; pass those per site via `SBATCH_ARGS="..."`, which overrides its `#SBATCH` defaults. Its GPU request is a default, not a requirement — the tests gate on device count, so a smaller allocation just runs a narrower subset.
 - How tests should behave on non-GPU machines/CI: use `pytest.mark.skipif(...)` to skip when:
   - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
   - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false
