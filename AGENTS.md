@@ -87,6 +87,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
 - Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
 - Do not use section-separator comments such as `# ------- section -------`.
+- Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
@@ -161,7 +162,7 @@ When adding or debugging distributed logic such as DDP, NCCL collectives, or `sy
 - How tests should behave on non-GPU machines/CI: use `pytest.mark.skipif(...)` to skip when:
   - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
   - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false
-- `tests/test.sh` exports `DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during hardware runs.
+- `tests/test.sh` exports `DDP_TIMEOUT_SECONDS` so hardware runs fail fast on distributed deadlocks instead of hanging until the SLURM wall clock. The distributed tests read it to set the process-group timeout; unset, they fall back to their own looser default.
 
 ## Metrics and multi-GPU support
 
