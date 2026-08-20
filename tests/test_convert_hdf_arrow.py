@@ -15,7 +15,7 @@ from datasets import DatasetInfo
 from pyarrow import ipc
 
 from alphanovo.dataset.arrow_dataset import StreamingDataset
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts" / "preprocessing"

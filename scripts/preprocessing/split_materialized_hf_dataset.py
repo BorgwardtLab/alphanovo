@@ -19,7 +19,10 @@ from alphanovo.utils.arrow_splits import (
     prepare_output,
 )
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.windows import validate_arrow_table_isolation_windows, validate_isolation_window_completeness
+from alphanovo.utils.window_metadata import (
+    validate_arrow_table_isolation_windows,
+    validate_isolation_window_completeness,
+)
 
 app = typer.Typer(add_completion=False)
 

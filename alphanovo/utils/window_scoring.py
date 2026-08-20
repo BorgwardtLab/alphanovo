@@ -3,7 +3,7 @@
 Holds the tensor-level isolation-window validator and the isotope-adjusted precursor
 bound computation used during decoding, constraint masking, and metric scoring.
 
-This module is deliberately kept separate from :mod:`alphanovo.utils.windows` so that
+This module is deliberately kept separate from :mod:`alphanovo.utils.window_metadata` so that
 pyarrow/pandas consumers of the metadata helpers there stay free of a torch import.
 """
 

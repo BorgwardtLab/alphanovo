@@ -46,7 +46,7 @@ import torchmetrics
 from alphabase.constants.atom import MASS_ISOTOPE
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.window_tensors import (
+from alphanovo.utils.window_scoring import (
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_tensor,
 )
@@ -1425,7 +1425,7 @@ class MassMatchesPrecursor(MassMetrics):
 class PrecursorMatchRate(MassMetrics):
     """Fraction of predicted peptides whose theoretical m/z matches the precursor.
 
-    The match reuses :func:`alphanovo.utils.window_tensors.compute_isotope_adjusted_precursor_bounds` in either
+    The match reuses :func:`alphanovo.utils.window_scoring.compute_isotope_adjusted_precursor_bounds` in either
     ``'ppm'`` or ``'window'`` mode, so it is identical to the precursor match applied
     during decoding and beam-confidence scoring.
 

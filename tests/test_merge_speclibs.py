@@ -4,7 +4,7 @@ import numpy as np
 import pandas as pd
 from alphabase.spectral_library.flat import SpecLibFlat
 
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 from scripts.preprocessing.merge_speclibs import main
 
 

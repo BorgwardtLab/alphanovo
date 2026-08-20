@@ -33,7 +33,7 @@ from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import ModificationConfig, ModificationParser
 from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf, format_sequence_with_mods, process_folder
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 # Test data paths
 TEST_DATA_DIR = here() / "tests" / "test_data" / "conversion"

@@ -95,7 +95,7 @@ def validate_isolation_window_completeness(present: set[str], *, where: str = ""
     incomplete column set is warned about and treated as absent. Window presence
     and values are enforced only at the inference scoring chokepoint (``strict=True``
     here at collate/dataset-load time, and
-    ``alphanovo.utils.window_tensors.validate_isolation_window_tensor``).
+    ``alphanovo.utils.window_scoring.validate_isolation_window_tensor``).
 
     Parameters
     ----------
@@ -146,7 +146,7 @@ def validate_isolation_window_metadata(metadata: Any, *, where: str = "") -> boo
     entries become ``NaN``); rows that are missing (``NaN``), infinite, or have a
     negative offset are warned about but left as-is. Presence and values are
     enforced only at the inference scoring chokepoint
-    (``alphanovo.utils.window_tensors.validate_isolation_window_tensor`` at collate
+    (``alphanovo.utils.window_scoring.validate_isolation_window_tensor`` at collate
     time), so ppm-mode inference is unaffected and window-mode inference still fails
     loudly.
 

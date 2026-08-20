@@ -21,7 +21,7 @@ from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.errors import IsolationWindowMissing
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import get_worker_rng
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 
 def decoder_position_count(alphabet: Alphabet, sequence: str, mods: str, mod_sites: str) -> int:

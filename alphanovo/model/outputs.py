@@ -8,7 +8,7 @@ import torch
 from transformers.utils.generic import ModelOutput
 
 from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, DecodeDirection, validate_decode_direction
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 
 @dataclass

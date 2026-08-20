@@ -41,7 +41,7 @@ from alphanovo.utils.arrow_splits import (
     write_dataset_metadata,
 )
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.windows import (
+from alphanovo.utils.window_metadata import (
     validate_arrow_split_isolation_windows,
     validate_arrow_table_isolation_windows,
 )

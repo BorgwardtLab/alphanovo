@@ -19,7 +19,7 @@ from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
-from alphanovo.utils.windows import validate_precursor_match_mode
+from alphanovo.utils.window_metadata import validate_precursor_match_mode
 
 DATASET_CLASSES = {
     "in_memory": InMemoryDataset,
