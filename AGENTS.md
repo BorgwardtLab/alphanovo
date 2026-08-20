@@ -159,7 +159,8 @@ Testing guidelines:
 
 When adding or debugging distributed logic such as DDP, NCCL collectives, or `sync_dist=True` logging, prefer tests that run on real GPUs and skip automatically when the required hardware/backends are not available.
 
-- How to run on the cluster: `make test-cluster`, or `sbatch tests/test.sh` directly. The script names no partition, account or QoS so it works on any SLURM site; pass those per site via `SBATCH_ARGS="..."`, which overrides its `#SBATCH` defaults. Its GPU request is a default, not a requirement — the tests gate on device count, so a smaller allocation just runs a narrower subset.
+- How to run on the cluster: `make test-cluster SITE=hyde|dais|raven`, which supplies that site's partition and gres. `tests/test.sh` itself names no partition, account or QoS, so it works on any SLURM site; `SBATCH_ARGS="..."` passes raw flags for a site with no preset, and an unrecognised `SITE` fails rather than quietly submitting to the default partition. Presets are derived from `config/hydra/launcher/`, which is the authoritative record of each cluster's shape.
+- The GPU request is a default, not a requirement: the tests gate on device count, so a smaller allocation just runs a narrower subset. This matters on `raven`, whose shared `gpu1` partition grants one GPU; reaching the two that the NCCL tests need there means the exclusive `gpu` partition and a whole billed node, so use `SITE=raven` when distributed coverage is the point and `SBATCH_ARGS="--partition=gpu1 --gres=gpu:a100:1"` otherwise.
 - How tests should behave on non-GPU machines/CI: use `pytest.mark.skipif(...)` to skip when:
   - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
   - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false

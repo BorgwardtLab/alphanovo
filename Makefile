@@ -16,10 +16,29 @@ PARALLEL := -n auto --maxprocesses 8 --dist loadfile
 
 CLUSTER_SCRIPT := tests/test.sh
 
-# Scheduling is the only thing that genuinely differs between clusters, so it lives here as
-# an override instead of being baked into the script. sbatch flags beat the script's own
-# `#SBATCH` defaults, which name no partition, account or QoS for that reason.
-SBATCH_ARGS ?=
+# Scheduling is the only thing that genuinely differs between clusters, so it lives here
+# rather than being baked into the script, whose `#SBATCH` lines name no partition, account
+# or QoS for that reason. Partitions and gres spellings come from config/hydra/launcher,
+# which is where this repo already records each cluster's shape; see its README.
+#
+# raven is the awkward one: its shared `gpu1` partition grants a single GPU, so the only
+# documented route to the two that the distributed tests need is the exclusive `gpu`
+# partition, which bills a whole node. Prefer `SITE=raven` only when NCCL coverage is the
+# point; `SBATCH_ARGS="--partition=gpu1 --gres=gpu:a100:1"` is the cheap, narrower run.
+SBATCH_hyde  := --partition=p.hpcl93 --gres=gpu:2
+SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2
+SBATCH_raven := --partition=gpu --gres=gpu:a100:4 --cpus-per-task=8 --mem=256G
+
+SITE ?=
+SBATCH_ARGS ?= $(SBATCH_$(SITE))
+
+# A misspelled site would otherwise expand to nothing and silently submit with the script
+# defaults, landing on whatever partition the site happens to default to.
+ifneq ($(SITE),)
+ifeq ($(SBATCH_$(SITE)),)
+$(error unknown SITE '$(SITE)'; known sites: hyde dais raven)
+endif
+endif
 
 .DEFAULT_GOAL := help
 .PHONY: help test test-cluster
@@ -28,7 +47,8 @@ help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 	@echo ""
-	@echo "  make test-cluster SBATCH_ARGS=\"--partition=acc --account=ehpc608 --qos=acc_ehpc\""
+	@echo "  make test-cluster SITE=hyde|dais|raven      per-site partition and gres"
+	@echo "  make test-cluster SBATCH_ARGS=\"...\"          raw sbatch flags instead"
 
 test: ## Quick run on CPU only; GPU and distributed tests skip themselves
 	CUDA_VISIBLE_DEVICES= $(PYTEST) $(PARALLEL) $(TEST_PATHS)
