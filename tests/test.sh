@@ -41,10 +41,12 @@ fi
 
 # Two lanes: the parallel bulk, then the `ddp`-marked tests serially, because their
 # launcher re-executes this argv and so cannot carry `-n` (see integration/test_alphanovo.py).
+# The xdist flags are passed here rather than inherited from `addopts`, which carries no
+# parallelism so that focused runs stay single-process.
 # Paths are named explicitly to override `testpaths` and pick up the doctests, which were
 # therefore never exercised on the cluster before.
 status=0
-PYTHONUNBUFFERED=1 pytest --durations=25 ./tests/ ./alphanovo/ || status=$?
+PYTHONUNBUFFERED=1 pytest --durations=25 -n auto --maxprocesses 8 --dist loadfile ./tests/ ./alphanovo/ || status=$?
 
 echo "=== DDP lane (serial) ==="
 PYTHONUNBUFFERED=1 pytest --durations=25 -n 0 -m ddp ./tests/ || status=$?

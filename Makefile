@@ -1,8 +1,8 @@
 # Entry points for the common development loops.
 #
-# Parallelism, worker cap and distribution mode live in pyproject.toml `addopts`, so every
-# target inherits them; do not duplicate them in a recipe. The `ddp`-marked tests cannot
-# run under xdist (see tests/integration/test_alphanovo.py) and get their own serial lane.
+# The bulk lanes opt into xdist explicitly via `PARALLEL` below; `addopts` deliberately does
+# not carry it, so focused runs stay single-process. The `ddp`-marked tests cannot run under
+# xdist (see tests/integration/test_alphanovo.py) and get their own serial lane.
 
 PYTHON := uv run python
 PYTEST := $(PYTHON) -m pytest
@@ -10,6 +10,11 @@ SLURM_SCRIPT := tests/test.sh
 
 # Named explicitly because that overrides `testpaths`; `./alphanovo/` runs the doctests.
 TEST_PATHS := ./tests/ ./alphanovo/
+
+# Cap the pool: this suite is startup-bound, so each extra worker re-imports the whole model
+# stack for a shrinking share of the work. `loadfile` keeps a module on one worker so its
+# session-scoped fixtures build once instead of once per worker.
+PARALLEL := -n auto --maxprocesses 8 --dist loadfile
 
 .DEFAULT_GOAL := help
 .PHONY: help install test test-cpu test-ddp test-all test-cluster test-cluster-wait test-file lint format typecheck check
@@ -28,17 +33,17 @@ test: ## Run the parallel lane on whatever hardware is present (CLUSTER=1 to sub
 ifeq ($(CLUSTER),1)
 	@$(MAKE) --no-print-directory test-cluster-wait
 else
-	$(PYTEST) $(TEST_PATHS)
+	$(PYTEST) $(PARALLEL) $(TEST_PATHS)
 endif
 
 test-cpu: ## Run the parallel lane with GPUs hidden, as CI does
-	CUDA_VISIBLE_DEVICES= $(PYTEST) $(TEST_PATHS)
+	CUDA_VISIBLE_DEVICES= $(PYTEST) $(PARALLEL) $(TEST_PATHS)
 
 test-ddp: ## Run only the ddp-marked tests, serially (needs 2 GPUs)
 	$(PYTEST) -n 0 -m ddp ./tests/
 
 test-all: ## Run both lanes locally: parallel bulk, then ddp serially
-	$(PYTEST) $(TEST_PATHS)
+	$(PYTEST) $(PARALLEL) $(TEST_PATHS)
 	$(PYTEST) -n 0 -m ddp ./tests/
 
 test-file: ## Run one file or selector, serially for readable output
