@@ -1,8 +1,11 @@
-"""Shared fixed-canvas output helpers for the plasma panel series."""
+"""Shared fixed-canvas output helpers for the plasma panel series.
+
+Panels emit raster and vector files only. Each one used to write a self-contained HTML document
+with its SVG inline, which existed to feed a browsable gallery; the one report that survives embeds
+measured plates instead, so the per-panel documents had no reader and 234 of them were on disk.
+"""
 
 from collections.abc import Sequence
-from html import escape
-from io import StringIO
 from pathlib import Path
 
 import numpy as np
@@ -14,43 +17,11 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import save_figure
 
 
-def _write_svg_html(fig: Figure, output: Path) -> None:
-    """Write a self-contained HTML document with the panel SVG inline."""
-    svg_buffer = StringIO()
-    fig.savefig(
-        svg_buffer,
-        format="svg",
-        dpi=plot_settings.resolution["dpi"],
-        transparent=False,
-        metadata={"Date": None},
-    )
-    svg = svg_buffer.getvalue()
-    svg_start = svg.find("<svg ")
-    if svg_start < 0:
-        raise RuntimeError("Matplotlib SVG export produced no svg element")
-    title = escape(output.stem.replace("_", " "))
-    document = (
-        "<!doctype html>\n"
-        '<html lang="en">\n'
-        "<head>\n"
-        '<meta charset="utf-8">\n'
-        '<meta name="viewport" content="width=device-width, initial-scale=1">\n'
-        f"<title>{title}</title>\n"
-        "<style>html,body{margin:0;padding:0;background:#fff}svg{display:block}</style>\n"
-        "</head>\n"
-        "<body>\n"
-        f"{svg[svg_start:].strip()}\n"
-        "</body>\n"
-        "</html>\n"
-    )
-    output.write_text(document, encoding="utf-8", newline="\n")
-
-
 def save_panel(
     fig: Figure,
     out_dir: Path,
     stem: str,
-    formats: Sequence[str] = ("pdf", "png", "html"),
+    formats: Sequence[str] = ("pdf", "png"),
 ) -> None:
     """Write a fixed-canvas panel and close it, including after export errors.
 
@@ -63,7 +34,7 @@ def save_panel(
     stem : str
         Shared filename stem for every format.
     formats : Sequence[str]
-        File suffixes to write. HTML embeds the Matplotlib SVG without external assets.
+        File suffixes to write, each passed to the shared vector/raster writer.
     """
     try:
         if not formats:
@@ -78,16 +49,13 @@ def save_panel(
             raise RuntimeError("panel ink reaches the canvas edge")
         del pixels, ink
         for suffix in formats:
-            if suffix == "html":
-                _write_svg_html(fig, out_dir / f"{stem}.html")
-            else:
-                save_figure(
-                    fig,
-                    f"{stem}.{suffix}",
-                    str(out_dir),
-                    dpi=plot_settings.resolution["dpi"],
-                    transparent=False,
-                )
+            save_figure(
+                fig,
+                f"{stem}.{suffix}",
+                str(out_dir),
+                formats=(suffix,),
+                dpi=plot_settings.resolution["dpi"],
+            )
     finally:
         plt.close(fig)
     logger.info("Wrote {}/{} in {}", out_dir, stem, ", ".join(formats))

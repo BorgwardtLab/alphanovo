@@ -8,7 +8,7 @@ answer one question — how much of a plasma proteome is personal — from two d
 | Directory | Contents |
 |---|---|
 | `bcr/` | The DDA/repertoire pipeline: numbered stages `01_aggregate_alphanovo.py` through `20_null_analytic.py`, the shared matching core (`pipeline_core.py`, `bcr.py`), IgBLAST and pool builders, the Snakefile, and the SLURM runners. Needs `blastp` and IgBLAST, so it carries its own pixi environment. |
-| `panels/` | Figure modules. One unlettered panel per file in PDF, PNG, SVG and self-contained HTML, plus `plasma_panel_gallery.py` which embeds the whole series as one file. |
+| `panels/` | Figure modules. One unlettered panel per file in PDF, PNG and SVG. The claim, encoding, numbers and caveat of every panel live in `plasma_figure_narrative.py`, which `unknown_pool_report.py` builds into the single browsable document. |
 | `personal_proteome_panel/` | Per-donor variant proteomes: VEP plus `vcf2maf` turn a Mutect2 VCF into a MAF, then `vcf_to_fasta.py` and `merge_cohort_fasta.py` turn that MAF into per-donor and cohort FASTAs. |
 | `tests/` | Tests for the analysis entry points below; panel tests live in `tests/unit/test_plasma_*.py`. |
 
@@ -140,9 +140,7 @@ uv run --frozen python -m $PANELS composition --origins "$COHORT/personal_origin
 
 Four of these are main-figure panels: `protein-census` is panel c of the composite,
 `reassignment-null` panel d, `misread-family` panel g and `explanation-ladder` panel i, so all four
-have to be rendered into the composite's own directory as well, and they are the members of this
-series that `plasma_panel_gallery`'s manuscript group knows about.
-
+have to be rendered into the composite's own directory as well.
 ```bash
 for cmd in protein-census reassignment-null misread-family explanation-ladder; do
   uv run --frozen python -m $PANELS "$cmd" --out-dir runs/plasma/panels_gated
@@ -155,20 +153,15 @@ ladder alone — two cells arguing for one rule asked the reader to certify the 
 and the run-length panel is the half whose right-hand ranking the protein census already carries on
 a different denominator.
 
-The series writes to a subdirectory rather than beside the manuscript panels because
-`plasma_panel_gallery` refuses to build when its directory holds a panel it does not recognise,
-which is what catches a stale or misnamed manuscript panel — the seven panels and the legend the
-composite does not use would trip that check on every run of the manuscript gallery if they lived
-alongside it. The glob is not recursive, so a subdirectory is invisible to it.
-The four composite panels are the exception: each is named in `plasma_panel_gallery`'s "Peptide
-origins" group, so a copy of any of them in the manuscript panel directory is expected rather than
-unknown. The claim and axis text of the series lives in one place,
-`panels/panel_gallery_specs.py`'s `GallerySpec`, the same shape
-the manuscript series uses; only the manuscript series (`PLASMA_SERIES`) is actually built into a
-standalone gallery HTML.
-This series has no panels-only gallery: the report below embeds every panel together with that same
-claim and axis text, which made a second combined file with the same panels and half the text
-redundant rather than complementary, so it was not kept.
+The series writes to a subdirectory rather than beside the manuscript panels because the composite
+directory holds exactly the set the composite places, and `plasma_composite.load_blocks` names any
+stem it cannot find. The seven panels and the legend the composite does not use would sit in that
+directory contributing nothing, and a stale one would be indistinguishable from a current one.
+
+The claim, encoding, numbers and caveat of every panel in both series live in one place,
+`panels/plasma_figure_narrative.py`, and `unknown_pool_report.py` builds them into the single
+browsable document. The build fails when a rendered data panel has no note, which is what stops
+that document quietly going back to partial coverage.
 
 `anchor-families` and `misread-family` index the reference FASTA to recover exact run coordinates,
 which the ladder tables store only as a coverage fraction. Every other panel reads the tables alone.
@@ -230,7 +223,7 @@ uv run --frozen python -m experiments.plasma.panels.plasma_private_ig_panels --h
 uv run --frozen python -m experiments.plasma.panels.plasma_literature_panels --help
 uv run --frozen python -m experiments.plasma.panels.plasma_sankey --help
 uv run --frozen python -m experiments.plasma.panels.plasma_sankey_plotly --help
-uv run --frozen python -m experiments.plasma.panels.plasma_panel_gallery --help
+uv run --frozen python -m experiments.plasma.panels.unknown_pool_report --help
 ```
 
 Outputs default to `runs/plasma/panels`. Every cohort panel now defaults to the canonical
@@ -433,18 +426,26 @@ Submit from the repo root (the script resolves its own directory from wherever `
 the working directory it needs is `experiments/plasma/bcr` either way). Check status with
 `sacct -j <job_id> --format=JobID,State,ExitCode,Elapsed`.
 
-## Gallery
+## The one document
 
 ```bash
-uv run --frozen python -m experiments.plasma.panels.plasma_panel_gallery \
-  --panel-dir runs/plasma/panels
+uv run --frozen python -m experiments.plasma.panels.unknown_pool_report
 ```
 
-`plasma_panel_gallery` writes `plasma_panels.html` beside the individual files and fails if
-a required panel is missing or an unexpected HTML file could make the gallery ambiguous.
-Each card pairs enlarged vector artwork with its claim and axes/encoding explanation. The
-combined file contains all 35 SVGs inline and no JavaScript or external resources, so it can
-be downloaded or copied without the individual panel files.
+`unknown_pool_report` writes `runs/plasma/unknown/plasma_unknown_pool_report.html`, the only
+browsable artifact this analysis produces. It carries every rendered data panel with the four
+things a reader needs from each: what its axes and colours encode, the numbers printed on it, the
+claim it supports, and what it does not show. That text lives in `plasma_figure_narrative.py`, one
+note per panel, so the document and the figure cannot disagree.
+
+The build fails when a rendered data panel has no note, naming the stems. Partial coverage is the
+failure mode this document is built to avoid, and it is invisible from the outside: a report with
+thirty panels and thirty-four on disk reads exactly like a complete one.
+
+It is self-contained. Plates are embedded as data URIs and every other reference is an in-page
+anchor, so it can be copied or sent on its own. There was a second combined file, a panels-only
+gallery holding the same artwork with half the text; it was redundant rather than complementary and
+is gone, along with the per-panel HTML that existed to feed it.
 
 ## Composite
 

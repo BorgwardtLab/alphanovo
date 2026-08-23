@@ -16,13 +16,13 @@ the panels in a single file that opens with no network and no local assets.
 
 Two substitutions turn the parts into that file.
 
-**Panels.** A standalone panel's SVG is embedded inline, validated the same way the manuscript
-gallery validates a panel so an embedded panel cannot smuggle in an external reference, plus the
-panel's claim and the axis description it was authored with in ``panel_gallery_specs.py``. That text
-has no other home: an earlier version of this module also built a panels-only gallery to carry it,
-which duplicated every panel a second time for one paragraph of unique text per figure. Embedding it
-here instead made that gallery redundant, and it was removed rather than kept as a second
-half-answer.
+**Panels.** Every rendered panel raster is embedded as a ``data:`` URI beside the one note that
+explains it: what its axes and colours encode, the numbers printed on it, the claim it carries and
+what it does not show. Those notes are :data:`plasma_figure_narrative.PANELS`, and the build refuses
+to run when a rendered data panel has none, because the alternative is a document that quietly
+covers some of the figures. This used to be two documents -- this one and a panels-only gallery
+carrying half the text -- which duplicated every panel for one paragraph of unique prose; the gallery
+was deleted rather than kept as a second half-answer.
 
 **Diagrams.** Each name in :data:`DIAGRAMS` is embedded from the SVG rendered beside its mermaid
 source. Rendering mermaid needs a browser, so it is a separate step and the rendered form is
@@ -37,6 +37,7 @@ says.
 import re
 from html import escape, unescape
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from typing import Annotated
 
 import typer
@@ -45,14 +46,11 @@ from loguru import logger
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.plasma.panels.joint_composite import OUTPUT_STEM as JOINT_STEM
 from experiments.plasma.panels.joint_composite import PANEL_LETTERS as JOINT_LETTERS
-from experiments.plasma.panels.panel_gallery_specs import UNKNOWN_POOL_GROUPS, UNKNOWN_POOL_SERIES
 from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
 from experiments.plasma.panels.plasma_composite import OUTPUT_STEM as STANDARD_STEM
 from experiments.plasma.panels.plasma_composite import PANEL_LETTERS as STANDARD_LETTERS
-from experiments.plasma.panels.plasma_figure_narrative import PANELS as NARRATIVE_PANELS
 from experiments.plasma.panels.plasma_figure_narrative import STYLE as NARRATIVE_STYLE
-from experiments.plasma.panels.plasma_figure_narrative import narrative_sections
-from experiments.plasma.panels.plasma_panel_gallery import _write_atomic_text
+from experiments.plasma.panels.plasma_figure_narrative import data_panels, narrative_sections, unexplained
 from experiments.plasma.panels.unknown_composite import OUTPUT_STEM as POOL_STEM
 from experiments.plasma.panels.unknown_composite import PANEL_LETTERS as POOL_LETTERS
 from experiments.plasma.panels.unknown_pool_layout import STYLE as LAYOUT_STYLE
@@ -328,7 +326,26 @@ def diagram_sections(diagram_dir: Path) -> str:
     )
 
 
-PANEL_TITLES = {stem: title for _, panels in UNKNOWN_POOL_GROUPS for stem, title in panels}
+def _write_atomic_text(output: Path, document: str) -> None:
+    """Replace ``output`` with ``document`` in one step, so a failed build leaves the old report intact."""
+    temporary: Path | None = None
+    try:
+        with NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            newline="\n",
+            dir=output.parent,
+            prefix=f".{output.name}.",
+            suffix=".tmp",
+            delete=False,
+        ) as handle:
+            temporary = Path(handle.name)
+            handle.write(document)
+        temporary.chmod(output.stat().st_mode & 0o777 if output.exists() else 0o644)
+        temporary.replace(output)
+    finally:
+        if temporary is not None:
+            temporary.unlink(missing_ok=True)
 
 
 def add_heading_anchors(html: str) -> tuple[str, list[tuple[str, str]]]:
@@ -383,8 +400,19 @@ def build(
     """
     # The unexplained-pool findings live in the manuscript, not in a Markdown file beside this
     # builder: two copies of the same prose drifted every time a threshold moved. What remains here
-    # is what a Markdown document could not carry -- the panels themselves, each with the claim its
-    # gallery entry states -- so the pool half is assembled from plates rather than parsed.
+    # is what a Markdown document could not carry -- the panels themselves, each with the note that
+    # says what it encodes, what it prints and what it does not show -- so the pool half is assembled
+    # from plates rather than parsed.
+    #
+    # Both guards run before anything is embedded: their job is to refuse the build, not to audit a
+    # document that has already been written.
+    rendered = data_panels((panel_dir, standard_panel_dir))
+    unexplained_stems = unexplained(rendered)
+    if unexplained_stems:
+        raise ValueError(
+            "these rendered panels have no note in plasma_figure_narrative.PANELS, so the document "
+            f"would carry them unexplained or drop them silently: {list(unexplained_stems)}"
+        )
     plates = load_plates(panel_dir)
     body = "\n".join(
         section
@@ -402,10 +430,10 @@ def build(
     # A pool panel the main composite places is not lost: that figure carries it and the narrative
     # explains it, so only a panel no figure places at all is a panel that disappeared.
     promoted = set(STANDARD_LETTERS)
-    missing = sorted(set(UNKNOWN_POOL_SERIES.stems()) - embedded - promoted)
-    if missing:
-        raise ValueError(f"these pool panels were never rendered, so they would be lost: {missing}")
-    panels = len(embedded) + len(NARRATIVE_PANELS)
+    unplaced = sorted(set(data_panels((panel_dir,))) - embedded - promoted)
+    if unplaced:
+        raise ValueError(f"these rendered pool panels are placed by no figure, so they would be lost: {unplaced}")
+    panels = len(rendered)
     diagrams = len(DIAGRAMS)
     navigation = "\n".join(f'<li><a href="#{identifier}">{escape(text)}</a></li>' for identifier, text in contents)
     document = (

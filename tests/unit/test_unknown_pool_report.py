@@ -1,5 +1,6 @@
 """Tests for the one self-contained HTML report covering both plasma analyses."""
 
+import re
 from pathlib import Path
 
 import numpy as np
@@ -8,34 +9,23 @@ from matplotlib import image as mpimg
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.plasma.panels.plasma_composite import OUTPUT_STEM as COMPOSITE_STEM
+from experiments.plasma.panels.plasma_composite import PANEL_LETTERS as STANDARD_LETTERS
+from experiments.plasma.panels.plasma_figure_narrative import ORDER
 from experiments.plasma.panels.plasma_figure_narrative import PANELS as STANDARD_PANELS
 from experiments.plasma.panels.unknown_pool_layout import panel_cells
 from experiments.plasma.panels.unknown_pool_report import (
     COMPOSITE_DIR,
     COMPOSITES,
     MAIN,
-    PANEL_TITLES,
     build,
-)
-
-PANEL_HTML = (
-    "<!doctype html><html><head><title>p</title></head><body>"
-    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="4" height="4"/></svg>'
-    "</body></html>"
 )
 
 
 @pytest.fixture
 def panel_dir(tmp_path: Path) -> Path:
-    """One standalone panel per declared stem, as both the SVG and the raster the report needs.
-
-    The narrative inlines each panel's ``.html`` SVG; the layout section measures each panel's
-    ``.png`` against its target cell, so a fixture carrying only one of the two builds nothing.
-    """
+    """The unexplained-pool panel rasters, sized to the cells the layout proposal measures them in."""
     directory = tmp_path / "panels"
     directory.mkdir()
-    for stem in PANEL_TITLES:
-        (directory / f"{stem}.html").write_text(PANEL_HTML, encoding="utf-8")
     for _, cell in panel_cells():
         pixels = {
             side: int(plot_settings.preset_sizes[side_preset] / 25.4 * plot_settings.resolution["dpi"])
@@ -71,15 +61,6 @@ def composite_dir(tmp_path: Path) -> Path:
     return directory
 
 
-@pytest.fixture
-def diagram_dir(tmp_path: Path) -> Path:
-    """A directory holding one rendered diagram."""
-    directory = tmp_path / "diagrams"
-    directory.mkdir()
-    (directory / "example.svg").write_text('<svg viewBox="0 0 4 4"></svg>', encoding="utf-8")
-    return directory
-
-
 def test_the_build_refuses_to_drop_a_panel(tmp_path: Path, standard_panel_dir: Path, composite_dir: Path) -> None:
     """Every declared panel must be rendered, or the report silently omits a figure."""
     empty = tmp_path / "no_panels"
@@ -100,17 +81,61 @@ def document(tmp_path: Path, panel_dir: Path, standard_panel_dir: Path, composit
 
 def test_the_build_produces_one_self_contained_document(document: str) -> None:
     assert document.startswith("<!doctype html>")
-    # Pool panels arrive as plates now that the findings live in the manuscript, so the count to
-    # hold is one plate per declared panel rather than one embedded Markdown figure.
-    assert document.count('class="plate"') >= len(PANEL_TITLES)
-    assert 'href="#panels"' in document
-    # The unexplained-pool panels are inlined as SVG, so no panel survives as an <img> of a file. The
-    # layout and narrative sections do use <img>, but only with the raster embedded, so the rule that
-    # matters is that nothing in the document reaches outside it.
-    assert 'src="../' not in document
-    assert 'src="runs/' not in document
-    assert 'src="http' not in document
+    # One plate per note: the note is what makes a panel readable, so a plate without one is a panel
+    # the reader has to guess at.
+    assert document.count('class="plate"') == len(STANDARD_PANELS)
+    assert f"{len(STANDARD_PANELS)} panels" in document
+    assert 'href="#the-figure-panel-by-panel"' in document
     assert document.count("<img") == document.count('src="data:image/png;base64,')
+
+
+def test_nothing_in_the_document_points_outside_it(document: str) -> None:
+    """A reference that is not an anchor or a data URI is a file the reader has to have too."""
+    references = re.findall(r'(?:src|href)="([^"]*)"', document)
+
+    assert references
+    assert [reference for reference in references if not reference.startswith(("#", "data:"))] == []
+
+
+def test_every_data_panel_is_explained_in_full(document: str) -> None:
+    """Four fields per panel, or the document is back to captions for some panels and prose for others."""
+    for note in STANDARD_PANELS:
+        assert f'alt="{note.stem}"' in document
+        assert note.encoding
+        assert note.numbers
+        assert note.support
+        assert note.caveat
+
+
+def test_the_lettered_panels_come_first_in_composite_order(document: str) -> None:
+    """The figure is read a to i, so the document that explains it is too."""
+    lettered = ORDER[0][1]
+    positions = [document.index(f'alt="{stem}"') for stem in lettered]
+
+    assert positions == sorted(positions)
+    assert max(positions) < min(document.index(f'alt="{stem}"') for _, stems in ORDER[1:] for stem in stems)
+
+
+def test_a_rendered_panel_with_no_note_stops_the_build(
+    tmp_path: Path, panel_dir: Path, standard_panel_dir: Path, composite_dir: Path
+) -> None:
+    """A panel nobody wrote a note for must fail the build by name, not slip out of the document."""
+    mpimg.imsave(standard_panel_dir / "plasma_forgotten_panel.png", np.full((20, 40, 3), 0.5, dtype=np.float32))
+
+    with pytest.raises(ValueError, match="plasma_forgotten_panel"):
+        build(panel_dir, standard_panel_dir, composite_dir, tmp_path / "out.html")
+
+
+def test_a_pool_panel_no_figure_places_stops_the_build(
+    tmp_path: Path, panel_dir: Path, standard_panel_dir: Path, composite_dir: Path
+) -> None:
+    """A rendered pool panel that no figure places is a panel the reader never sees on a page."""
+    placed = {cell.cell.stem for _, cell in panel_cells()} | set(STANDARD_LETTERS)
+    unplaced = next(note.stem for note in STANDARD_PANELS if note.stem not in placed)
+    mpimg.imsave(panel_dir / f"{unplaced}.png", np.full((20, 40, 3), 0.5, dtype=np.float32))
+
+    with pytest.raises(ValueError, match=f"placed by no figure.*{unplaced}"):
+        build(panel_dir, standard_panel_dir, composite_dir, tmp_path / "out.html")
 
 
 def test_both_analyses_reach_the_one_document(document: str) -> None:
@@ -118,10 +143,8 @@ def test_both_analyses_reach_the_one_document(document: str) -> None:
     assert document.count('<section class="narrative">') == 1
     assert document.count('<section class="layout">') == 1
     assert f'alt="{COMPOSITE_STEM}"' in document
-    for note in STANDARD_PANELS:
-        assert f'alt="{note.stem}"' in document
-    for stem in PANEL_TITLES:
-        assert f'alt="{stem}"' in document
+    for _, cell in panel_cells():
+        assert f'alt="{cell.cell.stem}"' in document
 
 
 def test_every_emitted_figure_is_shown_as_artwork(document: str) -> None:
@@ -164,10 +187,13 @@ def test_the_standard_analysis_comes_first(document: str) -> None:
     assert document.index('<section class="narrative">') < document.index('<section class="layout">')
 
 
-def test_every_heading_of_all_three_groups_is_in_the_contents(document: str) -> None:
-    for identifier in ("the-plasma-personal-proteome", "panels", "putting-these-panels-on-a-page"):
-        assert f'<li><a href="#{identifier}">' in document or f'<h2 id="{identifier}">' in document
+def test_every_panel_group_is_navigable_from_the_contents(document: str) -> None:
+    """Thirty-four panels need a contents list, so every group heading has an id and a nav entry."""
+    headings = ["the-plasma-personal-proteome", "putting-these-panels-on-a-page"]
+    headings += [re.sub(r"[^a-z0-9]+", "-", heading.casefold()).strip("-") for heading, _ in ORDER]
+    for identifier in headings:
         assert f'<h2 id="{identifier}">' in document
+        assert f'<li><a href="#{identifier}">' in document
 
 
 def test_the_narrative_styling_does_not_leak_into_the_report(document: str) -> None:

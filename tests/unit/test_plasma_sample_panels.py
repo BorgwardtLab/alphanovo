@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
 
-from alphanovo.utils.figures.figure import create_figure
 from experiments.plasma.panels import (
     ig_panels,
     panel_output,
@@ -352,41 +351,11 @@ def test_save_panel_closes_figure_after_success(
     def record_save(_figure: object, filename: str, _output_dir: str, **_kwargs: object) -> None:
         writes.append(Path(filename).suffix)
 
-    def record_html(_figure: object, output: Path) -> None:
-        writes.append(output.suffix)
-
     monkeypatch.setattr(panel_output, "save_figure", record_save)
-    monkeypatch.setattr(panel_output, "_write_svg_html", record_html)
     panel_output.save_panel(figure, tmp_path, "complete")
 
-    assert writes == [".pdf", ".png", ".html"]
+    assert writes == [".pdf", ".png"]
     assert not plt.fignum_exists(figure_number)
-
-
-def test_save_panel_writes_self_contained_svg_html(tmp_path: Path) -> None:
-    figure, axis = plt.subplots()
-    axis.text(0.5, 0.5, "inline vector", ha="center", va="center")
-
-    panel_output.save_panel(figure, tmp_path, "self_contained", formats=("html",))
-
-    document = (tmp_path / "self_contained.html").read_text()
-    assert document.startswith("<!doctype html>")
-    assert "<svg " in document
-    assert "inline vector" in document
-    assert "<link " not in document
-    assert "<script" not in document
-    assert "<img " not in document
-
-
-def test_save_panel_html_is_deterministic(tmp_path: Path) -> None:
-    def render() -> bytes:
-        figure, axm = create_figure(figsize=("0.25", "0.25"))
-        axis = axm.next()
-        axis.plot([0, 1], [0, 1])
-        panel_output.save_panel(figure, tmp_path, "deterministic", formats=("html",))
-        return (tmp_path / "deterministic.html").read_bytes()
-
-    assert render() == render()
 
 
 def test_save_panel_closes_figure_when_formats_are_empty(tmp_path: Path) -> None:

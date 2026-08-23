@@ -67,7 +67,7 @@ MIN_SCORE = 0.90
 MIN_PEPTIDE_LENGTH = 7
 TRACK_MATCHES_MAX = 1_024
 OVERLAP_PATTERNS_MAX = 4
-PANEL_FORMATS = ("pdf", "png", "svg", "html")
+PANEL_FORMATS = ("pdf", "png", "svg")
 
 # IMGT unique numbering for the V-DOMAIN gives every antibody chain one shared 128-position
 # frame, which is the only way to place IGH, IGK and IGL peptides on a single axis.
