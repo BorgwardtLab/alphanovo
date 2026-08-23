@@ -222,9 +222,12 @@ https://www.nature.com/nature/for-authors/final-submission
   size. There is no opt-out: an unlabelled bar forces the reader to guess whether a swing sits on 300
   spectra or 300,000. Panels that share a bin population repeat the labels rather than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
-  lettering is applied by hand during assembly, and a script that stamps its own letters produces an
-  artifact that has to be taken apart before it can be used.
+- **Panel scripts emit unlettered panels; the composite stamps the letters.** A panel script writes one
+  panel per file with no `a`/`b`/`c`/`d` label of its own, so panels stay re-orderable. Lettering is a
+  code step, not a manual one: `experiments/plasma/panels/plasma_composite.py::stamp_letters` draws the
+  letter at each placed panel's top-left corner (8 pt bold, 1 mm inset) and is the only place that knows
+  the reading order; `joint_composite.py` and `unknown_composite.py` call it. Legend strips are placed by
+  the composite but never lettered — a key is not a panel, and numbering it renumbers everything after it.
 - **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.
