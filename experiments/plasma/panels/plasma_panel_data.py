@@ -20,7 +20,7 @@ DEFAULT_DATA_ROOT = Path(
     "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv"
 )
 DEFAULT_BCR_RESULTS_DIR = Path(
-    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv"
+    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv"
 )
 DEFAULT_BCR_POOLS_DIR = DEFAULT_BCR_RESULTS_DIR.parent / "pools_fulldepth"
 DONORS = tuple(f"Ind{index}" for index in range(1, 19))

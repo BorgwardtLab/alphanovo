@@ -25,7 +25,7 @@ set -euo pipefail
 
 FIGURE_DATA="${FIGURE_DATA:-/fs/pool/pool-mann-borgwardt/alphanovo/figure_data}"
 OUT="$FIGURE_DATA/plasma_bcr"
-RESULTS="${RESULTS:-$OUT/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv}"
+RESULTS="${RESULTS:-$OUT/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv}"
 DIA_ROOT="${DIA_ROOT:-$FIGURE_DATA/dia_search/lab_cohort_holdout_per_run_mass_equiv}"
 MIN_LEN="${MIN_LEN:-9}"
 MASS_EQUIV="${MASS_EQUIV-1}"

@@ -44,7 +44,7 @@ OUTPUT_DIR = Path(
 # repertoire depth differs), so nothing lands silently in a superseded tree.
 RESULTS_DIR = Path(
     os.environ.get(
-        "PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / "results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv")
+        "PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / "results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv")
     )
 )
 FIGURES_DIR = RESULTS_DIR / "figures"

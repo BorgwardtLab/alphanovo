@@ -14,12 +14,12 @@ source_dir: /fs/pool/pool-mann-projects/Johannes/Plasma_BCR
 pool_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/pools_fulldepth
 igblast_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/igblast_fulldepth
 
-# blastp (BLAST+) for step 06, relative to repo_root.
+# blastp (BLAST+) for step 06, relative to the repository root.
 pixi_bin: experiments/plasma/bcr/.pixi/envs/default/bin
 
 # tag -> directory of *_predictions.csv (one per individual, 18 total).
 variants:
-  peptdeep_retrained_2pp: /fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/02_raw_data/DDA/alphanovo_multislope_fragann_comp02_peptdeep_retrained_2pp
+  no_pxd006939_ptm_holdout: /fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_no_pxd006939_ptm_holdout/plasma
 
 params:
   score_cutoff: 0.9
