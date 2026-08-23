@@ -75,7 +75,7 @@ def test_grouped_origin_loader_conserves_counts_and_omits_zero_children(tmp_path
 
     assert total == 10
     assert grouped_counts == {
-        "Coding sequence": {"SwissProt": 2, "variant public": 1},
+        "Coding sequence": {"SwissProt": 2, "CDS variant": 1},
         "Immunoglobulin": {"private": 2},
         "Unknown": {"Unknown": 5},
     }

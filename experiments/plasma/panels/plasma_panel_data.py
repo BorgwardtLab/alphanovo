@@ -8,30 +8,42 @@ from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
-    PRIVATE_VARIANT_COLOR,
     UNEXPLAINED_COLOR,
     VARIANT_COLOR,
 )
 
-DEFAULT_DATA_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run")
+# Same root as experiments/plasma/bcr/plasma_bcr_data.DEFAULT_DIA_CONFIRMED_ROOT, which gates
+# the BCR candidate population: the flat bcr scripts cannot import this package and it cannot
+# import them, so the two literals must be moved together.
+DEFAULT_DATA_ROOT = Path(
+    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv"
+)
+DEFAULT_BCR_RESULTS_DIR = Path(
+    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv"
+)
+DEFAULT_BCR_POOLS_DIR = DEFAULT_BCR_RESULTS_DIR.parent / "pools_fulldepth"
 DONORS = tuple(f"Ind{index}" for index in range(1, 19))
 N_DONORS = len(DONORS)
 
+# Each child names the ``origin/sharing`` keys summed into it. The two coding-variant keys are one
+# child: they are 18 and 2 peptides, and a two-peptide stratum drawn as its own wedge with its own
+# colour spends a hue on the smallest quantity in the figure and invites the reader to over-read
+# it. The exact split stays in the pie command's log line.
 OriginGroup = tuple[str, str, list[tuple[str, int, str]]]
-ORIGIN_GROUPS: tuple[tuple[str, str, tuple[tuple[str, str, str], ...]], ...] = (
+OriginGroupSpec = tuple[str, str, tuple[tuple[str, tuple[str, ...], str], ...]]
+ORIGIN_GROUPS: tuple[OriginGroupSpec, ...] = (
     (
         "Coding sequence",
         CANONICAL_COLOR,
         (
-            ("SwissProt", "CDS/shared_reference", CANONICAL_COLOR),
-            ("variant public", "CDS_variant/public", VARIANT_COLOR),
-            ("variant private", "CDS_variant/private", PRIVATE_VARIANT_COLOR),
+            ("SwissProt", ("CDS/shared_reference",), CANONICAL_COLOR),
+            ("CDS variant", ("CDS_variant/public", "CDS_variant/private"), VARIANT_COLOR),
         ),
     ),
     (
         "Immunoglobulin",
         IG_PUBLIC_COLOR,
-        (("public", "IG/public", IG_PUBLIC_COLOR), ("private", "IG/private", IG_PRIVATE_COLOR)),
+        (("public", ("IG/public",), IG_PUBLIC_COLOR), ("private", ("IG/private",), IG_PRIVATE_COLOR)),
     ),
     ("Unknown", UNEXPLAINED_COLOR, ()),
 )
@@ -59,7 +71,11 @@ def load_grouped_origins(data_root: Path) -> tuple[list[OriginGroup], int]:
     tuple[list[OriginGroup], int]
         Groups as ``(label, hex, [(child_label, count, hex), ...])`` and the accepted total.
     """
-    origins = pd.read_csv(data_root / "personal_origins" / "peptide_origins.tsv", sep="\t")
+    # Only the two grouping columns: the peptide sequences are the wide part of this file and
+    # nothing here reads them. Matches load_alphanovo_flow, which already narrows its read.
+    origins = pd.read_csv(
+        data_root / "personal_origins" / "peptide_origins.tsv", sep="\t", usecols=["origin", "sharing"]
+    )
     total = len(origins)
     counts = {
         f"{origin}/{sharing}": int(count)
@@ -72,7 +88,9 @@ def load_grouped_origins(data_root: Path) -> tuple[list[OriginGroup], int]:
         if not children:
             groups.append((label, colour, [(label, counts["unexplained"], colour)]))
             continue
-        resolved = [(name, counts.get(key, 0), child_colour) for name, key, child_colour in children]
+        resolved = [
+            (name, sum(counts.get(key, 0) for key in keys), child_colour) for name, keys, child_colour in children
+        ]
         # Drop absent strata: several were never searched, so zero-width ribbons would mislead.
         resolved = [child for child in resolved if child[1] > 0]
         if resolved:
