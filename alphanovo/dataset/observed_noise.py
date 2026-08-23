@@ -1,22 +1,7 @@
-"""Transplant observed noise from donor spectra onto labeled target backbones.
+"""Match observed-noise donors and compose synthetic training spectra.
 
-A synthetic PSM keeps its target's annotated peaks and rebuilds the noise around them. Noise comes
-from up to three sources: the target's own unlabeled peaks, kept at a configurable rate; other
-spectra of the same modified peptide; spectra of a different peptide.
-
-Same peptide donors are matched on charge, activation, NCE and precursor m/z, excluding the target
-itself. Different peptide donors come through four fallbacks: same raw file, any raw file in the
-project, same project with looser NCE, then any project. Charge, activation and precursor m/z hold
-throughout. Every fallback widens the RT window first.
-
-The pool is then cleaned. Peaks too close to a labeled m/z are dropped, since they would mark a
-real fragment position as unannotated. Near duplicates are merged. The pool is downsampled to a
-lognormal-scaled multiple of the target's unlabeled count. That keeps density realistic and varies
-it between copies. Intensities are rescaled to the target's original noise sum, so donors supply
-only the shape.
-
-Labeled peaks are untouched here; ``build_peptdeep_backbone_parallel.py`` replaces them. This
-module is driven by ``build_observed_noise_dataset.py``; see ``docs/dataset_pipeline.md``.
+Labeled target peaks remain unchanged. Noise peaks are conflict-filtered,
+deduplicated, sampled, and recorded with aligned source and audit fields.
 """
 
 import threading
@@ -33,11 +18,11 @@ from pyarrow import ipc
 
 FRAGMENT_FIELD_COLUMNS = ("fragment_types", "fragment_charges", "fragment_numbers")
 DONOR_PEAK_COLUMNS = ("mzs", "intensities", *FRAGMENT_FIELD_COLUMNS)
-NOISE_SOURCE_SELF = 0
+NOISE_SOURCE_OWN = 0
 NOISE_SOURCE_SAME_PEPTIDE = 1
 NOISE_SOURCE_CONTEXT = 2
 NOISE_SOURCE_NAMES = {
-    NOISE_SOURCE_SELF: "self",
+    NOISE_SOURCE_OWN: "own",
     NOISE_SOURCE_SAME_PEPTIDE: "same_peptide",
     NOISE_SOURCE_CONTEXT: "context",
 }
@@ -63,7 +48,7 @@ NOISE_AUDIT_COLUMNS = (
     "observed_noise_final_unlabeled_count",
     "observed_noise_count_scale",
     "observed_noise_shortfall",
-    "observed_noise_self_kept_count",
+    "observed_noise_own_kept_count",
     "observed_noise_same_peptide_kept_count",
     "observed_noise_context_kept_count",
     "observed_noise_context_attempts",
@@ -84,7 +69,7 @@ class ObservedNoiseMatchConfig:
         Absolute precursor m/z tolerance for donor spectra.
     conflict_tolerance_da : float
         Donor-noise peaks closer than this to target labeled peaks are removed.
-    self_unlabeled_keep_prob : float
+    own_unlabeled_keep_prob : float
         Bernoulli keep probability for the target PSM's own unlabeled peaks.
     same_peptide_unlabeled_keep_prob : float
         Bernoulli keep probability for same-peptide donor unlabeled peaks.
@@ -114,7 +99,7 @@ class ObservedNoiseMatchConfig:
     nce_tolerance: float = 2.0
     precursor_mz_tolerance: float = 100.0
     conflict_tolerance_da: float = 0.05
-    self_unlabeled_keep_prob: float = 0.0
+    own_unlabeled_keep_prob: float = 0.25
     same_peptide_unlabeled_keep_prob: float = 1.0
     context_unlabeled_keep_prob: float = 1.0
     unlabeled_count_scale_sigma: float = 0.25
@@ -139,7 +124,7 @@ class ObservedNoiseMatchConfig:
         if self.conflict_tolerance_da < 0.0:
             raise ValueError(f"conflict_tolerance_da must be >= 0, got {self.conflict_tolerance_da}.")
         for name, value in (
-            ("self_unlabeled_keep_prob", self.self_unlabeled_keep_prob),
+            ("own_unlabeled_keep_prob", self.own_unlabeled_keep_prob),
             ("same_peptide_unlabeled_keep_prob", self.same_peptide_unlabeled_keep_prob),
             ("context_unlabeled_keep_prob", self.context_unlabeled_keep_prob),
         ):
@@ -879,7 +864,7 @@ def add_noise_audit_fields(schema: pa.Schema) -> pa.Schema:
         "observed_noise_final_unlabeled_count": pa.int64(),
         "observed_noise_count_scale": pa.float32(),
         "observed_noise_shortfall": pa.int64(),
-        "observed_noise_self_kept_count": pa.int64(),
+        "observed_noise_own_kept_count": pa.int64(),
         "observed_noise_same_peptide_kept_count": pa.int64(),
         "observed_noise_context_kept_count": pa.int64(),
         "observed_noise_context_attempts": pa.int64(),
@@ -933,7 +918,7 @@ def outside_conflict_window(noise_mzs: np.ndarray, backbone_mzs: np.ndarray, tol
         return np.ones(noise_mzs.shape, dtype=bool)
 
     sorted_backbone = np.sort(backbone_mzs)
-    insertion = np.searchsorted(sorted_backbone, noise_mzs)
+    insertion: np.ndarray = np.asarray(np.searchsorted(sorted_backbone, noise_mzs), dtype=np.int64)
     left_delta = np.full(noise_mzs.shape, np.inf, dtype=np.float32)
     right_delta = np.full(noise_mzs.shape, np.inf, dtype=np.float32)
 

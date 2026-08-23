@@ -10,8 +10,8 @@ from pyarrow import ipc
 
 from alphanovo.dataset.observed_noise import (
     NOISE_SOURCE_CONTEXT,
+    NOISE_SOURCE_OWN,
     NOISE_SOURCE_SAME_PEPTIDE,
-    NOISE_SOURCE_SELF,
     NoisePool,
     ObservedNoiseIndex,
     ObservedNoiseMatchConfig,
@@ -20,6 +20,24 @@ from alphanovo.dataset.observed_noise import (
     sample_noise_pool,
 )
 from scripts.preprocessing.build_observed_noise_dataset import build_observed_noise_dataset
+
+
+def test_canonical_defaults_match_recorded_pipeline() -> None:
+    config = ObservedNoiseMatchConfig()
+
+    assert config.rt_windows == (0.01, 0.025, 0.05)
+    assert config.nce_tolerance == 2.0
+    assert config.precursor_mz_tolerance == 100.0
+    assert config.conflict_tolerance_da == 0.05
+    assert config.own_unlabeled_keep_prob == 0.25
+    assert config.same_peptide_unlabeled_keep_prob == 1.0
+    assert config.context_unlabeled_keep_prob == 1.0
+    assert (config.unlabeled_count_scale_min, config.unlabeled_count_scale_max) == (0.6, 1.6)
+    assert config.unlabeled_count_scale_sigma == 0.25
+    assert (config.min_unlabeled_peaks, config.max_unlabeled_peaks) == (10, 600)
+    assert config.noise_dedup_tolerance_da == 0.05
+    assert config.noise_sampling_temperature == 0.5
+    assert (config.max_same_peptide_donor_attempts, config.max_context_donor_attempts) == (8, 32)
 
 
 @pytest.fixture
@@ -209,7 +227,7 @@ def test_build_observed_noise_dataset_writes_augmented_split(observed_noise_spli
             min_unlabeled_peaks=1,
             max_unlabeled_peaks=10,
             unlabeled_count_scale_sigma=0.0,
-            self_unlabeled_keep_prob=0.0,
+            own_unlabeled_keep_prob=0.0,
         ),
     )
 
@@ -247,7 +265,7 @@ def test_build_observed_noise_dataset_backfills_context(observed_noise_split: Pa
             min_unlabeled_peaks=3,
             max_unlabeled_peaks=3,
             unlabeled_count_scale_sigma=0.0,
-            self_unlabeled_keep_prob=0.0,
+            own_unlabeled_keep_prob=0.0,
             same_peptide_unlabeled_keep_prob=0.0,
         ),
     )
@@ -280,7 +298,7 @@ def test_build_observed_noise_dataset_uses_multiple_same_peptide_psms(
             min_unlabeled_peaks=4,
             max_unlabeled_peaks=4,
             unlabeled_count_scale_sigma=0.0,
-            self_unlabeled_keep_prob=0.0,
+            own_unlabeled_keep_prob=0.0,
         ),
     )
 
@@ -323,19 +341,16 @@ def test_build_observed_noise_dataset_bootstraps_nontryptic_groups_to_five(tmp_p
         str(root)
     )
 
+    output_root = tmp_path / "observed_noise"
     summary = build_observed_noise_dataset(
         root,
-        root,
-        output_split_name="train_baseline_bootstrap_5",
-        target_trypticity="cterm_non_kr",
-        target_max_psms_per_mod_seq_charge=5,
-        overwrite=True,
+        output_root,
         match_config=ObservedNoiseMatchConfig(
             rt_windows=(0.01,),
             min_unlabeled_peaks=1,
             max_unlabeled_peaks=1,
             unlabeled_count_scale_sigma=0.0,
-            self_unlabeled_keep_prob=0.0,
+            own_unlabeled_keep_prob=0.0,
         ),
     )
 
@@ -348,7 +363,7 @@ def test_build_observed_noise_dataset_bootstraps_nontryptic_groups_to_five(tmp_p
     assert summary["output_shard_rows_max"] == 4
     assert summary["target_copy_plan"]["augmented_groups"] == 2
     assert summary["target_copy_plan"]["saturated_groups"] == 1
-    output_shards = sorted((root / "train_baseline_bootstrap_5").glob("data-*-of-*.arrow"))
+    output_shards = sorted((output_root / "train").glob("data-*-of-*.arrow"))
     assert len(output_shards) == 4
     output_rows = []
     for output_shard in output_shards:
@@ -361,6 +376,10 @@ def test_build_observed_noise_dataset_bootstraps_nontryptic_groups_to_five(tmp_p
 
     assert len(originals) == 9
     assert len(augmented) == 7
+    assert all("observed_noise_own_kept_count" in row for row in output_rows)
+    assert all("observed_noise_self_kept_count" not in row for row in output_rows)
+    assert "own_unlabeled_keep_prob" in summary["match_config"]
+    assert "self_unlabeled_keep_prob" not in summary["match_config"]
     assert sum(row["mod_seq_charge_hash"] == 101 for row in augmented) == 4
     assert sum(row["mod_seq_charge_hash"] == 202 for row in augmented) == 3
     assert sum(row["mod_seq_charge_hash"] == 303 for row in augmented) == 0
@@ -371,7 +390,7 @@ def test_deduplicate_noise_pool_keeps_highest_intensity() -> None:
     pool = NoisePool(
         mzs=np.array([150.03, 150.01, 200.0], dtype=np.float32),
         intensities=np.array([10.0, 20.0, 5.0], dtype=np.float32),
-        sources=np.array([NOISE_SOURCE_SELF, NOISE_SOURCE_SAME_PEPTIDE, NOISE_SOURCE_CONTEXT], dtype=np.uint8),
+        sources=np.array([NOISE_SOURCE_OWN, NOISE_SOURCE_SAME_PEPTIDE, NOISE_SOURCE_CONTEXT], dtype=np.uint8),
     )
 
     deduped = deduplicate_noise_pool(pool, tolerance_da=0.05)
@@ -388,7 +407,7 @@ def test_sample_noise_pool_uses_requested_count() -> None:
     pool = NoisePool(
         mzs=np.array([100.0, 200.0, 300.0], dtype=np.float32),
         intensities=np.array([1.0, 10.0, 100.0], dtype=np.float32),
-        sources=np.array([NOISE_SOURCE_SELF, NOISE_SOURCE_SAME_PEPTIDE, NOISE_SOURCE_CONTEXT], dtype=np.uint8),
+        sources=np.array([NOISE_SOURCE_OWN, NOISE_SOURCE_SAME_PEPTIDE, NOISE_SOURCE_CONTEXT], dtype=np.uint8),
     )
 
     sampled = sample_noise_pool(pool, 2, np.random.default_rng(1), temperature=0.5)
@@ -464,23 +483,21 @@ def _build_bootstrap_fixture(root: Path) -> None:
     )
 
 
-def _run_bootstrap(root: Path, *, workers: int) -> dict:
-    return build_observed_noise_dataset(
+def _run_bootstrap(root: Path, *, workers: int) -> tuple[dict, Path]:
+    output_root = root.parent / f"{root.name}_observed_noise"
+    summary = build_observed_noise_dataset(
         root,
-        root,
-        output_split_name="train_baseline_bootstrap_5",
-        target_trypticity="cterm_non_kr",
-        target_max_psms_per_mod_seq_charge=5,
-        overwrite=True,
+        output_root,
         workers=workers,
         match_config=ObservedNoiseMatchConfig(
             rt_windows=(0.01,),
             min_unlabeled_peaks=1,
             max_unlabeled_peaks=1,
             unlabeled_count_scale_sigma=0.0,
-            self_unlabeled_keep_prob=0.0,
+            own_unlabeled_keep_prob=0.0,
         ),
     )
+    return summary, output_root
 
 
 def _split_shard_hashes(split_dir: Path) -> list[str]:
@@ -498,11 +515,9 @@ def test_bootstrap_output_is_identical_across_worker_counts(tmp_path: Path) -> N
     _build_bootstrap_fixture(serial_root)
     _build_bootstrap_fixture(parallel_root)
 
-    serial_summary = _run_bootstrap(serial_root, workers=1)
-    parallel_summary = _run_bootstrap(parallel_root, workers=3)
+    serial_summary, serial_output = _run_bootstrap(serial_root, workers=1)
+    parallel_summary, parallel_output = _run_bootstrap(parallel_root, workers=3)
 
     assert serial_summary["output_rows"] == parallel_summary["output_rows"]
     assert serial_summary["copies_augmented"] == parallel_summary["copies_augmented"]
-    assert _split_shard_hashes(serial_root / "train_baseline_bootstrap_5") == _split_shard_hashes(
-        parallel_root / "train_baseline_bootstrap_5"
-    )
+    assert _split_shard_hashes(serial_output / "train") == _split_shard_hashes(parallel_output / "train")

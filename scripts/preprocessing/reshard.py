@@ -204,17 +204,18 @@ def _update_split_count(output_dir: Path, split_name: str, rows: int) -> None:
 
 
 @app.command()
-def main(  # noqa: PLR0913
+def main(  # noqa: PLR0913, PLR0915
     input_dir: Annotated[Path, typer.Option("--input", help="Input dataset root with a train/ split.")],
     output_dir: Annotated[Path, typer.Option("--output", help="Output dataset root.")],
     num_shards: Annotated[int, typer.Option(min=1, help="Number of output train shards.")] = 2048,
     workers: Annotated[int, typer.Option(min=1, help="Parallel scatter workers.")] = 32,
     buckets: Annotated[int, typer.Option(min=1, help="Scatter buckets; one is held in memory during pass 2.")] = 64,
-    seed: Annotated[int, typer.Option(help="Shuffle seed.")] = 42,
+    seed: Annotated[int, typer.Option(help="Shuffle seed.")] = 13,
     scratch_dir: Annotated[Path | None, typer.Option(help="Bucket file location; defaults under --output.")] = None,
     keep_scratch: Annotated[bool, typer.Option(help="Keep bucket files for debugging.")] = False,  # noqa: FBT002
     split_name: Annotated[str, typer.Option(help="Split to reshard.")] = "train",
     output_split_name: Annotated[str | None, typer.Option(help="Output split name; defaults to --split-name.")] = None,
+    overwrite: Annotated[bool, typer.Option(help="Replace existing output shards.")] = False,  # noqa: FBT002
 ) -> None:
     """Globally shuffle a split and rewrite it as equal-row-count shards."""
     out_split = output_split_name or split_name
@@ -222,8 +223,11 @@ def main(  # noqa: PLR0913
         raise ValueError("Resharding a split onto itself would read and write the same files.")
     train_in = input_dir / split_name
     train_out = output_dir / out_split
+    existing = sorted(train_out.glob("*.arrow"))
+    if existing and not overwrite:
+        raise FileExistsError(f"Output shards already exist in {train_out}; use --overwrite.")
     train_out.mkdir(parents=True, exist_ok=True)
-    for stale in train_out.glob("*.arrow"):
+    for stale in existing:
         stale.unlink()
 
     configure_logging(output_dir / "reshard.log")

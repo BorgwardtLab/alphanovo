@@ -28,8 +28,8 @@ from pyarrow import ipc
 from alphanovo.dataset.observed_noise import (
     NOISE_AUDIT_COLUMNS,
     NOISE_SOURCE_CONTEXT,
+    NOISE_SOURCE_OWN,
     NOISE_SOURCE_SAME_PEPTIDE,
-    NOISE_SOURCE_SELF,
     ArrowShardCache,
     AugmentedSpectrum,
     DonorMatch,
@@ -69,7 +69,7 @@ def build_observed_noise_dataset(  # noqa: PLR0913
     input_root: Path,
     output_root: Path,
     *,
-    target_max_psms_per_mod_seq_charge: int,
+    target_max_psms_per_mod_seq_charge: int = 5,
     split_name: str = "train",
     output_split_name: str | None = None,
     seed: int = 13,
@@ -80,7 +80,7 @@ def build_observed_noise_dataset(  # noqa: PLR0913
     max_index_rows: int | None = None,
     target_sample_modulus: int = 1,
     target_sample_remainder: int = 0,
-    target_trypticity: str = "all",
+    target_trypticity: str = "cterm_non_kr",
     overwrite: bool = False,
 ) -> dict[str, Any]:
     """Write a matched observed-noise split.
@@ -635,7 +635,7 @@ def _record_augmented_row(row: dict[str, Any], stats: Counter[str], match_levels
     stats["same_peptide_donor_rows"] += int(row["observed_noise_same_peptide_donor_spec_idx"] >= 0)
     stats["same_peptide_donor_count"] += int(row["observed_noise_same_peptide_donor_count"])
     stats["context_donor_rows"] += int(row["observed_noise_context_donor_count"] > 0)
-    stats["self_kept_peaks"] += int(row["observed_noise_self_kept_count"])
+    stats["own_kept_peaks"] += int(row["observed_noise_own_kept_count"])
     stats["same_peptide_kept_peaks"] += int(row["observed_noise_same_peptide_kept_count"])
     stats["context_kept_peaks"] += int(row["observed_noise_context_kept_count"])
 
@@ -762,7 +762,7 @@ def _summary_from_stats(  # noqa: PLR0913
         "same_peptide_donor_rows": int(stats["same_peptide_donor_rows"]),
         "same_peptide_donor_count": int(stats["same_peptide_donor_count"]),
         "context_donor_rows": int(stats["context_donor_rows"]),
-        "self_kept_peaks": int(stats["self_kept_peaks"]),
+        "own_kept_peaks": int(stats["own_kept_peaks"]),
         "same_peptide_kept_peaks": int(stats["same_peptide_kept_peaks"]),
         "context_kept_peaks": int(stats["context_kept_peaks"]),
         "match_levels": dict(match_levels),
@@ -780,7 +780,7 @@ def _match_config_summary(match_config: ObservedNoiseMatchConfig) -> dict[str, A
         "nce_tolerance": match_config.nce_tolerance,
         "precursor_mz_tolerance": match_config.precursor_mz_tolerance,
         "conflict_tolerance_da": match_config.conflict_tolerance_da,
-        "self_unlabeled_keep_prob": match_config.self_unlabeled_keep_prob,
+        "own_unlabeled_keep_prob": match_config.own_unlabeled_keep_prob,
         "same_peptide_unlabeled_keep_prob": match_config.same_peptide_unlabeled_keep_prob,
         "context_unlabeled_keep_prob": match_config.context_unlabeled_keep_prob,
         "unlabeled_count_scale_sigma": match_config.unlabeled_count_scale_sigma,
@@ -848,15 +848,15 @@ def _build_augmented_row(  # noqa: PLR0913
     )
     backbone_mzs = target_mzs[target_labeled]
 
-    self_pool = extract_unlabeled_noise_pool(
+    own_pool = extract_unlabeled_noise_pool(
         target_row,
-        source=NOISE_SOURCE_SELF,
-        keep_prob=match_config.self_unlabeled_keep_prob,
+        source=NOISE_SOURCE_OWN,
+        keep_prob=match_config.own_unlabeled_keep_prob,
         rng=rng,
         backbone_mzs=backbone_mzs,
         config=match_config,
     )
-    candidate_pool = self_pool
+    candidate_pool = own_pool
     candidate_pool, same_matches = _add_same_peptide_noise(
         target_metadata,
         donor_index,
@@ -1004,7 +1004,7 @@ def _audit_values(  # noqa: PLR0913
                 0,
                 int(augmented.desired_unlabeled_count) - int(sum(source_counts.values())),
             ),
-            "observed_noise_self_kept_count": int(source_counts["self"]),
+            "observed_noise_own_kept_count": int(source_counts["own"]),
             "observed_noise_same_peptide_kept_count": int(source_counts["same_peptide"]),
             "observed_noise_context_kept_count": int(source_counts["context"]),
             "observed_noise_context_attempts": int(context_attempts),
@@ -1045,7 +1045,7 @@ def _empty_audit_values(*, copy_index: int) -> dict[str, Any]:
         "observed_noise_final_unlabeled_count": 0,
         "observed_noise_count_scale": np.nan,
         "observed_noise_shortfall": 0,
-        "observed_noise_self_kept_count": 0,
+        "observed_noise_own_kept_count": 0,
         "observed_noise_same_peptide_kept_count": 0,
         "observed_noise_context_kept_count": 0,
         "observed_noise_context_attempts": 0,
@@ -1061,7 +1061,7 @@ def _combined_match_level(same_matches: list[DonorMatch], context_matches: list[
         parts.append(same_level)
     if context_matches:
         parts.append(f"context_backfill:{len(context_matches)}")
-    return "+".join(parts) if parts else "self_only"
+    return "+".join(parts) if parts else "own_only"
 
 
 def _legacy_donor_fields(donor_index: ObservedNoiseIndex, match: DonorMatch) -> dict[str, Any]:
@@ -1244,10 +1244,10 @@ def _validate_args(  # noqa: PLR0913
 def main(  # noqa: PLR0913
     input_root: Path = typer.Option(..., "--input", help="Input Hugging Face dataset root."),
     output_root: Path = typer.Option(..., "--output", help="Output Hugging Face dataset root."),
-    target_max_psms_per_mod_seq_charge: int = typer.Option(..., min=1),
+    target_max_psms_per_mod_seq_charge: int = typer.Option(5, min=1),
     split_name: str = typer.Option("train"),
     output_split_name: str | None = typer.Option(None),
-    target_trypticity: str = typer.Option("all", help="One of: all, cterm_kr, cterm_non_kr."),
+    target_trypticity: str = typer.Option("cterm_non_kr", help="One of: all, cterm_kr, cterm_non_kr."),
     match_config_path: Path | None = typer.Option(None, "--match-config", help="ObservedNoiseMatchConfig JSON."),
     seed: int = typer.Option(13),
     shard_cache_size: int = typer.Option(4, min=1),
