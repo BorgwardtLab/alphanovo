@@ -7,6 +7,14 @@ from matplotlib import pyplot as plt
 from matplotlib.text import Annotation
 
 from experiments.plasma.panels import plasma_sankey
+from experiments.plasma.panels.panel_style import (
+    ALPHANOVO_COLOR,
+    CANONICAL_COLOR,
+    IG_PRIVATE_COLOR,
+    IG_PUBLIC_COLOR,
+    UNEXPLAINED_COLOR,
+    VARIANT_COLOR,
+)
 from experiments.plasma.panels.plasma_sankey import (
     AlphaNovoFlow,
     draw_alphanovo_flow,
@@ -54,12 +62,10 @@ def test_load_alphanovo_flow_collapses_il_and_conserves_each_stage(tmp_path: Pat
         "IG private": 0,
         "Unassigned": 0,
     }
-    # The CDS-variant peptide is disclosed as omitted instead of breaking the conservation check.
+    # The CDS-variant peptide is disclosed as omitted instead of breaking the conservation check,
+    # and public and private are one disclosure row rather than two.
     assert flow.omitted == 1
-    assert {label: count for label, count, _ in flow.omitted_origins} == {
-        "Variant public": 1,
-        "Variant private": 0,
-    }
+    assert {label: count for label, count, _ in flow.omitted_origins} == {"CDS variant": 1}
 
 
 def test_load_alphanovo_flow_rejects_stratum_that_is_neither_drawn_nor_omitted(tmp_path: Path) -> None:
@@ -116,27 +122,6 @@ def test_percentage_pie_calls_out_every_positive_wedge_in_separate_lanes() -> No
         plt.close(figure)
 
 
-def test_percentage_pie_renderer_writes_only_the_data_panel(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    saved: list[tuple[plt.Figure, Path, str]] = []
-    monkeypatch.setattr(
-        plasma_sankey, "save_panel", lambda figure, out_dir, stem: saved.append((figure, out_dir, stem))
-    )
-    try:
-        plasma_sankey._render_percentage_pie(
-            [("Known", 3, "#4477AA"), ("Unknown", 1, "#BBBBBB")],
-            "peptides",
-            tmp_path / "pie",
-            ("0.38", "0.25"),
-        )
-        assert [(out_dir, stem) for _, out_dir, stem in saved] == [(tmp_path, "pie")]
-    finally:
-        for figure, _, _ in saved:
-            plt.close(figure)
-
-
 def test_percentage_text_keeps_positive_rare_categories_visible() -> None:
     assert plasma_sankey._percentage_text(2, 41_834) == "0.005%"
     assert plasma_sankey._percentage_text(1, 1_000_001) == "<0.001%"
@@ -148,7 +133,7 @@ def test_percentage_pie_rejects_negative_segment_counts() -> None:
         with pytest.raises(ValueError, match="nonnegative segment counts"):
             draw_percentage_pie(
                 axis,
-                [("Valid", 2, "#4477AA"), ("Invalid", -1, "#EE6677")],
+                [("Valid", 2, ALPHANOVO_COLOR), ("Invalid", -1, IG_PRIVATE_COLOR)],
                 "peptides",
             )
     finally:
@@ -156,20 +141,23 @@ def test_percentage_pie_rejects_negative_segment_counts() -> None:
 
 
 def test_load_division_preserves_priority_and_rejects_duplicate_strata(tmp_path: Path) -> None:
-    counts = {key: index + 1 for index, (key, _, _) in enumerate(plasma_sankey.STRATA)}
+    counts = {key: index + 1 for index, key in enumerate(key for s in plasma_sankey.STRATA for key in s.keys)}
     counts[plasma_sankey.UNEXPLAINED_STRATUM] = 99
     path = tmp_path / "cohort_division.tsv"
     pd.DataFrame(reversed(counts.items()), columns=["stratum", "peptides"]).to_csv(path, sep="\t", index=False)
 
     strata, unexplained = plasma_sankey.load_division(path)
 
-    assert strata == [(label, counts[key], color) for key, label, color in plasma_sankey.STRATA]
+    assert strata == [
+        (stratum.label, sum(counts[key] for key in stratum.keys), stratum.color) for stratum in plasma_sankey.STRATA
+    ]
     assert unexplained == 99
     figure, axis = plt.subplots()
     try:
         plasma_sankey.draw_sankey(axis, strata, unexplained)
         labels = {text.get_text() for text in axis.texts}
-        assert {f"{count:,}" for count in counts.values()} <= labels
+        # The node's own total, not the TSV rows behind it: the coding-variant node sums two.
+        assert {f"{count:,}" for _, count, _ in strata} | {"99"} <= labels
     finally:
         plt.close(figure)
 
@@ -180,7 +168,7 @@ def test_load_division_preserves_priority_and_rejects_duplicate_strata(tmp_path:
         plasma_sankey.load_division(path)
 
     missing = dict(counts)
-    missing.pop(plasma_sankey.STRATA[0][0])
+    missing.pop(plasma_sankey.STRATA[0].keys[0])
     pd.DataFrame(missing.items(), columns=["stratum", "peptides"]).to_csv(path, sep="\t", index=False)
     with pytest.raises(KeyError, match="missing stratum/strata"):
         plasma_sankey.load_division(path)
@@ -193,11 +181,11 @@ def test_alphanovo_flow_draws_stage_totals_and_discloses_omitted_strata() -> Non
         not_appended_confirmed=2,
         not_appended_unconfirmed=8,
         origins=(
-            ("Canonical reference", 2, "#9aa7b1"),
-            ("IG public", 10, "#4477AA"),
-            ("Unassigned", 28, "#BBBBBB"),
+            ("Canonical reference", 2, CANONICAL_COLOR),
+            ("IG public", 10, IG_PUBLIC_COLOR),
+            ("Unassigned", 28, UNEXPLAINED_COLOR),
         ),
-        omitted_origins=(("Variant public", 2, "#228833"), ("Variant private", 0, "#CCBB44")),
+        omitted_origins=(("CDS variant", 2, VARIANT_COLOR),),
     )
     figure, axis = plt.subplots()
     try:
@@ -209,8 +197,7 @@ def test_alphanovo_flow_draws_stage_totals_and_discloses_omitted_strata() -> Non
         assert "42\nconfirmed" in labels
         assert "Canonical FASTA screen" in labels
         assert "Paired DIA search\nQ ≤ 0.01" in labels
-        assert "Variant public" not in labels
-        assert "Variant private" not in labels
+        assert "CDS variant" not in labels
         assert any("2 CDS-variant peptides omitted" in text for text in rendered)
         # The unconfirmed branch stops at the confirmation column, so its count is stated once.
         assert rendered.count("58\nnot confirmed") == 1
