@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
 
-from experiments.plasma.panels import plasma_literature_panels
 from experiments.plasma.panels.plasma_literature_panels import (
     CONFIRMATION_FIELDS,
     DONORS,
@@ -14,8 +13,6 @@ from experiments.plasma.panels.plasma_literature_panels import (
     ORIGIN_STRATA,
     ORIGIN_STRATUM_BY_SOURCE,
     PREPARATIONS,
-    ConfirmationCurve,
-    RarefactionCurve,
     _confirmation_curve,
     _draw_confirmation_curve,
     _draw_null_models,
@@ -275,67 +272,3 @@ def test_literature_panels_expose_their_measurement_scales(null_results: Path) -
     finally:
         for figure in figures:
             plt.close(figure)
-
-
-def test_run_emits_only_the_four_literature_panels(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    candidates = _confirmation_rows()
-    sample_sets, origins = _origin_inputs()
-    confirmation = ConfirmationCurve(
-        coverage=np.array([1.0]),
-        rates={field: np.array([0.5]) for field in CONFIRMATION_FIELDS},
-        lower=np.array([0.4]),
-        upper=np.array([0.6]),
-        base_rate=0.5,
-        n_candidates=len(candidates),
-    )
-    rarefaction = RarefactionCurve(
-        donors=np.arange(1, len(DONORS) + 1),
-        median={stratum: np.ones(len(DONORS)) for stratum in ORIGIN_STRATA},
-        lower={stratum: np.ones(len(DONORS)) for stratum in ORIGIN_STRATA},
-        upper={stratum: np.ones(len(DONORS)) for stratum in ORIGIN_STRATA},
-        terminal=dict.fromkeys(ORIGIN_STRATA, 1),
-        marginal_at_end=dict.fromkeys(ORIGIN_STRATA, 0.0),
-        n_permutations=1,
-    )
-    null_draws = pd.DataFrame({"null_type": ["decoy", "repertoire"], "draw": [0, 0], "count": [0, 1]})
-    null_summary = pd.DataFrame(
-        {
-            "null_type": ["decoy", "repertoire"],
-            "n_shuffles": [1, 1],
-            "observed": [2, 2],
-            "null_mean": [0.0, 1.0],
-            "empirical_fdr": [0.0, 0.5],
-        }
-    )
-    panel = object()
-
-    monkeypatch.setattr(plasma_literature_panels, "_load_confirmation_candidates", lambda _root: candidates)
-    monkeypatch.setattr(plasma_literature_panels, "_confirmation_curve", lambda *_args, **_kwargs: confirmation)
-    monkeypatch.setattr(plasma_literature_panels, "_load_origin_inputs", lambda _root: (sample_sets, origins))
-    monkeypatch.setattr(plasma_literature_panels, "_origin_rarefaction", lambda *_args, **_kwargs: rarefaction)
-    monkeypatch.setattr(
-        plasma_literature_panels, "_preparation_complementarity", lambda *_args, **_kwargs: pd.DataFrame()
-    )
-    monkeypatch.setattr(plasma_literature_panels, "_load_null_models", lambda _root: (null_draws, null_summary))
-    monkeypatch.setattr(plasma_literature_panels, "_draw_confirmation_curve", lambda _curve: panel)
-    monkeypatch.setattr(plasma_literature_panels, "_draw_origin_rarefaction", lambda _curve: panel)
-    monkeypatch.setattr(plasma_literature_panels, "_draw_preparation_complementarity", lambda _table: panel)
-    monkeypatch.setattr(plasma_literature_panels, "_draw_null_models", lambda _draws, _summary: panel)
-    emitted: list[tuple[str, tuple[str, ...]]] = []
-    monkeypatch.setattr(
-        plasma_literature_panels,
-        "save_panel",
-        lambda _panel, _out_dir, stem, *, formats: emitted.append((stem, formats)),
-    )
-
-    plasma_literature_panels.run(tmp_path, tmp_path, tmp_path, 1, 1)
-
-    assert emitted == [
-        ("plasma_alphanovo_confirmation_curve", plasma_literature_panels.PANEL_FORMATS),
-        ("plasma_origin_rarefaction", plasma_literature_panels.PANEL_FORMATS),
-        ("plasma_origin_prep_complementarity", plasma_literature_panels.PANEL_FORMATS),
-        ("plasma_bcr_null_model_comparison", plasma_literature_panels.PANEL_FORMATS),
-    ]

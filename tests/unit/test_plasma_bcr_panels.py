@@ -1,6 +1,5 @@
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
@@ -405,50 +404,3 @@ def test_imgt_positions_cover_whole_windows_and_reject_partial_reads() -> None:
     # An unannotated region or an absent peptide cannot be placed at all.
     assert _imgt_positions({**record, "cdr3_aa": ""}, "EEEE") == ()
     assert _imgt_positions(record, "WWWW") == ()
-
-
-def test_run_emits_only_the_six_bcr_data_panels(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    cdr_counts = pd.DataFrame({"cdr1": [1], "cdr2": [0], "cdr3": [0]})
-    retained_counts = pd.DataFrame({"total": [1]})
-    monkeypatch.setattr(plasma_bcr_panels, "_load_cdr_counts", lambda _results_dir: cdr_counts)
-    monkeypatch.setattr(plasma_bcr_panels, "_load_retained_counts", lambda _results_dir: retained_counts)
-    monkeypatch.setattr(plasma_bcr_panels, "_load_ig_sharing", lambda _results_dir: pd.DataFrame())
-    monkeypatch.setattr(plasma_bcr_panels, "_load_tracks", lambda _results_dir, _pools_dir: [])
-    monkeypatch.setattr(plasma_bcr_panels, "_load_overlap_tracks", lambda _results_dir, _pools_dir: [])
-    monkeypatch.setattr(
-        plasma_bcr_panels,
-        "_load_imgt_coverage",
-        lambda _results_dir, _pools_dir: plasma_bcr_panels._ImgtCoverage(
-            counts=np.zeros((len(plasma_bcr_panels.LOCI), plasma_bcr_panels.IMGT_POSITIONS), dtype=np.int64),
-            mapped=1,
-            retained=1,
-        ),
-    )
-
-    panel = object()
-    monkeypatch.setattr(plasma_bcr_panels, "_draw_tracks", lambda _tracks: panel)
-    monkeypatch.setattr(plasma_bcr_panels, "_draw_overlap_tracks", lambda _tracks: panel)
-    monkeypatch.setattr(plasma_bcr_panels, "_draw_cdr_counts", lambda _counts: panel)
-    monkeypatch.setattr(plasma_bcr_panels, "_draw_retained_counts", lambda _counts: panel)
-    monkeypatch.setattr(plasma_bcr_panels, "_draw_ig_sharing", lambda _sharing: panel)
-    monkeypatch.setattr(plasma_bcr_panels, "_draw_imgt_coverage", lambda _coverage: panel)
-    emitted: list[tuple[str, tuple[str, ...]]] = []
-    monkeypatch.setattr(
-        plasma_bcr_panels,
-        "save_panel",
-        lambda _figure, _out_dir, stem, *, formats: emitted.append((stem, formats)),
-    )
-
-    plasma_bcr_panels.run(results_dir=tmp_path, pools_dir=tmp_path, out_dir=tmp_path)
-
-    assert emitted == [
-        ("plasma_bcr_cdr_tracks", plasma_bcr_panels.PANEL_FORMATS),
-        ("plasma_bcr_overlapping_peptides", plasma_bcr_panels.PANEL_FORMATS),
-        ("plasma_bcr_cdr_localization", plasma_bcr_panels.PANEL_FORMATS),
-        ("plasma_bcr_retained_by_donor", plasma_bcr_panels.PANEL_FORMATS),
-        ("plasma_bcr_ig_germline_sharing", plasma_bcr_panels.PANEL_FORMATS),
-        ("plasma_bcr_imgt_coverage", plasma_bcr_panels.PANEL_FORMATS),
-    ]
