@@ -9,6 +9,8 @@ from experiments.plasma.panels import (
     ig_panels,
     panel_output,
     plasma_bcr_panels,
+    plasma_origin_donut,
+    plasma_origin_flow,
     plasma_private_ig_panels,
     plasma_sample_panels,
     plasma_sankey,
@@ -520,10 +522,10 @@ def test_plasma_commands_share_one_local_default_output_directory() -> None:
         plasma_sample_panels.search_yield,
         plasma_sankey.render,
         plasma_sankey.render_grouped,
-        plasma_sankey.render_origin_strata_pie,
-        plasma_sankey.render_grouped_origins_pie,
-        plasma_sankey.render_alphanovo_flow,
-        plasma_sankey.render_alphanovo_origins_pie,
+        plasma_origin_donut.render_origin_strata_pie,
+        plasma_origin_donut.render_grouped_origins_pie,
+        plasma_origin_flow.render_alphanovo_flow,
+        plasma_origin_donut.render_alphanovo_origins_pie,
     )
 
     defaults = {inspect.signature(command).parameters["out_dir"].default.default for command in commands}

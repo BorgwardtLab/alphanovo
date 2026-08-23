@@ -221,6 +221,8 @@ uv run --frozen python -m experiments.plasma.panels.plasma_bcr_validation_panels
 uv run --frozen python -m experiments.plasma.panels.plasma_sample_panels --help
 uv run --frozen python -m experiments.plasma.panels.plasma_private_ig_panels --help
 uv run --frozen python -m experiments.plasma.panels.plasma_literature_panels --help
+uv run --frozen python -m experiments.plasma.panels.plasma_origin_donut --help
+uv run --frozen python -m experiments.plasma.panels.plasma_origin_flow --help
 uv run --frozen python -m experiments.plasma.panels.plasma_sankey --help
 uv run --frozen python -m experiments.plasma.panels.plasma_sankey_plotly --help
 uv run --frozen python -m experiments.plasma.panels.unknown_pool_report --help
@@ -498,11 +500,14 @@ gated manuscript panel set.
 ## Origin flows
 
 ```bash
-uv run --frozen python -m experiments.plasma.panels.plasma_sankey origin-strata-pie
-uv run --frozen python -m experiments.plasma.panels.plasma_sankey grouped-origins-pie
-uv run --frozen python -m experiments.plasma.panels.plasma_sankey alphanovo-flow
-uv run --frozen python -m experiments.plasma.panels.plasma_sankey alphanovo-origins-pie
+uv run --frozen python -m experiments.plasma.panels.plasma_origin_donut origin-strata-pie
+uv run --frozen python -m experiments.plasma.panels.plasma_origin_donut grouped-origins-pie
+uv run --frozen python -m experiments.plasma.panels.plasma_origin_flow
+uv run --frozen python -m experiments.plasma.panels.plasma_origin_donut alphanovo-origins-pie
 ```
+
+`plasma_origin_flow` holds one command, and Typer collapses a single-command app onto the module
+itself: it takes no subcommand name, and passing one is a stray argument rather than a selection.
 
 `origin-strata-pie` draws two rings, so it reads two files that have to agree: `cohort_division.tsv`
 for how many peptides the search left unassigned, and the ladder parquet for the measurement of

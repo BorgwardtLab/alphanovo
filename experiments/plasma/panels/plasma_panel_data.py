@@ -1,6 +1,7 @@
 """Validated table contracts shared by the plasma plotting commands."""
 
 from pathlib import Path
+from typing import NamedTuple
 
 import pandas as pd
 
@@ -138,3 +139,129 @@ def load_private_ig(data_root: Path) -> pd.DataFrame:
     if not observed_detector_counts.equals(private["n_donors_detected"]):
         raise ValueError(f"private IG detector labels disagree with n_donors_detected in {path}")
     return private
+
+
+UNEXPLAINED_STRATUM = "unexplained (no searched database)"
+
+
+class Stratum(NamedTuple):
+    """One node of the division: the TSV strata it sums, its label and its colour."""
+
+    keys: tuple[str, ...]
+    label: str
+    color: str
+
+
+# Explained strata in waterfall (assignment-priority) order, top to bottom. Paul Tol's bright
+# palette is extended with shared neutrals so canonical strata retain one colour identity across
+# the plasma panels.
+#
+# The two germline-variant strata are 18 and 2 peptides, together under 0.05% of the cohort, so
+# they are one node rather than two. Two peptides cannot carry a node of their own: at that share
+# the ribbon is a hairline whose callout costs more panel width than the number is worth, and
+# giving the smaller half its own colour spent a hue on the smallest quantity in the figure. The
+# split stays in the pie command's log line and in the narrative's panel note.
+CANONICAL_STRATUM = "human canonical (SwissProt reference)"
+# Named once because three places need exactly these two keys: the node that sums them, the donut
+# merge that swallows them, and the pie command's log line that still has to report the split.
+CDS_VARIANT_STRATA = ("human variant - public", "human variant - private")
+STRATA: tuple[Stratum, ...] = (
+    Stratum((CANONICAL_STRATUM,), "Canonical\nSwissProt reference", CANONICAL_COLOR),
+    Stratum(CDS_VARIANT_STRATA, "CDS variant", VARIANT_COLOR),
+    Stratum(("IG public",), "IG public", IG_PUBLIC_COLOR),
+    Stratum(("IG private",), "IG private", IG_PRIVATE_COLOR),
+)
+# Keyed on TSV stratum names rather than display labels so a relabelling cannot silently change
+# what the donut merges.
+CODING_SEQUENCE_STRATA = frozenset({CANONICAL_STRATUM, *CDS_VARIANT_STRATA})
+
+
+def stratum_counts(tsv: Path) -> dict[str, int]:
+    """Read and validate the raw ``stratum -> peptides`` map of ``cohort_division.tsv``.
+
+    Exposed rather than kept inside :func:`load_division` because a caller can need a count the
+    drawn nodes no longer carry: the coding-variant node sums two strata, and the pie command
+    still has to disclose the split it folded.
+
+    Parameters
+    ----------
+    tsv : pathlib.Path
+        Path to ``cohort_division.tsv`` (columns ``stratum``, ``peptides``, ``%``).
+
+    Returns
+    -------
+    dict of str to int
+        Peptides per stratum, including :data:`UNEXPLAINED_STRATUM`.
+
+    Raises
+    ------
+    ValueError
+        If the file is empty, repeats a stratum, carries a negative count, or names a stratum no
+        panel depicts.
+    KeyError
+        If the file lacks a stratum the panel depicts, which would silently drop peptides from a
+        figure whose whole point is that the parts sum to the whole.
+    """
+    df = pd.read_csv(tsv, sep="\t")
+    if df.empty:
+        raise ValueError(f"{tsv} is empty")
+    normalized_strata = df["stratum"].astype(str).str.strip()
+    if normalized_strata.duplicated().any():
+        duplicates = sorted(normalized_strata[normalized_strata.duplicated(keep=False)].unique())
+        raise ValueError(f"{tsv} repeats strata: {duplicates}")
+    if (df["peptides"] < 0).any():
+        raise ValueError(f"{tsv} contains negative peptide counts")
+    counts = {key: int(value) for key, value in zip(normalized_strata, df["peptides"], strict=True)}
+    expected = [key for stratum in STRATA for key in stratum.keys] + [UNEXPLAINED_STRATUM]
+    unexpected = sorted(set(counts) - set(expected))
+    if unexpected:
+        raise ValueError(f"{tsv} contains unexpected strata: {unexpected}")
+    missing = [key for key in expected if key not in counts]
+    if missing:
+        raise KeyError(f"{tsv} is missing stratum/strata {missing}")
+    return counts
+
+
+def load_division(tsv: Path) -> tuple[list[tuple[str, int, str]], int]:
+    """Read ``cohort_division.tsv`` into the drawn strata and the unexplained count.
+
+    Parameters
+    ----------
+    tsv : pathlib.Path
+        Path to ``cohort_division.tsv``.
+
+    Returns
+    -------
+    strata : list of (str, int, str)
+        ``(display label, peptides, hex colour)`` per drawn node, in assignment-priority order.
+    unexplained : int
+        Peptides no searched database explains.
+    """
+    counts = stratum_counts(tsv)
+    strata = [(stratum.label, sum(counts[key] for key in stratum.keys), stratum.color) for stratum in STRATA]
+    return strata, counts[UNEXPLAINED_STRATUM]
+
+
+def load_coding_merged_division(tsv: Path) -> tuple[list[tuple[str, int, str]], int]:
+    """Read the cohort division with the germline-variant strata folded into coding sequence.
+
+    Parameters
+    ----------
+    tsv : pathlib.Path
+        Path to ``cohort_division.tsv``.
+
+    Returns
+    -------
+    strata : list of (str, int, str)
+        ``(display label, peptides, hex colour)``, coding sequence first, then the IG strata.
+    unexplained : int
+        Peptides no searched database explains.
+    """
+    strata, unexplained = load_division(tsv)
+    coding = {stratum.label for stratum in STRATA if CODING_SEQUENCE_STRATA.issuperset(stratum.keys)}
+    coding_total = sum(count for label, count, _ in strata if label in coding)
+    assert coding_total > 0, "the coding-sequence wedge cannot be empty"
+    merged = [("Coding\nsequence", coding_total, CANONICAL_COLOR)]
+    merged += [entry for entry in strata if entry[0] not in coding]
+    assert len(merged) == len(STRATA) - len(coding) + 1, "merge must collapse exactly the named strata"
+    return merged, unexplained
