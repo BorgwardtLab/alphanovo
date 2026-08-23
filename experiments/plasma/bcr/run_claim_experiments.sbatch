@@ -1,8 +1,7 @@
 #!/bin/bash
 # Claim-strengthening add-on experiments E3 (fragment evidence), E4 (clonal lineage)
 # and E5 (human contaminant screen), one array task per AlphaNovo model variant so all
-# four run concurrently. The heavy E2 per-stratum null is a separate job
-# (run_imgt_null.sbatch). Light/medium per task: full-node CPUs, modest memory.
+# four run concurrently. Light/medium per task: full-node CPUs, modest memory.
 #SBATCH --job-name=pbcr_claim
 #SBATCH --partition=p.hpcl94c
 #SBATCH --array=0-3

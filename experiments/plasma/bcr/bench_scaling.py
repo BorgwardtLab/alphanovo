@@ -122,7 +122,7 @@ def main(
     logger.info("[3] analytical simulation throughput ...")
     P = na.appearance_matrix(peps[:5000], pc.POOL_DIR, N_INDIVIDUALS)  # noqa: N806 (probability matrix)
     mask = np.zeros_like(P, dtype=bool)
-    mask[0, : min(300, P.shape[1])] = True  # ~300 owned peptides, like an E2 stratum
+    mask[0, : min(300, P.shape[1])] = True  # sparse owner mask: one individual, ~300 owned peptides
     active = int(((P.max(0) > 1e-9) & mask.any(0)).sum())
     for nd in (50_000, 200_000):
         t = time.perf_counter()
@@ -131,15 +131,10 @@ def main(
         cells = active * N_INDIVIDUALS * nd
         logger.info(f"   n_active={active} n_draws={nd} -> {dt:.2f}s ({cells / dt / 1e6:.0f}M cells/s)")
         rows.append({"component": f"simulate_active{active}_draws{nd}", "x_bytes": cells, "seconds": round(dt, 2)})
-    # estimate E1 sim (n_active ~ 44k, 50k draws) and E2 (n_active ~ few hundred, 1e6 draws)
     thr = (active * N_INDIVIDUALS * 200_000) / dt
-    e1_cells = 44000 * N_INDIVIDUALS * 50_000
-    e2_cells = 300 * N_INDIVIDUALS * 1_000_000
-    logger.info(
-        f"   throughput ~ {thr / 1e6:.0f}M cells/s | E1 sim est {e1_cells / thr:.0f}s | E2 per-stratum est {e2_cells / thr:.1f}s"
-    )
+    e1_cells = 44000 * N_INDIVIDUALS * 50_000  # n_active ~ 44k candidates x 50k draws
+    logger.info(f"   throughput ~ {thr / 1e6:.0f}M cells/s | E1 sim est {e1_cells / thr:.0f}s")
     rows.append({"component": "E1_sim_est", "x_bytes": e1_cells, "seconds": round(e1_cells / thr, 1)})
-    rows.append({"component": "E2_stratum_sim_est", "x_bytes": e2_cells, "seconds": round(e2_cells / thr, 1)})
 
     pd.DataFrame(rows).to_csv(out / "scaling_benchmark.tsv", sep="\t", index=False)
     logger.info("=== GROUNDED ESTIMATES ===")
@@ -147,8 +142,8 @@ def main(
         f"PERMUTATION null (abandoned), 1000 draws, ~{eff_parallel:.0f}x parallel: {full_draw_s * 1000 / eff_parallel / 60:.0f} min/variant"
     )
     logger.info(
-        f"ANALYTICAL null/variant: appearance {est_full:.0f}s + E1 sim {e1_cells / thr:.0f}s + 7x E2 strata {7 * e2_cells / thr:.0f}s "
-        f"= {(est_full + e1_cells / thr + 7 * e2_cells / thr):.0f}s (~{(est_full + e1_cells / thr + 7 * e2_cells / thr) / 60:.1f} min)"
+        f"ANALYTICAL null/variant: appearance {est_full:.0f}s + E1 sim {e1_cells / thr:.0f}s "
+        f"= {(est_full + e1_cells / thr):.0f}s (~{(est_full + e1_cells / thr) / 60:.1f} min)"
     )
     logger.info(f"wrote {out / 'scaling_benchmark.tsv'}")
 

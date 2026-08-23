@@ -1,4 +1,4 @@
-"""Analytical repertoire null for E1 (full candidate set) and E2 (per-stratum retained).
+"""Analytical repertoire null for E1: the full candidate set.
 
 Replaces the shuffle-and-scan permutation null (``13_matching_null.py``) with the
 validated analytical composition null (:mod:`null_analytic`): a composition-preserving
@@ -8,23 +8,24 @@ mean is closed-form and the distribution is a vectorised Bernoulli sample, so it
 reproduces the permutation mean (validated: 99.4 vs 96.29 on the full candidate set)
 and gives p-values < 1e-5 in seconds instead of hours of shuffling.
 
-No repertoire scan is needed for *observed* specificity: every retained peptide is
-individual-specific by construction (so each stratum's observed count is its pair
-count), and the full-candidate observed count is the value already recorded by the
-permutation null. Only the per-pool *composition* (from the pool ``.npy`` files) drives
-the analytic null, so this is light and fast.
+No repertoire scan is needed for *observed* specificity: the full-candidate observed
+count is the value already recorded by the permutation null. Only the per-pool
+*composition* (from the pool ``.npy`` files) drives the analytic null, so this is light
+and fast.
+
+The former E2 per-stratum null was removed: every retained peptide is individual-specific
+by construction, so each stratum's observed count is the stratum's own size and the
+statistic cannot discriminate strata.
 
 Inputs
 ------
-``peptides_classified.parquet``                  candidate peptides (E1)
-``16_imgt_partition/peptide_strata.tsv``         germline/SHM + region strata (E2)
-``13_matching_null_len9/null_summary.tsv``       recorded observed count (E1; optional)
+``peptides_classified.parquet``                  candidate peptides
+``13_matching_null_len9/null_summary.tsv``       recorded observed count (optional)
 ``<pools>/pool_S*.seq.npy`` + ``.off.npy``       per-pool composition
 
 Outputs
 -------
 ``20_null_analytic/e1_repertoire_null.tsv``      E1 full-candidate repertoire null
-``16_imgt_partition/stratum_null_summary.tsv``   E2 per-stratum null (analytic)
 """
 
 from __future__ import annotations
@@ -76,14 +77,11 @@ def main(
     score_cutoff: float = typer.Option(DEFAULT_SCORE_CUTOFF, "--score-cutoff", help="Candidate score cutoff"),
     min_len: int = typer.Option(9, "--min-len", help="Minimum candidate peptide length"),
     n_draws_e1: int = typer.Option(50_000, "--n-draws-e1", help="Bernoulli draws for the E1 (full set) null"),
-    n_draws_strata: int = typer.Option(1_000_000, "--n-draws-strata", help="Bernoulli draws per E2 stratum"),
     seed: int = typer.Option(12345, "--seed", help="RNG seed"),
 ) -> None:
-    """Compute the analytical repertoire null for E1 (candidates) and E2 (retained strata)."""
+    """Compute the analytical repertoire null for the full candidate set."""
     out1 = results_dir / "20_null_analytic"
-    out2 = results_dir / "16_imgt_partition"
     out1.mkdir(parents=True, exist_ok=True)
-    out2.mkdir(parents=True, exist_ok=True)
     t0 = time.perf_counter()
 
     cand = load_classified()
@@ -112,43 +110,9 @@ def main(
     logger.info(
         f"E1 repertoire null: observed={observed_e1} null_mean={e1['null_mean']} "
         f"enrich={e1['enrichment']}x FDR={e1['empirical_fdr']} null_max={e1['null_max']} "
-        f"p_emp={e1['p_empirical']:.2e} p_poisson={e1['p_poisson']:.2e} | {time.perf_counter() - t0:.0f}s"
+        f"p_emp={e1['p_empirical']:.2e} p_poisson={e1['p_poisson']:.2e}"
     )
-
-    strata = pd.read_csv(out2 / "peptide_strata.tsv", sep="\t")
-    strata["pil"] = strata["peptide_il"]
-    affinity = strata["germline_status"].isin(["shm", "junctional"])
-    groups = {
-        "all": strata,
-        "germline": strata[strata["germline_status"] == "germline"],
-        "shm": strata[strata["germline_status"] == "shm"],
-        "junctional": strata[strata["germline_status"] == "junctional"],
-        "affinity_matured": strata[affinity],
-        "framework": strata[strata["region_class"] == "framework"],
-        "cdr": strata[strata["region_class"] == "cdr"],
-    }
-    rows = []
-    for name, sub in groups.items():
-        if sub.empty:
-            continue
-        owners = owners_dict(cand_idx, sub)
-        mask = na.owner_mask([list(owners.get(p, ())) for p in cand_peps], N_INDIVIDUALS, len(cand_peps))
-        # Every retained peptide is individual-specific by construction, so observed
-        # specificity is just the stratum's (ind, peptide) pair count.
-        observed = int(sum(len(v) for v in owners.values()))
-        mu = na.analytical_mean(P, mask)
-        d = na.simulate_specific(P, mask, n_draws_strata, seed)
-        s = na.summarize(name, observed, mu, d, observed)
-        rows.append(s)
-        logger.info(
-            f"E2 {name:16s} observed={observed:3d} null_mean={s['null_mean']:7.3f} "
-            f"enrich={s['enrichment']:8.1f}x FDR={s['empirical_fdr']:.4f} null_max={s['null_max']:3d} "
-            f"p_emp={s['p_empirical']:.2e} p_poisson={s['p_poisson']:.2e}"
-        )
-    pd.DataFrame(rows).to_csv(out2 / "stratum_null_summary.tsv", sep="\t", index=False)
-    logger.info(
-        f"wrote {out2 / 'stratum_null_summary.tsv'} and {out1 / 'e1_repertoire_null.tsv'} | {time.perf_counter() - t0:.0f}s total"
-    )
+    logger.info(f"wrote {out1 / 'e1_repertoire_null.tsv'} | {time.perf_counter() - t0:.0f}s total")
 
 
 if __name__ == "__main__":

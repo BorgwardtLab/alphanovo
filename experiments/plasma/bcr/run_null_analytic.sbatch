@@ -1,9 +1,10 @@
 #!/bin/bash
-# Analytical repertoire null (E1 full candidate set + E2 per-stratum retained), one
-# array task per AlphaNovo model variant. Replaces the shuffle-and-scan permutation
-# null: validated to reproduce the permutation mean (99.4 vs 96.29) but computes
-# p < 1e-5 in minutes instead of hours. All progress is logged (loguru -> .err), so a
-# stall/crash is visible. Light: one real repertoire scan + vectorised Bernoulli draws.
+# Analytical E1 repertoire null over the full candidate set, preceded by the descriptive E2
+# germline/SHM strata partition, one array task per AlphaNovo model variant. Replaces the
+# shuffle-and-scan permutation null: validated to reproduce the permutation mean (99.4 vs
+# 96.29) but computes p < 1e-5 in minutes instead of hours. All progress is logged
+# (loguru -> .err), so a stall/crash is visible. Light: one real repertoire scan +
+# vectorised Bernoulli draws.
 #SBATCH --job-name=pbcr_anull
 #SBATCH --partition=p.hpcl94c
 #SBATCH --array=0-3
@@ -27,12 +28,12 @@ export PLASMA_BCR_IGBLAST_DIR=$OUT/igblast_fulldepth
 export PLASMA_BCR_RESULTS_DIR=$OUT/results_fulldepth_$V
 echo "variant=$V host=$(hostname) cpus=$SLURM_CPUS_PER_TASK start=$(date -Is)"
 
-# E2 germline/SHM strata (cheap; idempotent). --skip-null: the null is now analytic.
+# E2 germline/SHM strata (cheap; idempotent; descriptive only, no null).
 uv run python experiments/plasma/bcr/16_imgt_partition.py \
-  --results-dir "$PLASMA_BCR_RESULTS_DIR" --skip-null
+  --results-dir "$PLASMA_BCR_RESULTS_DIR"
 
-# Analytical E1 (full candidate set) + E2 (per-stratum retained) repertoire nulls.
+# Analytical E1 repertoire null over the full candidate set.
 uv run python experiments/plasma/bcr/20_null_analytic.py \
-  --results-dir "$PLASMA_BCR_RESULTS_DIR" --min-len 9 --n-draws-e1 50000 --n-draws-strata 1000000
+  --results-dir "$PLASMA_BCR_RESULTS_DIR" --min-len 9 --n-draws-e1 50000
 
 echo "done variant=$V $(date -Is)"

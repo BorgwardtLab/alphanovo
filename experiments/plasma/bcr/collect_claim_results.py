@@ -6,7 +6,7 @@ figure/text updates can be made from a single place. Missing tables are reported
 ``pending`` rather than failing, so this can be run while jobs are still in flight.
 
 - E1  ``13_matching_null_len9/null_summary.tsv``     donor-specificity null (len>=9)
-- E2  ``16_imgt_partition/{peptide_strata,stratum_null_summary}.tsv``  germline/SHM split
+- E2  ``16_imgt_partition/peptide_strata.tsv``        germline/SHM split (descriptive)
 - E3  ``17_fragment_evidence/fragment_evidence.tsv``  fragment coverage / ions
 - E4  ``19_clonal_lineage/clonal_lineage_summary.tsv``  clonal-lineage coherence
 - E5  ``06_blast/{retained,human_screen}.tsv``        contaminant invalidations
@@ -50,14 +50,12 @@ def e1_row(rd: Path) -> dict:
     return out
 
 
-def e2_rows(rd: Path) -> tuple[dict, pd.DataFrame | None]:
+def e2_row(rd: Path) -> dict:
+    """E2: germline/SHM strata counts. Descriptive partition only; there is no null."""
     strata = _read(rd / "16_imgt_partition" / "peptide_strata.tsv")
-    nullsum = _read(rd / "16_imgt_partition" / "stratum_null_summary.tsv")
-    counts = {}
-    if strata is not None:
-        vc = strata["germline_status"].value_counts()
-        counts = {f"n_{k}": int(v) for k, v in vc.items()}
-    return counts, nullsum
+    if strata is None:
+        return {}
+    return {f"n_{k}": int(v) for k, v in strata["germline_status"].value_counts().items()}
 
 
 def e3_row(rd: Path) -> dict:
@@ -124,20 +122,12 @@ def main(
             else f"| {v} | pending | | | | |"
         )
 
-    lines.append("\n## E2 — germline / SHM partition + per-stratum repertoire null\n")
+    lines.append("\n## E2 — germline / SHM partition (descriptive, no null)\n")
     for v in VARIANTS:
-        counts, nullsum = e2_rows(output_dir / f"results_fulldepth_{v}")
+        counts = e2_row(output_dir / f"results_fulldepth_{v}")
         lines.append(
             f"\n**{v}** — strata: " + (", ".join(f"{k.replace('n_', '')}={n}" for k, n in counts.items()) or "pending")
         )
-        if nullsum is not None:
-            lines.append("\n| stratum | observed | null mean | enrichment | FDR | p (Poisson) |")
-            lines.append("|---|--:|--:|--:|--:|--:|")
-            for _, r in nullsum.iterrows():
-                lines.append(
-                    f"| {r['stratum']} | {int(r['observed_specific'])} | {r['null_mean']} | "
-                    f"{r['enrichment']}x | {r['empirical_fdr']} | {r['p_poisson']:.1e} |"
-                )
 
     lines.append("\n## E3 — MS fragment-ion evidence\n")
     lines.append("| variant | n peptides | median b/y cov | median #ions | median explained | frac full-cov |")

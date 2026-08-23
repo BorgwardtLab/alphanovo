@@ -4,8 +4,7 @@ The aggregate "donor-specific" claim mixes two kinds of retained peptide: germli
 framework stretches that many people share (public, recoverable by permutation) and
 somatically-mutated / CDR3-junctional stretches that are the affinity-matured,
 person-specific part of the antibody. This step splits the retained set on the
-*per-read germline* and re-runs the repertoire null within each stratum, so we can
-say how donor-specific the somatically-mutated fraction is on its own.
+*per-read germline*, so the somatically-mutated fraction can be described on its own.
 
 Somatic-hypermutation signal
 ----------------------------
@@ -22,12 +21,11 @@ reads -- the distance to its *nearest* germline -- so a peptide is called
 the matched ``sequence_id``s with a single streaming ``awk`` pass per donor
 (donors scanned concurrently), never a full parse.
 
-Per-stratum null
-----------------
-The repertoire null (cf. ``13_matching_null.py``) shuffles each pool's residues and
-re-matches. Here one shuffle is scored against every stratum at once (germline, SHM,
-junctional, framework, CDR ...), so per-stratum enrichment costs one null run, not
-one per stratum.
+This stage is purely descriptive and computes no per-stratum null, because every
+retained peptide is owner-specific by construction, so a stratum's observed count is
+its own size and the statistic cannot discriminate one stratum from another; the
+claim-bounding null is the whole-population one in
+``13_matching_null_len9/null_summary.tsv``.
 
 Pipeline
 --------
@@ -37,36 +35,26 @@ Pipeline
     results/05_bcr_matches/peptide_matches.tsv
     results/cdr_overlap.tsv
     <IGBLAST_DIR>/sample_S*/airr.tsv      (germline_alignment_aa)
-    <pools>                               (repertoire null)
            |
            v
     results/16_imgt_partition/peptide_strata.tsv        per-peptide germline/SHM + region + nearest-germline allele
-    results/16_imgt_partition/stratum_null_summary.tsv  per-stratum observed + null stats
 """
 
 from __future__ import annotations
 
-import multiprocessing as mp
 import subprocess
 import tempfile
-import time
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor, as_completed
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
-import pipeline_core as pc
 import typer
 from bcr import il, locate_peptide
 from loguru import logger
-from plasma_bcr_data import BCR_MATCH_DIR, N_INDIVIDUALS, RESULTS_DIR, airr_path
+from plasma_bcr_data import N_INDIVIDUALS, RESULTS_DIR, airr_path
 
 app = typer.Typer(add_completion=False)
-SEP = ord("*")
 STD_AA = set("ACDEFGHIKLMNPQRSTVWY")
-
-# Module-global state shared with forked null workers (avoids pickling large pools).
-_G: dict = {}
 
 
 def extract_germline(ind: int, needed_ids: set[str]) -> dict[str, tuple[str, str, str, str]]:
@@ -165,54 +153,6 @@ def nearest_germline(peptide: str, records: list[tuple[str, str, str, str]]) -> 
     }
 
 
-def _specific_by_stratum(hits: dict[str, set[int]]) -> dict[str, int]:
-    """``stratum -> count`` of owner-specific (ind, peptide) pairs under ``hits``."""
-    return {name: pc.specific_total(owners, hits) for name, owners in _G["strata"].items()}
-
-
-def _repertoire_draw(seed: int) -> dict[str, int]:
-    """One repertoire-null draw scored against every stratum at once.
-
-    Copies each shared pool into a fresh private buffer (a clean sequential memcpy),
-    permutes its non-separator residues via the precomputed index, and scans it. The
-    shared pools and the index are never written, so they stay shared across forked
-    workers; only the per-draw private copy is mutated. (Mutating the shared array in
-    place instead would trigger a copy-on-write page-fault storm across all workers.)
-    """
-    rng = np.random.default_rng(seed)
-    automaton = _G["automaton"]
-    pools, idxs = _G["pool_arrays"], _G["nonsep_idx"]
-    hits: dict[str, set[int]] = {}
-    for ind in range(len(pools)):
-        a = pools[ind].copy()
-        idx = idxs[ind]
-        vals = a[idx]
-        rng.shuffle(vals)
-        a[idx] = vals  # scatter into the private copy 'a' (already resident, no COW fault)
-        seq = a.tobytes().decode("ascii")
-        for _end, (pep, _plen) in automaton.iter(seq):
-            hits.setdefault(pep, set()).add(ind + 1)
-        del a, seq, vals
-    return _specific_by_stratum(hits)
-
-
-def summarize(name: str, observed: int, draws: list[int]) -> dict:
-    """Observed vs null: enrichment, empirical FDR, permutation p, spread."""
-    arr = np.asarray(draws, dtype=float)
-    mean = float(arr.mean()) if len(arr) else float("nan")
-    return {
-        "stratum": name,
-        "n_peptides_pairs": observed,
-        "observed_specific": observed,
-        "null_mean": round(mean, 2),
-        "null_sd": round(float(arr.std(ddof=1)), 2) if len(arr) > 1 else 0.0,
-        "null_max": int(arr.max()) if len(arr) else 0,
-        "enrichment": round(observed / mean, 2) if mean else float("inf"),
-        "empirical_fdr": round(mean / observed, 4) if observed else float("nan"),
-        "p_value": round((int((arr >= observed).sum()) + 1) / (len(arr) + 1), 4),
-    }
-
-
 def classify_region(consensus: object) -> str:
     """Coarse FR/CDR class from the cdr_overlap consensus region."""
     if consensus in {"cdr1", "cdr2", "cdr3"}:
@@ -225,19 +165,18 @@ def classify_region(consensus: object) -> str:
 @app.command()
 def main(
     results_dir: Path = typer.Option(RESULTS_DIR, "--results-dir", help="Results directory (input and output)"),
-    n_shuffles: int = typer.Option(200, "--n-shuffles", help="Repertoire-null permutations"),
-    seed_base: int = typer.Option(12345, "--seed-base", help="Base RNG seed"),
-    workers: int = typer.Option(8, "--workers", help="Parallel null worker processes"),
     max_records: int = typer.Option(200, "--max-records", help="Max matched reads scored per peptide for SHM"),
-    skip_null: bool = typer.Option(False, "--skip-null", help="Write the strata table only; skip the pool null"),
 ) -> None:
-    """Partition retained peptides into germline/SHM x FR/CDR and run per-stratum nulls."""
+    """Partition retained peptides into germline/SHM x FR/CDR strata."""
+    matches_path = results_dir / "05_bcr_matches" / "peptide_matches.tsv"
+    if not matches_path.exists():
+        raise FileNotFoundError(f"Missing {matches_path}; run 05_match_peptides_to_bcr.py on {results_dir} first.")
     out_dir = results_dir / "16_imgt_partition"
     out_dir.mkdir(parents=True, exist_ok=True)
 
     val = pd.read_csv(results_dir / "validated_candidates.tsv", sep="\t")
     val["peptide_il"] = val["peptide"].map(il)
-    matches = pd.read_csv(BCR_MATCH_DIR / "peptide_matches.tsv", sep="\t")
+    matches = pd.read_csv(matches_path, sep="\t")
     # Matched reads of the retained peptides only.
     matches = matches.merge(val[["individual", "peptide"]], on=["individual", "peptide"], how="inner")
     region = pd.read_csv(results_dir / "cdr_overlap.tsv", sep="\t")[["individual", "peptide", "consensus_region"]]
@@ -298,69 +237,7 @@ def main(
         + "\nregion_class:\n"
         + strata_df["region_class"].value_counts().to_string()
     )
-    if skip_null:
-        logger.info(f"--skip-null set; wrote {out_dir / 'peptide_strata.tsv'} only.")
-        return
-
-    # Stratum -> owners {peptide_il: {individuals}} for the per-stratum null.
-    def owners_for(mask: pd.Series) -> dict[str, set[int]]:
-        owners: dict[str, set[int]] = {}
-        for _, rr in strata_df[mask].iterrows():
-            owners.setdefault(rr["peptide_il"], set()).add(int(rr["individual"]))
-        return owners
-
-    affinity_matured = strata_df["germline_status"].isin(["shm", "junctional"])
-    strata = {
-        "all": owners_for(strata_df["individual"].notna()),
-        "germline": owners_for(strata_df["germline_status"] == "germline"),
-        "shm": owners_for(strata_df["germline_status"] == "shm"),
-        "junctional": owners_for(strata_df["germline_status"] == "junctional"),
-        "affinity_matured": owners_for(affinity_matured),
-        "framework": owners_for(strata_df["region_class"] == "framework"),
-        "cdr": owners_for(strata_df["region_class"] == "cdr"),
-    }
-    strata = {k: v for k, v in strata.items() if v}
-
-    logger.info("Loading repertoire pools ...")
-    real_seqs = [pc.get_pool(ind).il_seq for ind in range(1, N_INDIVIDUALS + 1)]
-    all_peps = {p for owners in strata.values() for p in owners}
-    automaton = pc.build_automaton(all_peps)
-    real_hits = pc.membership(automaton, real_seqs)
-    observed = {name: pc.specific_total(owners, real_hits) for name, owners in strata.items()}
-    logger.info("Observed owner-specific pairs per stratum:\n" + pd.Series(observed).to_string())
-
-    _G["strata"] = strata
-    _G["automaton"] = automaton
-    _G["pool_arrays"] = [np.frombuffer(seq.encode("ascii"), dtype=np.uint8).copy() for seq in real_seqs]
-    # Precompute the non-separator index once in the parent (int32, shared read-only via
-    # fork copy-on-write) so the draws never recompute flatnonzero over 5-6 GB.
-    _G["nonsep_idx"] = [np.flatnonzero(a != SEP).astype(np.int32) for a in _G["pool_arrays"]]
-    del real_seqs, real_hits  # free the 5-6 GB of pool strings; the draws use pool_arrays
-
-    logger.info(f"Running {n_shuffles} repertoire-null draws on {workers} workers ...")
-    draws_by_stratum: dict[str, list[int]] = {k: [] for k in strata}
-    start = time.perf_counter()
-    seeds = [seed_base + i for i in range(n_shuffles)]
-    if workers > 1:
-        ctx = mp.get_context("fork")
-        with ProcessPoolExecutor(max_workers=workers, mp_context=ctx) as ex:
-            for done, res in enumerate(ex.map(_repertoire_draw, seeds), start=1):
-                for k, v in res.items():
-                    draws_by_stratum[k].append(v)
-                if done % max(1, n_shuffles // 10) == 0 or done == n_shuffles:
-                    logger.info(f"  draws {done}/{n_shuffles} | elapsed {time.perf_counter() - start:.0f}s")
-    else:
-        for s in seeds:
-            for k, v in _repertoire_draw(s).items():
-                draws_by_stratum[k].append(v)
-
-    summary = pd.DataFrame([summarize(k, observed[k], draws_by_stratum[k]) for k in strata])
-    summary.to_csv(out_dir / "stratum_null_summary.tsv", sep="\t", index=False)
-    pd.DataFrame(
-        [{"stratum": k, "draw": i, "count": v} for k in strata for i, v in enumerate(draws_by_stratum[k])]
-    ).to_csv(out_dir / "stratum_null_draws.tsv", sep="\t", index=False)
-    logger.info(f"Per-stratum null:\n{summary.to_string(index=False)}")
-    logger.info(f"Wrote {out_dir / 'stratum_null_summary.tsv'}")
+    logger.info(f"Wrote {out_dir / 'peptide_strata.tsv'}")
 
 
 if __name__ == "__main__":
