@@ -124,6 +124,7 @@ def test_filter_unions_training_splits_partitions_species_and_preserves_source_i
     assert clean.column("sequence").to_pylist() == ["KEEP", "STAY"]
     assert clean.column("source_spec_idx").to_pylist() == [10, 10]
     assert clean.column("spec_idx").to_pylist() == [3, 4]
+    assert len(set(clean.column("spec_idx").to_pylist())) == clean.num_rows
 
     assert summary["leaked_unique_sequences_per_train"] == {str(train_a): 1, str(train_b): 1}
     assert summary["leaked_unique_sequences_union"] == 3
@@ -159,3 +160,23 @@ def test_default_output_is_loadable_and_requires_explicit_overwrite(tmp_path: Pa
 
     filter_validation_arrow([train], validation, output, workers=1, overwrite=True)
     assert read_hf_split_num_examples(output / "validation") == 1
+
+
+def test_mass_equivalent_sequences_are_not_validation_identity_matches(tmp_path: Path) -> None:
+    train = tmp_path / "train"
+    validation = tmp_path / "validation"
+    output = tmp_path / "output"
+    _write_train_split(train, [["GG", "AG"]])
+    _write_validation_split(
+        validation,
+        [
+            {"spec_idx": 1, "sequence": "N", "metadata_partition_name": "unused"},
+            {"spec_idx": 2, "sequence": "Q", "metadata_partition_name": "unused"},
+        ],
+    )
+
+    summary = filter_validation_arrow([train], validation, output, workers=1)
+
+    clean = _read_split(output, "validation")
+    assert clean.column("sequence").to_pylist() == ["N", "Q"]
+    assert summary["residual_overlap_unique_sequences"] == 0

@@ -20,10 +20,10 @@ from alphanovo.utils.anchor_bag_matcher import (
     expand_pattern_variants,
     find_anchor_occurrences,
     match_pattern,
-    normalize_il,
     parse_pattern,
 )
 from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
 def _get_anchor_occurrences(elements, protein_indices):
@@ -582,22 +582,24 @@ class TestAnchorBagSearch:
 class TestILNormalization:
     """Test I/L agnostic matching behavior."""
 
-    def test_normalize_il_replaces_l_with_i(self):
-        """normalize_il replaces all L with I."""
-        assert normalize_il("PEPTIDE") == "PEPTIDE"
-        assert normalize_il("PEPTLDE") == "PEPTIDE"
-        assert normalize_il("LEPTIDE") == "IEPTIDE"
-        assert normalize_il("LLL") == "III"
-        assert normalize_il("") == ""
+    def test_normalize_peptide_sequence_replaces_l_with_i(self):
+        """normalize_peptide_sequence replaces all L with I."""
+        assert normalize_peptide_sequence("PEPTIDE") == "PEPTIDE"
+        assert normalize_peptide_sequence("PEPTLDE") == "PEPTIDE"
+        assert normalize_peptide_sequence("LEPTIDE") == "IEPTIDE"
+        assert normalize_peptide_sequence("LLL") == "III"
+        assert normalize_peptide_sequence("") == ""
+        assert normalize_peptide_sequence("N") != normalize_peptide_sequence("GG")
+        assert normalize_peptide_sequence("Q") != normalize_peptide_sequence("AG")
 
     def test_parse_pattern_with_il_normalizer(self):
         """parse_pattern normalizes I/L in anchors and bags."""
         # Anchor normalization
-        result = parse_pattern("PEPTLDE", normalizer=normalize_il)
+        result = parse_pattern("PEPTLDE", normalizer=normalize_peptide_sequence)
         assert result == ["PEPTIDE"]
 
         # Bag normalization - L becomes I
-        result = parse_pattern("[FL]ELIQQ", normalizer=normalize_il)
+        result = parse_pattern("[FL]ELIQQ", normalizer=normalize_peptide_sequence)
         assert result == [Counter({"F": 1, "I": 1}), "EIIQQ"]
 
     def test_build_fasta_index_with_normalizer(self, tmp_path):
@@ -611,7 +613,7 @@ class TestILNormalization:
         assert indices["P1"].sequence == "PEPTLDE"
 
         # With I/L normalizer - L becomes I (this is the default)
-        indices = build_fasta_index(fasta, normalizer=normalize_il)
+        indices = build_fasta_index(fasta, normalizer=normalize_peptide_sequence)
         assert indices["P1"].sequence == "PEPTIDE"
 
     def test_anchor_bag_search_il_agnostic_by_default(self, tmp_path):
@@ -767,7 +769,7 @@ class TestMassEquivalenceExpansion:
 
     def test_expand_preserves_il_normalization(self):
         """I/L normalization from parse_pattern is preserved through expansion."""
-        elements = parse_pattern("PENLTIDE", normalizer=normalize_il)  # L->I
+        elements = parse_pattern("PENLTIDE", normalizer=normalize_peptide_sequence)  # L->I
         variants = expand_pattern_variants("PENLTIDE", elements)
 
         # All anchors should have L->I normalization (from parse_pattern)
@@ -860,7 +862,7 @@ class TestMassEquivalenceExpansion:
         _not_found, p2prot, _ = anchor_bag_search(
             patterns,
             fasta,
-            normalizer=normalize_il,
+            normalizer=normalize_peptide_sequence,
             expand_mass_equivalents=True,
         )
 

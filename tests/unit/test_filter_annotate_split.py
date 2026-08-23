@@ -97,7 +97,7 @@ def test_holdout_normalizes_case_and_il(tmp_path: Path) -> None:
     pool_path.write_text("peptide\n")
     pool = _load_holdout_pool(pool_path, 100)
 
-    assert pool == frozenset({"PEPTLDE"})
+    assert pool == frozenset({"PEPTIDE"})
     assert _holdout_mask(["PEPTIDE", "peptlde", "OTHER"], pool, 100).tolist() == [True, True, False]
     with pytest.raises(ValueError, match="requires"):
         _load_holdout_pool(None, 10)

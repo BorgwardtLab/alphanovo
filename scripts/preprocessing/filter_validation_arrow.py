@@ -88,7 +88,7 @@ def _normalize_arrow_sequences(column: pa.Array | pa.ChunkedArray) -> pa.Array |
     column = column.cast(pa.large_string())
     column = pc.utf8_trim_whitespace(column)
     column = pc.utf8_upper(column)
-    return pc.replace_substring(column, pattern="I", replacement="L")
+    return pc.replace_substring(column, pattern="L", replacement="I")
 
 
 def _sequence_set(column: pa.ChunkedArray) -> set[str]:

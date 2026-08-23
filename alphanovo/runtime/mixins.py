@@ -333,10 +333,7 @@ class TrainingMixin:
 
         mo_cfg = self.config.training.multi_objective
         frag_enabled = mo_cfg.enabled and mo_cfg.fragment_annotation.enabled
-        annotation_mask_enabled = (
-            augmentation_config.enabled and augmentation_config.peak_mask_mode == "annotation_aware"
-        )
-        requires_fragment_labels = train_paths is not None and (frag_enabled or annotation_mask_enabled)
+        requires_fragment_labels = train_paths is not None and frag_enabled
 
         if requires_fragment_labels and self.config.data.dataset_type != "streaming":
             raise ValueError(
@@ -344,14 +341,11 @@ class TrainingMixin:
                 "InMemoryDataset does not support peak field columns."
             )
 
-        if train_paths is None:
-            train_peak_field_columns = ()
-        elif frag_enabled:
-            train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers")
-        elif annotation_mask_enabled:
-            train_peak_field_columns = ("fragment_types",)
-        else:
-            train_peak_field_columns = ()
+        train_peak_field_columns = (
+            ("fragment_types", "fragment_charges", "fragment_numbers")
+            if train_paths is not None and frag_enabled
+            else ()
+        )
 
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,

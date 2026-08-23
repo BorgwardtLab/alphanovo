@@ -11,7 +11,7 @@ from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
 
-from alphanovo.utils.anchor_bag_matcher import normalize_il
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
 AA_MASS: dict[str, float] = {
@@ -52,7 +52,7 @@ def build_swap_table() -> list[tuple[str, str]]:
             if c1 == c2:
                 continue
             if abs(di_combos[c1] - di_combos[c2]) < MASS_TOL:
-                if normalize_il(c1) == normalize_il(c2):
+                if normalize_peptide_sequence(c1) == normalize_peptide_sequence(c2):
                     continue
                 swaps.append((c1, c2))
                 swaps.append((c2, c1))
@@ -177,7 +177,7 @@ def find_mass_equiv_matches(
     matched: set[str] = set()
     for pep in peptides:
         for variant in generate_variants(pep, swap_table):
-            if normalize_il(variant) in reference_set:
+            if normalize_peptide_sequence(variant) in reference_set:
                 matched.add(pep)
                 break
     return matched

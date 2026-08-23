@@ -24,7 +24,6 @@ from loguru import logger
 from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_search,
     is_searchable_pattern,
-    normalize_il,
 )
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
@@ -34,6 +33,7 @@ from alphanovo.utils.mass_equivalent import (
     generate_modified_mass_equivalent_variants,
     generate_variants,
 )
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
@@ -149,8 +149,9 @@ def _load_filtered_peptides(
         df = df[~df["sequence_with_bags"].astype(str).str.contains(r"\[", regex=True, na=False)]
     passed_coverage = len(df)
 
-    peptides = df["peptide_prediction_detokenized_unmodified"].astype(str).str.strip().str.upper().tolist()
-    peptides = [normalize_il(p) for p in peptides]
+    peptides = [
+        normalize_peptide_sequence(peptide) for peptide in df["peptide_prediction_detokenized_unmodified"].astype(str)
+    ]
     bags = df["sequence_with_bags"].astype(str).str.strip().tolist() if load_bags else []
     modified = df["peptide_prediction_detokenized"].astype(str).str.strip().tolist() if load_modified else []
 
@@ -409,21 +410,21 @@ def _find_mass_equivalent_matches(
 
     variant_to_peptides: dict[str, set[str]] = {}
     for peptide in peptides:
-        for variant in generate_variants(normalize_il(peptide), swap_table):
+        for variant in generate_variants(normalize_peptide_sequence(peptide), swap_table):
             variant_to_peptides.setdefault(variant, set()).add(peptide)
 
     if peptide_to_modified:
         for peptide in peptides:
             for modified in peptide_to_modified.get(peptide, ()):
                 for variant in generate_modified_mass_equivalent_variants(modified):
-                    variant_to_peptides.setdefault(normalize_il(variant), set()).add(peptide)
+                    variant_to_peptides.setdefault(normalize_peptide_sequence(variant), set()).add(peptide)
 
     if not variant_to_peptides:
         return set()
 
     all_variants = list(variant_to_peptides)
     logger.info(f"Searching {len(all_variants):,} mass-equivalent variants against FASTA (Aho-Corasick)")
-    not_found, _, _ = peptide_search(all_variants, fasta, normalizer=normalize_il)
+    not_found, _, _ = peptide_search(all_variants, fasta, normalizer=normalize_peptide_sequence)
     found_variants = set(all_variants) - not_found
 
     removed: set[str] = set()
@@ -493,7 +494,7 @@ def filter_novel_peptides(
     representative_map = map_substrings_to_superstrings(unique_peptides)
     rep_to_originals = _build_representative_to_originals(unique_peptides, representative_map)
 
-    not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_il)
+    not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_peptide_sequence)
     found_exact = set(unique_peptides) - not_found_exact
 
     found_by_bags, unsearchable, bag_patterns_searched = (

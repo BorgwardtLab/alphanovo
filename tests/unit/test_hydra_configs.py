@@ -1,5 +1,7 @@
 """Composition tests for repository Hydra presets."""
 
+from pathlib import Path
+
 from hydra import compose, initialize_config_dir
 from pyprojroot import here
 
@@ -23,3 +25,9 @@ def test_v083_data_and_two_gpu_launcher_compose() -> None:
     )
     assert cfg.hydra.launcher.tasks_per_node == 2
     assert cfg.hydra.launcher.additional_parameters.gres == "gpu:h200:2"
+
+
+def test_only_canonical_augmentation_presets_exist() -> None:
+    names = {path.name for path in (Path(here()) / "config" / "augmentation").glob("*.yaml")}
+
+    assert names == {"default.yaml", "none.yaml"}

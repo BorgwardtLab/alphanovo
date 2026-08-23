@@ -11,7 +11,6 @@ from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import (
     Compose,
-    EmpiricalPeakMaskConfig,
     IntensityNoise,
     L2Normalize,
     MzJitter,
@@ -49,21 +48,21 @@ def small_spectrum() -> tuple[np.ndarray, np.ndarray]:
 class TestPeakMask:
     def test_output_has_fewer_or_equal_peaks(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        transform = PeakMask(mode="uniform", prob=0.5, min_peaks=3)
+        transform = PeakMask(prob=0.5, min_peaks=3)
         out_mzs, out_int, _ = transform(mzs, intensities, {})
         assert len(out_mzs) <= len(mzs)
         assert len(out_mzs) == len(out_int)
 
     def test_never_fewer_than_min_peaks(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        transform = PeakMask(mode="uniform", prob=0.99, min_peaks=5)
+        transform = PeakMask(prob=0.99, min_peaks=5)
         for _ in range(50):
             out_mzs, _, _ = transform(mzs, intensities, {})
             assert len(out_mzs) >= 5
 
     def test_surviving_values_from_original(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        transform = PeakMask(mode="uniform", prob=0.3, min_peaks=3)
+        transform = PeakMask(prob=0.3, min_peaks=3)
         out_mzs, out_int, _ = transform(mzs, intensities, {})
         for mz in out_mzs:
             assert mz in mzs
@@ -72,7 +71,7 @@ class TestPeakMask:
 
     def test_no_drop_when_at_min_peaks(self, small_spectrum):
         mzs, intensities = small_spectrum
-        transform = PeakMask(mode="uniform", prob=0.9, min_peaks=5)
+        transform = PeakMask(prob=0.9, min_peaks=5)
         out_mzs, out_int, _ = transform(mzs, intensities, {})
         assert len(out_mzs) == 5
         np.testing.assert_array_equal(out_mzs, mzs)
@@ -80,7 +79,7 @@ class TestPeakMask:
 
     def test_prob_zero_keeps_all(self, sample_spectrum):
         mzs, intensities = sample_spectrum
-        transform = PeakMask(mode="uniform", prob=0.0, min_peaks=3)
+        transform = PeakMask(prob=0.0, min_peaks=3)
         out_mzs, out_int, _ = transform(mzs, intensities, {})
         np.testing.assert_array_equal(out_mzs, mzs)
         np.testing.assert_array_equal(out_int, intensities)
@@ -92,7 +91,7 @@ class TestPeakMask:
         intensities[9] = 0.99
         intensities /= np.linalg.norm(intensities)
 
-        transform = PeakMask(mode="uniform", prob=0.99, min_peaks=5)
+        transform = PeakMask(prob=0.99, min_peaks=5)
         found_non_top5 = False
         top5_idx = np.argpartition(intensities, -5)[-5:]
         top5_mzs = set(mzs[top5_idx].tolist())
@@ -109,98 +108,9 @@ class TestPeakMask:
     def test_peak_fields_sliced_consistently(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         frag_types = np.arange(len(mzs), dtype=np.int64)
-        transform = PeakMask(mode="uniform", prob=0.5, min_peaks=3)
+        transform = PeakMask(prob=0.5, min_peaks=3)
         out_mzs, _, out_fields = transform(mzs, intensities, {"fragment_types": frag_types})
         assert len(out_fields["fragment_types"]) == len(out_mzs)
-
-    def test_intensity_aware_mask_recovers_raw_scale_and_uses_right_edges(self):
-        mzs = np.array([100.0, 200.0, 300.0], dtype=np.float32)
-        intensities = np.array([0.49, 0.5, 1.0], dtype=np.float32)
-        transform = PeakMask(
-            mode="intensity_aware",
-            min_peaks=1,
-            empirical_config=EmpiricalPeakMaskConfig(
-                bin_edges=(0.25,),
-                keep_probs=(0.0, 1.0),
-                target_keep_rate=2 / 3,
-            ),
-        )
-
-        out_mzs, _, _ = transform(mzs, intensities, {})
-        np.testing.assert_array_equal(out_mzs, np.array([200.0, 300.0], dtype=np.float32))
-
-    def test_intensity_aware_mask_selects_every_empirical_bin(self):
-        edges = (1e-6, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
-        keep_probs = (0.581, 0.581, 0.663, 0.738, 0.832, 0.905, 0.949, 0.978, 0.991)
-        raw_relative = np.array(
-            [0.0, 2e-6, 0.007, 0.015, 0.03, 0.075, 0.15, 0.3, 0.75, 1.0],
-            dtype=np.float32,
-        )
-        transform = PeakMask(
-            mode="intensity_aware",
-            min_peaks=1,
-            empirical_config=EmpiricalPeakMaskConfig(
-                bin_edges=edges,
-                keep_probs=keep_probs,
-                target_keep_rate=0.8,
-            ),
-        )
-        drop_probs = transform._drop_probabilities(np.sqrt(raw_relative))
-        drop_weights = 1.0 - np.array([*keep_probs, keep_probs[-1]])
-        expected = drop_weights * (0.2 * len(drop_weights) / drop_weights.sum())
-        np.testing.assert_allclose(drop_probs, expected)
-
-    def test_intensity_aware_mask_normalizes_to_target_keep_rate(self):
-        transform = PeakMask(
-            mode="intensity_aware",
-            min_peaks=1,
-            empirical_config=EmpiricalPeakMaskConfig(
-                bin_edges=(0.25,),
-                keep_probs=(0.99, 0.0),
-                target_keep_rate=0.25,
-            ),
-        )
-
-        drop_probs = transform._drop_probabilities(np.array([0.1, 1.0], dtype=np.float32))
-
-        np.testing.assert_allclose(drop_probs, np.array([0.5, 1.0]))
-        assert 1.0 - drop_probs.mean() == pytest.approx(0.25)
-
-    def test_annotation_aware_mask_selects_curve_by_fragment_type(self):
-        transform = PeakMask(
-            mode="annotation_aware",
-            min_peaks=1,
-            empirical_config=EmpiricalPeakMaskConfig(
-                bin_edges=(),
-                keep_probs=(0.9,),
-                noise_keep_probs=(0.1,),
-                target_keep_rate=0.5,
-            ),
-        )
-        intensities = np.ones(4, dtype=np.float32)
-        fragment_types = np.array([98, 255, 121, 255], dtype=np.uint8)
-
-        drop_probs = transform._drop_probabilities(
-            intensities,
-            {"fragment_types": fragment_types},
-        )
-
-        np.testing.assert_allclose(drop_probs, np.array([0.1, 0.9, 0.1, 0.9]))
-
-    def test_annotation_aware_mask_requires_fragment_types(self):
-        transform = PeakMask(
-            mode="annotation_aware",
-            min_peaks=1,
-            empirical_config=EmpiricalPeakMaskConfig(
-                bin_edges=(),
-                keep_probs=(0.9,),
-                noise_keep_probs=(0.1,),
-                target_keep_rate=0.5,
-            ),
-        )
-
-        with pytest.raises(ValueError, match=r"requires peak_fields\['fragment_types'\]"):
-            transform._drop_probabilities(np.ones(4, dtype=np.float32), {})
 
 
 class TestIntensityNoise:
@@ -364,7 +274,7 @@ class TestComposePipeline:
         mzs, intensities = sample_spectrum
         pipeline = Compose(
             [
-                PeakMask(mode="uniform", prob=0.1, min_peaks=5),
+                PeakMask(prob=0.1, min_peaks=5),
                 IntensityNoise(sigma=0.1),
                 MzJitter(sigma_ppm=10.0),
                 L2Normalize(),
@@ -397,41 +307,6 @@ class TestAugmentationConfig:
         assert isinstance(result.transforms[0], PeakMask)
         assert isinstance(result.transforms[-1], L2Normalize)
 
-    def test_enabled_with_intensity_aware_peak_mask(self):
-        cfg = AugmentationConfig(
-            enabled=True,
-            peak_mask_mode="intensity_aware",
-            peak_mask_prob=None,
-            peak_mask_min_peaks=5,
-            peak_mask_intensity_bin_edges=(0.1,),
-            peak_mask_intensity_keep_probs=(0.5, 0.9),
-            peak_mask_target_keep_rate=0.8,
-        )
-        result = build_augmentation(cfg)
-        assert isinstance(result, Compose)
-        mask = result.transforms[0]
-        assert isinstance(mask, PeakMask)
-        assert mask.mode == "intensity_aware"
-
-    def test_enabled_with_annotation_aware_peak_mask(self):
-        cfg = AugmentationConfig(
-            enabled=True,
-            peak_mask_mode="annotation_aware",
-            peak_mask_prob=None,
-            peak_mask_min_peaks=5,
-            peak_mask_intensity_bin_edges=(0.1,),
-            peak_mask_intensity_keep_probs=(0.5, 0.9),
-            peak_mask_noise_keep_probs=(0.2, 0.7),
-            peak_mask_target_keep_rate=0.8,
-        )
-
-        result = build_augmentation(cfg)
-
-        assert isinstance(result, Compose)
-        mask = result.transforms[0]
-        assert isinstance(mask, PeakMask)
-        assert mask.mode == "annotation_aware"
-
     def test_noise_config(self):
         cfg = AugmentationConfig(
             enabled=True,
@@ -456,93 +331,6 @@ class TestAugmentationConfig:
         assert len(result.transforms) == 2
         assert isinstance(result.transforms[0], MzJitter)
         assert isinstance(result.transforms[-1], L2Normalize)
-
-    @pytest.mark.parametrize(
-        ("kwargs", "message"),
-        [
-            (
-                {"peak_mask_mode": "unknown"},
-                "Unsupported peak mask mode",
-            ),
-            (
-                {"peak_mask_mode": "intensity_aware", "peak_mask_prob": None},
-                "requires an empirical configuration",
-            ),
-            (
-                {
-                    "peak_mask_mode": "intensity_aware",
-                    "peak_mask_prob": None,
-                    "peak_mask_intensity_bin_edges": (0.2, 0.1),
-                    "peak_mask_intensity_keep_probs": (0.5, 0.6, 0.7),
-                    "peak_mask_target_keep_rate": 0.8,
-                },
-                "strictly increasing",
-            ),
-            (
-                {
-                    "peak_mask_mode": "intensity_aware",
-                    "peak_mask_prob": None,
-                    "peak_mask_intensity_bin_edges": (0.1,),
-                    "peak_mask_intensity_keep_probs": (0.5,),
-                    "peak_mask_target_keep_rate": 0.8,
-                },
-                "one more value",
-            ),
-            (
-                {
-                    "peak_mask_mode": "intensity_aware",
-                    "peak_mask_prob": None,
-                    "peak_mask_intensity_bin_edges": (0.1,),
-                    "peak_mask_intensity_keep_probs": (0.5, 1.1),
-                    "peak_mask_target_keep_rate": 0.8,
-                },
-                "must be in",
-            ),
-            (
-                {
-                    "peak_mask_mode": "intensity_aware",
-                    "peak_mask_prob": None,
-                    "peak_mask_intensity_bin_edges": (0.1,),
-                    "peak_mask_intensity_keep_probs": (0.5, 0.9),
-                },
-                "requires an empirical configuration",
-            ),
-            (
-                {
-                    "peak_mask_mode": "annotation_aware",
-                    "peak_mask_prob": None,
-                    "peak_mask_intensity_bin_edges": (0.1,),
-                    "peak_mask_intensity_keep_probs": (0.5, 0.9),
-                    "peak_mask_target_keep_rate": 0.8,
-                },
-                "requires noise keep probabilities",
-            ),
-        ],
-    )
-    def test_invalid_peak_mask_config_raises(self, kwargs, message):
-        with pytest.raises(ValueError, match=message):
-            AugmentationConfig(**kwargs)
-
-    def test_from_mapping_freezes_empirical_curves(self):
-        cfg = AugmentationConfig.from_mapping(
-            {
-                "enabled": True,
-                "peak_mask_mode": "intensity_aware",
-                "peak_mask_prob": None,
-                "peak_mask_min_peaks": 5,
-                "peak_mask_intensity_bin_edges": [0.1],
-                "peak_mask_intensity_keep_probs": [0.5, 0.9],
-                "peak_mask_noise_keep_probs": None,
-                "peak_mask_target_keep_rate": 0.8,
-                "intensity_noise_sigma": 0.0,
-                "mz_jitter_sigma_ppm": 0.0,
-                "precursor_mz_noise_sigma_ppm": 0.0,
-            }
-        )
-
-        assert cfg.peak_mask_intensity_bin_edges == (0.1,)
-        assert cfg.peak_mask_intensity_keep_probs == (0.5, 0.9)
-        assert build_augmentation(cfg).transforms[0] is cfg._peak_mask
 
     def test_invalid_prob_raises(self):
         with pytest.raises(ValueError, match="prob must be in"):
