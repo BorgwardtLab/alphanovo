@@ -23,6 +23,7 @@ import pandas as pd
 from bcr import il, locate_peptide, region_labels, region_spans
 from loguru import logger
 from plasma_bcr_data import (
+    DEFAULT_MATCH_MIN_LEN,
     DEFAULT_MIN_LEN,
     DEFAULT_SCORE_CUTOFF,
     RESULTS_DIR,
@@ -443,10 +444,26 @@ def load_bcr_supported_memberships(results_dir: Path = RESULTS_DIR) -> dict[str,
     return {"patterns": patterns, "set_sizes": set_sizes}
 
 
-def load_null(results_dir: Path = RESULTS_DIR) -> tuple[dict[str, list[int]], pd.DataFrame]:
-    """Load null draws and the summary table written by ``13_matching_null.py``."""
-    nd = pd.read_csv(results_dir / "13_matching_null" / "null_draws.tsv", sep="\t")
-    summ = pd.read_csv(results_dir / "13_matching_null" / "null_summary.tsv", sep="\t")
+def load_null(
+    results_dir: Path = RESULTS_DIR, match_min_len: int = DEFAULT_MATCH_MIN_LEN
+) -> tuple[dict[str, list[int]], pd.DataFrame]:
+    """Load null draws and the summary table written by ``13_matching_null.py``.
+
+    Parameters
+    ----------
+    results_dir : Path
+        Results tree holding the stage-13 output directory.
+    match_min_len : int
+        Peptide-length floor the nulls were run at; selects ``13_matching_null_len<n>``.
+
+    Returns
+    -------
+    tuple[dict[str, list[int]], pd.DataFrame]
+        Per-null-type draw counts and the summary table.
+    """
+    null_dir = results_dir / f"13_matching_null_len{match_min_len}"
+    nd = pd.read_csv(null_dir / "null_draws.tsv", sep="\t")
+    summ = pd.read_csv(null_dir / "null_summary.tsv", sep="\t")
     draws = {k: g["count"].tolist() for k, g in nd.groupby("null_type")}
     return draws, summ
 

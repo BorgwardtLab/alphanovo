@@ -26,7 +26,9 @@ Pipeline
 
 from __future__ import annotations
 
+import json
 from pathlib import Path
+from typing import Annotated
 
 import numpy as np
 import pandas as pd
@@ -42,15 +44,21 @@ from plasma_bcr_data import (
     load_candidates,
 )
 
+from alphanovo.utils.mass_equivalent import build_swap_table
+
 MATCHING_MARKER = "\n## BCR-seq matching results"
 
 app = typer.Typer(add_completion=False)
 
 
-def append_matching_report(repertoire_meta: list[dict], sumdf: pd.DataFrame, spec: pd.DataFrame) -> None:
+def append_matching_report(
+    repertoire_meta: list[dict], sumdf: pd.DataFrame, spec: pd.DataFrame, *, mass_equiv: bool
+) -> None:
     """Append (or refresh) the BCR-seq matching section of REPORT.md (I/L-collapsed counts)."""
     md = [
         "\n## BCR-seq matching results\n",
+        f"Matching relation: **{'mass_equivalent' if mass_equiv else 'exact'}** substring matching (I/L-collapsed; "
+        "see `matching_relation.json` in this stage's output directory).\n",
         "18 BCR-seq libraries (S1-S18) <-> individuals Ind1-Ind18.\n",
         "\n### Repertoire summary (productive Ig records per individual)\n",
         "| Ind | productive | unique V | loci breakdown |\n|---:|---:|---:|---|\n",
@@ -79,28 +87,47 @@ def append_matching_report(repertoire_meta: list[dict], sumdf: pd.DataFrame, spe
     rep_path.write_text(text + "".join(md), encoding="utf-8")
 
 
-def collect_records(pool: pc.Pool, specific_il: set[str], orig_by_il: dict[str, set[str]], ind: int) -> list[dict]:
-    """Scan the owner pool for the individual-specific peptides and map hits to records."""
+def collect_records(
+    pool: pc.Pool,
+    specific_il: set[str],
+    orig_by_il: dict[str, set[str]],
+    ind: int,
+    *,
+    mass_equiv: bool = False,
+    swap_table: list[tuple[str, str]] | None = None,
+) -> list[dict]:
+    """Scan the owner pool for the individual-specific peptides and map hits to records.
+
+    Under ``mass_equiv``, a peptide can be individual-specific through a mass-equivalent
+    variant rather than its own literal spelling (the membership pass found it that way),
+    so the automaton searches the same expanded variant set via :func:`pc.build_search_index`
+    -- every individual-specific peptide gets a record, not just the ones present verbatim.
+    ``matched_spelling`` records the actual string the repertoire contained, which can differ
+    from ``peptide_il`` under mass equivalence.
+    """
     if not specific_il:
         return []
     meta = pool.load_meta()
+    automaton, variant_index = pc.build_search_index(specific_il, mass_equiv=mass_equiv, swap_table=swap_table)
     rows: list[dict] = []
-    for end_idx, (pep_il, plen) in pc.build_automaton(specific_il).iter(pool.il_seq):
+    for end_idx, (matched_il, plen) in automaton.iter(pool.il_seq):
         j = int(np.searchsorted(pool.starts, end_idx - plen + 1, side="right") - 1)
         rec = meta.iloc[j]
-        for orig in orig_by_il.get(pep_il, {pep_il}):
-            rows.append(
-                {
-                    "individual": ind,
-                    "peptide": orig,
-                    "peptide_il": pep_il,
-                    "sequence_id": rec["sequence_id"],
-                    "locus": rec["locus"],
-                    "v_call": rec["v_call"],
-                    "j_call": rec["j_call"],
-                    "cdr3_aa": rec["cdr3_aa"],
-                }
-            )
+        for pep_il in variant_index[matched_il]:
+            for orig in orig_by_il.get(pep_il, {pep_il}):
+                rows.append(
+                    {
+                        "individual": ind,
+                        "peptide": orig,
+                        "peptide_il": pep_il,
+                        "matched_spelling": matched_il,
+                        "sequence_id": rec["sequence_id"],
+                        "locus": rec["locus"],
+                        "v_call": rec["v_call"],
+                        "j_call": rec["j_call"],
+                        "cdr3_aa": rec["cdr3_aa"],
+                    }
+                )
     return rows
 
 
@@ -114,6 +141,14 @@ def main(
         "--dia-confirmed-root",
         help="dia_search cohort whose peptide_confirmations.tsv gates candidates on 1% DIA FDR.",
     ),
+    mass_equiv: Annotated[  # noqa: FBT002
+        bool,
+        typer.Option(
+            "--mass-equiv/--exact",
+            help="Match peptides to repertoires through mass-equivalent substitutions (project default); "
+            "--exact restricts matching to literal identity as a comparison.",
+        ),
+    ] = True,
 ) -> None:
     """Find self and cross-individual BCR matches and the individual-specific set."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -144,8 +179,18 @@ def main(
         logger.info(f"  Ind{ind:02d}: productive={pool.n_records:,}  AA chars={len(pool.il_seq):,}")
     pd.DataFrame(repertoire_meta).to_csv(out_dir / "repertoire_summary.tsv", sep="\t", index=False)
 
-    automaton = pc.build_automaton(owners.keys())
-    hits = pc.membership(automaton, [pools[ind].il_seq for ind in range(1, N_INDIVIDUALS + 1)])
+    swap_table = build_swap_table() if mass_equiv else None
+    if mass_equiv:
+        automaton, variant_index = pc.build_search_index(owners.keys(), mass_equiv=True, swap_table=swap_table)
+        hits = pc.membership(
+            automaton, [pools[ind].il_seq for ind in range(1, N_INDIVIDUALS + 1)], variant_index=variant_index
+        )
+    else:
+        automaton = pc.build_automaton(owners.keys())
+        hits = pc.membership(automaton, [pools[ind].il_seq for ind in range(1, N_INDIVIDUALS + 1)])
+    (out_dir / "matching_relation.json").write_text(
+        json.dumps({"matching": "mass_equivalent" if mass_equiv else "exact"}, indent=2) + "\n"
+    )
 
     summ_rows = []
     specific_by_ind: dict[int, set[str]] = {}
@@ -175,7 +220,9 @@ def main(
 
     own_rows = []
     for ind, spec_il in specific_by_ind.items():
-        own_rows.extend(collect_records(pools[ind], spec_il, orig_by_ind_il[ind], ind))
+        own_rows.extend(
+            collect_records(pools[ind], spec_il, orig_by_ind_il[ind], ind, mass_equiv=mass_equiv, swap_table=swap_table)
+        )
     own_df = pd.DataFrame(own_rows).drop_duplicates(["individual", "peptide", "sequence_id"])
     own_df.to_csv(out_dir / "peptide_matches.tsv", sep="\t", index=False)
 
@@ -185,7 +232,7 @@ def main(
         f"Individual-specific BCR hits: {spec['peptide_il'].nunique():,} unique (I/L-collapsed); "
         f"{len(spec):,} (ind, peptide) observations"
     )
-    append_matching_report(repertoire_meta, sumdf, spec)
+    append_matching_report(repertoire_meta, sumdf, spec, mass_equiv=mass_equiv)
 
 
 if __name__ == "__main__":

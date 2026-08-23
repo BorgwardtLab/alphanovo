@@ -15,7 +15,7 @@ import matplotlib.pyplot as plt
 import panels
 import typer
 from loguru import logger
-from plasma_bcr_data import FIGURES_DIR, RESULTS_DIR
+from plasma_bcr_data import DEFAULT_MATCH_MIN_LEN, FIGURES_DIR, RESULTS_DIR
 
 app = typer.Typer(add_completion=False)
 
@@ -27,7 +27,13 @@ def main(
     rarefaction_results_dir: Path | None = typer.Option(
         None,
         "--rarefaction-results-dir",
-        help="Results directory containing 12_depth_rarefaction; default uses sibling results_fulldepth when present.",
+        help="Results directory containing 12_depth_rarefaction; defaults to --results-dir so the rarefaction "
+        "curve always comes from the same population as the other panels.",
+    ),
+    match_min_len: int = typer.Option(
+        DEFAULT_MATCH_MIN_LEN,
+        "--match-min-len",
+        help="Peptide-length floor stage 13 ran at; selects the 13_matching_null_len<n> directory.",
     ),
     formats: str = typer.Option("png,pdf,svg", "--formats", help="Comma-separated output formats (e.g. png,pdf,svg)"),
     only: str = typer.Option(
@@ -53,7 +59,7 @@ def main(
 
     if "null" in wanted:
         try:
-            draws, summ = panels.load_null(results_dir)
+            draws, summ = panels.load_null(results_dir, match_min_len)
             fig, ax = plt.subplots(figsize=(4.55, 1.55))
             panels.draw_null(ax, draws, summ)
             panels.scale_figure_text(fig)
@@ -64,20 +70,20 @@ def main(
 
     if "rarefaction" in wanted:
         if rarefaction_results_dir is None:
-            sibling_full_depth = results_dir.parent / "results_fulldepth"
-            rarefaction_results_dir = (
-                sibling_full_depth if (sibling_full_depth / "12_depth_rarefaction").exists() else results_dir
+            rarefaction_results_dir = results_dir
+        rarefaction_table = rarefaction_results_dir / "12_depth_rarefaction" / "rarefaction_by_depth.tsv"
+        if not rarefaction_table.exists():
+            raise FileNotFoundError(
+                f"missing {rarefaction_table}; run 12_depth_rarefaction.py against {rarefaction_results_dir} "
+                "or point --rarefaction-results-dir at a tree that has it"
             )
         logger.info(f"Using rarefaction results from {rarefaction_results_dir}")
-        try:
-            rare = panels.load_rarefaction(rarefaction_results_dir)
-            fig, ax = plt.subplots(figsize=(4.6, 2.35))
-            panels.draw_rarefaction(ax, rare)
-            panels.scale_figure_text(fig)
-            fig.tight_layout(pad=0.02)
-            save(fig, "supp_rarefaction")
-        except FileNotFoundError as e:
-            logger.warning(f"Skipping rarefaction figure: {e}. Run 12_depth_rarefaction.py first.")
+        rare = panels.load_rarefaction(rarefaction_results_dir)
+        fig, ax = plt.subplots(figsize=(4.6, 2.35))
+        panels.draw_rarefaction(ax, rare)
+        panels.scale_figure_text(fig)
+        fig.tight_layout(pad=0.02)
+        save(fig, "supp_rarefaction")
 
     if "upset" in wanted:
         try:

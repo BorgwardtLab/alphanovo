@@ -24,13 +24,22 @@ RESULTS_PREFIX = config["results_prefix"]
 SOURCE_DIR = config["source_dir"]
 POOL_DIR = config["pool_dir"]
 IGBLAST_DIR = config["igblast_dir"]
+DIA_CONFIRMED_ROOT = config["dia_confirmed_root"]
+MASS_EQUIV = config["mass_equiv"]
 PIXI_BIN = os.path.join(REPO_ROOT, config["pixi_bin"])
 VARIANTS = config["variants"]
 P = config["params"]
 
+# The matching relation is part of the population's identity, so it is part of the results
+# dir name: a mass-equiv run must never land in the exact run's directories.
+RESULTS_SUFFIX = "_mass_equiv" if MASS_EQUIV else ""
+MATCH_FLAG = "--mass-equiv" if MASS_EQUIV else "--exact"
+DIA_GATE = "--dia-confirmed-root " + DIA_CONFIRMED_ROOT
+NULL_DIR = "13_matching_null_len" + str(P["match_min_len"])
+
 # Per-variant results dir (wildcard form for rule input/output) and the shared,
 # pre-existing pool artifacts (declared as inputs so a missing pool fails loudly).
-RD = OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_{variant}"
+RD = OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_{variant}" + RESULTS_SUFFIX
 POOLS = [POOL_DIR + "/pool_S%02d.seq.npy" % i for i in range(1, 19)]
 
 PANELS = [
@@ -51,7 +60,7 @@ wildcard_constraints:
 
 def rd_of(wildcards):
     """Concrete results dir for one variant."""
-    return OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_" + wildcards.variant
+    return OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_" + wildcards.variant + RESULTS_SUFFIX
 
 
 def env_prefix(rd):
@@ -81,7 +90,7 @@ def predictions(wildcards):
 rule all:
     input:
         [
-            OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_" + v + "/figures/" + p + ".png"
+            OUTPUT_ROOT + "/" + RESULTS_PREFIX + "_" + v + RESULTS_SUFFIX + "/figures/" + p + ".png"
             for v in VARIANTS
             for p in PANELS
         ],
@@ -165,7 +174,8 @@ rule match:
     shell:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/05_match_peptides_to_bcr.py "
-        "--score-cutoff " + str(P["score_cutoff"]) + " --min-len " + str(P["min_len"])
+        "--score-cutoff " + str(P["score_cutoff"]) + " --min-len " + str(P["min_len"]) + " "
+        + DIA_GATE + " " + MATCH_FLAG
 
 
 rule blast:
@@ -243,7 +253,8 @@ rule rarefaction:
         runtime=240,
     shell:
         "cd " + REPO_ROOT + " && {params.env} "
-        "uv run python experiments/plasma/bcr/12_depth_rarefaction.py --depths '" + P["depths"] + "'"
+        "uv run python experiments/plasma/bcr/12_depth_rarefaction.py --depths '" + P["depths"] + "' "
+        "--min-len " + str(P["match_min_len"]) + " " + DIA_GATE + " " + MATCH_FLAG
 
 
 rule nulls:
@@ -251,7 +262,7 @@ rule nulls:
         RD + "/peptides_classified.parquet",
         POOLS,
     output:
-        RD + "/13_matching_null/null_summary.tsv",
+        RD + "/" + NULL_DIR + "/null_summary.tsv",
     params:
         env=env_of,
         rd=rd_of,
@@ -262,7 +273,8 @@ rule nulls:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/13_matching_null.py "
         "--n-shuffles " + str(P["n_shuffles"]) + " --workers {resources.cpus_per_task} "
-        "--out-dir {params.rd}/13_matching_null"
+        "--min-len " + str(P["match_min_len"]) + " " + DIA_GATE + " " + MATCH_FLAG + " "
+        "--out-dir {params.rd}/" + NULL_DIR
 
 
 rule main_figure:
@@ -294,7 +306,7 @@ rule main_figure:
 
 rule supplement:
     input:
-        RD + "/13_matching_null/null_summary.tsv",
+        RD + "/" + NULL_DIR + "/null_summary.tsv",
         RD + "/12_depth_rarefaction/rarefaction_by_depth.tsv",
         RD + "/05_bcr_matches/peptide_matches.tsv",
     output:
@@ -310,4 +322,5 @@ rule supplement:
     shell:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/15_supplement.py "
-        "--results-dir {params.rd} --figures-dir {params.rd}/figures --rarefaction-results-dir {params.rd}"
+        "--results-dir {params.rd} --figures-dir {params.rd}/figures --rarefaction-results-dir {params.rd} "
+        "--match-min-len " + str(P["match_min_len"])

@@ -1,9 +1,10 @@
 """Empirical null for the BCR matching / individual-specificity step (caveat 3).
 
 The matching step calls a candidate peptide *individual-specific* when it is an
-exact I/L-collapsed substring of the owner's repertoire pool and absent from the
-other 17 pools. This bounds the chance rate of that outcome with two nulls, each
-re-running the exact same matching:
+I/L-collapsed substring of the owner's repertoire pool -- by default up to
+mass-equivalent residue substitutions, ``--exact`` for literal identity -- and absent
+from the other 17 pools. This bounds the chance rate of that outcome with two nulls,
+each re-running the same matching relation:
 
 - ``decoy``      shuffle each candidate peptide's residues (preserve length + AA
                  composition) and match the decoys against the real repertoires.
@@ -21,8 +22,8 @@ Run against a deep IgBLAST output by pointing the loaders at it::
 
 Outputs
 -------
-results/13_matching_null/null_summary.tsv   observed + null stats per null type
-results/13_matching_null/null_draws.tsv      every per-shuffle count
+results/13_matching_null_len<min_len>/null_summary.tsv   observed + null stats per null type
+results/13_matching_null_len<min_len>/null_draws.tsv     every per-shuffle count
 results/figures/matching_null.png            null distributions vs observed
 """
 
@@ -32,6 +33,7 @@ import multiprocessing as mp
 import time
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
+from typing import Annotated
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -49,6 +51,8 @@ from plasma_bcr_data import (
     load_candidates,
 )
 
+from alphanovo.utils.mass_equivalent import build_swap_table
+
 app = typer.Typer(add_completion=False)
 SEP = ord("*")
 
@@ -64,7 +68,13 @@ def _decoy_draw(seed: int) -> int:
         chars = list(pep)
         rng.shuffle(chars)
         owners.setdefault(il("".join(chars)), set()).add(ind)
-    hits = pc.membership(pc.build_automaton(owners.keys()), _G["real_seqs"])
+    if _G.get("mass_equiv", False):
+        automaton, variant_index = pc.build_search_index(
+            owners.keys(), mass_equiv=True, swap_table=_G.get("swap_table")
+        )
+        hits = pc.membership(automaton, _G["real_seqs"], variant_index=variant_index)
+    else:
+        hits = pc.membership(pc.build_automaton(owners.keys()), _G["real_seqs"])
     return pc.specific_total(owners, hits)
 
 
@@ -77,6 +87,7 @@ def _repertoire_draw(seed: int) -> int:
     """
     rng = np.random.default_rng(seed)
     automaton = _G["automaton_real"]
+    variant_index = _G.get("variant_index_real")
     hits: dict[str, set[int]] = {}
     for ind, (arr, nonsep_idx) in enumerate(_G["pool_arrays"], start=1):
         a = arr.copy()
@@ -85,7 +96,8 @@ def _repertoire_draw(seed: int) -> int:
         a[nonsep_idx] = vals
         seq = a.tobytes().decode("ascii")
         for _end, (pep, _plen) in automaton.iter(seq):
-            hits.setdefault(pep, set()).add(ind)
+            for orig in variant_index[pep] if variant_index is not None else (pep,):
+                hits.setdefault(orig, set()).add(ind)
         del a, seq
     return pc.specific_total(_G["owners_real"], hits)
 
@@ -119,14 +131,25 @@ def main(
     seed_base: int = typer.Option(12345, "--seed-base", help="Base RNG seed"),
     workers: int = typer.Option(1, "--workers", help="Parallel worker processes"),
     nulls: str = typer.Option("decoy,repertoire", "--nulls", help="Comma list: decoy, repertoire"),
-    out_dir: Path = typer.Option(RESULTS_DIR / "13_matching_null", "--out-dir", help="Output directory"),
+    out_dir: Path = typer.Option(
+        None, "--out-dir", help="Output directory (default: <results>/13_matching_null_len<min-len>)"
+    ),
     dia_confirmed_root: Path = typer.Option(
         None,
         "--dia-confirmed-root",
         help="dia_search cohort whose peptide_confirmations.tsv gates candidates on 1% DIA FDR.",
     ),
+    mass_equiv: Annotated[  # noqa: FBT002
+        bool,
+        typer.Option(
+            "--mass-equiv/--exact",
+            help="Match peptides to repertoires through mass-equivalent substitutions (project default); "
+            "--exact restricts matching to literal identity as a comparison.",
+        ),
+    ] = True,
 ) -> None:
     """Compute empirical nulls for the individual-specific matching step."""
+    out_dir = out_dir or RESULTS_DIR / f"13_matching_null_len{min_len}"
     out_dir.mkdir(parents=True, exist_ok=True)
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     kinds = [k.strip() for k in nulls.split(",") if k.strip()]
@@ -140,14 +163,27 @@ def main(
 
     logger.info("Loading repertoire pools ...")
     real_seqs = [pc.get_pool(ind).il_seq for ind in range(1, N_INDIVIDUALS + 1)]
-    automaton_real = pc.build_automaton(owners_real.keys())
-    observed = pc.specific_total(owners_real, pc.membership(automaton_real, real_seqs))
+    variant_index_real: dict[str, set[str]] | None = None
+    swap_table = build_swap_table() if mass_equiv else None
+    if mass_equiv:
+        automaton_real, variant_index_real = pc.build_search_index(
+            owners_real.keys(), mass_equiv=True, swap_table=swap_table
+        )
+        observed = pc.specific_total(
+            owners_real, pc.membership(automaton_real, real_seqs, variant_index=variant_index_real)
+        )
+    else:
+        automaton_real = pc.build_automaton(owners_real.keys())
+        observed = pc.specific_total(owners_real, pc.membership(automaton_real, real_seqs))
     logger.info(f"Observed individual-specific (ind, peptide) pairs: {observed}")
 
     _G["cand_pairs"] = cand_pairs
     _G["real_seqs"] = real_seqs
     _G["owners_real"] = owners_real
     _G["automaton_real"] = automaton_real
+    _G["mass_equiv"] = mass_equiv
+    _G["swap_table"] = swap_table
+    _G["variant_index_real"] = variant_index_real
     if "repertoire" in kinds:
         _G["pool_arrays"] = [
             (arr := np.frombuffer(seq.encode("ascii"), dtype=np.uint8).copy(), np.flatnonzero(arr != SEP))

@@ -38,10 +38,15 @@ OUTPUT_DIR = Path(
         "PLASMA_BCR_OUTPUT", "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr"
     )
 )
-# Results root, overridable independently of OUTPUT_DIR so a re-run at a different
-# IgBLAST depth can write to its own results dir without clobbering the canonical
-# 50k outputs (set PLASMA_BCR_RESULTS_DIR alongside PLASMA_BCR_IGBLAST_DIR).
-RESULTS_DIR = Path(os.environ.get("PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / "results")))
+# Results root: the canonical population (full-depth repertoires, 1% DIA-confirmed candidates,
+# mass-equivalent matching). A bare stage run writes that tree; a re-run on another population
+# must say so out loud via PLASMA_BCR_RESULTS_DIR (alongside PLASMA_BCR_IGBLAST_DIR when the
+# repertoire depth differs), so nothing lands silently in a superseded tree.
+RESULTS_DIR = Path(
+    os.environ.get(
+        "PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / "results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv")
+    )
+)
 FIGURES_DIR = RESULTS_DIR / "figures"
 BCR_MATCH_DIR = RESULTS_DIR / "05_bcr_matches"
 BLAST_DIR = RESULTS_DIR / "06_blast"
@@ -53,6 +58,17 @@ GERMLINE_DIR = OUTPUT_DIR / "igblast_germline"
 N_INDIVIDUALS = 18
 DEFAULT_SCORE_CUTOFF = 0.9
 DEFAULT_MIN_LEN = 7
+# The finalized DIA cohort whose 1%-FDR identifications gate the candidate population, with
+# mass-equivalent matching, so every artifact of the panel describes one population.
+# Same root as panels/plasma_panel_data.DEFAULT_DATA_ROOT: the flat bcr scripts cannot import
+# the panels package and it cannot import them, so the two literals must be moved together.
+DEFAULT_DIA_CONFIRMED_ROOT = Path(
+    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv"
+)
+# Matching floor for the null/rarefaction stages (12/13). The composition-preserving
+# repertoire null degenerates on shorter peptides (empirical FDR ~0.80 at 7 AA, 0.68 at
+# 8 AA, ~0.31 at 9 AA), so donor-specific counts below 9 AA are not quotable.
+DEFAULT_MATCH_MIN_LEN = 9
 
 # Shared, versioned local BLAST databases (see download_nr_blastdb.sbatch and the
 # human/cRAP build). Invalidation BLAST runs against human + cRAP contaminants; a

@@ -27,6 +27,7 @@ from __future__ import annotations
 
 from collections import defaultdict
 from pathlib import Path
+from typing import Annotated
 
 import matplotlib.pyplot as plt
 import pandas as pd
@@ -58,6 +59,14 @@ def main(
         "--dia-confirmed-root",
         help="dia_search cohort whose peptide_confirmations.tsv gates candidates on 1% DIA FDR.",
     ),
+    mass_equiv: Annotated[  # noqa: FBT002
+        bool,
+        typer.Option(
+            "--mass-equiv/--exact",
+            help="Match peptides to repertoires through mass-equivalent substitutions (project default); "
+            "--exact restricts matching to literal identity as a comparison.",
+        ),
+    ] = True,
 ) -> None:
     """Rarefy repertoires over a depth grid and track the individual-specific count."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -70,7 +79,11 @@ def main(
         owners[p_il].add(int(ind))
     logger.info(f"Candidates: {len(cand):,} rows | {cand['peptide_il'].nunique():,} distinct I/L peptides")
 
-    automaton = pc.build_automaton(owners.keys())
+    variant_index: dict[str, set[str]] | None = None
+    if mass_equiv:
+        automaton, variant_index = pc.build_search_index(owners.keys(), mass_equiv=True)
+    else:
+        automaton = pc.build_automaton(owners.keys())
 
     # hits[d][peptide_il] = set of individuals whose first-d-record pool contains it.
     hits: dict[int, dict[str, set[int]]] = {d: defaultdict(set) for d in depth_grid}
@@ -82,7 +95,8 @@ def main(
         for d in depth_grid:
             realized[d].append(min(d, pool.n_records))
             for _end, (pep, _plen) in automaton.iter(pool.prefix_seq(d)):
-                hits[d][pep].add(ind)
+                for orig in variant_index[pep] if variant_index is not None else (pep,):
+                    hits[d][orig].add(ind)
 
     by_ind_rows: list[dict] = []
     by_depth_rows: list[dict] = []

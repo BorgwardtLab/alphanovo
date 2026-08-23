@@ -4,7 +4,12 @@
 
 repo_root: /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
 output_root: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
-results_prefix: results_fulldepth
+results_prefix: results_dia_confirmed
+
+# 1% DIA-FDR gate on the candidate (donor, peptide) pairs and mass-equivalent matching:
+# together these define the canonical population every figure and number is quoted from.
+dia_confirmed_root: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv
+mass_equiv: true
 
 source_dir: /fs/pool/pool-mann-projects/Johannes/Plasma_BCR
 pool_dir: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/pools_fulldepth
@@ -19,7 +24,15 @@ variants:
 
 params:
   score_cutoff: 0.9
+  # Three peptide-length floors, one per stage group:
+  #   min_len       candidate table (01-03, 05) -- the funnel's first bar
+  #   match_min_len nulls and rarefaction (12, 13) -- 9 is required, not cosmetic: the
+  #                 composition-preserving repertoire null degenerates below it (empirical
+  #                 FDR ~0.80 at 7 AA, 0.68 at 8 AA, ~0.31 at 9 AA), so nulls run at 7
+  #                 produce a number nobody can quote
+  #   blast_min_len cRAP contaminant screen (06)
   min_len: 7
+  match_min_len: 9
   blast_min_len: 9
   n_shuffles: 200
   depths: "2000,5000,10000,20000,34000,50000,100000,200000,500000,1000000,2000000,3000000,5000000"
