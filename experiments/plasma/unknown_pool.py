@@ -57,7 +57,7 @@ from alphabase.constants.modification import MOD_DF
 from loguru import logger
 
 from alphanovo.utils.mass_equivalent import AA_MASS, build_swap_table, generate_variants
-from alphanovo.utils.near_match import ProteinText, build_protein_text, longest_run, nearest
+from alphanovo.utils.near_match import SEED_CAP, ProteinText, build_protein_text, longest_run, nearest
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 app = typer.Typer(add_completion=False)
@@ -364,13 +364,15 @@ def exact_presence(text: str, automaton: ahocorasick.Automaton, index: dict[str,
     return found
 
 
+_WORKER_TEXT: ProteinText | None = None
+
+
 def run_ladder(
     text: ProteinText,
     peptides: list[str],
     variants: list[list[str]] | None = None,
     *,
-    max_mismatch: int = MAX_MISMATCH,
-    seed_cap: int | None = None,
+    seed_cap: int = SEED_CAP,
 ) -> Ladder:
     """Return the distance and longest exact run of every peptide against one database.
 
@@ -383,7 +385,7 @@ def run_ladder(
     """
     bounds = _chunk(len(peptides), workers=_worker_count())
     if len(bounds) == 1:
-        return _scan(peptides, variants, text, max_mismatch, seed_cap)
+        return _scan(peptides, variants, text, seed_cap)
     global _WORKER_TEXT  # noqa: PLW0603
     _WORKER_TEXT = text
     try:
@@ -392,12 +394,7 @@ def run_ladder(
                 pool.map(
                     _scan_chunk,
                     [
-                        (
-                            peptides[first:last],
-                            None if variants is None else variants[first:last],
-                            max_mismatch,
-                            seed_cap,
-                        )
+                        (peptides[first:last], None if variants is None else variants[first:last], seed_cap)
                         for first, last in bounds
                     ],
                 )
@@ -411,9 +408,6 @@ def run_ladder(
         sites=[value for part in parts for value in part.sites],
         reference_residues=[value for part in parts for value in part.reference_residues],
     )
-
-
-_WORKER_TEXT: ProteinText | None = None
 
 
 def _worker_count() -> int:
@@ -431,20 +425,14 @@ def _chunk(count: int, *, workers: int) -> list[tuple[int, int]]:
     return [(start, min(start + size, count)) for start in range(0, count, size)]
 
 
-def _scan_chunk(args: tuple[list[str], list[list[str]] | None, int, int | None]) -> Ladder:
+def _scan_chunk(args: tuple[list[str], list[list[str]] | None, int]) -> Ladder:
     """Scan one chunk in a forked worker against the inherited protein text."""
-    peptides, variants, max_mismatch, seed_cap = args
+    peptides, variants, seed_cap = args
     assert _WORKER_TEXT is not None, "worker did not inherit the protein text"
-    return _scan(peptides, variants, _WORKER_TEXT, max_mismatch, seed_cap)
+    return _scan(peptides, variants, _WORKER_TEXT, seed_cap)
 
 
-def _scan(
-    peptides: list[str],
-    variants: list[list[str]] | None,
-    text: ProteinText,
-    max_mismatch: int,
-    seed_cap: int | None,
-) -> Ladder:
+def _scan(peptides: list[str], variants: list[list[str]] | None, text: ProteinText, seed_cap: int) -> Ladder:
     """Return the measurement of one contiguous block of peptides."""
     count = len(peptides)
     mismatches = np.full(count, -1, dtype=np.int8)
@@ -452,16 +440,15 @@ def _scan(
     entries = [""] * count
     sites = [-1] * count
     residues = [""] * count
-    kwargs = {"seed_cap": seed_cap} if seed_cap is not None else {}
     for index, peptide in enumerate(peptides):
         queries = [peptide] if variants is None else [peptide, *variants[index]]
         best = -1
         for position, query in enumerate(queries):
-            run = longest_run(text, query, **kwargs)
+            run = longest_run(text, query, seed_cap=seed_cap)
             if run.length > longest[index]:
                 longest[index] = run.length
                 entries[index] = run.entry
-            hit = nearest(text, query, max_mismatch=max_mismatch, **kwargs)
+            hit = nearest(text, query, max_mismatch=MAX_MISMATCH, seed_cap=seed_cap)
             if hit is None:
                 continue
             if best < 0 or hit.mismatches < best:
@@ -570,25 +557,6 @@ def repertoire_ladder(
     }
 
 
-def longest_run_across_sources(frame: pd.DataFrame) -> pd.Series:
-    """Longest contiguous exact run against any searched source, per peptide.
-
-    Parameters
-    ----------
-    frame : pandas.DataFrame
-        Ladder table carrying one ``*_longest_run`` column per searched source.
-
-    Returns
-    -------
-    pandas.Series
-        Row-wise maximum run length.
-    """
-    columns = [column for column in frame.columns if column.endswith("_longest_run")]
-    if not columns:
-        raise ValueError("ladder table carries no longest-run columns")
-    return frame[columns].max(axis=1)
-
-
 def reduce_sources(frame: pd.DataFrame) -> pd.DataFrame:
     """Reduce the per-source measurements to one presence, one distance and one run per peptide."""
     exact_columns = [column for column in frame.columns if column.endswith("_exact")]
@@ -609,7 +577,9 @@ def reduce_sources(frame: pd.DataFrame) -> pd.DataFrame:
     frame["distance"] = np.where(exact != EXACT_NONE, 0, np.where(distances > MAX_MISMATCH, -1, distances)).astype(
         np.int8
     )
-    frame["longest_run"] = longest_run_across_sources(frame).astype(np.int16)
+    run_columns = [column for column in frame.columns if column.endswith("_longest_run")]
+    assert run_columns, "ladder table carries no longest-run columns"
+    frame["longest_run"] = frame[run_columns].max(axis=1).astype(np.int16)
     return frame
 
 
@@ -847,8 +817,7 @@ def summarise_cmd(
     Every measurement the categories and the residue read -- presence, distance, longest run -- is
     already stored per peptide, so moving ``ANCHOR_RUN_MIN`` only requires replaying
     :func:`residue_mask`. The scan itself takes an allocation and a quarter of an hour; this takes a
-    second, which is what makes a threshold reviewable rather than frozen. Provenance already in the
-    file is preserved: only the derived fields and the threshold that produced them are replaced.
+    second, which is what makes a threshold reviewable rather than frozen.
     """
     observed = pd.read_parquet(in_dir / "unknown_ladder.parquet")
     decoy = pd.read_parquet(in_dir / "unknown_ladder_decoy.parquet")

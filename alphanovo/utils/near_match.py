@@ -104,17 +104,7 @@ class NearMatch:
 
 
 def encode(sequence: str) -> np.ndarray:
-    """Return the residue codes of one sequence.
-
-    Parameters
-    ----------
-    sequence : str
-        Peptide or protein sequence. Case and I/L are normalized first.
-
-    Returns
-    -------
-    numpy.ndarray
-        ``uint8`` codes, :data:`SENTINEL` for anything outside :data:`ALPHABET`.
+    """Return the residue codes of one sequence, :data:`SENTINEL` outside :data:`ALPHABET`.
 
     Example
     -------
@@ -126,34 +116,20 @@ def encode(sequence: str) -> np.ndarray:
     return _CODES[np.frombuffer(normalized.encode("latin-1"), dtype=np.uint8)]
 
 
-def _seed_codes(codes: np.ndarray, seed_length: int) -> np.ndarray:
-    """Return the rolling seed code at every start position."""
-    span = codes.size - seed_length + 1
+def _seed_codes(codes: np.ndarray) -> np.ndarray:
+    """Return the rolling ``SEED_LENGTH``-mer code at every start position."""
+    span = codes.size - SEED_LENGTH + 1
     assert span > 0, codes.size
     wide = codes.astype(np.uint64)
     out = np.zeros(span, dtype=np.uint64)
-    for offset in range(seed_length):
+    for offset in range(SEED_LENGTH):
         out <<= np.uint64(CODE_BITS)
         out |= wide[offset : span + offset]
     return out
 
 
-def build_protein_text(
-    entries: Mapping[str, str] | Iterable[tuple[str, str]], *, seed_length: int = SEED_LENGTH
-) -> ProteinText:
+def build_protein_text(entries: Mapping[str, str] | Iterable[tuple[str, str]]) -> ProteinText:
     """Concatenate and index protein entries for near-match search.
-
-    Parameters
-    ----------
-    entries : mapping of str to str, or iterable of (str, str)
-        Identifier and sequence of each protein.
-    seed_length : int
-        Exact-agreement window a query needs to be searched at a position.
-
-    Returns
-    -------
-    ProteinText
-        The concatenated text and its sorted seed index.
 
     Example
     -------
@@ -175,60 +151,33 @@ def build_protein_text(
         blocks.append(separator)
         cursor += block.size + 1
     codes = np.concatenate(blocks)
-    seeds = _seed_codes(codes, seed_length)
+    seeds = _seed_codes(codes)
     order = np.argsort(seeds, kind="stable")
     return ProteinText(codes, names, starts, seeds[order], order.astype(np.int64))
 
 
-def _candidate_offsets(
-    text: ProteinText, query: np.ndarray, *, seed_length: int, seed_cap: int
-) -> tuple[set[int], bool]:
-    """Return text offsets worth aligning the query against, and whether a seed was capped."""
+def _candidate_offsets(text: ProteinText, query: np.ndarray, *, seed_cap: int) -> set[int]:
+    """Return the text offsets worth aligning the query against."""
     offsets: set[int] = set()
-    capped = False
     last = text.codes.size - query.size
-    for start in range(query.size - seed_length + 1):
-        code = _pack(query, start, seed_length)
+    for start in range(query.size - SEED_LENGTH + 1):
+        code = _pack(query, start, SEED_LENGTH)
         low, high = np.searchsorted(text.seeds, [code, code + np.uint64(1)])
         if high - low > seed_cap:
-            capped = True
             continue
         for position in text.seed_positions[low:high]:
             offset = int(position) - start
             if 0 <= offset <= last:
                 offsets.add(offset)
-    return offsets, capped
+    return offsets
 
 
-def nearest(
-    text: ProteinText,
-    peptide: str,
-    *,
-    max_mismatch: int,
-    seed_length: int = SEED_LENGTH,
-    seed_cap: int = SEED_CAP,
-) -> NearMatch | None:
-    """Return the closest equal-length text window within ``max_mismatch``.
+def nearest(text: ProteinText, peptide: str, *, max_mismatch: int, seed_cap: int = SEED_CAP) -> NearMatch | None:
+    """Return the closest equal-length text window within ``max_mismatch``, or ``None``.
 
-    Parameters
-    ----------
-    text : ProteinText
-        Indexed protein text.
-    peptide : str
-        Query sequence; must be at least ``seed_length`` long.
-    max_mismatch : int
-        Largest number of differing positions to report.
-    seed_length : int
-        Seed window used for candidate generation.
-    seed_cap : int
-        Seeds occurring more often than this are skipped as uninformative. A capped seed can
-        only cost recall, never introduce a false hit.
-
-    Returns
-    -------
-    NearMatch or None
-        The best window, ties broken by lowest offset, or ``None`` if nothing is close
-        enough.
+    Ties are broken by the lowest text offset. A peptide shorter than ``SEED_LENGTH`` cannot be
+    seeded and is declined. Seeds occurring more often than ``seed_cap`` are skipped as
+    uninformative, which can only cost recall, never introduce a false hit.
 
     Example
     -------
@@ -245,9 +194,9 @@ def nearest(
     """
     assert max_mismatch >= 0, max_mismatch
     query = encode(peptide)
-    if query.size < seed_length:
+    if query.size < SEED_LENGTH:
         return None
-    offsets, _ = _candidate_offsets(text, query, seed_length=seed_length, seed_cap=seed_cap)
+    offsets = _candidate_offsets(text, query, seed_cap=seed_cap)
     best: NearMatch | None = None
     for offset in sorted(offsets):
         window = text.codes[offset : offset + query.size]
@@ -284,29 +233,15 @@ class RunHit:
     entry: str
 
 
-def longest_run(text: ProteinText, peptide: str, *, seed_length: int = SEED_LENGTH, seed_cap: int = SEED_CAP) -> RunHit:
+def longest_run(text: ProteinText, peptide: str, *, seed_cap: int = SEED_CAP) -> RunHit:
     """Return the peptide's longest exact substring of the text and the protein carrying it.
 
-    Runs shorter than ``seed_length`` are resolved from the same index: a seed code packs its
+    Runs shorter than ``SEED_LENGTH`` are resolved from the same index: a seed code packs its
     residues most-significant-first, so every seed sharing an ``s``-residue prefix occupies one
     contiguous range of the sorted array. The result is therefore exact over the whole range
     and comparable across peptides.
 
-    Parameters
-    ----------
-    text : ProteinText
-        Indexed protein text.
-    peptide : str
-        Query sequence.
-    seed_length : int
-        Seed window used for candidate generation.
-    seed_cap : int
-        Seeds occurring more often than this contribute ``seed_length`` without extension.
-
-    Returns
-    -------
-    RunHit
-        Longest run of consecutive residues shared with the text, and its protein.
+    A seed occurring more often than ``seed_cap`` contributes ``SEED_LENGTH`` without extension.
 
     Example
     -------
@@ -321,63 +256,26 @@ def longest_run(text: ProteinText, peptide: str, *, seed_length: int = SEED_LENG
     query = encode(peptide)
     best = 0
     entry = ""
-    for start in range(query.size - seed_length + 1):
-        code = _pack(query, start, seed_length)
+    for start in range(query.size - SEED_LENGTH + 1):
+        code = _pack(query, start, SEED_LENGTH)
         low, high = np.searchsorted(text.seeds, [code, code + np.uint64(1)])
         if high - low > seed_cap:
-            best = max(best, seed_length)
+            best = max(best, SEED_LENGTH)
             continue
         for position in text.seed_positions[low:high]:
-            length, offset = _extend(text.codes, query, int(position), start, seed_length)
+            length, offset = _extend(text.codes, query, int(position), start, SEED_LENGTH)
             if length > best:
                 best, entry = length, text.entry_of(offset)
     if best:
         return RunHit(best, entry)
-    for span in range(min(query.size, seed_length - 1), 0, -1):
-        shift = np.uint64(CODE_BITS * (seed_length - span))
+    for span in range(min(query.size, SEED_LENGTH - 1), 0, -1):
+        shift = np.uint64(CODE_BITS * (SEED_LENGTH - span))
         for start in range(query.size - span + 1):
             low = _pack(query, start, span) << shift
             high = low + (np.uint64(1) << shift)
             if np.searchsorted(text.seeds, high) > np.searchsorted(text.seeds, low):
                 return RunHit(span, "")
     return RunHit(0, "")
-
-
-def longest_shared_run(
-    text: ProteinText, peptide: str, *, seed_length: int = SEED_LENGTH, seed_cap: int = SEED_CAP
-) -> int:
-    """Return the length of the peptide's longest exact substring of the text.
-
-    Thin wrapper over :func:`longest_run` for callers that need only the length.
-
-    Parameters
-    ----------
-    text : ProteinText
-        Indexed protein text.
-    peptide : str
-        Query sequence.
-    seed_length : int
-        Seed window used for candidate generation.
-    seed_cap : int
-        Seeds occurring more often than this contribute ``seed_length`` without extension.
-
-    Returns
-    -------
-    int
-        Longest run of consecutive residues shared with the text.
-
-    Example
-    -------
-    >>> from alphanovo.utils.near_match import build_protein_text, longest_shared_run
-    >>> text = build_protein_text({"alb": "MKWVTFLSLLFLFSSAYSRGVFRR"})
-    >>> longest_shared_run(text, "DDDDVTFLSLLFLDDDD")
-    9
-    >>> longest_shared_run(text, "DDDDDDVTFLDDDDDD")
-    4
-    >>> longest_shared_run(text, "HHHHHHHHHHHH")
-    0
-    """
-    return longest_run(text, peptide, seed_length=seed_length, seed_cap=seed_cap).length
 
 
 def _pack(codes: np.ndarray, start: int, span: int) -> np.uint64:
@@ -388,13 +286,13 @@ def _pack(codes: np.ndarray, start: int, span: int) -> np.uint64:
     return code
 
 
-def _extend(codes: np.ndarray, query: np.ndarray, position: int, start: int, seed_length: int) -> tuple[int, int]:
+def _extend(codes: np.ndarray, query: np.ndarray, position: int, start: int, span: int) -> tuple[int, int]:
     """Return the length of the maximal exact run through one seed hit, and where it starts."""
     left_query, left_text = start, position
     while left_query > 0 and left_text > 0 and codes[left_text - 1] == query[left_query - 1]:
         left_query -= 1
         left_text -= 1
-    right_query, right_text = start + seed_length, position + seed_length
+    right_query, right_text = start + span, position + span
     while right_query < query.size and right_text < codes.size and codes[right_text] == query[right_query]:
         right_query += 1
         right_text += 1
@@ -439,19 +337,9 @@ def _maximal_runs(
             continue
         for position in text.seed_positions[low:high]:
             offset = int(position)
-            left_query, left_text = start, offset
-            while left_query > 0 and left_text > 0 and text.codes[left_text - 1] == query[left_query - 1]:
-                left_query -= 1
-                left_text -= 1
-            right_query, right_text = start + min_run, offset + min_run
-            while (
-                right_query < query.size
-                and right_text < text.codes.size
-                and text.codes[right_text] == query[right_query]
-            ):
-                right_query += 1
-                right_text += 1
-            found.setdefault(text.entry_of(offset), set()).add((left_query, right_query - left_query, left_text))
+            length, left_text = _extend(text.codes, query, offset, start, min_run)
+            left_query = start - (offset - left_text)
+            found.setdefault(text.entry_of(offset), set()).add((left_query, length, left_text))
     return {entry: sorted(runs) for entry, runs in found.items()}
 
 
@@ -470,23 +358,9 @@ def anchor_coverage(
     each other -- the constraint that separates two anchors of one peptide from two unrelated
     coincidences elsewhere in the same protein.
 
-    Parameters
-    ----------
-    text : ProteinText
-        Indexed protein text.
-    peptide : str
-        Query sequence.
-    min_run : int
-        Shortest run counted as an anchor. Below five, coverage saturates on noise.
-    max_gap : int
-        Largest allowed change in the query-to-protein offset between consecutive runs.
-    seed_cap : int
-        Runs seeded by a window occurring more often than this are skipped.
-
-    Returns
-    -------
-    AnchorCoverage
-        Best entry, its selected runs and the residues they cover.
+    ``min_run`` is the shortest run counted as an anchor; below five, coverage saturates on noise.
+    ``max_gap`` is the largest allowed change in the query-to-protein offset between consecutive
+    runs. Runs seeded by a window occurring more often than ``seed_cap`` are skipped.
 
     Example
     -------

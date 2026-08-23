@@ -7,7 +7,7 @@ from alphanovo.utils.near_match import (
     anchor_coverage,
     build_protein_text,
     encode,
-    longest_shared_run,
+    longest_run,
     nearest,
 )
 
@@ -57,15 +57,15 @@ def test_a_query_shorter_than_the_seed_is_declined(text) -> None:
     assert nearest(text, "A" * (SEED_LENGTH - 1), max_mismatch=0) is None
 
 
-def test_the_longest_shared_run_is_exact_below_the_seed_length(text) -> None:
+def test_the_longest_run_is_exact_below_the_seed_length(text) -> None:
     """Short runs are resolved from the seed index by prefix range, not approximated."""
-    assert longest_shared_run(text, "WWWWDAHKSWWWW") == 5
-    assert longest_shared_run(text, "WWWWDAHWWWWWW") == 3
-    assert longest_shared_run(text, "WWWWWWWWWWWW") == 1
+    assert longest_run(text, "WWWWDAHKSWWWW").length == 5
+    assert longest_run(text, "WWWWDAHWWWWWW").length == 3
+    assert longest_run(text, "WWWWWWWWWWWW").length == 1
 
 
-def test_the_longest_shared_run_extends_past_the_seed(text) -> None:
-    assert longest_shared_run(text, "WWWWWDAHKSEVAHRFKDWWWWW") == 13
+def test_the_longest_run_extends_past_the_seed(text) -> None:
+    assert longest_run(text, "WWWWWDAHKSEVAHRFKDWWWWW").length == 13
 
 
 def test_two_anchors_of_one_peptide_are_summed_over_a_gap(text) -> None:
@@ -77,7 +77,7 @@ def test_two_anchors_of_one_peptide_are_summed_over_a_gap(text) -> None:
     assert hit.covered == 14
     assert [(start, length) for start, length, _ in hit.runs] == [(0, 7), (14, 7)]
     assert hit.runs[1][2] - hit.runs[0][2] == 9
-    assert longest_shared_run(text, query) == 7
+    assert longest_run(text, query).length == 7
 
 
 def test_anchors_out_of_order_in_the_protein_are_not_chained(text) -> None:
@@ -96,8 +96,8 @@ def test_ordered_anchors_further_apart_than_the_gap_are_not_chained(text) -> Non
 
 def test_an_over_frequent_seed_is_skipped_rather_than_expanded(text) -> None:
     """Capping a seed can only lose a hit, never invent one, which keeps the rung a lower bound."""
-    assert longest_shared_run(text, "PPPPPPPPPPPP", seed_cap=1) == SEED_LENGTH
-    assert longest_shared_run(text, "PPPPPPPPPPPP", seed_cap=4096) == 12
+    assert longest_run(text, "PPPPPPPPPPPP", seed_cap=1).length == SEED_LENGTH
+    assert longest_run(text, "PPPPPPPPPPPP", seed_cap=4096).length == 12
 
 
 def test_entry_lookup_maps_an_offset_back_to_its_protein(text) -> None:
