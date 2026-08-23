@@ -271,7 +271,12 @@ rule nulls:
         rd=rd_of,
     resources:
         cpus_per_task=32,
-        runtime=240,
+        # 400 draws on 32 workers took just over four hours on this candidate set, so the old
+        # 240-minute wall killed the job at 80% of the draws. This is the 8 h envelope
+        # `run_dia_confirmed.sbatch` documents for the same stage. Do not swap the worker count
+        # for `$(nproc)` as that launcher does: under the SLURM executor the wrapper's cgroup
+        # reports one CPU, and the run drops to a single worker.
+        runtime=480,
     shell:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/13_matching_null.py "
