@@ -52,7 +52,7 @@ from experiments.plasma.panels.plasma_composite import PANEL_LETTERS as STANDARD
 from experiments.plasma.panels.plasma_figure_narrative import PANELS as NARRATIVE_PANELS
 from experiments.plasma.panels.plasma_figure_narrative import STYLE as NARRATIVE_STYLE
 from experiments.plasma.panels.plasma_figure_narrative import narrative_sections
-from experiments.plasma.panels.plasma_panel_gallery import _static_svg, _write_atomic_text
+from experiments.plasma.panels.plasma_panel_gallery import _write_atomic_text
 from experiments.plasma.panels.unknown_composite import OUTPUT_STEM as POOL_STEM
 from experiments.plasma.panels.unknown_composite import PANEL_LETTERS as POOL_LETTERS
 from experiments.plasma.panels.unknown_pool_layout import STYLE as LAYOUT_STYLE
@@ -131,10 +131,6 @@ COMPOSITES: tuple[tuple[str, dict[str, str], str, str, str], ...] = (
     ),
 )
 DEFAULT_COMPOSITE_DIR = Path("runs/plasma/composites")
-PANEL_IMAGE_PATTERN = re.compile(r"!\[(?P<label>[^\]]*)\]\(\.\./runs/plasma/panels/unknown/(?P<stem>\w+)\.png\)")
-RENDERED_IMAGE_PATTERN = re.compile(
-    r'<img src="\.\./runs/plasma/panels/unknown/(?P<stem>\w+)\.png" alt="(?P<label>[^"]*)"\s*/?>'
-)
 
 
 STYLE = """
@@ -307,14 +303,6 @@ def composite_sections(composite_dir: Path, standard_dir: Path) -> str:
         '<p class="lede">Earlier cuts of the same panels, kept because each still carries something '
         "the main figure has no room for.</p>\n" + "\n".join(blocks[SUPPLEMENT]) + "\n</section>\n"
     )
-
-
-def _panel_svg(panel_dir: Path, stem: str) -> str:
-    """Return the inline SVG of one standalone panel."""
-    source = panel_dir / f"{stem}.html"
-    if not source.is_file():
-        raise FileNotFoundError(f"panel not rendered: {source}")
-    return _static_svg(source.read_text(encoding="utf-8"), source)
 
 
 def _diagram_svg(diagram_dir: Path, name: str) -> str:
