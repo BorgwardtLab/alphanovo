@@ -1,8 +1,7 @@
 """Shared fixed-canvas output helpers for the plasma panel series.
 
-Panels emit raster and vector files only. Each one used to write a self-contained HTML document
-with its SVG inline, which existed to feed a browsable gallery; the one report that survives embeds
-measured plates instead, so the per-panel documents had no reader and 234 of them were on disk.
+Panels emit raster and vector files only. Per-panel HTML documents were dropped once the surviving
+report began embedding measured plates instead of linking a gallery.
 """
 
 from collections.abc import Sequence
@@ -49,13 +48,7 @@ def save_panel(
             raise RuntimeError("panel ink reaches the canvas edge")
         del pixels, ink
         for suffix in formats:
-            save_figure(
-                fig,
-                f"{stem}.{suffix}",
-                str(out_dir),
-                formats=(suffix,),
-                dpi=plot_settings.resolution["dpi"],
-            )
+            save_figure(fig, f"{stem}.{suffix}", str(out_dir), dpi=plot_settings.resolution["dpi"])
     finally:
         plt.close(fig)
     logger.info("Wrote {}/{} in {}", out_dir, stem, ", ".join(formats))
