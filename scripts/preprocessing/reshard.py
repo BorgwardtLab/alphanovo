@@ -38,6 +38,7 @@ from pyarrow import ipc
 from alphanovo.utils.arrow_splits import (
     balance_paths_by_size,
     balanced_shard_sizes,
+    write_arrow_stream,
     write_dataset_metadata,
 )
 from alphanovo.utils.logging import configure_logging
@@ -59,13 +60,6 @@ def _list_shards(directory: Path) -> list[Path]:
 def _read_table(path: Path) -> pa.Table:
     with path.open("rb") as handle:
         return ipc.open_stream(handle).read_all()
-
-
-def _write_table(path: Path, table: pa.Table) -> None:
-    with path.open("wb") as handle:
-        writer = ipc.new_stream(handle, table.schema)
-        writer.write_table(table)
-        writer.close()
 
 
 def _scatter_worker(args: tuple[int, list[Path], Path, int, int]) -> tuple[int, list[int]]:
@@ -172,7 +166,9 @@ def _emit_shards(
         offset = 0
         while shard_idx < num_shards and combined.num_rows - offset >= sizes[shard_idx]:
             size = sizes[shard_idx]
-            _write_table(train_out / f"data-{shard_idx:05d}-of-{num_shards:05d}.arrow", combined.slice(offset, size))
+            write_arrow_stream(
+                train_out / f"data-{shard_idx:05d}-of-{num_shards:05d}.arrow", combined.slice(offset, size)
+            )
             offset += size
             written += size
             shard_idx += 1
@@ -183,7 +179,7 @@ def _emit_shards(
     if carry is not None and carry.num_rows:
         if shard_idx >= num_shards:
             raise RuntimeError(f"{carry.num_rows} rows left over after writing all {num_shards} shards.")
-        _write_table(train_out / f"data-{shard_idx:05d}-of-{num_shards:05d}.arrow", carry)
+        write_arrow_stream(train_out / f"data-{shard_idx:05d}-of-{num_shards:05d}.arrow", carry)
         written += carry.num_rows
         shard_idx += 1
     return written, shard_idx

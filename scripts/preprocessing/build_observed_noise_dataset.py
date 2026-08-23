@@ -25,8 +25,9 @@ from alphabase.peptide.fragment import UNANNOTATED_TYPE
 from loguru import logger
 from pyarrow import ipc
 
+from alphanovo.dataset.fragments import labeled_peak_mask, peak_arrays_from_row
 from alphanovo.dataset.observed_noise import (
-    NOISE_AUDIT_COLUMNS,
+    NOISE_AUDIT_DEFAULTS,
     NOISE_SOURCE_CONTEXT,
     NOISE_SOURCE_OWN,
     NOISE_SOURCE_SAME_PEPTIDE,
@@ -41,16 +42,16 @@ from alphanovo.dataset.observed_noise import (
     augmented_row,
     compose_spectrum_with_noise_pool,
     extract_unlabeled_noise_pool,
-    labeled_peak_mask,
     merge_noise_pools,
-    peak_arrays_from_row,
-    row_from_table,
     sample_desired_unlabeled_count,
     sample_noise_pool,
+)
+from alphanovo.utils.arrow_splits import (
+    balanced_shard_sizes,
+    row_from_table,
     table_from_rows,
     write_arrow_stream,
 )
-from alphanovo.utils.arrow_splits import balanced_shard_sizes
 from alphanovo.utils.logging import configure_logging
 
 TARGET_TRYPTICITY_CHOICES = ("all", "cterm_kr", "cterm_non_kr")
@@ -632,7 +633,7 @@ def _record_augmented_row(row: dict[str, Any], stats: Counter[str], match_levels
     match_levels[str(row["observed_noise_match_level"])] += 1
     stats["rows_with_shortfall"] += int(row["observed_noise_shortfall"] > 0)
     stats["total_shortfall"] += int(row["observed_noise_shortfall"])
-    stats["same_peptide_donor_rows"] += int(row["observed_noise_same_peptide_donor_spec_idx"] >= 0)
+    stats["same_peptide_donor_rows"] += int(row["observed_noise_same_peptide_donor_count"] > 0)
     stats["same_peptide_donor_count"] += int(row["observed_noise_same_peptide_donor_count"])
     stats["context_donor_rows"] += int(row["observed_noise_context_donor_count"] > 0)
     stats["own_kept_peaks"] += int(row["observed_noise_own_kept_count"])
@@ -678,48 +679,28 @@ def _unlabeled_counts_from_table(table: pa.Table) -> np.ndarray:
     return counts
 
 
-def _original_audit_array(  # noqa: PLR0911
+def _original_audit_array(
     name: str,
     arrow_type: pa.DataType,
     length: int,
     unlabeled_counts: np.ndarray,
 ) -> pa.Array:
-    if name not in NOISE_AUDIT_COLUMNS:
+    if name not in NOISE_AUDIT_DEFAULTS:
         raise KeyError(f"Missing non-audit column {name!r} in input table.")
 
     if name == "observed_noise_match_level":
-        return pa.array(["original"] * length, type=arrow_type)
-    if name in {
-        "observed_noise_donor_raw_name",
-        "observed_noise_same_peptide_match_level",
-        "observed_noise_same_peptide_donor_raw_name",
-        "observed_noise_same_peptide_match_levels",
-        "observed_noise_context_match_levels",
-    }:
-        return pa.array([""] * length, type=arrow_type)
-    if name in {
-        "observed_noise_donor_spec_idx",
-        "observed_noise_copy",
-        "observed_noise_same_peptide_donor_spec_idx",
-    }:
-        return pa.array(np.full(length, -1, dtype=np.int64), type=arrow_type)
-    if name in {"observed_noise_donor_mod_seq_hash", "observed_noise_same_peptide_donor_mod_seq_hash"}:
-        return pa.array(np.zeros(length, dtype=np.uint64), type=arrow_type)
-    if name in {
-        "observed_noise_rt_norm_delta",
-        "observed_noise_nce_delta",
-        "observed_noise_precursor_mz_delta",
-    }:
-        return pa.array(np.full(length, np.nan, dtype=np.float32), type=arrow_type)
-    if name in {
+        values: Any = ["original"] * length
+    elif name in {
         "observed_noise_original_unlabeled_count",
         "observed_noise_desired_unlabeled_count",
         "observed_noise_final_unlabeled_count",
     }:
-        return pa.array(unlabeled_counts, type=arrow_type)
-    if name == "observed_noise_count_scale":
-        return pa.array(np.ones(length, dtype=np.float32), type=arrow_type)
-    return pa.array(np.zeros(length, dtype=np.int64), type=arrow_type)
+        values = unlabeled_counts
+    elif name == "observed_noise_count_scale":
+        values = np.ones(length, dtype=np.float32)
+    else:
+        values = [NOISE_AUDIT_DEFAULTS[name]] * length
+    return pa.array(values, type=arrow_type)
 
 
 def _summary_from_stats(  # noqa: PLR0913
@@ -922,7 +903,6 @@ def _build_augmented_row(  # noqa: PLR0913
         return None
 
     audit_values = _audit_values(
-        donor_index,
         augmented,
         same_matches=same_matches,
         context_matches=context_matches,
@@ -978,8 +958,7 @@ def _add_same_peptide_noise(  # noqa: PLR0913
     return candidate_pool, matches
 
 
-def _audit_values(  # noqa: PLR0913
-    donor_index: ObservedNoiseIndex,
+def _audit_values(
     augmented: AugmentedSpectrum,
     *,
     same_matches: list[DonorMatch],
@@ -988,68 +967,33 @@ def _audit_values(  # noqa: PLR0913
     copy_index: int,
 ) -> dict[str, Any]:
     source_counts = augmented.source_counts
-    same_match = same_matches[0] if same_matches else None
-    primary_match = same_match if same_match is not None else (context_matches[0] if context_matches else None)
-    same_match_levels = ";".join(match.match_level for match in same_matches)
-    context_match_levels = ";".join(match.match_level for match in context_matches)
+    final_count = sum(source_counts.values())
     audit = _empty_audit_values(copy_index=copy_index)
     audit.update(
         {
             "observed_noise_match_level": _combined_match_level(same_matches, context_matches),
             "observed_noise_original_unlabeled_count": int(augmented.original_unlabeled_count),
             "observed_noise_desired_unlabeled_count": int(augmented.desired_unlabeled_count),
-            "observed_noise_final_unlabeled_count": int(sum(source_counts.values())),
+            "observed_noise_final_unlabeled_count": final_count,
             "observed_noise_count_scale": float(augmented.count_scale),
-            "observed_noise_shortfall": max(
-                0,
-                int(augmented.desired_unlabeled_count) - int(sum(source_counts.values())),
-            ),
+            "observed_noise_shortfall": max(0, int(augmented.desired_unlabeled_count) - final_count),
             "observed_noise_own_kept_count": int(source_counts["own"]),
             "observed_noise_same_peptide_kept_count": int(source_counts["same_peptide"]),
             "observed_noise_context_kept_count": int(source_counts["context"]),
             "observed_noise_context_attempts": int(context_attempts),
             "observed_noise_same_peptide_donor_count": len(same_matches),
-            "observed_noise_same_peptide_match_levels": same_match_levels,
+            "observed_noise_same_peptide_match_levels": ";".join(match.match_level for match in same_matches),
             "observed_noise_context_donor_count": len(context_matches),
-            "observed_noise_context_match_levels": context_match_levels,
+            "observed_noise_context_match_levels": ";".join(match.match_level for match in context_matches),
         }
     )
-
-    if primary_match is not None:
-        audit.update(_legacy_donor_fields(donor_index, primary_match))
-    if same_match is not None:
-        audit.update(_same_peptide_donor_fields(donor_index, same_match))
     return audit
 
 
 def _empty_audit_values(*, copy_index: int) -> dict[str, Any]:
-    return {
-        "observed_noise_match_level": "no_noise",
-        "observed_noise_donor_raw_name": "",
-        "observed_noise_donor_spec_idx": -1,
-        "observed_noise_donor_mod_seq_hash": 0,
-        "observed_noise_rt_norm_delta": np.nan,
-        "observed_noise_nce_delta": np.nan,
-        "observed_noise_precursor_mz_delta": np.nan,
-        "observed_noise_copy": copy_index,
-        "observed_noise_same_peptide_match_level": "",
-        "observed_noise_same_peptide_donor_raw_name": "",
-        "observed_noise_same_peptide_donor_spec_idx": -1,
-        "observed_noise_same_peptide_donor_mod_seq_hash": 0,
-        "observed_noise_same_peptide_match_levels": "",
-        "observed_noise_same_peptide_donor_count": 0,
-        "observed_noise_context_match_levels": "",
-        "observed_noise_context_donor_count": 0,
-        "observed_noise_original_unlabeled_count": 0,
-        "observed_noise_desired_unlabeled_count": 0,
-        "observed_noise_final_unlabeled_count": 0,
-        "observed_noise_count_scale": np.nan,
-        "observed_noise_shortfall": 0,
-        "observed_noise_own_kept_count": 0,
-        "observed_noise_same_peptide_kept_count": 0,
-        "observed_noise_context_kept_count": 0,
-        "observed_noise_context_attempts": 0,
-    }
+    audit = dict(NOISE_AUDIT_DEFAULTS)
+    audit["observed_noise_copy"] = copy_index
+    return audit
 
 
 def _combined_match_level(same_matches: list[DonorMatch], context_matches: list[DonorMatch]) -> str:
@@ -1062,28 +1006,6 @@ def _combined_match_level(same_matches: list[DonorMatch], context_matches: list[
     if context_matches:
         parts.append(f"context_backfill:{len(context_matches)}")
     return "+".join(parts) if parts else "own_only"
-
-
-def _legacy_donor_fields(donor_index: ObservedNoiseIndex, match: DonorMatch) -> dict[str, Any]:
-    position = match.index_position
-    return {
-        "observed_noise_donor_raw_name": donor_index.raw_values[int(donor_index.raw_codes[position])],
-        "observed_noise_donor_spec_idx": int(donor_index.spec_indices[position]),
-        "observed_noise_donor_mod_seq_hash": int(donor_index.mod_seq_hashes[position]),
-        "observed_noise_rt_norm_delta": float(match.rt_norm_delta),
-        "observed_noise_nce_delta": float(match.nce_delta),
-        "observed_noise_precursor_mz_delta": float(match.precursor_mz_delta),
-    }
-
-
-def _same_peptide_donor_fields(donor_index: ObservedNoiseIndex, match: DonorMatch) -> dict[str, Any]:
-    position = match.index_position
-    return {
-        "observed_noise_same_peptide_match_level": match.match_level,
-        "observed_noise_same_peptide_donor_raw_name": donor_index.raw_values[int(donor_index.raw_codes[position])],
-        "observed_noise_same_peptide_donor_spec_idx": int(donor_index.spec_indices[position]),
-        "observed_noise_same_peptide_donor_mod_seq_hash": int(donor_index.mod_seq_hashes[position]),
-    }
 
 
 def _original_row_with_audit(target_row: dict[str, Any], *, copy_index: int, match_level: str) -> dict[str, Any]:

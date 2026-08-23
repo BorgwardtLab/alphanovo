@@ -35,7 +35,7 @@ import typer
 from loguru import logger
 from pyarrow import ipc
 
-from alphanovo.utils.arrow_splits import prepare_output, write_dataset_metadata
+from alphanovo.utils.arrow_splits import prepare_output, write_arrow_stream, write_dataset_metadata
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -212,12 +212,6 @@ def _prepare_output(output_dir: Path, split_names: tuple[str, ...], *, overwrite
             (split_dir / metadata_name).unlink(missing_ok=True)
 
 
-def _write_split(output_dir: Path, split_name: str, table: pa.Table) -> None:
-    path = output_dir / split_name / "data-00000-of-00001.arrow"
-    with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
-        writer.write_table(table)
-
-
 def _find_training_leaks(
     train_dirs: list[Path], validation_sequences: set[str], *, workers: int
 ) -> dict[str, set[str]]:
@@ -292,7 +286,8 @@ def _filter_source_splits(
 def _write_dataset(output_dir: Path, clean_splits: dict[str, pa.Table], *, overwrite: bool) -> None:
     _prepare_output(output_dir, tuple(clean_splits), overwrite=overwrite)
     for name, clean in clean_splits.items():
-        _write_split(output_dir, name, clean)
+        path = output_dir / name / "data-00000-of-00001.arrow"
+        write_arrow_stream(path, clean)
     write_dataset_metadata(output_dir, {name: clean.num_rows for name, clean in clean_splits.items()})
 
 

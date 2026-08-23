@@ -360,10 +360,8 @@ def _write_filtered_shard(args: tuple[Path, np.ndarray, Path]) -> int:
     if filtered.num_rows == 0:
         return 0
 
-    with output_path.open("wb") as handle:
-        writer = ipc.new_stream(handle, filtered.schema)
+    with output_path.open("wb") as handle, ipc.new_stream(handle, filtered.schema) as writer:
         writer.write_table(filtered)
-        writer.close()
 
     return filtered.num_rows
 
@@ -382,20 +380,17 @@ def _write_split_metadata(output_dir: Path, split_num_examples: dict[str, int]) 
         "splits": {split: {"num_examples": int(num_examples)} for split, num_examples in split_num_examples.items()}
     }
     (output_dir / "dataset_dict.json").write_text(json.dumps(dataset_dict))
-    logger.info("Wrote dataset_dict.json with split counts")
 
-    dataset_info = DatasetInfo(
+    DatasetInfo(
         splits={
             split: {
                 "name": split,
                 "num_examples": int(num_examples),
-                "num_bytes": 0,
+                "num_bytes": sum(path.stat().st_size for path in (output_dir / split).glob("*.arrow")),
             }
             for split, num_examples in split_num_examples.items()
         }
-    )
-    dataset_info.write_to_directory(str(output_dir))
-    logger.info("Wrote dataset_info.json with split counts")
+    ).write_to_directory(str(output_dir))
 
 
 def _log_activation_counts(scan: ScanResult, label: str, mask: np.ndarray | None = None) -> None:

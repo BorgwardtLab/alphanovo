@@ -6,7 +6,7 @@ import pyarrow as pa
 import pytest
 from alphabase.peptide.fragment import SERIES_MAPPING, UNANNOTATED_TYPE
 
-from alphanovo.dataset.observed_noise import outside_conflict_window
+from alphanovo.dataset.fragments import outside_conflict_window
 from alphanovo.dataset.peptdeep_backbone import (
     INTENSITY_BIN_LABELS,
     PEPTDEEP_FRAGMENT_TYPES,

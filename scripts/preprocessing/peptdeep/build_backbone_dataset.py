@@ -38,7 +38,6 @@ import typer
 from loguru import logger
 from pyarrow import ipc
 
-from alphanovo.dataset.observed_noise import table_from_rows, write_arrow_stream
 from alphanovo.dataset.peptdeep_backbone import (
     BackboneDropoutTable,
     PeptDeepBackboneConfig,
@@ -49,6 +48,7 @@ from alphanovo.dataset.peptdeep_backbone import (
     replace_backbone_with_peptdeep,
     rng_for_synthetic_copy,
 )
+from alphanovo.utils.arrow_splits import table_from_rows, write_arrow_stream
 from alphanovo.utils.logging import configure_logging
 from scripts.preprocessing.peptdeep.common import (
     build_fragment_mz_matrices,

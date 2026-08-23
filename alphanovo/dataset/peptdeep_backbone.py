@@ -15,7 +15,7 @@ from alphabase.peptide.fragment import (
     parse_charged_frag_type,
 )
 
-from alphanovo.dataset.observed_noise import (
+from alphanovo.dataset.fragments import (
     FRAGMENT_FIELD_COLUMNS,
     labeled_peak_mask,
     outside_conflict_window,
@@ -185,7 +185,7 @@ def rng_for_synthetic_copy(seed: int, spec_idx: int, observed_noise_copy: int) -
     return np.random.default_rng(sequence)
 
 
-def replace_backbone_with_peptdeep(  # noqa: PLR0913, PLR0915  # single-pass backbone replacement, kept inline for clarity
+def replace_backbone_with_peptdeep(  # noqa: PLR0913  # single-pass backbone replacement, kept inline for clarity
     row: dict[str, Any],
     intensity_matrix: np.ndarray,
     mz_matrix: np.ndarray,
@@ -293,15 +293,9 @@ def replace_backbone_with_peptdeep(  # noqa: PLR0913, PLR0915  # single-pass bac
 
     backbone_mzs = kept["mzs"].astype(np.float32, copy=False)
     backbone_intensities = (kept["intensities"] * scale).astype(np.float32, copy=False)
-    backbone_types = kept["fragment_types"].astype(np.uint8, copy=False)
-    backbone_charges = kept["fragment_charges"].astype(np.uint8, copy=False)
-    backbone_numbers = kept["fragment_numbers"].astype(np.uint8, copy=False)
 
     other_mzs = mzs[other_labeled]
     other_intensities = intensities[other_labeled]
-    other_types = fields["fragment_types"][other_labeled]
-    other_charges = fields["fragment_charges"][other_labeled]
-    other_numbers = fields["fragment_numbers"][other_labeled]
 
     noise_mzs = mzs[~labeled]
     noise_intensities = intensities[~labeled]
@@ -314,34 +308,15 @@ def replace_backbone_with_peptdeep(  # noqa: PLR0913, PLR0915  # single-pass bac
     new_intensities = np.concatenate([backbone_intensities, other_intensities, noise_intensities]).astype(
         np.float32, copy=False
     )
-    new_types = np.concatenate(
-        [
-            backbone_types,
-            other_types,
-            np.full(noise_mzs.shape, UNANNOTATED_TYPE, dtype=np.uint8),
-        ]
-    )
-    new_charges = np.concatenate(
-        [
-            backbone_charges,
-            other_charges,
-            np.full(noise_mzs.shape, UNANNOTATED_TYPE, dtype=np.uint8),
-        ]
-    )
-    new_numbers = np.concatenate(
-        [
-            backbone_numbers,
-            other_numbers,
-            np.full(noise_mzs.shape, UNANNOTATED_TYPE, dtype=np.uint8),
-        ]
-    )
+    unannotated = np.full(noise_mzs.shape, UNANNOTATED_TYPE, dtype=np.uint8)
+    new_fields = {
+        name: np.concatenate([kept[name], fields[name][other_labeled], unannotated]) for name in FRAGMENT_FIELD_COLUMNS
+    }
     order = np.argsort(new_mzs)
     out = dict(row)
     out["mzs"] = new_mzs[order].tolist()
     out["intensities"] = new_intensities[order].tolist()
-    out["fragment_types"] = new_types[order].tolist()
-    out["fragment_charges"] = new_charges[order].tolist()
-    out["fragment_numbers"] = new_numbers[order].tolist()
+    out.update({name: values[order].tolist() for name, values in new_fields.items()})
     return row_with_peptdeep_audit(
         out,
         _audit_values(
@@ -384,11 +359,12 @@ def audit_unchanged_peptdeep_row(row: dict[str, Any], status: str) -> dict[str, 
 def _fragment_counts(table: pa.Table) -> tuple[np.ndarray, np.ndarray]:
     arrays = [table.column(name).combine_chunks() for name in FRAGMENT_FIELD_COLUMNS]
     offsets = arrays[0].offsets.to_numpy(zero_copy_only=False)
-    type_values, charge_values, number_values = [array.flatten().to_numpy(zero_copy_only=False) for array in arrays]
-    labeled = (
-        (type_values != UNANNOTATED_TYPE) & (charge_values != UNANNOTATED_TYPE) & (number_values != UNANNOTATED_TYPE)
-    )
-    backbone = labeled & np.isin(type_values, tuple(SERIES_MAPPING.values()))
+    fields = {
+        name: array.flatten().to_numpy(zero_copy_only=False)
+        for name, array in zip(FRAGMENT_FIELD_COLUMNS, arrays, strict=True)
+    }
+    labeled = labeled_peak_mask(fields)
+    backbone = labeled & np.isin(fields["fragment_types"], tuple(SERIES_MAPPING.values()))
     nonempty = np.diff(offsets) > 0
     starts = offsets[:-1][nonempty]
     labeled_counts = np.zeros(table.num_rows, dtype=np.int64)
@@ -445,7 +421,7 @@ def _predicted_backbone_arrays(
     if mzs.shape != expected_shape:
         raise ValueError(f"mz_matrix must have shape {expected_shape}, got {mzs.shape}.")
 
-    valid = (intensities > min_predicted_intensity) & np.isfinite(mzs)
+    valid = (intensities > min_predicted_intensity) & np.isfinite(intensities) & np.isfinite(mzs)
     row_indices, col_indices = np.nonzero(valid)
     fragment_numbers = np.where(
         _PEPTDEEP_FRAGMENT_DIRECTIONS[col_indices] == 1,

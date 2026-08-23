@@ -14,9 +14,16 @@ from typing import Any, Self
 import numpy as np
 import pyarrow as pa
 from alphabase.peptide.fragment import UNANNOTATED_TYPE
+from pyarrow import compute as pc
 from pyarrow import ipc
 
-FRAGMENT_FIELD_COLUMNS = ("fragment_types", "fragment_charges", "fragment_numbers")
+from alphanovo.dataset.fragments import (
+    FRAGMENT_FIELD_COLUMNS,
+    labeled_peak_mask,
+    outside_conflict_window,
+    peak_arrays_from_row,
+)
+
 DONOR_PEAK_COLUMNS = ("mzs", "intensities", *FRAGMENT_FIELD_COLUMNS)
 NOISE_SOURCE_OWN = 0
 NOISE_SOURCE_SAME_PEPTIDE = 1
@@ -26,33 +33,40 @@ NOISE_SOURCE_NAMES = {
     NOISE_SOURCE_SAME_PEPTIDE: "same_peptide",
     NOISE_SOURCE_CONTEXT: "context",
 }
-NOISE_AUDIT_COLUMNS = (
-    "observed_noise_match_level",
-    "observed_noise_donor_raw_name",
-    "observed_noise_donor_spec_idx",
-    "observed_noise_donor_mod_seq_hash",
-    "observed_noise_rt_norm_delta",
-    "observed_noise_nce_delta",
-    "observed_noise_precursor_mz_delta",
-    "observed_noise_copy",
-    "observed_noise_same_peptide_match_level",
-    "observed_noise_same_peptide_donor_raw_name",
-    "observed_noise_same_peptide_donor_spec_idx",
-    "observed_noise_same_peptide_donor_mod_seq_hash",
-    "observed_noise_same_peptide_match_levels",
-    "observed_noise_same_peptide_donor_count",
-    "observed_noise_context_match_levels",
-    "observed_noise_context_donor_count",
-    "observed_noise_original_unlabeled_count",
-    "observed_noise_desired_unlabeled_count",
-    "observed_noise_final_unlabeled_count",
-    "observed_noise_count_scale",
-    "observed_noise_shortfall",
-    "observed_noise_own_kept_count",
-    "observed_noise_same_peptide_kept_count",
-    "observed_noise_context_kept_count",
-    "observed_noise_context_attempts",
-)
+NOISE_AUDIT_TYPES = {
+    "observed_noise_match_level": pa.string(),
+    "observed_noise_copy": pa.int64(),
+    "observed_noise_same_peptide_match_levels": pa.string(),
+    "observed_noise_same_peptide_donor_count": pa.int64(),
+    "observed_noise_context_match_levels": pa.string(),
+    "observed_noise_context_donor_count": pa.int64(),
+    "observed_noise_original_unlabeled_count": pa.int64(),
+    "observed_noise_desired_unlabeled_count": pa.int64(),
+    "observed_noise_final_unlabeled_count": pa.int64(),
+    "observed_noise_count_scale": pa.float32(),
+    "observed_noise_shortfall": pa.int64(),
+    "observed_noise_own_kept_count": pa.int64(),
+    "observed_noise_same_peptide_kept_count": pa.int64(),
+    "observed_noise_context_kept_count": pa.int64(),
+    "observed_noise_context_attempts": pa.int64(),
+}
+NOISE_AUDIT_DEFAULTS = {
+    "observed_noise_match_level": "no_noise",
+    "observed_noise_copy": -1,
+    "observed_noise_same_peptide_match_levels": "",
+    "observed_noise_same_peptide_donor_count": 0,
+    "observed_noise_context_match_levels": "",
+    "observed_noise_context_donor_count": 0,
+    "observed_noise_original_unlabeled_count": 0,
+    "observed_noise_desired_unlabeled_count": 0,
+    "observed_noise_final_unlabeled_count": 0,
+    "observed_noise_count_scale": np.nan,
+    "observed_noise_shortfall": 0,
+    "observed_noise_own_kept_count": 0,
+    "observed_noise_same_peptide_kept_count": 0,
+    "observed_noise_context_kept_count": 0,
+    "observed_noise_context_attempts": 0,
+}
 
 
 @dataclass(frozen=True)
@@ -316,9 +330,6 @@ class ObservedNoiseIndex:
         self.project_codes = project_codes
         self.raw_codes = raw_codes
         self.spec_indices = spec_indices
-        self.activation_values = activation_values
-        self.project_values = project_values
-        self.raw_values = raw_values
         self._activation_code_by_value = {value: idx for idx, value in enumerate(activation_values)}
         self._project_code_by_value = {value: idx for idx, value in enumerate(project_values)}
         self._raw_code_by_value = {value: idx for idx, value in enumerate(raw_values)}
@@ -612,23 +623,6 @@ class ObservedNoiseIndex:
             raise ValueError(f"Target row has unseen {name} value: {text!r}") from exc
 
 
-def peak_arrays_from_row(row: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
-    """Extract spectrum and fragment-label arrays from a row dictionary."""
-    mzs = np.asarray(row["mzs"], dtype=np.float32)
-    intensities = np.asarray(row["intensities"], dtype=np.float32)
-    fields = {name: np.asarray(row[name], dtype=np.uint8) for name in FRAGMENT_FIELD_COLUMNS}
-    return mzs, intensities, fields
-
-
-def labeled_peak_mask(fields: dict[str, np.ndarray]) -> np.ndarray:
-    """Return a boolean mask for peaks with complete fragment labels."""
-    return (
-        (fields["fragment_types"] != UNANNOTATED_TYPE)
-        & (fields["fragment_charges"] != UNANNOTATED_TYPE)
-        & (fields["fragment_numbers"] != UNANNOTATED_TYPE)
-    )
-
-
 def sample_desired_unlabeled_count(
     original_unlabeled_count: int,
     rng: np.random.Generator,
@@ -842,40 +836,8 @@ def add_noise_audit_fields(schema: pa.Schema) -> pa.Schema:
     """Append observed-noise audit columns to an Arrow schema."""
     existing = set(schema.names)
     fields = list(schema)
-    audit_types = {
-        "observed_noise_match_level": pa.string(),
-        "observed_noise_donor_raw_name": pa.string(),
-        "observed_noise_donor_spec_idx": pa.int64(),
-        "observed_noise_donor_mod_seq_hash": pa.uint64(),
-        "observed_noise_rt_norm_delta": pa.float32(),
-        "observed_noise_nce_delta": pa.float32(),
-        "observed_noise_precursor_mz_delta": pa.float32(),
-        "observed_noise_copy": pa.int64(),
-        "observed_noise_same_peptide_match_level": pa.string(),
-        "observed_noise_same_peptide_donor_raw_name": pa.string(),
-        "observed_noise_same_peptide_donor_spec_idx": pa.int64(),
-        "observed_noise_same_peptide_donor_mod_seq_hash": pa.uint64(),
-        "observed_noise_same_peptide_match_levels": pa.string(),
-        "observed_noise_same_peptide_donor_count": pa.int64(),
-        "observed_noise_context_match_levels": pa.string(),
-        "observed_noise_context_donor_count": pa.int64(),
-        "observed_noise_original_unlabeled_count": pa.int64(),
-        "observed_noise_desired_unlabeled_count": pa.int64(),
-        "observed_noise_final_unlabeled_count": pa.int64(),
-        "observed_noise_count_scale": pa.float32(),
-        "observed_noise_shortfall": pa.int64(),
-        "observed_noise_own_kept_count": pa.int64(),
-        "observed_noise_same_peptide_kept_count": pa.int64(),
-        "observed_noise_context_kept_count": pa.int64(),
-        "observed_noise_context_attempts": pa.int64(),
-    }
-    fields.extend(pa.field(name, audit_types[name]) for name in NOISE_AUDIT_COLUMNS if name not in existing)
+    fields.extend(pa.field(name, data_type) for name, data_type in NOISE_AUDIT_TYPES.items() if name not in existing)
     return pa.schema(fields)
-
-
-def row_from_table(table: pa.Table, row_idx: int) -> dict[str, Any]:
-    """Return one Arrow table row as a Python dictionary."""
-    return {name: table.column(name)[row_idx].as_py() for name in table.schema.names}
 
 
 def augmented_row(
@@ -894,41 +856,10 @@ def augmented_row(
     return row
 
 
-def table_from_rows(rows: list[dict[str, Any]], schema: pa.Schema) -> pa.Table:
-    """Build an Arrow table with a fixed schema from row dictionaries."""
-    buffers = {field.name: [row[field.name] for row in rows] for field in schema}
-    arrays = [pa.array(buffers[field.name], type=field.type) for field in schema]
-    return pa.Table.from_arrays(arrays, schema=schema)
-
-
-def write_arrow_stream(path: Path, table: pa.Table) -> None:
-    """Write a table as an Arrow IPC stream."""
-    with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
-        writer.write_table(table)
-
-
 def _positions_within_rt(group: _CandidateGroup, rt_norm: float, rt_window: float) -> np.ndarray:
     lo = int(np.searchsorted(group.rt_norms, rt_norm - rt_window, side="left"))
     hi = int(np.searchsorted(group.rt_norms, rt_norm + rt_window, side="right"))
     return group.positions[lo:hi]
-
-
-def outside_conflict_window(noise_mzs: np.ndarray, backbone_mzs: np.ndarray, tolerance_da: float) -> np.ndarray:
-    if tolerance_da == 0.0 or noise_mzs.size == 0 or backbone_mzs.size == 0:
-        return np.ones(noise_mzs.shape, dtype=bool)
-
-    sorted_backbone = np.sort(backbone_mzs)
-    insertion: np.ndarray = np.asarray(np.searchsorted(sorted_backbone, noise_mzs), dtype=np.int64)
-    left_delta = np.full(noise_mzs.shape, np.inf, dtype=np.float32)
-    right_delta = np.full(noise_mzs.shape, np.inf, dtype=np.float32)
-
-    has_left = insertion > 0
-    left_delta[has_left] = np.abs(noise_mzs[has_left] - sorted_backbone[insertion[has_left] - 1])
-
-    has_right = insertion < sorted_backbone.size
-    right_delta[has_right] = np.abs(noise_mzs[has_right] - sorted_backbone[insertion[has_right]])
-
-    return np.minimum(left_delta, right_delta) > tolerance_da
 
 
 def _numeric_column(table: pa.Table, name: str, dtype: np.dtype) -> np.ndarray:
@@ -949,11 +880,17 @@ def _validate_row_filter_mask(mask: np.ndarray, num_rows: int) -> np.ndarray:
 def _string_codes(table: pa.Table, name: str, interner: _StringInterner) -> np.ndarray:
     if name not in table.schema.names:
         raise ValueError(f"Arrow table is missing required column: {name}")
-    return np.asarray([interner.code(value) for value in table.column(name).to_pylist()], dtype=np.int32)
+    values = pc.fill_null(table.column(name).combine_chunks(), "").dictionary_encode()
+    dictionary_codes = np.asarray([interner.code(value) for value in values.dictionary.to_pylist()], dtype=np.int32)
+    indices = values.indices.to_numpy(zero_copy_only=False)
+    return dictionary_codes[indices]
 
 
 def _nce_bins(nces: np.ndarray) -> np.ndarray:
-    return np.asarray([_nce_bin(float(nce)) for nce in nces], dtype=np.int16)
+    bins = np.full(nces.shape, -1, dtype=np.int16)
+    valid = np.isfinite(nces) & (nces > 0.0)
+    bins[valid] = np.rint(nces[valid] * 10.0).astype(np.int16)
+    return bins
 
 
 def _nce_bin(nce: float) -> int:

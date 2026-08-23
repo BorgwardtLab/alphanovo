@@ -9,6 +9,7 @@ import h5py
 import numpy as np
 import pyarrow as pa
 from datasets import DatasetInfo
+from pyarrow import compute as pc
 from pyarrow import ipc
 
 
@@ -56,8 +57,8 @@ class Filters:
         drops: dict[str, int] = {}
         predicates = []
         if self.exclude_etd:
-            activation = np.asarray([_text(value).lower() for value in table["activation"].to_pylist()])
-            predicates.append(("etd", np.char.find(activation, "etd") < 0))
+            is_etd = pc.fill_null(pc.match_substring(table["activation"], "etd", ignore_case=True), fill_value=False)
+            predicates.append(("etd", pc.invert(is_etd).to_numpy(zero_copy_only=False)))
         if self.min_pif is not None:
             values = table["pif"].to_numpy(zero_copy_only=False)
             predicates.append(("pif", np.nan_to_num(values, nan=-1.0) >= self.min_pif))
@@ -130,11 +131,12 @@ def balance_paths_by_size(paths: list[Path], workers: int) -> list[list[Path]]:
     if workers < 1:
         raise ValueError("workers must be at least 1")
     assignments: list[tuple[int, list[Path]]] = [(0, []) for _ in range(min(workers, len(paths)))]
-    for path in sorted(paths, key=lambda item: item.stat().st_size, reverse=True):
+    paths_and_sizes = sorted(((path, path.stat().st_size) for path in paths), key=lambda item: item[1], reverse=True)
+    for path, path_size in paths_and_sizes:
         index = min(range(len(assignments)), key=lambda item: assignments[item][0])
         size, assigned = assignments[index]
         assigned.append(path)
-        assignments[index] = size + path.stat().st_size, assigned
+        assignments[index] = size + path_size, assigned
     return [sorted(assigned) for _, assigned in assignments]
 
 
@@ -155,8 +157,31 @@ def write_dataset_metadata(root: Path, counts: dict[str, int]) -> None:
     split_metadata = {name: {"num_examples": int(count)} for name, count in counts.items()}
     (root / "dataset_dict.json").write_text(json.dumps({"splits": split_metadata}))
     DatasetInfo(
-        splits={name: {"name": name, "num_examples": int(count), "num_bytes": 0} for name, count in counts.items()}
+        splits={
+            name: {
+                "name": name,
+                "num_examples": int(count),
+                "num_bytes": sum(path.stat().st_size for path in (root / name).glob("*.arrow")),
+            }
+            for name, count in counts.items()
+        }
     ).write_to_directory(str(root))
+
+
+def row_from_table(table: pa.Table, row_index: int) -> dict[str, Any]:
+    """Return one Arrow table row as a Python dictionary."""
+    return {name: table.column(name)[row_index].as_py() for name in table.schema.names}
+
+
+def table_from_rows(rows: list[dict[str, Any]], schema: pa.Schema) -> pa.Table:
+    """Build an Arrow table with a fixed schema from row dictionaries."""
+    return pa.Table.from_pylist(rows, schema=schema)
+
+
+def write_arrow_stream(path: Path, table: pa.Table) -> None:
+    """Write a table as an Arrow IPC stream."""
+    with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
+        writer.write_table(table)
 
 
 def finalize_dataset(root: Path, schema: pa.Schema, paths: dict[str, list[Path]], counts: dict[str, int]) -> None:

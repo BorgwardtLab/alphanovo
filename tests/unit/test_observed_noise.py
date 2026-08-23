@@ -16,9 +16,9 @@ from alphanovo.dataset.observed_noise import (
     ObservedNoiseIndex,
     ObservedNoiseMatchConfig,
     deduplicate_noise_pool,
-    row_from_table,
     sample_noise_pool,
 )
+from alphanovo.utils.arrow_splits import row_from_table
 from scripts.preprocessing.build_observed_noise_dataset import build_observed_noise_dataset
 
 
@@ -243,8 +243,9 @@ def test_build_observed_noise_dataset_writes_augmented_split(observed_noise_spli
     row = next(row for row in rows if row["spec_idx"] == 1 and row["observed_noise_copy"] == 0)
     assert original_row["observed_noise_match_level"] == "original"
     assert original_row["observed_noise_final_unlabeled_count"] == 2
-    assert row["observed_noise_same_peptide_donor_mod_seq_hash"] == 10
     assert row["observed_noise_same_peptide_donor_count"] == 1
+    assert row["observed_noise_same_peptide_match_levels"] == "same_peptide_matched:rt<=0.01"
+    assert "observed_noise_same_peptide_donor_mod_seq_hash" not in row
     assert row["observed_noise_match_level"].startswith("same_peptide")
     assert row["observed_noise_context_donor_count"] == 0
     assert row["observed_noise_final_unlabeled_count"] == 2
