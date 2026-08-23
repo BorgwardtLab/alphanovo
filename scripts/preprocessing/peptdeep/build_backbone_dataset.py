@@ -1,10 +1,6 @@
-"""Build PeptDeep backbone dataset with parallel shard processing.
+"""Build the final train split with PeptDeep-predicted synthetic backbones.
 
-Run with ``uv run --script`` -- this stage cannot share the main alphanovo environment.
-``peptdeep_kontext`` requires ``numpy<2``, which has no wheels for the Python >=3.13 that
-alphanovo requires, so the dependencies below are resolved into their own ephemeral env.
-Only torch-free ``alphanovo`` modules are imported via the repo root added to
-``sys.path``, so alphanovo itself is never installed in this environment.
+The PEP 723 environment isolates PeptDeep's Python stack from AlphaNovo.
 """
 
 # /// script
@@ -32,11 +28,12 @@ from multiprocessing import Pool
 from pathlib import Path
 from typing import Annotated, Any
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import typer
 from loguru import logger
 from pyarrow import ipc
@@ -53,11 +50,13 @@ from alphanovo.dataset.peptdeep_backbone import (
     rng_for_synthetic_copy,
 )
 from alphanovo.utils.logging import configure_logging
-from scripts.peptdeep_kontext_common import (
+from scripts.preprocessing.peptdeep.common import (
     build_fragment_mz_matrices,
     make_peptdeep_prediction_fn,
     peptide_support_mask,
 )
+
+app = typer.Typer(add_completion=False)
 
 
 @dataclass(frozen=True)
@@ -74,7 +73,7 @@ class _WorkerTask:
     seed: int
 
 
-def _process_shard(  # noqa: PLR0913, PLR0915
+def _process_shard(  # noqa: PLR0913
     shard_path: Path,
     output_path: Path,
     prediction_fn: Callable[[pd.DataFrame], dict[str, np.ndarray]],
@@ -86,23 +85,22 @@ def _process_shard(  # noqa: PLR0913, PLR0915
     with shard_path.open("rb") as f:
         input_table = ipc.open_stream(f).read_all()
 
-    unchanged_indices: list[int] = []
-    unchanged_statuses: list[str] = []
-    eligible_indices: list[int] = []
-    rows = zip(
-        input_table.column("observed_noise_match_level").to_pylist(),
-        input_table.column("sequence").to_pylist(),
-        strict=True,
-    )
-    for i, (match_level, sequence) in enumerate(rows):
-        if match_level == "original":
-            unchanged_indices.append(i)
-            unchanged_statuses.append("unchanged_original")
-        elif str(sequence).endswith(("K", "R")):
-            unchanged_indices.append(i)
-            unchanged_statuses.append("unchanged_tryptic")
-        else:
-            eligible_indices.append(i)
+    original_mask = pc.fill_null(
+        pc.equal(input_table.column("observed_noise_match_level"), "original"),
+        fill_value=False,
+    ).to_numpy(zero_copy_only=False)
+    tryptic_mask = pc.fill_null(
+        pc.match_substring_regex(pc.utf8_upper(input_table.column("sequence")), pattern=r"[KR]$"),
+        fill_value=False,
+    ).to_numpy(zero_copy_only=False)
+    tryptic_mask &= ~original_mask
+    unchanged_indices = np.flatnonzero(original_mask | tryptic_mask).tolist()
+    eligible_indices = np.flatnonzero(~(original_mask | tryptic_mask)).tolist()
+    unchanged_statuses = np.where(
+        original_mask[unchanged_indices],
+        "unchanged_original",
+        "unchanged_tryptic",
+    ).tolist()
 
     stats: Counter[str] = Counter(unchanged_statuses)
 
@@ -225,14 +223,15 @@ def _process_worker(task: _WorkerTask) -> dict[str, int]:
     return dict(total_stats)
 
 
-def build_peptdeep_backbone_dataset(  # noqa: C901, PLR0912, PLR0913, PLR0915
+@app.command()
+def build_backbone_dataset(  # noqa: PLR0913, PLR0915
     input_root: Annotated[Path, typer.Option(help="Dataset root containing the input split.")],
     model_root: Annotated[Path, typer.Option(help="PeptDeep Kontext model root.")],
     context_path: Annotated[Path, typer.Option(help="Learned Kontext JSON.")],
     dropout_table: Annotated[Path, typer.Option(help="Loss-aware dropout CSV.")],
-    output_root: Annotated[Path | None, typer.Option(help="Output root; defaults to the input root.")] = None,
-    input_split_name: Annotated[str, typer.Option()] = "train_baseline_bootstrap_5",
-    output_split_name: Annotated[str, typer.Option()] = "train_peptdeep_bootstrap_5",
+    output_root: Annotated[Path, typer.Option(help="Dataset root that will receive the final train split.")],
+    input_split_name: Annotated[str, typer.Option()] = "train",
+    output_split_name: Annotated[str, typer.Option()] = "train",
     conflict_tolerance_da: Annotated[float, typer.Option(min=0.0)] = 0.05,
     min_predicted_intensity: Annotated[float, typer.Option(min=0.0)] = 0.0,
     count_sampling_temperature: Annotated[float, typer.Option(min=0.0)] = 1.0,
@@ -245,7 +244,6 @@ def build_peptdeep_backbone_dataset(  # noqa: C901, PLR0912, PLR0913, PLR0915
     """Replace synthetic backbones using parallel PeptDeep Kontext workers."""
     if workers < 1:
         raise ValueError(f"workers must be >= 1, got {workers}.")
-    output_root = input_root if output_root is None else output_root
     input_split_dir = input_root / input_split_name
     output_split_dir = output_root / output_split_name
 
@@ -257,7 +255,9 @@ def build_peptdeep_backbone_dataset(  # noqa: C901, PLR0912, PLR0913, PLR0915
     if input_split_dir.resolve() == output_split_dir.resolve():
         raise ValueError("Refusing to write output over input.")
     output_root.mkdir(parents=True, exist_ok=True)
-    configure_logging(output_root / f"build_peptdeep_backbone_{output_split_name}.log")
+    artifact_dir = context_path.parent
+    artifact_dir.mkdir(parents=True, exist_ok=True)
+    configure_logging(artifact_dir / "build_backbone_dataset.log")
     logger.info("Found {} shards", total_shards)
     if output_split_dir.exists() or output_split_dir.is_symlink():
         if not overwrite:
@@ -331,40 +331,24 @@ def build_peptdeep_backbone_dataset(  # noqa: C901, PLR0912, PLR0913, PLR0915
         "elapsed_seconds": round(elapsed, 1),
     }
 
-    info_path = input_root / "dataset_info.json"
-    if info_path.exists():
-        dataset_info = json.loads(info_path.read_text())
-    else:
-        dataset_info = {"splits": {}}
-    dataset_info.setdefault("splits", {})
-    dataset_info["splits"][output_split_name] = {
+    split_metadata = {
         "name": output_split_name,
         "num_bytes": sum(path.stat().st_size for path in output_split_dir.glob("*.arrow")),
         "num_examples": total_rows,
         "dataset_name": None,
     }
-    (output_root / "dataset_info.json").write_text(json.dumps(dataset_info, indent=2))
+    (output_root / "dataset_info.json").write_text(
+        json.dumps({"splits": {output_split_name: split_metadata}}, indent=2)
+    )
     (output_root / "dataset_dict.json").write_text(
-        json.dumps(
-            {"splits": {s: {"num_examples": int(m["num_examples"])} for s, m in dataset_info["splits"].items()}},
-            indent=2,
-        )
+        json.dumps({"splits": {output_split_name: {"num_examples": total_rows}}}, indent=2)
     )
 
-    if input_root.resolve() != output_root.resolve():
-        for split_dir in input_root.iterdir():
-            if not split_dir.is_dir() or split_dir.name in {input_split_name, output_split_name}:
-                continue
-            if any(split_dir.glob("data-*-of-*.arrow")):
-                target = output_root / split_dir.name
-                if not target.exists() and not target.is_symlink():
-                    target.symlink_to(split_dir.resolve())
-
-    summary_path = output_root / f"peptdeep_backbone_summary_{output_split_name}.json"
+    summary_path = artifact_dir / "build_backbone_summary.json"
     summary_path.write_text(json.dumps(summary, indent=2, sort_keys=True))
     logger.info("Wrote {}", summary_path)
     return summary
 
 
 if __name__ == "__main__":
-    typer.run(build_peptdeep_backbone_dataset)
+    app()

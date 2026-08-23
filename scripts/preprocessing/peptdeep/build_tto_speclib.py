@@ -1,29 +1,11 @@
-"""Build a small annotated speclib for peptdeep_kontext test-time optimisation (TTO).
-
-TTO learns one context embedding per context indicator — here the
-(project, partition, raw file) triple — by gradient descent against observed RT and MS2
-targets. It needs far fewer annotated spectra than training does, so this samples a fixed
-number of precursors per raw file rather than exporting the whole corpus.
-
-The merged speclib keeps MS2 targets in the *dense* ``fragment_intensity`` table indexed by
-``frag_start_idx`` / ``frag_stop_idx`` (one row per backbone position, one column per charged
-fragment type), which is exactly the layout ``SpecLibBase`` expects. Rows are gathered by
-streaming that table in order, so memory stays bounded regardless of corpus size.
-
-Usage
------
-uv run python scripts/preprocessing/build_tto_speclib.py \
-    --input-root /dais/fs/scratch/mleb/alphanovo/metaptcm/merged \
-    --output /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3/tto_lib.hdf \
-    --samples-per-raw 100
-"""
+"""Sample an annotated spectral library for PeptDeep test-time optimization."""
 
 import multiprocessing
 import sys
 from pathlib import Path
 from typing import Annotated
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import numpy as np
 import pandas as pd
@@ -96,8 +78,7 @@ def _gather_dense(
     for row, (start, stop) in enumerate(zip(starts, stops, strict=True)):
         values = first if row == 0 else reader.take(int(start), int(stop), columns)
         length = int(stop - start)
-        for column_index, column in enumerate(columns):
-            gathered[offset : offset + length, column_index] = values[column]
+        gathered[offset : offset + length] = np.column_stack([values[column] for column in columns])
         offset += length
     return gathered
 
@@ -110,8 +91,11 @@ def main(  # noqa: PLR0913
     workers: Annotated[int, typer.Option(min=1, help="Parallel shard readers.")] = 16,
     seed: Annotated[int, typer.Option(help="Sampling seed.")] = 42,
     index_cache: Annotated[Path | None, typer.Option(help="Fragment index cache path.")] = None,
+    overwrite: Annotated[bool, typer.Option()] = False,  # noqa: FBT002
 ) -> None:
     """Sample an annotated speclib for TTO and write it as an alphabase HDF."""
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"Output exists: {output}. Use --overwrite.")
     output.parent.mkdir(parents=True, exist_ok=True)
     configure_logging(output.with_suffix(".log"))
 

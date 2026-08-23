@@ -1,4 +1,7 @@
+import importlib
 import json
+import sys
+import types
 from pathlib import Path
 
 import numpy as np
@@ -9,10 +12,15 @@ from alphabase.peptide.fragment import UNANNOTATED_TYPE
 from datasets import DatasetInfo
 from pyarrow import ipc
 
-pytest.importorskip("peptdeep_kontext")
-
 from alphanovo.dataset.peptdeep_backbone import INTENSITY_BIN_LABELS, PEPTDEEP_FRAGMENT_TYPES
-from scripts.preprocessing import build_peptdeep_backbone_parallel as builder
+
+common = types.ModuleType("scripts.preprocessing.peptdeep.common")
+common.build_fragment_mz_matrices = lambda frame: {}
+common.make_peptdeep_prediction_fn = lambda *args, **kwargs: None
+common.peptide_support_mask = lambda frame: np.ones(len(frame), dtype=bool)
+sys.modules.setdefault("scripts.preprocessing.peptdeep.common", common)
+
+builder = importlib.import_module("scripts.preprocessing.peptdeep.build_backbone_dataset")
 
 
 @pytest.fixture
@@ -34,8 +42,8 @@ def dropout_table_path(tmp_path: Path) -> Path:
 
 @pytest.fixture
 def peptdeep_input_root(tmp_path: Path) -> Path:
-    root = tmp_path / "hf"
-    split_dir = root / "train_baseline_bootstrap_5"
+    root = tmp_path / "corpus" / "_build" / "observed_noise"
+    split_dir = root / "train"
     split_dir.mkdir(parents=True)
     shards = [
         [
@@ -53,9 +61,7 @@ def peptdeep_input_root(tmp_path: Path) -> Path:
         with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
             writer.write_table(table)
 
-    DatasetInfo(
-        splits={"train_baseline_bootstrap_5": {"name": "train_baseline_bootstrap_5", "num_examples": 4}}
-    ).write_to_directory(str(root))
+    DatasetInfo(splits={"train": {"name": "train", "num_examples": 4}}).write_to_directory(str(root))
     return root
 
 
@@ -65,14 +71,36 @@ def test_parallel_builder_replaces_only_synthetic_nontryptic_rows(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(builder, "make_peptdeep_prediction_fn", _make_prediction_fn)
-    monkeypatch.setattr(builder, "build_fragment_mz_matrices", _fragment_mz_fn)
-    output_root = tmp_path / "out"
+    context_paths = []
 
-    summary = builder.build_peptdeep_backbone_dataset(
+    def make_prediction_fn(model_root: Path, context_path: Path, *, batch_size: int):
+        del model_root, batch_size
+        context_paths.append(context_path)
+        return _prediction_fn
+
+    class SerialPool:
+        def __init__(self, workers: int):
+            del workers
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc_value, traceback):
+            return False
+
+        def map(self, function, tasks):
+            return [function(task) for task in tasks]
+
+    monkeypatch.setattr(builder, "make_peptdeep_prediction_fn", make_prediction_fn)
+    monkeypatch.setattr(builder, "build_fragment_mz_matrices", _fragment_mz_fn)
+    monkeypatch.setattr(builder, "Pool", SerialPool)
+    output_root = tmp_path / "corpus"
+    context_path = output_root / "_build" / "peptdeep" / "context.json"
+
+    summary = builder.build_backbone_dataset(
         input_root=peptdeep_input_root,
         model_root=tmp_path / "models",
-        context_path=tmp_path / "context.json",
+        context_path=context_path,
         dropout_table=dropout_table_path,
         output_root=output_root,
         workers=2,
@@ -88,12 +116,14 @@ def test_parallel_builder_replaces_only_synthetic_nontryptic_rows(
         "replaced": 2,
         "unchanged_tryptic": 1,
     }
+    assert context_paths == [context_path, context_path]
+    assert (context_path.parent / "build_backbone_summary.json").is_file()
 
-    output_paths = sorted((output_root / "train_peptdeep_bootstrap_5").glob("*.arrow"))
+    output_paths = sorted((output_root / "train").glob("*.arrow"))
     assert len(output_paths) == 2
-    split_metadata = json.loads((output_root / "dataset_info.json").read_text())["splits"]["train_peptdeep_bootstrap_5"]
+    split_metadata = json.loads((output_root / "dataset_info.json").read_text())["splits"]["train"]
     assert split_metadata == {
-        "name": "train_peptdeep_bootstrap_5",
+        "name": "train",
         "num_bytes": sum(path.stat().st_size for path in output_paths),
         "num_examples": 4,
         "dataset_name": None,
@@ -111,11 +141,6 @@ def test_parallel_builder_replaces_only_synthetic_nontryptic_rows(
     ]
     assert rows[1]["fragment_types"].count(UNANNOTATED_TYPE) == 1
     assert rows[1]["mzs"] == sorted(rows[1]["mzs"])
-
-
-def _make_prediction_fn(model_root: Path, context_path: Path, *, batch_size: int):
-    del model_root, context_path, batch_size
-    return _prediction_fn
 
 
 def _prediction_fn(prediction_df):

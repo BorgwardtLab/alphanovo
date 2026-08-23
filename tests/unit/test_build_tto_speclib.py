@@ -9,7 +9,7 @@ from alphabase.spectral_library.base import SpecLibBase
 from pyarrow import ipc
 
 from alphanovo.utils.fragment_reader import build_fragment_index
-from scripts.preprocessing.build_tto_speclib import _gather_dense, main
+from scripts.preprocessing.peptdeep.build_tto_speclib import _gather_dense, main
 
 
 def _write_arrow(path: Path, table: pa.Table) -> None:

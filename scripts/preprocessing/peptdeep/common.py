@@ -33,39 +33,13 @@ def peptide_support_mask(precursor_df: pd.DataFrame) -> np.ndarray:
     return precursor_df.apply(_get_feature_extractor().is_supported_peptide, axis=1).to_numpy(dtype=bool)
 
 
-def backfill_missing_contexts(context: Context, indicators: set[str]) -> None:
-    """Add project-mean or global-mean context vectors for missing indicators."""
-    missing = indicators.difference(context.contexts)
-    if not missing:
-        return
-
-    vectors = {indicator: np.asarray(vector) for indicator, vector in context.contexts.items()}
-    global_mean = np.mean(list(vectors.values()), axis=0).tolist()
-
-    vectors_by_project: dict[str, list[np.ndarray]] = {}
-    for indicator, vector in vectors.items():
-        project = indicator.split("/", maxsplit=1)[0]
-        vectors_by_project.setdefault(project, []).append(vector)
-    project_means: dict[str, list[float]] = {
-        project: np.mean(project_vectors, axis=0).tolist() for project, project_vectors in vectors_by_project.items()
-    }
-
-    for indicator in missing:
-        project = indicator.split("/", maxsplit=1)[0]
-        context.contexts[indicator] = project_means.get(project, global_mean)
-
-
 def make_peptdeep_prediction_fn(
     model_root: Path,
     context_path: Path,
     *,
     batch_size: int,
 ) -> Callable[[pd.DataFrame], dict[str, np.ndarray]]:
-    """Return a batched PeptDeep Kontext prediction function.
-
-    Missing context indicators are filled with project-mean or global-mean
-    vectors before prediction.
-    """
+    """Return a batched predictor that requires learned TTO contexts."""
     context = Context()
     context.load(str(context_path))
     dataset_config = PredictionDatasetConfig(
@@ -93,7 +67,9 @@ def make_peptdeep_prediction_fn(
         indicators = set(
             pred_df["project"].str.cat(pred_df["partition"], sep="/").str.cat(pred_df["raw_name"], sep="/")
         )
-        backfill_missing_contexts(context, indicators)
+        missing_contexts = sorted(indicators.difference(context.contexts))
+        if missing_contexts:
+            raise KeyError(f"TTO context is missing {len(missing_contexts)} indicators: {missing_contexts[:10]}")
         dataset = PredictionDataset(dataset_config, pred_df, context)
         loader = DataLoader(
             dataset,
@@ -108,8 +84,12 @@ def make_peptdeep_prediction_fn(
                 aligned = np.clip(output.detach().cpu().numpy()[..., expected_to_source], 0.0, None).astype(np.float32)
                 maxima = aligned.max(axis=(1, 2), keepdims=True)
                 np.divide(aligned, maxima, out=aligned, where=maxima > 0.0)
-                for item_index, original_index in enumerate(batch["original_index"].numpy()):
-                    predictions[row_ids[int(original_index)]] = aligned[item_index]
+                predictions.update(
+                    {
+                        row_ids[int(original_index)]: aligned[item_index]
+                        for item_index, original_index in enumerate(batch["original_index"].numpy())
+                    }
+                )
         return predictions
 
     return predict
@@ -126,11 +106,10 @@ def build_fragment_mz_matrices(precursor_df: pd.DataFrame) -> dict[str, np.ndarr
         raise RuntimeError(f"AlphaBase fragment table is missing expected columns: {sorted(missing)}.")
     matrices: dict[str, np.ndarray] = {}
     offset = 0
-    for row in precursor_df[["row_id", "nAA"]].to_dict("records"):
-        n_frag_rows = int(row["nAA"]) - 1
-        stop = offset + n_frag_rows
+    for row_id, n_aa in precursor_df[["row_id", "nAA"]].itertuples(index=False, name=None):
+        stop = offset + int(n_aa) - 1
         matrix = fragment_df.iloc[offset:stop][list(PEPTDEEP_FRAGMENT_TYPES)].to_numpy(dtype=np.float32)
-        matrices[str(row["row_id"])] = matrix
+        matrices[str(row_id)] = matrix
         offset = stop
     if offset != len(fragment_df):
         raise RuntimeError(f"Consumed {offset} AlphaBase fragment rows but table has {len(fragment_df)} rows.")

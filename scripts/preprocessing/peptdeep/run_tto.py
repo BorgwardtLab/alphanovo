@@ -1,19 +1,4 @@
-"""Run peptdeep_kontext test-time optimisation to learn per-run context embeddings.
-
-TTO freezes the pretrained ContextModel and learns one embedding per context indicator
-(project / partition / raw file) by gradient descent against observed RT and MS2 targets. The
-resulting ``context.json`` is what the downstream model consumes at prediction time; without
-it every precursor falls back to a zero or mean context and the predicted backbones are worse.
-
-This mirrors ``nbs/tto_tutorial.ipynb`` and ``configs/metaptcm8_nce_berta.py`` from
-peptdeep_kontext, with the annotated library supplied by ``build_tto_speclib.py``.
-
-Run with ``uv run --script``; peptdeep_kontext requires ``numpy<2``, which has no wheels for
-the Python >=3.13 alphanovo requires, so the pinned dependencies below resolve into their own
-environment::
-
-    uv run --script scripts/preprocessing/run_tto.py --tto-speclib ... --model-dir ... --output ...
-"""
+"""Learn per-run contexts for offline PeptDeep prediction and calibration."""
 
 # /// script
 # requires-python = ">=3.10,<3.13"
@@ -35,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Annotated
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[3]))
 
 import typer
 from loguru import logger
@@ -55,10 +40,8 @@ INDICATOR_COLUMNS = ["metadata_project_name", "metadata_partition_name", "metada
 def _flatten_context(path: Path, context_dim: int) -> None:
     """Collapse the saved checkpoint nesting so each context is a flat vector.
 
-    ``Context.save`` writes one entry per checkpoint, leaving a ``(1, dim)`` value when only the
-    final checkpoint is kept. peptdeep_kontext broadcasts that away at prediction time, but
-    ``alphanovo.dataset.context_lookup.ContextLookup`` validates the shape strictly and would
-    reject the file during training.
+    ``Context.save`` can leave a ``(1, dim)`` value when only the final
+    checkpoint is retained; prediction consumes a flat vector per indicator.
     """
     contexts = json.loads(path.read_text())
     flattened = {}
@@ -81,8 +64,11 @@ def main(  # noqa: PLR0913
     batch_size: Annotated[int, typer.Option(min=1)] = 10_000,
     learning_rate: Annotated[float, typer.Option("--lr", min=0.0)] = 0.1,
     context_regularization: Annotated[float, typer.Option(min=0.0)] = 0.001,
+    overwrite: Annotated[bool, typer.Option()] = False,  # noqa: FBT002
 ) -> None:
     """Learn context embeddings and write them to output."""
+    if output.exists() and not overwrite:
+        raise FileExistsError(f"Output exists: {output}. Use --overwrite.")
     output.parent.mkdir(parents=True, exist_ok=True)
     configure_logging(output.with_suffix(".log"))
     for noisy in ("httpx", "huggingface_hub", "transformers"):
