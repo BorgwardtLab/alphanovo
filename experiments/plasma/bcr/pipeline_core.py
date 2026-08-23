@@ -31,6 +31,8 @@ import pandas as pd
 from bcr import REGIONS, il
 from plasma_bcr_data import OUTPUT_DIR, load_productive_airr
 
+from alphanovo.utils.mass_equivalent import build_variant_index
+
 POOL_DIR = Path(os.environ.get("PLASMA_BCR_POOL_DIR", str(OUTPUT_DIR / "pools")))
 META_COLS = ["sequence_id", "locus", "v_call", "j_call", "cdr3_aa"]
 REGION_COLS = ["sequence_alignment_aa", *[f"{r}_aa" for r in REGIONS]]
@@ -133,17 +135,64 @@ def build_automaton(peptides_il: Iterable[str]) -> ahocorasick.Automaton:
     return a
 
 
-def membership(automaton: ahocorasick.Automaton, seqs: list[str], inds: list[int] | None = None) -> dict[str, set[int]]:
+def build_search_index(
+    peptides_il: Iterable[str],
+    *,
+    mass_equiv: bool = False,
+    swap_table: list[tuple[str, str]] | None = None,
+) -> tuple[ahocorasick.Automaton, dict[str, set[str]]]:
+    """Return the automaton to scan pools with and the map from matched string to peptides.
+
+    Mirrors ``personal_origins.build_search_index``. Under exact matching (the default) each
+    peptide searches only for itself and the map is the identity. Under mass equivalence (see
+    :mod:`alphanovo.utils.mass_equivalent`) each peptide also searches for every string one
+    mass-preserving amino-acid substitution away, because a repertoire entry spelled with a
+    different, same-mass combination (e.g. ``N`` vs ``GG``) explains an AlphaNovo call just as
+    well -- the mass spectrometer cannot tell them apart. Expansion is on the query side, so the
+    pools stay untouched and one scan serves every downstream use.
+
+    Parameters
+    ----------
+    peptides_il : Iterable[str]
+        I/L-collapsed query peptides.
+    mass_equiv : bool
+        Expand each peptide into its mass-equivalent variants before building the automaton.
+    swap_table : list[tuple[str, str]] | None
+        Pre-built swap table (:func:`alphanovo.utils.mass_equivalent.build_swap_table`), reused
+        across repeated calls (e.g. shuffle nulls) instead of rebuilt on every call.
+
+    Returns
+    -------
+    tuple[ahocorasick.Automaton, dict[str, set[str]]]
+        The automaton over every search string, and the map from each search string back to the
+        peptide_il(s) it stands for. Pass the map to :func:`membership` as ``variant_index`` so
+        hits translate back to the original queried peptides.
+    """
+    peptides_il = list(peptides_il)
+    index = build_variant_index(peptides_il, swap_table, normalize=il) if mass_equiv else {p: {p} for p in peptides_il}
+    return build_automaton(index.keys()), index
+
+
+def membership(
+    automaton: ahocorasick.Automaton,
+    seqs: list[str],
+    inds: list[int] | None = None,
+    variant_index: dict[str, set[str]] | None = None,
+) -> dict[str, set[int]]:
     """``{peptide_il: set of individuals whose pool contains it}``.
 
-    Every hit is intra-record (peptides hold no ``*`` separator), so a plain scan of
-    each pool string suffices -- no record mapping needed.
+    Every hit is intra-record (peptides hold no ``*`` separator), so a plain scan of each pool
+    string suffices -- no record mapping needed. ``variant_index`` (from
+    :func:`build_search_index`) translates a matched mass-equivalent variant string back to the
+    peptide_il(s) it stands for; omit it for a plain automaton where the matched word already is
+    the peptide.
     """
     inds = inds or list(range(1, len(seqs) + 1))
     hits: dict[str, set[int]] = {}
     for ind, seq in zip(inds, seqs):
         for _end, (pep, _plen) in automaton.iter(seq):
-            hits.setdefault(pep, set()).add(ind)
+            for orig in variant_index[pep] if variant_index is not None else (pep,):
+                hits.setdefault(orig, set()).add(ind)
     return hits
 
 
