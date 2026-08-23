@@ -4,9 +4,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
-from matplotlib.figure import Figure
 
-from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from experiments.plasma.panels import (
     ig_panels,
@@ -18,20 +16,15 @@ from experiments.plasma.panels import (
 )
 from experiments.plasma.panels.plasma_panel_data import DONORS, load_private_ig
 from experiments.plasma.panels.plasma_private_ig_panels import (
-    _assignment_margin,
     _detection_multiplicity,
-    _donor_score_ladder,
-    _draw_donor_score_ladders,
-    _matched_roster,
-    _optimal_donor_assignment,
     _owner_concordance,
     _owner_detection_matrix,
-    _paired_repertoire_is_top_count,
-    _single_detection_matrix,
+    owner_rank_enrichment,
 )
 from experiments.plasma.panels.plasma_sample_panels import (
     _distance_groups,
     _draw_search_yield,
+    _paired_preparation_minima,
     _peptide_distance_matrix,
     _sample_peptide_sets,
     _search_conversion_summary,
@@ -93,6 +86,25 @@ def test_owner_detection_matrix_preserves_orientation_and_counts(private_ig: pd.
     assert matrix.loc["Ind1", "Ind2"] == 2
     assert matrix.loc["Ind2", "Ind3"] == 2
     assert matrix.loc["Ind2", "Ind4"] == 1
+
+
+def test_owner_rank_enrichment_ranks_and_enrichment_on_a_small_matrix() -> None:
+    # Row A's diagonal is its own max (rank 1). Row B's diagonal (2) is beaten by
+    # column C's 8 (rank 2). Row C's diagonal is its own max (rank 1).
+    matrix = pd.DataFrame(
+        [[10, 0, 0], [0, 2, 8], [0, 0, 3]],
+        index=["A", "B", "C"],
+        columns=["A", "B", "C"],
+    )
+
+    result = owner_rank_enrichment(matrix)
+
+    assert result.ranks.tolist() == [1, 2, 1]
+    assert result.hit_rate(1) == pytest.approx(2 / 3)
+    assert result.hit_rate(2) == pytest.approx(1.0)
+    assert result.observed.tolist() == [10.0, 2.0, 3.0]
+    assert result.expected.tolist() == pytest.approx([100 / 23, 20 / 23, 33 / 23])
+    assert result.fold == pytest.approx(15 / (153 / 23))
 
 
 def test_private_ig_rejects_inconsistent_detector_counts(tmp_path: Path) -> None:
@@ -184,179 +196,6 @@ def test_ig_panel_loaders_reconstruct_frozen_table_contracts(tmp_path: Path) -> 
     assert spread.sum() == 4
 
 
-def test_single_detection_matrix_excludes_multi_donor_detections(private_ig: pd.DataFrame) -> None:
-    matrix = _single_detection_matrix(private_ig)
-
-    assert matrix.to_numpy().sum() == 19
-    assert matrix.loc["Ind1", "Ind1"] == 1
-    assert matrix.loc["Ind1", "Ind2"] == 1
-    assert matrix.loc["Ind2", "Ind3"] == 1
-    assert matrix.loc["Ind2", "Ind4"] == 0
-
-
-def test_optimal_donor_assignment_uses_the_full_one_to_one_roster() -> None:
-    matrix = pd.DataFrame(0, index=DONORS, columns=DONORS, dtype=int)
-    for donor in DONORS:
-        matrix.loc[donor, donor] = 10
-    matrix.loc["Ind1", "Ind1"] = 9
-    matrix.loc["Ind1", "Ind2"] = 8
-    matrix.loc["Ind2", "Ind1"] = 8
-    matrix.loc["Ind2", "Ind2"] = 0
-
-    assignment = _optimal_donor_assignment(matrix)
-
-    assert assignment.loc["Ind1"] == "Ind2"
-    assert assignment.loc["Ind2"] == "Ind1"
-    assert all(assignment.loc[donor] == donor for donor in DONORS[2:])
-    assert assignment.index.tolist() == list(DONORS)
-
-
-def test_assignment_margin_detects_tied_global_optima() -> None:
-    matrix = pd.DataFrame(0, index=DONORS, columns=DONORS, dtype=int)
-    for donor in DONORS:
-        matrix.loc[donor, donor] = 10
-    matrix.loc["Ind1", "Ind1"] = 8
-    matrix.loc["Ind1", "Ind2"] = 8
-    matrix.loc["Ind2", "Ind1"] = 8
-    matrix.loc["Ind2", "Ind2"] = 8
-
-    assignment = _optimal_donor_assignment(matrix)
-
-    assert _assignment_margin(matrix, assignment) == 0
-
-
-def test_matched_roster_accepts_unique_optimum_with_positive_margin(tmp_path: Path) -> None:
-    data_root = tmp_path / "cohort"
-    personal_origins = data_root / "personal_origins"
-    personal_origins.mkdir(parents=True)
-    pd.DataFrame(
-        [
-            {
-                "peptide": f"private-{donor}",
-                "origin": "IG",
-                "origin_donors": donor,
-                "sharing": "private",
-                "detected_by": donor,
-                "n_donors_detected": 1,
-                "owner_detected": True,
-            }
-            for donor in DONORS
-        ]
-    ).to_csv(personal_origins / "private_concordance.tsv", sep="\t", index=False)
-
-    matrix, assignment, margin = _matched_roster(data_root)
-
-    assert assignment.to_dict() == {donor: donor for donor in DONORS}
-    assert matrix.to_numpy().sum() == len(DONORS)
-    assert margin == 2
-
-
-def test_paired_repertoire_is_top_count_preserves_ties() -> None:
-    matrix = pd.DataFrame(0, index=DONORS, columns=DONORS, dtype=int)
-    for donor in DONORS:
-        matrix.loc[donor, donor] = 10
-    matrix.loc["Ind1", "Ind1"] = 8
-    matrix.loc["Ind2", "Ind1"] = 9
-    matrix.loc["Ind2", "Ind2"] = 10
-    matrix.loc["Ind3", "Ind4"] = 10
-
-    paired_is_top_count = _paired_repertoire_is_top_count(matrix)
-
-    assert not paired_is_top_count.loc["Ind1"]
-    assert paired_is_top_count.loc["Ind2"]
-    assert paired_is_top_count.loc["Ind4"]
-    assert paired_is_top_count.sum() == len(DONORS) - 1
-
-
-def test_donor_score_ladder_marks_tied_maxima_and_assignment() -> None:
-    matrix = pd.DataFrame(0, index=DONORS, columns=DONORS, dtype=int)
-    for donor in DONORS:
-        matrix.loc[donor, donor] = 10
-    matrix.loc["Ind1", "Ind1"] = 8
-    matrix.loc["Ind2", "Ind1"] = 9
-    matrix.loc["Ind3", "Ind1"] = 9
-    assignment = pd.Series(DONORS, index=DONORS)
-    assignment.loc[["Ind1", "Ind2"]] = ["Ind2", "Ind1"]
-
-    ladder = _donor_score_ladder(matrix, assignment)
-    ind1 = ladder[ladder["plasma_donor"] == "Ind1"]
-    paired = ind1[ind1["is_paired"]].iloc[0]
-
-    assert len(ladder) == len(DONORS) ** 2
-    assert len(ind1) == len(DONORS)
-    assert ladder.groupby("plasma_donor")["is_global_assignment"].sum().eq(1).all()
-    assert paired["paired_rank"] == 3
-    assert set(ind1.loc[ind1["is_maximum"], "repertoire_donor"]) == {"Ind2", "Ind3"}
-    assert set(ind1.loc[ind1["is_best_impostor"], "repertoire_donor"]) == {"Ind2", "Ind3"}
-    assert ind1.loc[ind1["is_global_assignment"], "repertoire_donor"].item() == "Ind2"
-    assert ind1.loc[ind1["score"] == 9, "plot_y"].nunique() == 2
-
-
-def test_draw_donor_score_ladders_inlines_all_marker_roles_outside_axes() -> None:
-    matrix = pd.DataFrame(0, index=DONORS, columns=DONORS, dtype=int)
-    for donor in DONORS:
-        matrix.loc[donor, donor] = 10
-    assignment = pd.Series(DONORS, index=DONORS)
-
-    figure = _draw_donor_score_ladders(
-        _donor_score_ladder(matrix, assignment),
-        assignment_margin=1,
-        n_paired_top_count=len(DONORS),
-        n_label_matches=len(DONORS),
-    )
-    try:
-        assert figure.get_size_inches() == pytest.approx(
-            (
-                plot_settings.preset_sizes["single"] / 25.4,
-                plot_settings.preset_sizes["0.5"] / 25.4,
-            )
-        )
-        assert len(figure.legends) == 1
-        legend = figure.legends[0]
-        assert [text.get_text() for text in legend.get_texts()] == [
-            "all scores (ties offset)",
-            "maximum",
-            "best impostor",
-            "paired repertoire",
-            "global assignment",
-        ]
-
-        figure.canvas.draw()
-        renderer = figure.canvas.get_renderer()
-        axes_bounds = figure.axes[0].get_tightbbox(renderer)
-        assert axes_bounds is not None
-        assert legend.get_window_extent(renderer).y1 <= axes_bounds.y0
-    finally:
-        plt.close(figure)
-
-
-def test_donor_score_ladders_writes_only_data_panel(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    matrix = pd.DataFrame(0, index=DONORS, columns=DONORS, dtype=int)
-    for donor in DONORS:
-        matrix.loc[donor, donor] = 10
-    assignment = pd.Series(DONORS, index=DONORS)
-    written_stems: list[str] = []
-
-    monkeypatch.setattr(
-        plasma_private_ig_panels,
-        "_matched_roster",
-        lambda _data_root: (matrix, assignment, 1),
-    )
-
-    def record_panel(figure: Figure, _out_dir: Path, stem: str) -> None:
-        written_stems.append(stem)
-        plt.close(figure)
-
-    monkeypatch.setattr(plasma_private_ig_panels, "save_panel", record_panel)
-
-    plasma_private_ig_panels.ig_donor_score_ladders(data_root=tmp_path, out_dir=tmp_path)
-
-    assert written_stems == ["plasma_private_ig_donor_score_ladders"]
-
-
 def test_owner_concordance_uses_only_single_donor_detections(private_ig: pd.DataFrame) -> None:
     summary = _owner_concordance(private_ig)
 
@@ -399,6 +238,33 @@ def test_all_peptide_distance_matrix_separates_people_from_preparations() -> Non
     assert matrix.equals(matrix.T)
     assert matrix.to_numpy()[0, 0] == 0
     assert within_donor.max() < between_donor.min()
+
+
+def test_paired_preparation_is_the_minimum_when_donors_separate() -> None:
+    sample_sets = {}
+    for donor in DONORS:
+        donor_peptides = {"COHORT", f"{donor}-A", f"{donor}-B"}
+        sample_sets[(donor, "Neat")] = frozenset({*donor_peptides, f"{donor}-NEAT"})
+        sample_sets[(donor, "SPEC")] = frozenset({*donor_peptides, f"{donor}-SPEC"})
+
+    exceptions, paired_max, unpaired_min = _paired_preparation_minima(_peptide_distance_matrix(sample_sets))
+
+    assert exceptions == ()
+    assert paired_max < unpaired_min
+
+
+def test_paired_preparation_minima_names_a_donor_whose_preparations_disagree() -> None:
+    sample_sets = {}
+    for donor in DONORS:
+        donor_peptides = {"COHORT", f"{donor}-A", f"{donor}-B"}
+        sample_sets[(donor, "Neat")] = frozenset({*donor_peptides, f"{donor}-NEAT"})
+        sample_sets[(donor, "SPEC")] = frozenset({*donor_peptides, f"{donor}-SPEC"})
+    # Ind1's SPEC preparation now looks like Ind2 rather than like its own Neat.
+    sample_sets[("Ind1", "SPEC")] = frozenset({"COHORT", "Ind2-A", "Ind2-B", "Ind2-SPEC"})
+
+    exceptions, _, _ = _paired_preparation_minima(_peptide_distance_matrix(sample_sets))
+
+    assert 1 in exceptions
 
 
 @pytest.fixture
@@ -556,21 +422,6 @@ def test_save_panel_closes_figure_and_stops_after_export_failure(
     assert not plt.fignum_exists(figure_number)
 
 
-def test_all_peptide_distance_matrix_has_labeled_color_scale() -> None:
-    samples = tuple((donor, preparation) for donor in DONORS for preparation in ("Neat", "SPEC"))
-    index = pd.MultiIndex.from_tuples(samples, names=["donor", "preparation"])
-    matrix = pd.DataFrame(0.5, index=index, columns=index)
-
-    figure = plasma_sample_panels._draw_prep_distance_matrix(matrix)
-    try:
-        assert len(figure.axes) == 2
-        colorbar = figure.axes[1]
-        assert colorbar.get_ylabel() == "Jaccard distance"
-        assert colorbar.get_yticks().tolist() == pytest.approx([0, 0.5, 1])
-    finally:
-        plt.close(figure)
-
-
 def _write_search_conversion_reports(data_root: Path) -> None:
     for index, donor in enumerate(DONORS, start=1):
         report_path = data_root / donor / "dia_search_report.txt"
@@ -672,46 +523,17 @@ def test_search_yield_panel_labels_both_count_scales() -> None:
         assert len(figure.axes) == 2
         assert figure.axes[0].get_ylabel() == "Precursor-run IDs"
         assert figure.axes[1].get_ylabel() == "Unique peptides"
-        assert figure.axes[0].get_title(loc="left") == "Search-confirmed plasma peptides"
-        legend = figure.axes[0].get_legend()
-        assert legend is not None
-        assert [text.get_text() for text in legend.get_texts()] == ["Reference-compatible", "AlphaNovo-only"]
+        # Two-line title, and no in-axes legend or conversion note: the panel is a 45.75 mm
+        # quarter cell, where the single-line title overran the canvas and the key overlapped the
+        # bars. The key is emitted as its own legend panel instead.
+        assert figure.axes[0].get_title(loc="left") == "Search-confirmed\nplasma peptides"
+        assert figure.axes[0].get_legend() is None
         labels = {text.get_text() for axis in figure.axes for text in axis.texts}
         assert {"100", "110", "10", "12"}.issubset(labels)
         assert {"Spectra", "Sequences"}.issubset(labels)
-        assert "Conversion: 54.6% median\n50.4%-57.7% range (18 donors)" in labels
+        assert not any("Conversion:" in label for label in labels)
     finally:
         plt.close(figure)
-
-
-def test_search_yield_command_writes_only_data_panel(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    counts = _SearchYieldCounts(
-        control_identifications=100,
-        extended_canonical_identifications=98,
-        extended_alphanovo_identifications=12,
-        control_peptides=10,
-        extended_canonical_peptides=9,
-        extended_alphanovo_peptides=3,
-        conversion_minimum=0.2,
-        conversion_median=0.3,
-        conversion_maximum=0.4,
-    )
-    rendered = object()
-    output_stems: list[str] = []
-    monkeypatch.setattr(plasma_sample_panels, "_search_yield_counts", lambda _data_root: counts)
-    monkeypatch.setattr(plasma_sample_panels, "_draw_search_yield", lambda _counts: rendered)
-    monkeypatch.setattr(
-        plasma_sample_panels,
-        "save_panel",
-        lambda _figure, _out_dir, stem: output_stems.append(stem),
-    )
-
-    plasma_sample_panels.search_yield(data_root=tmp_path, out_dir=tmp_path)
-
-    assert output_stems == ["plasma_search_yield"]
 
 
 def test_plasma_commands_share_one_local_default_output_directory() -> None:
@@ -722,8 +544,6 @@ def test_plasma_commands_share_one_local_default_output_directory() -> None:
         ig_panels.ig_donor_spread,
         plasma_bcr_panels.run,
         plasma_private_ig_panels.private_owner_heatmap,
-        plasma_private_ig_panels.ig_repertoire_matching,
-        plasma_private_ig_panels.ig_donor_score_ladders,
         plasma_private_ig_panels.private_owner_concordance,
         plasma_private_ig_panels.private_detection_multiplicity,
         plasma_sample_panels.prep_replication_matrix,

@@ -18,7 +18,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import FuncFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
+from alphanovo.utils.figures.figure import create_figure, set_panel_title, stylize
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
@@ -28,9 +28,13 @@ from experiments.plasma.panels.panel_style import (
     IG_PUBLIC_COLOR,
     MUTED_TEXT_COLOR,
     TEXT_COLOR,
+    TICK_LABEL_SIZE,
+    TITLE_SIZE,
+    X_LABEL_SIZE,
+    Y_LABEL_SIZE,
 )
-from experiments.plasma.panels.plasma_bcr_panels import DEFAULT_RESULTS_DIR, PANEL_FORMATS
-from experiments.plasma.panels.plasma_panel_data import N_DONORS
+from experiments.plasma.panels.plasma_bcr_panels import PANEL_FORMATS
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_BCR_RESULTS_DIR, N_DONORS
 
 mpl.use("Agg")
 
@@ -38,7 +42,6 @@ app = typer.Typer(add_completion=False)
 
 FONT_SMALL = plot_settings.font_sizes["small"]
 FONT_MEDIUM = plot_settings.font_sizes["medium"]
-FONT_LARGE = plot_settings.font_sizes["large"]
 LINE_MEDIUM = plot_settings.linewidths["medium"]
 LINE_LARGE = plot_settings.linewidths["large"]
 MATCH_SUMMARY_COLUMNS = (
@@ -169,7 +172,7 @@ def _draw_validation_funnel(stages: _ValidationStages) -> Figure:
     kept_share = [100.0, *(100.0 * current / previous for previous, current in pairwise(counts))]
     label_x = 104.0
     y_positions = np.arange(len(counts))
-    fig, axm = create_figure(figsize=("0.33", "0.25"))
+    fig, axm = create_figure(figsize=("single", "0.25"))
     ax = axm.next()
     ax.barh(y_positions, 100.0, height=0.62, color=GRID_COLOR, linewidth=0, zorder=1)
     ax.barh(y_positions, kept_share, height=0.62, color=IG_PRIVATE_COLOR, linewidth=0, zorder=2)
@@ -194,20 +197,20 @@ def _draw_validation_funnel(stages: _ValidationStages) -> Figure:
             fontsize=FONT_SMALL,
             color=MUTED_TEXT_COLOR,
         )
-    # The count column is drawn in data coordinates, which constrained layout cannot see,
-    # so the axis reserves the right margin the widest removed-count note needs.
-    ax.set_xlim(0, 180)
+    # The count column is drawn in data coordinates, which constrained layout cannot see, so
+    # the axis reserves the right margin the widest removed-count note measures at this width.
+    ax.set_xlim(0, 138)
     ax.set_ylim(len(counts) - 0.5, -0.5)
     ax.set_xticks((0, 50, 100), ("0", "50", "100%"))
     ax.set_yticks(y_positions, labels)
-    ax.tick_params(axis="y", labelsize=FONT_SMALL)
-    ax.set_xlabel("Pairs kept from the stage above")
+    ax.set_xlabel("Pairs kept from the stage above", fontsize=X_LABEL_SIZE)
     # A right-aligned subtitle collided with the left title at this canvas width; the
     # cross-donor loss it stated is already the third stage's removed-count note.
-    ax.set_title("BCR evidence filter", fontsize=FONT_LARGE, loc="left")
+    set_panel_title(fig, ax, "BCR evidence filter", fontsize=TITLE_SIZE)
     ax.grid(axis="x", color=GRID_COLOR)
     ax.set_axisbelow(True)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
@@ -230,7 +233,7 @@ def _draw_depth_rarefaction(table: pd.DataFrame) -> Figure:
         transform=own_axis.get_xaxis_transform(),
         ha="center",
         va="bottom",
-        fontsize=FONT_MEDIUM,
+        fontsize=FONT_SMALL,
         color=MUTED_TEXT_COLOR,
     )
     own_axis.text(
@@ -255,17 +258,18 @@ def _draw_depth_rarefaction(table: pd.DataFrame) -> Figure:
     own_axis.set_xlim(x[0] / 1.3, x[-1] * 3.0)
     own_axis.set_ylim(0, own_hits.max() * 1.15)
     specific_axis.set_ylim(0, own_only.max() * 1.15)
-    own_axis.set_xlabel("Mean BCR records per donor")
-    own_axis.set_ylabel("Own-repertoire hits", color=IG_PUBLIC_COLOR)
-    specific_axis.set_ylabel("Own-repertoire-only hits", color=IG_PRIVATE_COLOR)
-    own_axis.set_title("BCR depth tightens specificity", fontsize=FONT_LARGE, loc="left")
+    own_axis.set_xlabel("Mean BCR records per donor", fontsize=X_LABEL_SIZE)
+    own_axis.set_ylabel("Own-repertoire hits", color=IG_PUBLIC_COLOR, fontsize=Y_LABEL_SIZE)
+    specific_axis.set_ylabel("Own-repertoire-only hits", color=IG_PRIVATE_COLOR, fontsize=Y_LABEL_SIZE)
+    set_panel_title(fig, own_axis, "BCR depth tightens specificity", fontsize=TITLE_SIZE)
     own_axis.xaxis.set_major_formatter(FuncFormatter(_compact_count))
     own_axis.yaxis.set_major_formatter(FuncFormatter(_compact_count))
     specific_axis.yaxis.set_major_formatter(FuncFormatter(_compact_count))
     own_axis.tick_params(axis="y", colors=IG_PUBLIC_COLOR)
-    specific_axis.tick_params(axis="y", colors=IG_PRIVATE_COLOR)
+    specific_axis.tick_params(axis="y", colors=IG_PRIVATE_COLOR, labelsize=TICK_LABEL_SIZE)
     own_axis.grid(axis="both", color=GRID_COLOR)
     stylize(own_axis)
+    own_axis.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     specific_axis.spines["top"].set_visible(False)
     specific_axis.spines["left"].set_visible(False)
     specific_axis.spines["right"].set_color(IG_PRIVATE_COLOR)
@@ -275,7 +279,7 @@ def _draw_depth_rarefaction(table: pd.DataFrame) -> Figure:
 
 @app.command()
 def run(
-    results_dir: Path = typer.Option(DEFAULT_RESULTS_DIR, help="Full-depth BCR result directory."),
+    results_dir: Path = typer.Option(DEFAULT_BCR_RESULTS_DIR, help="Canonical DIA-confirmed BCR result directory."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
 ) -> None:
     """Render full-depth BCR filtering and depth-control panels.
@@ -283,7 +287,7 @@ def run(
     Parameters
     ----------
     results_dir : pathlib.Path
-        Finalized full-depth Plasma BCR result directory.
+        DIA-confirmed, mass-equivalent Plasma BCR result directory.
     out_dir : pathlib.Path
         Writable output directory.
     """

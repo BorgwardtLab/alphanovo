@@ -1,9 +1,9 @@
-"""Re-render the full-depth Plasma BCR-V analyses as standalone Nature panels.
+"""Re-render the Plasma BCR-V analyses as standalone Nature panels.
 
-The scientific tables are frozen outputs of the original Plasma BCR pipeline.
-``plasma_bcr_panels`` renders five unlettered data panels with inline encoding
-keys. The original score >= 0.90 and peptide length >= 7 definitions are
-preserved; no peptide is reclassified here.
+The scientific tables come from the canonical DIA-confirmed, mass-equivalent Plasma BCR
+run. ``plasma_bcr_panels`` renders five unlettered data panels with inline encoding keys.
+The score >= 0.90 and peptide length >= 7 definitions of that run are preserved; no
+peptide is reclassified here.
 """
 
 from collections.abc import Mapping
@@ -20,7 +20,7 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Patch, Rectangle
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
+from alphanovo.utils.figures.figure import create_figure, set_panel_title, stylize
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
@@ -44,19 +44,19 @@ from experiments.plasma.panels.panel_style import (
     GRID_COLOR,
     MUTED_TEXT_COLOR,
     TEXT_COLOR,
+    TICK_LABEL_SIZE,
+    TITLE_SIZE,
+    X_LABEL_SIZE,
+    Y_LABEL_SIZE,
 )
 from experiments.plasma.panels.panel_style import (
     BCR_REGION_COLORS as REGION_COLORS,
 )
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_BCR_POOLS_DIR, DEFAULT_BCR_RESULTS_DIR
 
 mpl.use("Agg")
 
 app = typer.Typer(add_completion=False)
-
-DEFAULT_RESULTS_DIR = Path(
-    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth_peptdeep_retrained_2pp"
-)
-DEFAULT_POOLS_DIR = DEFAULT_RESULTS_DIR.parent / "pools_fulldepth"
 
 DONORS = tuple(range(1, 19))
 LOCI = ("IGH", "IGK", "IGL")
@@ -82,9 +82,17 @@ IMGT_REGION_WINDOWS: tuple[tuple[str, str, int, int], ...] = (
     ("fwr4", "FR4", 118, 128),
 )
 # FR1-FR3 are encoded by the V gene, FR4 by the J gene, and CDR3 spans the recombined junction.
+# The middle bracket carries D because that is where D lands: it is a gene, not a domain region,
+# so it has no coordinates of its own in this frame, and in heavy chains its residues fall inside
+# CDR3 together with the V and J ends. Light chains recombine V to J and contribute no D at all,
+# which is why the bracket names the junction first.
+#
+# The span is the IMGT window, not a measurement. Measuring where D actually falls needs the
+# IgBLAST AIRR the pools were built from, and the file at the documented path holds 41,913 records
+# against the 3,555,124 in pool_S01 -- a remnant, from which any D count would be a 1% sample.
 IMGT_SEGMENT_BRACKETS: tuple[tuple[str, int, int], ...] = (
     ("V", 1, 104),
-    ("junction", 105, 117),
+    ("junction (D)", 105, 117),
     ("J", 118, 128),
 )
 STRIP_BOTTOM = 0.80
@@ -102,7 +110,6 @@ CATEGORY_LABELS = {"canonical_ig_constant": "Ig constant", "canonical_ig_variabl
 
 FONT_SMALL = plot_settings.font_sizes["small"]
 FONT_MEDIUM = plot_settings.font_sizes["medium"]
-FONT_LARGE = plot_settings.font_sizes["large"]
 LINE_SMALL = plot_settings.linewidths["small"]
 LINE_LARGE = plot_settings.linewidths["large"]
 
@@ -146,9 +153,15 @@ class _OverlapTrack:
     supporting_reads: int = 1
 
 
+# Verified against the canonical DIA-confirmed mass-equivalent tree
+# (results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv), the only population these panels render.
+# Ind6/NYINFYQQK is absent from that tree and is replaced by Ind14/NYYFAWYQQK; the Ind8 CDR2 example
+# keeps its identity but takes the tree's own I/L spelling, AGQSPVLVIHR, because tracks are selected by
+# exact peptide string. Each is a clean, unambiguous single-region call (consensus fraction 1.0) from a
+# distinct donor, matching the original one-example-per-donor spirit; Ind5/cdr3 is unchanged.
 TRACK_EXAMPLES = (
-    _TrackExample(10, "SSQSLVHSSGNTYLNWFQQRPGQSPR", "cdr1"),
-    _TrackExample(12, "QAPGQGLEWMGGLIPPFGTSDYAQK", "cdr2"),
+    _TrackExample(14, "NYYFAWYQQK", "cdr1"),
+    _TrackExample(8, "AGQSPVLVIHR", "cdr2"),
     _TrackExample(5, "DRPGTEVVPAAK", "cdr3"),
 )
 AIRR_COLUMNS = (
@@ -407,7 +420,10 @@ def _draw_domain_schematic(ax: Axes, height: float) -> None:
 
 
 def _draw_imgt_coverage(coverage: _ImgtCoverage) -> Figure:
-    fig, axm = create_figure(figsize=("single", "0.25"))
+    # 0.5 (91.5 mm): row 2 of the composite is two half cells, tiling the 183 mm double column
+    # exactly. The 128-position x axis and its region strip need the width to label FR1 through
+    # FR4 inside the 5-7 pt band.
+    fig, axm = create_figure(figsize=("0.5", "0.25"))
     ax = axm.next()
     positions = np.arange(1, IMGT_POSITIONS + 1)
     bottom = np.zeros(IMGT_POSITIONS)
@@ -417,13 +433,12 @@ def _draw_imgt_coverage(coverage: _ImgtCoverage) -> Figure:
         bottom += locus_counts
     ax.set_xlim(0.5, IMGT_POSITIONS + 0.5)
     ax.set_xticks((1, 27, 56, 105, IMGT_POSITIONS))
-    ax.set_xlabel("IMGT V-DOMAIN position")
-    ax.set_ylabel("Retained peptides")
+    ax.set_xlabel("IMGT V-DOMAIN position", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("Retained peptides", fontsize=Y_LABEL_SIZE)
     _add_panel_header(
         ax,
         "Antibody-domain coverage",
         note=f"{coverage.mapped}/{coverage.retained} peptides placed",
-        note_fontsize=FONT_MEDIUM,
     )
     locus_handles = [Patch(color=LOCUS_COLORS[locus], label=locus) for locus in LOCI]
     ax.legend(
@@ -437,11 +452,12 @@ def _draw_imgt_coverage(coverage: _ImgtCoverage) -> Figure:
         handletextpad=0.4,
         handleheight=1.0,
         columnspacing=0.8,
-        fontsize=FONT_SMALL,
+        fontsize=FONT_MEDIUM,
     )
     ax.grid(axis="y", color=GRID_COLOR)
     ax.set_axisbelow(True)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     _draw_domain_schematic(ax, float(bottom.max()) / STRIP_BOTTOM * 1.02)
     ax.set_yticks([tick for tick in ax.get_yticks() if 0 <= tick <= bottom.max()])
     return fig
@@ -657,7 +673,7 @@ def _draw_one_track(ax: Axes, track: _Track, y_position: int) -> None:
         ha="right",
         va="center",
         color=LOCUS_COLORS[track.locus],
-        fontsize=FONT_MEDIUM,
+        fontsize=TICK_LABEL_SIZE,
         linespacing=1.45,
     )
     ax.text(
@@ -668,21 +684,17 @@ def _draw_one_track(ax: Axes, track: _Track, y_position: int) -> None:
         ha="left",
         va="center",
         color=PEPTIDE_COLOR,
-        fontsize=FONT_MEDIUM,
+        fontsize=TICK_LABEL_SIZE,
         fontweight="bold",
     )
 
 
-def _add_panel_header(
-    ax: Axes,
-    title: str,
-    *,
-    note: str | None = None,
-    note_fontsize: float = FONT_SMALL,
-) -> None:
-    ax.set_title(title, loc="left", fontsize=FONT_LARGE)
+def _add_panel_header(ax: Axes, title: str, *, note: str | None = None) -> None:
+    # The note goes first: `Axes.set_title` rebuilds every title transform from its pad, which
+    # would drop the primary title back onto axes coordinates if it were set the other way round.
     if note is not None:
-        ax.set_title(note, loc="right", fontsize=note_fontsize, color=MUTED_TEXT_COLOR)
+        ax.set_title(note, loc="right", fontsize=FONT_SMALL, color=MUTED_TEXT_COLOR)
+    set_panel_title(ax.get_figure(), ax, title, fontsize=TITLE_SIZE)
 
 
 def _add_inline_legend(
@@ -690,7 +702,7 @@ def _add_inline_legend(
     handles: list[Patch],
     *,
     ncols: int,
-    fontsize: float = FONT_SMALL,
+    fontsize: float = FONT_MEDIUM,
     right_aligned: bool = False,
 ) -> None:
     """Place a compact encoding key inside a panel's reserved whitespace."""
@@ -732,10 +744,10 @@ def _draw_tracks(tracks: list[_Track]) -> Figure:
     ax.set_yticks([])
     tick_positions, tick_labels = _residue_ticks(max_length, 50)
     ax.set_xticks(tick_positions, tick_labels)
-    ax.set_xlabel("Amino-acid position in V(D)J alignment")
+    ax.set_xlabel("Amino-acid position in V(D)J alignment", fontsize=X_LABEL_SIZE)
     ax.spines["left"].set_visible(False)
     stylize(ax)
-    ax.tick_params(axis="both", labelsize=FONT_MEDIUM)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     _add_panel_header(ax, "Representative peptides on antibody V(D)J reads")
     region_handles = [Patch(color=REGION_COLORS[region], label=region.upper()) for region in AIRR_REGIONS]
     region_handles.append(
@@ -861,10 +873,11 @@ def _draw_overlap_tracks(tracks: list[_OverlapTrack]) -> Figure:
     ax.set_yticks([])
     tick_positions, tick_labels = _residue_ticks(max_length, 25)
     ax.set_xticks(tick_positions, tick_labels)
-    ax.set_xlabel("Amino-acid position in V(D)J alignment")
+    ax.set_xlabel("Amino-acid position in V(D)J alignment", fontsize=X_LABEL_SIZE)
     ax.spines["left"].set_visible(False)
     ax.grid(axis="x", color=GRID_COLOR)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     _add_panel_header(
         ax,
         "Overlapping peptides on the same donor IG sequence",
@@ -902,21 +915,22 @@ def _draw_cdr_counts(counts: pd.DataFrame) -> Figure:
     cdr_total = int(counts.loc[:, ["cdr1", "cdr2", "cdr3"]].to_numpy().sum())
     total = int(totals.sum())
     ax.set_yticks(y_positions, [f"{locus} (n={int(totals.loc[locus])})" for locus in LOCI])
-    ax.set_xlabel("Retained antibody-V peptides")
+    ax.set_xlabel("Retained antibody-V peptides", fontsize=X_LABEL_SIZE)
     _add_panel_header(
         ax,
         "Antibody regions",
         note=f"{cdr_total}/{total} ({100 * cdr_total / total:.0f}%) CDR",
-        note_fontsize=FONT_MEDIUM,
     )
     ax.grid(axis="x", color=GRID_COLOR)
     stylize(ax)
-    ax.tick_params(axis="both", labelsize=FONT_MEDIUM)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
 def _draw_retained_counts(counts: pd.DataFrame) -> Figure:
-    fig, axm = create_figure(figsize=("single", "0.25"))
+    # 0.5 (91.5 mm): row 2's second half cell, beside the antibody-domain coverage panel. 18
+    # donors across 91.5 mm still leaves every stacked bar room for its total label.
+    fig, axm = create_figure(figsize=("0.5", "0.25"))
     ax = axm.next()
     x_positions = np.arange(len(DONORS))
     bottom = np.zeros(len(DONORS), dtype=float)
@@ -933,13 +947,13 @@ def _draw_retained_counts(counts: pd.DataFrame) -> Figure:
         )
         bottom += values
     for x_position, total in zip(x_positions, counts["total"], strict=True):
-        ax.text(x_position, total + 0.6, f"{int(total)}", ha="center", va="bottom", fontsize=FONT_SMALL)
+        ax.text(x_position, total + 0.6, f"{int(total)}", ha="center", va="bottom", fontsize=FONT_MEDIUM)
     ax.set_xticks(x_positions, DONORS)
-    ax.set_xlabel("Donor")
-    ax.set_ylabel("Retained peptides")
+    ax.set_xlabel("Donor", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("Retained peptides", fontsize=Y_LABEL_SIZE)
     _add_panel_header(
         ax,
-        "Retained antibody-V peptides by donor",
+        "Antibody-V peptides by donor",
         note=f"total = {int(counts['total'].sum())}",
     )
     ax.set_ylim(0, max(float(counts["total"].max()) * 1.25, 1.0))
@@ -947,6 +961,7 @@ def _draw_retained_counts(counts: pd.DataFrame) -> Figure:
     _add_inline_legend(ax, locus_handles, ncols=len(locus_handles))
     ax.grid(axis="y", color=GRID_COLOR)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
@@ -981,8 +996,8 @@ def _draw_ig_sharing(sharing: pd.DataFrame) -> Figure:
     tick_positions = [*range(1, len(DONORS) + 1, 2), len(DONORS)]
     ax.set_xticks(tick_positions)
     ax.set_xlim(0.4, len(DONORS) + 0.6)
-    ax.set_xlabel("Donors containing peptide")
-    ax.set_ylabel("Unique peptides")
+    ax.set_xlabel("Donors containing peptide", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("Unique peptides", fontsize=Y_LABEL_SIZE)
     _add_panel_header(ax, "Cross-donor sharing of germline Ig peptides")
     _add_inline_legend(
         ax,
@@ -993,13 +1008,14 @@ def _draw_ig_sharing(sharing: pd.DataFrame) -> Figure:
     ax.set_ylim(0, max(float(sharing["n_peptides"].max()) * 1.3, 1.0))
     ax.grid(axis="y", color=GRID_COLOR)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
 @app.command()
 def run(
-    results_dir: Path = typer.Option(DEFAULT_RESULTS_DIR, help="Frozen full-depth Plasma BCR result directory."),
-    pools_dir: Path = typer.Option(DEFAULT_POOLS_DIR, help="Full-depth AIRR metadata parquet directory."),
+    results_dir: Path = typer.Option(DEFAULT_BCR_RESULTS_DIR, help="Canonical DIA-confirmed BCR result directory."),
+    pools_dir: Path = typer.Option(DEFAULT_BCR_POOLS_DIR, help="Full-depth AIRR metadata parquet directory."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Standalone panel output directory."),
 ) -> None:
     """Render six self-explanatory data panels.
@@ -1007,7 +1023,7 @@ def run(
     Parameters
     ----------
     results_dir : Path
-        Full-depth Plasma BCR result directory.
+        DIA-confirmed, mass-equivalent Plasma BCR result directory.
     pools_dir : Path
         AIRR metadata parquet directory used for the representative and overlap tracks.
     out_dir : Path

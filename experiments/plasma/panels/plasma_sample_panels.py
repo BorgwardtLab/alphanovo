@@ -21,16 +21,18 @@ from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
+from alphanovo.utils.figures.figure import create_figure, create_legend_figure, set_panel_title, stylize
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
+    ALPHANOVO_COLOR,
     DARK_TRUNK_COLOR,
     DEFAULT_OUT_DIR,
     GRID_COLOR,
     IG_PUBLIC_COLOR,
     PAIRED_PREP_COLOR,
     TEXT_COLOR,
+    TITLE_SIZE,
 )
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS
 
@@ -41,9 +43,6 @@ app = typer.Typer(add_completion=False)
 PREPARATIONS = ("Neat", "SPEC")
 N_SAMPLES = N_DONORS * len(PREPARATIONS)
 Q_VALUE_MAX = 0.01
-DEFAULT_SEARCH_YIELD_ROOT = Path(
-    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv"
-)
 NOVEL_FASTA_ENTRIES_FIELD = "Novel FASTA entries"
 CONFIRMED_ALPHANOVO_PEPTIDES_FIELD = "Confirmed AlphaNovo peptides"
 DONOR_TICK_LABELS = tuple(donor.removeprefix("Ind") for donor in DONORS)
@@ -153,15 +152,55 @@ def _distance_groups(matrix: pd.DataFrame) -> tuple[np.ndarray, np.ndarray]:
     return np.asarray(within_donor), np.asarray(between_donor)
 
 
+def _paired_preparation_minima(matrix: pd.DataFrame) -> tuple[tuple[int, ...], float, float]:
+    """Find the samples whose nearest neighbour is their own other preparation.
+
+    The diagonal compares a sample with itself and is always 0, so it is masked out
+    before taking each row's minimum.
+
+    Parameters
+    ----------
+    matrix : pandas.DataFrame
+        Symmetric sample-by-sample distance matrix in paired-donor order.
+
+    Returns
+    -------
+    tuple[tuple[int, ...], float, float]
+        Row indices whose minimum is not their paired preparation, the largest
+        paired-preparation distance, and the smallest different-donor distance.
+    """
+    values = matrix.to_numpy().copy()
+    np.fill_diagonal(values, np.inf)
+    partners = np.arange(N_SAMPLES) ^ 1
+    exceptions = tuple(int(row) for row in np.flatnonzero(np.argmin(values, axis=1) != partners))
+    within_donor, between_donor = _distance_groups(matrix)
+    return exceptions, float(within_donor.max()), float(between_donor.min())
+
+
 def _draw_prep_distance_matrix(matrix: pd.DataFrame) -> Figure:
     """Draw all-peptide distances with each donor's preparations adjacent."""
     if matrix.shape != (N_SAMPLES, N_SAMPLES):
         raise ValueError(f"distance matrix has shape {matrix.shape}; expected {(N_SAMPLES, N_SAMPLES)}")
-    fig, axm = create_figure(figsize=("one_and_half", "0.75"))
+    within_donor, between_donor = _distance_groups(matrix)
+    # Every observed distance in this cohort falls in roughly [0.25, 0.70]; a fixed 0-1
+    # scale would spend most of its contrast on values that never occur and flatten the
+    # one comparison this panel exists to show. Stretching to the observed range is what
+    # makes the paired-preparation cells visibly lighter than the rest of their row.
+    vmin = float(min(within_donor.min(), between_donor.min()))
+    vmax = float(max(within_donor.max(), between_donor.max()))
+    gap_boundary = (float(within_donor.max()) + float(between_donor.min())) / 2
+    # 0.25 preset (45.7 mm square): this panel is a main-figure cell now, replacing the
+    # private-IG owner heatmap in plasma_composite's row 2, so it has to tile at that cell's
+    # width. 36 samples in 45.7 mm is 1.27 mm per cell -- the paired-preparation pattern is
+    # what has to read at this size, not an individual sample lookup.
+    fig, axm = create_figure(figsize=("0.25", "0.25"))
     ax = axm.next()
-    image = ax.imshow(matrix.to_numpy(), cmap="Blues", interpolation="nearest", aspect="equal", vmin=0, vmax=1)
-    colorbar = fig.colorbar(image, ax=ax, fraction=0.047, pad=0.025, ticks=(0, 0.5, 1))
-    colorbar.set_label("Jaccard distance", fontsize=FONT_MEDIUM)
+    image = ax.imshow(matrix.to_numpy(), cmap="Blues", interpolation="nearest", aspect="equal", vmin=vmin, vmax=vmax)
+    colorbar = fig.colorbar(image, ax=ax, fraction=0.047, pad=0.025, ticks=(vmin, gap_boundary, vmax))
+    colorbar.set_ticklabels([f"{vmin:.0%}", f"{gap_boundary:.0%}", f"{vmax:.0%}"])
+    # The line marks the midpoint between the worst paired-preparation distance and the
+    # best different-donor distance -- the empirical split, not a chosen threshold.
+    colorbar.ax.axhline(gap_boundary, color=TEXT_COLOR, linewidth=LINE_SMALL)
     colorbar.ax.tick_params(labelsize=FONT_SMALL, width=LINE_SMALL, length=2)
 
     for donor_index in range(N_DONORS):
@@ -179,29 +218,21 @@ def _draw_prep_distance_matrix(matrix: pd.DataFrame) -> Figure:
                 )
             )
 
-    labels = [f"{donor.removeprefix('Ind')}{prep[0]}" for donor, prep in matrix.index]
-    ticks = np.arange(N_SAMPLES)
-    ax.set_xticks(ticks, labels, rotation=90)
-    ax.set_yticks(ticks, labels)
-    ax.tick_params(axis="both", which="both", length=0, pad=1)
+    # No per-sample tick labels: 36 samples across a 45.7 mm cell is 1.27 mm each, far under
+    # what the 5-7 pt band can label. The white minor grid still separates each donor's
+    # Neat/SPEC pair, so the block structure and the pink paired cells read without naming
+    # individual samples; the per-donor replication detail lives in this command's log line
+    # and in the narrative's panel note.
+    ax.set_xticks([])
+    ax.set_yticks([])
     separators = np.arange(1.5, N_SAMPLES - 0.5, 2)
     ax.set_xticks(separators, minor=True)
     ax.set_yticks(separators, minor=True)
     ax.grid(visible=False)
     ax.grid(which="minor", color="white", linewidth=LINE_SMALL)
-    ax.set_xlabel("Plasma sample (N = Neat; S = SPEC; pink = paired preparations)")
+    ax.set_xlabel("Plasma sample; pink = paired prep")
     ax.set_ylabel("Plasma sample")
-    ax.set_title("All-peptide Jaccard distance", loc="left", fontsize=FONT_LARGE)
-    ax.text(
-        1,
-        1.015,
-        "0 = identical; 1 = disjoint",
-        transform=ax.transAxes,
-        ha="right",
-        va="bottom",
-        color=TEXT_COLOR,
-        fontsize=FONT_SMALL,
-    )
+    set_panel_title(fig, ax, "All-peptide Jaccard distance", fontsize=TITLE_SIZE)
     return fig
 
 
@@ -222,15 +253,23 @@ def prep_replication_matrix(
     matrix = _peptide_distance_matrix(_sample_peptide_sets(data_root))
     within_donor, between_donor = _distance_groups(matrix)
     save_panel(_draw_prep_distance_matrix(matrix), out_dir, "plasma_all_peptide_sample_distance_matrix")
+    exceptions, paired_max, unpaired_min = _paired_preparation_minima(matrix)
+    labels = [f"{donor.removeprefix('Ind')}{prep[0]}" for donor, prep in matrix.index]
+    minimality = (
+        "not the minimum for " + ", ".join(labels[row] for row in exceptions)
+        if exceptions
+        else f"every sample's own minimum: {paired_max:.1%} at worst vs {unpaired_min:.1%} between donors"
+    )
     logger.info(
         "Jaccard distance: paired preparations median {:.1%} (range {:.1%}-{:.1%}); "
-        "different donors median {:.1%} (range {:.1%}-{:.1%})",
+        "different donors median {:.1%} (range {:.1%}-{:.1%}); paired preparation is {}",
         np.median(within_donor),
         within_donor.min(),
         within_donor.max(),
         np.median(between_donor),
         between_donor.min(),
         between_donor.max(),
+        minimality,
     )
 
 
@@ -247,7 +286,7 @@ def _prep_replication(data_root: Path) -> pd.DataFrame:
 
 
 def _draw_prep_replication(table: pd.DataFrame) -> Figure:
-    fig, axm = create_figure(figsize=("0.4", "0.33"))
+    fig, axm = create_figure(figsize=("0.5", "0.33"))
     ax = axm.next()
     y = np.arange(N_DONORS)
     jaccard = table["jaccard"].to_numpy()
@@ -271,7 +310,7 @@ def _draw_prep_replication(table: pd.DataFrame) -> Figure:
     ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
     ax.set_xlabel("Shared peptides / union of Neat and SPEC (Jaccard)")
     ax.set_ylabel("Donor")
-    ax.set_title("Within-donor preparation replication", loc="left", fontsize=FONT_LARGE)
+    set_panel_title(fig, ax, "Within-donor preparation replication", fontsize=TITLE_SIZE)
     ax.grid(axis="x", color=GRID_COLOR)
     stylize(ax)
     return fig
@@ -428,7 +467,7 @@ def _draw_search_yield_bar(ax: Axes, x: float, canonical: int, alphanovo: int) -
         raise ValueError("search-yield bars require positive canonical and nonnegative AlphaNovo counts")
     ax.bar(x, canonical, width=0.52, color=DARK_TRUNK_COLOR)
     if alphanovo:
-        ax.bar(x, alphanovo, bottom=canonical, width=0.52, color=IG_PUBLIC_COLOR)
+        ax.bar(x, alphanovo, bottom=canonical, width=0.52, color=ALPHANOVO_COLOR)
 
 
 def _label_search_yield_total(ax: Axes, x: float, total: int, y_max: float) -> None:
@@ -445,7 +484,13 @@ def _label_search_yield_total(ax: Axes, x: float, total: int, y_max: float) -> N
 
 def _draw_search_yield(counts: _SearchYieldCounts) -> Figure:
     """Draw search yield; blue requires AlphaNovo-only groups, unlike FASTA conversion."""
-    fig, axm = create_figure(figsize=("0.4", "0.25"))
+    # 0.25 x 0.33 (45.75 x 60.4 mm): the composite's left column of the hinge block, whose height is
+    # set by the origin donut beside it. Held at a quarter cell this panel left 22 mm of white under
+    # its colour key that nothing else in that column could absorb; the extra depth goes to the bars
+    # rather than to the margins, because the panel carries twin axes and both margins are already
+    # paying for tick labels and a rotated axis label. The key and the conversion note are what give
+    # here, not the bars.
+    fig, axm = create_figure(figsize=("0.25", "0.33"))
     identification_axis = axm.next()
     peptide_axis = identification_axis.twinx()
     identification_positions = (0.0, 0.8)
@@ -472,47 +517,23 @@ def _draw_search_yield(counts: _SearchYieldCounts) -> Figure:
         axis.yaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))
         axis.yaxis.set_major_formatter(FuncFormatter(_compact_count))
 
+    # Four tick labels across a 45.75 mm cell: the bar centres are 0.8 apart, which "No AN" and
+    # "With AN" overrun at 6 pt -- they rendered overlapping. The sign carries the same contrast
+    # and the axis is named by the group labels below it.
     identification_axis.set_xticks(
         (*identification_positions, *peptide_positions),
-        ("No AN", "With AN", "No AN", "With AN"),
+        ("\u2212AN", "+AN", "\u2212AN", "+AN"),
     )
     identification_axis.set_xlim(-0.38, 3.18)
     peptide_axis.set_xlim(identification_axis.get_xlim())
     identification_axis.set_ylabel("Precursor-run IDs")
     peptide_axis.set_ylabel("Unique peptides")
-    identification_axis.set_title("Search-confirmed plasma peptides", loc="left", fontsize=FONT_LARGE)
-    identification_axis.text(
-        0.02,
-        0.965,
-        (
-            f"Conversion: {counts.conversion_median:.1%} median\n"
-            f"{counts.conversion_minimum:.1%}-{counts.conversion_maximum:.1%} range "
-            f"({N_DONORS} donors)"
-        ),
-        transform=identification_axis.transAxes,
-        ha="left",
-        va="top",
-        fontsize=FONT_MEDIUM,
-        linespacing=1.25,
-        color=TEXT_COLOR,
-    )
-    legend_handles = (
-        Rectangle((0, 0), 1, 1, color=DARK_TRUNK_COLOR, label="Reference-compatible"),
-        Rectangle((0, 0), 1, 1, color=IG_PUBLIC_COLOR, label="AlphaNovo-only"),
-    )
-    identification_axis.legend(
-        handles=legend_handles,
-        loc="upper center",
-        bbox_to_anchor=(0.5, 0.78),
-        ncols=2,
-        frameon=False,
-        fontsize=FONT_MEDIUM,
-        handlelength=0.8,
-        handletextpad=0.4,
-        borderpad=0,
-        columnspacing=0.7,
-        borderaxespad=0,
-    )
+    # Two lines: the single-line form measured 141.5 pt against this cell's 129.7 pt canvas.
+    set_panel_title(fig, identification_axis, "Search-confirmed\nplasma peptides", fontsize=TITLE_SIZE)
+    # The conversion range and the colour key both used to sit inside the axes. At 45.75 mm they
+    # overlap the bars, and neither is lost by moving out: the conversion numbers are in this
+    # command's log line and in the panel's narrative note, and the key is emitted as its own
+    # legend panel, which is where AGENTS.md puts a legend for a figure family anyway.
     for x, label in ((0.4, "Spectra"), (2.4, "Sequences")):
         identification_axis.text(
             x,
@@ -534,7 +555,7 @@ def _draw_search_yield(counts: _SearchYieldCounts) -> Figure:
 
 @app.command("search-yield")
 def search_yield(
-    data_root: Path = typer.Option(DEFAULT_SEARCH_YIELD_ROOT, help="Matched-search figure-data directory."),
+    data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Matched-search figure-data directory."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
 ) -> None:
     """Render search yield and any-assignment AlphaNovo FASTA conversion.
@@ -548,6 +569,23 @@ def search_yield(
     """
     counts = _search_yield_counts(data_root)
     save_panel(_draw_search_yield(counts), out_dir, "plasma_search_yield")
+    # The colour key lives in its own file: the panel is a 45.75 mm quarter cell and an inline
+    # legend overlaps its bars there. One shared key per figure family, placed during assembly.
+    #
+    # One entry per row, not two side by side. The composite places this key inside the column it
+    # explains rather than as a full-width strip, and at 6 pt the two labels on one row measure
+    # 47.8 mm against that column's 45.75 mm, which makes the block wider than the page.
+    save_panel(
+        create_legend_figure(
+            (
+                Rectangle((0, 0), 1, 1, color=DARK_TRUNK_COLOR, label="Reference-compatible"),
+                Rectangle((0, 0), 1, 1, color=ALPHANOVO_COLOR, label="AlphaNovo-only"),
+            ),
+            ncols=1,
+        ),
+        out_dir,
+        "plasma_search_yield_legend",
+    )
     logger.info(
         "Search yield: {:,} -> {:,} precursor-run IDs; {:,} -> {:,} unique peptides; "
         "{:,} AlphaNovo-only peptides; any-assignment FASTA conversion {:.1%} median "

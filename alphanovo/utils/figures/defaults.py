@@ -56,6 +56,29 @@ class PlotSettings:
         self.max_figure_height_mm = MAX_FIGURE_HEIGHT_MM
         self.na_identifiers = ["nan"]
         self.na_color = mpl_colors.to_rgba("lightgrey")
+        self.min_linewidth_pt = MIN_LINEWIDTH_PT
+        self.max_linewidth_pt = MAX_LINEWIDTH_PT
+        self.min_font_pt = MIN_FONT_PT
+        self.max_font_pt = MAX_FONT_PT
+        self._assert_within_artwork_bands()
+
+    def _assert_within_artwork_bands(self) -> None:
+        """Reject any configured stroke or type size outside the journal's artwork bands.
+
+        Every manuscript panel derives its sizes from this object, so checking here is what keeps
+        the whole family in band. Editing a value out of range fails on import rather than at
+        submission, when the drift is measured in re-rendered figures.
+        """
+        for name, width in self.linewidths.items():
+            assert MIN_LINEWIDTH_PT <= width <= MAX_LINEWIDTH_PT, (
+                f"linewidth {name!r} is {width} pt, outside the journal band "
+                f"[{MIN_LINEWIDTH_PT}, {MAX_LINEWIDTH_PT}] pt"
+            )
+        for group in (self.font_sizes, self.axes, self.legend):
+            for name, size in group.items():
+                assert MIN_FONT_PT <= size <= MAX_FONT_PT, (
+                    f"font size {name!r} is {size} pt, outside the journal band [{MIN_FONT_PT}, {MAX_FONT_PT}] pt"
+                )
 
     def to_dict(self) -> dict:
         """Return all public settings as a dictionary.

@@ -19,7 +19,7 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, stylize
+from alphanovo.utils.figures.figure import create_figure, set_panel_title, stylize
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
@@ -31,9 +31,13 @@ from experiments.plasma.panels.panel_style import (
     IG_PUBLIC_COLOR,
     MUTED_TEXT_COLOR,
     TEXT_COLOR,
+    TICK_LABEL_SIZE,
+    TITLE_SIZE,
     VARIANT_COLOR,
+    X_LABEL_SIZE,
+    Y_LABEL_SIZE,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_BCR_RESULTS_DIR, DEFAULT_DATA_ROOT, DONORS, N_DONORS
 from experiments.plasma.panels.plasma_sample_panels import PREPARATIONS, _sample_peptide_sets
 
 mpl.use("Agg")
@@ -84,8 +88,6 @@ N_RAREFACTION_PERMUTATIONS = 10_000
 RANDOM_SEED = 20_260_817
 
 FONT_SMALL = plot_settings.font_sizes["small"]
-FONT_MEDIUM = plot_settings.font_sizes["medium"]
-FONT_LARGE = plot_settings.font_sizes["large"]
 LINE_SMALL = plot_settings.linewidths["small"]
 LINE_MEDIUM = plot_settings.linewidths["medium"]
 
@@ -237,14 +239,15 @@ def _draw_confirmation_curve(curve: ConfirmationCurve) -> Figure:
     )
     ax.set_xlim(0, 100)
     ax.set_ylim(0, 100)
-    ax.set_xlabel("Appended candidates retained by score (%)")
-    ax.set_ylabel("Confirmed in paired DIA (%)")
-    ax.set_title("AlphaNovo confidence ranks DIA support", loc="left", fontsize=FONT_LARGE)
+    ax.set_xlabel("Appended candidates retained by score (%)", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("Confirmed in paired DIA (%)", fontsize=Y_LABEL_SIZE)
+    set_panel_title(fig, ax, "AlphaNovo confidence ranks DIA support", fontsize=TITLE_SIZE)
     ax.legend(
         frameon=False, fontsize=FONT_SMALL, loc="upper right", borderaxespad=0.2, handlelength=1.2, labelspacing=0.2
     )
     ax.grid(color=GRID_COLOR)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
@@ -338,9 +341,9 @@ def _draw_origin_rarefaction(curve: RarefactionCurve) -> Figure:
     ax.set_yscale("log")
     ax.set_xlim(1, N_DONORS)
     ax.set_xticks((1, 6, 12, 18))
-    ax.set_xlabel("Donors accumulated in random order")
-    ax.set_ylabel("Cumulative distinct peptides")
-    ax.set_title("Peptide discovery by molecular origin", loc="left", fontsize=FONT_LARGE, pad=28)
+    ax.set_xlabel("Donors accumulated in random order", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("Cumulative distinct peptides", fontsize=Y_LABEL_SIZE)
+    set_panel_title(fig, ax, "Peptide discovery by molecular origin", pad_pt=28, fontsize=TITLE_SIZE)
     ax.legend(
         frameon=False,
         fontsize=FONT_SMALL,
@@ -354,6 +357,7 @@ def _draw_origin_rarefaction(curve: RarefactionCurve) -> Figure:
     )
     ax.grid(color=GRID_COLOR)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
@@ -441,9 +445,9 @@ def _draw_preparation_complementarity(table: pd.DataFrame) -> Figure:
 
     ax.set_xticks(x, ORIGIN_TICK_LABELS)
     ax.set_ylim(0, 110)
-    ax.set_ylabel("Mean within-donor union (%)")
+    ax.set_ylabel("Mean within-donor union (%)", fontsize=Y_LABEL_SIZE)
     ax.yaxis.set_major_formatter(PercentFormatter())
-    ax.set_title("Neat/SPEC complementarity by origin", loc="left", fontsize=FONT_LARGE, pad=18)
+    set_panel_title(fig, ax, "Neat/SPEC complementarity by origin", pad_pt=18, fontsize=TITLE_SIZE)
     ax.legend(
         frameon=False,
         fontsize=FONT_SMALL,
@@ -456,6 +460,7 @@ def _draw_preparation_complementarity(table: pd.DataFrame) -> Figure:
     )
     ax.grid(axis="y", color=GRID_COLOR)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
@@ -610,20 +615,18 @@ def _draw_null_models(draws: pd.DataFrame, summary: pd.DataFrame) -> Figure:
     ax.set_yticks(range(len(NULL_TYPES)), [NULL_LABELS[null_type] for null_type in NULL_TYPES])
     ax.set_ylim(len(NULL_TYPES) - 0.5, -0.5)
     ax.set_xlim(-0.035 * observed, observed * 1.06)
-    ax.set_xlabel("Donor-specific pairs under the null")
-    ax.set_title("Null model changes estimated specificity", loc="left", fontsize=FONT_LARGE)
+    ax.set_xlabel("Donor-specific pairs under the null", fontsize=X_LABEL_SIZE)
+    set_panel_title(fig, ax, "Null model changes estimated specificity", fontsize=TITLE_SIZE)
     ax.grid(axis="x", color=GRID_COLOR)
     stylize(ax)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     return fig
 
 
 @app.command()
 def run(
     data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Finalized paired plasma cohort directory."),
-    results_dir: Path = typer.Option(
-        Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth_peptdeep_retrained_2pp"),
-        help="Frozen full-depth Plasma BCR result directory.",
-    ),
+    results_dir: Path = typer.Option(DEFAULT_BCR_RESULTS_DIR, help="Canonical DIA-confirmed BCR result directory."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Standalone panel output directory."),
     n_bootstraps: int = typer.Option(N_BOOTSTRAPS, min=1, help="Donor bootstrap draws for score calibration."),
     n_rarefaction_permutations: int = typer.Option(
@@ -688,6 +691,10 @@ def run(
         confirmation.n_candidates,
         len(origins),
         int(null_summary["observed"].iloc[0]),
+    )
+    logger.info(
+        "Median eighteenth-donor addition: {}",
+        "; ".join(f"{stratum} {rarefaction.marginal_at_end[stratum]:,.0f}" for stratum in ORIGIN_STRATA),
     )
 
 

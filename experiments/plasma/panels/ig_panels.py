@@ -31,7 +31,7 @@ from matplotlib.ticker import FuncFormatter, MultipleLocator
 from scipy.stats import binomtest
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure
+from alphanovo.utils.figures.figure import create_figure, pin_panel_axes, set_panel_title
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
@@ -40,18 +40,28 @@ from experiments.plasma.panels.panel_style import (
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
     TEXT_COLOR,
+    TICK_LABEL_SIZE,
+    TITLE_SIZE,
     VARIANT_COLOR,
+    X_LABEL_SIZE,
+    Y_LABEL_SIZE,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, N_DONORS, load_private_ig
+from experiments.plasma.panels.plasma_literature_panels import (
+    ORIGIN_COLORS,
+    ORIGIN_STRATA,
+    ORIGIN_STRATUM_BY_SOURCE,
+)
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS, load_private_ig
 from experiments.plasma.panels.plasma_sample_panels import _prep_replication
 
 mpl.use("Agg")
 
 app = typer.Typer(add_completion=False)
+DONOR_TICK_LABELS = tuple(donor.removeprefix("Ind") for donor in DONORS)
 
 
+FONT_SMALL = plot_settings.font_sizes["small"]
 FONT_MEDIUM = plot_settings.font_sizes["medium"]
-FONT_LARGE = plot_settings.font_sizes["large"]
 LINE_MEDIUM = plot_settings.linewidths["medium"]
 LINE_LARGE = plot_settings.linewidths["large"]
 
@@ -158,7 +168,7 @@ def draw_origin_shares(ax: Axes, split: ExplainedSplit) -> None:
                 xytext=(center, 0.70),
                 ha="center",
                 va="bottom",
-                fontsize=FONT_MEDIUM,
+                fontsize=FONT_SMALL,
                 color=color,
                 arrowprops={"arrowstyle": "-", "color": color, "lw": LINE_MEDIUM, "shrinkA": 0, "shrinkB": 0},
             )
@@ -177,7 +187,7 @@ def draw_origin_shares(ax: Axes, split: ExplainedSplit) -> None:
         f"IG antibody repertoire: {split.ig:,} / {split.total:,} explained ({share:.1f}%)",
         ha="center",
         va="top",
-        fontsize=FONT_LARGE,
+        fontsize=TITLE_SIZE,
         color=IG_PRIVATE_COLOR,
         fontweight="bold",
     )
@@ -186,10 +196,10 @@ def draw_origin_shares(ax: Axes, split: ExplainedSplit) -> None:
     # Keep tiny-segment labels inside the axes.
     ax.set_ylim(-0.80, 0.83)
     ax.set_yticks([])
-    ax.set_xlabel("Peptides at 1% DIA-NN FDR")
+    ax.set_xlabel("Peptides at 1% DIA-NN FDR", fontsize=X_LABEL_SIZE)
     ax.xaxis.set_major_locator(MultipleLocator(2000))
     ax.xaxis.set_major_formatter(FuncFormatter(lambda x, _: f"{x / 1000:.0f}k" if x else "0"))
-    ax.tick_params(axis="x", length=2.5, width=LINE_MEDIUM, pad=1.5)
+    ax.tick_params(axis="x", length=2.5, width=LINE_MEDIUM, pad=1.5, labelsize=TICK_LABEL_SIZE)
     _despine(ax, left=True)
 
 
@@ -213,6 +223,188 @@ def ig_origin_shares(
     draw_origin_shares(ax, split)
     save_panel(fig, out_dir, "ig_origin_shares")
     logger.info("Explained {:,} peptides; IG {:,} ({:.2f}%)", split.total, split.ig, 100 * split.ig / split.total)
+
+
+def load_dia_confirmed_origins(data_root: Path) -> pd.Series:
+    """Count every DIA-confirmed peptide by the origin stratum that explains it.
+
+    Reads the origin assignment directly rather than recomputing it, so the panel's numbers are
+    exactly the assignment's numbers. The stratum vocabulary is
+    :data:`plasma_literature_panels.ORIGIN_STRATA`, shared so this panel and the rarefaction and
+    prep-complementarity panels cannot drift into two namings of the same five categories.
+
+    Parameters
+    ----------
+    data_root : Path
+        Cohort figure-data directory containing ``personal_origins``.
+
+    Returns
+    -------
+    pandas.Series
+        Peptide count per origin stratum, indexed in :data:`ORIGIN_STRATA` order.
+    """
+    path = data_root / "personal_origins" / "peptide_origins.tsv"
+    table = pd.read_csv(path, sep="\t", usecols=["origin", "sharing"])
+    pairs = list(zip(table["origin"], table["sharing"], strict=True))
+    unexpected = set(pairs) - set(ORIGIN_STRATUM_BY_SOURCE)
+    if unexpected:
+        raise ValueError(f"{path} carries unmapped (origin, sharing) pairs: {sorted(unexpected)}")
+    strata = [ORIGIN_STRATUM_BY_SOURCE[pair] for pair in pairs]
+    counts = pd.Series(strata).value_counts().reindex(ORIGIN_STRATA).fillna(0).astype(int)
+    assert int(counts.sum()) == len(table), "every peptide must land in exactly one origin stratum"
+    assert (counts > 0).all(), "an empty origin stratum means the assignment changed shape"
+    return counts
+
+
+def draw_dia_confirmed_origins(ax: Axes, counts: pd.Series) -> None:
+    """Draw the origin breakdown as horizontal bars, largest stratum at the top."""
+    ordered = counts.sort_values()
+    total = int(counts.sum())
+    y = np.arange(len(ordered))
+    ax.barh(y, ordered.to_numpy(), color=[ORIGIN_COLORS[name] for name in ordered.index], linewidth=0)
+    for index, value in enumerate(ordered):
+        ax.text(
+            value + total * 0.012,
+            index,
+            f"{value:,} ({100 * value / total:.1f}%)",
+            va="center",
+            ha="left",
+            fontsize=FONT_SMALL,
+            color=TEXT_COLOR,
+        )
+    ax.set_yticks(y, list(ordered.index))
+    # Headroom for the count labels, which sit outside the bar so a hairline stratum
+    # (CDS variant, 20 of 48,995) is still readable.
+    ax.set_xlim(0, float(ordered.max()) * 1.42)
+    ax.set_xlabel("DIA-confirmed peptides", fontsize=X_LABEL_SIZE)
+    set_panel_title(ax.get_figure(), ax, f"Origin of every DIA-confirmed peptide (n = {total:,})", fontsize=TITLE_SIZE)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
+    ax.tick_params(axis="y", length=0)
+    ax.spines["left"].set_visible(False)
+
+
+@app.command("dia-confirmed-origins")
+def dia_confirmed_origins(
+    data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Cohort figure-data directory."),
+    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
+) -> None:
+    """Render where every DIA-confirmed peptide comes from, as one bar per origin stratum.
+
+    Parameters
+    ----------
+    data_root : Path
+        Cohort figure-data directory containing ``personal_origins``.
+    out_dir : Path
+        Panel output directory.
+    """
+    counts = load_dia_confirmed_origins(data_root)
+    fig, axm = create_figure(figsize=("0.58", "0.25"))
+    draw_dia_confirmed_origins(axm.next(), counts)
+    save_panel(fig, out_dir, "plasma_dia_confirmed_origins")
+    logger.info(
+        "DIA-confirmed origins ({:,} peptides): {}",
+        int(counts.sum()),
+        "; ".join(f"{name} {value:,} ({100 * value / counts.sum():.1f}%)" for name, value in counts.items()),
+    )
+
+
+def load_ig_by_donor(data_root: Path) -> pd.DataFrame:
+    """Per-donor count of DIA-confirmed IG peptides that donor's repertoire carries.
+
+    The private column counts peptides carried by that donor alone, so it sums to the cohort's
+    private total. The public column counts peptides that donor shares with at least one other,
+    so it sums to (peptide, donor) incidences rather than to the distinct public total -- a
+    public peptide is deliberately counted once per donor carrying it, because the question here
+    is what each donor's own repertoire holds.
+
+    Parameters
+    ----------
+    data_root : Path
+        Cohort figure-data directory containing ``personal_origins``.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Indexed by donor, columns ``private`` and ``public``.
+    """
+    path = data_root / "personal_origins" / "peptide_origins.tsv"
+    table = pd.read_csv(path, sep="\t", usecols=["origin", "sharing", "origin_donors"])
+    ig = table[table["origin"] == "IG"]
+    if ig.empty:
+        raise ValueError(f"{path} carries no IG-origin peptides")
+    exploded = ig.assign(donor=ig["origin_donors"].str.split(";")).explode("donor")
+    counts = pd.crosstab(exploded["donor"], exploded["sharing"])
+    counts = counts.reindex(index=list(DONORS), columns=["private", "public"], fill_value=0).astype(int)
+    assert int(counts["private"].sum()) == int((ig["sharing"] == "private").sum()), (
+        "a private peptide belongs to exactly one donor, so the column must sum to the private total"
+    )
+    assert (counts["private"] > 0).all(), "every donor must carry at least one private IG peptide"
+    return counts
+
+
+def draw_ig_by_donor(ax: Axes, counts: pd.DataFrame) -> None:
+    """Draw private IG per donor as bars against public IG on a twin axis.
+
+    Public outnumbers private by roughly fifty to one per donor, so stacking or grouping the two
+    on one scale would render every private bar as a hairline. The twin axis keeps both readable
+    and makes the ratio itself the visible result.
+    """
+    x = np.arange(N_DONORS)
+    ax.bar(x, counts["private"].to_numpy(), color=IG_PRIVATE_COLOR, linewidth=0, width=0.72)
+    ax.set_ylim(0, float(counts["private"].max()) * 1.12)
+    ax.set_ylabel("Private IG peptides", color=IG_PRIVATE_COLOR, fontsize=Y_LABEL_SIZE)
+    ax.tick_params(axis="y", colors=IG_PRIVATE_COLOR, labelsize=TICK_LABEL_SIZE)
+    ax.set_xticks(range(0, N_DONORS, 3), [DONOR_TICK_LABELS[index] for index in range(0, N_DONORS, 3)])
+    ax.set_xlim(-0.7, N_DONORS - 0.3)
+    ax.set_xlabel("Donor", fontsize=X_LABEL_SIZE)
+    ax.tick_params(axis="x", labelsize=TICK_LABEL_SIZE)
+
+    public_axis = ax.twinx()
+    public_axis.plot(
+        x,
+        counts["public"].to_numpy(),
+        color=IG_PUBLIC_COLOR,
+        linewidth=LINE_MEDIUM,
+        marker="o",
+        markersize=1.8,
+    )
+    public_axis.set_ylim(0, float(counts["public"].max()) * 1.12)
+    public_axis.set_ylabel("Public IG peptides", color=IG_PUBLIC_COLOR, fontsize=Y_LABEL_SIZE)
+    public_axis.tick_params(axis="y", colors=IG_PUBLIC_COLOR, labelsize=TICK_LABEL_SIZE)
+    public_axis.grid(visible=False)
+    set_panel_title(ax.get_figure(), ax, "IG peptides per donor", fontsize=TITLE_SIZE)
+
+
+@app.command("ig-by-donor")
+def ig_by_donor(
+    data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Cohort figure-data directory."),
+    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
+) -> None:
+    """Render per-donor private and public IG peptide counts.
+
+    Parameters
+    ----------
+    data_root : Path
+        Cohort figure-data directory containing ``personal_origins``.
+    out_dir : Path
+        Panel output directory.
+    """
+    counts = load_ig_by_donor(data_root)
+    fig, axm = create_figure(figsize=("0.25", "0.25"))
+    ax = axm.next()
+    draw_ig_by_donor(ax, counts)
+    # Pinned to the measured panel bands so this cell's axes box holds exactly its own furniture.
+    pin_panel_axes(fig, ax)
+    save_panel(fig, out_dir, "plasma_ig_by_donor")
+    logger.info(
+        "IG per donor: private {}-{} (median {:.0f}); public {:,}-{:,}; every one of {} donors carries at least one private",
+        int(counts["private"].min()),
+        int(counts["private"].max()),
+        counts["private"].median(),
+        int(counts["public"].min()),
+        int(counts["public"].max()),
+        N_DONORS,
+    )
 
 
 @dataclass(frozen=True)
@@ -319,7 +511,7 @@ def draw_donor_concordance(ax: Axes, conc: Concordance) -> None:
         f"chance {chance:.1f}%",
         ha="right",
         va="bottom",
-        fontsize=FONT_MEDIUM,
+        fontsize=FONT_SMALL,
         color=CHANCE_COLOR,
     )
 
@@ -332,7 +524,7 @@ def draw_donor_concordance(ax: Axes, conc: Concordance) -> None:
         f"same-donor prep agreement {ceiling_low:.0f}-{ceiling_high:.0f}%",
         ha="left",
         va="bottom",
-        fontsize=FONT_MEDIUM,
+        fontsize=FONT_SMALL,
         color=CANONICAL_COLOR,
     )
 
@@ -342,7 +534,7 @@ def draw_donor_concordance(ax: Axes, conc: Concordance) -> None:
         f"{obs:.1f}%\n{conc.n_own}/{conc.n_total}",
         ha="center",
         va="bottom",
-        fontsize=FONT_LARGE,
+        fontsize=TITLE_SIZE,
         color=IG_PRIVATE_COLOR,
         fontweight="bold",
         linespacing=1.5,
@@ -353,7 +545,7 @@ def draw_donor_concordance(ax: Axes, conc: Concordance) -> None:
         f"{conc.enrichment:.2f}×\np = {conc.p_value:.1e}",  # noqa: RUF001  typographic multiplication sign
         ha="left",
         va="center",
-        fontsize=FONT_MEDIUM,
+        fontsize=FONT_SMALL,
         color=TEXT_COLOR,
         linespacing=1.3,
     )
@@ -361,9 +553,9 @@ def draw_donor_concordance(ax: Axes, conc: Concordance) -> None:
     ax.set_xlim(-0.55, 1.55)
     ax.set_ylim(0, ceiling_high + 9)
     ax.set_xticks([0, 1], ["observed", "expected"])
-    ax.set_ylabel("Detected in owner (%)")
-    ax.set_title("Private IG donor match", fontsize=FONT_LARGE, loc="left", pad=4)
-    ax.tick_params(axis="both", length=2.5, width=LINE_MEDIUM, pad=1.5, labelsize=FONT_MEDIUM)
+    ax.set_ylabel("Detected in owner (%)", fontsize=Y_LABEL_SIZE)
+    set_panel_title(ax.get_figure(), ax, "Private IG donor match", pad_pt=4, fontsize=TITLE_SIZE)
+    ax.tick_params(axis="both", length=2.5, width=LINE_MEDIUM, pad=1.5, labelsize=TICK_LABEL_SIZE)
     _despine(ax)
 
 
@@ -442,7 +634,7 @@ def draw_donor_spread(ax: Axes, spread: pd.Series) -> None:
         xytext=(2.5, top * 0.99),
         ha="left",
         va="top",
-        fontsize=FONT_MEDIUM,
+        fontsize=FONT_SMALL,
         color=IG_PRIVATE_COLOR,
         fontweight="bold",
         linespacing=1.4,
@@ -454,7 +646,7 @@ def draw_donor_spread(ax: Axes, spread: pd.Series) -> None:
         xytext=(16.4, top * 0.99),
         ha="right",
         va="top",
-        fontsize=FONT_MEDIUM,
+        fontsize=FONT_SMALL,
         color=IG_PUBLIC_COLOR,
         linespacing=1.4,
         arrowprops={"arrowstyle": "-", "color": IG_PUBLIC_COLOR, "lw": LINE_MEDIUM, "shrinkA": 1, "shrinkB": 1},
@@ -463,10 +655,13 @@ def draw_donor_spread(ax: Axes, spread: pd.Series) -> None:
     ax.set_xlim(0.4, N_DONORS + 0.6)
     ax.set_ylim(0, top * 1.06)
     ax.set_xticks((1, 6, 12, N_DONORS))
-    ax.set_xlabel("Donor repertoires carrying the peptide")
-    ax.set_ylabel("IG peptides")
+    ax.set_xlabel("Donor repertoires carrying the peptide", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("IG peptides", fontsize=Y_LABEL_SIZE)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: f"{y / 1000:g}k" if y >= 1000 else f"{y:.0f}"))
-    ax.tick_params(axis="both", length=2.5, width=LINE_MEDIUM, pad=1.5, labelsize=FONT_MEDIUM)
+    ax.tick_params(axis="both", length=2.5, width=LINE_MEDIUM, pad=1.5, labelsize=TICK_LABEL_SIZE)
+    # The two callouts already name private and public, so the header only has to say what the
+    # axis counts over; it sits left like every other panel header in the composite.
+    set_panel_title(ax.get_figure(), ax, "IG sharing across donors", fontsize=TITLE_SIZE)
     _despine(ax)
 
 
@@ -485,9 +680,10 @@ def ig_donor_spread(
         Panel output directory.
     """
     spread = load_ig_donor_spread(data_root)
-    fig, axm = create_figure(figsize=("0.33", "0.25"))
+    fig, axm = create_figure(figsize=("0.25", "0.25"))
     ax = axm.next()
     draw_donor_spread(ax, spread)
+    pin_panel_axes(fig, ax)
     save_panel(fig, out_dir, "ig_donor_spread")
     logger.info("IG peptides {:,}; private (n=1) {:,}", int(spread.sum()), int(spread.loc[1]))
 

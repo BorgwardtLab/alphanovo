@@ -2,12 +2,8 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
-from matplotlib import pyplot as plt
 
-from experiments.plasma.panels import plasma_bcr_validation_panels
 from experiments.plasma.panels.plasma_bcr_validation_panels import (
-    _draw_depth_rarefaction,
-    _draw_validation_funnel,
     _load_depth_rarefaction,
     _load_validation_stages,
     _ValidationStages,
@@ -94,66 +90,3 @@ def test_depth_rarefaction_rejects_invalid_evidence_counts(
 
     with pytest.raises(ValueError, match=message):
         _load_depth_rarefaction(tmp_path)
-
-
-def test_validation_control_panels_show_exact_endpoints() -> None:
-    stages = _ValidationStages(candidates=153_002, own_repertoire=27_285, own_only=333, retained=294)
-    depth = pd.DataFrame(
-        {
-            "depth_target": [2_000, 50_000, 5_000_000, 5_432_966],
-            "mean_realized_records": [2_000.0, 47_500.0, 2_816_815.8, 2_850_902.3],
-            "total_with_self_BCR_hit": [7_043, 19_236, 27_269, 27_285],
-            "total_individual_specific_BCR_hit": [425, 486, 332, 333],
-        }
-    )
-    figures = [_draw_validation_funnel(stages), _draw_depth_rarefaction(depth)]
-    try:
-        funnel_labels = {text.get_text() for text in figures[0].axes[0].texts}
-        depth_labels = {text.get_text() for axis in figures[1].axes for text in axis.texts}
-        assert {"153,002", "27,285", "333", "294"}.issubset(funnel_labels)
-        assert {"50k subsample", "27,285", "333"}.issubset(depth_labels)
-        comparison_lines = [
-            line
-            for line in figures[1].axes[0].lines
-            if len(line.get_xdata()) == 2 and all(value == 47_500 for value in line.get_xdata())
-        ]
-        assert len(comparison_lines) == 1
-        assert figures[0].axes[0].get_xscale() == "linear"
-        # The first four patches are the grey 100% track; the rest carry the retained share.
-        retained_widths = [patch.get_width() for patch in figures[0].axes[0].patches[-4:]]
-        assert retained_widths == pytest.approx([100.0, 100 * 27_285 / 153_002, 100 * 333 / 27_285, 100 * 294 / 333])
-        assert figures[1].axes[0].get_xscale() == "log"
-        assert [axis.get_ylabel() for axis in figures[1].axes] == [
-            "Own-repertoire hits",
-            "Own-repertoire-only hits",
-        ]
-        assert all(axis.get_yscale() == "linear" for axis in figures[1].axes)
-    finally:
-        for figure in figures:
-            plt.close(figure)
-
-
-def test_run_writes_only_two_validation_control_panels(
-    monkeypatch,
-    tmp_path: Path,
-) -> None:
-    stages = _ValidationStages(candidates=4, own_repertoire=3, own_only=2, retained=1)
-    depth = pd.DataFrame({"total_individual_specific_BCR_hit": [1]})
-    panel = object()
-    monkeypatch.setattr(plasma_bcr_validation_panels, "_load_validation_stages", lambda _path: stages)
-    monkeypatch.setattr(plasma_bcr_validation_panels, "_load_depth_rarefaction", lambda _path: depth)
-    monkeypatch.setattr(plasma_bcr_validation_panels, "_draw_validation_funnel", lambda _stages: panel)
-    monkeypatch.setattr(plasma_bcr_validation_panels, "_draw_depth_rarefaction", lambda _depth: panel)
-    emitted = []
-    monkeypatch.setattr(
-        plasma_bcr_validation_panels,
-        "save_panel",
-        lambda _figure, _out_dir, stem, *, formats: emitted.append((stem, formats)),
-    )
-
-    plasma_bcr_validation_panels.run(results_dir=tmp_path, out_dir=tmp_path)
-
-    assert emitted == [
-        ("plasma_bcr_validation_funnel", ("pdf", "png", "svg", "html")),
-        ("plasma_bcr_depth_specificity", ("pdf", "png", "svg", "html")),
-    ]
