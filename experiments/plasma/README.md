@@ -186,11 +186,12 @@ a document that can fall out of step with it.
 ## Canonical population
 
 One population carries every panel, table and manuscript number for this experiment:
-**mass-equivalent matching over the 1% DIA-confirmed AlphaNovo candidates**. It lives in two roots.
+**mass-equivalent matching over the 1% DIA-confirmed AlphaNovo candidates**, with both halves read
+from the same `no_PXD006939_ptm_holdout` checkpoint. It lives in two roots.
 
 ```text
 /fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv
-/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv
+/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv
 ```
 
 The first is the DIA and origin root, the second the BCR root. `panels/plasma_panel_data.py`
@@ -200,7 +201,9 @@ names a `figure_data` path, and every panel module imports from it. The shared `
 and `igblast_fulldepth` inputs are unchanged.
 
 Two other populations were built and are reported further down as comparisons. No code default
-points at either, and neither belongs in the manuscript.
+points at either, and neither belongs in the manuscript. Both were computed from the superseded
+`peptdeep_retrained_2pp` predictions, so they differ from the canonical numbers by checkpoint as
+well as by population.
 
 - `results_fulldepth_*` -- all DDA candidates, ungated, exact matching. This is the population the
   manuscript text still quotes, which is why its numbers and the ones here differ.
@@ -299,9 +302,11 @@ gated rerun needs its own `PLASMA_BCR_RESULTS_DIR` with the upstream tables syml
 Writing into an existing tree truncates the report of the run that produced its numbers.
 
 What the gate costs and buys, with the matching relation held at exact in both columns so that
-only the gate moves. Neither column is the canonical population: both are comparisons and no code
-default points at either. The canonical population applies this same gate under mass-equivalent
-matching and is quantified in the next section.
+only the gate moves. Neither column is the canonical population: both are comparisons computed on
+the superseded `peptdeep_retrained_2pp` predictions, and no code default points at either. They
+are kept as the record of what the gate cost on that run. The canonical population applies this
+same gate under mass-equivalent matching to the current checkpoint and is quantified in the next
+section.
 
 | | All DDA candidates (comparison) | 1% DIA-confirmed, exact (comparison) |
 |---|---:|---:|
@@ -339,9 +344,10 @@ possibly a mass-equivalent variant under `--mass-equiv`).
 Two isolated results trees carry the mass-equiv matching under `plasma_bcr/`, neither touching the
 frozen `results_dia_confirmed_peptdeep_retrained_2pp` tree above:
 
-- `results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv` -- **the canonical BCR root.** The
+- `results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv` -- **the canonical BCR root.** The
   same 1%-DIA-confirmed, AlphaNovo-only population as the frozen tree, matched under
-  `--mass-equiv` instead of exact. Every panel and pipeline default resolves here.
+  `--mass-equiv` instead of exact and read from the checkpoint the DIA gate itself was built from.
+  Every panel and pipeline default resolves here.
 - `results_any_hit_peptdeep_retrained_2pp_mass_equiv` -- a comparison only; no default points at
   it. It is sourced directly from every DIA-NN identification in the combined search
   (`bcr/01b_aggregate_diann.py` reads `combined_search_diann/report.parquet`, already gated at 1%
@@ -355,7 +361,11 @@ frozen `results_dia_confirmed_peptdeep_retrained_2pp` tree above:
   cannot be built on: dropping the requirement that AlphaNovo called the peptide dissolves the de
   novo claim that the WGS-variant and score-calibration results rest on.
 
-| | AN-only, exact, frozen (comparison) | 1% DIA-confirmed, mass-equiv (canonical) | Any-hit, mass-equiv (comparison) |
+All three columns below were computed from the superseded `peptdeep_retrained_2pp` predictions, so
+the comparison isolates the matching relation and the gate rather than the checkpoint. The
+canonical population's own funnel follows.
+
+| | AN-only, exact (comparison) | 1% DIA-confirmed, mass-equiv (comparison) | Any-hit, mass-equiv (comparison) |
 |---|---:|---:|---:|
 | Candidate (donor, peptide) pairs | 44,128 | 44,128 | 72,025 |
 | Own-repertoire hits | 16,062 | 17,785 | 20,576 |
@@ -367,7 +377,7 @@ frozen `results_dia_confirmed_peptdeep_retrained_2pp` tree above:
 Candidates are identical between the exact and mass-equiv AN-only runs, as expected --
 `--mass-equiv` only changes the matching relation, not candidate selection. Own-repertoire hits
 rise under the looser relation, also as expected, but donor-specific count is not guaranteed to
-move the same direction: it fell (217 -> 194) on the AN-only population, because some peptides
+move the same direction: it fell (217 -> 194) on that population, because some peptides
 that gained a same-mass match in their owner's pool also gained one in another donor's pool
 under the same looser relation, disqualifying them from "donor-specific" even as their own-pool
 hit rate improved. The "Retained" row here is the cRAP contaminant screen only (`06_local_blast.py`);
@@ -392,14 +402,17 @@ to be located in the owner's pool, so it never reached `peptide_matches.tsv`,
 tree, 179/234 on the any-hit tree. After the fix both trees resolve every donor-specific
 peptide to a record -- 194/194 and 234/234 -- confirmed by rerunning 05 through 08 on both
 trees and checking that the donor-specific count itself did not move (it is computed by the
-membership pass, which the fix does not touch) while the annotated count rose to match it.
+membership pass, which the fix does not touch) while the annotated count rose to match it. Both
+counts come from the superseded `peptdeep_retrained_2pp` trees; the fix is checkpoint-independent,
+and on the canonical tree all 238 donor-specific peptides resolve to a record.
 
 A note on two numbers that look like a discrepancy but are not: `05_match_peptides_to_bcr.py`,
 `12_depth_rarefaction.py` and `13_matching_null.py` all log a raw candidate row count straight
-out of `load_candidates()` (44,956 for the AN-only-gated population) before any per-donor
-I/L-collapse dedup; the 44,128 in the table above is a downstream, per-donor-deduplicated sum
-(`peptide_match_summary.tsv`'s `n_candidate_peptides` column, summed across donors) that only
-`05` happens to print directly in its own log. The 828-row gap between them is entirely
+out of `load_candidates()` before any per-donor I/L-collapse dedup -- 68,369 rows at the
+`match_min_len: 9` floor the nulls and rarefaction use, which dedup to 67,505 distinct (donor,
+I/L-collapsed peptide) pairs. The 72,903 in the table above is a different quantity: stage 05 runs
+at `min_len: 7`, so the funnel's first bar counts peptides the length-9 stages never see. The
+864-row gap between 68,369 and 67,505 is entirely
 within-donor I/L-spelling duplicates: the same donor calling the physically-indistinguishable
 peptide with `I` in one PSM and `L` in another, both surviving `01_aggregate_alphanovo.py`'s
 best-PSM dedup (keyed on the raw peptide string, not its I/L-collapsed form) as two rows that
@@ -412,7 +425,7 @@ gate). The first pair rebuilds the canonical root; the second pair rebuilds the 
 comparison and is needed for no panel:
 
 ```bash
-RESULTS_AN_ONLY=.../plasma_bcr/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv  # canonical
+RESULTS_AN_ONLY=.../plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv  # canonical
 RESULTS_ANY_HIT=.../plasma_bcr/results_any_hit_peptdeep_retrained_2pp_mass_equiv        # comparison
 sbatch --cpus-per-task=8  --mem=64G  --time=02:00:00 \
   --export=ALL,STAGE=12,MASS_EQUIV=1,RESULTS=$RESULTS_AN_ONLY experiments/plasma/bcr/run_dia_confirmed.sbatch

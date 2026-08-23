@@ -42,8 +42,8 @@ and this figure is one panel of the broader case for de novo sequencing.
 The counts in that walkthrough come from the full-depth, ungated, exact-matching tree
 (`results_fulldepth_*`), which is the historical comparison population. The canonical population
 behind the manuscript panels is narrower — mass-equivalent matching over the 1% DIA-confirmed
-AlphaNovo candidates: 44,128 candidate (donor, peptide) pairs, 17,785 landing in the owner's
-repertoire, 194 donor-specific peptides retained after the length and cRAP screens. See
+AlphaNovo candidates: 72,903 candidate (donor, peptide) pairs, 23,347 landing in the owner's
+repertoire, 238 donor-specific, of which 226 are retained after the length and cRAP screens. See
 "Canonical population" in `../README.md` for both root paths and for why the any-hit population
 was rejected.
 
@@ -116,7 +116,7 @@ PLASMA_BCR_SOURCE  (read-only)  default /fs/pool/pool-mann-projects/Johannes/Pla
     └── igblast/sample_S*/airr.tsv        # IgBLAST AIRR output
 
 PLASMA_BCR_OUTPUT  (writable)  default /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
-├── results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv/  # canonical results root (tables, REPORT.md)
+├── results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv/  # canonical results root (tables, REPORT.md)
 │   └── figures/
 ├── pools_fulldepth/, igblast_fulldepth/ # shared AIRR pools and IgBLAST output (read by every tree)
 └── igblast_germline/                    # germline DBs built by `04 build-db`
@@ -139,7 +139,7 @@ uv run python experiments/plasma/bcr/10_visualize_overlaps.py
 uv run python experiments/plasma/bcr/11_origin_tree.py
 uv run python experiments/plasma/bcr/12_depth_rarefaction.py --depths 2000,5000,10000,20000,34000,50000,100000,200000,500000,1000000,2000000
 uv run python experiments/plasma/bcr/13_matching_null.py --n-shuffles 100 --workers 8
-CANON=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv
+CANON=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv
 uv run python experiments/plasma/bcr/14_main_figure.py --results-dir "$CANON" --figures-dir "$CANON/figures"
 uv run python experiments/plasma/bcr/15_supplement.py --results-dir "$CANON" --figures-dir "$CANON/figures"
 ```
@@ -226,7 +226,7 @@ separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
 
 Every plot-producing script in this experiment with its exact output path. Paths
 resolve from `RESULTS_DIR` (`plasma_bcr_data.py`): `RESULTS_DIR` = `$PLASMA_BCR_RESULTS_DIR` or the
-canonical `results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv` root, and `FIGURES_DIR` =
+canonical `results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv` root, and `FIGURES_DIR` =
 `<RESULTS_DIR>/figures`. Most scripts also accept `--results-dir` / `--figures-dir` to redirect,
 which is how a comparison tree gets rendered without touching the canonical one.
 
@@ -268,7 +268,7 @@ A set of add-on analyses that quantify how strongly the figure's claims can be m
 (see `EXPERIMENTS_hyde.md` at the repo root for the claim/decision-rule rationale).
 They run on an existing results tree, reuse the shared pools/IgBLAST, and write
 self-contained result tables next to them. The tree is `PLASMA_BCR_RESULTS_DIR`, which falls back
-to the canonical `results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv` root, so a bare run
+to the canonical `results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv` root, so a bare run
 reports the canonical numbers; pointing them at a `results_fulldepth_<variant>/` tree from the
 Snakemake sweep produces the comparison figures.
 
@@ -286,10 +286,11 @@ matching chain is: `wgs_variant_recovery.py` takes `--dia-confirmed-root` (defau
 DIA root), `--mass-equiv/--exact` (default `--mass-equiv`), `--min-len` (default 9), plus
 `--out-dir` and `--mapping`, all on its `recover` subcommand. It has no `--results-dir`:
 candidates come from `load_candidates` against `PLASMA_BCR_RESULTS_DIR`, the one place the
-population is decided. On the canonical tree that gate takes 132,795 ungated non-canonical
-(donor, peptide) rows at score ≥ 0.9 and length ≥ 9 down to 44,956 DIA-confirmed rows (33.9%),
-which dedup to exactly the 44,128 distinct (donor, I/L-collapsed peptide) candidate pairs the
-funnel starts from.
+population is decided. On the canonical tree that gate takes 149,114 ungated non-canonical
+(donor, peptide) rows at score ≥ 0.9 and length ≥ 9 down to 68,369 DIA-confirmed rows (45.9%),
+which dedup to 67,505 distinct (donor, I/L-collapsed peptide) pairs. That is not the funnel's
+first bar: stage 05 runs at `min_len: 7`, so its 72,903 counts peptides this length-9 gate
+never sees.
 
 `recover` closes by writing `21_wgs_variants/donor_mapping_stats.json`: matched vs off-diagonal
 recovery medians, the one-sided paired Wilcoxon test of matched > off-diagonal over donors, and

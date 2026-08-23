@@ -80,7 +80,7 @@ identified in 14 of 18 donors with 24 PSMs — reproducibility here is not evide
 
 **h — Antibody-domain coverage.** Where the retained antibody-V peptides fall on the IMGT V-DOMAIN
 frame, stacked by locus (IGH purple, IGK green, IGL gold), with the framework and CDR bands drawn
-behind. 152 of 194 retained peptides place on the frame; coverage peaks across CDR2 and FR3 rather
+behind. 164 of 226 retained peptides place on the frame; coverage peaks across CDR2 and FR3 rather
 than in the framework, which is where donor-distinguishing sequence lives.
 
 **i — Distance to nearest source.** The measurement the outer ring is built on, with the control that

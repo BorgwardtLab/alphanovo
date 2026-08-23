@@ -41,14 +41,15 @@ CLAIM = (
     "Plasma carries a person-specific proteome that a reference database cannot see. The "
     "identifiable part of it is antibody variable regions: peptides that DIA-NN or "
     "AlphaNovo identified at 1% FDR, matched against the donor's own BCR repertoire, and "
-    "confirmed absent from every other donor's — 194 peptides survive and localize to the "
+    "confirmed absent from every other donor's — 226 peptides survive and localize to the "
     "complementarity-determining regions."
 )
 
 EVIDENCE_CHAIN: tuple[tuple[str, str], ...] = (
-    ("44,128", "non-reference candidate pairs"),
-    ("17,785", "in donor's own repertoire"),
-    ("194", "donor-specific"),
+    ("72,903", "non-reference candidate pairs"),
+    ("23,347", "in donor's own repertoire"),
+    ("238", "donor-specific"),
+    ("226", "retained"),
 )
 
 # The data provenance of the panels: which result trees they were computed from. Every one of these
@@ -58,7 +59,7 @@ EVIDENCE_CHAIN: tuple[tuple[str, str], ...] = (
 DATA_PROVENANCE: tuple[tuple[str, str], ...] = (
     (
         "BCR panels",
-        "plasma_bcr/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv — AlphaNovo candidates "
+        "plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv — AlphaNovo candidates "
         "gated on paired-DIA confirmation at 1% FDR, keyed on the (donor, peptide) pair, matched "
         "against the repertoire under mass-equivalent residue collapse.",
     ),
@@ -378,10 +379,9 @@ PANELS: tuple[PanelNote, ...] = (
             "the reads instead of defined."
         ),
         numbers=(
-            "152 of 194 retained peptides carry a fully annotated donor read and place on the frame",
+            "164 of 226 retained peptides carry a fully annotated donor read and place on the frame",
             "Coverage peaks across CDR2 and the CDR3 junction, not framework",
-            "Consensus region assignment: 117 CDR, 39 framework, 38 uncertain",
-            "D is identifiable for 21 of the 78 IGH peptides, spanning IMGT 109-112",
+            "Consensus region assignment: 128 CDR, 42 framework, 56 uncertain",
         ),
         support=(
             "Personal sequence has to come from somatic mutation and junctional diversity. The "
@@ -389,11 +389,12 @@ PANELS: tuple[PanelNote, ...] = (
             "germline artefact."
         ),
         caveat=(
-            "Placement needs a read with every framework and CDR boundary annotated; 42 peptides "
-            "have no such read and are absent from this panel. The D bracket is heavy-chain only "
-            "-- 116 of the 194 peptides are IGK or IGL, which recombine V to J and have no D at "
-            "all -- and its position is the median of 21 reads whose D-encoded stretch runs a "
-            "median of two residues, so it marks where D falls rather than any peptide's extent."
+            "Placement needs a read with every framework and CDR boundary annotated; 62 peptides "
+            "have no such read and are absent from this panel. The junction bracket is the IMGT "
+            "window 105-117 rather than a measurement: D is a gene with no coordinates in this "
+            "frame, and the AIRR records the pools were built from cannot place it. It is "
+            "heavy-chain only -- 137 of the 226 peptides are IGK or IGL, which recombine V to J "
+            "and have no D at all."
         ),
     ),
     PanelNote(
@@ -445,8 +446,8 @@ PANELS: tuple[PanelNote, ...] = (
             "that donor's count of unique I/L-collapsed retained peptides."
         ),
         numbers=(
-            "194 total across 18 donors: IGH 78, IGK 57, IGL 59",
-            "Range 1 (Ind13) to 34 (Ind10); Ind11 contributes 23",
+            "226 total across 18 donors: IGH 89, IGK 69, IGL 68",
+            "Range 2 (Ind13) to 38 (Ind10); Ind11 contributes 26",
             "Every donor contributes at least one peptide",
         ),
         support=(
@@ -455,7 +456,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
         caveat=(
             "Per-donor counts track how deeply each repertoire was sequenced, so the ranking is "
-            "not a biological ordering of donors. What is counted here is the 194-peptide retained "
+            "not a biological ordering of donors. What is counted here is the 226-peptide retained "
             "set the main figure's antibody-domain track places on the IMGT frame, not the private "
             "IG peptides the main figure's per-donor panel draws: that set is larger by an order "
             "of magnitude and passes no cross-donor evidence filter."
@@ -508,21 +509,21 @@ PANELS: tuple[PanelNote, ...] = (
             "carry no absolute scale."
         ),
         numbers=(
-            "44,128 non-reference candidate (donor, peptide) pairs",
-            "17,785 found in the donor's own repertoire (-26,343, 59.7%)",
-            "194 absent from the 17 other repertoires (-17,591, 98.9%)",
-            "194 after the length >= 9 aa and cRAP contaminant screens (-0)",
+            "72,903 non-reference candidate (donor, peptide) pairs",
+            "23,347 found in the donor's own repertoire (-49,556, 68.0%)",
+            "238 absent from the 17 other repertoires (-23,109, 99.0%)",
+            "226 after the length >= 9 aa and cRAP contaminant screens (-12, 5.0%)",
         ),
         support=(
-            "Cross-donor uniqueness is the step that does the work, discarding 98.9% of "
+            "Cross-donor uniqueness is the step that does the work, discarding 99.0% of "
             "repertoire matches: framework sequence is germline and therefore shared, so almost "
             "nothing that matches one repertoire fails to match the others."
         ),
         caveat=(
-            "44,128 is the DIA-confirmed candidate population: every (donor, peptide) pair a "
-            "paired DIA run independently identified at 1% FDR in the same donor. Rows 1 and 4 "
-            "both show a full bar for opposite reasons — the first is the denominator, the last "
-            "removed nothing."
+            "72,903 is the DIA-confirmed candidate population: every (donor, peptide) pair a "
+            "paired DIA run independently identified at 1% FDR in the same donor. Row 1 shows a "
+            "full bar because it is the denominator; row 4 keeps all but the 12 peptides shorter "
+            "than the 9-aa screening floor, and cRAP itself removes none."
         ),
     ),
     PanelNote(
@@ -568,13 +569,13 @@ PANELS: tuple[PanelNote, ...] = (
             "analysis."
         ),
         numbers=(
-            "Own-repertoire hits rise from 4,332 at 2,000 records to 17,785 at full depth (mean 2.85M records)",
-            "Own-repertoire-only candidates peak at 312 near 100,000 records",
-            "They fall to 194 at full depth",
+            "Own-repertoire hits rise from 4,832 at 2,000 records to 20,214 at full depth (mean 2.82M records)",
+            "Own-repertoire-only candidates peak at 371 near 100,000 records",
+            "They fall to 226 at full depth",
         ),
         support=(
             "Donor specificity decreases as the repertoire is sequenced more deeply, which is the "
-            "direction that argues against a shallow-sampling artefact. 194 is a floor, not a peak."
+            "direction that argues against a shallow-sampling artefact. 226 is a floor, not a peak."
         ),
         caveat=(
             "The number is depth-dependent, so it only means something quoted with its depth. A "
@@ -1095,9 +1096,9 @@ PANELS: tuple[PanelNote, ...] = (
             "peptide's matched reads."
         ),
         numbers=(
-            "117 of 194 retained peptides (60.3%) have a CDR consensus: 24 CDR1, 76 CDR2, 17 CDR3",
-            "39 are framework and 38 uncertain",
-            "Locus totals: IGH 78, IGK 57, IGL 59",
+            "128 of 226 retained peptides (56.6%) have a CDR consensus: 27 CDR1, 77 CDR2, 24 CDR3",
+            "42 are framework and 56 uncertain",
+            "Locus totals: IGH 89, IGK 69, IGL 68",
         ),
         support=(
             "Most retained peptides localise to a complementarity-determining region rather than to "
@@ -1107,7 +1108,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
         caveat=(
             "'Uncertain' is not 'outside a CDR': it is a peptide whose matched reads disagree or lack "
-            "the annotation, so dropping those 38 would raise the CDR share to 117 of 156 and the "
+            "the annotation, so dropping those 56 would raise the CDR share to 128 of 170 and the "
             "panel deliberately keeps them in the denominator. A region call is a coordinate on a "
             "read's annotation, not evidence that the peptide's divergent residues are the mutated "
             "ones. The split among CDR1, CDR2 and CDR3 is also not a statement about which loop "
@@ -1157,7 +1158,7 @@ PANELS: tuple[PanelNote, ...] = (
             "twice by the search rather than once."
         ),
         caveat=(
-            "This is n = 1 out of 194 retained peptides, so it is an anecdote and not a rate, and "
+            "This is n = 1 out of 226 retained peptides, so it is an anecdote and not a rate, and "
             "the requirement for fully annotated reads is what makes it rare -- the panel does not "
             "show how many overlaps a looser criterion would admit. The two peptides are nested, the "
             "shorter a substring of the longer, so they are not independent observations: one "
@@ -1174,9 +1175,9 @@ PANELS: tuple[PanelNote, ...] = (
             "from variable-region peptides."
         ),
         numbers=(
-            "757 variable-region peptides, median 5 donors",
-            "337 constant-region peptides, median 11 donors",
-            "110 variable and 95 constant peptides occur in all 18 donors",
+            "793 variable-region peptides, median 6 donors",
+            "357 constant-region peptides, median 11 donors",
+            "107 variable and 101 constant peptides occur in all 18 donors",
         ),
         support=(
             "The two halves of an antibody behave the way the biology predicts: the constant region "
@@ -1185,12 +1186,12 @@ PANELS: tuple[PanelNote, ...] = (
             "is the background a private peptide has to stand out against."
         ),
         caveat=(
-            "These are canonical IG peptides matched by exact string, not the 194 retained "
-            "donor-specific peptides, so nothing here is the figure's claim -- and 110 variable-region "
+            "These are canonical IG peptides matched by exact string, not the 226 retained "
+            "donor-specific peptides, so nothing here is the figure's claim -- and 107 variable-region "
             "peptides in all 18 donors is the reminder that most variable-region sequence is still "
             "shared. Sharing is counted on the exact string, a stricter identity than the "
             "I/L-collapsed and mass-equivalent matching used everywhere else in this document, so "
-            "every count here can only understate sharing. A median of 5 donors is a property of an "
+            "every count here can only understate sharing. A median of 6 donors is a property of an "
             "18-donor cohort at these sequencing depths, not a population frequency."
         ),
     ),
@@ -1290,17 +1291,17 @@ SUPPORTING_STATISTICS: tuple[tuple[str, str], ...] = (
     (
         "Mutation status",
         "Recomputed for the population this figure shows, from the DIA-confirmed tree's own "
-        "`16_imgt_partition/peptide_strata.tsv`: 159 of 194 peptides differ from their nearest "
-        "germline (143 by somatic mutation, 16 junctional); 35 (18.0%) could not be classified "
+        "`16_imgt_partition/peptide_strata.tsv`: 173 of 226 peptides differ from their nearest "
+        "germline (150 by somatic mutation, 23 junctional); 53 (23.5%) could not be classified "
         "-- no matched read had a usable germline alignment within the record cap. Region class "
-        "splits 117 CDR, 39 framework, 38 uncertain.",
+        "splits 128 CDR, 42 framework, 56 uncertain.",
     ),
 )
 
 OPEN_ITEMS: tuple[str, ...] = (
-    "The funnel is 44,128 candidate pairs → 17,785 in the donor's own repertoire → 194 in that "
-    "repertoire and no other → 194 after the length and cRAP screen. The screen row removes nothing, "
-    "so the panel could show the DIA-confirmation step in its place.",
+    "The funnel is 72,903 candidate pairs → 23,347 in the donor's own repertoire → 238 in that "
+    "repertoire and no other → 226 after the length and cRAP screen. cRAP removes nothing; the "
+    "12 the last row drops are shorter than the 9-aa screening floor.",
     "The per-stratum null is gone rather than restated: every retained peptide is "
     "individual-specific by construction, so each stratum's observed count is the stratum's own "
     "size and the statistic could not separate strata -- it scored framework above CDR, backwards "

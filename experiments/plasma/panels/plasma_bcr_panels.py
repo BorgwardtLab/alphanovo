@@ -154,7 +154,7 @@ class _OverlapTrack:
 
 
 # Verified against the canonical DIA-confirmed mass-equivalent tree
-# (results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv), the only population these panels render.
+# (results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv), the only population these panels render.
 # Ind6/NYINFYQQK is absent from that tree and is replaced by Ind14/NYYFAWYQQK; the Ind8 CDR2 example
 # keeps its identity but takes the tree's own I/L spelling, AGQSPVLVIHR, because tracks are selected by
 # exact peptide string. Each is a clean, unambiguous single-region call (consensus fraction 1.0) from a
