@@ -4,12 +4,11 @@ from pathlib import Path
 
 from alphanovo.utils.figures.defaults import plot_settings
 
-# Type sizes by the role each one fills, one step below the name `plot_settings` gives them. Taken
-# from the benchmark suite's main composite, which is value-identical to this family in its settings
-# object and yet fits far more on a page: nothing on that figure renders at 7 pt. Its titles sit at
-# 6, its tick labels and x axis labels at 5, and its y axis labels stay at 6. That is where its
-# compactness comes from, so this family takes the same three sizes rather than a different palette
-# of them.
+# Type sizes by the role each one fills. Taken from the benchmark suite's main composite, which is
+# value-identical to this family in its settings object and yet fits far more on a page: nothing on
+# that figure renders at 7 pt. Its titles sit at 6, its tick labels and x axis labels at 5, and its
+# y axis labels stay at 6, so this family takes the same three sizes rather than a different
+# palette of them.
 #
 # The y axis label keeps 6 pt on purpose. It is the one label that is rotated, and rotated 5 pt
 # Arimo is the first thing on the page to stop being readable at print size.
@@ -19,9 +18,7 @@ Y_LABEL_SIZE = plot_settings.axes["label_size"]
 TICK_LABEL_SIZE = plot_settings.font_sizes["small"]
 DEFAULT_OUT_DIR = Path("runs/plasma/panels")
 # The manuscript panel set was re-rendered on the paired-DIA gated results, and lives in its own
-# directory so a gated panel can never be confused with the pre-gate one beside it. This is the set
-# the composite assembles and the report explains, so both read from here rather than from
-# DEFAULT_OUT_DIR, which is where an individual panel command writes unless told otherwise.
+# directory so a gated panel can never be confused with the pre-gate one beside it.
 GATED_PANEL_DIR = Path("runs/plasma/panels_gated")
 # The frozen ladder run the unexplained-pool measurements and the origin donut's outer ring both
 # read. It sits here rather than in one of the two panel modules because a second copy of the path
@@ -46,9 +43,7 @@ DARK_TRUNK_COLOR = "#5a6b78"
 # from the IGK green.
 VARIANT_COLOR = "#775522"
 # Blue belongs to AlphaNovo and to nothing else. Anything AlphaNovo-derived uses this; anything
-# else must name its own colour. The rule is worth stating because the figure has three places a
-# reader meets a strong hue in one glance -- AlphaNovo in panel a, IG public in the donut, IGH in
-# the locus stacks -- and one hex across those three is three meanings.
+# else must name its own colour.
 ALPHANOVO_COLOR = "#4477AA"
 # Every concept below is a hue of its own, held at least dE 49 from every other chromatic concept
 # in the figure. That floor is deliberately far above the dE 15 the neutral ladder runs at: a
@@ -69,9 +64,8 @@ IG_PRIVATE_COLOR = "#ff7755"
 # apart.
 CHANCE_COLOR = "#bb4477"
 UNEXPLAINED_COLOR = "#BBBBBB"
-# No fourth data neutral. A counted breakdown of the unexplained pool goes to the colour of the
-# thing its categories name -- CANONICAL_COLOR for a census of reference proteins -- because the
-# three neutrals above already spend the separable range between GRID_COLOR and DARK_TRUNK_COLOR.
+# No fourth data neutral: a counted breakdown of the unexplained pool goes to the colour of the
+# thing its categories name, CANONICAL_COLOR for a census of reference proteins.
 CONFIRMED_COLOR = "#009E73"
 # Pinned, not aliased to GRID_COLOR: "unconfirmed" is a data meaning and must not move when the
 # chrome above is retuned for legibility.

@@ -1,25 +1,23 @@
 """Render the plasma cohort's peptide-origin Sankey panel.
 
-For the 18-donor plasma cohort, every peptide accepted at 1% DIA-NN
-identification FDR is attributed to the *first* origin that can explain it,
-canonical first: SwissProt reference CDS, then genome CDS outside SwissProt,
-then a variant residue in that donor's personalized proteome, then that donor's
-IG antibody repertoire, then a cryptic genomic frame. Peptides no database
-explains stay unassigned. The panel is the three-column view of that waterfall:
-all accepted peptides -> explained vs unexplained -> the seven explained strata.
+For the 18-donor plasma cohort, every peptide accepted at 1% DIA-NN identification FDR is
+attributed to the *first* origin that can explain it, canonical first: the SwissProt reference
+CDS, then a germline-variant residue in that donor's personalized proteome, then that donor's IG
+repertoire, public sharing before private. Peptides no searched database explains stay
+unassigned. The panel is the three-column view of that waterfall: all accepted peptides ->
+explained versus unexplained -> the explained strata of :data:`STRATA`.
 
 Ribbon thickness is proportional to peptide count, with one deliberate exception:
-sub-100-peptide strata would render thinner than a hairline next to the largest
-ribbons, so every ribbon is clamped to a minimum visible thickness. Areas are
-therefore not comparable below about 150 peptides; the exact count is printed on
-every node so the true numbers are never lost.
+sub-100-peptide strata would render thinner than a hairline next to the largest ribbons, so every
+ribbon is clamped to :data:`MIN_THICKNESS`. Areas are therefore not comparable below about 150
+peptides; the exact count is printed on every node so the true numbers are never lost.
 
     uv run python -m experiments.plasma.panels.plasma_sankey --help
 """
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal, NamedTuple
+from typing import NamedTuple
 
 import matplotlib as mpl
 import numpy as np
@@ -43,7 +41,6 @@ from experiments.plasma.panels.panel_style import (
     LADDER_DIR,
     MUTED_TEXT_COLOR,
     TEXT_COLOR,
-    TITLE_SIZE,
     UNCONFIRMED_COLOR,
     UNEXPLAINED_COLOR,
     VARIANT_COLOR,
@@ -97,8 +94,7 @@ LINE_MEDIUM = plot_settings.linewidths["medium"]
 LINE_SMALL = plot_settings.linewidths["small"]
 
 
-# Smallest ribbon/node thickness in axes fraction. Sub-100-peptide strata are
-# clamped up to stay visible.
+# Smallest ribbon/node thickness, in axes fraction.
 MIN_THICKNESS = 0.013
 
 
@@ -436,7 +432,6 @@ def render(
 
     explained = sum(n for _, n, _ in strata)
     logger.info("explained {:,} + unexplained {:,} = {:,}", explained, unexplained, explained + unexplained)
-    logger.info("Wrote {}/plasma_sankey.{{pdf,png,html}}", out_dir)
 
 
 def draw_grouped(ax: Axes, groups: list[OriginGroup], total: int) -> None:
@@ -547,7 +542,6 @@ def render_grouped(
     save_panel(fig, out_dir, "plasma_sankey_grouped")
     drawn = sum(n for _, _, kids in groups for _, n, _ in kids)
     logger.info("drew {:,} of {:,} accepted peptides across {} groups", drawn, total, len(groups))
-    logger.info("Wrote {}/plasma_sankey_grouped.{{pdf,png,html}}", out_dir)
 
 
 @dataclass(frozen=True)
@@ -987,14 +981,54 @@ def _percentage_callout_y(
         index, desired_y = ordered[0]
         return {index: float(np.clip(desired_y, -bound, bound))}
 
-    # Two callouts to a lane sat 0.44 apart under the old cap, clustering them at the centre and
-    # leaving the panel under half filled vertically. The cap only binds when a lane is crowded,
+    # The 1.50 cap only binds when a lane is crowded. Under the old, tighter cap two callouts to a
+    # lane sat 0.44 apart, clustering them at the centre and leaving the panel under half filled.
     gap = min(1.50, 2 * bound / (len(ordered) - 1))
     span = gap * (len(ordered) - 1)
     desired_centre = float(np.mean([desired_y for _, desired_y in ordered]))
     centre = float(np.clip(desired_centre, -bound + span / 2, bound - span / 2))
     first_y = centre - span / 2
     return {index: first_y + rank * gap for rank, (index, _) in enumerate(ordered)}
+
+
+def _ring_anchor(span: tuple[float, float], radius: float) -> tuple[float, float]:
+    """Point on a ring at a wedge's mid-angle, where that wedge's leader line starts."""
+    radians = np.deg2rad((span[0] + span[1]) / 2)
+    return radius * np.cos(radians), radius * np.sin(radians)
+
+
+def _callout(  # noqa: PLR0913 - what the label says and where it goes; a dict would hide both
+    ax: Axes,
+    segment: tuple[str, int, str],
+    total: int,
+    anchor: tuple[float, float],
+    lane: tuple[float, float],
+    linespacing: float,
+) -> None:
+    """State one wedge's name, count and share in a lane beside the donut, leadered to its arc.
+
+    The label grows away from the ring, so which side of the donut ``lane`` sits on also decides
+    which end of the text the leader meets.
+    """
+    label, count, _ = segment
+    ax.annotate(
+        f"{label}\n{count:,} · {_percentage_text(count, total)}",
+        xy=anchor,
+        xytext=lane,
+        ha="left" if lane[0] > 0 else "right",
+        va="center",
+        fontsize=FONT_SMALL,
+        color=TEXT_COLOR,
+        linespacing=linespacing,
+        arrowprops={
+            "arrowstyle": "-",
+            "color": MUTED_TEXT_COLOR,
+            "linewidth": LINE_SMALL,
+            "shrinkA": 1,
+            "shrinkB": 1,
+        },
+        annotation_clip=False,
+    )
 
 
 def _draw_percentage_callouts(
@@ -1004,128 +1038,15 @@ def _draw_percentage_callouts(
     total: int,
     radius: float,
 ) -> None:
-    """Connect every wedge to a count-and-percentage label in an outside lane."""
-    anchors: list[tuple[float, float]] = []
-    side_callouts: dict[int, list[tuple[int, float]]] = {-1: [], 1: []}
-    for index, wedge in enumerate(wedges):
-        angle_radians = np.deg2rad((wedge.theta1 + wedge.theta2) / 2)
-        anchor = (radius * np.cos(angle_radians), radius * np.sin(angle_radians))
-        side = 1 if anchor[0] >= 0 else -1
-        anchors.append(anchor)
-        side_callouts[side].append((index, anchor[1]))
-
-    for side, callouts in side_callouts.items():
-        callout_y = _percentage_callout_y(callouts)
-        for index, _ in callouts:
-            label, count, _ = segments[index]
-            display_label = label
-            ax.annotate(
-                f"{display_label}\n{count:,} · {_percentage_text(count, total)}",
-                xy=anchors[index],
-                xytext=(0.84 * side, callout_y[index]),
-                ha="left" if side > 0 else "right",
-                va="center",
-                fontsize=FONT_SMALL,
-                color=TEXT_COLOR,
-                linespacing=1.35,
-                arrowprops={
-                    "arrowstyle": "-",
-                    "color": MUTED_TEXT_COLOR,
-                    "linewidth": LINE_SMALL,
-                    "shrinkA": 1,
-                    "shrinkB": 1,
-                },
-                annotation_clip=False,
-            )
-
-
-# Corner anchors and the angle each one faces, counter-clockwise from top-right. A donut with at
-# most four segments can give every label its own corner, which frees the vertical band that the
-# left/right lane layout spends on stacked text: the lanes force a wide, short axes box, so on a
-# square cell the ring can never grow into the height. Corners bound the ink diagonally instead,
-# so the ring scales with the cell.
-CALLOUT_CORNERS: tuple[tuple[float, float], ...] = ((1, 1), (-1, 1), (-1, -1), (1, -1))
-CORNER_ANGLES_DEG: tuple[float, ...] = (45.0, 135.0, 225.0, 315.0)
-CORNER_INSET = 0.97
-# The top pair sits lower than the bottom pair. `plasma_composite` stamps the panel letter at each
-# panel's top-left corner with a 1 mm inset, and a label pushed to 0.97 there collides with it --
-# every other panel in the family leaves that corner to the letter because its title starts at the
-# axes edge. Both top labels share the lower baseline so the pair still reads as level.
-CORNER_TOP_INSET = 0.80
-
-
-def _corner_assignment(mid_angles_deg: list[float]) -> list[int]:
-    """Assign each wedge a distinct corner, preserving the wedges' angular order.
-
-    Rotating a fixed corner order keeps the labels in the same rotational sequence as the wedges
-    they point at, so no two connectors cross. The rotation is chosen by angular distance rather
-    than fixed, because the donut's start angle is data-driven and moves as the counts change.
-
-    Parameters
-    ----------
-    mid_angles_deg : list[float]
-        Mid-angle of every wedge, in degrees, in drawing order.
-
-    Returns
-    -------
-    list[int]
-        Index into :data:`CALLOUT_CORNERS` for each wedge.
-    """
-    assert len(mid_angles_deg) <= len(CALLOUT_CORNERS), (
-        f"corner callouts hold at most {len(CALLOUT_CORNERS)} segments, got {len(mid_angles_deg)}"
-    )
-    order = sorted(range(len(mid_angles_deg)), key=lambda index: mid_angles_deg[index])
-    best_rotation, best_cost = 0, float("inf")
-    for rotation in range(len(CALLOUT_CORNERS)):
-        cost = 0.0
-        for rank, wedge_index in enumerate(order):
-            corner_angle = CORNER_ANGLES_DEG[(rotation + rank) % len(CALLOUT_CORNERS)]
-            delta = abs(mid_angles_deg[wedge_index] - corner_angle) % 360.0
-            cost += min(delta, 360.0 - delta)
-        if cost < best_cost:
-            best_rotation, best_cost = rotation, cost
-    assignment = [0] * len(mid_angles_deg)
-    for rank, wedge_index in enumerate(order):
-        assignment[wedge_index] = (best_rotation + rank) % len(CALLOUT_CORNERS)
-    return assignment
-
-
-def _draw_corner_callouts(
-    ax: Axes,
-    wedges: list[Wedge],
-    segments: list[tuple[str, int, str]],
-    total: int,
-    radius: float,
-) -> None:
-    """Connect every wedge to a count-and-percentage label in its own corner."""
-    mid_angles = [float((wedge.theta1 + wedge.theta2) / 2) for wedge in wedges]
-    for index, corner_index in enumerate(_corner_assignment(mid_angles)):
-        angle_radians = np.deg2rad(mid_angles[index])
-        anchor = (radius * np.cos(angle_radians), radius * np.sin(angle_radians))
-        corner_x, corner_y = CALLOUT_CORNERS[corner_index]
-        label, count, _ = segments[index]
-        ax.annotate(
-            f"{label}\n{count:,} · {_percentage_text(count, total)}",
-            xy=anchor,
-            xytext=(
-                CORNER_INSET * corner_x,
-                (CORNER_TOP_INSET if corner_y > 0 else CORNER_INSET) * corner_y,
-            ),
-            # The text grows inward from its corner, so the block's outer edge is the ink bound.
-            ha="right" if corner_x > 0 else "left",
-            va="top" if corner_y > 0 else "bottom",
-            fontsize=FONT_MEDIUM,
-            color=TEXT_COLOR,
-            linespacing=1.35,
-            arrowprops={
-                "arrowstyle": "-",
-                "color": MUTED_TEXT_COLOR,
-                "linewidth": LINE_SMALL,
-                "shrinkA": 1,
-                "shrinkB": 1,
-            },
-            annotation_clip=False,
-        )
+    """Connect every wedge to a count-and-percentage label, lane chosen by the side it faces."""
+    anchors = [_ring_anchor((wedge.theta1, wedge.theta2), radius) for wedge in wedges]
+    sides: dict[int, list[tuple[int, float]]] = {-1: [], 1: []}
+    for index, (anchor_x, anchor_y) in enumerate(anchors):
+        sides[1 if anchor_x >= 0 else -1].append((index, anchor_y))
+    for side, lane in sides.items():
+        lane_y = _percentage_callout_y(lane)
+        for index, _ in lane:
+            _callout(ax, segments[index], total, anchors[index], (0.84 * side, lane_y[index]), 1.35)
 
 
 # The origin donut is two rings. The inner one is what the search assigned; the outer one is the
@@ -1259,29 +1180,10 @@ def _lane_callouts(  # noqa: PLR0913 - one argument per lane geometry; a dict wo
     assigned on one side, what it could not on the other -- and letting geometry pick the side
     would split a ring across both lanes as soon as a count moved.
     """
-    anchors = [
-        (radius * np.cos(np.deg2rad((t1 + t2) / 2)), radius * np.sin(np.deg2rad((t1 + t2) / 2))) for t1, t2 in spans
-    ]
-    lanes = _percentage_callout_y([(index, anchor[1]) for index, anchor in enumerate(anchors)], DONUT_LANE_BOUND)
-    for index, (label, count, _) in enumerate(segments):
-        ax.annotate(
-            f"{label}\n{count:,} · {_percentage_text(count, total)}",
-            xy=anchors[index],
-            xytext=(DONUT_LANE_X * side, lanes[index]),
-            ha="left" if side > 0 else "right",
-            va="center",
-            fontsize=FONT_SMALL,
-            color=TEXT_COLOR,
-            linespacing=1.3,
-            arrowprops={
-                "arrowstyle": "-",
-                "color": MUTED_TEXT_COLOR,
-                "linewidth": LINE_SMALL,
-                "shrinkA": 1,
-                "shrinkB": 1,
-            },
-            annotation_clip=False,
-        )
+    anchors = [_ring_anchor(span, radius) for span in spans]
+    lanes = _percentage_callout_y([(index, y) for index, (_, y) in enumerate(anchors)], DONUT_LANE_BOUND)
+    for index, segment in enumerate(segments):
+        _callout(ax, segment, total, anchors[index], (DONUT_LANE_X * side, lanes[index]), 1.3)
 
 
 def _draw_parent_bracket(ax: Axes, span: tuple[float, float], label: str) -> None:
@@ -1417,13 +1319,7 @@ def draw_reassigned_origin_donut(
     ax.axis("off")
 
 
-def draw_percentage_pie(
-    ax: Axes,
-    segments: list[tuple[str, int, str]],
-    centre_label: str,
-    callouts: Literal["lanes", "corners"] = "lanes",
-    title: str = "",
-) -> None:
+def draw_percentage_pie(ax: Axes, segments: list[tuple[str, int, str]], centre_label: str) -> None:
     """Draw a donut with an external connector callout for every positive segment.
 
     Parameters
@@ -1434,18 +1330,10 @@ def draw_percentage_pie(
         Segment labels, counts, and colours.
     centre_label : str
         Text shown beneath the total in the donut centre.
-    callouts : {"lanes", "corners"}
-        Where labels sit. ``"lanes"`` stacks them in a left and a right column, which needs a wide
-        short axes box and suits a panel with more than four segments. ``"corners"`` gives each of
-        at most four segments its own corner and squares the axes box, which lets the ring grow to
-        the height of a square cell; the lane layout leaves it at 46% of that.
     """
     segments, total = _percentage_segments(segments)
-    corners = callouts == "corners"
-    # The corner layout squares the axes box, so the ring is sized against the half-range rather
-    # than against a wide lane box: 0.62 of 1.0 fills the cell's height where 0.745 of 1.62 did not.
-    radius = 0.62 if corners else 0.745
-    pie_result = ax.pie(
+    radius = 0.745
+    wedges = ax.pie(
         [count for _, count, _ in segments],
         colors=[color for _, _, color in segments],
         startangle=_balanced_start_angle([count for _, count, _ in segments]),
@@ -1453,19 +1341,15 @@ def draw_percentage_pie(
         radius=radius,
         center=(0, 0),
         wedgeprops={"width": 0.30, "edgecolor": "white", "linewidth": LINE_LARGE},
-    )
-    wedges = pie_result[0]
-    if corners:
-        _draw_corner_callouts(ax, wedges, segments, total, radius)
-    else:
-        _draw_percentage_callouts(ax, wedges, segments, total, radius)
+    )[0]
+    _draw_percentage_callouts(ax, wedges, segments, total, radius)
     # Only the total goes in the hole. The hole's radius is fixed in data units, so it shrinks
     # with the canvas while this text does not: at the composite's 45.75 mm cell a second line
     # overruns the ring. Callers put the qualifier in the panel title instead.
     ax.text(
         0,
         0,
-        f"{total:,}" if not centre_label else f"{total:,}\n{centre_label}",
+        f"{total:,}\n{centre_label}" if centre_label else f"{total:,}",
         ha="center",
         va="center",
         fontsize=FONT_MEDIUM,
@@ -1473,38 +1357,25 @@ def draw_percentage_pie(
         color=TEXT_COLOR,
         linespacing=1.35,
     )
-    if corners:
-        # Square limits: the corner labels bound the ink diagonally, so both axes fill together.
-        ax.set_xlim(-1.0, 1.0)
-        ax.set_ylim(-1.0, 1.0)
-        if title:
-            # Inside the box, not a real title: the callouts take the four corners and the ring
-            # stops at 0.62, so top-centre is already empty. A `set_title` would have to come out
-            # of the axes height instead, and the ring is at the floor that keeps four callouts
-            # clear of it.
-            ax.text(0, 0.93, title, ha="center", va="top", fontsize=TITLE_SIZE, color=TEXT_COLOR)
-    else:
-        # Limits stay at 2.40 x 1.62 while the canvas shrinks. Callout text is absolute-sized, so
-        # tightening the limits enlarges the donut against fixed text and widens the ink; the fill
-        # gain comes from the smaller canvas instead, which measured 64.9% at 73.2 mm.
-        ax.set_xlim(-2.40, 2.40)
-        ax.set_ylim(-1.62, 1.62)
+    # Limits stay at 2.40 x 1.62 while the canvas shrinks. Callout text is absolute-sized, so
+    # tightening the limits enlarges the donut against fixed text and widens the ink; the fill
+    # gain comes from the smaller canvas instead, which measured 64.9% at 73.2 mm.
+    ax.set_xlim(-2.40, 2.40)
+    ax.set_ylim(-1.62, 1.62)
     ax.set_aspect("equal")
     ax.axis("off")
 
 
-def _render_percentage_pie(  # noqa: PLR0913
+def _render_percentage_pie(
     segments: list[tuple[str, int, str]],
     centre_label: str,
     output: Path,
     figsize: tuple[str, str],
-    callouts: Literal["lanes", "corners"] = "lanes",
-    title: str = "",
 ) -> None:
     fig, axm = create_figure(figsize=figsize, subplots_kwargs={"constrained_layout": False})
     ax = axm.next()
     fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-    draw_percentage_pie(ax, segments, centre_label, callouts, title=title)
+    draw_percentage_pie(ax, segments, centre_label)
     save_panel(fig, output.parent, output.name)
 
 

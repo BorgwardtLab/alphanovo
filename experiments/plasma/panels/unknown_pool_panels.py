@@ -1,7 +1,7 @@
 """Render the unexplained-pool panels for the 18-donor plasma holdout cohort.
 
-Each Typer command emits one unlettered ``.pdf``, ``.png``, and self-contained ``.html`` panel
-into ``runs/plasma/panels``:
+Each Typer command emits one unlettered ``.pdf`` and ``.png`` panel into
+``runs/plasma/panels/unknown``:
 
 ``explanation-ladder``
     How far each unexplained peptide sits from the nearest searched source -- spelled outright,
@@ -99,10 +99,6 @@ LINE_LARGE = plot_settings.linewidths["large"]
 # The manuscript gallery refuses to build when its directory holds a panel it does not know
 # about, so this series writes to a subdirectory of its own.
 DEFAULT_OUT_DIR = PLASMA_PANEL_DIR / "unknown"
-# One path, taken from `panel_style` rather than written again here: the origin donut's outer ring
-# and the panels that carry its evidence have to be measured on the same run, or the ring asserts a
-# count the panel beside it does not show.
-DEFAULT_LADDER_DIR = LADDER_DIR
 # The pool these panels dissect is exactly the "Unexplained" wedge of the main figure's origin
 # donut, so it carries that wedge's grey. It used to borrow `IG_PUBLIC_COLOR`, which now means IG
 # public and nothing else; reusing it here would have put two meanings on one teal the moment a
@@ -379,7 +375,7 @@ def _reanchor_callouts(fig: Figure, ax: Axes, callouts: Sequence[Annotation], sh
 
 @app.command("explanation-ladder")
 def explanation_ladder(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw how far the unexplained pool sits from the nearest searched source."""
@@ -396,24 +392,17 @@ def explanation_ladder(
     ax.barh(positions + LADDER_BAR_OFFSET, counts, height=LADDER_BAR_HEIGHT, color=OBSERVED_COLOR, linewidth=0)
     ax.barh(positions - LADDER_BAR_OFFSET, nulls, height=LADDER_BAR_HEIGHT, color=DECOY_COLOR, linewidth=0)
     for position, value, null in zip(positions, counts, nulls, strict=True):
-        ax.text(
-            max(value, LADDER_FLOOR) * LADDER_LABEL_GAP,
-            position + LADDER_BAR_OFFSET,
-            f"{value:,}",
-            va="center",
-            ha="left",
-            fontsize=FONT_SMALL,
-            color=OBSERVED_COLOR,
-        )
-        ax.text(
-            max(null, LADDER_FLOOR) * LADDER_LABEL_GAP,
-            position - LADDER_BAR_OFFSET,
-            f"{null:,}",
-            va="center",
-            ha="left",
-            fontsize=FONT_SMALL,
-            color=DECOY_COLOR,
-        )
+        rows = ((LADDER_BAR_OFFSET, value, OBSERVED_COLOR), (-LADDER_BAR_OFFSET, null, DECOY_COLOR))
+        for offset, count, color in rows:
+            ax.text(
+                max(count, LADDER_FLOOR) * LADDER_LABEL_GAP,
+                position + offset,
+                f"{count:,}",
+                va="center",
+                ha="left",
+                fontsize=FONT_SMALL,
+                color=color,
+            )
     ax.set_yticks(positions, list(CATEGORIES))
     ax.set_ylim(positions.min() - 0.6, positions.max() + 0.6)
     # Bars are drawn from zero and clipped at the floor: counts are integers, so a bar that starts
@@ -493,7 +482,7 @@ def _anchor_entry(frame: pd.DataFrame) -> pd.Series:
 
 @app.command("anchor-threshold")
 def anchor_threshold(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Cut the pool by longest exact run and name the proteins the anchored peptides sit on.
@@ -522,20 +511,17 @@ def anchor_threshold(
     null_share = 100 * np.asarray(null_counts) / len(decoy)
     run_ax.barh(positions + 0.19, observed_share, height=0.36, color=OBSERVED_COLOR, linewidth=0)
     run_ax.barh(positions - 0.19, null_share, height=0.36, color=DECOY_COLOR, linewidth=0)
-    trailing = _keep_out_of_layout(
-        [
-            run_ax.text(
-                share + 1.4, position + 0.19, f"{count:,}", va="center", fontsize=FONT_SMALL, color=OBSERVED_COLOR
-            )
-            for position, count, share in zip(positions, observed_counts, observed_share, strict=True)
-        ]
-    )
-    trailing += _keep_out_of_layout(
-        [
-            run_ax.text(share + 1.4, position - 0.19, f"{count:,}", va="center", fontsize=FONT_SMALL, color=DECOY_COLOR)
-            for position, count, share in zip(positions, null_counts, null_share, strict=True)
-        ]
-    )
+    trailing: list[Text] = []
+    for offset, band_counts, band_shares, color in (
+        (0.19, observed_counts, observed_share, OBSERVED_COLOR),
+        (-0.19, null_counts, null_share, DECOY_COLOR),
+    ):
+        trailing += _keep_out_of_layout(
+            [
+                run_ax.text(share + 1.4, position + offset, f"{count:,}", va="center", fontsize=FONT_SMALL, color=color)
+                for position, count, share in zip(positions, band_counts, band_shares, strict=True)
+            ]
+        )
     run_ax.set_yticks(positions, [label for label, _, _ in RUN_BANDS])
     run_ax.set_ylim(positions.min() - 0.6, positions.max() + 0.6)
     run_ax.set_xlim(0, max(observed_share.max(), null_share.max()))
@@ -622,7 +608,7 @@ def pool_legend(
 
 @app.command("mass-shift")
 def mass_shift(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw the mass shift of the one substitution separating a peptide from the reference."""
@@ -700,7 +686,7 @@ def mass_shift(
 
 @app.command("distance-profile")
 def distance_profile(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw the substitution distance to each source family beside its null."""
@@ -713,15 +699,18 @@ def distance_profile(
     slot = 0
     tallest = 0.0
     for label, column, colour in SOURCES:
-        for frame, edge in ((observed, None), (decoy, DECOY_COLOR)):
+        for frame, bar_color, label_color, series_label in (
+            (observed, colour, TEXT_COLOR, label),
+            (decoy, DECOY_COLOR, DECOY_COLOR, None),
+        ):
             values = [100 * float((frame[column] == distance).mean()) for distance in distances]
             ax.bar(
                 np.arange(len(distances)) + (slot - 2.5) * width,
                 values,
                 width=width,
-                color=colour if edge is None else edge,
+                color=bar_color,
                 linewidth=0,
-                label=label if edge is None else None,
+                label=series_label,
             )
             for index, value in enumerate(values):
                 ax.text(
@@ -731,7 +720,7 @@ def distance_profile(
                     ha="center",
                     va="bottom",
                     fontsize=FONT_SMALL,
-                    color=TEXT_COLOR if edge is None else DECOY_COLOR,
+                    color=label_color,
                     rotation=90,
                 )
             tallest = max(tallest, *values)
@@ -791,7 +780,7 @@ def composition(
 
 @app.command("source-reach")
 def source_reach(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw how far each database reaches into the pool, beside its own coincidence rate."""
@@ -843,7 +832,7 @@ def source_reach(
 
 @app.command("protein-census")
 def protein_census(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw which proteins the near misses misread, over the pool that names a protein."""
@@ -975,7 +964,7 @@ def _draw_claim_marks(ax: Axes, counts: pd.Series, nulls: pd.Series) -> list[Tex
 
 @app.command("reassignment-null")
 def reassignment_null(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw each reassignment the origin ring claims beside the count its null reaches."""
@@ -1019,7 +1008,7 @@ def reassignment_null(
 
 @app.command("public-evidence")
 def public_evidence(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw how many of the peptides anyone else has ever observed."""
@@ -1038,24 +1027,17 @@ def public_evidence(
     ax.bar(positions - width / 2, counts, width=width, color=OBSERVED_COLOR, linewidth=0)
     ax.bar(positions + width / 2, nulls, width=width, color=DECOY_COLOR, linewidth=0)
     for position, value, null in zip(positions, counts, nulls, strict=True):
-        ax.text(
-            position - width / 2,
-            value + total * 0.012,
-            f"{value:,}",
-            ha="center",
-            va="bottom",
-            fontsize=FONT_SMALL,
-            color=TEXT_COLOR,
-        )
-        ax.text(
-            position + width / 2,
-            null + total * 0.012,
-            f"{null:,}",
-            ha="center",
-            va="bottom",
-            fontsize=FONT_SMALL,
-            color=DECOY_COLOR,
-        )
+        rows = ((-width / 2, value, TEXT_COLOR), (width / 2, null, DECOY_COLOR))
+        for offset, count, color in rows:
+            ax.text(
+                position + offset,
+                count + total * 0.012,
+                f"{count:,}",
+                ha="center",
+                va="bottom",
+                fontsize=FONT_SMALL,
+                color=color,
+            )
     ax.set_xticks(positions)
     ax.set_xticklabels(labels, fontsize=TICK_LABEL_SIZE)
     ax.set_ylim(0, total * 1.12)
@@ -1108,7 +1090,7 @@ def _terminal_anchors(peptides: list[str], text: ProteinText) -> pd.DataFrame:
 
 @app.command("anchor-families")
 def anchor_families(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     reference_fasta: Annotated[Path, typer.Option(help="Canonical reference proteome.")] = DEFAULT_REFERENCE_FASTA,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
@@ -1145,7 +1127,7 @@ def anchor_families(
 
 @app.command("misread-family")
 def misread_family(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = DEFAULT_LADDER_DIR,
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     reference_fasta: Annotated[Path, typer.Option(help="Canonical reference proteome.")] = DEFAULT_REFERENCE_FASTA,
     anchor: Annotated[str, typer.Option(help="Anchor to draw; defaults to the largest family.")] = "",
     members: Annotated[int, typer.Option(help="Family members to draw.")] = 16,
@@ -1170,14 +1152,14 @@ def misread_family(
         # Align on the shared terminus so the anchor forms a visible column.
         shift = width - len(peptide) if family["side"] == "C" else 0
         for column, residue in enumerate(peptide):
-            inside = column in covered
+            face, wash, ink = (CANONICAL_COLOR, 1.0, "white") if column in covered else (DECOY_COLOR, 0.55, TEXT_COLOR)
             ax.add_patch(
                 Rectangle(
                     (column + shift, -row),
                     1,
                     1,
-                    facecolor=CANONICAL_COLOR if inside else DECOY_COLOR,
-                    alpha=1.0 if inside else 0.55,
+                    facecolor=face,
+                    alpha=wash,
                     edgecolor="white",
                     linewidth=LINE_SMALL,
                 )
@@ -1189,7 +1171,7 @@ def misread_family(
                 ha="center",
                 va="center",
                 fontsize=FONT_SMALL,
-                color="white" if inside else TEXT_COLOR,
+                color=ink,
             )
         ax.text(
             width + 0.6,

@@ -80,22 +80,11 @@ def create_figure(  # noqa: PLR0913
 # family (its default 0.04167 in pad), so a band holding nothing reads as the margin the rest of
 # the family already shows.
 #
-# The absolute constants these replaced were sums of measurements taken against 6 pt tick labels
-# and a 6 pt axis label, and all four went stale together when the plasma family moved its tick
-# labels and x axis labels to 5 pt. Their derivations are kept here as the record of why a margin
-# cannot be a constant:
-#   left 30.0 = "8000" at 6 pt (12.9) + tick mark and pad (7.0) + the rotated 6 pt axis label
-#     (5.8) = 25.7, plus the 1.7 pt the primary axes was measured overhanging a 26 pt margin at
-#     45.7 mm, plus 2.0 because `save_panel` rejects rasterised ink in the edge pixel and a bbox
-#     sitting 0.3 pt clear still tripped it.
-#   right 7.0 = the half of the last 6 pt x tick label that overhangs the spine, 6.4.
-#   right against a twin 32.0 = the same furniture as the left band, with the twin's ticks running
-#     to four digits ("8000") against the left's three ("200"). Gone entirely: the twin is found
-#     and measured here, so no caller has to remember that its axes carries one.
-#   bottom 26.0 = one row of 6 pt x tick labels (7.2) + the tick and pad (7.0) + the 6 pt axis
-#     label (11.5).
-# At 5 pt that "8000" measures 11.2 and that row of tick labels 5.0, so every one of those sums
-# over-reserved from the moment the type size moved.
+# The absolute constants these replaced were sums measured against 6 pt tick labels and a 6 pt axis
+# label, and all four went stale together when this family moved its tick labels and x axis labels
+# to 5 pt: the widest y tick label one of them reserved 12.9 pt for measures 11.2 at 5 pt, and the
+# row of x tick labels another reserved 7.2 pt for measures 5.0. A margin cannot be a constant,
+# which is why these four are floors and nothing more.
 PANEL_LEFT_FLOOR_PT = 3.0
 PANEL_RIGHT_FLOOR_PT = 3.0
 PANEL_BOTTOM_FLOOR_PT = 3.0
