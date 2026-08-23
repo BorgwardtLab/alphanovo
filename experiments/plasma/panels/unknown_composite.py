@@ -1,11 +1,10 @@
 """Assemble figure U1, the unexplained-pool composite, from rendered panel PNGs.
 
-Placement, the double-column width guard and the height ceiling all come from
-``plasma_composite``: panels are pasted at native pixel size, so a row that does not fit is an
-error in the panel's authored width rather than something to scale away here. Each cell also
-declares the preset its panel must be rendered at, which catches the one failure this figure
-already hit once - a panel re-rendered at its old preset tiles a row that no longer fills the
-page, and centring hides it as a gutter instead of raising.
+Panels are pasted at their native pixel size, so a row that does not fit is an error in the
+panel's authored width rather than something to scale away here. Each cell declares the preset its
+panel must be rendered at, which catches the one failure this figure already hit once - a panel
+re-rendered at its old preset tiles a row that no longer fills the page, and centring hides it as
+a gutter instead of raising.
 
 Only PNG is emitted. A PDF of this paste-up would carry every panel as raster and lose the
 editable vector text the artwork spec requires; the per-panel PDFs that ``unknown_pool_panels``
@@ -32,17 +31,7 @@ DEFAULT_OUTPUT_DIR = Path("runs/plasma/composites")
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One panel's place in the figure.
-
-    Attributes
-    ----------
-    stem : str
-        Panel filename stem, without suffix.
-    width : str
-        ``plot_settings.preset_sizes`` key the panel is rendered at.
-    height : str
-        ``plot_settings.preset_sizes`` key the panel is rendered at.
-    """
+    """One panel's place: ``width``/``height`` are ``plot_settings.preset_sizes`` keys."""
 
     stem: str
     width: str
@@ -69,11 +58,6 @@ def load_blocks(panel_dir: Path) -> tuple[tuple[tuple[tuple[str, np.ndarray], ..
 
     Every row of this figure is a plain row, so each panel is handed to ``compose`` as a column of
     its own: the block layout's degenerate case.
-
-    Parameters
-    ----------
-    panel_dir : pathlib.Path
-        Directory holding one ``<stem>.png`` per panel.
 
     Returns
     -------
@@ -108,15 +92,7 @@ def render(
         None, help=f"Composite path. Defaults to {DEFAULT_OUTPUT_DIR}/{OUTPUT_STEM}.png."
     ),
 ) -> None:
-    """Compose the unexplained-pool panels into figure U1.
-
-    Parameters
-    ----------
-    panel_dir : pathlib.Path
-        Directory holding one ``<stem>.png`` per panel in :data:`ROWS`.
-    output : pathlib.Path | None
-        Composite destination. Defaults to ``DEFAULT_OUTPUT_DIR/<OUTPUT_STEM>.png``.
-    """
+    """Compose the unexplained-pool panels into figure U1."""
     destination = output if output is not None else DEFAULT_OUTPUT_DIR / f"{OUTPUT_STEM}.png"
     canvas, placements = compose(load_blocks(panel_dir))
     lettered = stamp_letters(canvas, placements)

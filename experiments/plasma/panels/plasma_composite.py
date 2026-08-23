@@ -30,10 +30,8 @@ app = typer.Typer(add_completion=False)
 OUTPUT_STEM = "plasma_personal_proteome_composite"
 
 # One tuple per composite block, in reading order; inside a block, one tuple per column, top to
-# bottom. Panels are pasted at their native pixel size, so a block's columns are authored to reach
-# the same height and its widths to tile the double column, give or take the gutter `compose`
-# distributes. A plain row is the degenerate case of this: a block whose every column holds one
-# panel.
+# bottom. A block's columns are authored to reach the same height and its widths to tile the double
+# column, give or take the gutter `compose` distributes.
 #
 # The figure reads left to right around its hinge, and every block keeps the same two sides: what
 # the search bought and how the IG signal splits on the left, the origin donut in the middle, and
@@ -80,19 +78,7 @@ LETTER_INSET_MM = 1.0
 
 @dataclass(frozen=True, slots=True)
 class Placement:
-    """Where one panel landed on the canvas.
-
-    Attributes
-    ----------
-    stem : str
-        Panel filename stem.
-    letter : str
-        Panel letter for this position in the reading order.
-    x : int
-        Left edge of the panel, in canvas pixels.
-    y : int
-        Top edge of the panel, in canvas pixels.
-    """
+    """Where one panel landed: ``x``/``y`` are its top-left corner in canvas pixels."""
 
     stem: str
     letter: str
@@ -107,27 +93,6 @@ def _millimetres_to_pixels(millimetres: float) -> int:
 # create_figure truncates inches times dpi to size its canvas while _millimetres_to_pixels rounds,
 # so a panel at the right preset can still land one pixel off its nominal cell.
 CELL_PIXEL_TOLERANCE = 1
-
-
-def cell_pixels(width: str, height: str) -> tuple[int, int]:
-    """Return the pixel height and width a pair of size presets asks for.
-
-    Parameters
-    ----------
-    width : str
-        ``plot_settings.preset_sizes`` key giving the cell width.
-    height : str
-        ``plot_settings.preset_sizes`` key giving the cell height.
-
-    Returns
-    -------
-    tuple[int, int]
-        Height and width in pixels, ordered to compare against an image shape.
-    """
-    return (
-        _millimetres_to_pixels(plot_settings.preset_sizes[height]),
-        _millimetres_to_pixels(plot_settings.preset_sizes[width]),
-    )
 
 
 def check_cell_size(stem: str, image: np.ndarray, width: str, height: str) -> None:
@@ -152,7 +117,10 @@ def check_cell_size(stem: str, image: np.ndarray, width: str, height: str) -> No
     ValueError
         If either side is off by more than :data:`CELL_PIXEL_TOLERANCE`.
     """
-    expected = cell_pixels(width, height)
+    expected = (
+        _millimetres_to_pixels(plot_settings.preset_sizes[height]),
+        _millimetres_to_pixels(plot_settings.preset_sizes[width]),
+    )
     drift = [abs(actual - want) for actual, want in zip(image.shape[:2], expected, strict=True)]
     if max(drift) > CELL_PIXEL_TOLERANCE:
         raise ValueError(
@@ -207,8 +175,7 @@ def compose(
     """Paste panel blocks onto one double-column canvas at native resolution.
 
     A block is a set of columns placed side by side, each column a vertical stack. A plain row of
-    panels is the degenerate case, one panel per column, and behaves exactly as it did when this
-    function only knew about rows.
+    panels is the degenerate case, one panel per column.
 
     Every block starts at the canvas's left edge and every panel sits at the top of its own slot, so
     the letters land on one baseline per column start and the first letter of each block shares an x.
@@ -226,10 +193,8 @@ def compose(
         Block-major, then column-major ``(stem, RGB array)`` pairs as returned by
         :func:`load_blocks`.
     height_ceiling_mm : float, optional
-        Height the stack may not exceed. Defaults to the artwork ceiling, which is the value every
-        figure meant for submission uses. A draft that is still being cut down can raise it, and has
-        to say so at its own callsite: the point of the check is that a figure never grows past the
-        page by accident, not that it can never be taller while it is being worked on.
+        Height the stack may not exceed. Defaults to the artwork ceiling; only a draft still being
+        cut down raises it, and has to say so at its own callsite.
 
     Returns
     -------
@@ -261,10 +226,9 @@ def compose(
                 f"block {stems} is {block_width} px wide, over the {canvas_width} px canvas; "
                 "re-author a panel at a narrower preset instead of scaling it here"
             )
-        # A block whose columns do not tile the page exactly spends the remainder on equal gutters
-        # between them, not on its right edge. Left over on the right, the slack shows as one block
-        # ending short of the others, which is the ragged edge a reader sees before anything else;
-        # between columns that share no axis it holds nothing and only has to read as a gap. A block
+        # Slack left on the right edge shows as one block ending short of the others -- the ragged
+        # edge a reader sees before anything else -- so it is spent on equal gutters between the
+        # columns instead, where it holds nothing and only has to read as a gap.
         gutter = (canvas_width - block_width) // (len(block) - 1) if len(block) > 1 else 0
         left = 0
         for column in block:
@@ -306,7 +270,6 @@ def stamp_letters(canvas: np.ndarray, placements: Sequence[Placement]) -> np.nda
         figure.set_size_inches(np.nextafter(width / dpi, np.inf), np.nextafter(height / dpi, np.inf))
         figure.figimage(canvas, 0, 0, origin="upper")
         for placement in placements:
-            # Legend strips are placed without a letter; see LEGEND_STEMS.
             if not placement.letter:
                 continue
             figure.text(
@@ -333,15 +296,7 @@ def render(
     panel_dir: Path = typer.Option(GATED_PANEL_DIR, help="Directory holding the rendered panel PNGs."),
     output: Path | None = typer.Option(None, help=f"Composite path. Defaults to PANEL_DIR/{OUTPUT_STEM}.png."),
 ) -> None:
-    """Compose the plasma personal-proteome panels into one PNG.
-
-    Parameters
-    ----------
-    panel_dir : pathlib.Path
-        Directory holding one ``<stem>.png`` per panel in :data:`BLOCKS`.
-    output : pathlib.Path | None
-        Composite destination. Defaults to ``panel_dir/<OUTPUT_STEM>.png``.
-    """
+    """Compose the plasma personal-proteome panels into one PNG."""
     destination = output if output is not None else panel_dir / f"{OUTPUT_STEM}.png"
     canvas, placements = compose(load_blocks(panel_dir))
     lettered = stamp_letters(canvas, placements)

@@ -6,14 +6,7 @@ hangs off it: what AlphaNovo adds to the search, where those peptides land, how 
 plasma preparation is, and what the unassigned residue turns out to be made of.
 
 Cells are drawn from two directories because the two analyses render to their own: the standard
-panels to ``runs/plasma/panels_gated``, this series to ``runs/plasma/panels/unknown``. Placement,
-the double-column guard, the height ceiling and the cell-size check all come from
-``plasma_composite``, so a panel left at an older preset raises here instead of tiling a short row
-that centring would hide as a gutter.
-
-Only PNG is emitted. A PDF of this paste-up would carry every panel as raster and lose the editable
-vector text the artwork spec requires; the per-panel PDFs beside each PNG stay the artifact used for
-real assembly.
+panels to ``runs/plasma/panels_gated``, this series to ``runs/plasma/panels/unknown``.
 
 One caveat travels with this figure. Panel b's terminal block counts 24,344 unassigned peptides and
 panels c-f are drawn on 26,830: the same block at two acceptance stages, the smaller being the
@@ -45,20 +38,7 @@ POOL = "pool"
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One panel's place in the figure.
-
-    Attributes
-    ----------
-    stem : str
-        Panel filename stem, without suffix.
-    source : str
-        Which series renders the panel, :data:`STANDARD` or :data:`POOL`. It selects the directory
-        the raster is read from.
-    width : str
-        ``plot_settings.preset_sizes`` key the panel is rendered at.
-    height : str
-        ``plot_settings.preset_sizes`` key the panel is rendered at.
-    """
+    """One panel's place: ``source`` picks the directory, ``width``/``height`` are preset keys."""
 
     stem: str
     source: str
@@ -111,16 +91,6 @@ PANEL_LETTERS: dict[str, str] = {
 def load_blocks(standard_dir: Path, pool_dir: Path) -> tuple[tuple[tuple[tuple[str, np.ndarray], ...], ...], ...]:
     """Read every panel PNG named in :data:`ROWS` and check it against its cell.
 
-    Every row of this draft is a plain row, so each panel is handed to ``compose`` as a column of
-    its own: the block layout's degenerate case.
-
-    Parameters
-    ----------
-    standard_dir : pathlib.Path
-        Directory holding the standard analysis panels.
-    pool_dir : pathlib.Path
-        Directory holding the unexplained-pool panels.
-
     Returns
     -------
     tuple[tuple[tuple[str, numpy.ndarray], ...], ...]
@@ -131,15 +101,13 @@ def load_blocks(standard_dir: Path, pool_dir: Path) -> tuple[tuple[tuple[tuple[s
     FileNotFoundError
         If a panel named in :data:`ROWS` has not been rendered.
     ValueError
-        If a cell names an unknown source, or a panel is not the size its cell declares.
+        If a panel is not the size its cell declares.
     """
     directories = {STANDARD: standard_dir, POOL: pool_dir}
     rows = []
     for row in ROWS:
         panels = []
         for cell in row:
-            if cell.source not in directories:
-                raise ValueError(f"{cell.stem} names source {cell.source!r}, not one of {sorted(directories)}")
             path = directories[cell.source] / f"{cell.stem}.png"
             if not path.is_file():
                 raise FileNotFoundError(f"missing panel {path}; render it before composing")
@@ -156,34 +124,24 @@ def render(
     pool_dir: Path = typer.Option(DEFAULT_POOL_DIR, help="Directory of unexplained-pool panel PNGs."),
     output_dir: Path = typer.Option(DEFAULT_OUTPUT_DIR, help="Composite destination directory."),
 ) -> None:
-    """Compose the joint plasma figure.
-
-    Parameters
-    ----------
-    standard_dir : pathlib.Path
-        Directory holding the standard analysis panels.
-    pool_dir : pathlib.Path
-        Directory holding the unexplained-pool panels.
-    output_dir : pathlib.Path
-        Directory the composite is written to.
-    """
+    """Compose the joint plasma figure."""
     canvas, placements = compose(load_blocks(standard_dir, pool_dir), height_ceiling_mm=DRAFT_CEILING_MM)
     lettered = stamp_letters(canvas, placements)
     output_dir.mkdir(parents=True, exist_ok=True)
     destination = output_dir / f"{OUTPUT_STEM}.png"
-    mpimg.imsave(destination, lettered, dpi=plot_settings.resolution["dpi"])
     dpi = plot_settings.resolution["dpi"]
+    mpimg.imsave(destination, lettered, dpi=dpi)
+    width_mm, height_mm = (side / dpi * 25.4 for side in (lettered.shape[1], lettered.shape[0]))
     logger.info(
         "Wrote {} at {}x{} px ({:.1f} x {:.1f} mm, {} dpi); letters {}",
         destination,
         lettered.shape[1],
         lettered.shape[0],
-        lettered.shape[1] / dpi * 25.4,
-        lettered.shape[0] / dpi * 25.4,
+        width_mm,
+        height_mm,
         dpi,
         " ".join(f"{placement.letter}={placement.stem}" for placement in placements),
     )
-    height_mm = lettered.shape[0] / dpi * 25.4
     if height_mm > plot_settings.max_figure_height_mm:
         logger.warning(
             "Draft: {:.1f} mm is {:.2f}x the {:.0f} mm artwork ceiling, so this cannot be submitted as "

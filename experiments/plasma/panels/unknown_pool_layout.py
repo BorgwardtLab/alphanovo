@@ -58,18 +58,8 @@ FILL_TARGET = 0.92
 
 @dataclass(frozen=True, slots=True)
 class Cell:
-    """One tile of a proposed composite.
-
-    Parameters
-    ----------
-    stem : str
-        Panel stem, matching ``<stem>.png`` in the panel directory.
-    width : str
-        Key into ``plot_settings.preset_sizes`` giving the cell's width.
-    height : str
-        Key into ``plot_settings.preset_sizes`` giving the cell's height.
-    reserved : bool
-        The cell holds space for an artifact that does not exist yet.
+    """One tile of a proposed composite: ``width``/``height`` are ``plot_settings.preset_sizes``
+    keys, and ``reserved`` holds space for an artifact that does not exist yet.
     """
 
     stem: str
@@ -80,19 +70,7 @@ class Cell:
 
 @dataclass(frozen=True, slots=True)
 class FigureSpec:
-    """One proposed figure as rows of cells in reading order.
-
-    Parameters
-    ----------
-    key : str
-        Short figure identifier used in headings and tables.
-    title : str
-        Figure title.
-    role : str
-        What the figure is for, in one sentence.
-    rows : tuple of tuple of Cell
-        Rows top to bottom, cells left to right.
-    """
+    """One proposed figure as rows of cells, top to bottom and left to right in reading order."""
 
     key: str
     title: str
@@ -149,19 +127,7 @@ FIGURES: tuple[FigureSpec, ...] = (
 
 @dataclass(frozen=True, slots=True)
 class PlacedCell:
-    """A cell resolved to millimetres and given its composite letter.
-
-    Parameters
-    ----------
-    cell : Cell
-        The declared cell.
-    letter : str
-        Composite letter, restarting at ``a`` in every figure.
-    width_mm : float
-        Target width.
-    height_mm : float
-        Target height.
-    """
+    """A cell resolved to millimetres; ``letter`` restarts at ``a`` in every figure."""
 
     cell: Cell
     letter: str
@@ -176,19 +142,7 @@ class PlacedCell:
 
 @dataclass(frozen=True, slots=True)
 class PlacedRow:
-    """One row band of a resolved figure.
-
-    Parameters
-    ----------
-    cells : tuple of PlacedCell
-        Cells left to right.
-    band_mm : float
-        Band height, equal to every cell's height.
-    used_mm : float
-        Summed cell width.
-    dead_mm : float
-        Width of the band no cell covers.
-    """
+    """One row band: ``band_mm`` is every cell's height, ``dead_mm`` the width no cell covers."""
 
     cells: tuple[PlacedCell, ...]
     band_mm: float
@@ -198,19 +152,7 @@ class PlacedRow:
 
 @dataclass(frozen=True, slots=True)
 class PlacedFigure:
-    """A figure resolved to millimetres.
-
-    Parameters
-    ----------
-    spec : FigureSpec
-        The declared figure.
-    rows : tuple of PlacedRow
-        Rows top to bottom.
-    height_mm : float
-        Summed band heights.
-    covered_mm2 : float
-        Area the cells cover.
-    """
+    """A figure resolved to millimetres, with the area its cells cover."""
 
     spec: FigureSpec
     rows: tuple[PlacedRow, ...]
@@ -219,7 +161,6 @@ class PlacedFigure:
 
     @property
     def page_mm2(self) -> float:
-        """Return the area of the figure's bounding block."""
         return PAGE_WIDTH_MM * self.height_mm
 
     @property
@@ -235,17 +176,7 @@ class PlacedFigure:
 
 @dataclass(frozen=True, slots=True)
 class Plate:
-    """One panel raster, embedded and measured.
-
-    Parameters
-    ----------
-    uri : str
-        ``data:`` URI carrying the PNG.
-    width_mm : float
-        Native width at the shared resolution.
-    height_mm : float
-        Native height at the shared resolution.
-    """
+    """One panel raster as a ``data:`` URI, with its native size at the shared resolution."""
 
     uri: str
     width_mm: float
@@ -254,11 +185,6 @@ class Plate:
 
 def place_figure(spec: FigureSpec) -> PlacedFigure:
     """Resolve a figure's presets to millimetres and check it against the artwork limits.
-
-    Parameters
-    ----------
-    spec : FigureSpec
-        The declared figure.
 
     Returns
     -------
@@ -310,23 +236,12 @@ SET_FILL = sum(figure.covered_mm2 for figure in LAYOUT) / sum(figure.page_mm2 fo
 
 
 def panel_cells() -> tuple[tuple[PlacedFigure, PlacedCell], ...]:
-    """Return every cell that holds a rendered panel, with the figure it belongs to.
-
-    Returns
-    -------
-    tuple of tuple of (PlacedFigure, PlacedCell)
-        Cells in reading order, reserved cells excluded.
-    """
+    """Return every cell holding a rendered panel, with its figure, in reading order."""
     return tuple((figure, cell) for figure in LAYOUT for cell in figure.cells if not cell.cell.reserved)
 
 
 def embed_panel(path: Path) -> Plate:
     """Read one panel raster, measure it and embed it as a ``data:`` URI.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Panel PNG.
 
     Returns
     -------
@@ -348,30 +263,12 @@ def embed_panel(path: Path) -> Plate:
 
 
 def load_plates(panel_dir: Path) -> dict[str, Plate]:
-    """Embed and measure every panel the layout places.
-
-    Parameters
-    ----------
-    panel_dir : pathlib.Path
-        Directory holding the standalone panel PNGs.
-
-    Returns
-    -------
-    dict of str to Plate
-        One entry per placed panel, keyed by stem.
-    """
+    """Embed and measure every panel the layout places, keyed by stem."""
     return {cell.cell.stem: embed_panel(panel_dir / f"{cell.cell.stem}.png") for _, cell in panel_cells()}
 
 
 def rerender_notes(cell: PlacedCell, plate: Plate) -> tuple[str, ...]:
     """Return what has to change for a panel to arrive at its target cell size.
-
-    Parameters
-    ----------
-    cell : PlacedCell
-        The target cell.
-    plate : Plate
-        The panel as rendered.
 
     Returns
     -------
@@ -392,16 +289,6 @@ def rerender_notes(cell: PlacedCell, plate: Plate) -> tuple[str, ...]:
 def panel_command(stem: str) -> str:
     """Return the ``unknown_pool_panels`` subcommand that renders a panel.
 
-    Parameters
-    ----------
-    stem : str
-        Panel stem.
-
-    Returns
-    -------
-    str
-        Typer subcommand name.
-
     Example
     -------
     >>> from experiments.plasma.panels.unknown_pool_layout import panel_command
@@ -420,8 +307,6 @@ def smallest_shelf_stack(
     ----------
     panels : collections.abc.Sequence of tuple of (str, float, float)
         Name, width and height in millimetres.
-    width_mm : float
-        Row width the shelves must not exceed.
 
     Returns
     -------
@@ -452,8 +337,6 @@ def smallest_shelf_stack(
     30.0
     """
     count = len(panels)
-    if count == 0:
-        raise ValueError("a shelf packing needs at least one panel")
     states = 1 << count
     fits = [False] * states
     band = [0.0] * states
@@ -512,8 +395,6 @@ def tallest_stack(bands: int, floor: str) -> tuple[tuple[str, ...], float]:
 
     Parameters
     ----------
-    bands : int
-        Number of rows.
     floor : str
         Preset key giving the shortest band the stack may use.
 
