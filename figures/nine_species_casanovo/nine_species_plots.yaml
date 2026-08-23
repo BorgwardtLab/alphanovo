@@ -1,5 +1,0 @@
-plot_settings:
-  metric_name: "test/mass_precision_recall_aa_prec"
-  base_path: "/fs/pool/pool-mann-borgwardt/alphapeptseq/inference/nine_sp_filtered/"
-  instanovo_csv_path: "/fs/home/lebedev/alphapeptseq/instanovo_9sp_results/metrics.csv"
-  output_filename_base: "non_leaky_comparison_with_instanovo"
