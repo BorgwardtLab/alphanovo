@@ -30,7 +30,12 @@ EXPECTED_GROUPS = (
             "plasma_sankey",
             "plasma_sankey_grouped",
             "plasma_origin_strata_pie",
+            "unknown_explanation_ladder",
+            "unknown_reassignment_null",
+            "unknown_protein_census",
+            "unknown_misread_family",
             "plasma_grouped_origins_pie",
+            "plasma_dia_confirmed_origins",
             "plasma_alphanovo_origin_flow",
             "plasma_alphanovo_origins_pie",
         ),
@@ -39,9 +44,9 @@ EXPECTED_GROUPS = (
     (
         "Private IG donor matching",
         (
+            "plasma_ig_by_donor",
             "plasma_private_ig_owner_heatmap",
-            "plasma_private_ig_repertoire_matching",
-            "plasma_private_ig_donor_score_ladders",
+            "plasma_private_ig_by_donor",
             "plasma_private_ig_owner_concordance",
             "plasma_private_ig_detection_multiplicity",
         ),
@@ -104,6 +109,8 @@ def test_write_panel_gallery_embeds_complete_ordered_series(tmp_path: Path) -> N
     assert "26,830 search-validated peptides with no match" in document
     assert "48,975 of 48,995 accepted peptides are shown" in document
     assert "20 CDS-variant assignments are omitted" in document
+    assert "The outer ring subdivides that unassigned block" in document
+    assert "Reassignment claims 17,004 of the 26,830" in document
     assert "<h3>Static peptide-origin Sankey</h3>" in document
     assert "interactive" not in document.casefold()
     for stem in EXPECTED_STEMS:
