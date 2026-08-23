@@ -39,6 +39,14 @@ individual-specific slice of the proteome — the antibody variable regions — 
 reference search would return. That is the personalized-proteome argument for de novo,
 and this figure is one panel of the broader case for de novo sequencing.
 
+The counts in that walkthrough come from the full-depth, ungated, exact-matching tree
+(`results_fulldepth_*`), which is the historical comparison population. The canonical population
+behind the manuscript panels is narrower — mass-equivalent matching over the 1% DIA-confirmed
+AlphaNovo candidates: 44,128 candidate (donor, peptide) pairs, 17,785 landing in the owner's
+repertoire, 194 donor-specific peptides retained after the length and cRAP screens. See
+"Canonical population" in `../README.md` for both root paths and for why the any-hit population
+was rejected.
+
 **One sankey.** The target figure is a *single* sankey carrying the whole story above:
 the original peptide set on the left, the filters that *discard* peptides at each step
 (canonical, public, contaminant, too short) draining off, and the retained peptides
@@ -108,8 +116,9 @@ PLASMA_BCR_SOURCE  (read-only)  default /fs/pool/pool-mann-projects/Johannes/Pla
     └── igblast/sample_S*/airr.tsv        # IgBLAST AIRR output
 
 PLASMA_BCR_OUTPUT  (writable)  default /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
-├── results/                             # all pipeline outputs (tables, REPORT.md)
+├── results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv/  # canonical results root (tables, REPORT.md)
 │   └── figures/
+├── pools_fulldepth/, igblast_fulldepth/ # shared AIRR pools and IgBLAST output (read by every tree)
 └── igblast_germline/                    # germline DBs built by `04 build-db`
 ```
 
@@ -130,13 +139,20 @@ uv run python experiments/plasma/bcr/10_visualize_overlaps.py
 uv run python experiments/plasma/bcr/11_origin_tree.py
 uv run python experiments/plasma/bcr/12_depth_rarefaction.py --depths 2000,5000,10000,20000,34000,50000,100000,200000,500000,1000000,2000000
 uv run python experiments/plasma/bcr/13_matching_null.py --n-shuffles 100 --workers 8
-FULL=/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_fulldepth_peptdeep_retrained_2pp
-uv run python experiments/plasma/bcr/14_main_figure.py --results-dir "$FULL" --figures-dir "$FULL/figures"
-uv run python experiments/plasma/bcr/15_supplement.py --results-dir "$FULL" --figures-dir "$FULL/figures" --rarefaction-results-dir "$FULL"
+CANON=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv
+uv run python experiments/plasma/bcr/14_main_figure.py --results-dir "$CANON" --figures-dir "$CANON/figures"
+uv run python experiments/plasma/bcr/15_supplement.py --results-dir "$CANON" --figures-dir "$CANON/figures"
 ```
 
-The manuscript-facing figures are now a compact set of standalone PNG panels generated
-from the full-depth AIRR results under `results_fulldepth_peptdeep_retrained_2pp/figures/`: `panel_A_funnel.png`,
+`$CANON` is the canonical population — mass-equivalent matching over the 1% DIA-confirmed
+AlphaNovo candidates — and the tree every default in this pipeline resolves to, so the commands
+above only spell it out for clarity. Stages `05`, `12`, `13` and the WGS stage default to
+`--mass-equiv`; `--exact` reproduces the older frozen numbers as a comparison. Stage `15` takes
+its rarefaction curve from `--results-dir` unless told otherwise, so the curve and the other
+panels always describe one population.
+
+The manuscript-facing figures are a compact set of standalone PNG panels under
+`$CANON/figures/`: `panel_A_funnel.png`,
 `panel_B_track_gallery.png`, `panel_C_region.png`, `panel_D_individual_common_circle.png`,
 `panel_E_retained_by_donor.png`, `supp_null.png`, `supp_rarefaction.png`, and
 `supp_upset_bcr_supported.png`. Panel A is a Sankey-style AlphaNovo peptide-disposition
@@ -162,12 +178,14 @@ BLAST databases live under `PLASMA_BCR_BLASTDB` (default
 
 ## Running via Snakemake
 
-The canonical way to run the full-depth pipeline across one or more AlphaNovo model
-variants is the Snakemake workflow (`Snakefile` + `config.yaml` + `profiles/slurm/`). It
-wraps the same `01`–`15` scripts (no script changes), runs the whole DAG per variant via
-a `{variant}` wildcard into `results_fulldepth_<variant>/`, and reuses the shared
-full-depth pools/IgBLAST. Snakemake (`workflow` dependency group) handles SLURM
-submission and inter-step dependencies, replacing the hand-wired `submit_lab_cohort.sh`.
+Running the pipeline across one or more AlphaNovo model variants goes through the Snakemake
+workflow (`Snakefile` + `config.yaml` + `profiles/slurm/`). It wraps the same `01`–`15` scripts
+(no script changes), runs the whole DAG per variant via a `{variant}` wildcard into
+`results_fulldepth_<variant>/`, and reuses the shared full-depth pools/IgBLAST. Snakemake
+(`workflow` dependency group) handles SLURM submission and inter-step dependencies, replacing the
+hand-wired `submit_lab_cohort.sh`. `results_fulldepth_<variant>/` here is the sweep's own
+per-variant output naming, not the manuscript population: the sweep is ungated and exact, so its
+trees are comparisons and the canonical tree above is what the panels read.
 
 ```bash
 # Dry-run the whole DAG for every variant in config.yaml (read-only):
@@ -200,17 +218,17 @@ separately. `blastp` (step 06) is taken from the experiment `.pixi` env via the
 | `06_local_blast.py` | `--threads` | 8 | blastp threads |
 | `04_igblast.py run-all` | `--samples` | `1-18` | Inclusive sample range |
 | `04_igblast.py run-all` | `--n-reads` | 50000 | Reads to subsample per sample (0 = all) |
-| `15_supplement.py` | `--rarefaction-results-dir` | sibling `results_fulldepth` when present | Results directory used for the depth-caveat plot |
+| `15_supplement.py` | `--rarefaction-results-dir` | `--results-dir` | Results directory used for the depth-caveat plot |
 | `14`/`15` | `--formats` | `png` | Output formats (comma list, e.g. `png,pdf,svg`) |
 | `14`/`15` | `--panels` | `all` | Render only a subset (14: `A,B,C,D,E`; 15: `null,rarefaction,upset`) |
 
 ## Figures
 
 Every plot-producing script in this experiment with its exact output path. Paths
-resolve from `RESULTS_DIR` (`plasma_bcr_data.py`): `RESULTS_DIR` = `$PLASMA_BCR_RESULTS_DIR`
-or `<OUTPUT_DIR>/results` (override per re-run tag, e.g. `results_fulldepth_peptdeep_retrained_2pp`),
-and `FIGURES_DIR` = `<RESULTS_DIR>/figures`. Most scripts also accept `--results-dir` /
-`--figures-dir` to redirect.
+resolve from `RESULTS_DIR` (`plasma_bcr_data.py`): `RESULTS_DIR` = `$PLASMA_BCR_RESULTS_DIR` or the
+canonical `results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv` root, and `FIGURES_DIR` =
+`<RESULTS_DIR>/figures`. Most scripts also accept `--results-dir` / `--figures-dir` to redirect,
+which is how a comparison tree gets rendered without touching the canonical one.
 
 ### Manuscript panels
 
@@ -248,17 +266,46 @@ output of its own. Figure scripts for other experiments live with their own code
 
 A set of add-on analyses that quantify how strongly the figure's claims can be made
 (see `EXPERIMENTS_hyde.md` at the repo root for the claim/decision-rule rationale).
-They run on the existing full-depth results (`results_fulldepth_<variant>/`), reusing
-the shared pools/IgBLAST, and write self-contained result tables next to them.
+They run on an existing results tree, reuse the shared pools/IgBLAST, and write
+self-contained result tables next to them. The tree is `PLASMA_BCR_RESULTS_DIR`, which falls back
+to the canonical `results_dia_confirmed_peptdeep_retrained_2pp_mass_equiv` root, so a bare run
+reports the canonical numbers; pointing them at a `results_fulldepth_<variant>/` tree from the
+Snakemake sweep produces the comparison figures.
 
-| # | What | Script(s) | Output (under `results_fulldepth_<variant>/`) |
+| # | What | Script(s) | Output (under the results root) |
 |---|------|-----------|-----------------------------------------------|
-| E1 | Full-depth donor-specificity null | `13` (len≥9) | `13_matching_null_len9/null_summary.tsv` |
-| E2 | Germline vs SHM partition + per-stratum null | `16_imgt_partition.py` | `16_imgt_partition/{peptide_strata,stratum_null_summary}.tsv` |
+| E1 | Donor-specificity null | `13` (len≥9) | `13_matching_null_len9/null_summary.tsv` |
+| E2 | Germline-vs-SHM and framework-vs-CDR partition (descriptive; no null) | `16_imgt_partition.py` | `16_imgt_partition/peptide_strata.tsv` |
 | E3 | MS fragment-ion evidence | `17_fragment_evidence.py` | `17_fragment_evidence/fragment_evidence.tsv`, `figures/{hero,median}_*.{png,pdf,svg}` |
 | E4 | Clonal-lineage check | `18_clonal_lineage.py` | `19_clonal_lineage/clonal_lineage{,_summary}.tsv` |
 | E5 | Human contaminant screen (confirmatory) | `06b_human_screen.py` | `06_blast/human_screen.tsv` |
-| E6 | WGS personalized-proteome panel | — | blocked: needs per-donor WGS VCFs + multi-fluid de novo predictions (absent under `$SOURCE`) |
+| E6 | WGS personalized-proteome panel | `wgs_variant_recovery.py`, `wgs_variant_figure.py` | `21_wgs_variants/{recovery_matrix,donor_mapping,recovered_variants,gene_summary}.tsv`, `21_wgs_variants/donor_mapping_stats.json`, `figures/panel_F_wgs_variant_recovery.{png,pdf,svg}` |
+
+E6 recovers per-donor germline variants from the de novo calls, so it is gated the same way the
+matching chain is: `wgs_variant_recovery.py` takes `--dia-confirmed-root` (default the canonical
+DIA root), `--mass-equiv/--exact` (default `--mass-equiv`), `--min-len` (default 9), plus
+`--out-dir` and `--mapping`, all on its `recover` subcommand. It has no `--results-dir`:
+candidates come from `load_candidates` against `PLASMA_BCR_RESULTS_DIR`, the one place the
+population is decided. On the canonical tree that gate takes 132,795 ungated non-canonical
+(donor, peptide) rows at score ≥ 0.9 and length ≥ 9 down to 44,956 DIA-confirmed rows (33.9%),
+which dedup to exactly the 44,128 distinct (donor, I/L-collapsed peptide) candidate pairs the
+funnel starts from.
+
+`recover` closes by writing `21_wgs_variants/donor_mapping_stats.json`: matched vs off-diagonal
+recovery medians, the one-sided paired Wilcoxon test of matched > off-diagonal over donors, and
+the number of donors whose matched cell beats every off-diagonal cell in its row. The
+`mapping-stats` subcommand recomputes that JSON from an existing `donor_mapping.tsv`
+(`wgs_variant_recovery.py mapping-stats --out-dir <results>/21_wgs_variants`), so a finished
+recovery run does not have to be repeated to get it.
+
+`22_annotate_variants.py` takes `recovered_variants.tsv` the rest of the way, asking EBI and
+UniProt whether a recovered variant carries clinical evidence. It is run by hand and by nothing
+else: it queries live endpoints, so it cannot be a Snakemake rule. Note what it does *not* trust.
+Three of the eight donor FASTAs are offset from UniProt, because each was built on whichever
+transcript the variant caller emitted, and one of them silently matched a real but unrelated
+substitution at the same donor-frame position. Every position is therefore re-derived by content
+-- revert the variant residue, find a unique window in the canonical sequence, require the landing
+residue to be the reference -- and a window that stays ambiguous fails instead of guessing.
 
 E2 uses IgBLAST's per-read `germline_alignment_aa` (pulled for matched reads with a
 streaming `awk` pass over the multi-GB AIRR) to count somatic substitutions; E3 reads
@@ -277,13 +324,15 @@ novo score is ~0.99 for every retained peptide and cannot rank them). The pretra
 weights download to `~/peptdeep` on first use, so the first run must be on a login node
 (compute nodes have no internet).
 
-Run across all four variants with the two SLURM arrays (one task per variant; the heavy
-per-stratum null is separate so it can take a big-memory slice):
+E2–E5 run across all four model variants with two SLURM arrays (one task per variant; the
+analytic-null array also carries the E2 partition). E6 is a single job against the canonical
+tree, not a per-variant array:
 
 ```bash
 mkdir -p /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/logs
 sbatch experiments/plasma/bcr/run_claim_experiments.sbatch   # E3 + E4 + E5, 4 variants
-sbatch experiments/plasma/bcr/run_imgt_null.sbatch           # E2 (germline/SHM null), 4 variants
+sbatch experiments/plasma/bcr/run_null_analytic.sbatch       # E1 analytic null + E2 strata, 4 variants
+sbatch experiments/plasma/bcr/run_wgs_variants.sbatch        # E6 (WGS variant recovery), canonical tree
 uv run python experiments/plasma/bcr/collect_claim_results.py # consolidate E1–E5 -> claim_experiments_summary.md
 ```
 
@@ -293,8 +342,9 @@ This pipeline reproduces the collaborator's original analysis with idiomatic
 structure. Correctness fixes have been applied (funnel numbers in step 07 are
 computed from data, all counts are I/L-collapsed, all 18 individuals are shown),
 and the original circular nr BLAST "validation" has been replaced by a local
-contaminant screen (see *BLAST validation* below). The full-depth figure set uses all
-available productive AIRR records rather than the historical 50k-read subset: 24,892
+contaminant screen (see *BLAST validation* below). The numbers in this section describe the
+full-depth, ungated, exact-matching comparison tree rather than the canonical population, and
+they use all available productive AIRR records rather than the historical 50k-read subset: 24,892
 candidate donor-peptide pairs match the owner repertoire, 272 remain donor-specific
 within the 18-person full-depth panel, and 252 are retained after the contaminant/
 length filter. The matching null (`13_matching_null.py`, Fig. S1) remains supportive
@@ -306,8 +356,8 @@ localize to antibody variable-region reads, with most retained peptides overlapp
 CDR regions. The following interpretation caveats remain open by design and bound how
 strongly the results can be claimed:
 
-- **Specificity depends on repertoire depth.** The full-depth analysis is the primary
-  figure set. The rarefaction panel retains the historical 50k point only as a depth
+- **Specificity depends on repertoire depth.** Every figure tree uses all available productive
+  AIRR records. The rarefaction panel retains the historical 50k point only as a depth
   sensitivity comparison, showing how deeper repertoires make more public matches
   visible and shrink the donor-specific set.
 - **No peptide-level de novo FDR.** There is no peptide-level FDR for the AlphaNovo
