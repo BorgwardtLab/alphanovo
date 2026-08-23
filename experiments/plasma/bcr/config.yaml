@@ -2,7 +2,6 @@
 # All keys are required and read directly (no defaults) so misconfiguration fails loudly.
 # Collapsing to a single run later = trim `variants`; no rule changes needed.
 
-repo_root: /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/personal_proteome_panel
 output_root: /fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr
 results_prefix: results_dia_confirmed
 

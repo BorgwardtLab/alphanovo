@@ -1,5 +1,6 @@
 # Snakemake workflow profile for the local SLURM cluster.
-#   uv run --group workflow snakemake --workflow-profile experiments/plasma/bcr/profiles/slurm
+#   uv run --with snakemake --with snakemake-executor-plugin-slurm snakemake \
+#     -s experiments/plasma/bcr/Snakefile --workflow-profile experiments/plasma/bcr/profiles/slurm
 # default-resources match the proven sbatch envelope (partition p.hpcl94c, 5900 MB/cpu).
 # Per-rule cpus_per_task/runtime in the Snakefile override these defaults.
 executor: slurm

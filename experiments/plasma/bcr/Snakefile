@@ -6,9 +6,10 @@
 # they export the PLASMA_BCR_* env vars and call `uv run python experiments/plasma/bcr/NN_*.py`.
 # No script is modified.
 #
-# Run from the repo root:
-#   uv run --group workflow snakemake -n                       # dry-run (whole DAG)
-#   uv run --group workflow snakemake --workflow-profile experiments/plasma/bcr/profiles/slurm
+# Run from the repo root. Snakemake is not a project dependency, so pull it in per-run:
+#   SM="uv run --with snakemake --with snakemake-executor-plugin-slurm snakemake -s experiments/plasma/bcr/Snakefile"
+#   $SM -n                                                       # dry-run (whole DAG)
+#   $SM --workflow-profile experiments/plasma/bcr/profiles/slurm  # submit to SLURM
 #
 # Adding/removing a variant is a config.yaml edit only.
 
@@ -18,7 +19,9 @@ import re
 
 configfile: "experiments/plasma/bcr/config.yaml"
 
-REPO_ROOT = config["repo_root"]
+# Derived from this file's location, not configured: a checked-in absolute worktree path
+# goes stale the moment the worktree is renamed, and every rule's shell starts by cd-ing here.
+REPO_ROOT = os.path.abspath(os.path.join(workflow.basedir, "..", "..", ".."))
 OUTPUT_ROOT = config["output_root"]
 RESULTS_PREFIX = config["results_prefix"]
 SOURCE_DIR = config["source_dir"]
