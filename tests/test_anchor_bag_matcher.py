@@ -15,10 +15,9 @@ from alphanovo.utils.anchor_bag_matcher import (
     _compute_element_lengths,
     _select_seed_anchors_spaced,
     anchor_bag_search,
-    build_fasta_index,
-    build_protein_index,
+    build_flat_proteome,
     expand_pattern_variants,
-    find_anchor_occurrences,
+    find_anchor_positions,
     match_pattern,
     parse_pattern,
 )
@@ -26,10 +25,22 @@ from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
-def _get_anchor_occurrences(elements, protein_indices):
-    """Helper to compute anchor_occurrences for testing."""
-    anchors = [e for e in elements if isinstance(e, str)]
-    return find_anchor_occurrences(anchors, protein_indices)
+def _flat(sequences: dict[str, str], pad: int = 32):
+    """Flatten sequences without I/L normalization."""
+    return build_flat_proteome(sequences, str, pad=pad)
+
+
+def _positions(sequences: dict[str, str], anchors: list[str]) -> dict[str, list[int]]:
+    """Anchor positions as plain lists of global offsets."""
+    found = find_anchor_positions(anchors, _flat(sequences))
+    return {anchor: array.tolist() for anchor, array in found.items()}
+
+
+def _match(sequences: dict[str, str], elements: list, *, find_any: bool = False) -> list:
+    """Match a parsed pattern against sequences, without I/L normalization."""
+    flat = _flat(sequences, pad=sum(_compute_element_lengths(elements)))
+    anchors = sorted({e for e in elements if isinstance(e, str)})
+    return match_pattern(elements, find_anchor_positions(anchors, flat), flat, find_any=find_any)
 
 
 class TestParsePattern:
@@ -102,128 +113,80 @@ class TestParsePattern:
         assert result == ["A", Counter(), "B"]
 
 
-class TestProteinIndex:
-    """Test prefix-sum indexing for O(1) window queries."""
+class TestFlatProteome:
+    """Test proteome flattening."""
 
-    def test_build_index_simple(self):
-        """Build index for simple sequence."""
+    def test_protein_starts_account_for_separators(self):
+        """Each protein starts one past the end of the previous one."""
+        flat = _flat({"P1": "ACDEF", "P2": "GHIKL"})
+        assert flat.protein_ids == ["P1", "P2"]
+        assert flat.protein_starts.tolist() == [0, 6]
 
-        idx = build_protein_index("P1", "ACAC")
-        assert idx.protein_id == "P1"
-        assert idx.sequence == "ACAC"
+    def test_sequences_are_normalized(self):
+        """The normalizer is applied to every sequence."""
+        assert build_flat_proteome({"P1": "PEPTLDE"}, str, pad=8).buffer.tobytes().startswith(b"PEPTLDE")
+        assert (
+            build_flat_proteome({"P1": "PEPTLDE"}, normalize_peptide_sequence, pad=8)
+            .buffer.tobytes()
+            .startswith(b"PEPTIDE")
+        )
 
-    def test_window_counts_full_sequence(self):
-        """Window covering entire sequence."""
+    def test_buffer_is_padded_for_bounds_free_reads(self):
+        """Trailing separators let a window start at the last residue."""
+        flat = _flat({"P1": "ACDEF"}, pad=10)
+        assert flat.buffer.size == len("ACDEF") + 10 + 1
 
-        idx = build_protein_index("P1", "ACAC")
-        assert idx.window_counts(0, 4) == Counter("ACAC")
+    def test_bag_composition_must_match_exactly(self):
+        """A window with the wrong residue counts is not a match."""
+        assert _match({"P1": "AABPEPTIDE"}, [Counter("AAA"), "PEPTIDE"]) == []
+        assert len(_match({"P1": "AAAPEPTIDE"}, [Counter("AAA"), "PEPTIDE"])) == 1
 
-    def test_window_counts_partial(self):
-        """Partial windows."""
-
-        idx = build_protein_index("P1", "ACAC")
-        assert idx.window_counts(0, 2) == Counter("AC")
-        assert idx.window_counts(2, 4) == Counter("AC")
-
-    def test_window_counts_single_char(self):
-        """Single character window."""
-
-        idx = build_protein_index("P1", "ABCD")
-        assert idx.window_counts(0, 1) == Counter("A")
-        assert idx.window_counts(3, 4) == Counter("D")
-
-    def test_window_counts_empty(self):
-        """Empty window returns empty Counter."""
-
-        idx = build_protein_index("P1", "ABCD")
-        assert idx.window_counts(2, 2) == Counter()
-
-    def test_matches_bag_exact(self):
-        """Window exactly matches bag."""
-
-        idx = build_protein_index("P1", "PEPTIDE")
-        # positions 2-5 are "PTI"
-        assert idx.matches_bag(2, 5, Counter("PTI")) is True
-        assert idx.matches_bag(2, 5, Counter("TIP")) is True  # Order doesn't matter
-
-    def test_matches_bag_wrong_counts(self):
-        """Window has different counts than bag."""
-
-        idx = build_protein_index("P1", "AAAB")
-        assert idx.matches_bag(0, 4, Counter("AABB")) is False
-
-    def test_matches_bag_different_length(self):
-        """Window length differs from bag size."""
-
-        idx = build_protein_index("P1", "ABCD")
-        # Window is 2 chars, bag has 3 chars
-        assert idx.matches_bag(0, 2, Counter("ABC")) is False
-
-    def test_window_at_boundaries(self):
-        """Test window at sequence boundaries."""
-
-        idx = build_protein_index("P1", "ABCDE")
-        assert idx.window_counts(0, 5) == Counter("ABCDE")
-        assert idx.window_counts(4, 5) == Counter("E")
+    def test_bag_matches_any_permutation(self):
+        """Bags are unordered, so any arrangement of the residues matches."""
+        assert len(_match({"P1": "YBAXXXXDCY"}, [Counter("AB"), "XXXX", Counter("CD")])) == 1
 
 
 class TestAnchorFinder:
-    """Test Aho-Corasick anchor finding."""
+    """Test trie-based anchor location."""
 
     def test_find_single_anchor(self):
         """Find single anchor in single protein."""
-
-        indices = {"P1": build_protein_index("P1", "XYZPEPTIDEXYZ")}
-        result = find_anchor_occurrences(["PEPTIDE"], indices)
-        assert result["P1"]["PEPTIDE"] == [3]
+        assert _positions({"P1": "XYZPEPTIDEXYZ"}, ["PEPTIDE"]) == {"PEPTIDE": [3]}
 
     def test_find_multiple_anchors(self):
         """Find multiple different anchors."""
-
-        indices = {"P1": build_protein_index("P1", "ABCDEFGHIJ")}
-        result = find_anchor_occurrences(["ABC", "GHI"], indices)
-        assert result["P1"]["ABC"] == [0]
-        assert result["P1"]["GHI"] == [6]
+        result = _positions({"P1": "ABCDEFGHIJ"}, ["ABC", "GHI"])
+        assert result == {"ABC": [0], "GHI": [6]}
 
     def test_find_overlapping_occurrences(self):
-        """Anchor appears multiple times (overlapping)."""
-        indices = {"P1": build_protein_index("P1", "AAAA")}
-        result = find_anchor_occurrences(["AA"], indices)
-        assert result["P1"]["AA"] == [0, 1, 2]
+        """Anchor appears multiple times (overlapping), in ascending order."""
+        assert _positions({"P1": "AAAA"}, ["AA"]) == {"AA": [0, 1, 2]}
 
     def test_anchor_not_found(self):
-        """Anchor not present in protein."""
-        indices = {"P1": build_protein_index("P1", "ABCDEF")}
-        result = find_anchor_occurrences(["XYZ"], indices)
-        assert "P1" not in result or "XYZ" not in result.get("P1", {})
+        """Anchor not present in protein is absent from the result."""
+        assert _positions({"P1": "ABCDEF"}, ["XYZ"]) == {}
 
     def test_empty_anchors_list(self):
         """Empty anchors list returns empty result."""
-        indices = {"P1": build_protein_index("P1", "ABCDEF")}
-        result = find_anchor_occurrences([], indices)
-        assert result == {}
+        assert _positions({"P1": "ABCDEF"}, []) == {}
 
-    def test_multiple_proteins(self):
-        """Search across multiple proteins."""
-        indices = {
-            "P1": build_protein_index("P1", "ABCPEPTIDEDEF"),
-            "P2": build_protein_index("P2", "XYZPEPTIDE"),
-        }
-        result = find_anchor_occurrences(["PEPTIDE"], indices)
-        assert result["P1"]["PEPTIDE"] == [3]
-        assert result["P2"]["PEPTIDE"] == [3]
+    def test_positions_are_global_offsets(self):
+        """Positions index the flattened proteome, not each protein."""
+        # P1 occupies 0-12, its separator 13, so P2 starts at 14.
+        result = _positions({"P1": "ABCPEPTIDEDEF", "P2": "XYZPEPTIDE"}, ["PEPTIDE"])
+        assert result == {"PEPTIDE": [3, 17]}
 
     def test_anchor_at_start(self):
         """Anchor at position 0."""
-        indices = {"P1": build_protein_index("P1", "PEPTIDEXYZ")}
-        result = find_anchor_occurrences(["PEPTIDE"], indices)
-        assert result["P1"]["PEPTIDE"] == [0]
+        assert _positions({"P1": "PEPTIDEXYZ"}, ["PEPTIDE"]) == {"PEPTIDE": [0]}
 
     def test_anchor_at_end(self):
         """Anchor at end of sequence."""
-        indices = {"P1": build_protein_index("P1", "XYZPEPTIDE")}
-        result = find_anchor_occurrences(["PEPTIDE"], indices)
-        assert result["P1"]["PEPTIDE"] == [3]
+        assert _positions({"P1": "XYZPEPTIDE"}, ["PEPTIDE"]) == {"PEPTIDE": [3]}
+
+    def test_anchor_never_spans_protein_boundary(self):
+        """The separator prevents matches straddling two proteins."""
+        assert _positions({"P1": "XYZPEP", "P2": "TIDEXYZ"}, ["PEPTIDE"]) == {}
 
 
 class TestPatternMatcher:
@@ -232,8 +195,7 @@ class TestPatternMatcher:
     def test_match_simple_anchor_only(self):
         """Pattern with only anchors (no bags)."""
         elements = ["PEPTIDE"]
-        indices = {"P1": build_protein_index("P1", "XYZPEPTIDEXYZ")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XYZPEPTIDEXYZ"}, elements)
         assert len(matches) == 1
         assert matches[0].protein_id == "P1"
         assert matches[0].start == 3
@@ -243,8 +205,7 @@ class TestPatternMatcher:
         """Pattern [FL]ELIQQ[AM]."""
         elements = [Counter("FL"), "ELIQQ", Counter("AM")]
         # XFLELIQQAMX: FL at 1-2, ELIQQ at 3-7, AM at 8-9
-        indices = {"P1": build_protein_index("P1", "XFLELIQQAMX")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XFLELIQQAMX"}, elements)
         assert len(matches) == 1
         assert matches[0].start == 1
         assert matches[0].end == 10
@@ -252,8 +213,7 @@ class TestPatternMatcher:
     def test_match_anchor_bag(self):
         """Pattern PEPT[IPT]DEXYZ (anchors must be >= 4 chars)."""
         elements = ["PEPT", Counter("IPT"), "DEXY"]
-        indices = {"P1": build_protein_index("P1", "XPEPTTIPDEXYZ")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XPEPTTIPDEXYZ"}, elements)
         assert len(matches) == 1
         assert matches[0].start == 1
         assert matches[0].end == 12
@@ -261,8 +221,7 @@ class TestPatternMatcher:
     def test_no_match_wrong_bag_composition(self):
         """Bag has wrong composition."""
         elements = [Counter("AAA"), "PEPTIDE"]
-        indices = {"P1": build_protein_index("P1", "AABPEPTIDE")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "AABPEPTIDE"}, elements)
         assert len(matches) == 0  # AAB != AAA
 
     def test_match_adjacent_bags(self):
@@ -270,68 +229,59 @@ class TestPatternMatcher:
         # We need an anchor > 3 chars, so this test should skip
         # Let's test with anchor instead
         elements = [Counter("AB"), "XXXX", Counter("CD")]
-        indices = {"P1": build_protein_index("P1", "YBAXXXXDCY")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "YBAXXXXDCY"}, elements)
         assert len(matches) == 1
 
     def test_no_match_anchor_not_found(self):
         """Pattern anchor not in protein."""
         elements = ["NOTFOUND"]
-        indices = {"P1": build_protein_index("P1", "ABCDEF")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "ABCDEF"}, elements)
         assert len(matches) == 0
 
     def test_empty_pattern(self):
         """Empty pattern returns no matches."""
         elements: list = []
-        indices = {"P1": build_protein_index("P1", "ABCDEF")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "ABCDEF"}, elements)
         assert len(matches) == 0
 
     def test_multiple_matches_same_protein(self):
         """Pattern matches multiple times in same protein."""
         elements = ["AAAA"]
-        indices = {"P1": build_protein_index("P1", "XAAAAXAAAAX")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XAAAAXAAAAX"}, elements)
         assert len(matches) == 2
 
     def test_skip_no_long_anchor(self):
         """Skip pattern if no anchor > 3 chars."""
         # Only bags and short anchors - should be skipped
         elements = [Counter("AB"), "XX", Counter("CD")]
-        indices = {"P1": build_protein_index("P1", "ABXXCD")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "ABXXCD"}, elements)
         assert len(matches) == 0  # Skipped due to no anchor > 3 chars
 
     def test_match_at_sequence_start(self):
         """Match at position 0."""
         elements = ["PEPTIDE"]
-        indices = {"P1": build_protein_index("P1", "PEPTIDEXYZ")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "PEPTIDEXYZ"}, elements)
         assert len(matches) == 1
         assert matches[0].start == 0
 
     def test_match_at_sequence_end(self):
         """Match at end of sequence."""
         elements = ["PEPTIDE"]
-        indices = {"P1": build_protein_index("P1", "XYZPEPTIDE")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XYZPEPTIDE"}, elements)
         assert len(matches) == 1
         assert matches[0].end == 10  # len("XYZPEPTIDE")
 
     def test_match_bag_at_start(self):
         """Bag at N-terminus."""
         elements = [Counter("AB"), "PEPTIDE"]
-        indices = {"P1": build_protein_index("P1", "BAPEPTIDEXYZ")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "BAPEPTIDEXYZ"}, elements)
         assert len(matches) == 1
         assert matches[0].start == 0
 
     def test_match_bag_at_end(self):
         """Bag at C-terminus."""
         elements = ["PEPTIDE", Counter("XY")]
-        indices = {"P1": build_protein_index("P1", "ABCPEPTIDEYX")}
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "ABCPEPTIDEYX"}, elements)
         assert len(matches) == 1
         assert matches[0].end == 12  # len("ABCPEPTIDEYX")
 
@@ -398,9 +348,7 @@ class TestSpacedAnchorMatching:
         """Match pattern with 3-char anchor via spaced matching."""
         # Pattern: A[BC]DEF (no anchor >= 4, but DEF is 3, total = 4)
         elements = ["A", Counter("BC"), "DEF"]
-        indices = {"P1": build_protein_index("P1", "XYZACBDEFXYZ")}
-
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XYZACBDEFXYZ"}, elements)
 
         assert len(matches) == 1
         assert matches[0].protein_id == "P1"
@@ -411,32 +359,26 @@ class TestSpacedAnchorMatching:
         """Primary anchor at pattern end."""
         # Pattern: ABC[DE]F -> anchor ABC (3) at start, F (1) at end
         elements = ["ABC", Counter("DE"), "F"]
-        indices = {"P1": build_protein_index("P1", "XYZABCEDFXYZ")}
-
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XYZABCEDFXYZ"}, elements)
 
         assert len(matches) == 1
-        assert matches[0].matched_substring == "ABCEDF"
+        assert (matches[0].start, matches[0].end) == (3, 9)
 
     def test_match_pattern_spaced_multiple_secondary(self):
         """Multiple secondary anchors verified at expected offsets."""
         # Pattern: AB[C]DE[F]GHI -> primary=GHI, secondary=AB,DE
         elements = ["AB", Counter("C"), "DE", Counter("F"), "GHI"]
-        indices = {"P1": build_protein_index("P1", "XYZABCDEFGHIXYZ")}
-
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XYZABCDEFGHIXYZ"}, elements)
 
         assert len(matches) == 1
-        assert matches[0].matched_substring == "ABCDEFGHI"
+        assert (matches[0].start, matches[0].end) == (3, 12)
 
     def test_match_pattern_spaced_no_match_secondary_mismatch(self):
         """No match when secondary anchor at wrong position."""
         # Pattern: AB[C]DEF -> expects AB at start, DEF 3 positions later
         elements = ["AB", Counter("C"), "DEF"]
         # Protein has AB...DEF but with wrong spacing
-        indices = {"P1": build_protein_index("P1", "XYZABXXDEFXYZ")}
-
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XYZABXXDEFXYZ"}, elements)
 
         # No match: AB at 3, DEF at 7 (offset 4, not 3)
         assert len(matches) == 0
@@ -446,9 +388,7 @@ class TestSpacedAnchorMatching:
         # Pattern: A[BC]DEF -> expects bag with B,C
         elements = ["A", Counter("BC"), "DEF"]
         # Protein has A-XX-DEF where XX != BC
-        indices = {"P1": build_protein_index("P1", "XYZAXXDEFXYZ")}
-
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "XYZAXXDEFXYZ"}, elements)
 
         assert len(matches) == 0
 
@@ -456,9 +396,7 @@ class TestSpacedAnchorMatching:
         """Multiple matches in same protein."""
         # Pattern: A[B]CDE -> primary=CDE (3), secondary=A
         elements = ["A", Counter("B"), "CDE"]
-        indices = {"P1": build_protein_index("P1", "ABCDEXXABCDEXX")}
-
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "ABCDEXXABCDEXX"}, elements)
 
         assert len(matches) == 2
 
@@ -466,9 +404,7 @@ class TestSpacedAnchorMatching:
         """Pattern with max anchor 2 is still skipped."""
         # Pattern: A[BC]D[EF]GH -> max anchor = 2, total = 4
         elements = ["A", Counter("BC"), "D", Counter("EF"), "GH"]
-        indices = {"P1": build_protein_index("P1", "ACBDFEGH")}
-
-        matches = match_pattern(elements, indices, _get_anchor_occurrences(elements, indices))
+        matches = _match({"P1": "ACBDFEGH"}, elements)
 
         # Should be skipped - primary anchor < 3
         assert len(matches) == 0
@@ -564,20 +500,6 @@ class TestAnchorBagSearch:
 
         assert "[AB][CD]" in not_found  # Skipped due to no anchor >= 4
 
-    def test_build_fasta_index(self, tmp_path):
-        """Test building FASTA index."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nACDEF\n>P2\nGHIKL\n")
-        fasta = parse_fasta(fasta_path)
-
-        indices = build_fasta_index(fasta, normalizer=str)
-
-        assert len(indices) == 2
-        assert "P1" in indices
-        assert "P2" in indices
-        assert indices["P1"].sequence == "ACDEF"
-        assert indices["P2"].sequence == "GHIKL"
-
 
 class TestILNormalization:
     """Test I/L agnostic matching behavior."""
@@ -601,20 +523,6 @@ class TestILNormalization:
         # Bag normalization - L becomes I
         result = parse_pattern("[FL]ELIQQ", normalizer=normalize_peptide_sequence)
         assert result == [Counter({"F": 1, "I": 1}), "EIIQQ"]
-
-    def test_build_fasta_index_with_normalizer(self, tmp_path):
-        """build_fasta_index normalizes sequences when normalizer provided."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nPEPTLDE\n")
-        fasta = parse_fasta(fasta_path)
-
-        # No normalization (str identity) - keeps L
-        indices = build_fasta_index(fasta, normalizer=str)
-        assert indices["P1"].sequence == "PEPTLDE"
-
-        # With I/L normalizer - L becomes I (this is the default)
-        indices = build_fasta_index(fasta, normalizer=normalize_peptide_sequence)
-        assert indices["P1"].sequence == "PEPTIDE"
 
     def test_anchor_bag_search_il_agnostic_by_default(self, tmp_path):
         """anchor_bag_search is I/L agnostic by default."""
