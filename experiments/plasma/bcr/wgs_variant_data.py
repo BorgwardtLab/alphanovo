@@ -12,11 +12,11 @@ variant residue at ``sequence[pos-1]``. A de novo peptide *recovers* a variant w
 is an I/L-collapsed substring spanning ``pos`` (and is non-canonical, so it cannot come
 from the reference allele); see ``wgs_variant_recovery.py``.
 
-Candidate de novo peptides are the non-canonical AlphaNovo calls already categorised by
-the plasma pipeline (``peptides_classified.parquet``): a variant peptide differs from the
-reference at the variant residue, so it is non-canonical by construction, which also
-discards variants invisible to MS (e.g. an I<->L change leaves the I/L-collapsed peptide
-canonical).
+Candidate de novo peptides come from :func:`plasma_bcr_data.load_candidates`, so this stage
+scans the same DIA-confirmed non-canonical population as every other matching stage: a
+variant peptide differs from the reference at the variant residue, so it is non-canonical by
+construction, which also discards variants invisible to MS (e.g. an I<->L change leaves the
+I/L-collapsed peptide canonical).
 """
 
 from __future__ import annotations
@@ -25,9 +25,6 @@ import os
 import re
 from dataclasses import dataclass
 from pathlib import Path
-
-import pandas as pd
-from bcr import il
 
 WGS_DIR = Path(os.environ.get("PLASMA_BCR_WGS", "/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/wgs"))
 FASTA_DIR = WGS_DIR / "fasta"
@@ -106,18 +103,3 @@ def cohort_frequency(by_sample: dict[str, list[Variant]]) -> dict[str, int]:
         for k in {v.key for v in variants}:
             freq[k] = freq.get(k, 0) + 1
     return freq
-
-
-def load_noncanonical_denovo(results_dir: Path, score_cutoff: float = 0.9, min_len: int = 7) -> pd.DataFrame:
-    """Non-canonical AlphaNovo de novo peptides per plasma donor, from a results dir.
-
-    Returns columns ``individual, peptide, peptide_il, score`` for high-confidence
-    non-canonical calls (those absent from the human reference proteome).
-    """
-    fp = results_dir / "peptides_classified.parquet"
-    if not fp.exists():
-        raise FileNotFoundError(f"Missing {fp}; run the plasma de novo categorisation first.")
-    df = pd.read_parquet(fp, columns=["individual", "peptide", "score", "pep_len", "category"])
-    df = df[(df["category"] == "non_canonical") & (df["score"] >= score_cutoff) & (df["pep_len"] >= min_len)].copy()
-    df["peptide_il"] = df["peptide"].map(il)
-    return df[["individual", "peptide", "peptide_il", "score"]].drop_duplicates(["individual", "peptide_il"])
