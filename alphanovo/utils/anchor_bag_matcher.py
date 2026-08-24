@@ -409,6 +409,7 @@ class FlatProteome:
     buffer: np.ndarray
     protein_ids: list[str]
     protein_starts: np.ndarray
+    residue_frequency: np.ndarray
 
 
 def build_flat_proteome(
@@ -437,7 +438,8 @@ def build_flat_proteome(
     spans = np.fromiter((len(seq) + 1 for seq in sequences), dtype=np.int64, count=len(sequences))
     protein_starts = np.concatenate(([0], np.cumsum(spans)[:-1])) if sequences else np.zeros(0, dtype=np.int64)
     text = SEPARATOR.join(sequences) + SEPARATOR * (pad + 1)
-    return FlatProteome(np.frombuffer(text.encode("ascii"), dtype=np.uint8), list(fasta), protein_starts)
+    buffer = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
+    return FlatProteome(buffer, list(fasta), protein_starts, np.bincount(buffer, minlength=256))
 
 
 def _split_by_char(positions: np.ndarray, chars: np.ndarray, needed: list[int]) -> list[tuple[int, np.ndarray]]:
@@ -517,25 +519,51 @@ class PreparedPattern:
     """A pattern reduced to the steps needed to verify it with numpy.
 
     The seed element is skipped during verification: its occurrences came from
-    ``find_anchor_positions``, so it is known to match. Anchors are checked
-    before bags because they are cheaper and far more selective.
+    ``find_anchor_positions``, so it is known to match. Every other exact residue
+    becomes a single byte comparison against the flat buffer, ordered by
+    increasing proteome frequency so the most selective residue prunes first.
+    Bags come last, being the only step that costs more than one read per row.
     """
 
     total_length: int
     seed_anchor: str
     seed_offset: int
-    anchor_steps: list[tuple[int, np.ndarray]]
+    residue_steps: list[tuple[int, int]]
     bag_steps: list[tuple[int, int, np.ndarray]]
-    secondary_anchors: list[tuple[str, int]]
 
 
-def prepare_pattern(elements: list[str | Counter]) -> PreparedPattern | None:
+def select_seed(elements: list[str | Counter], lengths: list[int]) -> tuple[int, str, int] | None:
+    """Return ``(element_index, anchor, offset_from_pattern_start)`` for the seed.
+
+    The seed is the anchor whose occurrences are looked up in the trie index;
+    every other resolved residue is verified directly against the buffer.
+
+    Returns
+    -------
+    tuple[int, str, int] | None
+        ``None`` when the pattern has no anchor long enough to search.
+    """
+    seed = _select_seed_anchor(elements)
+    if seed is not None:
+        index = seed[0]
+        return index, seed[1], sum(lengths[:index])
+    spaced = _select_seed_anchors_spaced(elements, lengths)
+    if spaced is None:
+        return None
+    index, anchor, offset = spaced[0]
+    return index, anchor, offset
+
+
+def prepare_pattern(elements: list[str | Counter], residue_frequency: np.ndarray) -> PreparedPattern | None:
     """Choose a seed anchor and reduce the remaining elements to numpy steps.
 
     Parameters
     ----------
     elements : list[str | Counter]
         Parsed pattern from :func:`parse_pattern`.
+    residue_frequency : numpy.ndarray
+        Occurrence count per byte value, from :attr:`FlatProteome.residue_frequency`,
+        used to check the rarest residue first.
 
     Returns
     -------
@@ -543,68 +571,47 @@ def prepare_pattern(elements: list[str | Counter]) -> PreparedPattern | None:
         ``None`` when the pattern has no anchor long enough to search.
     """
     lengths = _compute_element_lengths(elements)
-    seed = _select_seed_anchor(elements)
-    if seed is not None:
-        seed_index = seed[0]
-        seed_offset = sum(lengths[:seed_index])
-        secondary: list[tuple[str, int]] = []
-    else:
-        spaced = _select_seed_anchors_spaced(elements, lengths)
-        if spaced is None:
-            return None
-        seed_index, _seed_anchor, seed_offset = spaced[0]
-        secondary = [(anchor, offset) for _index, anchor, offset in spaced[1:]]
+    seed = select_seed(elements, lengths)
+    if seed is None:
+        return None
+    seed_index, seed_anchor, seed_offset = seed
 
-    anchor_steps: list[tuple[int, np.ndarray]] = []
+    residue_steps: list[tuple[int, int]] = []
     bag_steps: list[tuple[int, int, np.ndarray]] = []
     offset = 0
-    seed_anchor = ""
     for index, (element, length) in enumerate(zip(elements, lengths, strict=True)):
         if index == seed_index:
-            seed_anchor = element
+            pass
         elif isinstance(element, str):
-            anchor_steps.append((offset, np.frombuffer(element.encode("ascii"), dtype=np.uint8)))
+            residue_steps.extend((offset + position, ord(residue)) for position, residue in enumerate(element))
         else:
             bag = "".join(sorted(element.elements()))
             bag_steps.append((offset, length, np.frombuffer(bag.encode("ascii"), dtype=np.uint8)))
         offset += length
 
-    return PreparedPattern(sum(lengths), seed_anchor, seed_offset, anchor_steps, bag_steps, secondary)
+    residue_steps.sort(key=lambda step: residue_frequency[step[1]])
+    return PreparedPattern(sum(lengths), seed_anchor, seed_offset, residue_steps, bag_steps)
 
 
 def _candidate_starts(prepared: PreparedPattern, positions: dict[str, np.ndarray]) -> np.ndarray:
-    """Pattern-start offsets implied by the seed anchor, pruned by secondary anchors."""
+    """Pattern-start offsets implied by the seed anchor's occurrences."""
     seed_positions = positions.get(prepared.seed_anchor)
     if seed_positions is None:
         return np.empty(0, dtype=np.int64)
-
     starts = seed_positions - prepared.seed_offset
-    starts = starts[starts >= 0]
-
-    for anchor, offset in prepared.secondary_anchors:
-        if starts.size == 0:
-            return starts
-        anchor_positions = positions.get(anchor)
-        if anchor_positions is None:
-            return np.empty(0, dtype=np.int64)
-        needed = starts + offset
-        index = np.searchsorted(anchor_positions, needed)
-        starts = starts[anchor_positions[np.minimum(index, anchor_positions.size - 1)] == needed]
-
-    return starts
+    return starts[starts >= 0]
 
 
 def _verify(prepared: PreparedPattern, starts: np.ndarray, buffer: np.ndarray) -> np.ndarray:
     """Reduce candidate starts to those where the whole pattern matches.
 
-    Anchors are checked one residue at a time with the candidate array pruned
-    after each, so only the first comparison touches every candidate.
+    Residues are checked one at a time with the candidate array pruned after
+    each, rarest first, so only the first comparison touches every candidate.
     """
-    for offset, anchor in prepared.anchor_steps:
-        for step in range(anchor.size):
-            if starts.size == 0:
-                return starts
-            starts = starts[buffer[starts + (offset + step)] == anchor[step]]
+    for offset, residue in prepared.residue_steps:
+        if starts.size == 0:
+            return starts
+        starts = starts[buffer[starts + offset] == residue]
 
     for offset, length, bag in prepared.bag_steps:
         if starts.size == 0:
@@ -642,7 +649,7 @@ def match_pattern(
     list[PatternMatch]
         One entry per match, ordered by protein then position.
     """
-    prepared = prepare_pattern(elements) if elements else None
+    prepared = prepare_pattern(elements, flat.residue_frequency) if elements else None
     if prepared is None:
         return []
 
@@ -690,23 +697,19 @@ def _build_patterns_to_match(
     return patterns_to_match
 
 
-def _collect_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
-    """Collect anchors for batch search.
+def _collect_seed_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
+    """The anchors needing trie positions: one seed per searchable pattern.
 
-    For standard patterns (anchor >= 4): collect only anchors >= 4
-    For spaced patterns (no anchor >= 4): collect ALL anchors (including secondary 1-2 char)
+    Only seeds are indexed. Every other resolved residue is a known byte at a
+    known offset, so it is cheaper to read it from the buffer than to intersect
+    occurrence arrays.
     """
-    anchors: set[str] = set()
-
-    for _, elements in patterns_to_match:
-        if _select_seed_anchor(elements) is None:
-            # Spaced pattern: collect all anchors for secondary anchor verification
-            anchors.update(e for e in elements if isinstance(e, str))
-        else:
-            # Standard pattern: only need the seed anchor (>= 4)
-            anchors.update(e for e in elements if isinstance(e, str) and len(e) >= MIN_ANCHOR_LENGTH)
-
-    return anchors
+    seeds: set[str] = set()
+    for _pattern, elements in patterns_to_match:
+        seed = select_seed(elements, _compute_element_lengths(elements))
+        if seed is not None:
+            seeds.add(seed[1])
+    return seeds
 
 
 def anchor_bag_search(
@@ -746,7 +749,7 @@ def anchor_bag_search(
     longest_pattern = max(sum(_compute_element_lengths(elements)) for _pattern, elements in patterns_to_match)
 
     flat = build_flat_proteome(fasta, normalizer, pad=longest_pattern)
-    positions = find_anchor_positions(sorted(_collect_anchors(patterns_to_match)), flat)
+    positions = find_anchor_positions(sorted(_collect_seed_anchors(patterns_to_match)), flat)
 
     pattern_to_proteins: dict[str, set[str]] = {}
     protein_to_patterns: dict[str, set[str]] = {}
