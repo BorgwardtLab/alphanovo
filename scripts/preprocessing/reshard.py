@@ -38,6 +38,7 @@ from pyarrow import ipc
 from alphanovo.utils.arrow_splits import (
     balance_paths_by_size,
     balanced_shard_sizes,
+    passthrough_split_names,
     write_arrow_stream,
     write_dataset_metadata,
 )
@@ -95,8 +96,12 @@ def _scatter_worker(args: tuple[int, list[Path], Path, int, int]) -> tuple[int, 
 
 
 def _symlink_splits(input_dir: Path, output_dir: Path) -> None:
-    """Symlink validation and test splits from the input dataset."""
-    for split in ("validation", "test"):
+    """Symlink every non-training split from the input dataset.
+
+    Resharding rewrites only the split it was pointed at; the others must be carried through,
+    and which ones exist is open-ended (holdouts included), so they are discovered.
+    """
+    for split in passthrough_split_names(input_dir):
         source = input_dir / split
         if not source.exists():
             logger.warning("Input has no {} split; skipping symlink", split)
@@ -112,14 +117,13 @@ def _symlink_splits(input_dir: Path, output_dir: Path) -> None:
 
 
 def _split_counts(input_dir: Path, train_rows: int) -> dict[str, int]:
-    """Return output split counts, carrying validation/test through from the input."""
+    """Return output split counts, carrying every non-training split through from the input."""
     counts = {"train": train_rows}
     meta_path = input_dir / "dataset_dict.json"
-    if meta_path.exists():
-        source = json.loads(meta_path.read_text()).get("splits", {})
-        for split in ("validation", "test"):
-            if split in source:
-                counts[split] = int(source[split]["num_examples"])
+    source = json.loads(meta_path.read_text()).get("splits", {}) if meta_path.exists() else {}
+    for split in passthrough_split_names(input_dir):
+        if split in source:
+            counts[split] = int(source[split]["num_examples"])
     return counts
 
 

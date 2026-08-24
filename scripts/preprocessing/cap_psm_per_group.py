@@ -37,6 +37,7 @@ from loguru import logger
 from pyarrow import ipc
 from tqdm import tqdm
 
+from alphanovo.utils.arrow_splits import passthrough_split_names
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.windows import (
     validate_arrow_split_isolation_windows,
@@ -452,8 +453,13 @@ def _finalize_train_shards(
 
 
 def _symlink_other_splits(input_dir: Path, output_dir: Path, *, overwrite: bool) -> None:
-    """Symlink validation and test splits from source to output."""
-    for split in ("validation", "test"):
+    """Symlink every non-training split from source to output.
+
+    Capping rewrites only ``train``; everything else has to survive untouched. The set is
+    open-ended — ``validation``, ``test``, and any named holdouts — so it is discovered rather
+    than hardcoded.
+    """
+    for split in passthrough_split_names(input_dir):
         source = input_dir / split
         target = output_dir / split
         if target.exists() or target.is_symlink():
@@ -470,18 +476,29 @@ def _symlink_other_splits(input_dir: Path, output_dir: Path, *, overwrite: bool)
 
 
 def _build_split_counts(input_dir: Path, total_written: int) -> dict[str, int]:
-    """Build split counts dict, reading validation/test from source metadata."""
+    """Build split counts, carrying every non-training split through from source metadata."""
     split_counts: dict[str, int] = {"train": total_written}
+    source_meta: dict = {}
     source_meta_path = input_dir / "dataset_dict.json"
     if source_meta_path.exists():
-        source_meta = json.loads(source_meta_path.read_text())
-        for split in ("validation", "test"):
-            if split in source_meta.get("splits", {}):
-                split_counts[split] = source_meta["splits"][split]["num_examples"]
-    else:
-        for split in ("validation", "test"):
-            split_counts.setdefault(split, 0)
+        source_meta = json.loads(source_meta_path.read_text()).get("splits", {})
+    for split in passthrough_split_names(input_dir):
+        if split in source_meta:
+            split_counts[split] = int(source_meta[split]["num_examples"])
+        else:
+            split_counts[split] = _count_split_rows(input_dir / split)
     return split_counts
+
+
+def _count_split_rows(split_dir: Path) -> int:
+    """Count rows in a split whose row count is absent from source metadata."""
+    if not split_dir.is_dir():
+        return 0
+    total = 0
+    for path in sorted(split_dir.glob("data-*.arrow")):
+        with path.open("rb") as handle:
+            total += ipc.open_stream(handle).read_all().num_rows
+    return total
 
 
 def cap_psm_per_group(

@@ -123,15 +123,16 @@ def test_symlink_splits_validates_sources_and_refuses_real_targets(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     source, output = tmp_path / "input", tmp_path / "output"
-    for split in ("validation", "test"):
+    for split in ("validation", "test", "benchmark_holdout"):
         (source / split).mkdir(parents=True)
+        _write_shard(source / split / "data-00000-of-00001.arrow", ROWS[:1])
     output.mkdir()
     validated = []
     monkeypatch.setattr(reshard, "validate_arrow_split_isolation_windows", lambda path: validated.append(path.name))
 
     reshard._symlink_splits(source, output)
 
-    assert validated == ["validation", "test"]
+    assert validated == ["benchmark_holdout", "test", "validation"]
     assert all((output / split).is_symlink() for split in validated)
     (output / "validation").unlink()
     (output / "validation").mkdir()

@@ -152,6 +152,37 @@ def prepare_output(root: Path, splits: tuple[str, ...], *, overwrite: bool) -> N
         directory.mkdir(parents=True, exist_ok=True)
 
 
+def passthrough_split_names(root: Path, *, exclude: frozenset[str] = frozenset({"train"})) -> list[str]:
+    """Return every non-training split present under ``root``, in stable order.
+
+    Stages that rewrite only the training split must carry the rest through untouched, and the
+    set of them is open-ended: alongside ``validation`` and ``test`` a dataset may hold named
+    holdouts such as ``benchmark_holdout``. Hardcoding names silently drops the others.
+
+    A directory counts as a split when it holds Arrow shards, or is a symlink to one. ``test``
+    is always reported so callers keep emitting its zero row count.
+
+    Parameters
+    ----------
+    root : Path
+        Dataset root to inspect.
+    exclude : frozenset[str]
+        Split names to leave out, by default the training split.
+
+    Returns
+    -------
+    list[str]
+        Sorted split names.
+    """
+    names = {"test"}
+    for entry in root.iterdir():
+        if entry.name in exclude or entry.name.startswith("_"):
+            continue
+        if entry.is_symlink() or (entry.is_dir() and next(entry.glob("data-*.arrow"), None) is not None):
+            names.add(entry.name)
+    return sorted(names - exclude)
+
+
 def write_dataset_metadata(root: Path, counts: dict[str, int]) -> None:
     """Write Hugging Face dataset split metadata."""
     split_metadata = {name: {"num_examples": int(count)} for name, count in counts.items()}
