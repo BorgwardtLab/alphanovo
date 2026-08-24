@@ -9,6 +9,7 @@ $V/
 │   ├── capped/
 │   ├── resharded/
 │   ├── observed_noise/
+│   ├── backbones/
 │   └── peptdeep/
 │       ├── tto_lib.hdf
 │       ├── context.json
@@ -21,17 +22,18 @@ $V/
 
 ## Stage order
 
-1. `filter_annotate_split.py` gathers aligned precursor and fragment fields and applies the raw-file validation split.
+1. `filter_annotate_split.py` gathers aligned precursor and fragment fields, applies the raw-file validation split, and routes rows into the named holdouts.
 2. `cap_psm_per_group.py` caps redundant modified-sequence/charge groups.
 3. `reshard.py` globally shuffles the capped train split into balanced shards.
 4. `build_observed_noise_dataset.py` tops non-K/R groups below five total PSMs up to exactly five using matched observed noise.
 5. `build_tto_speclib.py` samples the annotated library used only for offline PeptDeep test-time optimization.
 6. `run_tto.py` learns `project/partition/raw_name` context vectors for PeptDeep prediction.
 7. `calibrate_dropout.py` samples real non-K/R spectra, predicts with those contexts, and fits the complete loss-aware dropout table.
-8. `build_backbone_dataset.py` replaces synthetic backbones with context-conditioned PeptDeep predictions and writes the final root `train` split.
-9. `filter_validation_arrow.py` removes normalized peptide leakage, assigns globally unique evaluation IDs, and writes species validation splits.
+8. `build_backbone_dataset.py` replaces synthetic backbones with context-conditioned PeptDeep predictions.
+9. `reshard.py` runs a second time to reshuffle the final `train` split, because the bootstrap writes a target's synthetic copies into the same shard.
+10. `filter_validation_arrow.py` removes normalized peptide leakage, assigns globally unique evaluation IDs, and writes species validation splits.
 
-A 10% holdout selects evaluation raw files; bootstrap target 5 is a separate operation that makes underrepresented non-K/R modified-sequence/charge groups contain five total PSMs.
+The production corpus routes rows into three holdouts before training rows are selected: a benchmark holdout withholding 10% of a peptide pool, a project holdout removing all of PXD006939, and a PTM holdout withholding the full PTM peptide pool. Sequence holdouts are peptide-disjoint on the I/L-normalized sequence; project holdouts remove whole projects regardless of peptide.
 
 ## Commands
 
@@ -41,7 +43,10 @@ Run from the repository root. Hardware options such as worker counts, caches, sc
 uv run python scripts/preprocessing/filter_annotate_split.py \
   --input-root "$SOURCE" \
   --output-root "$V/_build/gathered" \
-  --validation-hdf-dir "$VALIDATION_HDF"
+  --validation-hdf-dir "$VALIDATION_HDF" \
+  --holdout "benchmark_holdout=sequences:$BENCHMARK_POOL:10" \
+  --holdout "pxd006939_holdout=projects:PXD006939" \
+  --holdout "ptm_holdout=sequences:$PTM_POOL:100"
 
 uv run python scripts/preprocessing/cap_psm_per_group.py \
   --input "$V/_build/gathered" \
@@ -75,7 +80,12 @@ uv run --script scripts/preprocessing/peptdeep/build_backbone_dataset.py \
   --model-root "$PEPTDEEP_MODELS" \
   --context-path "$V/_build/peptdeep/context.json" \
   --dropout-table "$V/_build/peptdeep/dropout_table.csv" \
-  --output-root "$V"
+  --output-root "$V/_build/backbones"
+
+uv run python scripts/preprocessing/reshard.py \
+  --input "$V/_build/backbones" \
+  --output "$V" \
+  --seed 43
 
 uv run python scripts/preprocessing/filter_validation_arrow.py \
   --train-dir "$V/train" \

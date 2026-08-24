@@ -206,7 +206,7 @@ def main(  # noqa: PLR0913, PLR0915
     num_shards: Annotated[int, typer.Option(min=1, help="Number of output train shards.")] = 2048,
     workers: Annotated[int, typer.Option(min=1, help="Parallel scatter workers.")] = 32,
     buckets: Annotated[int, typer.Option(min=1, help="Scatter buckets; one is held in memory during pass 2.")] = 64,
-    seed: Annotated[int, typer.Option(help="Shuffle seed.")] = 13,
+    seed: Annotated[int, typer.Option(help="Shuffle seed.")] = 42,
     scratch_dir: Annotated[Path | None, typer.Option(help="Bucket file location; defaults under --output.")] = None,
     keep_scratch: Annotated[bool, typer.Option(help="Keep bucket files for debugging.")] = False,  # noqa: FBT002
     split_name: Annotated[str, typer.Option(help="Split to reshard.")] = "train",
