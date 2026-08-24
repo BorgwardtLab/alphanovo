@@ -45,6 +45,7 @@ from alphanovo.dataset.peptdeep_backbone import (
     add_unchanged_peptdeep_audit_columns,
     audit_unchanged_peptdeep_row,
     load_backbone_dropout_table,
+    normalize_kontext_mods,
     replace_backbone_with_peptdeep,
     rng_for_synthetic_copy,
 )
@@ -89,18 +90,9 @@ def _process_shard(  # noqa: PLR0913
         pc.equal(input_table.column("observed_noise_match_level"), "original"),
         fill_value=False,
     ).to_numpy(zero_copy_only=False)
-    tryptic_mask = pc.fill_null(
-        pc.match_substring_regex(pc.utf8_upper(input_table.column("sequence")), pattern=r"[KR]$"),
-        fill_value=False,
-    ).to_numpy(zero_copy_only=False)
-    tryptic_mask &= ~original_mask
-    unchanged_indices = np.flatnonzero(original_mask | tryptic_mask).tolist()
-    eligible_indices = np.flatnonzero(~(original_mask | tryptic_mask)).tolist()
-    unchanged_statuses = np.where(
-        original_mask[unchanged_indices],
-        "unchanged_original",
-        "unchanged_tryptic",
-    ).tolist()
+    unchanged_indices = np.flatnonzero(original_mask).tolist()
+    eligible_indices = np.flatnonzero(~original_mask).tolist()
+    unchanged_statuses = ["unchanged_original"] * len(unchanged_indices)
 
     stats: Counter[str] = Counter(unchanged_statuses)
 
@@ -132,6 +124,7 @@ def _process_shard(  # noqa: PLR0913
     )
     text_columns = ["sequence", "mods", "mod_sites", "project", "partition", "raw_name"]
     candidate_df[text_columns] = candidate_df[text_columns].fillna("").astype(str)
+    candidate_df["mods"] = candidate_df["mods"].map(normalize_kontext_mods)
     row_ids = [f"{shard_path.name}:{index}" for index in eligible_indices]
     candidate_df.insert(0, "row_id", row_ids)
 
@@ -168,7 +161,9 @@ def _process_shard(  # noqa: PLR0913
         processed_rows.append(result)
 
     processed_table = table_from_rows(processed_rows, output_schema)
-    unchanged_table = add_unchanged_peptdeep_audit_columns(input_table.take(unchanged_indices), unchanged_statuses)
+    unchanged_table = add_unchanged_peptdeep_audit_columns(
+        input_table.take(pa.array(unchanged_indices, type=pa.int64())), unchanged_statuses
+    )
     unchanged_table = unchanged_table.select(output_schema.names)
 
     combined = pa.concat_tables([unchanged_table, processed_table])
@@ -309,7 +304,7 @@ def build_backbone_dataset(  # noqa: PLR0913, PLR0915
     status_counts = {key: value for key, value in total_stats.items() if key != "eligible"}
     total_rows = sum(status_counts.values())
     eligible = total_stats.get("eligible", 0)
-    unchanged = status_counts.get("unchanged_original", 0) + status_counts.get("unchanged_tryptic", 0)
+    unchanged = status_counts.get("unchanged_original", 0)
     outcomes_for_eligible = total_rows - unchanged
     if eligible != outcomes_for_eligible:
         raise RuntimeError(

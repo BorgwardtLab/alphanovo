@@ -39,6 +39,16 @@ _PEPTDEEP_FRAGMENT_DIRECTIONS = np.asarray(
     [FRAGMENT_TYPES[name].direction_id for name, _ in _PARSED_FRAGMENT_TYPES],
     dtype=np.int8,
 )
+# Kontext resolves modifications by name against alphabase's SMILES dictionary, which registers
+# only one spelling of each of these. TMT6plex and TMT10plex are the same Unimod entry (id 737,
+# H(20)C(8)13C(4)N(1)15N(1)O(2), 229.162932 Da) under two kit names, and GlyGly is GG, so the
+# renamed pairs are chemically identical. Only the spellings Kontext actually accepts are listed:
+# TMT10plex@S/T/Y are unsupported too, so aliasing those would change nothing.
+KONTEXT_MODIFICATION_ALIASES = {
+    "GlyGly@K": "GG@K",
+    "TMT6plex@Any_N-term": "TMT10plex@Any_N-term",
+    "TMT6plex@K": "TMT10plex@K",
+}
 _PEPTDEEP_AUDIT_TYPES = {
     "peptdeep_backbone_status": pa.string(),
     "peptdeep_backbone_predicted_count": pa.int64(),
@@ -183,6 +193,37 @@ def rng_for_synthetic_copy(seed: int, spec_idx: int, observed_noise_copy: int) -
     """Return a deterministic RNG for one synthetic row."""
     sequence = np.random.SeedSequence([int(seed), int(spec_idx), int(observed_noise_copy)])
     return np.random.default_rng(sequence)
+
+
+def normalize_kontext_mods(mods: str) -> str:
+    """Rename modifications that Kontext knows under a different label.
+
+    Kontext's SMILES dictionary registers ``TMT10plex`` and ``GG`` but not the equivalent
+    ``TMT6plex`` and ``GlyGly`` spellings the search results use. The renamed pairs are the same
+    Unimod entry, so this only affects which rows Kontext accepts for prediction. It is applied
+    to the prediction input alone; the labels stored in the dataset are untouched.
+
+    Parameters
+    ----------
+    mods : str
+        Semicolon-separated alphabase modification names.
+
+    Returns
+    -------
+    str
+        The same list with Kontext-compatible names.
+
+    Example
+    -------
+    >>> from alphanovo.dataset.peptdeep_backbone import normalize_kontext_mods
+    >>> normalize_kontext_mods("TMT6plex@K;Oxidation@M")
+    'TMT10plex@K;Oxidation@M'
+    >>> normalize_kontext_mods("")
+    ''
+    """
+    if not mods:
+        return mods
+    return ";".join(KONTEXT_MODIFICATION_ALIASES.get(name, name) for name in mods.split(";"))
 
 
 def replace_backbone_with_peptdeep(  # noqa: PLR0913  # single-pass backbone replacement, kept inline for clarity

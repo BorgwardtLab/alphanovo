@@ -52,7 +52,7 @@ def peptdeep_input_root(tmp_path: Path) -> Path:
         ],
         [
             _row("same_peptide", "PEQ", 3, [100.0, 150.0, 200.0], [40.0, 5.0, 60.0], [98, 255, 121]),
-            _row("same_peptide", "PEPK", 4, [100.0, 200.0], [40.0, 60.0], [98, 121]),
+            _row("same_peptide", "PEK", 4, [100.0, 200.0], [40.0, 60.0], [98, 121]),
         ],
     ]
     for shard_index, rows in enumerate(shards):
@@ -65,7 +65,7 @@ def peptdeep_input_root(tmp_path: Path) -> Path:
     return root
 
 
-def test_parallel_builder_replaces_only_synthetic_nontryptic_rows(
+def test_parallel_builder_replaces_all_synthetic_rows(
     peptdeep_input_root: Path,
     dropout_table_path: Path,
     tmp_path: Path,
@@ -108,13 +108,12 @@ def test_parallel_builder_replaces_only_synthetic_nontryptic_rows(
     )
 
     assert summary["total_rows"] == 4
-    assert summary["eligible_rows"] == 2
+    assert summary["eligible_rows"] == 3
     assert summary["output_shards"] == 2
     assert summary["workers"] == 2
     assert summary["status_counts"] == {
         "unchanged_original": 1,
-        "replaced": 2,
-        "unchanged_tryptic": 1,
+        "replaced": 3,
     }
     assert context_paths == [context_path, context_path]
     assert (context_path.parent / "build_backbone_summary.json").is_file()
@@ -137,7 +136,7 @@ def test_parallel_builder_replaces_only_synthetic_nontryptic_rows(
         "unchanged_original",
         "replaced",
         "replaced",
-        "unchanged_tryptic",
+        "replaced",
     ]
     assert rows[1]["fragment_types"].count(UNANNOTATED_TYPE) == 1
     assert rows[1]["mzs"] == sorted(rows[1]["mzs"])
