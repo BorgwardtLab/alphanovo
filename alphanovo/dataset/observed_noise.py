@@ -280,6 +280,22 @@ class ArrowShardCache:
             raise IndexError(f"row_offset={row_offset} outside shard with {table.num_rows} rows")
         return {name: table.column(name)[row_offset].as_py() for name in table.schema.names}
 
+    def prime(self) -> int:
+        """Load every shard the cache can hold, and return how many are resident.
+
+        Donors are drawn at random across the whole split, so a cache that fills lazily inside
+        forked workers would give each worker its own copy. Filling it in the parent first means
+        the children inherit it copy-on-write.
+
+        Returns
+        -------
+        int
+            Number of resident shard tables.
+        """
+        for shard_id in range(min(self._max_tables, len(self._shard_paths))):
+            self._get_table(shard_id)
+        return len(self._tables)
+
     def _get_table(self, shard_id: int) -> pa.Table:
         with self._lock:
             table = self._tables.get(shard_id)
@@ -865,7 +881,11 @@ def _positions_within_rt(group: _CandidateGroup, rt_norm: float, rt_window: floa
 def _numeric_column(table: pa.Table, name: str, dtype: np.dtype) -> np.ndarray:
     if name not in table.schema.names:
         raise ValueError(f"Arrow table is missing required column: {name}")
-    return table.column(name).to_numpy(zero_copy_only=False).astype(dtype, copy=False)
+    # copy=True is load-bearing. When the requested dtype already matches the Arrow type,
+    # to_numpy hands back a zero-copy view whose buffer is a slice of the whole record batch, so
+    # retaining it keeps the entire shard alive for the sake of a few hundred KB of index
+    # columns — 181 GB across a 2048-shard split, measured.
+    return table.column(name).to_numpy(zero_copy_only=False).astype(dtype, copy=True)
 
 
 def _validate_row_filter_mask(mask: np.ndarray, num_rows: int) -> np.ndarray:

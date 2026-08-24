@@ -11,10 +11,9 @@ memory.
 
 import dataclasses
 import json
+import multiprocessing
 import shutil
 from collections import Counter, OrderedDict, defaultdict
-from concurrent.futures import ThreadPoolExecutor
-from functools import partial
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -55,6 +54,10 @@ from alphanovo.utils.arrow_splits import (
 from alphanovo.utils.logging import configure_logging
 
 TARGET_TRYPTICITY_CHOICES = ("all", "cterm_kr", "cterm_non_kr")
+
+# Set in the parent immediately before forking the worker pool; children read it from their
+# inherited copy of this module, which avoids pickling the donor index and cache.
+_RANGE_TASK: "_ShardRangeTask | None" = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -454,6 +457,17 @@ def _generate_synthetic_rows_for_jobs(  # noqa: PLR0913
     return rows
 
 
+def _run_inherited_shard_range(shard_range: tuple[int, int]) -> dict[str, Any]:
+    """Run one shard range against the task the worker inherited at fork time.
+
+    The task holds the donor index and the primed donor cache, which are far too large to pickle
+    through a pool argument; forked children already have them in shared pages.
+    """
+    if _RANGE_TASK is None:
+        raise RuntimeError("Worker was started without an inherited shard-range task.")
+    return _run_shard_range(_RANGE_TASK, shard_range)
+
+
 def _run_shard_range(task: _ShardRangeTask, shard_range: tuple[int, int]) -> dict[str, Any]:
     """Write one contiguous range of output shards; returns stats for the parent to merge."""
     start, stop = shard_range
@@ -578,12 +592,18 @@ def _build_shardwise_observed_noise_dataset(  # noqa: PLR0913
         seed=seed,
         source_cache_size=source_cache_size,
     )
-    run_range = partial(_run_shard_range, task)
     if len(ranges) > 1:
-        with ThreadPoolExecutor(max_workers=len(ranges)) as executor:
-            results = list(executor.map(run_range, ranges))
+        # Generation is pure Python, so threads would serialise on the GIL and give ~1.5 cores
+        # regardless of --workers. Fork instead: the donor cache is primed in the parent first,
+        # so children inherit its Arrow buffers copy-on-write rather than each loading their own.
+        resident = donor_cache.prime()
+        logger.info("Primed donor cache with {} shard tables before forking workers", resident)
+        global _RANGE_TASK  # noqa: PLW0603  # set before fork so children inherit it without pickling
+        _RANGE_TASK = task
+        with multiprocessing.get_context("fork").Pool(len(ranges)) as pool:
+            results = pool.map(_run_inherited_shard_range, ranges)
     else:
-        results = [run_range(ranges[0])]
+        results = [_run_shard_range(task, ranges[0])]
 
     match_levels: Counter[str] = Counter()
     for result in results:
