@@ -11,11 +11,14 @@ from pyarrow import ipc
 
 from alphanovo.utils.fragment_reader import FragmentReader, build_fragment_index
 from scripts.preprocessing.filter_annotate_split import (
-    _holdout_mask,
-    _load_holdout_pool,
+    _TRAIN,
+    _VALIDATION,
+    _sequence_pool_mask,
+    assign_splits,
     gather_precursors,
     main,
     output_schema,
+    parse_holdout_option,
 )
 
 
@@ -95,12 +98,34 @@ def test_gather_rejects_unordered_precursors(fragment_data) -> None:
 def test_holdout_normalizes_case_and_il(tmp_path: Path) -> None:
     pool_path = tmp_path / "pool.txt"
     pool_path.write_text("peptide\n")
-    pool = _load_holdout_pool(pool_path, 100)
+    spec = parse_holdout_option(f"benchmark_holdout=sequences:{pool_path}:100")
 
-    assert pool == frozenset({"PEPTIDE"})
-    assert _holdout_mask(["PEPTIDE", "peptlde", "OTHER"], pool, 100).tolist() == [True, True, False]
-    with pytest.raises(ValueError, match="requires"):
-        _load_holdout_pool(None, 10)
+    assert spec.pool == frozenset({"PEPTIDE"})
+    assert _sequence_pool_mask(["PEPTIDE", "peptlde", "OTHER"], spec.pool, 100).tolist() == [True, True, False]
+    empty = tmp_path / "empty.txt"
+    empty.write_text("\n")
+    with pytest.raises(ValueError, match="empty"):
+        parse_holdout_option(f"x=sequences:{empty}:10")
+
+
+def test_assign_splits_first_match_wins(tmp_path: Path) -> None:
+    pool_path = tmp_path / "pool.txt"
+    pool_path.write_text("AAAA\nCCCC\n")
+    specs = [
+        parse_holdout_option("project_holdout=projects:PXD1"),
+        parse_holdout_option(f"peptide_holdout=sequences:{pool_path}:100"),
+    ]
+    table = pa.table(
+        {
+            "sequence": ["AAAA", "AAAA", "CCCC", "DDDD"],
+            "metadata_project_name": ["PXD1", "PXD2", "PXD1", "PXD2"],
+        }
+    )
+    validation = np.array([True, False, False, False])
+
+    assignment = assign_splits(table, specs, validation)
+
+    assert assignment.tolist() == [_VALIDATION, 1, 0, _TRAIN]
 
 
 def test_main_is_worker_and_chunk_boundary_invariant(tmp_path: Path, fragment_data, monkeypatch) -> None:
@@ -142,8 +167,7 @@ def test_main_is_worker_and_chunk_boundary_invariant(tmp_path: Path, fragment_da
             exclude_etd=False,
             min_pif=0.0,
             min_sequence_coverage=0.0,
-            holdout_sequences=holdout_path,
-            holdout_rate=100,
+            holdout=[f"benchmark_holdout=sequences:{holdout_path}:100"],
             overwrite=False,
         )
 

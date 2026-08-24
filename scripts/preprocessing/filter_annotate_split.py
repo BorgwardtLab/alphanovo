@@ -3,7 +3,7 @@
 A speclib stores fragments as one flat table, one row per peak, which each precursor addresses by
 a start and stop offset. Training needs the opposite layout: one row per PSM with its peaks in
 list columns. This script writes that layout, applying optional quality filters and routing each
-row to train, validation, or the benchmark holdout.
+row to train, validation, or a named holdout split.
 """
 
 import dataclasses
@@ -46,8 +46,15 @@ _MATERIALIZED_EXCLUSIONS = {
     "frag_start_idx",
     "frag_stop_idx",
 }
-_HOLDOUT_SPLIT = "benchmark_holdout"
 _PRECURSOR_CHUNK_ROWS = 10_000
+_RESERVED_SPLITS = frozenset({"train", "validation", "test"})
+
+# Rows are assigned to exactly one split. Validation always wins, then each holdout in the order
+# it was given on the command line, and whatever is left is training. Encoded as an explicit
+# first-match-wins assignment rather than intersecting masks, so overlaps cannot silently
+# double-count or vanish.
+_VALIDATION = -2
+_TRAIN = -1
 
 
 def output_schema(precursor_schema: pa.Schema) -> pa.Schema:
@@ -81,7 +88,30 @@ def gather_precursors(precursor: pa.Table, fragments: FragmentReader, schema: pa
     return pa.Table.from_arrays(arrays, schema=schema)
 
 
-def _holdout_mask(sequences: list[str], pool: frozenset[str], rate: int) -> np.ndarray:
+@dataclasses.dataclass(frozen=True)
+class HoldoutSpec:
+    """One named holdout split and the rule that routes rows into it.
+
+    ``sequences`` holdouts are peptide-disjoint: membership is decided on the I/L-collapsed
+    sequence, so every row of a held-out peptide leaves training together. ``projects`` holdouts
+    are NOT peptide-disjoint — they remove an entire project regardless of peptide identity, so
+    the peptides inside may also occur in other projects that stay in training.
+    """
+
+    name: str
+    kind: str
+    pool: frozenset[str]
+    rate: int = 100
+
+    def match(self, table: pa.Table) -> np.ndarray:
+        """Return the rows this holdout claims."""
+        if self.kind == "sequences":
+            return _sequence_pool_mask(table["sequence"].to_pylist(), self.pool, self.rate)
+        projects = table["metadata_project_name"].to_pylist()
+        return np.fromiter((str(value) in self.pool for value in projects), dtype=bool, count=len(projects))
+
+
+def _sequence_pool_mask(sequences: list[str], pool: frozenset[str], rate: int) -> np.ndarray:
     if not pool:
         return np.zeros(len(sequences), dtype=bool)
     keys = [normalize_peptide_sequence(sequence) for sequence in sequences]
@@ -93,17 +123,65 @@ def _holdout_mask(sequences: list[str], pool: frozenset[str], rate: int) -> np.n
     return np.fromiter((key in selected for key in keys), dtype=bool, count=len(keys))
 
 
-def _load_holdout_pool(path: Path | None, rate: int) -> frozenset[str]:
-    if path is None:
-        if rate:
-            raise ValueError("--holdout-rate requires --holdout-sequences.")
-        return frozenset()
+def assign_splits(table: pa.Table, specs: list[HoldoutSpec], validation: np.ndarray) -> np.ndarray:
+    """Assign each row to validation, one holdout, or training, first match winning.
+
+    Parameters
+    ----------
+    table : pa.Table
+        Gathered rows.
+    specs : list[HoldoutSpec]
+        Holdouts in precedence order.
+    validation : np.ndarray
+        Boolean mask of validation rows, which outrank every holdout.
+
+    Returns
+    -------
+    np.ndarray
+        Per-row assignment: ``_VALIDATION``, a holdout index, or ``_TRAIN``.
+    """
+    assignment = np.full(table.num_rows, _TRAIN, dtype=np.int8)
+    assignment[validation] = _VALIDATION
+    for position, spec in enumerate(specs):
+        unclaimed = assignment == _TRAIN
+        if not unclaimed.any():
+            break
+        assignment[spec.match(table) & unclaimed] = position
+    return assignment
+
+
+def parse_holdout_option(value: str) -> HoldoutSpec:
+    """Parse ``NAME=sequences:PATH:RATE`` or ``NAME=projects:P1[,P2...]``.
+
+    Example
+    -------
+    >>> from scripts.preprocessing.filter_annotate_split import parse_holdout_option
+    >>> spec = parse_holdout_option("pxd006939_holdout=projects:PXD006939")
+    >>> spec.name, spec.kind, sorted(spec.pool)
+    ('pxd006939_holdout', 'projects', ['PXD006939'])
+    """
+    name, _, rest = value.partition("=")
+    kind, _, payload = rest.partition(":")
+    if not name or not payload:
+        raise ValueError(f"Expected NAME=sequences:PATH:RATE or NAME=projects:P1[,P2], got {value!r}.")
+    if name in _RESERVED_SPLITS:
+        raise ValueError(f"Holdout name {name!r} collides with a reserved split.")
+    if kind == "projects":
+        return HoldoutSpec(name=name, kind=kind, pool=frozenset(p for p in payload.split(",") if p))
+    if kind != "sequences":
+        raise ValueError(f"Holdout kind must be 'sequences' or 'projects', got {kind!r}.")
+    path_text, _, rate_text = payload.rpartition(":")
+    if not path_text:
+        raise ValueError(f"Sequence holdout needs PATH:RATE, got {payload!r}.")
+    rate = int(rate_text)
     if not 0 < rate <= 100:
-        raise ValueError("--holdout-rate must be in (0, 100] when a pool is given.")
-    pool = frozenset(normalize_peptide_sequence(line) for line in path.read_text().splitlines() if line.strip())
+        raise ValueError(f"Holdout rate must be in (0, 100], got {rate}.")
+    pool = frozenset(
+        normalize_peptide_sequence(line) for line in Path(path_text).read_text().splitlines() if line.strip()
+    )
     if not pool:
-        raise ValueError(f"Holdout pool at {path} is empty.")
-    return pool
+        raise ValueError(f"Holdout pool at {path_text} is empty.")
+    return HoldoutSpec(name=name, kind=kind, pool=pool, rate=rate)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -116,13 +194,12 @@ class _Task:
     output_root: Path
     rows_per_shard: int
     filters: Filters
-    holdout_pool: frozenset[str]
-    holdout_rate: int
+    holdouts: list[HoldoutSpec]
 
 
 def _run_worker(task: _Task) -> dict:
     fragments = FragmentReader(task.fragment_index)
-    split_names = ["train", "validation", *([_HOLDOUT_SPLIT] if task.holdout_pool else [])]
+    split_names = ["train", "validation", *(spec.name for spec in task.holdouts)]
     writers = {
         name: SplitWriter(task.output_root / name, task.schema, task.rows_per_shard, task.worker_id)
         for name in split_names
@@ -149,15 +226,11 @@ def _run_worker(task: _Task) -> dict:
                     result["matched"].update(
                         name for name, matched in zip(raw_names, validation, strict=True) if matched
                     )
-                    holdout = (
-                        _holdout_mask(table["sequence"].to_pylist(), task.holdout_pool, task.holdout_rate) & ~validation
-                        if task.holdout_pool
-                        else np.zeros(table.num_rows, dtype=bool)
-                    )
-                    writers["validation"].add(table.filter(pa.array(validation)))
-                    if task.holdout_pool:
-                        writers[_HOLDOUT_SPLIT].add(table.filter(pa.array(holdout)))
-                    writers["train"].add(table.filter(pa.array(~validation & ~holdout)))
+                    assignment = assign_splits(table, task.holdouts, validation)
+                    writers["validation"].add(table.filter(pa.array(assignment == _VALIDATION)))
+                    for position, spec in enumerate(task.holdouts):
+                        writers[spec.name].add(table.filter(pa.array(assignment == position)))
+                    writers["train"].add(table.filter(pa.array(assignment == _TRAIN)))
     for writer in writers.values():
         writer.close()
     result["counts"] = {name: writer.rows_written for name, writer in writers.items()}
@@ -175,13 +248,22 @@ def main(  # noqa: PLR0913
     exclude_etd: Annotated[bool, typer.Option()] = False,  # noqa: FBT002
     min_pif: Annotated[float, typer.Option(min=0.0, max=1.0)] = 0.0,
     min_sequence_coverage: Annotated[float, typer.Option(min=0.0, max=1.0)] = 0.0,
-    holdout_sequences: Annotated[Path | None, typer.Option()] = None,
-    holdout_rate: Annotated[int, typer.Option(min=0, max=100)] = 0,
+    holdout: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--holdout",
+            help="Named holdout as NAME=sequences:PATH:RATE or NAME=projects:P1[,P2]. Repeatable; "
+            "the order given is the precedence order, after validation and before train.",
+        ),
+    ] = None,
     overwrite: Annotated[bool, typer.Option()] = False,  # noqa: FBT002
 ) -> None:
     """Gather, filter, and split a speclib in one pass."""
-    holdout_pool = _load_holdout_pool(holdout_sequences, holdout_rate)
-    splits = ("train", "validation", "test", *([_HOLDOUT_SPLIT] if holdout_pool else []))
+    holdouts = [parse_holdout_option(value) for value in holdout or []]
+    if len({spec.name for spec in holdouts}) != len(holdouts):
+        raise ValueError("Duplicate holdout names.")
+    splits = ("train", "validation", "test", *(spec.name for spec in holdouts))
+    logger.info("split precedence: validation -> {} -> train", " -> ".join(spec.name for spec in holdouts) or "(none)")
     prepare_output(output_root, splits, overwrite=overwrite)
     configure_logging(output_root / "filter_annotate_split.log")
     precursor_paths = sorted((input_root / "precursor").glob("data-*.arrow"))
@@ -202,8 +284,7 @@ def main(  # noqa: PLR0913
             output_root,
             rows_per_shard,
             filters,
-            holdout_pool,
-            holdout_rate,
+            holdouts,
         )
         for worker_id, paths in enumerate(balance_paths_by_size(precursor_paths, workers))
     ]
