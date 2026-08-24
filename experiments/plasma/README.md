@@ -394,6 +394,26 @@ matching relation inflates the null's own false-positive rate along with the tru
 shuffled decoy peptide (or a shuffled repertoire) can now also register a hit through a
 mass-equivalent variant, not only an exact substring.
 
+The canonical population, on the `no_PXD006939_ptm_holdout` checkpoint whose predictions the DIA
+gate was itself built from:
+
+| | 1% DIA-confirmed, mass-equiv (canonical) |
+|---|---:|
+| Candidate (donor, peptide) pairs | 72,903 |
+| Own-repertoire hits | 23,347 |
+| Donor-specific peptides | 238 |
+| Retained after length >= 9 and cRAP screens | 226 |
+| Peptide-scramble null mean (FDR) | 4.66 (2.06%) |
+| Repertoire-scramble null mean (FDR) | 119.58 (52.91%) |
+
+Both permutation p values stay at 1/201. The candidate population is 65% larger than the same
+gate applied to the superseded predictions, because the candidates and the DIA library now come
+from one model rather than two: 45.9% of the length-9 candidates are DIA-confirmed where the
+cross-checkpoint join confirmed 33.9%. cRAP still removes nothing; the 238 -> 226 step is the
+9-aa screening floor. The composition-preserving null moved with the population, from 49.95% to
+52.91%, so it now accounts for more than half the retained set -- that fraction, not the count,
+is what bounds the claim.
+
 `collect_records` fix: before it reused `build_search_index`, a peptide that was
 donor-specific only through a mass-equivalent variant (not its own literal spelling) had no way
 to be located in the owner's pool, so it never reached `peptide_matches.tsv`,

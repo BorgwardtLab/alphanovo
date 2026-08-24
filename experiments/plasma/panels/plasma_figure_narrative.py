@@ -1067,20 +1067,20 @@ PANELS: tuple[PanelNote, ...] = (
             "composition and record boundaries."
         ),
         numbers=(
-            "Observed 194 retained donor-specific pairs",
-            "Shuffled peptides: mean 3.85 (range 0-10), estimated false-discovery fraction 1.98%",
-            "Shuffled repertoires: mean 96.91 (range 71-120), estimated false-discovery fraction 49.95%",
+            "Observed 226 retained donor-specific pairs",
+            "Shuffled peptides: mean 4.66 (range 0-10), estimated false-discovery fraction 2.06%",
+            "Shuffled repertoires: mean 119.58 (range 87-150), estimated false-discovery fraction 52.91%",
             "Both permutation p values are 1/201 over 200 draws",
         ),
         support=(
-            "The honest bound on the 194 is the weaker control, not the stronger one. A null that "
-            "preserves repertoire composition and record boundaries already reaches about half the "
-            "retained set, so '194 donor-specific peptides' has to be quoted with that fraction, and "
-            "the distance between 1.98% and 49.95% is the measurement the panel actually makes."
+            "The honest bound on the 226 is the weaker control, not the stronger one. A null that "
+            "preserves repertoire composition and record boundaries already reaches more than half "
+            "the retained set, so '226 donor-specific peptides' has to be quoted with that fraction, "
+            "and the distance between 2.06% and 52.91% is the measurement the panel actually makes."
         ),
         caveat=(
             "Neither null is a per-peptide confidence: they bound how often the procedure returns a "
-            "count this large, so they cannot say which of the 194 survives. p = 1/201 is the "
+            "count this large, so they cannot say which of the 226 survives. p = 1/201 is the "
             "resolution floor of 200 draws rather than a measured significance, and the observed "
             "count lying outside both null ranges is all the draws can show. Both nulls scramble "
             "sequence and not spectra, so neither addresses whether a peptide was read correctly -- "
@@ -1277,15 +1277,15 @@ SUPPORTING_STATISTICS: tuple[tuple[str, str], ...] = (
         "Peptide-scramble null",
         "Rerun on the DIA-confirmed population this figure shows. Scrambling each candidate "
         "peptide while preserving length and composition, then rerunning the whole match and "
-        "filter: mean 3.85 retained peptides (range 0-10), estimated false-discovery fraction "
-        "1.98%, permutation p = 1/201 over 200 draws.",
+        "filter: mean 4.66 retained peptides (range 0-10), estimated false-discovery fraction "
+        "2.06%, permutation p = 1/201 over 200 draws.",
     ),
     (
         "Repertoire-scramble null",
         "Also rerun on the DIA-confirmed population. Scrambling repertoire sequences while "
-        "preserving composition and record boundaries: mean 96.91 (range 71-120), estimated "
-        "false-discovery fraction 49.95%, permutation p = 1/201. The observed 194 exceeds every "
-        "draw under either null, but the composition-preserving control accounts for about half "
+        "preserving composition and record boundaries: mean 119.58 (range 87-150), estimated "
+        "false-discovery fraction 52.91%, permutation p = 1/201. The observed 226 exceeds every "
+        "draw under either null, but the composition-preserving control accounts for more than half "
         "the retained set: the gap between the two controls is the result, not either rate alone.",
     ),
     (
@@ -1306,11 +1306,11 @@ OPEN_ITEMS: tuple[str, ...] = (
     "individual-specific by construction, so each stratum's observed count is the stratum's own "
     "size and the statistic could not separate strata -- it scored framework above CDR, backwards "
     "from the mechanism it was built to test. What stage 16 leaves is the descriptive partition, "
-    "and that now exists on the canonical tree: 159 of 194 peptides differ from their nearest "
-    "germline (143 somatic, 16 junctional), 35 are unclassifiable, and the region split is 117 "
-    "CDR / 39 framework / 38 uncertain. The number that bounds the discovery claim is the "
-    "whole-population repertoire-scramble null above -- observed 194 against a null mean of "
-    "96.91, false-discovery fraction 49.95%.",
+    "and that now exists on the canonical tree: 173 of 226 peptides differ from their nearest "
+    "germline (150 somatic, 23 junctional), 53 are unclassifiable, and the region split is 128 "
+    "CDR / 42 framework / 56 uncertain. The number that bounds the discovery claim is the "
+    "whole-population repertoire-scramble null above -- observed 226 against a null mean of "
+    "119.58, false-discovery fraction 52.91%.",
 )
 
 # Scoped under `.narrative` with CSS nesting, because these rules live inside the report's own
