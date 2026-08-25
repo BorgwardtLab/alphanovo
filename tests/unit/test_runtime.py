@@ -188,6 +188,17 @@ class TestTrainerInitialization:
         # Verify accelerator type (it's an object, not a string)
         assert hasattr(controller.trainer, "accelerator")
 
+    def test_release_inference_data_drops_datamodule_and_rebuilds_trainer(self, controller):
+        controller._initialize_inference_trainer()
+        old_trainer = controller.trainer
+        controller.datamodule = object()
+
+        controller.release_inference_data()
+
+        assert controller.datamodule is None
+        assert controller.trainer is not None
+        assert controller.trainer is not old_trainer
+
     def test_initialize_trainer_with_devices(self, controller):
         """Test trainer initialization with device configuration."""
         controller.config.compute.devices = 1

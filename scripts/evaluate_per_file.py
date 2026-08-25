@@ -126,6 +126,9 @@ def main(
         )
         if predictions_dir is not None:
             frame.to_parquet(predictions_dir / f"{path.stem}.parquet", index=False)
+        # Free this unit's dataset before the next one loads, so two datasets
+        # are never resident at once.
+        controller.release_inference_data()
         pd.DataFrame(rows).to_csv(output_csv, index=False)
         logger.info(
             "[{}/{}] {} | {:,} spectra | {:.1f}s | {}",

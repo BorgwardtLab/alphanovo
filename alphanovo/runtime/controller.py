@@ -475,6 +475,16 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
             predictions_df = self._process_predictions(predictions)
             predictions_df.to_csv(output, index=False)
 
+    def release_inference_data(self) -> None:
+        """Drop the current data module and rebuild the inference trainer.
+
+        Frees the previous pass's dataset before ``evaluate_prepared`` loads
+        the next one; the fresh trainer also drops the dataloader references
+        Lightning keeps after ``predict``. The loaded model is untouched.
+        """
+        self.datamodule = None
+        self._initialize_inference_trainer()
+
     def _initialize_training_trainer(self) -> None:
         """Resolve training-only schedule values and initialize the trainer."""
         self.resolved_training_schedule = self._resolve_training_schedule()
