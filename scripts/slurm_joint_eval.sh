@@ -22,6 +22,8 @@
 #SBATCH --cpus-per-task=12
 #SBATCH --mem=120G
 #SBATCH --time=8:00:00
+#SBATCH --output logs/slurm_logs/%j_%x.out
+#SBATCH --error logs/slurm_logs/%j_%x.err
 
 set -euo pipefail
 
