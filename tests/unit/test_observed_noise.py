@@ -219,8 +219,6 @@ def test_build_observed_noise_dataset_writes_augmented_split(observed_noise_spli
     summary = build_observed_noise_dataset(
         observed_noise_split,
         output_root,
-        target_sample_modulus=101,
-        target_sample_remainder=100,
         target_max_psms_per_mod_seq_charge=2,
         match_config=ObservedNoiseMatchConfig(
             rt_windows=(0.01,),
@@ -232,8 +230,9 @@ def test_build_observed_noise_dataset_writes_augmented_split(observed_noise_spli
     )
 
     assert summary["copies_augmented"] == 1
+    assert summary["copies_missed"] == 2
     assert summary["original_rows"] == 4
-    assert summary["output_rows"] == 5
+    assert summary["output_rows"] == 7
     output_shards = sorted((output_root / "train").glob("data-*-of-*.arrow"))
     assert len(output_shards) == 1
     with output_shards[0].open("rb") as handle:
@@ -258,8 +257,6 @@ def test_build_observed_noise_dataset_backfills_context(observed_noise_split: Pa
     summary = build_observed_noise_dataset(
         observed_noise_split,
         output_root,
-        target_sample_modulus=101,
-        target_sample_remainder=100,
         target_max_psms_per_mod_seq_charge=2,
         match_config=ObservedNoiseMatchConfig(
             rt_windows=(0.01,),
@@ -275,7 +272,7 @@ def test_build_observed_noise_dataset_backfills_context(observed_noise_split: Pa
     output_shard = next((output_root / "train").glob("data-*-of-*.arrow"))
     with output_shard.open("rb") as handle:
         table = ipc.open_stream(handle).read_all()
-    row = next(row for row in table.to_pylist() if row["observed_noise_copy"] == 0)
+    row = next(row for row in table.to_pylist() if row["spec_idx"] == 1 and row["observed_noise_copy"] == 0)
     assert row["observed_noise_context_donor_count"] == 1
     assert row["observed_noise_context_kept_count"] == 3
     assert row["observed_noise_final_unlabeled_count"] == 3
@@ -291,8 +288,6 @@ def test_build_observed_noise_dataset_uses_multiple_same_peptide_psms(
     summary = build_observed_noise_dataset(
         observed_noise_split,
         output_root,
-        target_sample_modulus=101,
-        target_sample_remainder=100,
         target_max_psms_per_mod_seq_charge=2,
         match_config=ObservedNoiseMatchConfig(
             rt_windows=(0.01,),
@@ -307,7 +302,7 @@ def test_build_observed_noise_dataset_uses_multiple_same_peptide_psms(
     output_shard = next((output_root / "train").glob("data-*-of-*.arrow"))
     with output_shard.open("rb") as handle:
         table = ipc.open_stream(handle).read_all()
-    row = next(row for row in table.to_pylist() if row["observed_noise_copy"] == 0)
+    row = next(row for row in table.to_pylist() if row["spec_idx"] == 1 and row["observed_noise_copy"] == 0)
     assert row["observed_noise_same_peptide_donor_count"] == 2
     assert row["observed_noise_same_peptide_kept_count"] == 4
     assert row["observed_noise_context_donor_count"] == 0

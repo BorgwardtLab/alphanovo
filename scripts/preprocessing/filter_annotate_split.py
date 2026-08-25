@@ -126,19 +126,8 @@ def _sequence_pool_mask(sequences: list[str], pool: frozenset[str], rate: int) -
 def assign_splits(table: pa.Table, specs: list[HoldoutSpec], validation: np.ndarray) -> np.ndarray:
     """Assign each row to validation, one holdout, or training, first match winning.
 
-    Parameters
-    ----------
-    table : pa.Table
-        Gathered rows.
-    specs : list[HoldoutSpec]
-        Holdouts in precedence order.
-    validation : np.ndarray
-        Boolean mask of validation rows, which outrank every holdout.
-
-    Returns
-    -------
-    np.ndarray
-        Per-row assignment: ``_VALIDATION``, a holdout index, or ``_TRAIN``.
+    Validation outranks every holdout. Returns ``_VALIDATION``, a holdout index, or ``_TRAIN``
+    per row.
     """
     assignment = np.full(table.num_rows, _TRAIN, dtype=np.int8)
     assignment[validation] = _VALIDATION

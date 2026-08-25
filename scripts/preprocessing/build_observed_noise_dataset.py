@@ -82,8 +82,6 @@ def build_observed_noise_dataset(  # noqa: PLR0913
     workers: int = 1,
     source_cache_size: int = 4,
     max_index_rows: int | None = None,
-    target_sample_modulus: int = 1,
-    target_sample_remainder: int = 0,
     target_trypticity: str = "cterm_non_kr",
     overwrite: bool = False,
 ) -> dict[str, Any]:
@@ -113,10 +111,6 @@ def build_observed_noise_dataset(  # noqa: PLR0913
         Maximum decoded source shards retained per worker.
     max_index_rows : int | None
         Optional donor-index cap for development runs.
-    target_sample_modulus : int
-        Select hashes whose remainder matches ``target_sample_remainder``.
-    target_sample_remainder : int
-        Remainder used for deterministic target subsampling.
     target_trypticity : str
         Peptide trypticity class to bootstrap.
     overwrite : bool
@@ -128,8 +122,6 @@ def build_observed_noise_dataset(  # noqa: PLR0913
         Summary statistics for the generated split.
     """
     _validate_args(
-        target_sample_modulus=target_sample_modulus,
-        target_sample_remainder=target_sample_remainder,
         target_trypticity=target_trypticity,
         target_max_psms_per_mod_seq_charge=target_max_psms_per_mod_seq_charge,
         shard_cache_size=shard_cache_size,
@@ -152,8 +144,6 @@ def build_observed_noise_dataset(  # noqa: PLR0913
     target_copy_plan, target_plan_summary = _build_target_copy_plan(
         shard_paths,
         target_trypticity=target_trypticity,
-        target_sample_modulus=target_sample_modulus,
-        target_sample_remainder=target_sample_remainder,
         target_max_psms_per_mod_seq_charge=target_max_psms_per_mod_seq_charge,
     )
     planned_output_rows = int(target_plan_summary["rows_seen"]) + int(target_plan_summary["synthetic_copies_planned"])
@@ -205,8 +195,6 @@ def _build_target_copy_plan(
     shard_paths: list[Path],
     *,
     target_trypticity: str,
-    target_sample_modulus: int,
-    target_sample_remainder: int,
     target_max_psms_per_mod_seq_charge: int,
 ) -> tuple[dict[tuple[int, int], int], dict[str, Any]]:
 
@@ -226,8 +214,6 @@ def _build_target_copy_plan(
         for row_idx in range(table.num_rows):
             rows_seen += 1
             row_hash = int(hashes[row_idx])
-            if row_hash % target_sample_modulus != target_sample_remainder:
-                continue
             if not _matches_target_trypticity(str(sequences[row_idx]), target_trypticity):
                 continue
             target_rows += 1
@@ -284,18 +270,8 @@ class SyntheticJobPlan:
     """Deterministic order of synthetic copies and the slice each output shard consumes.
 
     Materialising the order up front is what lets output shards be written in any order or in
-    parallel: the sequential queue made shard *k* depend on every shard before it.
-
-    Parameters
-    ----------
-    source_shards : np.ndarray
-        Source shard index per synthetic copy.
-    row_indices : np.ndarray
-        Row offset within the source shard per synthetic copy.
-    copy_indices : np.ndarray
-        Which copy of that target row this is.
-    offsets : np.ndarray
-        Cumulative quota boundaries; output shard ``k`` takes ``[offsets[k], offsets[k + 1])``.
+    parallel: the sequential queue made shard *k* depend on every shard before it. Output shard
+    ``k`` takes jobs ``[offsets[k], offsets[k + 1])``.
     """
 
     source_shards: np.ndarray
@@ -305,7 +281,6 @@ class SyntheticJobPlan:
 
     @property
     def total_jobs(self) -> int:
-        """Return the number of planned synthetic copies."""
         return len(self.source_shards)
 
 
@@ -320,22 +295,6 @@ def _build_synthetic_job_plan(
 
     Copies are emitted source shard by source shard following ``source_shard_order`` and
     shuffled within each shard, matching how the sequential queue was filled.
-
-    Parameters
-    ----------
-    source_shard_order : list[int]
-        Order in which source shards contribute copies.
-    copy_counts_by_shard : dict[int, dict[int, int]]
-        Per source shard, the number of copies for each row offset.
-    synthetic_quotas : list[int]
-        Synthetic rows each output shard must receive.
-    seed : int
-        Base seed for the per-shard shuffle.
-
-    Returns
-    -------
-    SyntheticJobPlan
-        Flat job arrays plus per-output-shard slice boundaries.
     """
     source_shards: list[np.ndarray] = []
     row_indices: list[np.ndarray] = []
@@ -402,7 +361,6 @@ class _SourceShardCache:
         self._tables: OrderedDict[int, pa.Table] = OrderedDict()
 
     def get(self, shard_idx: int) -> pa.Table:
-        """Return a decoded source shard, loading it if not cached."""
         table = self._tables.get(shard_idx)
         if table is not None:
             self._tables.move_to_end(shard_idx)
@@ -1153,8 +1111,6 @@ def _symlink_other_splits(
 
 def _validate_args(  # noqa: PLR0913
     *,
-    target_sample_modulus: int,
-    target_sample_remainder: int,
     target_trypticity: str,
     target_max_psms_per_mod_seq_charge: int,
     shard_cache_size: int,
@@ -1162,13 +1118,6 @@ def _validate_args(  # noqa: PLR0913
     source_cache_size: int,
     max_index_rows: int | None,
 ) -> None:
-    if target_sample_modulus < 1:
-        raise ValueError(f"target_sample_modulus must be >= 1, got {target_sample_modulus}.")
-    if not 0 <= target_sample_remainder < target_sample_modulus:
-        raise ValueError(
-            "target_sample_remainder must satisfy "
-            f"0 <= remainder < modulus, got {target_sample_remainder} and {target_sample_modulus}."
-        )
     if target_trypticity not in TARGET_TRYPTICITY_CHOICES:
         raise ValueError(f"target_trypticity must be one of {TARGET_TRYPTICITY_CHOICES}, got {target_trypticity}.")
     if target_max_psms_per_mod_seq_charge < 1:
