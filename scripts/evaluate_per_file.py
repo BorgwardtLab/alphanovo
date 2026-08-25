@@ -28,9 +28,7 @@ from omegaconf import DictConfig
 from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
-from alphanovo.model.distributed import gather_all_predictions
 from alphanovo.runtime.controller import ModelController
-from alphanovo.utils.data import Results
 from alphanovo.utils.logging import configure_logging
 
 app = typer.Typer(add_completion=False)
@@ -98,8 +96,7 @@ def main(
     )
 
     controller = ModelController(config)
-    controller._initialize_inference_trainer()
-    controller.initialize_model(load_weights=True)
+    controller.prepare_inference()
 
     if predictions_dir is not None:
         predictions_dir.mkdir(parents=True, exist_ok=True)
@@ -107,17 +104,12 @@ def main(
     rows: list[dict] = []
     for index, path in enumerate(paths, start=1):
         tic = time.time()
-        controller.initialize_data_module(test_paths=[path])
-        controller.datamodule.setup(stage="test")
-        predictions = gather_all_predictions(controller.trainer.predict(controller.model, controller.datamodule))
-        if not predictions:
-            raise RuntimeError(f"No predictions returned for {path}")
-        frame = controller._process_predictions(predictions)
-        metrics = controller._compute_dataset_metrics(frame)
-
+        result = controller.evaluate_prepared([path], name=path.stem)
+        if result is None or result.metrics is None:
+            raise RuntimeError(f"No annotated predictions returned for {path}")
+        frame = result.predictions
         # Results.format_metrics is the repo's flattener for dict-valued metrics; reusing it keeps
         # these column names identical to every other metrics CSV inference.py writes.
-        result = Results(metrics=metrics, predictions=frame, name=path.stem)
         best = frame[frame["beam_rank"] == 0] if "beam_rank" in frame.columns else frame
         rows.append(
             {
