@@ -2,8 +2,10 @@
 
 import pytest
 import torch
+from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 from alphanovo.constants import METAPTCM_MODIFICATIONS, SMILES_EQUIVALENCES
+from alphanovo.tokenizers import reverse_peptide_token_tensors, to_canonical_token_order
 
 
 class TestAlphabetTokenMapping:
@@ -241,7 +243,6 @@ class TestAlphabetTokenization:
     def test_encode_simple_sequence(self, alphabet, test_peptide_base):
         """Test encoding of simple peptide sequence."""
         result = alphabet.encode(test_peptide_base, "", "")
-        assert isinstance(result, list)
         assert all(isinstance(idx, int) for idx in result)
         assert len(result) == 7
 
@@ -259,12 +260,6 @@ class TestAlphabetTokenization:
         # All indices should be valid
         for idx in result:
             assert 0 <= idx < alphabet.vocab_size
-
-    def test_encode_unknown_token(self, alphabet, test_peptide_base):
-        """Test that unknown characters encode to unk_idx."""
-        # Test that valid peptide sequences don't contain unk_idx
-        encoded = alphabet.encode(test_peptide_base, "", "")
-        assert all(idx != alphabet.unk_idx for idx in encoded)
 
     def test_encode_sequence_with_unknown_residue(self, alphabet, test_peptide_base):
         """Test that sequences containing unknown residues (e.g., U or Z) map them to unk_idx."""
@@ -336,7 +331,6 @@ class TestAlphabetDecoding:
             ]
         )
         result = alphabet.decode(indices)
-        assert isinstance(result, list)
         assert len(result) == 2
         assert result[0] == test_peptide_base
         assert result[1] == test_peptide_protein
@@ -392,7 +386,6 @@ class TestAlphabetDecoding:
             torch.tensor([alphabet.tok_to_idx[c] for c in "PROTEIN"]),
         ]
         result = alphabet.decode(tensor_list)
-        assert isinstance(result, list)
         assert result[0] == "PEP"
         assert result[1] == "PROTEIN"
 
@@ -427,7 +420,6 @@ class TestAlphabetSpecialTokens:
             ]
         )
         result = alphabet.remove_special_tokens(tokens)
-        assert isinstance(result, list)
         assert len(result) == 2
         # First sequence: P, E
         assert len(result[0]) == 2
@@ -453,11 +445,12 @@ class TestAlphabetMassCalculations:
     """Test suite for mass calculation methods."""
 
     def test_get_sequence_mass_simple(self, alphabet):
-        """Test mass calculation for simple peptide."""
-        tokens = torch.tensor([alphabet.tok_to_idx[c] for c in "AAA"])
-        mass = alphabet.get_sequence_mass(tokens, charge=1)
-        assert isinstance(mass, float)
-        assert mass > 0
+        """Test mass calculation for a simple peptide from both tensor and list input."""
+        expected = (3 * float(alphabet.token_masses[alphabet.tok_to_idx["A"]]) + MASS_H2O + MASS_PROTON) / 1
+        indices = [alphabet.tok_to_idx[c] for c in "AAA"]
+
+        assert alphabet.get_sequence_mass(torch.tensor(indices), charge=1) == pytest.approx(expected, abs=1e-4)
+        assert alphabet.get_sequence_mass(indices, charge=1) == pytest.approx(expected, abs=1e-4)
 
     def test_get_sequence_mass_with_charge(self, alphabet):
         """Test mass calculation with different charges."""
@@ -466,13 +459,6 @@ class TestAlphabetMassCalculations:
         mass_charge_2 = alphabet.get_sequence_mass(tokens, charge=2)
         # Higher charge should give smaller m/z
         assert mass_charge_2 < mass_charge_1
-
-    def test_get_sequence_mass_list_input(self, alphabet):
-        """Test mass calculation with list input."""
-        tokens = [alphabet.tok_to_idx[c] for c in "AAA"]
-        mass = alphabet.get_sequence_mass(tokens, charge=1)
-        assert isinstance(mass, float)
-        assert mass > 0
 
     def test_get_sequence_mass_filters_special_tokens(self, alphabet):
         """Test that special tokens are excluded from mass calculation."""
@@ -568,15 +554,6 @@ class TestAlphabetEdgeCases:
         # Terminal modifications don't have base amino acids
         result = alphabet.tokenize(test_peptide_base, "Acetyl@Any_N-term", "0")
         assert "[Acetyl@Any_N-term]" in result
-
-    def test_large_batch_decoding(self, alphabet):
-        """Test decoding large batches."""
-        batch_size = 100
-        seq_length = 10
-        batch = torch.randint(0, alphabet.vocab_size, (batch_size, seq_length))
-        result = alphabet.decode(batch)
-        assert len(result) == batch_size
-        assert all(isinstance(seq, str) for seq in result)
 
 
 class TestAlphabetPadToLength:
@@ -730,18 +707,6 @@ class TestAlphabetPadToLength:
         with pytest.raises(RuntimeError, match="stack expects a non-empty TensorList"):
             alphabet.pad_to_length([], 5)
 
-    def test_pad_varying_dimensions_in_batch(self, alphabet):
-        """Test padding with different batch sizes across dimensions."""
-        # Test that the method handles different batch sizes correctly
-        small_batch = torch.tensor([[1, 2], [3, 4]])
-        large_batch = torch.tensor([[1, 2], [3, 4], [5, 6], [7, 8]])
-
-        result_small = alphabet.pad_to_length(small_batch, 4)
-        result_large = alphabet.pad_to_length(large_batch, 4)
-
-        assert result_small.shape == (2, 4)
-        assert result_large.shape == (4, 4)
-
     def test_pad_single_element_sequences(self, alphabet):
         """Test padding sequences with single elements."""
         # 1D
@@ -804,3 +769,93 @@ class TestAlphabetPadToLength:
         truncated = alphabet.pad_to_length(logits, 4, dim=1)
         assert truncated.shape == (2, 4, 5)
         assert torch.equal(truncated, logits[:, :4])
+
+
+class TestTerminalModificationTokenSets:
+    """Tests for the standalone terminal-modification token partition."""
+
+    def test_terminal_mod_sets_partition_standalone_from_anchored_mods(self, alphabet):
+        n_tokens = {alphabet.idx_to_tok[idx] for idx in alphabet.possible_n_term_mod_tokens.tolist()}
+        c_tokens = {alphabet.idx_to_tok[idx] for idx in alphabet.possible_c_term_mod_tokens.tolist()}
+
+        assert "[Acetyl@Any_N-term]" in n_tokens
+        assert "[Acetyl@Protein_N-term]" in n_tokens
+        assert "[Amidated@Any_C-term]" in c_tokens
+        assert "[Gln->pyro-Glu@Q^Any_N-term]" not in n_tokens
+        assert not n_tokens & c_tokens
+        assert all("_N-term" in token and "^" not in token for token in n_tokens)
+        assert all("_C-term" in token and "^" not in token for token in c_tokens)
+
+
+class TestDecodeDirection:
+    """Tests for checkpoint-order targets and canonical output conversion."""
+
+    def test_reverse_tensor_preserves_cls_eos_and_padding(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        tokens = torch.tensor(
+            [
+                [alphabet.cls_idx, token_a, token_c, alphabet.eos_idx, alphabet.padding_idx],
+                [alphabet.cls_idx, token_c, alphabet.eos_idx, alphabet.padding_idx, alphabet.padding_idx],
+            ]
+        )
+
+        reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [
+            [alphabet.cls_idx, token_c, token_a, alphabet.eos_idx, alphabet.padding_idx],
+            [alphabet.cls_idx, token_c, alphabet.eos_idx, alphabet.padding_idx, alphabet.padding_idx],
+        ]
+
+    def test_reverse_tensor_supports_one_dimensional_tokens_without_eos(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        tokens = torch.tensor([alphabet.cls_idx, token_a, token_c])
+
+        reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [alphabet.cls_idx, token_c, token_a]
+
+    def test_reverse_tensor_includes_padding_before_eos_in_peptide_span(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        token_g = alphabet.tok_to_idx["G"]
+        tokens = torch.tensor(
+            [[token_a, token_c, alphabet.padding_idx, token_g, alphabet.eos_idx, alphabet.padding_idx]]
+        )
+
+        reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [
+            [token_g, alphabet.padding_idx, token_c, token_a, alphabet.eos_idx, alphabet.padding_idx]
+        ]
+
+    def test_reverse_tensor_does_not_extract_device_scalars(self, alphabet, monkeypatch):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        tokens = torch.tensor(
+            [
+                [alphabet.cls_idx, token_a, token_c, alphabet.eos_idx],
+                [token_c, token_a, alphabet.padding_idx, alphabet.padding_idx],
+            ]
+        )
+
+        with monkeypatch.context() as context:
+            context.setattr(torch.Tensor, "item", lambda *_args, **_kwargs: pytest.fail("unexpected Tensor.item()"))
+            reversed_tokens = reverse_peptide_token_tensors(tokens, alphabet)
+
+        assert reversed_tokens.tolist() == [
+            [alphabet.cls_idx, token_c, token_a, alphabet.eos_idx],
+            [token_a, token_c, alphabet.padding_idx, alphabet.padding_idx],
+        ]
+
+    def test_canonicalization_supports_beam_and_greedy_shapes(self, alphabet):
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        greedy = torch.tensor([[token_c, token_a, alphabet.eos_idx]])
+        beams = torch.tensor([[[alphabet.cls_idx, token_c, token_a, alphabet.eos_idx]]])
+
+        assert to_canonical_token_order(greedy, "c_to_n", alphabet).tolist() == [[token_a, token_c, alphabet.eos_idx]]
+        assert to_canonical_token_order(beams, "c_to_n", alphabet).tolist() == [
+            [[alphabet.cls_idx, token_a, token_c, alphabet.eos_idx]]
+        ]

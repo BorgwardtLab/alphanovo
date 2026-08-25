@@ -17,7 +17,7 @@ from tqdm import tqdm
 from alphanovo.errors import IsolationWindowInvalid
 from alphanovo.utils.converters.base_converter import BaseSpectrumConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
-from alphanovo.utils.windows import validate_isolation_window_values
+from alphanovo.utils.window_metadata import validate_isolation_window_values
 
 
 class MzMLParser(BaseSpectrumConverter):

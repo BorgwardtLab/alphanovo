@@ -7,6 +7,7 @@ from loguru import logger
 
 from alphanovo.model.distributed import all_gather_variable_tensor
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.tokenizers import DECODER_DIRECTIONS
 
 
 class DistributedEvalMixin:
@@ -23,11 +24,52 @@ class DistributedEvalMixin:
         super().__init__(*args, **kwargs)
         self._val_outputs: list[dict[str, torch.Tensor]] = []
         self._test_outputs: list[dict[str, torch.Tensor]] = []
+        self._val_direction_outputs: dict[str, list[dict[str, torch.Tensor]]] = {
+            direction: [] for direction in DECODER_DIRECTIONS
+        }
+        self._test_direction_outputs: dict[str, list[dict[str, torch.Tensor]]] = {
+            direction: [] for direction in DECODER_DIRECTIONS
+        }
+
+    def _eval_batch_metadata(self, output: InferenceOutput) -> dict[str, torch.Tensor]:
+        """Copy the per-batch metadata shared by all stored eval records to CPU.
+
+        The directional and fused outputs of one batch carry the same
+        spec_idx/gt_tokens/precursors/isolation_windows tensors, so this is
+        materialized once per batch and reused across the stored records
+        instead of paying the device-to-host copies three times.
+
+        Parameters
+        ----------
+        output : InferenceOutput
+            Any of the batch's inference outputs; only its shared metadata
+            fields are read.
+
+        Returns
+        -------
+        dict[str, torch.Tensor]
+            CPU tensors for spec_idx, gt_tokens, prec_mz, prec_charge, and
+            isolation_windows.
+        """
+        assert output.gt_tokens is not None, "gt_tokens required for validation/test outputs"
+        assert output.precursors is not None, "precursors required for validation/test outputs"
+        assert output.spec_idx is not None, "spec_idx required for validation/test outputs"
+        n_spectra = output.gt_tokens.shape[0]
+        return {
+            "spec_idx": output.spec_idx.detach().cpu(),
+            "gt_tokens": output.gt_tokens.detach().cpu(),
+            "prec_mz": output.precursors[:, 2].detach().cpu(),
+            "prec_charge": output.precursors[:, 1].detach().cpu(),
+            "isolation_windows": output.isolation_windows.detach().cpu()
+            if output.isolation_windows is not None
+            else torch.full((n_spectra, 3), float("nan")),
+        }
 
     def _store_eval_outputs(
         self,
         outputs_list: list[dict[str, torch.Tensor]],
         output: InferenceOutput,
+        metadata: dict[str, torch.Tensor],
     ) -> None:
         """Store evaluation outputs for epoch-end deduplication.
 
@@ -36,27 +78,20 @@ class DistributedEvalMixin:
         outputs_list : list[dict[str, torch.Tensor]]
             The list to append outputs to (_val_outputs or _test_outputs).
         output : InferenceOutput
-            The inference output containing prediction, gt_tokens, precursors,
-            conf, and spec_idx.
+            The inference output containing prediction and conf.
+        metadata : dict[str, torch.Tensor]
+            Shared per-batch CPU metadata from ``_eval_batch_metadata``,
+            reused across the directional and fused records of one batch.
         """
         assert output.prediction is not None, "prediction required for validation/test outputs"
-        assert output.gt_tokens is not None, "gt_tokens required for validation/test outputs"
-        assert output.precursors is not None, "precursors required for validation/test outputs"
-        assert output.spec_idx is not None, "spec_idx required for validation/test outputs"
         prediction = output.prediction[:, 0] if output.prediction.dim() == 3 else output.prediction
         confidence = output.conf[:, 0] if output.conf is not None and output.conf.dim() == 2 else output.conf
-        n_spectra = output.gt_tokens.shape[0]
+        n_spectra = metadata["gt_tokens"].shape[0]
         outputs_list.append(
             {
-                "spec_idx": output.spec_idx.detach().cpu(),
+                **metadata,
                 "prediction": prediction.detach().cpu(),
-                "gt_tokens": output.gt_tokens.detach().cpu(),
-                "prec_mz": output.precursors[:, 2].detach().cpu(),
-                "prec_charge": output.precursors[:, 1].detach().cpu(),
                 "conf": confidence.detach().cpu() if confidence is not None else torch.zeros(n_spectra),
-                "isolation_windows": output.isolation_windows.detach().cpu()
-                if output.isolation_windows is not None
-                else torch.full((n_spectra, 3), float("nan")),
             }
         )
 

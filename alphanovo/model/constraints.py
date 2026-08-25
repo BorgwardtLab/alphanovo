@@ -3,7 +3,7 @@
 This module provides HuggingFace-compatible LogitsProcessors that implement
 Casanovo-style constraints for peptide de novo sequencing, including:
 - Precursor mass/m/z tolerance checking
-- N-terminal modification validation
+- Direction-aware terminal-modification placement
 - Minimum peptide length enforcement
 - Padding-token suppression before end-of-sequence
 
@@ -15,8 +15,8 @@ more efficient as it prevents invalid sequences from being explored in the first
 import torch
 from transformers import LogitsProcessor
 
-from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.windows import compute_isotope_adjusted_precursor_bounds
+from alphanovo.tokenizers import Alphabet, DecodeDirection, validate_decode_direction
+from alphanovo.utils.window_scoring import compute_isotope_adjusted_precursor_bounds
 
 
 class PrecursorMassLogitsProcessor(LogitsProcessor):
@@ -140,27 +140,43 @@ class PadTokenLogitsProcessor(LogitsProcessor):
         return scores
 
 
-class NTerminalModificationLogitsProcessor(LogitsProcessor):
-    """Prevents invalid N-terminal modifications during generation.
+class TerminalModificationLogitsProcessor(LogitsProcessor):
+    """Enforce terminal-modification placement in checkpoint decode order.
 
-    Rules:
-    1. No multiple consecutive N-terminal modifications
-    2. N-terminal modifications only at the beginning of the sequence
+    The modification at the checkpoint's starting terminus may occur only
+    directly after CLS. The modification at its ending terminus may occur only
+    after the configured minimum length and forces EOS as the next token.
 
     Parameters
     ----------
     n_term_indices : torch.Tensor
-        Indices of N-terminal modification tokens.
-    bos_token_id : int
-        Beginning-of-sequence token ID.
+        Indices of standalone N-terminal modification tokens.
+    c_term_indices : torch.Tensor
+        Indices of standalone C-terminal modification tokens.
+    eos_token_id : int
+        End-of-sequence token ID.
+    min_length : int
+        Minimum decoded length before an ending-terminal modification.
+    decode_direction : DecodeDirection
+        Direction used by the checkpoint.
     """
 
-    def __init__(self, n_term_indices: torch.Tensor, bos_token_id: int) -> None:
-        self.possible_n_term_mod_tokens = n_term_indices
-        self.bos_token_id = bos_token_id
+    def __init__(
+        self,
+        n_term_indices: torch.Tensor,
+        c_term_indices: torch.Tensor,
+        eos_token_id: int,
+        min_length: int,
+        decode_direction: DecodeDirection,
+    ) -> None:
+        decode_direction = validate_decode_direction(decode_direction)
+        self.start_terminal_indices = n_term_indices if decode_direction == "n_to_c" else c_term_indices
+        self.end_terminal_indices = c_term_indices if decode_direction == "n_to_c" else n_term_indices
+        self.eos_token_id = eos_token_id
+        self.min_length = min_length
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
-        """Mask out invalid N-terminal modification tokens.
+        """Mask invalid terminal-modification continuations.
 
         Parameters
         ----------
@@ -174,31 +190,22 @@ class NTerminalModificationLogitsProcessor(LogitsProcessor):
         torch.Tensor
             Modified scores with invalid N-term tokens masked to -inf.
         """
-        possible_n_term_mod_tokens = self.possible_n_term_mod_tokens.to(device=scores.device)
-
-        if possible_n_term_mod_tokens.numel() == 0:
-            return scores
-
+        start_terminal_indices = self.start_terminal_indices.to(device=scores.device)
+        end_terminal_indices = self.end_terminal_indices.to(device=scores.device)
         seq_len = input_ids.size(1)
 
-        if seq_len <= 1:
-            return scores
+        if start_terminal_indices.numel() and seq_len > 1:
+            scores[:, start_terminal_indices] = float("-inf")
 
-        if seq_len > 2:
-            scores[:, possible_n_term_mod_tokens] = float("-inf")
-            return scores
+        if end_terminal_indices.numel():
+            if seq_len - 1 < self.min_length:
+                scores[:, end_terminal_indices] = float("-inf")
 
-        last_tokens = input_ids[:, -1]
-        mask_rows = torch.isin(last_tokens, possible_n_term_mod_tokens)
-
-        if mask_rows.any():
-            n_term_scores = scores[:, possible_n_term_mod_tokens]
-            n_term_scores = torch.where(
-                mask_rows[:, None],
-                torch.full_like(n_term_scores, float("-inf")),
-                n_term_scores,
-            )
-            scores[:, possible_n_term_mod_tokens] = n_term_scores
+            ending_rows = torch.isin(input_ids[:, -1], end_terminal_indices)
+            if ending_rows.any():
+                eos_scores = scores[ending_rows, self.eos_token_id].clone()
+                scores[ending_rows] = float("-inf")
+                scores[ending_rows, self.eos_token_id] = eos_scores
 
         return scores
 
@@ -212,14 +219,11 @@ class MinimumLengthLogitsProcessor(LogitsProcessor):
         Minimum sequence length before EOS is allowed.
     eos_token_id : int
         End-of-sequence token ID.
-    bos_token_id : int
-        Beginning-of-sequence token ID (not counted in length).
     """
 
-    def __init__(self, min_length: int, eos_token_id: int, bos_token_id: int) -> None:
+    def __init__(self, min_length: int, eos_token_id: int) -> None:
         self.min_length = min_length
         self.eos_token_id = eos_token_id
-        self.bos_token_id = bos_token_id
 
     def __call__(self, input_ids: torch.Tensor, scores: torch.Tensor) -> torch.Tensor:
         """Mask EOS token if minimum length not reached.

@@ -368,12 +368,14 @@ class TestFullModelEquivalence:
         loss_padded.backward()
         grads_padded = {n: p.grad.clone() for n, p in model.named_parameters() if p.grad is not None}
 
-        for name in grads_padded:  # noqa: PLC0206
-            if name.startswith("decoder.") and name in grads_varlen:
-                g_v = grads_varlen[name]
-                g_p = grads_padded[name]
-                cos_sim = torch.nn.functional.cosine_similarity(g_v.flatten(), g_p.flatten(), dim=0)
-                assert cos_sim > 0.95, f"Gradient cosine sim for {name}: {cos_sim:.4f}"
+        decoder_prefix = f"decoders.{model.decode_direction}."
+        decoder_names = {name for name in grads_padded if name.startswith(decoder_prefix)} & grads_varlen.keys()
+        assert decoder_names, "Expected gradients for the active direction-specific decoder."
+        for name in decoder_names:
+            g_v = grads_varlen[name]
+            g_p = grads_padded[name]
+            cos_sim = torch.nn.functional.cosine_similarity(g_v.flatten(), g_p.flatten(), dim=0)
+            assert cos_sim > 0.95, f"Gradient cosine sim for {name}: {cos_sim:.4f}"
 
     def test_loss_equivalence(self, device, model_kwargs, create_test_batch):
         model = AlphaNovo(**model_kwargs).to(device).eval()

@@ -32,8 +32,8 @@ class EncoderDecoderGenerationMixin:
 
     - encoder : torch.nn.Module
         The encoder model component.
-    - decoder : torch.nn.Module
-        The decoder model component.
+    - decoders : torch.nn.ModuleDict
+        Direction-specific decoder components.
     - config : PretrainedConfig
         HuggingFace pretrained configuration object.
     - alphabet : Alphabet
@@ -153,9 +153,11 @@ class EncoderDecoderGenerationMixin:
         with one token and appending exactly one token per step.
         """
         past = model_kwargs.get("past_key_values")
+        decode_direction = model_kwargs.get("decode_direction")
+        decoder = self._decoder_for_direction(decode_direction)
         step_mass_last = None
         if past is not None and past.get_seq_length() > 0:
-            cum_mass = compute_cumulative_mass(input_ids, self.decoder.token_masses)
+            cum_mass = compute_cumulative_mass(input_ids, decoder.token_masses)
             step_mass_last = cum_mass[:, -1:]
             input_ids = input_ids[:, -1:]
         return {
@@ -165,6 +167,7 @@ class EncoderDecoderGenerationMixin:
             "precursors": model_kwargs.get("precursors"),
             "encoder_mz": model_kwargs.get("encoder_mz"),
             "context": model_kwargs.get("context"),
+            "decode_direction": decode_direction,
             "past_key_values": past,
             "step_mass_last": step_mass_last,
             # NOTE: beam_scorer is passed through but not actually used by forward().

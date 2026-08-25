@@ -31,6 +31,7 @@ from alphanovo.model.rope import (
     apply_rope_split,
     negate_rope,
 )
+from alphanovo.tokenizers import DecodeDirection, validate_decode_direction
 
 ION_FAMILIES = tuple(SERIES_MAPPING.keys())
 IGNORE_INDEX = -100
@@ -67,6 +68,7 @@ class FragmentRetrievalInputs:
     padding_idx: int
     cls_idx: int
     eos_idx: int
+    decode_direction: DecodeDirection = "n_to_c"
 
 
 def _map_fragment_types(raw_labels: Tensor) -> Tensor:
@@ -225,7 +227,7 @@ class FragmentAnnotationHead(nn.Module):
         raw_types: Tensor,
         raw_charges: Tensor,
         *,
-        retrieval_inputs: FragmentRetrievalInputs | None = None,
+        retrieval_inputs: tuple[FragmentRetrievalInputs, ...] = (),
     ) -> tuple[dict[str, Tensor], dict[str, Tensor]]:
         """Compute factorized fragment-annotation losses.
 
@@ -237,8 +239,8 @@ class FragmentAnnotationHead(nn.Module):
             Raw fragment type codes of shape ``(B, P)``.
         raw_charges : Tensor
             Raw fragment charge codes of shape ``(B, P)``.
-        retrieval_inputs : FragmentRetrievalInputs or None
-            Optional inputs for the fragment-retrieval auxiliary loss.
+        retrieval_inputs : tuple[FragmentRetrievalInputs, ...]
+            Direction-specific inputs for fragment-retrieval auxiliary losses.
 
         Returns
         -------
@@ -265,14 +267,21 @@ class FragmentAnnotationHead(nn.Module):
                 open_set_logits, labeled_mask, open_set_mask, lab_max, unl_max
             ),
         }
-        if self.retrieval_enabled and retrieval_inputs is not None:
-            losses["fragment_retrieval"] = self._fragment_retrieval_loss(
-                ion_logits=ion_logits,
-                charge_logits=charge_logits,
-                raw_types=raw_types,
-                raw_charges=raw_charges,
-                retrieval_inputs=retrieval_inputs,
-            )
+        retrieval_losses = {}
+        if self.retrieval_enabled and retrieval_inputs:
+            retrieval_sizes = self._retrieval_sizes(retrieval_inputs[0], raw_types, raw_charges)
+            retrieval_losses = {
+                inputs.decode_direction: self._fragment_retrieval_loss(
+                    ion_logits=ion_logits,
+                    charge_logits=charge_logits,
+                    raw_types=raw_types,
+                    raw_charges=raw_charges,
+                    retrieval_inputs=inputs,
+                    retrieval_sizes=retrieval_sizes,
+                )
+                for inputs in retrieval_inputs
+            }
+            losses["fragment_retrieval"] = torch.stack(tuple(retrieval_losses.values())).mean()
         metrics = self._compute_metrics(
             ion_logits,
             charge_logits,
@@ -284,6 +293,7 @@ class FragmentAnnotationHead(nn.Module):
             lab_max,
             unl_max,
         )
+        metrics.update({f"retrieval_{direction}": loss for direction, loss in retrieval_losses.items()})
         return losses, metrics
 
     @staticmethod
@@ -422,7 +432,26 @@ class FragmentAnnotationHead(nn.Module):
 
         return metrics
 
-    def _fragment_retrieval_loss(
+    def _retrieval_sizes(
+        self,
+        retrieval_inputs: FragmentRetrievalInputs,
+        raw_types: Tensor,
+        raw_charges: Tensor,
+    ) -> tuple[int, int]:
+        """Read compact retrieval widths from the device once for all decoders."""
+        raw_numbers = retrieval_inputs.fragment_numbers
+        _, peak_mask, _ = self._retrieval_peak_inputs(retrieval_inputs)
+        residue_counts = self._retrieval_residue_counts(retrieval_inputs)
+        annotated_peak_mask = self._annotated_peak_mask(peak_mask, raw_types, raw_charges, raw_numbers)
+        sizes = torch.stack(
+            [
+                (residue_counts - 1).clamp_min(0).max().long(),
+                annotated_peak_mask.sum(dim=1).max().long(),
+            ]
+        ).tolist()
+        return int(sizes[0]), int(sizes[1])
+
+    def _fragment_retrieval_loss(  # noqa: PLR0913
         self,
         *,
         ion_logits: Tensor,
@@ -430,6 +459,7 @@ class FragmentAnnotationHead(nn.Module):
         raw_types: Tensor,
         raw_charges: Tensor,
         retrieval_inputs: FragmentRetrievalInputs,
+        retrieval_sizes: tuple[int, int],
     ) -> Tensor:
         """Compute grouped bag-of-positives retrieval loss from real cross-attention scores."""
         raw_numbers = retrieval_inputs.fragment_numbers
@@ -442,14 +472,7 @@ class FragmentAnnotationHead(nn.Module):
         residue_counts = self._retrieval_residue_counts(retrieval_inputs)
         annotated_peak_mask = self._annotated_peak_mask(peak_mask, raw_types, raw_charges, raw_numbers)
 
-        max_cleavage_steps, max_candidates = torch.stack(
-            [
-                (residue_counts - 1).clamp_min(0).max().long(),
-                annotated_peak_mask.sum(dim=1).max().long(),
-            ]
-        ).tolist()
-        max_cleavage_steps = int(max_cleavage_steps)
-        max_candidates = int(max_candidates)
+        max_cleavage_steps, max_candidates = retrieval_sizes
         if max_cleavage_steps == 0 or max_candidates == 0:
             return self._zero_like(cross_tgt, peak_memory)
 
@@ -465,11 +488,13 @@ class FragmentAnnotationHead(nn.Module):
             q_spec, k_spec, prior_spec, candidate_valid, retrieval_inputs.decoder_layer
         )
         positive_masks, supervised = self._retrieval_positive_masks(
-            cand_types, cand_charges, cand_numbers, residue_counts, max_cleavage_steps
+            cand_types,
+            cand_charges,
+            cand_numbers,
+            residue_counts,
+            max_cleavage_steps,
+            retrieval_inputs.decode_direction,
         )
-        if not supervised.any():
-            return self._zero_like(cross_tgt, peak_memory)
-
         return self._bag_of_positives_loss(group_scores, positive_masks, supervised)
 
     @staticmethod
@@ -608,15 +633,17 @@ class FragmentAnnotationHead(nn.Module):
         ) / self.retrieval_temperature
         return group_scores.masked_fill(~candidate_valid[:, None, :, None], float("-inf"))
 
-    def _retrieval_positive_masks(
+    def _retrieval_positive_masks(  # noqa: PLR0913
         self,
         cand_types: Tensor,
         cand_charges: Tensor,
         cand_numbers: Tensor,
         residue_counts: Tensor,
         max_cleavage_steps: int,
+        decode_direction: DecodeDirection = "n_to_c",
     ) -> tuple[Tensor, Tensor]:
         """Build per-query positive candidate masks for each retrieval group."""
+        decode_direction = validate_decode_direction(decode_direction)
         cleavage_steps = torch.arange(
             1,
             max_cleavage_steps + 1,
@@ -625,18 +652,16 @@ class FragmentAnnotationHead(nn.Module):
         ).view(1, max_cleavage_steps, 1)
         valid_queries = cleavage_steps.squeeze(-1) <= (residue_counts - 1).unsqueeze(1)
         complement_steps = residue_counts.view(-1, 1, 1) - cleavage_steps
+        nterm_numbers = cleavage_steps if decode_direction == "n_to_c" else complement_steps
+        cterm_numbers = complement_steps if decode_direction == "n_to_c" else cleavage_steps
         nterm_mask = self._is_nterm_type(cand_types)
         cterm_mask = self._is_cterm_type(cand_types)
         positive_masks = torch.stack(
             (
-                (cand_numbers[:, None, :] == cleavage_steps) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 1),
-                (cand_numbers[:, None, :] == cleavage_steps) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 2),
-                (cand_numbers[:, None, :] == complement_steps)
-                & cterm_mask[:, None, :]
-                & (cand_charges[:, None, :] == 1),
-                (cand_numbers[:, None, :] == complement_steps)
-                & cterm_mask[:, None, :]
-                & (cand_charges[:, None, :] == 2),
+                (cand_numbers[:, None, :] == nterm_numbers) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 1),
+                (cand_numbers[:, None, :] == nterm_numbers) & nterm_mask[:, None, :] & (cand_charges[:, None, :] == 2),
+                (cand_numbers[:, None, :] == cterm_numbers) & cterm_mask[:, None, :] & (cand_charges[:, None, :] == 1),
+                (cand_numbers[:, None, :] == cterm_numbers) & cterm_mask[:, None, :] & (cand_charges[:, None, :] == 2),
             ),
             dim=-1,
         )
@@ -647,9 +672,14 @@ class FragmentAnnotationHead(nn.Module):
     def _bag_of_positives_loss(group_scores: Tensor, positive_masks: Tensor, supervised: Tensor) -> Tensor:
         """Reduce grouped bag-of-positives retrieval scores to a scalar loss."""
         positive_scores = group_scores.masked_fill(~positive_masks, float("-inf"))
-        pos_logsumexp = torch.logsumexp(positive_scores, dim=2)
-        denom_logsumexp = torch.logsumexp(group_scores, dim=2)
-        return -(pos_logsumexp[supervised] - denom_logsumexp[supervised]).mean()
+        supervised_scores = supervised.unsqueeze(2)
+        safe_positive_scores = torch.where(supervised_scores, positive_scores, 0.0)
+        safe_group_scores = torch.where(supervised_scores, group_scores, 0.0)
+        pos_logsumexp = torch.logsumexp(safe_positive_scores, dim=2)
+        denom_logsumexp = torch.logsumexp(safe_group_scores, dim=2)
+        per_query_loss = denom_logsumexp - pos_logsumexp
+        weights = supervised.to(per_query_loss.dtype)
+        return (per_query_loss * weights).sum() / weights.sum().clamp_min(1)
 
     @staticmethod
     def _build_group_priors(ion_logits: Tensor, charge_logits: Tensor) -> Tensor:

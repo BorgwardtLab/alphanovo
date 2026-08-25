@@ -65,6 +65,39 @@ Autoregressive inference uses the decoder KV cache by default. Set
 `model.use_kv_cache=false` to use full-prefix recomputation, for example when
 comparing numerical behavior or performance.
 
+AlphaNovo checkpoints contain one shared spectrum encoder and two direction-specific
+peptide decoders. Training evaluates the encoder once per batch and optimizes the
+mean of the N-to-C and C-to-N decoder losses. Validation and testing decode
+both directions and report N-to-C, C-to-N, and fused metrics. Inference decodes
+both directions and merges their candidate pools: beam decoding returns the
+`num_return_sequences` highest-scoring candidates across both directions
+(`num_return_sequences` may be at most `2 * n_beams`), and greedy decoding
+returns the single higher-scoring direction's prediction. Ties
+select N-to-C. `model.decode_direction` selects which directional validation loss
+is also published under the existing `val/valid_greedy_loss` name; outputs and
+ground truth are always returned in canonical N-to-C order. Set
+`training.gradient_cosine_interval` to a positive step interval
+to log the exact cosine similarity between the two decoder losses' shared-encoder
+parameter gradients, or `null` to disable this diagnostic. Legacy single-decoder
+checkpoints are not compatible with the joint architecture.
+
+The standard training entry point trains the joint model. A saved joint checkpoint
+loads directly through the regular inference entry point; training-only auxiliary
+weights are skipped while all encoder and decoder weights remain strict:
+
+```bash
+uv run python scripts/inference.py \
+  inference.model.checkpoint=outputs/checkpoints/model.ckpt \
+  inference.peak_path=data/evaluation.hdf \
+  inference.output_path=outputs/inference \
+  data.dataset_type=in_memory
+```
+
+For one metrics row per input file, use `scripts/evaluate_per_file.py`. On the DAIS
+GPU partition, `scripts/slurm_joint_eval.sh` wraps that helper and accepts the
+checkpoint, input directory, output directory, and run tag as its first four
+arguments.
+
 ## Debugging
 
 For debugging the training process, you can use the following command:

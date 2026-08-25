@@ -3,7 +3,6 @@
 This script contains utility functions for parallel processing.
 """
 
-import ast
 import contextlib
 import datetime
 from collections.abc import Callable, Generator, Iterable
@@ -13,7 +12,6 @@ from typing import Any
 
 import joblib
 import pandas as pd
-import torch
 from joblib import Parallel, delayed
 from loguru import logger
 from tqdm import tqdm
@@ -71,50 +69,6 @@ def canonicalize_predictions(
         ignore_index=True,
     )
     return df.drop_duplicates(subset=dedup_subset, keep="first", ignore_index=True)
-
-
-def _tensor_to_list(val: torch.Tensor | list) -> list:
-    return val.tolist() if isinstance(val, torch.Tensor) else val
-
-
-def coerce_token_sequences(values: Iterable[Any], *, dtype: torch.dtype = torch.long) -> list[torch.Tensor]:
-    """
-    Normalize raw token sequences into detached 1D tensors.
-
-    Parameters
-    ----------
-    values : Iterable[Any]
-        Collection containing tensors, array-like objects, or stringified lists.
-    dtype : torch.dtype, optional
-        Target tensor dtype, by default ``torch.long``.
-
-    Returns
-    -------
-    list[torch.Tensor]
-        List of 1D tensors suitable for downstream metric computation.
-
-    Examples
-    --------
-    >>> values = [[1, 2, 3], [4, 5, 6]]
-    >>> coerce_token_sequences(values)
-    [tensor([1, 2, 3]), tensor([4, 5, 6])]
-    """
-    tensors: list[torch.Tensor] = []
-    for value in values:
-        if value is None or (isinstance(value, float) and pd.isna(value)):
-            tensors.append(torch.empty(0, dtype=dtype))
-            continue
-
-        if isinstance(value, torch.Tensor):
-            tensor = value.detach().to(dtype=dtype)
-        else:
-            parsed = value
-            if isinstance(value, str):
-                parsed = ast.literal_eval(value)
-            tensor = torch.as_tensor(parsed, dtype=dtype)
-
-        tensors.append(tensor.reshape(-1))
-    return tensors
 
 
 def flatten_lists(lists: list[list[Any]]) -> list[Any]:

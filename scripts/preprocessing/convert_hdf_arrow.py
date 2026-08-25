@@ -20,7 +20,7 @@ from pyarrow import ipc
 from tqdm import tqdm
 
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.windows import (
+from alphanovo.utils.window_metadata import (
     ISOLATION_WINDOW_COLUMNS,
     validate_hdf_precursor_group_isolation_windows,
     validate_isolation_window_completeness,

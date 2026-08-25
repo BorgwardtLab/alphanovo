@@ -80,9 +80,11 @@ jobs:
         uv sync --extra dev --no-extra flash
         uv pip install -e ".[dev]"
 
+    # `loadfile` keeps a module on one worker so its session-scoped fixtures build once.
     - name: Run tests with coverage
       run: |
         uv run python -m pytest ./tests/ \
+          -n auto --maxprocesses 8 --dist loadfile \
           --cov=alphanovo \
           --cov-report=term-missing \
           --cov-report=html

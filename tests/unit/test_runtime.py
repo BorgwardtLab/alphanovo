@@ -188,6 +188,17 @@ class TestTrainerInitialization:
         # Verify accelerator type (it's an object, not a string)
         assert hasattr(controller.trainer, "accelerator")
 
+    def test_release_inference_data_drops_datamodule_and_rebuilds_trainer(self, controller):
+        controller._initialize_inference_trainer()
+        old_trainer = controller.trainer
+        controller.datamodule = object()
+
+        controller.release_inference_data()
+
+        assert controller.datamodule is None
+        assert controller.trainer is not None
+        assert controller.trainer is not old_trainer
+
     def test_initialize_trainer_with_devices(self, controller):
         """Test trainer initialization with device configuration."""
         controller.config.compute.devices = 1
@@ -232,7 +243,13 @@ class TestModelInitialization:
         controller.initialize_model(load_weights=False)
         state_dict = controller.model.state_dict()
 
-        with patch("alphanovo.runtime.mixins.torch.load", return_value={"state_dict": state_dict}) as mock_load:
+        with patch(
+            "alphanovo.runtime.mixins.torch.load",
+            return_value={
+                "state_dict": state_dict,
+                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+            },
+        ) as mock_load:
             controller._load_model()
 
         assert mock_load.call_args.kwargs["map_location"] == "cpu"
@@ -272,6 +289,16 @@ class TestModelInitialization:
         assert call_kwargs["schedule_type"] == "cosine"
         assert call_kwargs["warmup_iters"] == 0.1
         assert call_kwargs["precursor_match_mode"] == controller.config.inference.precursor_match_mode
+        assert call_kwargs["gradient_cosine_interval"] == controller.config.training.gradient_cosine_interval
+
+    def test_non_default_decode_direction_selects_inference_decoder_only(self, controller):
+        controller.config.model.decode_direction = "c_to_n"
+
+        controller.initialize_model(load_weights=False)
+        controller.initialize_data_module()
+
+        assert controller.model.decode_direction == "c_to_n"
+        assert controller.model.decoder is controller.model.decoders["c_to_n"]
 
 
 class TestDataModuleInitialization:
@@ -429,6 +456,7 @@ class TestProcessPredictions:
             isolation_windows=torch.tensor([[250.1, 0.4, 0.6]]),
             conf=torch.tensor([[0.9, 0.8]]),
             spec_idx=torch.tensor([0]),
+            chosen_direction=torch.tensor([[0, 1]]),
         )
 
         predictions_df = controller._process_predictions([mock_output])
@@ -436,6 +464,7 @@ class TestProcessPredictions:
         assert predictions_df["isolation_window_target_mz"].tolist() == pytest.approx([250.1, 250.1])
         assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
         assert predictions_df["isolation_window_upper_offset"].tolist() == pytest.approx([0.6, 0.6])
+        assert predictions_df["chosen_direction"].tolist() == ["n_to_c", "c_to_n"]
 
     def test_process_predictions_sorts_and_deduplicates_by_spec_idx(self, controller):
         """Duplicate spectra should collapse to the highest-score row per beam."""
@@ -645,6 +674,7 @@ class TestLoadModel:
             {
                 "state_dict": controller.model.state_dict(),
                 "epoch": 0,
+                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
             },
             checkpoint_path,
         )
@@ -666,16 +696,86 @@ class TestLoadModel:
         for key, value in original_state_dict.items():
             if key.startswith("encoder."):
                 compiled_state_dict["encoder._orig_mod." + key[len("encoder.") :]] = value
-            elif key.startswith("decoder."):
-                compiled_state_dict["decoder._orig_mod." + key[len("decoder.") :]] = value
+            elif key.startswith("decoders."):
+                module, direction, parameter = key.split(".", 2)
+                compiled_state_dict[f"{module}.{direction}._orig_mod.{parameter}"] = value
             else:
                 compiled_state_dict[key] = value
 
         checkpoint_path = tmp_path / "compiled_model.ckpt"
-        torch.save({"state_dict": compiled_state_dict, "epoch": 0}, checkpoint_path)
+        torch.save(
+            {
+                "state_dict": compiled_state_dict,
+                "epoch": 0,
+                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+            },
+            checkpoint_path,
+        )
 
         controller.config.inference.model.checkpoint = str(checkpoint_path)
         controller._load_model()
+
+    def test_load_model_ignores_training_only_auxiliary_weights(self, controller, tmp_path):
+        """Inference loads core weights without rebuilding unused training heads."""
+        controller.initialize_model(load_weights=False)
+        state_dict = dict(controller.model.state_dict())
+        state_dict["fragment_annotation_head.trunk.0.weight"] = torch.randn(2, 2)
+        checkpoint_path = tmp_path / "auxiliary_model.ckpt"
+        torch.save(
+            {
+                "state_dict": state_dict,
+                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+            },
+            checkpoint_path,
+        )
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+
+        controller._load_model()
+
+    @pytest.mark.parametrize("failure", ["missing", "unexpected"])
+    def test_load_model_rejects_non_auxiliary_state_mismatches(self, controller, tmp_path, failure):
+        """Inference still fails loudly for missing or unknown core checkpoint tensors."""
+        controller.initialize_model(load_weights=False)
+        state_dict = dict(controller.model.state_dict())
+        if failure == "missing":
+            state_dict.pop(next(iter(state_dict)))
+            expected = "missing required model weights"
+        else:
+            state_dict["unknown_head.weight"] = torch.randn(2, 2)
+            expected = "unexpected model weights"
+
+        checkpoint_path = tmp_path / f"{failure}_weights.ckpt"
+        torch.save(
+            {
+                "state_dict": state_dict,
+                "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+            },
+            checkpoint_path,
+        )
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+
+        with pytest.raises(RuntimeError, match=expected):
+            controller._load_model()
+
+    def test_load_model_rejects_incomplete_joint_checkpoint_with_actionable_error(self, controller, tmp_path):
+        controller.initialize_model(load_weights=False)
+        checkpoint_path = tmp_path / "single_decoder.ckpt"
+        torch.save(
+            {
+                "state_dict": controller.model.state_dict(),
+                "alphanovo_decoder_directions": ("n_to_c",),
+            },
+            checkpoint_path,
+        )
+        controller.config.inference.model.checkpoint = str(checkpoint_path)
+
+        with pytest.raises(ValueError) as error:
+            controller._load_model()
+
+        message = str(error.value)
+        assert str(checkpoint_path) in message
+        assert "alphanovo_decoder_directions=('n_to_c',)" in message
+        assert "expected ('n_to_c', 'c_to_n')" in message
 
 
 def test_committed_checkpoint_loads_into_current_model(controller) -> None:

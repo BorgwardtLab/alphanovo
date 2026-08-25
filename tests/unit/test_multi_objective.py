@@ -9,6 +9,14 @@ from alphanovo.model.alphanovo import AlphaNovo
 from alphanovo.model.losses.composition import build_remaining_composition_targets
 from alphanovo.model.peptide_corruptions import PeptideCorruptionResult
 from alphanovo.model.pooling import MaskedMeanPooler, QueryPooler
+from alphanovo.tokenizers import reverse_peptide_token_tensors
+
+
+def _tokens_by_direction(model: AlphaNovo, tokens: torch.Tensor) -> dict[str, torch.Tensor]:
+    return {
+        "n_to_c": tokens,
+        "c_to_n": reverse_peptide_token_tensors(tokens, model.alphabet),
+    }
 
 
 def _mo_config(
@@ -182,23 +190,10 @@ class TestMultiObjectiveDisabled:
         assert not model._multi_objective_enabled
         assert not hasattr(model, "peptide_encoder")
 
-    def test_training_step_returns_ce_loss(self, tiny_model_kwargs, mock_trainer, create_test_batch):
-        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": None})
-        model._trainer = mock_trainer
-        batch = create_test_batch(batch_size=2)
-        loss = model.training_step(batch)
-        assert loss.dim() == 0
-        assert loss.requires_grad
-
 
 class TestMultiObjectiveEnabled:
-    def test_modules_created(self, mo_model):
-        assert mo_model._multi_objective_enabled
-        assert hasattr(mo_model, "peptide_encoder")
-        assert hasattr(mo_model, "contrastive_loss")
-        assert hasattr(mo_model, "fragment_annotation_head")
-        assert not hasattr(mo_model, "spectrum_pooler")
-        assert not hasattr(mo_model, "peptide_pooler")
+    def test_peptide_encoder_embedding_tied_to_canonical_decoder(self, mo_model):
+        assert mo_model.peptide_encoder.vocab_embedding is mo_model.decoders["n_to_c"].aa_encoder
 
     @pytest.mark.parametrize(
         ("pooling", "expected_pooler_type"),
@@ -251,7 +246,7 @@ class TestMultiObjectiveEnabled:
         model._trainer = mock_trainer
 
         assert hasattr(model, "encoder_composition_head")
-        assert hasattr(model, "decoder_composition_head")
+        assert set(model.decoder_composition_heads) == {"n_to_c", "c_to_n"}
         if expected_pooler_type is None:
             assert not hasattr(model, "composition_pooler")
         else:
@@ -286,11 +281,24 @@ class TestMultiObjectiveEnabled:
         torch.testing.assert_close(targets, expected)
         assert position_mask.tolist() == [[False, True, True, False, False]]
 
-    def test_training_step_scalar_with_grad(self, mo_model, create_annotated_test_batch):
-        batch = create_annotated_test_batch(batch_size=2)
-        loss = mo_model.training_step(batch)
-        assert loss.dim() == 0
-        assert loss.requires_grad
+    def test_remaining_composition_follows_checkpoint_order(self, alphabet):
+        special_ids = torch.tensor(sorted(alphabet.special_indices), dtype=torch.long)
+        token_a = alphabet.tok_to_idx["A"]
+        token_c = alphabet.tok_to_idx["C"]
+        forward = torch.tensor([[alphabet.cls_idx, token_a, token_c, alphabet.eos_idx]])
+        reverse = torch.tensor([[alphabet.cls_idx, token_c, token_a, alphabet.eos_idx]])
+
+        forward_targets, _ = build_remaining_composition_targets(
+            forward, alphabet.vocab_size, special_ids, alphabet.padding_idx
+        )
+        reverse_targets, _ = build_remaining_composition_targets(
+            reverse, alphabet.vocab_size, special_ids, alphabet.padding_idx
+        )
+
+        assert forward_targets[0, 2, token_a] == 0
+        assert forward_targets[0, 2, token_c] == 1
+        assert reverse_targets[0, 2, token_a] == 1
+        assert reverse_targets[0, 2, token_c] == 0
 
     def test_individual_losses_logged(self, mo_model, create_annotated_test_batch):
         batch = create_annotated_test_batch(batch_size=2)
@@ -301,9 +309,11 @@ class TestMultiObjectiveEnabled:
             logged[name] = value
 
         mo_model.log = capture_log
-        mo_model.training_step(batch)
+        loss = mo_model.training_step(batch)
         mo_model.log = original_log
 
+        assert loss.dim() == 0
+        assert loss.requires_grad
         assert "train/ce_loss" in logged
         assert "train/contrastive" in logged
         assert "train/fragment_ion" in logged
@@ -352,10 +362,12 @@ class TestMultiObjectiveEnabled:
 
         assert "train/composition" in logged
         assert "train/composition/encoder" in logged
-        assert "train/composition/decoder" in logged
+        assert "train/composition/decoder_n_to_c" in logged
+        assert "train/composition/decoder_c_to_n" in logged
         assert torch.isfinite(logged["train/composition"])
         assert torch.isfinite(logged["train/composition/encoder"])
-        assert torch.isfinite(logged["train/composition/decoder"])
+        assert torch.isfinite(logged["train/composition/decoder_n_to_c"])
+        assert torch.isfinite(logged["train/composition/decoder_c_to_n"])
 
     @pytest.mark.parametrize("pooling", ["cls", "mean", "query"])
     def test_contrastive_pooling_routes_expected_embeddings(
@@ -402,8 +414,9 @@ class TestMultiObjectiveEnabled:
                 inputs["memories"],
                 inputs["mem_masks"],
                 inputs["encoder_mz"],
-                inputs["gt_tokens"],
+                _tokens_by_direction(model, inputs["gt_tokens"]),
                 inputs["precursors"],
+                {"n_to_c": None, "c_to_n": None},
             )
 
         assert "contrastive" in losses
@@ -489,8 +502,9 @@ class TestMultiObjectiveEnabled:
                 inputs["memories"],
                 inputs["mem_masks"],
                 inputs["encoder_mz"],
-                inputs["gt_tokens"],
+                _tokens_by_direction(model, inputs["gt_tokens"]),
                 inputs["precursors"],
+                {"n_to_c": None, "c_to_n": None},
             )
 
         assert len(encoder_calls) == 2
@@ -594,8 +608,9 @@ class TestMultiObjectiveEnabled:
                 inputs["memories"],
                 inputs["mem_masks"],
                 inputs["encoder_mz"],
-                inputs["gt_tokens"],
+                _tokens_by_direction(model, inputs["gt_tokens"]),
                 inputs["precursors"],
+                {"n_to_c": None, "c_to_n": None},
             )
 
         expected_spectrum, _ = model.spectrum_pooler(

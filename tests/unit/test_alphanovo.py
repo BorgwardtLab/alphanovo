@@ -7,6 +7,7 @@ from unittest.mock import MagicMock, PropertyMock, patch
 import pytest
 import torch
 from alphabase.constants.atom import MASS_PROTON
+from lightning import __version__ as lightning_version
 from loguru import logger
 from transformers.modeling_outputs import BaseModelOutput
 from transformers.utils.generic import ModelOutput
@@ -17,7 +18,7 @@ from alphanovo.model.context import ContextConfig
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.schedulers import InverseSqrtWarmupScheduler, PolynomialWarmupScheduler
-from alphanovo.tokenizers import Alphabet
+from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors
 
 
 def test_encode_inputs(alphanovo_model: AlphaNovo):
@@ -200,8 +201,116 @@ def test_training_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[
     """Test training_step method."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     loss = alphanovo_model.training_step(batch, 0)
-    assert isinstance(loss, torch.Tensor)
     assert loss.requires_grad
+
+
+def test_joint_training_reuses_encoder_and_routes_both_target_orders(
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    captured_targets: dict[str, torch.Tensor] = {}
+
+    def capture(direction):
+        def hook(_module, args):
+            captured_targets[direction] = args[0].detach().clone()
+
+        return hook
+
+    handles = [
+        decoder.register_forward_pre_hook(capture(direction)) for direction, decoder in alphanovo_model.decoders.items()
+    ]
+    with patch.object(alphanovo_model.encoder, "forward", wraps=alphanovo_model.encoder.forward) as encode:
+        loss = alphanovo_model.training_step(batch, 0)
+    for handle in handles:
+        handle.remove()
+
+    assert encode.call_count == 1
+    assert torch.equal(captured_targets["n_to_c"], batch["gt_tokens"])
+    assert torch.equal(
+        captured_targets["c_to_n"],
+        reverse_peptide_token_tensors(batch["gt_tokens"], alphanovo_model.alphabet),
+    )
+
+    loss.backward()
+    for decoder in alphanovo_model.decoders.values():
+        assert any(parameter.grad is not None for parameter in decoder.parameters())
+    assert any(parameter.grad is not None for parameter in alphanovo_model.encoder.parameters())
+
+
+def test_encoder_gradient_cosine_is_logged_without_populating_parameter_grads(
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    model = AlphaNovo(**{**tiny_model_kwargs, "gradient_cosine_interval": 1})
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    logged: dict[str, torch.Tensor] = {}
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    def capture_log(name: str, value: torch.Tensor, **_kwargs) -> None:
+        logged[name] = value
+
+    with patch.object(model, "log", side_effect=capture_log):
+        loss = model.training_step(batch, 0)
+
+    cosine = logged["train/encoder_gradient_cosine"]
+    assert torch.isfinite(cosine)
+    assert -1 <= cosine <= 1
+    assert all(parameter.grad is None for parameter in model.parameters())
+
+    loss.backward()
+    assert any(parameter.grad is not None for parameter in model.encoder.parameters())
+
+
+@pytest.mark.parametrize("gradient_cosine_interval", [0, -1])
+def test_gradient_cosine_interval_must_be_positive_or_none(
+    tiny_model_kwargs: dict, gradient_cosine_interval: int
+) -> None:
+    with pytest.raises(ValueError, match="must be positive or None"):
+        AlphaNovo(**{**tiny_model_kwargs, "gradient_cosine_interval": gradient_cosine_interval})
+
+
+def test_gradient_cosine_interval_none_never_logs(
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    model = AlphaNovo(**{**tiny_model_kwargs, "gradient_cosine_interval": None})
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    logged: dict[str, torch.Tensor] = {}
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    def capture_log(name: str, value: torch.Tensor, **_kwargs) -> None:
+        logged[name] = value
+
+    with patch.object(model, "log", side_effect=capture_log):
+        model.training_step(batch, 0)
+
+    assert "train/encoder_gradient_cosine" not in logged
+
+
+def test_gradient_cosine_interval_dedups_within_same_step(
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    model = AlphaNovo(**{**tiny_model_kwargs, "gradient_cosine_interval": 1})
+    model._trainer = mock_trainer
+    model.trainer.global_step = 0
+    logged_names: list[str] = []
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    def capture_log(name: str, value: torch.Tensor, **_kwargs) -> None:
+        logged_names.append(name)
+
+    with patch.object(model, "log", side_effect=capture_log):
+        model.training_step(batch, 0)
+        model.training_step(batch, 0)
+
+    assert logged_names.count("train/encoder_gradient_cosine") == 1
 
 
 def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
@@ -210,9 +319,7 @@ def test_validation_step(alphanovo_model: AlphaNovo, create_test_batch: Callable
     result = alphanovo_model.validation_step(batch, 0)
     assert "val/valid_greedy_loss" in result, f"Loss should be in result, got {result.keys()}"
     assert "pred" in result, f"Prediction should be in result, got {result.keys()}"
-    assert isinstance(result["val/valid_greedy_loss"], torch.Tensor), (
-        f"Loss should be a tensor, got {type(result['val/valid_greedy_loss'])}"
-    )
+    assert "gt_tokens" in result, f"Canonical ground truth should be in result, got {result.keys()}"
     assert result["val/valid_greedy_loss"].requires_grad is False, (
         f"Loss should not require grad, got {result['val/valid_greedy_loss'].requires_grad}"
     )
@@ -344,15 +451,27 @@ def test_validation_step_loss_scenarios(
     logits = scenario_creators[scenario]()
     predictions = logits.argmax(dim=-1)
 
-    def mock_inference_step(batch: BatchDict, **kwargs) -> InferenceOutput:
-        return InferenceOutput(
-            logits=logits,
-            prediction=predictions,
-            conf=torch.ones(batch_size, device=device),
-            spec_idx=batch["spec_idx"],
-            gt_tokens=batch["gt_tokens"].to(device),
-            precursors=batch["precursors"].to(device),
-        )
+    def mock_directional_inference(batch: BatchDict, **kwargs) -> dict[str, InferenceOutput]:
+        common = {
+            "prediction": predictions,
+            "spec_idx": batch["spec_idx"],
+            "gt_tokens": batch["gt_tokens"].to(device),
+            "precursors": batch["precursors"].to(device),
+        }
+        return {
+            "n_to_c": InferenceOutput(
+                logits=logits,
+                logits_decode_direction="n_to_c",
+                conf=torch.ones(batch_size, device=device),
+                **common,
+            ),
+            "c_to_n": InferenceOutput(
+                logits=torch.zeros_like(logits),
+                logits_decode_direction="c_to_n",
+                conf=torch.zeros(batch_size, device=device),
+                **common,
+            ),
+        }
 
     # Create minimal batch
     batch: BatchDict = {
@@ -362,7 +481,7 @@ def test_validation_step_loss_scenarios(
         "spec_idx": torch.arange(batch_size, dtype=torch.long),
     }
 
-    with patch.object(alphanovo_model, "inference_step", side_effect=mock_inference_step):
+    with patch.object(alphanovo_model, "_directional_inference_step", side_effect=mock_directional_inference):
         result = alphanovo_model.validation_step(batch, 0)
 
     loss = result["val/valid_greedy_loss"].item()
@@ -382,67 +501,252 @@ def test_test_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int,
     batch = create_test_batch(batch_size=2, n_peaks=10)
     output = alphanovo_model.test_step(batch, 0)
 
-    assert isinstance(output, InferenceOutput)
     assert output.gt_tokens is not None
     assert output.precursors is not None
     assert output.prediction is not None
     assert output.conf is not None
 
 
-def test_inference_step_with_logits(
+@pytest.mark.parametrize("step_method", ["validation_step", "test_step"])
+def test_eval_steps_keep_canonical_inference_ground_truth(
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+    step_method: str,
+) -> None:
+    """Evaluation wrappers must reuse canonical ground truth from both decoders."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    canonical_gt = batch["gt_tokens"].clone()
+    common = {
+        "prediction": canonical_gt[:, 1:],
+        "spec_idx": batch["spec_idx"],
+        "gt_tokens": canonical_gt,
+        "precursors": batch["precursors"],
+    }
+    direction_outputs = {
+        direction: InferenceOutput(
+            logits=torch.zeros(2, canonical_gt.shape[1], alphanovo_model.alphabet.vocab_size),
+            logits_decode_direction=direction,
+            conf=torch.ones(2),
+            **common,
+        )
+        for direction in ("n_to_c", "c_to_n")
+    }
+
+    with (
+        patch.object(alphanovo_model, "_directional_inference_step", return_value=direction_outputs),
+        patch.object(alphanovo_model, "_store_eval_outputs") as store_eval_outputs,
+    ):
+        getattr(alphanovo_model, step_method)(batch, 0)
+
+    stored = [call.args[1] for call in store_eval_outputs.call_args_list]
+    assert len(stored) == 3
+    assert stored[0] is direction_outputs["n_to_c"]
+    assert stored[1] is direction_outputs["c_to_n"]
+    assert all(output.gt_tokens is canonical_gt for output in stored)
+
+
+def test_validation_rejects_logits_from_wrong_coordinate_system(
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    gt_tokens = batch["gt_tokens"]
+    common = {
+        "prediction": gt_tokens[:, 1:],
+        "conf": torch.ones(2),
+        "spec_idx": batch["spec_idx"],
+        "gt_tokens": gt_tokens,
+        "precursors": batch["precursors"],
+    }
+    direction_outputs = {
+        "n_to_c": InferenceOutput(
+            logits=torch.zeros(2, gt_tokens.shape[1], alphanovo_model.alphabet.vocab_size),
+            logits_decode_direction="c_to_n",
+            **common,
+        ),
+        "c_to_n": InferenceOutput(
+            logits=torch.zeros(2, gt_tokens.shape[1], alphanovo_model.alphabet.vocab_size),
+            logits_decode_direction="c_to_n",
+            **common,
+        ),
+    }
+
+    with (
+        patch.object(alphanovo_model, "_directional_inference_step", return_value=direction_outputs),
+        pytest.raises(RuntimeError, match="wrong coordinate system"),
+    ):
+        alphanovo_model.validation_step(batch, 0)
+
+
+def test_inference_step_fuses_greedy_top1(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Test inference_step with prediction_method='greedy'."""
+    """Greedy public inference returns a fused canonical top-1 without mixed logits."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     output = alphanovo_model.inference_step(batch, prediction_method="greedy")
 
-    assert isinstance(output, InferenceOutput)
-    assert output.logits is not None
+    assert output.logits is None
+    assert output.logits_decode_direction is None
     assert output.conf is not None
+    assert output.conf.shape == (2,)
     assert output.prediction is not None
+    assert output.prediction.dim() == 2
+
+
+def test_directional_greedy_inference_keeps_directional_logits(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Each greedy decoder retains logits in its own coordinate system."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    outputs = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+
+    assert set(outputs) == {"n_to_c", "c_to_n"}
+    for direction, output in outputs.items():
+        assert output.logits is not None
+        assert output.logits_decode_direction == direction
+
+
+def test_greedy_confidence_applies_precursor_mass_penalty(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Greedy confidence subtracts 1.0 for sequences outside the precursor bounds."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    with patch.object(alphanovo_model, "_compute_precursor_match_mask", return_value=torch.tensor([[True], [True]])):
+        matched = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+    with patch.object(alphanovo_model, "_compute_precursor_match_mask", return_value=torch.tensor([[True], [False]])):
+        mixed = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+
+    for direction in ("n_to_c", "c_to_n"):
+        torch.testing.assert_close(mixed[direction].conf, matched[direction].conf - torch.tensor([0.0, 1.0]))
+
+
+def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
+    alphanovo_model: AlphaNovo,
+) -> None:
+    """Fusion selects per-row scores entirely on-device and resolves ties N-to-C."""
+    outputs = {
+        "n_to_c": InferenceOutput(
+            prediction=torch.tensor([[11, 12], [21, 22], [31, 32]]),
+            conf=torch.tensor([0.9, 0.2, 0.5]),
+        ),
+        "c_to_n": InferenceOutput(
+            prediction=torch.tensor([[41, 42, 43], [51, 52, 53], [61, 62, 63]]),
+            conf=torch.tensor([0.8, 0.7, 0.5]),
+        ),
+    }
+
+    fused = alphanovo_model._fuse_direction_outputs(outputs)
+
+    expected = torch.tensor(
+        [
+            [11, 12, alphanovo_model.alphabet.padding_idx],
+            [51, 52, 53],
+            [31, 32, alphanovo_model.alphabet.padding_idx],
+        ]
+    )
+    torch.testing.assert_close(fused.prediction, expected)
+    torch.testing.assert_close(fused.conf, torch.tensor([0.9, 0.7, 0.5]))
+    torch.testing.assert_close(fused.chosen_direction, torch.tensor([0, 1, 0]))
+
+
+def test_fuse_direction_outputs_requires_scores_from_both_decoders(alphanovo_model: AlphaNovo) -> None:
+    """Fusion fails loudly when one decoder carries no confidence scores."""
+    outputs = {
+        "n_to_c": InferenceOutput(prediction=torch.tensor([[11, 12]]), conf=None),
+        "c_to_n": InferenceOutput(prediction=torch.tensor([[21, 22]]), conf=torch.tensor([0.5])),
+    }
+
+    with pytest.raises(RuntimeError, match="requires predictions and confidence"):
+        alphanovo_model._fuse_direction_outputs(outputs)
+
+
+@pytest.mark.parametrize(
+    ("prediction_shape", "conf_shape"),
+    [((1, 2), (1, 1)), ((1, 1, 2), (1,))],
+)
+def test_fuse_direction_outputs_rejects_mismatched_ranks(
+    alphanovo_model: AlphaNovo,
+    prediction_shape: tuple[int, ...],
+    conf_shape: tuple[int, ...],
+) -> None:
+    """Fusion rejects prediction/confidence tensors from incompatible decode modes."""
+    mismatched = InferenceOutput(
+        prediction=torch.zeros(prediction_shape, dtype=torch.long),
+        conf=torch.zeros(conf_shape),
+    )
+    outputs = {"n_to_c": mismatched, "c_to_n": mismatched}
+
+    with pytest.raises(ValueError, match="Expected prediction/confidence shapes"):
+        alphanovo_model._fuse_direction_outputs(outputs)
+
+
+def test_bidirectional_inference_encodes_spectra_once(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Both decoders reuse a single spectrum-encoder result."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    with patch.object(alphanovo_model, "encode_inputs", wraps=alphanovo_model.encode_inputs) as encode_inputs:
+        alphanovo_model.inference_step(batch, prediction_method="greedy")
+
+    encode_inputs.assert_called_once()
+
+
+def test_reverse_greedy_inference_returns_canonical_tokens(tiny_model_kwargs: dict) -> None:
+    """C-to-N decoding is converted back to N-to-C at the inference boundary."""
+    model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n", "use_kv_cache": False}).eval()
+    alphabet = model.alphabet
+    token_a = alphabet.tok_to_idx["A"]
+    token_e = alphabet.tok_to_idx["E"]
+    token_p = alphabet.tok_to_idx["P"]
+    model_order = [token_p, token_e, token_a, alphabet.eos_idx]
+    canonical_gt = torch.tensor([[alphabet.cls_idx, token_a, token_e, token_p, alphabet.eos_idx]])
+    batch = {
+        "spectra": torch.zeros(1, 2, 2),
+        "precursors": torch.tensor([[300.0, 2.0, 151.0]]),
+        "gt_tokens": canonical_gt,
+        "spec_idx": torch.tensor([7]),
+    }
+    encoder_outputs = BaseModelOutput(last_hidden_state=torch.zeros(1, 3, model.dim_model))
+    encoder_mask = torch.zeros(1, 3, dtype=torch.bool)
+    encoder_mz = torch.zeros(1, 3)
+
+    def decoder_forward(input_ids, *_args, **_kwargs):
+        next_token = model_order[input_ids.shape[1] - 1]
+        logits = torch.full((1, input_ids.shape[1] + 1, alphabet.vocab_size), -20.0)
+        logits[:, -1, next_token] = 20.0
+        return ModelOutput(logits=logits)
+
+    with patch.object(model.decoder, "forward", side_effect=decoder_forward):
+        output = model._autoregressive_greedy_decode(
+            encoder_outputs,
+            encoder_mask,
+            batch,
+            encoder_mz=encoder_mz,
+            decode_direction=model.decode_direction,
+        )
+
+    assert output.prediction.tolist() == [[token_a, token_e, token_p, alphabet.eos_idx, alphabet.padding_idx]]
+    assert output.gt_tokens.tolist() == [[alphabet.cls_idx, token_a, token_e, token_p, alphabet.eos_idx]]
 
 
 def test_inference_step_with_generation(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Test inference_step with prediction_method='constrained'."""
+    """Constrained public inference returns merged candidates sorted by score."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
+    num_return_sequences = alphanovo_model.num_return_sequences
     output = alphanovo_model.inference_step(batch, prediction_method="constrained")
 
-    assert isinstance(output, InferenceOutput)
     assert output.logits is None
     assert output.prediction is not None
-    assert output.gen_config is not None
-    # Should have confidence scores for beam search
-    assert output.conf is not None
-    # Conf should be 2D: (batch_size, num_return_sequences)
-    assert output.conf.dim() == 2
-    assert output.conf.shape[0] == batch["spectra"].shape[0]
-    assert output.conf.shape[1] == alphanovo_model.generation_config.num_return_sequences
-    # Prediction should be 3D: (batch_size, num_return_sequences, seq_len)
     assert output.prediction.dim() == 3
-    assert output.prediction.shape[0] == batch["spectra"].shape[0]
-    assert output.prediction.shape[1] == alphanovo_model.generation_config.num_return_sequences
-    # Conf and prediction should have matching batch and sequence dimensions
-    assert output.conf.shape[0] == output.prediction.shape[0]
-    assert output.conf.shape[1] == output.prediction.shape[1]
-
-
-def test_inference_step_with_both(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
-) -> None:
-    """Test inference_step can run both greedy and constrained separately."""
-    batch = create_test_batch(batch_size=2, n_peaks=10)
-
-    # Test greedy
-    output_greedy = alphanovo_model.inference_step(batch, prediction_method="greedy")
-    assert output_greedy.logits is not None
-    assert output_greedy.prediction is not None
-
-    # Test constrained
-    output_constrained = alphanovo_model.inference_step(batch, prediction_method="constrained")
-    assert output_constrained.prediction is not None
-    assert output_constrained.gen_config is not None
+    assert output.prediction.shape[:2] == (batch["spectra"].shape[0], num_return_sequences)
+    assert output.gen_config is not None
+    assert output.conf is not None
+    assert output.conf.shape == (batch["spectra"].shape[0], num_return_sequences)
+    assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
 
 
 def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
@@ -471,41 +775,75 @@ def test_configure_optimizers(alphanovo_model: AlphaNovo):
     assert schedulers["scheduler"] is not None
 
 
-def test_on_validation_epoch_end(alphanovo_model: AlphaNovo):
-    """Test on_validation_epoch_end completes without raising."""
+@pytest.mark.parametrize("stage", ["validation", "test"])
+def test_eval_epoch_end_reports_directional_and_fused_metrics(alphanovo_model: AlphaNovo, stage: str) -> None:
+    """Epoch-end evaluation pairs each outputs list with its metrics dict and prefix."""
+    model = alphanovo_model
+    if stage == "validation":
+        prefix = "val"
+        direction_outputs, direction_metrics = model._val_direction_outputs, model.val_direction_metrics
+        fused_outputs, fused_metrics = model._val_outputs, model.val_metrics
+    else:
+        prefix = "test"
+        direction_outputs, direction_metrics = model._test_direction_outputs, model.test_direction_metrics
+        fused_outputs, fused_metrics = model._test_outputs, model.test_metrics
+
+    with patch.object(model, "_process_epoch_end") as process_epoch_end:
+        getattr(model, f"on_{stage}_epoch_end")()
+
+    expected = [
+        (direction_outputs["n_to_c"], direction_metrics["n_to_c"], f"{prefix}/n_to_c"),
+        (direction_outputs["c_to_n"], direction_metrics["c_to_n"], f"{prefix}/c_to_n"),
+        (fused_outputs, fused_metrics, prefix),
+    ]
+    actual = [call.args for call in process_epoch_end.call_args_list]
+    assert len(actual) == len(expected)
+    for (got_outputs, got_metrics, got_prefix), (want_outputs, want_metrics, want_prefix) in zip(
+        actual, expected, strict=True
+    ):
+        assert got_outputs is want_outputs
+        assert got_metrics is want_metrics
+        assert got_prefix == want_prefix
+
+
+def test_epoch_end_hooks(alphanovo_model: AlphaNovo):
+    """Test the validation, test and train epoch-end hooks complete without raising."""
     alphanovo_model.on_validation_epoch_end()
-
-
-def test_on_test_epoch_end(alphanovo_model: AlphaNovo):
-    """Test on_test_epoch_end completes without raising."""
     alphanovo_model.on_test_epoch_end()
-
-
-def test_on_train_epoch_end(alphanovo_model: AlphaNovo):
-    """Test on_train_epoch_end completes without raising."""
     alphanovo_model.on_train_epoch_end()
 
 
-def test_inference_step_spec_idx_preserved(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+@pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])
+def test_inference_step_preserves_batch_fields(
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+    prediction_method: str,
 ) -> None:
-    """Test that spec_idx is preserved in inference output."""
+    """Test that spec_idx and precursors are passed through to the inference output."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    output = alphanovo_model.inference_step(batch, prediction_method=prediction_method)
 
     assert output.spec_idx is not None
     assert torch.equal(output.spec_idx, batch["spec_idx"])
-
-
-def test_inference_step_precursors_preserved(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
-) -> None:
-    """Test that precursors are preserved in inference output."""
-    batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
-
     assert output.precursors is not None
     assert torch.equal(output.precursors, batch["precursors"])
+
+
+def test_inference_step_with_both(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Test back-to-back greedy and constrained calls on the same model instance."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    output_greedy = alphanovo_model.inference_step(batch, prediction_method="greedy")
+    assert output_greedy.logits is None
+    assert output_greedy.prediction is not None
+    assert output_greedy.prediction.dim() == 2
+
+    output_constrained = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    assert output_constrained.prediction is not None
+    assert output_constrained.prediction.dim() == 3
+    assert output_constrained.gen_config is not None
 
 
 def test_validation_step_logs_metrics(
@@ -526,43 +864,103 @@ def test_validation_step_logs_metrics(
 
     alphanovo_model.validation_step(batch, 0)
 
-    # Should log valid_loss
     log_names = [args[0] if args else kwargs.get("name") for args, kwargs in log_calls]
-    assert "val/valid_greedy_loss" in log_names
+    assert {
+        "val/valid_greedy_loss_n_to_c",
+        "val/valid_greedy_loss_c_to_n",
+        "val/valid_greedy_loss",
+    } <= set(log_names)
 
 
-def test_beam_search_confidence_scores_multiple_sequences(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+@pytest.mark.parametrize("num_return_sequences", [1, 3])
+def test_directional_beam_scores_and_fused_merged_candidates(
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+    num_return_sequences: int,
 ) -> None:
-    """Test that beam search with num_return_sequences > 1 returns 2D confidence matching predictions."""
-    # Set num_return_sequences > 1
-    alphanovo_model.generation_config.num_return_sequences = 3
+    """Decoders keep all beams and fusion returns the merged top candidates."""
+    alphanovo_model.num_return_sequences = num_return_sequences
+    alphanovo_model.generation_config.num_return_sequences = num_return_sequences
     alphanovo_model.generation_config.num_beams = 5
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    outputs = alphanovo_model._directional_inference_step(batch, prediction_method="constrained")
+    for output in outputs.values():
+        assert output.conf is not None
+        assert output.conf.shape == (2, num_return_sequences)
+        assert output.prediction.shape[:2] == output.conf.shape
+
+    fused = alphanovo_model._fuse_direction_outputs(outputs)
+    assert fused.conf.shape == (2, num_return_sequences)
+    assert fused.prediction.shape[:2] == (2, num_return_sequences)
+    assert torch.all(fused.conf[:, :-1] >= fused.conf[:, 1:])
+
+
+def test_beam_inference_draws_candidates_from_both_directions(
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    """num_return_sequences beyond n_beams is served from the merged two-direction pool."""
+    model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 3, "n_beams": 2})
+    model._trainer = mock_trainer
+    model.eval()
+    assert model.generation_config.num_return_sequences == 2
 
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    output = model.inference_step(batch, prediction_method="constrained")
 
     assert output.conf is not None
-    assert output.conf.dim() == 2
-    assert output.conf.shape == (2, 3)  # (batch_size, num_return_sequences)
-    assert output.prediction.shape[:2] == output.conf.shape  # Matching batch and sequence dimensions
+    assert output.conf.shape == (2, 3)
+    assert output.prediction.shape[:2] == (2, 3)
+    assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
 
 
-def test_beam_search_confidence_scores_single_sequence(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
-) -> None:
-    """Test that beam search with num_return_sequences = 1 returns 2D confidence (batch, 1)."""
-    # Set num_return_sequences = 1
-    alphanovo_model.generation_config.num_return_sequences = 1
-    alphanovo_model.generation_config.num_beams = 5
+def test_num_return_sequences_capped_at_twice_n_beams(tiny_model_kwargs: dict) -> None:
+    """Model construction rejects num_return_sequences beyond the fused candidate pool."""
+    with pytest.raises(ValueError, match="exceeds the fused candidate pool"):
+        AlphaNovo(**{**tiny_model_kwargs, "n_beams": 2, "num_return_sequences": 5})
 
-    batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
 
-    assert output.conf is not None
-    assert output.conf.dim() == 2
-    assert output.conf.shape == (2, 1)  # (batch_size, 1)
-    assert output.prediction.shape[:2] == output.conf.shape
+def test_fuse_direction_outputs_merges_and_sorts_pools(alphanovo_model: AlphaNovo) -> None:
+    """Fusion sorts the merged candidate pool per spectrum, preferring N-to-C on ties."""
+    assert alphanovo_model.num_return_sequences == 2
+    outputs = {
+        "n_to_c": InferenceOutput(
+            prediction=torch.tensor([[[11, 12], [13, 14]], [[21, 22], [23, 24]]]),
+            conf=torch.tensor([[0.9, 0.3], [0.4, 0.1]]),
+        ),
+        "c_to_n": InferenceOutput(
+            prediction=torch.tensor([[[41, 42, 43], [44, 45, 46]], [[51, 52, 53], [54, 55, 56]]]),
+            conf=torch.tensor([[0.8, 0.9], [0.6, 0.2]]),
+        ),
+    }
+
+    fused = alphanovo_model._fuse_direction_outputs(outputs)
+
+    pad = alphanovo_model.alphabet.padding_idx
+    expected = torch.tensor([[[11, 12, pad], [44, 45, 46]], [[51, 52, 53], [21, 22, pad]]])
+    torch.testing.assert_close(fused.prediction, expected)
+    torch.testing.assert_close(fused.conf, torch.tensor([[0.9, 0.9], [0.6, 0.4]]))
+    torch.testing.assert_close(fused.chosen_direction, torch.tensor([[0, 1], [1, 0]]))
+
+
+def test_fuse_direction_outputs_rejects_undersized_pool(alphanovo_model: AlphaNovo) -> None:
+    """Fusion fails loudly when the merged pool cannot serve num_return_sequences."""
+    alphanovo_model.num_return_sequences = 5
+    outputs = {
+        "n_to_c": InferenceOutput(
+            prediction=torch.zeros((1, 2, 3), dtype=torch.long),
+            conf=torch.zeros((1, 2)),
+        ),
+        "c_to_n": InferenceOutput(
+            prediction=torch.zeros((1, 2, 3), dtype=torch.long),
+            conf=torch.zeros((1, 2)),
+        ),
+    }
+
+    with pytest.raises(ValueError, match="exceeds the fused candidate pool"):
+        alphanovo_model._fuse_direction_outputs(outputs)
 
 
 def test_weight_initialization_with_init_std(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
@@ -592,15 +990,6 @@ def test_weight_initialization_with_init_std(tiny_model_kwargs: dict, mock_train
             assert torch.allclose(module.bias.data, torch.zeros_like(module.bias.data)), (
                 f"LayerNorm {name} bias should be zeros"
             )
-
-
-def test_weight_initialization_default_none(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
-    """Test that when init_std=None, PyTorch default initialization is used."""
-    model = AlphaNovo(**{**tiny_model_kwargs, "init_std": None})
-    model._trainer = mock_trainer
-
-    assert model is not None
-    assert model.init_std is None
 
 
 def test_configure_optimizers_with_polynomial_schedule(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:
@@ -828,6 +1217,8 @@ def adamw_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[
     model._trainer = mock_trainer
 
     checkpoint = {
+        "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+        "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [{"param_groups": [{"lr": 1e-3, "initial_lr": 1e-3}]}],
         "lr_schedulers": [{"base_lrs": [1e-3], "last_epoch": 5000}],
     }
@@ -847,6 +1238,8 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
     model._trainer = mock_trainer
 
     checkpoint = {
+        "alphanovo_decoder_directions": ("n_to_c", "c_to_n"),
+        "hyper_parameters": {"decode_direction": "n_to_c"},
         "optimizer_states": [
             {
                 "muon": {
@@ -862,6 +1255,60 @@ def muon_checkpoint(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> tuple[A
         "lr_schedulers": [{"base_lrs": [1e-3, 3e-4], "last_epoch": 5000}],
     }
     return model, checkpoint
+
+
+class TestJointDecoderCheckpoint:
+    """Tests for joint decoder registration and checkpoint identity."""
+
+    def test_both_decoders_are_registered_and_inference_direction_selects_one(self, tiny_model_kwargs):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
+
+        assert tuple(model.decoders) == ("n_to_c", "c_to_n")
+        assert model.hparams.decode_direction == "c_to_n"
+        assert model.decoder is model.decoders["c_to_n"]
+        assert model.decoders["n_to_c"].decode_direction == "n_to_c"
+        assert model.decoders["c_to_n"].decode_direction == "c_to_n"
+
+    def test_joint_architecture_is_saved_as_immutable_checkpoint_metadata(self, tiny_model_kwargs):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
+        checkpoint = {}
+
+        model.on_save_checkpoint(checkpoint)
+
+        assert checkpoint["alphanovo_decoder_directions"] == ("n_to_c", "c_to_n")
+
+    def test_single_decoder_checkpoint_is_rejected(self, tiny_model_kwargs):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "c_to_n"})
+
+        with pytest.raises(ValueError, match="not a joint bidirectional"):
+            model.validate_checkpoint_decoder_directions({})
+
+    def test_incomplete_joint_architecture_is_rejected(self, tiny_model_kwargs):
+        model = AlphaNovo(**tiny_model_kwargs)
+
+        with pytest.raises(ValueError, match="decoder architecture mismatch"):
+            model.validate_checkpoint_decoder_directions({"alphanovo_decoder_directions": ("n_to_c",)})
+
+    def test_load_from_checkpoint_allows_inference_direction_override(self, tiny_model_kwargs, tmp_path):
+        model = AlphaNovo(**{**tiny_model_kwargs, "decode_direction": "n_to_c"})
+        checkpoint = {
+            "state_dict": model.state_dict(),
+            "hyper_parameters": dict(model.hparams),
+            "pytorch-lightning_version": lightning_version,
+        }
+        model.on_save_checkpoint(checkpoint)
+        checkpoint_path = tmp_path / "forward.ckpt"
+        torch.save(checkpoint, checkpoint_path)
+
+        loaded = AlphaNovo.load_from_checkpoint(
+            checkpoint_path,
+            alphabet=model.alphabet,
+            decode_direction="c_to_n",
+            weights_only=False,
+        )
+
+        assert loaded.decode_direction == "c_to_n"
+        assert loaded.decoder is loaded.decoders["c_to_n"]
 
 
 class TestOnLoadCheckpointLROverride:

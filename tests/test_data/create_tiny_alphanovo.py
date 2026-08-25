@@ -200,8 +200,9 @@ def save_checkpoint_with_structure(
     for key, value in model.state_dict().items():
         if key.startswith("encoder."):
             checkpoint_key = "encoder._orig_mod." + key.removeprefix("encoder.")
-        elif key.startswith("decoder."):
-            checkpoint_key = "decoder._orig_mod." + key.removeprefix("decoder.")
+        elif key.startswith("decoders."):
+            module, direction, parameter = key.split(".", 2)
+            checkpoint_key = f"{module}.{direction}._orig_mod.{parameter}"
         else:
             checkpoint_key = key
         state_dict[checkpoint_key] = value
@@ -221,6 +222,7 @@ def save_checkpoint_with_structure(
             {"scaler": trainer.scaler.state_dict()} if hasattr(trainer, "scaler") and trainer.scaler is not None else {}
         ),
     }
+    model.on_save_checkpoint(checkpoint)
     checkpoint_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save(checkpoint, checkpoint_path)
 
@@ -253,7 +255,7 @@ def main(
     save_checkpoint_with_structure(model, trainer, output)
 
     checkpoint = torch.load(output, map_location="cpu", weights_only=False)
-    output_weight = checkpoint["state_dict"]["decoder._orig_mod.final.weight"]
+    output_weight = checkpoint["state_dict"]["decoders.n_to_c._orig_mod.final.weight"]
     if output_weight.shape[0] != model.alphabet.vocab_size:
         raise RuntimeError(
             f"Checkpoint output vocabulary is {output_weight.shape[0]}, expected {model.alphabet.vocab_size}."

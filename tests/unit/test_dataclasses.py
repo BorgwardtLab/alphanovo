@@ -3,13 +3,21 @@ import pytest
 import torch
 
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+
+
+def test_coordinate_system_contract_is_explicit():
+    with pytest.raises(ValueError, match="logits and logits_decode_direction"):
+        InferenceOutput(logits=torch.randn(1, 2, 3))
+    with pytest.raises(ValueError, match="logits and logits_decode_direction"):
+        InferenceOutput(logits_decode_direction="c_to_n")
 
 
 def test_to_cpu():
     """Test to_cpu method moves tensors to CPU."""
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100, requires_grad=True),
+        logits_decode_direction="c_to_n",
         conf=torch.randn(2),
         prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
@@ -24,6 +32,7 @@ def test_to_cpu():
     assert result.logits is not None
     assert result.logits.requires_grad is False
     assert result.logits.device.type == "cpu"
+    assert result.logits_decode_direction == "c_to_n"
     assert result.conf is not None
     assert result.conf.device.type == "cpu"
     assert result.isolation_windows is not None
@@ -60,6 +69,7 @@ def test_concat_single_output(alphabet):
     """Test concat with a single output."""
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100),
+        logits_decode_direction="n_to_c",
         conf=torch.randn(2),
         prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),
@@ -82,6 +92,7 @@ def test_concat_multiple_outputs(alphabet):
     for i in range(3):
         output = InferenceOutput(
             logits=torch.randn(2, 10, 100),
+            logits_decode_direction="n_to_c",
             conf=torch.randn(2),
             prediction=torch.randint(0, 100, (2, 1, 12 + i)),  # 3D tensor for constrained generation
             spec_idx=torch.arange(2) + i * 2,
@@ -140,8 +151,8 @@ def test_concat_mixed_conf_dims(alphabet):
 
 def test_concat_inconsistent_attributes(alphabet):
     """Test concat raises error when outputs have inconsistent attributes."""
-    output1 = InferenceOutput(logits=torch.randn(2, 10, 100), conf=torch.randn(2))
-    output2 = InferenceOutput(logits=torch.randn(2, 10, 100), conf=None)
+    output1 = InferenceOutput(logits=torch.randn(2, 10, 100), logits_decode_direction="n_to_c", conf=torch.randn(2))
+    output2 = InferenceOutput(logits=torch.randn(2, 10, 100), logits_decode_direction="n_to_c", conf=None)
 
     with pytest.raises(ValueError, match="Some outputs have 'conf' while others don't"):
         InferenceOutput.concat([output1, output2], alphabet)
@@ -156,10 +167,19 @@ def test_concat_different_gen_configs(alphabet):
         InferenceOutput.concat([output1, output2], alphabet)
 
 
+def test_concat_rejects_different_logits_coordinate_systems(alphabet):
+    output1 = InferenceOutput(logits=torch.randn(1, 2, 3), logits_decode_direction="n_to_c")
+    output2 = InferenceOutput(logits=torch.randn(1, 2, 3), logits_decode_direction="c_to_n")
+
+    with pytest.raises(ValueError, match="logits_decode_direction differs"):
+        InferenceOutput.concat([output1, output2], alphabet)
+
+
 def test_to_df_with_logits():
     """Test to_df converts InferenceOutput to DataFrame."""
     output = InferenceOutput(
         logits=torch.randn(2, 10, 100),
+        logits_decode_direction="n_to_c",
         conf=torch.randn(2),
         prediction=torch.randint(0, 100, (2, 10)),
         spec_idx=torch.arange(2),

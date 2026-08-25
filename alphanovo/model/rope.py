@@ -12,12 +12,12 @@ help read amino-acid-sized gaps between fragments, while the sum heads can detec
 complementary ion pairs whose masses add to the precursor mass.
 
 The optional multislope cross-attention geometry keeps the same mass-RoPE idea
-but assigns heads cyclically to four retrieval groups: N-terminal charge 1,
-N-terminal charge 2, C-terminal charge 1, and C-terminal charge 2. Query heads
-select the ion direction via ``+mass`` or ``-mass``; key heads select whether peak
-``m/z`` is interpreted as charge 1 or approximately doubled for charge 2. The
-fragment-retrieval auxiliary loss aggregates attention scores with the same group
-layout, so the geometry and retrieval labels stay aligned.
+but assigns heads cyclically to direct charge 1, direct charge 2, complementary
+charge 1, and complementary charge 2 groups. Query heads select the mass relation
+via ``+mass`` or ``-mass``; key heads select whether peak ``m/z`` is interpreted as
+charge 1 or approximately doubled for charge 2. The fragment-retrieval auxiliary
+loss maps these physical groups to biological N- and C-terminal rows according to
+the checkpoint's decoding direction.
 
 References
 ----------
@@ -35,6 +35,8 @@ import torch
 import torch.nn.functional as F  # noqa: N812
 from torch import Tensor, nn
 from transformers.cache_utils import DynamicCache, EncoderDecoderCache
+
+from alphanovo.tokenizers.direction import DecodeDirection, validate_decode_direction
 
 try:
     from flash_attn import flash_attn_varlen_func
@@ -271,8 +273,9 @@ def apply_rope_split_packed(
 def build_cross_attn_head_group_ids(n_head: int) -> Tensor:
     """Build balanced 4-way cross-attention head groups for multislope mode.
 
-    Groups follow the retrieval order ``[N1, N2, C1, C2]`` and repeat
-    cyclically across heads.
+    Physical groups follow ``[direct1, direct2, complement1, complement2]`` and
+    repeat cyclically across heads. For N-to-C decoding this also equals the
+    semantic retrieval order ``[N1, N2, C1, C2]``.
 
     Parameters
     ----------
@@ -297,6 +300,7 @@ def build_cross_attn_head_group_ids(n_head: int) -> Tensor:
 def build_retrieval_group_head_mask(
     n_head: int,
     geometry_mode: Literal["parity", "multislope"],
+    decode_direction: DecodeDirection = "n_to_c",
 ) -> Tensor:
     """Build retrieval head masks for ``[N1, N2, C1, C2]`` group scoring.
 
@@ -306,6 +310,9 @@ def build_retrieval_group_head_mask(
         Number of attention heads.
     geometry_mode : {"parity", "multislope"}
         Decoder cross-attention geometry mode.
+    decode_direction : DecodeDirection, optional
+        Direction that determines whether N- or C-terminal retrieval rows use
+        direct versus complementary mass geometry.
 
     Returns
     -------
@@ -313,16 +320,20 @@ def build_retrieval_group_head_mask(
         Boolean mask of shape ``(4, n_head)``. Row order is
         ``[N1, N2, C1, C2]``.
     """
+    decode_direction = validate_decode_direction(decode_direction)
     head_idx = torch.arange(n_head, dtype=torch.long)
     if geometry_mode == "parity":
-        even = (head_idx % 2) == 0
-        odd = ~even
-        return torch.stack((even, even, odd, odd), dim=0)
+        direct = (head_idx % 2) == 0
+        complement = ~direct
+        nterm = direct if decode_direction == "n_to_c" else complement
+        cterm = complement if decode_direction == "n_to_c" else direct
+        return torch.stack((nterm, nterm, cterm, cterm), dim=0)
     if geometry_mode != "multislope":
         raise ValueError(f"Unknown cross-attention geometry mode: {geometry_mode}")
 
     head_group_ids = build_cross_attn_head_group_ids(n_head)
-    return torch.stack([head_group_ids == group_idx for group_idx in range(4)], dim=0)
+    semantic_group_ids = (0, 1, 2, 3) if decode_direction == "n_to_c" else (2, 3, 0, 1)
+    return torch.stack([head_group_ids == group_idx for group_idx in semantic_group_ids], dim=0)
 
 
 def _validate_multislope_head_group_ids(q: Tensor, head_group_ids: Tensor) -> Tensor:
@@ -339,11 +350,12 @@ def _head_group_ids_are_cyclic(head_group_ids: Tensor) -> bool:
 def rotate_cross_q_multislope(q: Tensor, rope_q_pos: Tensor, rope_q_neg: Tensor) -> Tensor:
     """Rotate cyclic multislope cross-attention queries.
 
-    Heads are grouped cyclically in blocks of four ``[N1, N2, C1, C2]``; the first
-    two heads in each block rotate by ``+mass`` and the last two by ``-mass``. This
-    is the query branch of :func:`_apply_multislope_cross_attn_rope_cyclic`, factored
-    out so the KV-cache cross-attention increment shares the exact head layout used
-    when the keys were built.
+    Heads are grouped cyclically in blocks of four
+    ``[direct1, direct2, complement1, complement2]``; the first two heads in each
+    block rotate by ``+mass`` and the last two by ``-mass``. This is the query
+    branch of :func:`_apply_multislope_cross_attn_rope_cyclic`, factored out so
+    the KV-cache cross-attention increment shares the exact head layout used when
+    the keys were built.
 
     Parameters
     ----------
@@ -405,17 +417,14 @@ def apply_multislope_cross_attn_rope(  # noqa: PLR0913
 ) -> tuple[Tensor, Tensor]:
     """Apply cyclic multislope RoPE to cross-attention queries and keys.
 
-    Each group is a ``(query sign, key charge)`` pair, where the sign selects
-    the ion series direction (``+`` N-terminal, ``-`` C-terminal) and the charge
-    selects the key rotation: charge 1 rotates keys by ``mz``, charge 2 by
-    ``2*mz`` (a doubly-charged peak's neutral fragment mass is ``~2*mz``, which
-    matches the neutral cumulative mass the query is rotated by).
+    Each group is a ``(query sign, key charge)`` pair, where the sign selects a
+    direct (``+``) or complementary (``-``) relation to decoded cumulative mass
+    and the charge selects the key rotation: charge 1 rotates keys by ``mz``,
+    charge 2 by ``2*mz`` (a doubly-charged peak's neutral fragment mass is
+    ``~2*mz``, which matches the neutral cumulative mass the query is rotated by).
 
-    Group order is cyclic ``[N1, N2, C1, C2]`` across heads:
-    - ``N1`` uses ``(+, charge 1)``
-    - ``N2`` uses ``(+, charge 2)``
-    - ``C1`` uses ``(-, charge 1)``
-    - ``C2`` uses ``(-, charge 2)``
+    Physical group order is cyclic
+    ``[direct1, direct2, complement1, complement2]`` across heads.
 
     Parameters
     ----------
@@ -801,11 +810,13 @@ class RoPEDecoderLayer(nn.Module):
         activation: str,
         *,
         cross_attn_geometry_mode: Literal["parity", "multislope"] = "parity",
+        decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         super().__init__()
         self.n_head = n_head
         self.head_dim = dim_model // n_head
         self.cross_attn_geometry_mode = cross_attn_geometry_mode
+        self.decode_direction = validate_decode_direction(decode_direction)
 
         self.self_q = nn.Linear(dim_model, dim_model)
         self.self_k = nn.Linear(dim_model, dim_model)
@@ -833,7 +844,7 @@ class RoPEDecoderLayer(nn.Module):
         self.register_buffer("cross_attn_head_group_ids", head_group_ids, persistent=False)
         self.register_buffer(
             "retrieval_group_head_mask",
-            build_retrieval_group_head_mask(n_head, cross_attn_geometry_mode),
+            build_retrieval_group_head_mask(n_head, cross_attn_geometry_mode, self.decode_direction),
             persistent=False,
         )
 

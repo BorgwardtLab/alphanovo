@@ -24,9 +24,21 @@ from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metr
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
+from alphanovo.utils.data import canonicalize_predictions, flatten_lists
+from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
 from alphanovo.utils.progress import create_progress_bar
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+
+_INFERENCE_IGNORED_CHECKPOINT_PREFIXES = (
+    "peptide_encoder.",
+    "contrastive_loss.",
+    "spectrum_pooler.",
+    "peptide_pooler.",
+    "fragment_annotation_head.",
+    "composition_pooler.",
+    "encoder_composition_head.",
+    "decoder_composition_heads.",
+)
 
 
 class SetupMixin:
@@ -237,6 +249,7 @@ class TrainingMixin:
 
         model_params = {
             "dim_model": self.config.model.dim_model,
+            "decode_direction": self.config.model.decode_direction,
             "n_head": self.config.model.n_head,
             "dim_feedforward": self.config.model.dim_feedforward,
             "n_layers": self.config.model.n_layers,
@@ -279,6 +292,7 @@ class TrainingMixin:
             "use_kv_cache": self.config.model.use_kv_cache,
             "enable_peak_features": self.config.model.enable_peak_features,
             "cross_attn_geometry_mode": self.config.model.cross_attn_geometry_mode,
+            "gradient_cosine_interval": self.config.training.gradient_cosine_interval,
             "multi_objective_config": omegaconf.OmegaConf.to_container(
                 self.config.training.multi_objective, resolve=True
             ),
@@ -478,6 +492,7 @@ class TrainingMixin:
         check_point_path = self._get_latest_checkpoint(self.config.inference.model.checkpoint)
         logger.info(f"Loading model from {check_point_path}")
         checkpoint = torch.load(check_point_path, map_location="cpu", weights_only=False)
+        self.model.validate_checkpoint_decoder_directions(checkpoint, check_point_path)
 
         state_dict = checkpoint["state_dict"]
         if self._is_compiled_checkpoint(checkpoint):
@@ -488,9 +503,20 @@ class TrainingMixin:
         # This ensures PyTorch Lightning can properly place tensors on correct devices
         state_dict = {k: v.cpu() for k, v in state_dict.items()}
 
-        result = self.model.load_state_dict(state_dict)
-        logger.info(f"Missing keys: {result.missing_keys}")
-        logger.info(f"Unexpected keys: {result.unexpected_keys}")
+        result = self.model.load_state_dict(state_dict, strict=False)
+        if result.missing_keys:
+            raise RuntimeError(f"Checkpoint is missing required model weights: {result.missing_keys}")
+
+        unexpected_required = [
+            key for key in result.unexpected_keys if not key.startswith(_INFERENCE_IGNORED_CHECKPOINT_PREFIXES)
+        ]
+        if unexpected_required:
+            raise RuntimeError(f"Checkpoint contains unexpected model weights: {unexpected_required}")
+        if result.unexpected_keys:
+            logger.info(
+                "Skipped {} training-only auxiliary checkpoint tensors during inference.",
+                len(result.unexpected_keys),
+            )
 
 
 class InferenceMixin:
@@ -523,12 +549,17 @@ class InferenceMixin:
                 output.prediction = output.prediction.unsqueeze(1)
             if output.conf is not None and output.conf.dim() == 1:
                 output.conf = output.conf.unsqueeze(1)
+            if output.chosen_direction is not None and output.chosen_direction.dim() == 1:
+                output.chosen_direction = output.chosen_direction.unsqueeze(1)
 
             num_beams = output.prediction.shape[1]
             batch_size = output.prediction.shape[0]
 
             pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
             conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
+            chosen_direction_flat = (
+                output.chosen_direction.reshape(batch_size * num_beams) if output.chosen_direction is not None else None
+            )
             spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
             gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
             prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
@@ -546,6 +577,7 @@ class InferenceMixin:
                 gt_tokens=gt_flat,
                 precursors=prec_flat,
                 isolation_windows=isolation_windows_flat,
+                chosen_direction=chosen_direction_flat,
             )
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()

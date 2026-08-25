@@ -10,12 +10,14 @@ Tests verify:
 """
 
 import contextlib
+import os
 from pathlib import Path
 
 import lightning.pytorch as pl
 import pytest
 import torch
 from pyprojroot import here
+from transformers.utils.generic import ModelOutput
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.model.alphanovo import AlphaNovo
@@ -307,6 +309,85 @@ class TestSingleGPUCPUFallback:
         assert len(results) > 0
         assert "val/valid_greedy_loss" in results[0]
 
+    def test_joint_checkpoint_train_save_load_reverse_infer_round_trip(
+        self,
+        integration_alphabet: Alphabet,
+        test_data_path: Path,
+        tiny_alphanovo_config: dict,
+        tiny_datamodule_config: dict,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        model = create_tiny_model(
+            {**tiny_alphanovo_config, "decode_direction": "c_to_n", "use_kv_cache": False},
+            integration_alphabet,
+        )
+        datamodule = create_datamodule(
+            tiny_datamodule_config,
+            integration_alphabet,
+            test_data_path,
+        )
+        trainer = pl.Trainer(
+            accelerator="cpu",
+            max_epochs=1,
+            enable_checkpointing=False,
+            logger=False,
+            enable_model_summary=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            limit_train_batches=1,
+            limit_val_batches=0,
+            default_root_dir=str(tmp_path),
+        )
+        trainer.fit(model, datamodule=datamodule)
+        checkpoint_path = tmp_path / "joint.ckpt"
+        trainer.save_checkpoint(checkpoint_path)
+
+        loaded = AlphaNovo.load_from_checkpoint(
+            checkpoint_path,
+            alphabet=integration_alphabet,
+            weights_only=False,
+        ).eval()
+        batch = next(iter(datamodule.val_dataloader()))
+        expected_truth = batch["gt_tokens"]
+
+        token_a = integration_alphabet.tok_to_idx["A"]
+        token_e = integration_alphabet.tok_to_idx["E"]
+        token_p = integration_alphabet.tok_to_idx["P"]
+
+        def decoder_forward(token_order, selected_logit, other_logit):
+            def forward(input_ids, *_args, **_kwargs):
+                next_token = token_order[input_ids.shape[1] - 1]
+                logits = torch.full(
+                    (input_ids.shape[0], input_ids.shape[1] + 1, integration_alphabet.vocab_size),
+                    other_logit,
+                )
+                logits[:, -1, next_token] = selected_logit
+                return ModelOutput(logits=logits)
+
+            return forward
+
+        monkeypatch.setattr(
+            loaded.decoders["n_to_c"],
+            "forward",
+            decoder_forward([token_e, integration_alphabet.eos_idx], 0.1, 0.0),
+        )
+        monkeypatch.setattr(
+            loaded.decoders["c_to_n"],
+            "forward",
+            decoder_forward([token_p, token_e, token_a, integration_alphabet.eos_idx], 20.0, -20.0),
+        )
+        output = loaded.inference_step(batch, prediction_method="greedy")
+
+        expected_prediction = torch.full_like(output.prediction, integration_alphabet.padding_idx)
+        expected_prediction[:, :4] = torch.tensor(
+            [token_a, token_e, token_p, integration_alphabet.eos_idx],
+            dtype=expected_prediction.dtype,
+        )
+        assert loaded.decode_direction == "c_to_n"
+        assert torch.equal(output.prediction, expected_prediction)
+        assert torch.equal(output.gt_tokens, expected_truth)
+
 
 @pytest.fixture(autouse=True)
 def cleanup_distributed():
@@ -325,9 +406,18 @@ def cleanup_distributed():
         torch.cuda.empty_cache()
 
 
+# Lightning's DDP launcher starts rank 1 by re-executing this process's own argv
+# (`_SubprocessScriptLauncher` -> `[sys.executable, sys.argv[0]] + sys.argv[1:]`). Under
+# pytest that argv is the pytest command, so the child re-runs collection; under xdist it
+# would also carry `-n` and spawn a worker farm per rank-1 child.
+@pytest.mark.ddp
 @pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.device_count() < 2,
     reason="Requires at least 2 GPUs",
+)
+@pytest.mark.skipif(
+    os.environ.get("PYTEST_XDIST_WORKER") is not None,
+    reason="Lightning's DDP launcher re-executes the pytest argv; run in the serial lane (-n 0)",
 )
 class TestMultiGPUTraining:
     """Tests for multi-GPU training pipeline using DDP."""
@@ -431,6 +521,56 @@ class TestMultiGPUTraining:
         # Verify test returned results (only check on rank 0)
         if trainer.is_global_zero:
             assert len(results) > 0
+
+    def test_multi_gpu_gradient_cosine_diagnostic(
+        self,
+        integration_alphabet: Alphabet,
+        test_data_path: Path,
+        tiny_alphanovo_config: dict,
+        tiny_datamodule_config: dict,
+        tmp_path: Path,
+    ) -> None:
+        """Gradient-cosine diagnostic must survive real DDP and log a finite value.
+
+        This needs real hardware because none of its failure modes exist on CPU
+        with a mocked trainer:
+
+        - `_log_encoder_gradient_cosine` runs two extra
+          ``autograd.grad(retain_graph=True)`` traversals inside ``training_step``.
+          Under DDP the reducer attaches autograd hooks to the same graph, and a
+          premature traversal can trip "marking a variable ready twice"-style
+          errors that single-process runs never hit.
+        - The ``self.log(..., sync_dist=True)`` call is an NCCL collective: if any
+          rank skips it (e.g. the no-shared-gradient RuntimeError fires on one
+          rank only), the job deadlocks instead of failing — observable only with
+          a real process group and a timeout.
+        """
+        model = create_tiny_model(
+            {**tiny_alphanovo_config, "gradient_cosine_interval": 1},
+            integration_alphabet,
+        )
+        datamodule = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
+
+        trainer = pl.Trainer(
+            accelerator="gpu",
+            devices=2,
+            strategy="ddp",
+            max_epochs=1,
+            enable_checkpointing=False,
+            logger=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            limit_val_batches=0,
+            default_root_dir=str(tmp_path),
+        )
+
+        trainer.fit(model, datamodule=datamodule)
+
+        cosine = trainer.callback_metrics.get("train/encoder_gradient_cosine")
+        if trainer.is_global_zero:
+            assert cosine is not None, "gradient cosine was never logged despite interval=1"
+            assert torch.isfinite(cosine), f"logged gradient cosine is not finite: {cosine}"
+            assert -1.0 <= cosine.item() <= 1.0
 
 
 class TestEndToEndTraining:

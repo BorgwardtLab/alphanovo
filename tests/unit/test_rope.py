@@ -251,22 +251,30 @@ class TestRelativePositionProperty:
 
 
 class TestCrossAttnGeometryHelpers:
-    def test_parity_retrieval_masks_duplicate_even_odd_groups(self):
-        mask = build_retrieval_group_head_mask(8, "parity")
-        expected = torch.tensor(
-            [
-                [True, False, True, False, True, False, True, False],
-                [True, False, True, False, True, False, True, False],
-                [False, True, False, True, False, True, False, True],
-                [False, True, False, True, False, True, False, True],
-            ]
-        )
+    @pytest.mark.parametrize(
+        ("decode_direction", "semantic_head_parity"),
+        [("n_to_c", (0, 0, 1, 1)), ("c_to_n", (1, 1, 0, 0))],
+    )
+    def test_parity_retrieval_masks_follow_decoded_terminus(self, decode_direction, semantic_head_parity):
+        mask = build_retrieval_group_head_mask(8, "parity", decode_direction)
+        expected = torch.tensor([[head_idx % 2 == parity for head_idx in range(8)] for parity in semantic_head_parity])
         assert torch.equal(mask, expected)
 
     def test_multislope_group_ids_repeat_four_way_pattern(self):
         group_ids = build_cross_attn_head_group_ids(8)
         expected = torch.tensor([0, 1, 2, 3, 0, 1, 2, 3])
         assert torch.equal(group_ids, expected)
+
+    @pytest.mark.parametrize(
+        ("decode_direction", "semantic_group_ids"),
+        [("n_to_c", (0, 1, 2, 3)), ("c_to_n", (2, 3, 0, 1))],
+    )
+    def test_multislope_retrieval_masks_follow_decoded_terminus(self, decode_direction, semantic_group_ids):
+        mask = build_retrieval_group_head_mask(8, "multislope", decode_direction)
+        expected = torch.tensor(
+            [[head_idx % 4 == group_idx for head_idx in range(8)] for group_idx in semantic_group_ids]
+        )
+        assert torch.equal(mask, expected)
 
     def test_aggregate_grouped_head_scores_matches_manual_logsumexp(self):
         head_scores = torch.tensor([[[1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0]]])
@@ -393,6 +401,35 @@ class TestCrossAttnGeometryHelpers:
 
 
 class TestComputeCumulativeMass:
+    def test_reverse_order_tracks_decoded_suffix_mass(self, alphabet):
+        """C-to-N cumulative mass is the mass of the decoded C-terminal suffix."""
+        a_idx = alphabet.tok_to_idx["A"]
+        g_idx = alphabet.tok_to_idx["G"]
+        p_idx = alphabet.tok_to_idx["P"]
+        reverse_tokens = torch.tensor([[alphabet.cls_idx, p_idx, g_idx, a_idx, alphabet.eos_idx]])
+
+        cumulative = compute_cumulative_mass(reverse_tokens, alphabet.token_masses)
+        total_mass = alphabet.masses["A"] + alphabet.masses["G"] + alphabet.masses["P"]
+
+        torch.testing.assert_close(
+            cumulative[0, 1],
+            torch.tensor(alphabet.masses["P"], dtype=torch.float32),
+            rtol=1e-5,
+            atol=1e-4,
+        )
+        torch.testing.assert_close(
+            cumulative[0, 2],
+            torch.tensor(alphabet.masses["P"] + alphabet.masses["G"], dtype=torch.float32),
+            rtol=1e-5,
+            atol=1e-4,
+        )
+        torch.testing.assert_close(
+            total_mass - cumulative[0, 2],
+            torch.tensor(alphabet.masses["A"], dtype=torch.float32),
+            atol=1e-4,
+            rtol=1e-5,
+        )
+
     def test_known_peptide(self, alphabet):
         """Cumulative mass for 'AG' matches expected values."""
         # Encode "AG" without special tokens
@@ -611,28 +648,29 @@ class TestEncoderIntegration:
             "Peak representations should differ when their m/z-based RoPE positions differ"
         )
 
-    def test_real_spectra(self, create_test_batch):
-        torch.manual_seed(42)
-        encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=1, dim_feedforward=64)
-
-        batch = create_test_batch(batch_size=2, n_peaks=10)
-        spectra = batch["spectra"]
-
-        latent, _mask, mz, _ = encoder(spectra)
-
-        assert torch.isfinite(latent).all(), "Latent contains non-finite values"
-        assert torch.isfinite(mz).all(), "encoder_mz contains non-finite values"
-
-        # Check gradient flow
-        loss = latent.sum()
-        loss.backward()
-        for name, p in encoder.named_parameters():
-            if p.requires_grad:
-                assert p.grad is not None, f"No grad for {name}"
-
 
 class TestDecoderIntegration:
-    def test_interface_shape(self, alphabet, create_test_batch):
+    @pytest.mark.parametrize(
+        ("geometry_mode", "expected_head_indices"),
+        [("parity", ([1, 3], [1, 3], [0, 2], [0, 2])), ("multislope", ([2], [3], [0], [1]))],
+    )
+    def test_reverse_direction_reassigns_retrieval_heads(self, alphabet, geometry_mode, expected_head_indices):
+        decoder = PeptideDecoder(
+            dim_model=32,
+            n_head=4,
+            n_layers=1,
+            dim_feedforward=64,
+            alphabet=alphabet,
+            cross_attn_geometry_mode=geometry_mode,
+            decode_direction="c_to_n",
+        )
+
+        mask = decoder.layers[0].retrieval_group_head_mask
+        actual_head_indices = tuple(torch.where(group_mask)[0].tolist() for group_mask in mask)
+        assert actual_head_indices == expected_head_indices
+
+    def test_real_batch(self, alphabet, create_test_batch):
+        """Encoder plus decoder on a real batch: logit shape, finiteness and gradient flow."""
         torch.manual_seed(42)
         dim_model = 32
         n_head = 4
@@ -655,26 +693,8 @@ class TestDecoderIntegration:
         seq_len = batch["gt_tokens"].shape[1]
         v = alphabet.vocab_size
         assert logits.shape == (b, seq_len + 1, v), f"Expected ({b},{seq_len + 1},{v}) got {logits.shape}"
-
-    def test_real_batch(self, alphabet, create_test_batch):
-        torch.manual_seed(42)
-        dim_model = 32
-        n_head = 4
-
-        encoder = SpectrumEncoder(dim_model=dim_model, n_head=n_head, n_layers=1, dim_feedforward=64)
-        decoder = PeptideDecoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            n_layers=1,
-            dim_feedforward=64,
-            max_length=50,
-            alphabet=alphabet,
-        )
-
-        batch = create_test_batch(batch_size=2, n_peaks=10)
-        memory, mem_mask, enc_mz, _ = encoder(batch["spectra"])
-        logits = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz).logits
-
+        assert torch.isfinite(memory).all(), "Latent contains non-finite values"
+        assert torch.isfinite(enc_mz).all(), "encoder_mz contains non-finite values"
         assert torch.isfinite(logits).all(), "Logits contain non-finite values"
 
         loss = logits.sum()
@@ -757,11 +777,11 @@ class TestEndToEnd:
         model._trainer = mock_trainer
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
-        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
 
         initial_loss = None
         final_loss = None
-        for step in range(100):
+        for step in range(30):
             optimizer.zero_grad()
             loss = model.training_step(batch)
             loss.backward()

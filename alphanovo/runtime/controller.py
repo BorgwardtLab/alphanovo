@@ -382,9 +382,42 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         See Also
         --------
         predict : For making predictions on unannotated data without computing metrics.
+        prepare_inference, evaluate_prepared : For running many evaluation passes
+            without reloading the checkpoint each time.
+        """
+        self.prepare_inference()
+        return self.evaluate_prepared(peak_path, name=name)
+
+    def prepare_inference(self) -> None:
+        """Initialize the inference trainer and load model weights once.
+
+        Call this before repeated ``evaluate_prepared`` passes to amortize
+        checkpoint loading; ``evaluate`` and ``predict`` call it themselves.
         """
         self._initialize_inference_trainer()
         self.initialize_model(load_weights=True)
+
+    def evaluate_prepared(self, peak_path: Iterable[str | Path], name: str | None = None) -> Results | None:
+        """Run one evaluation pass with an already-prepared trainer and model.
+
+        Rebuilds the data module for ``peak_path`` and runs the same
+        predict-gather-metrics pipeline as ``evaluate``, but assumes
+        ``prepare_inference`` has already run so the checkpoint is not reloaded.
+
+        Parameters
+        ----------
+        peak_path : iterable of str or Path
+            The path with MS data files for predicting peptide sequences.
+        name : str, optional
+            Name for this evaluation run, used in the returned Results object.
+
+        Returns
+        -------
+        Results | None
+            Metrics (when ground truth is present and ``inference.compute_metrics``
+            is set), predictions, name, and runtime on rank 0; ``None`` on
+            non-rank-0 processes in distributed settings.
+        """
         self.initialize_data_module(test_paths=peak_path)
 
         self.datamodule.setup(stage="test")
@@ -398,16 +431,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         predictions_df = self._process_predictions(predictions)
 
+        metrics = None
         if "truth" in predictions_df.columns and self.config.inference.compute_metrics:
             metrics = self._compute_dataset_metrics(predictions_df)
-            return Results(
-                metrics=metrics,
-                predictions=predictions_df,
-                name=name,
-                runtime=timedelta(seconds=toc - tic),
-            )
         return Results(
-            metrics=None,
+            metrics=metrics,
             predictions=predictions_df,
             name=name,
             runtime=timedelta(seconds=toc - tic),
@@ -436,8 +464,7 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         --------
         evaluate : For evaluating model performance on annotated data with metrics.
         """
-        self._initialize_inference_trainer()
-        self.initialize_model(load_weights=True)
+        self.prepare_inference()
         self.initialize_data_module(test_paths=peak_path)
         self.datamodule.setup(stage="test")
         predictions = self.trainer.predict(self.model, self.datamodule)
@@ -447,6 +474,16 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         if predictions:
             predictions_df = self._process_predictions(predictions)
             predictions_df.to_csv(output, index=False)
+
+    def release_inference_data(self) -> None:
+        """Drop the current data module and rebuild the inference trainer.
+
+        Frees the previous pass's dataset before ``evaluate_prepared`` loads
+        the next one; the fresh trainer also drops the dataloader references
+        Lightning keeps after ``predict``. The loaded model is untouched.
+        """
+        self.datamodule = None
+        self._initialize_inference_trainer()
 
     def _initialize_training_trainer(self) -> None:
         """Resolve training-only schedule values and initialize the trainer."""

@@ -41,12 +41,9 @@ This pulls a Python 3.12 Singularity container, creates a venv at
 
 ## Running Tests
 
-```bash
-sbatch tests/test_mn5.sh
-```
-
-Requests 1 node with 2 GPUs for 1 hour. Logs go to
-`logs/mn5/test_<JOB_ID>.{out,err}`.
+Use `tests/test.sh` (the single portable entry point). It activates a venv rather than
+entering a container, so on MN5 run it inside the Singularity container with `VENV_DIR`
+pointing at the venv from the previous section. This combination is untested.
 
 ## Training
 

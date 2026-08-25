@@ -19,7 +19,7 @@ from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.io import seed_worker
-from alphanovo.utils.windows import validate_precursor_match_mode
+from alphanovo.utils.window_metadata import validate_precursor_match_mode
 
 DATASET_CLASSES = {
     "in_memory": InMemoryDataset,
@@ -63,6 +63,11 @@ class DeNovoDataModule(pl.LightningDataModule):
         Precursor matching mode (``'ppm'`` or ``'window'``). Isolation windows are
         loaded for the validation/test splits only when this is ``'window'``; the
         training split never loads them.
+
+    Notes
+    -----
+    Ground-truth peptide tokens are always collated in canonical N-to-C order.
+    Direction-specific training targets are constructed by the model.
     """
 
     def __init__(  # noqa: PLR0913 # Too many arguments
