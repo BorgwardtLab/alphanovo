@@ -813,17 +813,37 @@ def test_epoch_end_hooks(alphanovo_model: AlphaNovo):
     alphanovo_model.on_train_epoch_end()
 
 
+@pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])
 def test_inference_step_preserves_batch_fields(
-    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+    alphanovo_model: AlphaNovo,
+    create_test_batch: Callable[[int, int], BatchDict],
+    prediction_method: str,
 ) -> None:
     """Test that spec_idx and precursors are passed through to the inference output."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
-    output = alphanovo_model.inference_step(batch, prediction_method="greedy")
+    output = alphanovo_model.inference_step(batch, prediction_method=prediction_method)
 
     assert output.spec_idx is not None
     assert torch.equal(output.spec_idx, batch["spec_idx"])
     assert output.precursors is not None
     assert torch.equal(output.precursors, batch["precursors"])
+
+
+def test_inference_step_with_both(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Test back-to-back greedy and constrained calls on the same model instance."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    output_greedy = alphanovo_model.inference_step(batch, prediction_method="greedy")
+    assert output_greedy.logits is None
+    assert output_greedy.prediction is not None
+    assert output_greedy.prediction.dim() == 2
+
+    output_constrained = alphanovo_model.inference_step(batch, prediction_method="constrained")
+    assert output_constrained.prediction is not None
+    assert output_constrained.prediction.dim() == 3
+    assert output_constrained.gen_config is not None
 
 
 def test_validation_step_logs_metrics(

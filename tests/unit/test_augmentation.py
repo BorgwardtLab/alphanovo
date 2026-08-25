@@ -91,7 +91,7 @@ class TestPeakMask:
     def test_never_fewer_than_min_peaks(self, sample_spectrum):
         mzs, intensities = sample_spectrum
         transform = PeakMask(prob=0.99, min_peaks=5)
-        for _ in range(10):
+        for _ in range(50):
             out_mzs, _, _ = transform(mzs, intensities, {})
             assert len(out_mzs) >= 5
 
@@ -203,7 +203,7 @@ class TestMzJitter:
         transform = MzJitter(sigma_ppm=sigma_ppm)
 
         max_delta_ppm = 0.0
-        for _ in range(10):
+        for _ in range(100):
             out_mzs, _, _ = transform(mzs, intensities, {})
             delta_ppm = np.abs(out_mzs - mzs) / mzs * 1e6
             max_delta_ppm = max(max_delta_ppm, delta_ppm.max())

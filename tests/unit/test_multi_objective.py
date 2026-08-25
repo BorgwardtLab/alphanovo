@@ -309,9 +309,11 @@ class TestMultiObjectiveEnabled:
             logged[name] = value
 
         mo_model.log = capture_log
-        mo_model.training_step(batch)
+        loss = mo_model.training_step(batch)
         mo_model.log = original_log
 
+        assert loss.dim() == 0
+        assert loss.requires_grad
         assert "train/ce_loss" in logged
         assert "train/contrastive" in logged
         assert "train/fragment_ion" in logged
