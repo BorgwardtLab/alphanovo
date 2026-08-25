@@ -13,7 +13,7 @@ from alphanovo.model.mixins import DistributedEvalMixin
 from tests.unit.distributed_utils import run_spawn_workers
 
 
-def _body_variable_sizes(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+def _body_variable_sizes(rank: int, world_size: int, device: torch.device) -> dict[str, object]:
     """Gather tensors whose length differs per rank.
 
     This is where collectives can hang if sizes are inconsistent or padding is
@@ -30,26 +30,26 @@ def _body_variable_sizes(rank: int, world_size: int, device: torch.device) -> tu
 
     Returns
     -------
-    tuple[str, int]
-        Success token and the reporting rank.
+    dict
+        Collective results for the parent process to assert on.
     """
-    assert int(dist.get_world_size()) == world_size
-    assert int(dist.get_rank()) == rank
-
+    payload: dict[str, object] = {
+        "world_size": int(dist.get_world_size()),
+        "rank": int(dist.get_rank()),
+    }
     if rank == 0:
         local = torch.tensor([1.0, 2.0, 3.0], device=device)
     else:
         local = torch.tensor([4.0, 5.0], device=device)
 
     gathered, sizes = all_gather_variable_tensor(local, world_size=world_size, device=device)
-    assert sizes == [3, 2]
-    assert gathered.device == device
-    assert torch.equal(gathered, torch.tensor([1.0, 2.0, 3.0, 4.0, 5.0], device=device))
+    payload["sizes"] = sizes
+    payload["on_device"] = gathered.device == device
+    payload["gathered"] = gathered.cpu().tolist()
+    return payload
 
-    return ("ok", rank)
 
-
-def _body_rank_with_empty_tensor(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+def _body_rank_with_empty_tensor(rank: int, world_size: int, device: torch.device) -> dict[str, object]:
     """Gather when one rank contributes an empty tensor.
 
     Verifies that ``all_gather_variable_tensor`` handles ranks contributing size-0
@@ -66,8 +66,8 @@ def _body_rank_with_empty_tensor(rank: int, world_size: int, device: torch.devic
 
     Returns
     -------
-    tuple[str, int]
-        Success token and the reporting rank.
+    dict
+        Collective results for the parent process to assert on.
     """
     if rank == 0:
         local = torch.empty(0, device=device, dtype=torch.float32)
@@ -75,14 +75,14 @@ def _body_rank_with_empty_tensor(rank: int, world_size: int, device: torch.devic
         local = torch.tensor([4.0, 5.0], device=device)
 
     gathered, sizes = all_gather_variable_tensor(local, world_size=world_size, device=device)
-    assert sizes == [0, 2]
-    assert gathered.device == device
-    assert torch.equal(gathered, torch.tensor([4.0, 5.0], device=device))
+    return {
+        "sizes": sizes,
+        "on_device": gathered.device == device,
+        "gathered": gathered.cpu().tolist(),
+    }
 
-    return ("ok_empty", rank)
 
-
-def _body_collective_ordering(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+def _body_collective_ordering(rank: int, world_size: int, device: torch.device) -> dict[str, object]:
     """Check that all ranks execute the same collective sequence.
 
     This simulates the ``_process_epoch_end`` scenario where some ranks may have
@@ -101,8 +101,8 @@ def _body_collective_ordering(rank: int, world_size: int, device: torch.device) 
 
     Returns
     -------
-    tuple[str, int]
-        Success token and the reporting rank.
+    dict
+        Collective results for the parent process to assert on.
     """
     has_local_outputs = rank == 1
     if has_local_outputs:
@@ -112,19 +112,17 @@ def _body_collective_ordering(rank: int, world_size: int, device: torch.device) 
 
     gathered, sizes = all_gather_variable_tensor(local_spec_idx, world_size=world_size, device=device)
 
-    assert sizes == [0, 3], f"Expected sizes [0, 3], got {sizes}"
-    expected = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
-    assert torch.equal(gathered, expected), f"Gathered mismatch: {gathered} vs {expected}"
-
     metric_value = torch.tensor([1.0], device=device)
     dist.all_reduce(metric_value)
-    assert metric_value.item() == float(world_size)
-
     metric_value2 = torch.tensor([2.0], device=device)
     dist.all_reduce(metric_value2)
-    assert metric_value2.item() == float(world_size * 2)
 
-    return ("ok_ordering", rank)
+    return {
+        "sizes": sizes,
+        "gathered": gathered.cpu().tolist(),
+        "allreduce": metric_value.item(),
+        "allreduce2": metric_value2.item(),
+    }
 
 
 class _DummyDistributedEval(DistributedEvalMixin):
@@ -157,7 +155,7 @@ class _ToySumMetric(torchmetrics.Metric):
         return self.total / self.count.float()
 
 
-def _body_manual_metric_state_allreduce(rank: int, world_size: int, device: torch.device) -> tuple[str, int]:
+def _body_manual_metric_state_allreduce(rank: int, world_size: int, device: torch.device) -> dict[str, object]:
     """Aggregate TorchMetrics state manually through ``_sync_metric_states``.
 
     Simulates a scenario where some ranks (e.g. rank 1) have no data to update the
@@ -175,8 +173,8 @@ def _body_manual_metric_state_allreduce(rank: int, world_size: int, device: torc
 
     Returns
     -------
-    tuple[str, int]
-        Success token and the reporting rank.
+    dict
+        Collective results for the parent process to assert on.
     """
     dummy = _DummyDistributedEval()
     dummy.trainer = SimpleNamespace(world_size=world_size, global_rank=rank)
@@ -185,20 +183,18 @@ def _body_manual_metric_state_allreduce(rank: int, world_size: int, device: torc
     metric = _ToySumMetric().to(device)
     if rank == 0:
         metric.update(torch.tensor([1.0, 2.0], device=device))
-
     dummy._sync_metric_states(metric)
-    out = metric.compute()
-    assert torch.allclose(out, torch.tensor(1.5, device=device)), f"Unexpected aggregated value: {out}"
 
     metric_empty = _ToySumMetric().to(device)
     dummy._sync_metric_states(metric_empty)
-    out_empty = metric_empty.compute()
-    assert torch.allclose(out_empty, torch.tensor(0.0, device=device)), f"Unexpected empty value: {out_empty}"
 
-    return ("ok_manual_metric_allreduce", rank)
+    return {
+        "mean": metric.compute().item(),
+        "empty_mean": metric_empty.compute().item(),
+    }
 
 
-_MULTI_GPU_BODIES: dict[str, Callable[[int, int, torch.device], tuple[str, int]]] = {
+_MULTI_GPU_BODIES: dict[str, Callable[[int, int, torch.device], dict[str, object]]] = {
     "variable_sizes": _body_variable_sizes,
     "rank_with_empty_tensor": _body_rank_with_empty_tensor,
     "collective_ordering": _body_collective_ordering,
@@ -220,7 +216,7 @@ def _multi_gpu_worker(rank: int, world_size: int, init_method: str, queue) -> No
     queue : multiprocessing.Queue
         Queue used to send ``(rank, payloads)`` back to the parent process.
     """
-    payloads: dict[str, tuple[str, int] | str] = {}
+    payloads: dict[str, dict[str, object] | str] = {}
     try:
         torch.cuda.set_device(rank)
         device = torch.device(f"cuda:{rank}")
@@ -243,13 +239,17 @@ def _multi_gpu_worker(rank: int, world_size: int, init_method: str, queue) -> No
 
 
 @pytest.fixture(scope="module")
-def multi_gpu_results() -> dict[str, list[tuple[str, int]]]:
+def multi_gpu_results() -> dict[str, list[dict[str, object]]]:
     """Spawn one 2-rank NCCL group that runs every multi-GPU scenario and collect its payloads.
+
+    The workers only run the collectives and report their results; the value assertions
+    live in the dependent tests, so a wrong value fails one scenario's test instead of
+    all of them.
 
     Returns
     -------
-    dict[str, list[tuple[str, int]]]
-        Per-scenario sorted payloads, one entry per rank.
+    dict[str, list[dict[str, object]]]
+        Per-scenario payloads, ordered by rank.
     """
     if not dist.is_available() or not dist.is_nccl_available():
         pytest.skip("torch.distributed NCCL backend not available")
@@ -269,7 +269,7 @@ def multi_gpu_results() -> dict[str, list[tuple[str, int]]]:
     )
     for rank, payloads in ranks.items():
         assert "__error__" not in payloads, f"rank {rank} failed: {payloads['__error__']}"
-    return {name: sorted(payloads[name] for payloads in ranks.values()) for name in _MULTI_GPU_BODIES}
+    return {name: [ranks[rank][name] for rank in sorted(ranks)] for name in _MULTI_GPU_BODIES}
 
 
 class TestDistributedUtils:
@@ -339,7 +339,13 @@ class TestAllGatherVariableTensorMultiGPU:
         The shared fixture uses a short, explicit timeout so the test suite won't
         block forever if a collective deadlocks.
         """
-        assert multi_gpu_results["variable_sizes"] == [("ok", 0), ("ok", 1)]
+        results = multi_gpu_results["variable_sizes"]
+        assert [r["rank"] for r in results] == [0, 1]
+        for r in results:
+            assert r["world_size"] == 2
+            assert r["sizes"] == [3, 2]
+            assert r["on_device"]
+            assert r["gathered"] == [1.0, 2.0, 3.0, 4.0, 5.0]
 
     def test_multi_gpu_rank_can_have_empty_tensor(self, multi_gpu_results):
         """Regression test: variable-sized `all_gather` should not deadlock if a rank is empty.
@@ -348,7 +354,10 @@ class TestAllGatherVariableTensorMultiGPU:
         still participate in the collective operation without causing a deadlock
         or error on other ranks.
         """
-        assert multi_gpu_results["rank_with_empty_tensor"] == [("ok_empty", 0), ("ok_empty", 1)]
+        for r in multi_gpu_results["rank_with_empty_tensor"]:
+            assert r["sizes"] == [0, 2]
+            assert r["on_device"]
+            assert r["gathered"] == [4.0, 5.0]
 
     def test_multi_gpu_collective_ordering_with_empty_outputs(self, multi_gpu_results):
         """Regression test for NCCL collective ordering bug in `_process_epoch_end`.
@@ -365,7 +374,11 @@ class TestAllGatherVariableTensorMultiGPU:
         The fix ensures ALL ranks participate in ALLGATHER even when they have no
         local outputs, by passing an empty tensor to `_compute_ownership_mask`.
         """
-        assert multi_gpu_results["collective_ordering"] == [("ok_ordering", 0), ("ok_ordering", 1)]
+        for r in multi_gpu_results["collective_ordering"]:
+            assert r["sizes"] == [0, 3]
+            assert r["gathered"] == [100, 101, 102]
+            assert r["allreduce"] == 2.0
+            assert r["allreduce2"] == 4.0
 
     def test_multi_gpu_manual_metric_state_allreduce(self, multi_gpu_results):
         """Regression test: manual metric state aggregation does not hang and is correct.
@@ -375,7 +388,6 @@ class TestAllGatherVariableTensorMultiGPU:
         It verifies that even if a rank performs no updates, it still participates
         in the state synchronization so that the global metric value is correct.
         """
-        assert multi_gpu_results["manual_metric_state_allreduce"] == [
-            ("ok_manual_metric_allreduce", 0),
-            ("ok_manual_metric_allreduce", 1),
-        ]
+        for r in multi_gpu_results["manual_metric_state_allreduce"]:
+            assert r["mean"] == pytest.approx(1.5)
+            assert r["empty_mean"] == pytest.approx(0.0)
