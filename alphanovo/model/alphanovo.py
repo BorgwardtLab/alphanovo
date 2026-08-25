@@ -650,8 +650,7 @@ class AlphaNovo(
         precursors = batch["precursors"]
         canonical_tokens = batch["gt_tokens"]
         tokens_by_direction = {
-            "n_to_c": canonical_tokens,
-            "c_to_n": reverse_peptide_token_tensors(canonical_tokens, self.alphabet),
+            direction: self._tokens_for_direction(canonical_tokens, direction) for direction in DECODER_DIRECTIONS
         }
 
         context = self._get_context(batch)
@@ -943,7 +942,8 @@ class AlphaNovo(
         if checkpoint_directions is None:
             raise ValueError(
                 f"Checkpoint{checkpoint_source} has no {_CHECKPOINT_DECODER_DIRECTIONS_KEY!r} metadata and is not "
-                "a joint bidirectional AlphaNovo checkpoint."
+                "a joint bidirectional AlphaNovo checkpoint. Legacy single-decoder checkpoints cannot be "
+                "converted; train a new joint checkpoint."
             )
         checkpoint_directions = tuple(validate_decode_direction(direction) for direction in checkpoint_directions)
         if checkpoint_directions != DECODER_DIRECTIONS:
@@ -981,7 +981,8 @@ class AlphaNovo(
         ``override_checkpoint_lr``; when ``False`` (default), optimizer and
         scheduler state are left untouched.
         """
-        self.validate_checkpoint_decoder_directions(checkpoint)
+        checkpoint_path = self.trainer.ckpt_path if self._trainer is not None else None
+        self.validate_checkpoint_decoder_directions(checkpoint, checkpoint_path)
 
         if not self.override_checkpoint_lr:
             return

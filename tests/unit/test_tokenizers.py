@@ -807,6 +807,22 @@ class TestAlphabetPadToLength:
         assert torch.equal(truncated, logits[:, :4])
 
 
+class TestTerminalModificationTokenSets:
+    """Tests for the standalone terminal-modification token partition."""
+
+    def test_terminal_mod_sets_partition_standalone_from_anchored_mods(self, alphabet):
+        n_tokens = {alphabet.idx_to_tok[idx] for idx in alphabet.possible_n_term_mod_tokens.tolist()}
+        c_tokens = {alphabet.idx_to_tok[idx] for idx in alphabet.possible_c_term_mod_tokens.tolist()}
+
+        assert "[Acetyl@Any_N-term]" in n_tokens
+        assert "[Acetyl@Protein_N-term]" in n_tokens
+        assert "[Amidated@Any_C-term]" in c_tokens
+        assert "[Gln->pyro-Glu@Q^Any_N-term]" not in n_tokens
+        assert not n_tokens & c_tokens
+        assert all("_N-term" in token and "^" not in token for token in n_tokens)
+        assert all("_C-term" in token and "^" not in token for token in c_tokens)
+
+
 class TestDecodeDirection:
     """Tests for checkpoint-order targets and canonical output conversion."""
 

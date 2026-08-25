@@ -673,8 +673,8 @@ class FragmentAnnotationHead(nn.Module):
         """Reduce grouped bag-of-positives retrieval scores to a scalar loss."""
         positive_scores = group_scores.masked_fill(~positive_masks, float("-inf"))
         supervised_scores = supervised.unsqueeze(2)
-        safe_positive_scores = torch.where(supervised_scores, positive_scores, torch.zeros_like(positive_scores))
-        safe_group_scores = torch.where(supervised_scores, group_scores, torch.zeros_like(group_scores))
+        safe_positive_scores = torch.where(supervised_scores, positive_scores, 0.0)
+        safe_group_scores = torch.where(supervised_scores, group_scores, 0.0)
         pos_logsumexp = torch.logsumexp(safe_positive_scores, dim=2)
         denom_logsumexp = torch.logsumexp(safe_group_scores, dim=2)
         per_query_loss = denom_logsumexp - pos_logsumexp

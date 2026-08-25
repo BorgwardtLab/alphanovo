@@ -636,6 +636,37 @@ def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
     torch.testing.assert_close(fused.conf, torch.tensor([0.9, 0.7, 0.5]))
 
 
+def test_fuse_direction_outputs_requires_scores_from_both_arms(alphanovo_model: AlphaNovo) -> None:
+    """Fusion fails loudly when one decoder arm carries no confidence scores."""
+    outputs = {
+        "n_to_c": InferenceOutput(prediction=torch.tensor([[11, 12]]), conf=None),
+        "c_to_n": InferenceOutput(prediction=torch.tensor([[21, 22]]), conf=torch.tensor([0.5])),
+    }
+
+    with pytest.raises(RuntimeError, match="requires predictions and confidence"):
+        alphanovo_model._fuse_direction_outputs(outputs)
+
+
+@pytest.mark.parametrize(
+    ("prediction_shape", "conf_shape"),
+    [((1, 2), (1, 1)), ((1, 1, 2), (1,))],
+)
+def test_fuse_direction_outputs_rejects_mismatched_ranks(
+    alphanovo_model: AlphaNovo,
+    prediction_shape: tuple[int, ...],
+    conf_shape: tuple[int, ...],
+) -> None:
+    """Fusion rejects prediction/confidence tensors from incompatible decode modes."""
+    mismatched = InferenceOutput(
+        prediction=torch.zeros(prediction_shape, dtype=torch.long),
+        conf=torch.zeros(conf_shape),
+    )
+    outputs = {"n_to_c": mismatched, "c_to_n": mismatched}
+
+    with pytest.raises(ValueError, match="Expected prediction/confidence shapes"):
+        alphanovo_model._fuse_direction_outputs(outputs)
+
+
 def test_bidirectional_inference_encodes_spectra_once(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:

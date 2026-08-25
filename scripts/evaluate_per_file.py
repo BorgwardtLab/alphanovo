@@ -31,6 +31,7 @@ import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.distributed import gather_all_predictions
 from alphanovo.runtime.controller import ModelController
 from alphanovo.utils.data import Results
+from alphanovo.utils.logging import configure_logging
 
 app = typer.Typer(add_completion=False)
 
@@ -78,6 +79,8 @@ def main(
     overrides: Annotated[list[str] | None, typer.Option("--override", help="Extra Hydra overrides.")] = None,
 ) -> None:
     """Write one metrics row per evaluation unit in ``peak_dir``."""
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    configure_logging(output_csv.with_suffix(".log"))
     paths = discover_units(peak_dir)
 
     config = build_config(checkpoint, list(overrides or []))
@@ -98,7 +101,6 @@ def main(
     controller._initialize_inference_trainer()
     controller.initialize_model(load_weights=True)
 
-    output_csv.parent.mkdir(parents=True, exist_ok=True)
     if predictions_dir is not None:
         predictions_dir.mkdir(parents=True, exist_ok=True)
 
