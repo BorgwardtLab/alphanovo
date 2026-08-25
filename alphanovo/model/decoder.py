@@ -154,7 +154,7 @@ class PeptideDecoder(nn.Module):
         self.cross_attn_geometry_mode = cross_attn_geometry_mode
         self.decode_direction = validate_decode_direction(decode_direction)
         self.embed_scale = math.sqrt(dim_model) if scale_embeddings else 1.0
-        self.batch_converter = BatchConverter(self.alphabet, decode_direction=self.decode_direction)
+        self.batch_converter = BatchConverter(self.alphabet)
 
         self.pos_embedding = nn.Embedding(max_length + 2, dim_model)
 

@@ -128,7 +128,6 @@ class DeNovoDataModule(pl.LightningDataModule):
             include_rt=include_rt,
             include_context=context_path is not None,
             max_length=max_length,
-            decode_direction="n_to_c",
         )
         self.is_preprocessed = is_preprocessed
         self.min_sequence_coverage = min_sequence_coverage

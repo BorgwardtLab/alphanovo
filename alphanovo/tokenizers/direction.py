@@ -33,25 +33,6 @@ def validate_decode_direction(direction: str) -> DecodeDirection:
     return cast("DecodeDirection", direction)
 
 
-def order_token_ids(token_ids: list[int], direction: DecodeDirection) -> list[int]:
-    """Put biological token IDs into the order used by a checkpoint.
-
-    Parameters
-    ----------
-    token_ids : list[int]
-        Peptide tokens without CLS, EOS, or padding.
-    direction : DecodeDirection
-        Checkpoint decoding direction.
-
-    Returns
-    -------
-    list[int]
-        Tokens in checkpoint model order.
-    """
-    validate_decode_direction(direction)
-    return token_ids if direction == "n_to_c" else list(reversed(token_ids))
-
-
 def reverse_peptide_token_tensors(tokens: torch.Tensor, alphabet: Alphabet) -> torch.Tensor:
     """Reverse peptide tokens while preserving sequence-control positions.
 

@@ -4,7 +4,7 @@ import pytest
 import torch
 
 from alphanovo.constants import METAPTCM_MODIFICATIONS, SMILES_EQUIVALENCES
-from alphanovo.tokenizers import BatchConverter, reverse_peptide_token_tensors, to_canonical_token_order
+from alphanovo.tokenizers import reverse_peptide_token_tensors, to_canonical_token_order
 
 
 class TestAlphabetTokenMapping:
@@ -825,22 +825,6 @@ class TestTerminalModificationTokenSets:
 
 class TestDecodeDirection:
     """Tests for checkpoint-order targets and canonical output conversion."""
-
-    def test_reverse_batch_converter_reverses_only_biological_tokens(self, alphabet):
-        batch = {
-            "sequence": ["PEPTIDE"],
-            "mods": ["Acetyl@Any_N-term;Amidated@Any_C-term"],
-            "mod_sites": ["0;-1"],
-        }
-
-        _, forward = BatchConverter(alphabet, decode_direction="n_to_c")(batch)
-        _, reverse = BatchConverter(alphabet, decode_direction="c_to_n")(batch)
-
-        assert reverse[0, 0] == alphabet.cls_idx
-        assert reverse[0, -1] == alphabet.eos_idx
-        assert torch.equal(reverse[0, 1:-1], forward[0, 1:-1].flip(0))
-        assert reverse[0, 1] in alphabet.possible_c_term_mod_tokens
-        assert reverse[0, -2] in alphabet.possible_n_term_mod_tokens
 
     def test_reverse_tensor_preserves_cls_eos_and_padding(self, alphabet):
         token_a = alphabet.tok_to_idx["A"]

@@ -288,7 +288,6 @@ class TestModelInitialization:
 
         assert controller.model.decode_direction == "c_to_n"
         assert controller.model.decoder is controller.model.decoders["c_to_n"]
-        assert controller.datamodule.collate_fn.decode_direction == "n_to_c"
 
 
 class TestDataModuleInitialization:

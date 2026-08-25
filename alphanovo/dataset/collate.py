@@ -10,7 +10,7 @@ from torch.nn.utils.rnn import pad_sequence
 
 from alphanovo.dataset.fragments import FRAGMENT_PAD_VALUE, validate_fragment_annotation_fields
 from alphanovo.dataset.types import BatchDict
-from alphanovo.tokenizers import Alphabet, BatchConverter, DecodeDirection, validate_decode_direction
+from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.windows import (
     ISOLATION_WINDOW_COLUMNS,
     validate_isolation_window_completeness,
@@ -99,8 +99,6 @@ class Collator:
     max_length : int | None
         Maximum decoder target length. When set, gates target-length
         validation, raising when target tokens exceed ``max_length + 1``.
-    decode_direction : DecodeDirection
-        Biological token order used to construct checkpoint targets.
     """
 
     def __init__(
@@ -110,14 +108,12 @@ class Collator:
         include_rt: bool = False,
         include_context: bool = False,
         max_length: int | None = None,
-        decode_direction: DecodeDirection = "n_to_c",
     ) -> None:
         self.alphabet = alphabet
         self.include_rt = include_rt
         self.include_context = include_context
         self.max_length = max_length
-        self.decode_direction = validate_decode_direction(decode_direction)
-        self.batch_converter = BatchConverter(alphabet, decode_direction=self.decode_direction)
+        self.batch_converter = BatchConverter(alphabet)
 
     @staticmethod
     def _build_isolation_windows(batch: list[dict[str, Any]]) -> torch.Tensor | None:
