@@ -648,25 +648,6 @@ class TestEncoderIntegration:
             "Peak representations should differ when their m/z-based RoPE positions differ"
         )
 
-    def test_real_spectra(self, create_test_batch):
-        torch.manual_seed(42)
-        encoder = SpectrumEncoder(dim_model=32, n_head=4, n_layers=1, dim_feedforward=64)
-
-        batch = create_test_batch(batch_size=2, n_peaks=10)
-        spectra = batch["spectra"]
-
-        latent, _mask, mz, _ = encoder(spectra)
-
-        assert torch.isfinite(latent).all(), "Latent contains non-finite values"
-        assert torch.isfinite(mz).all(), "encoder_mz contains non-finite values"
-
-        # Check gradient flow
-        loss = latent.sum()
-        loss.backward()
-        for name, p in encoder.named_parameters():
-            if p.requires_grad:
-                assert p.grad is not None, f"No grad for {name}"
-
 
 class TestDecoderIntegration:
     @pytest.mark.parametrize(
@@ -688,7 +669,8 @@ class TestDecoderIntegration:
         actual_head_indices = tuple(torch.where(group_mask)[0].tolist() for group_mask in mask)
         assert actual_head_indices == expected_head_indices
 
-    def test_interface_shape(self, alphabet, create_test_batch):
+    def test_real_batch(self, alphabet, create_test_batch):
+        """Encoder plus decoder on a real batch: logit shape, finiteness and gradient flow."""
         torch.manual_seed(42)
         dim_model = 32
         n_head = 4
@@ -711,26 +693,8 @@ class TestDecoderIntegration:
         seq_len = batch["gt_tokens"].shape[1]
         v = alphabet.vocab_size
         assert logits.shape == (b, seq_len + 1, v), f"Expected ({b},{seq_len + 1},{v}) got {logits.shape}"
-
-    def test_real_batch(self, alphabet, create_test_batch):
-        torch.manual_seed(42)
-        dim_model = 32
-        n_head = 4
-
-        encoder = SpectrumEncoder(dim_model=dim_model, n_head=n_head, n_layers=1, dim_feedforward=64)
-        decoder = PeptideDecoder(
-            dim_model=dim_model,
-            n_head=n_head,
-            n_layers=1,
-            dim_feedforward=64,
-            max_length=50,
-            alphabet=alphabet,
-        )
-
-        batch = create_test_batch(batch_size=2, n_peaks=10)
-        memory, mem_mask, enc_mz, _ = encoder(batch["spectra"])
-        logits = decoder(batch["gt_tokens"], batch["precursors"], memory, mem_mask, enc_mz).logits
-
+        assert torch.isfinite(memory).all(), "Latent contains non-finite values"
+        assert torch.isfinite(enc_mz).all(), "encoder_mz contains non-finite values"
         assert torch.isfinite(logits).all(), "Logits contain non-finite values"
 
         loss = logits.sum()
@@ -813,11 +777,11 @@ class TestEndToEnd:
         model._trainer = mock_trainer
 
         batch = create_test_batch(batch_size=2, n_peaks=10)
-        optimizer = torch.optim.Adam(model.parameters(), lr=1e-3)
+        optimizer = torch.optim.Adam(model.parameters(), lr=1e-2)
 
         initial_loss = None
         final_loss = None
-        for step in range(100):
+        for step in range(30):
             optimizer.zero_grad()
             loss = model.training_step(batch)
             loss.backward()

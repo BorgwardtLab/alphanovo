@@ -14,7 +14,13 @@ import pytest
 
 
 def find_free_port() -> int:
-    """Return an available localhost TCP port for a process-group init method."""
+    """Return an available localhost TCP port for a process-group init method.
+
+    The port is released before the caller binds it, so another process can grab it
+    in between. The window is microseconds against a large ephemeral range, which is
+    an accepted risk; a collision surfaces as a rendezvous error or as
+    ``run_spawn_workers``'s timeout, never a silent hang.
+    """
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
         sock.bind(("127.0.0.1", 0))
         return int(sock.getsockname()[1])

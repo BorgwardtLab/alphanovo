@@ -1,8 +1,7 @@
 """Shared, stateless helpers used by dataset and loader classes.
 
 The functions here SHOULD NOT depend on lightning or class state - that way
-they stay reusable by preprocessing scripts or interactive notebooks. (They do
-pull in Torch transitively via the isolation-window validator.)
+they stay reusable by preprocessing scripts or interactive notebooks.
 """
 
 from collections.abc import Callable, Sequence
@@ -24,7 +23,7 @@ from rich.progress import (
 )
 
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 VALID_HDF_SUFFIXES = (".hdf", ".h5")
 

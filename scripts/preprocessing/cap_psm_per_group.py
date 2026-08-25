@@ -39,7 +39,7 @@ from tqdm import tqdm
 
 from alphanovo.utils.arrow_splits import passthrough_split_names
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.windows import (
+from alphanovo.utils.window_metadata import (
     validate_arrow_split_isolation_windows,
     validate_arrow_table_isolation_windows,
 )

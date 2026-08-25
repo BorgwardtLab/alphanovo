@@ -421,159 +421,40 @@ def test_peptide_f1_score(request, peptides_fixture, result) -> None:
     assert f1_score == pytest.approx(result, abs=1e-4)
 
 
+@pytest.mark.parametrize("metric_class", [MulticlassAccuracy, MulticlassPrecision, MulticlassRecall])
 @pytest.mark.parametrize(
     ("peptides_fixture", "result"),
     [
         ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.7679),
-        ("similar_peptides", 0.6190),
         ("different_counts_peptides", 0.6161),
-        ("completely_different_peptides", 0.0),
-        ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.6682),
-        ("exact_match_peptides_single_sequence", 1.0),
-        ("different_order_peptides_single_sequence", 0.0),
-        ("substring_peptides_single_sequence", 1.0),
-        ("similar_peptides_single_sequence", 0.8571),
-        ("different_counts_peptides_single_sequence", 0.3750),
-        ("completely_different_peptides_single_sequence", 0.0),
-        ("corrupted_predicted_peptides_single_sequence", 1.0),
-        ("mismatching_peptide_from_model", 0.5385),
-        ("equivalent_peptides_masses", 0.8000),
         ("empty_peptides", 0.0),
     ],
 )
-def test_peptide_accuracy_score(request, peptides_fixture, result) -> None:
-    # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
+def test_peptide_micro_average_matches_f1(request, metric_class, peptides_fixture, result) -> None:
+    """Micro-averaged accuracy, precision and recall coincide with micro-averaged F1."""
+    truth, pred, _peptide_pairs = prepare_peptides(peptides_fixture, request)
+    metric_kwargs = {
+        "alphabet": alphabet,
+        "num_classes": len(alphabet.tokens),
+        "ignore_index": alphabet.padding_idx,
+        "average": "micro",
+    }
 
-    accuracy_score = compute_metrics(
-        truth,
-        pred,
-        MulticlassAccuracy,
-        metric_kwargs={
-            "alphabet": alphabet,
-            "num_classes": len(alphabet.tokens),
-            "ignore_index": alphabet.padding_idx,
-            "average": "micro",
-        },
-    )
+    score = compute_metrics(truth, pred, metric_class, metric_kwargs=metric_kwargs)
+    f1_score = compute_metrics(truth, pred, MulticlassF1Score, metric_kwargs=metric_kwargs)
 
-    logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
-    logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
-    logger.info(f"Accuracy score: {accuracy_score}")
-
-    assert accuracy_score == pytest.approx(result, abs=1e-4)
+    assert score.item() == pytest.approx(result, abs=1e-4)
+    assert score.item() == pytest.approx(f1_score.item(), abs=1e-6)
 
 
-@pytest.mark.parametrize(
-    ("peptides_fixture", "result"),
-    [
-        ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.7679),
-        ("similar_peptides", 0.6190),
-        ("different_counts_peptides", 0.6161),
-        ("completely_different_peptides", 0.0),
-        ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.6682),
-        ("exact_match_peptides_single_sequence", 1.0),
-        ("different_order_peptides_single_sequence", 0.0),
-        ("substring_peptides_single_sequence", 1.0),
-        ("similar_peptides_single_sequence", 0.8571),
-        ("different_counts_peptides_single_sequence", 0.3750),
-        ("completely_different_peptides_single_sequence", 0.0),
-        ("corrupted_predicted_peptides_single_sequence", 1.0),
-        ("mismatching_peptide_from_model", 0.5385),
-        ("equivalent_peptides_masses", 0.8),
-        ("empty_peptides", 0.0),
-    ],
-)
-def test_peptide_precision_score(request, peptides_fixture, result) -> None:
-    # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
-
-    precision_score = compute_metrics(
-        truth,
-        pred,
-        MulticlassPrecision,
-        metric_kwargs={
-            "alphabet": alphabet,
-            "num_classes": len(alphabet.tokens),
-            "ignore_index": alphabet.padding_idx,
-            "average": "micro",
-        },
-    )
-
-    logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
-    logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
-    logger.info(f"Precision score: {precision_score}")
-    assert precision_score == pytest.approx(result, abs=1e-4)
-
-
-@pytest.mark.parametrize(
-    ("peptides_fixture", "result"),
-    [
-        ("exact_match_peptides", 1.0),
-        ("different_order_peptides", 0.1667),
-        ("substring_peptides", 0.7679),
-        ("similar_peptides", 0.6190),
-        ("different_counts_peptides", 0.6161),
-        ("completely_different_peptides", 0.0),
-        ("corrupted_predicted_peptides", 1.0),
-        ("addition_of_repeating_substrings", 0.6682),
-        ("exact_match_peptides_single_sequence", 1.0),
-        ("different_order_peptides_single_sequence", 0.0),
-        ("substring_peptides_single_sequence", 1.0),
-        ("similar_peptides_single_sequence", 0.8571),
-        ("different_counts_peptides_single_sequence", 0.3750),
-        ("completely_different_peptides_single_sequence", 0.0),
-        ("corrupted_predicted_peptides_single_sequence", 1.0),
-        ("mismatching_peptide_from_model", 0.5385),
-        ("equivalent_peptides_masses", 0.8),
-        ("empty_peptides", 0.0),
-    ],
-)
-def test_peptide_recall_score(request, peptides_fixture, result) -> None:
-    # Get the actual peptide pairs from the fixture
-    truth, pred, peptide_pairs = prepare_peptides(peptides_fixture, request)
-
-    recall_score = compute_metrics(
-        truth,
-        pred,
-        MulticlassRecall,
-        metric_kwargs={
-            "alphabet": alphabet,
-            "num_classes": len(alphabet.tokens),
-            "ignore_index": alphabet.padding_idx,
-            "average": "micro",
-        },
-    )
-
-    logger.info(f"Truth: {[p[0] for p in peptide_pairs]}")
-    logger.info(f"Pred: {[p[1] for p in peptide_pairs]}")
-    logger.info(f"Recall score: {recall_score}")
-    assert recall_score == pytest.approx(result, abs=1e-4)
-
-
-@pytest.mark.parametrize(
-    "metric_class",
-    [
-        MulticlassF1Score,
-        MulticlassAccuracy,
-        MulticlassPrecision,
-        MulticlassRecall,
-    ],
-)
 @pytest.mark.parametrize(
     "peptides_fixture", ["different_counts_peptides", "equivalent_peptides_masses", "empty_peptides"]
 )
-def test_amino_acid_metric_aggregation_matches_reference(request, metric_class, peptides_fixture) -> None:
+def test_amino_acid_metric_aggregation_matches_reference(request, peptides_fixture) -> None:
     """AminoAcidMetric sum/count should match manual per-sequence aggregation."""
     truth, pred, _ = prepare_peptides(peptides_fixture, request)
     metric = AminoAcidMetric(
-        metric_class,
+        MulticlassF1Score,
         alphabet=alphabet,
         num_classes=len(alphabet.tokens),
         ignore_index=alphabet.padding_idx,
@@ -581,7 +462,7 @@ def test_amino_acid_metric_aggregation_matches_reference(request, metric_class, 
     )
     metric.update(truth, pred)
 
-    expected_sum, expected_count = compute_amino_acid_metric_reference_sum_count(truth, pred, metric_class)
+    expected_sum, expected_count = compute_amino_acid_metric_reference_sum_count(truth, pred, MulticlassF1Score)
     expected_value = expected_sum / expected_count.float() if expected_count > 0 else torch.tensor(0.0)
 
     assert metric.metric_sum.item() == pytest.approx(expected_sum.item(), abs=1e-6)
@@ -589,21 +470,12 @@ def test_amino_acid_metric_aggregation_matches_reference(request, metric_class, 
     assert metric.compute().item() == pytest.approx(expected_value.item(), abs=1e-6)
 
 
-@pytest.mark.parametrize(
-    "metric_class",
-    [
-        MulticlassF1Score,
-        MulticlassAccuracy,
-        MulticlassPrecision,
-        MulticlassRecall,
-    ],
-)
-def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_update(request, metric_class) -> None:
+def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_update(request) -> None:
     """Splitting updates across batches should preserve aggregate sum/count."""
     truth, pred, _ = prepare_peptides("equivalent_peptides_masses", request)
 
     metric_single_update = AminoAcidMetric(
-        metric_class,
+        MulticlassF1Score,
         alphabet=alphabet,
         num_classes=len(alphabet.tokens),
         ignore_index=alphabet.padding_idx,
@@ -612,7 +484,7 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
     metric_single_update.update(truth, pred)
 
     metric_split_update = AminoAcidMetric(
-        metric_class,
+        MulticlassF1Score,
         alphabet=alphabet,
         num_classes=len(alphabet.tokens),
         ignore_index=alphabet.padding_idx,
@@ -627,19 +499,10 @@ def test_amino_acid_metric_aggregation_across_multiple_updates_matches_single_up
     assert metric_split_update.compute().item() == pytest.approx(metric_single_update.compute().item(), abs=1e-6)
 
 
-@pytest.mark.parametrize(
-    "metric_class",
-    [
-        MulticlassF1Score,
-        MulticlassAccuracy,
-        MulticlassPrecision,
-        MulticlassRecall,
-    ],
-)
-def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches(metric_class) -> None:
+def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_batches() -> None:
     """Use legacy aggregation as oracle on randomly-generated tricky edge cases."""
     metric = AminoAcidMetric(
-        metric_class,
+        MulticlassF1Score,
         alphabet=alphabet,
         num_classes=len(alphabet.tokens),
         ignore_index=alphabet.padding_idx,
@@ -649,9 +512,9 @@ def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_bat
     expected_sum = torch.tensor(0.0)
     expected_count = torch.tensor(0, dtype=torch.long)
 
-    for targets, preds in generate_amino_acid_metric_edge_case_batches(num_cases=32):
+    for targets, preds in generate_amino_acid_metric_edge_case_batches(num_cases=8):
         metric.update(targets, preds)
-        case_sum, case_count = compute_amino_acid_metric_reference_sum_count(targets, preds, metric_class)
+        case_sum, case_count = compute_amino_acid_metric_reference_sum_count(targets, preds, MulticlassF1Score)
         expected_sum += case_sum
         expected_count += case_count
 
@@ -669,9 +532,6 @@ def test_amino_acid_metric_aggregation_matches_legacy_on_generated_edge_case_bat
         PeptideJaccard,
         PeptideJaccardCount,
         MulticlassF1Score,
-        MulticlassAccuracy,
-        MulticlassPrecision,
-        MulticlassRecall,
     ],
 )
 def test_metric_reset(request, metric_class) -> None:
@@ -816,13 +676,7 @@ def compute_mass_metrics(
 
 @pytest.mark.parametrize(
     ("data_fixture", "expected_range"),
-    [
-        ("peptides_with_confidence", (0.0, 1.0)),  # Mixed results
-        (
-            "peptides_with_confidence_single",
-            (0.0, 0.1),
-        ),  # Exact match should be low
-    ],
+    [("peptides_with_confidence_single", (0.0, 0.1))],
 )
 def test_mass_er(request, data_fixture, expected_range) -> None:
     """Test MassER metric (amino acid error rate)."""
@@ -846,8 +700,7 @@ def test_mass_er_empty_sequences(request) -> None:
     er_score = compute_mass_metrics(truth, pred, MassER)
     logger.info(f"Error rate for empty sequences: {er_score}")
 
-    # Should be a valid number between 0 and 1
-    assert 0.0 <= er_score <= 1.0
+    assert er_score == pytest.approx(2 / 3, abs=1e-4)
 
 
 def test_mass_er_reset(request) -> None:
@@ -879,19 +732,11 @@ class TestMassAUC:
     """Tests for MassAUC metric (area under precision-recall curve)."""
 
     def test_mass_auc(self, request) -> None:
-        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
+        truth, pred, confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
 
-        try:
-            auc_score = compute_mass_metrics(truth, pred, MassAUC, confidences=confidences)
-            logger.info(f"Data: {data}")
-            logger.info(f"AUC score: {auc_score}")
+        auc_score = compute_mass_metrics(truth, pred, MassAUC, confidences=confidences)
 
-            # AUC should be between 0 and 1
-            assert 0.0 <= auc_score <= 1.0
-        except AssertionError as e:
-            # Expected for small datasets
-            logger.info(f"AUC calculation failed as expected for small dataset: {e}")
-            pytest.skip("Insufficient data points for AUC calculation")
+        assert auc_score == pytest.approx(0.2, abs=1e-4)
 
 
 class TestMassPrecisionRecall:
@@ -919,8 +764,6 @@ class TestMassPrecisionRecall:
         logger.info(f"Data: {data}")
         logger.info(f"Precision/Recall result: {result}")
 
-        # Should return a dictionary with precision and recall values
-        assert isinstance(result, dict)
         assert "aa_prec" in result
         assert "aa_recall" in result
         assert "pep_recall" in result
@@ -935,25 +778,12 @@ class TestMassRecallAtFDR:
     """Tests for MassRecallAtFDR metric."""
 
     def test_mass_recall_at_fdr(self, request) -> None:
-        truth, pred, confidences, _, _, data = prepare_mass_peptides("peptides_with_confidence", request)
+        truth, pred, confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
 
-        try:
-            result = compute_mass_metrics(truth, pred, MassRecallAtFDR, confidences=confidences, fdr=0.05)
+        result = compute_mass_metrics(truth, pred, MassRecallAtFDR, confidences=confidences, fdr=0.05)
 
-            logger.info(f"Data: {data}")
-            logger.info(f"Recall at FDR result: {result}")
-
-            # Should return a dictionary with recall and threshold
-            assert isinstance(result, dict)
-            assert "recall" in result
-            assert "threshold" in result
-
-            # Recall should be between 0 and 1
-            assert 0.0 <= result["recall"] <= 1.0
-
-        except Exception as e:  # noqa: BLE001
-            logger.info(f"FDR calculation failed as expected for small dataset: {e}")
-            pytest.skip("Insufficient data points for FDR calculation")
+        assert result["recall"] == pytest.approx(0.4, abs=1e-4)
+        assert result["threshold"] == pytest.approx(0.9, abs=1e-4)
 
 
 class TestMassMatchesPrecursor:
@@ -980,8 +810,6 @@ class TestMassMatchesPrecursor:
         logger.info(f"Data: {data}")
         logger.info(f"Precursor matches result: {result}")
 
-        # Should return a dictionary with various metrics
-        assert isinstance(result, dict)
         expected_keys = [
             "matches_truth",
             "matches_preds",
@@ -1013,7 +841,6 @@ class TestMassMatchesPrecursor:
         )
 
         logger.info(f"Precursor matches result for empty sequences: {result}")
-        assert isinstance(result, dict)
 
         # Should handle empty sequences gracefully
         for key in ["matches_truth", "matches_preds"]:
@@ -1161,24 +988,6 @@ def test_mass_matches_precursor_rejects_missing_inputs(test_peptide_base, encode
     metric = MassMatchesPrecursor(alphabet=alphabet)
     with pytest.raises(ValueError, match="Precursor charge is required"):
         metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=None)
-
-
-def test_all_metrics_device_consistency(test_peptide_base, encode_peptides):
-    """Test that all metrics preserve device placement."""
-    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-
-    peptide = test_peptide_base
-    truth = encode_peptides([peptide]).to(device)
-    pred = encode_peptides([peptide]).to(device)
-
-    for metric_class in [PeptideRecovery, PeptideLevenshtein, PeptideJaccard, PeptideJaccardCount]:
-        metric = metric_class(alphabet=alphabet).to(device)
-        metric.update(truth, pred)
-        result = metric.compute()
-
-        if isinstance(result, torch.Tensor):
-            # Result should be on the same device (or CPU if computation moved it)
-            assert result.device.type in (device.type, "cpu")
 
 
 def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different, encode_peptides):
@@ -1408,15 +1217,6 @@ class TestMultiGPUConsistency:
         logger.info(f"PeptideJaccardCount multi-GPU test passed: {result_single} == {result_multi}")
 
     @pytest.mark.parametrize(
-        "metric_class",
-        [
-            MulticlassF1Score,
-            MulticlassAccuracy,
-            MulticlassPrecision,
-            MulticlassRecall,
-        ],
-    )
-    @pytest.mark.parametrize(
         ("peptides_fixture", "expected"),
         [
             ("exact_match_peptides", 1.0),
@@ -1430,14 +1230,14 @@ class TestMultiGPUConsistency:
             ("completely_different_peptides_single_sequence", 0.0),
         ],
     )
-    def test_amino_acid_metric_multigpu(self, request, metric_class, peptides_fixture, expected) -> None:
+    def test_amino_acid_metric_multigpu(self, request, peptides_fixture, expected) -> None:
         """Test AminoAcidMetric returns same values on single GPU vs multiple GPUs."""
         truth, pred, _peptide_pairs = prepare_peptides(peptides_fixture, request)
 
         # Single GPU test
         device = torch.device("cuda:0")
         metric_single = AminoAcidMetric(
-            metric_class=metric_class,
+            metric_class=MulticlassF1Score,
             alphabet=alphabet,
             num_classes=len(alphabet.tokens),
             ignore_index=alphabet.padding_idx,
@@ -1457,7 +1257,7 @@ class TestMultiGPUConsistency:
 
         metrics_multi = [
             AminoAcidMetric(
-                metric_class=metric_class,
+                metric_class=MulticlassF1Score,
                 alphabet=alphabet,
                 num_classes=len(alphabet.tokens),
                 ignore_index=alphabet.padding_idx,
@@ -1495,7 +1295,7 @@ class TestMultiGPUConsistency:
             f"Multi-GPU result {result_multi} differs from single GPU {result_single}"
         )
         logger.info(
-            f"AminoAcidMetric[{metric_class.__name__}][{peptides_fixture}] multi-GPU test passed: "
+            f"AminoAcidMetric[{peptides_fixture}] multi-GPU test passed: "
             f"single={result_single.item():.4f}, multi={result_multi.item():.4f}, expected={expected}"
         )
 

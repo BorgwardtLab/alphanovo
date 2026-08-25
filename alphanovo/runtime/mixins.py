@@ -24,9 +24,10 @@ from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metr
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import _tensor_to_list, canonicalize_predictions, coerce_token_sequences, flatten_lists
+from alphanovo.utils.data import canonicalize_predictions, flatten_lists
+from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
 from alphanovo.utils.progress import create_progress_bar
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
 
 _INFERENCE_IGNORED_CHECKPOINT_PREFIXES = (
     "peptide_encoder.",

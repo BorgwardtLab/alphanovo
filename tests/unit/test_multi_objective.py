@@ -190,24 +190,8 @@ class TestMultiObjectiveDisabled:
         assert not model._multi_objective_enabled
         assert not hasattr(model, "peptide_encoder")
 
-    def test_training_step_returns_ce_loss(self, tiny_model_kwargs, mock_trainer, create_test_batch):
-        model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": None})
-        model._trainer = mock_trainer
-        batch = create_test_batch(batch_size=2)
-        loss = model.training_step(batch)
-        assert loss.dim() == 0
-        assert loss.requires_grad
-
 
 class TestMultiObjectiveEnabled:
-    def test_modules_created(self, mo_model):
-        assert mo_model._multi_objective_enabled
-        assert hasattr(mo_model, "peptide_encoder")
-        assert hasattr(mo_model, "contrastive_loss")
-        assert hasattr(mo_model, "fragment_annotation_head")
-        assert not hasattr(mo_model, "spectrum_pooler")
-        assert not hasattr(mo_model, "peptide_pooler")
-
     def test_peptide_encoder_embedding_tied_to_canonical_decoder(self, mo_model):
         assert mo_model.peptide_encoder.vocab_embedding is mo_model.decoders["n_to_c"].aa_encoder
 
@@ -316,12 +300,6 @@ class TestMultiObjectiveEnabled:
         assert reverse_targets[0, 2, token_a] == 1
         assert reverse_targets[0, 2, token_c] == 0
 
-    def test_training_step_scalar_with_grad(self, mo_model, create_annotated_test_batch):
-        batch = create_annotated_test_batch(batch_size=2)
-        loss = mo_model.training_step(batch)
-        assert loss.dim() == 0
-        assert loss.requires_grad
-
     def test_individual_losses_logged(self, mo_model, create_annotated_test_batch):
         batch = create_annotated_test_batch(batch_size=2)
         logged = {}
@@ -331,9 +309,11 @@ class TestMultiObjectiveEnabled:
             logged[name] = value
 
         mo_model.log = capture_log
-        mo_model.training_step(batch)
+        loss = mo_model.training_step(batch)
         mo_model.log = original_log
 
+        assert loss.dim() == 0
+        assert loss.requires_grad
         assert "train/ce_loss" in logged
         assert "train/contrastive" in logged
         assert "train/fragment_ion" in logged

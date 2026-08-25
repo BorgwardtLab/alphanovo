@@ -19,7 +19,7 @@ from alphanovo.model.constraints import (
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.rope import compute_cumulative_mass
 from alphanovo.tokenizers import DecodeDirection, to_canonical_token_order, validate_decode_direction
-from alphanovo.utils.windows import (
+from alphanovo.utils.window_scoring import (
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_tensor,
 )

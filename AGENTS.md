@@ -87,6 +87,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
 - Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
 - Do not use section-separator comments such as `# ------- section -------`.
+- Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
@@ -129,15 +130,16 @@ def my_function(x: torch.Tensor) -> torch.Tensor:
     return x * 2
 ```
 
-Docstring examples are automatically tested when running `pytest`. The test suite uses both `xdoctest` and Python's built-in `doctest` to verify examples.
+Docstring examples are automatically tested when running `pytest` via `xdoctest` (which replaces the built-in `doctest` plugin).
 
 ## Testing
 
 Use the pytest-based test suite. Prefer focused pytest runs while iterating, then run broader checks before finishing changes that affect imports, CLIs, data contracts, or training behavior.
 
 ```bash
-uv run pytest <tests-or-files>
-uv run pytest
+uv run pytest <tests-or-files>   # focused; single-process, so it starts fast
+make test                        # quick CPU-only lane over the whole suite
+make test-cluster                # GPU and distributed lanes on SLURM
 ```
 
 Testing guidelines:
@@ -157,11 +159,12 @@ Testing guidelines:
 
 When adding or debugging distributed logic such as DDP, NCCL collectives, or `sync_dist=True` logging, prefer tests that run on real GPUs and skip automatically when the required hardware/backends are not available.
 
-- How to run on the cluster: submit `tests/test.sh`; it requests 2 GPUs and runs `pytest`.
+- How to run on the cluster: `make test-cluster SITE=hyde|dais|raven`, which supplies that site's partition and gres (presets derived from `config/hydra/launcher/`). `tests/test.sh` itself names no partition, account or QoS; `SBATCH_ARGS="..."` passes raw flags for a site with no preset, and an unrecognised `SITE` fails rather than quietly submitting to the default partition.
+- The GPU request is a default, not a requirement: the tests gate on device count, so a smaller allocation runs a narrower subset. On `raven`, the two GPUs the NCCL tests need require the exclusive `gpu` partition (a whole billed node); use `SBATCH_ARGS="--partition=gpu1 --gres=gpu:a100:1"` for a cheaper single-GPU run.
 - How tests should behave on non-GPU machines/CI: use `pytest.mark.skipif(...)` to skip when:
   - `torch.cuda.is_available()` is false, or `torch.cuda.device_count() < 2`
   - `torch.distributed` is unavailable, or `torch.distributed.is_nccl_available()` is false
-- `tests/test.sh` exports `DDP_TIMEOUT_SECONDS=300` to fail fast on distributed deadlocks/timeouts during hardware runs.
+- `tests/test.sh` exports `DDP_TIMEOUT_SECONDS` so hardware runs fail fast on distributed deadlocks instead of hanging until the SLURM wall clock; the distributed tests read it to set the process-group timeout.
 
 ## Metrics and multi-GPU support
 

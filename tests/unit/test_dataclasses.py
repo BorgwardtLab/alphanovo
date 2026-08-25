@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from alphanovo.model.outputs import InferenceOutput
-from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
+from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 
 def test_coordinate_system_contract_is_explicit():

@@ -11,7 +11,7 @@ from loguru import logger
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.spectra_utils import load_speclibs
 from alphanovo.utils.logging import configure_logging
-from alphanovo.utils.windows import (
+from alphanovo.utils.window_metadata import (
     ISOLATION_WINDOW_COLUMNS,
     validate_hdf_file_isolation_windows,
     validate_isolation_window_metadata,

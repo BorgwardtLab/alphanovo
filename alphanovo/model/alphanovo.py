@@ -35,7 +35,7 @@ from alphanovo.tokenizers import (
     DecodeDirection,
     validate_decode_direction,
 )
-from alphanovo.utils.windows import PrecursorMatchMode, validate_precursor_match_mode
+from alphanovo.utils.window_metadata import PrecursorMatchMode, validate_precursor_match_mode
 
 
 class AlphaNovo(
