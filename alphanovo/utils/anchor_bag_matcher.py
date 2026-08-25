@@ -40,7 +40,7 @@ MIN_ANCHOR_LENGTH = 4
 MIN_SPACED_ANCHOR_LENGTH = 3
 
 SEPARATOR = "|"
-FIND_ANY_CHUNK = 1 << 16
+VERIFY_CHUNK_SIZE = 1 << 16
 
 
 type ExpansionType = Literal["original", "bag_collapsed", "anchor_expanded"]
@@ -669,18 +669,16 @@ def match_pattern(
     if starts.size == 0:
         return []
 
-    if find_any:
-        first = np.empty(0, dtype=np.int64)
-        for lo in range(0, starts.size, FIND_ANY_CHUNK):
-            survivors = _verify(prepared, starts[lo : lo + FIND_ANY_CHUNK], flat.buffer)
-            if survivors.size:
-                first = survivors[:1]
+    survivors: list[np.ndarray] = []
+    for lo in range(0, starts.size, VERIFY_CHUNK_SIZE):
+        chunk = _verify(prepared, starts[lo : lo + VERIFY_CHUNK_SIZE], flat.buffer)
+        if chunk.size:
+            survivors.append(chunk[:1] if find_any else chunk)
+            if find_any:
                 break
-        starts = first
-    else:
-        starts = _verify(prepared, starts, flat.buffer)
-    if starts.size == 0:
+    if not survivors:
         return []
+    starts = np.concatenate(survivors)
 
     protein_index = np.searchsorted(flat.protein_starts, starts, side="right") - 1
     return [
