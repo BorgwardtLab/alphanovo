@@ -36,6 +36,10 @@ speclib:
   mode: hla
   hla_threshold: 0.9
   binding_model: null
+  # Parquet of precomputed reference binders, reusable across runs sharing a reference
+  # FASTA and binding threshold. Skips the reference binding-prediction pass, which
+  # dominates speclib runtime.
+  ref_binders: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/speclib_cache/ref_binders_hla0.9_len8-14.parquet
   min_len: 8
   max_len: 14
   charge_min: 1

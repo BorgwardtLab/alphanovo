@@ -464,6 +464,8 @@ def _static_inputs(
         static_paths.append(("reference FASTA", Path(config.paths.reference_fasta)))
     if DiaSearchStep.SPECLIB in steps and config.speclib.binding_model is not None:
         static_paths.append(("binding model", Path(config.speclib.binding_model)))
+    if DiaSearchStep.SPECLIB in steps and config.speclib.ref_binders is not None:
+        static_paths.append(("reference binders", Path(config.speclib.ref_binders)))
     raw_files: list[Path] = []
     if DiaSearchStep.SEARCH in steps:
         if config.speclib.mode == SpecLibMode.TRYPTIC:
@@ -612,6 +614,8 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     ]
     if config.speclib.binding_model is not None:
         command.extend(("--binding-model", str(config.speclib.binding_model)))
+    if config.speclib.ref_binders is not None:
+        command.extend(("--ref-binders", str(config.speclib.ref_binders)))
     environment = {key: value for key, value in os.environ.items() if key != "VIRTUAL_ENV"}
     subprocess.run(command, cwd=repository_root, check=True, env=environment)  # noqa: S603
 

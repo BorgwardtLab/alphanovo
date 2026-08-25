@@ -24,6 +24,7 @@ speclib:
   # In HLA mode, null uses peptdeep's built-in human pretrained HLA model.
   # Override speclib.binding_model=/path/to/model for another peptdeep-compatible HLA classifier checkpoint.
   binding_model: null
+  ref_binders: null
   min_len: 7
   max_len: 30
   charge_min: 1

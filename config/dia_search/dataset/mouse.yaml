@@ -27,6 +27,7 @@ speclib:
   mode: hla
   hla_threshold: 0.9
   binding_model: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/DARK/mouse_sequence_model_alphanovo.pth
+  ref_binders: null
   min_len: 8
   max_len: 14
   charge_min: 1

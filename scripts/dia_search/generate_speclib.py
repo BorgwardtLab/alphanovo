@@ -117,7 +117,7 @@ def load_fasta_split(
     return reference_entries, alphanovo_entries
 
 
-def _build_hla_speclib(  # noqa: PLR0913, PLR0915
+def _build_hla_speclib(  # noqa: PLR0913
     reference_entries: list[dict[str, str]],
     alphanovo_entries: list[dict[str, str]],
     output_dir: Path,
@@ -129,8 +129,24 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
     charge_min: int,
     charge_max: int,
     device: str,
+    ref_binders_path: Path | None,
 ) -> None:
     """Generate an HLA spectral library with a binding filter on reference proteins."""
+    if ref_binders_path is not None:
+        ref_binders = pd.read_parquet(ref_binders_path)
+        logger.info(f"Steps 1-2 skipped: loaded {len(ref_binders):,} cached reference binders from {ref_binders_path}")
+        return _finish_hla_speclib(
+            ref_binders,
+            alphanovo_entries,
+            output_dir,
+            output_name,
+            min_len,
+            max_len,
+            charge_min,
+            charge_max,
+            device,
+        )
+
     logger.info("Step 1: Processing reference proteins with binding filter...")
     temp_ref_fasta = output_dir / "temp_reference_only.fasta"
     with open(temp_ref_fasta, "w") as f:
@@ -155,6 +171,53 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
 
     temp_ref_fasta.unlink()
 
+    return _finish_hla_speclib(
+        ref_binders,
+        alphanovo_entries,
+        output_dir,
+        output_name,
+        min_len,
+        max_len,
+        charge_min,
+        charge_max,
+        device,
+    )
+
+
+def _finish_hla_speclib(  # noqa: PLR0913
+    ref_binders: pd.DataFrame,
+    alphanovo_entries: list[dict[str, str]],
+    output_dir: Path,
+    output_name: str,
+    min_len: int,
+    max_len: int,
+    charge_min: int,
+    charge_max: int,
+    device: str,
+) -> None:
+    """Combine reference binders with AlphaNovo peptides and predict the library.
+
+    Split out so a cached binder table can replace the reference binding-prediction
+    pass, which dominates runtime and depends only on the reference FASTA and the
+    binding threshold.
+
+    Parameters
+    ----------
+    ref_binders : pd.DataFrame
+        Reference binder peptides, with at least a ``sequence`` column.
+    alphanovo_entries : list[dict[str, str]]
+        Appended prediction records, each with ``header`` and ``sequence``.
+    output_dir : Path
+        Directory receiving the exported library.
+    output_name : str
+        Filename for the exported library.
+    min_len, max_len : int
+        Inclusive peptide length bounds.
+    charge_min, charge_max : int
+        Inclusive precursor charge bounds.
+    device : str
+        Device for the spectral prediction models.
+    """
     logger.info("Step 3: Processing AlphaNovo peptides (no binding filter)...")
     alphanovo_peptides = []
     for entry in alphanovo_entries:
@@ -309,6 +372,12 @@ def main(  # noqa: PLR0913
     charge_min: int = typer.Option(1, help="Minimum charge state"),
     charge_max: int = typer.Option(3, help="Maximum charge state"),
     device: str = typer.Option("cuda", help="Device for model inference"),
+    ref_binders: Path = typer.Option(
+        None,
+        help="[hla] Parquet of precomputed reference binder peptides. Skips the reference "
+        "binding-prediction pass, which is the dominant cost and depends only on the "
+        "reference FASTA and the binding threshold.",
+    ),
 ) -> None:
     """Generate a DIA spectral library from an extended FASTA."""
     if mode not in ("hla", "tryptic"):
@@ -344,6 +413,7 @@ def main(  # noqa: PLR0913
             charge_min,
             charge_max,
             device,
+            ref_binders,
         )
     else:
         parsed_var_mods = [mod.strip() for mod in var_mods.split(",") if mod.strip()]
