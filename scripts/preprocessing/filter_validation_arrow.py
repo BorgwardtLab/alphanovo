@@ -19,9 +19,9 @@ values are made globally unique, and their source values are preserved as ``sour
 Usage
 -----
 uv run python scripts/preprocessing/filter_validation_arrow.py \
-    --train-dir /dais/.../v0.8.3/_build/capped20/train \
-    --validation-dir /dais/.../v0.8.3/_build/gathered/validation \
-    --output-dir /dais/.../v0.8.3/validation_zero_overlap
+    --train-dir "$V/train" \
+    --validation-dir "$V/_build/gathered/validation" \
+    --output-dir "$V/validation" --by-species
 """
 
 import json

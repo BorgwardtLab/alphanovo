@@ -11,15 +11,13 @@ Pass 2 — Emit
     Read one bucket at a time, permute it in memory, and cut exact-size output shards,
     carrying the remainder into the next bucket. Peak memory is one bucket plus one shard.
 
-Rows are conserved end to end and the check is explicit. Validation and test splits are
-symlinked, and the input schema is preserved.
+Rows are conserved end to end and the check is explicit. Non-training splits are symlinked,
+and the input schema is preserved.
 
 Usage
 -----
 uv run python scripts/preprocessing/reshard.py \
-    --input  /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3/capped20 \
-    --output /dais/fs/scratch/mleb/alphanovo/metaptcm/v0.8.3/capped20_uniform \
-    --num-shards 2048 --workers 32
+    --input "$V/_build/capped" --output "$V/_build/resharded"
 """
 
 import json
