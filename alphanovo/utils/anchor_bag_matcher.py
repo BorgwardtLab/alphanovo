@@ -412,7 +412,7 @@ class FlatProteome:
     buffer: np.ndarray
     protein_ids: list[str]
     protein_starts: np.ndarray
-    residue_frequency: np.ndarray
+    residue_counts: np.ndarray
     pad: int
 
 
@@ -449,8 +449,8 @@ def build_flat_proteome(
     return FlatProteome(buffer, list(fasta), protein_starts, np.bincount(buffer, minlength=256), pad)
 
 
-def _split_by_char(positions: np.ndarray, chars: np.ndarray, needed: list[int]) -> list[tuple[int, np.ndarray]]:
-    """Partition ``positions`` by ``chars``, preserving ascending order.
+def _split_by_char(starts: np.ndarray, chars: np.ndarray, needed: list[int]) -> list[tuple[int, np.ndarray]]:
+    """Partition ``starts`` by ``chars``, preserving ascending order.
 
     One stable argsort plus contiguous slices, so the cost is O(n) rather than
     the O(n * children) of one comparison pass per child.
@@ -461,9 +461,7 @@ def _split_by_char(positions: np.ndarray, chars: np.ndarray, needed: list[int]) 
     lows = np.searchsorted(sorted_chars, wanted)
     highs = np.searchsorted(sorted_chars, wanted, side="right")
     return [
-        (ch, positions[order[lo:hi]])
-        for ch, lo, hi in zip(needed, lows.tolist(), highs.tolist(), strict=True)
-        if hi > lo
+        (ch, starts[order[lo:hi]]) for ch, lo, hi in zip(needed, lows.tolist(), highs.tolist(), strict=True) if hi > lo
     ]
 
 
@@ -492,14 +490,14 @@ def find_anchor_positions(anchors: list[str], flat: FlatProteome) -> dict[str, n
         return {}
 
     buffer = flat.buffer
-    longest = max(len(anchor) for anchor in anchors)
-    assert flat.pad >= longest, f"pad {flat.pad} < longest anchor length {longest}"
-    assert buffer.size - longest <= np.iinfo(np.int32).max, (
+    anchor_length_max = max(len(anchor) for anchor in anchors)
+    assert flat.pad >= anchor_length_max, f"pad {flat.pad} < longest anchor length {anchor_length_max}"
+    assert buffer.size - anchor_length_max <= np.iinfo(np.int32).max, (
         f"proteome buffer ({buffer.size} bytes) exceeds int32 candidate index; arange would wrap silently"
     )
     positions: dict[str, np.ndarray] = {}
     stack: list[tuple[np.ndarray, list[str], int]] = [
-        (np.arange(buffer.size - longest, dtype=np.int32), list(anchors), 0)
+        (np.arange(buffer.size - anchor_length_max, dtype=np.int32), list(anchors), 0)
     ]
 
     while stack:
@@ -565,15 +563,15 @@ def select_seed(elements: list[str | Counter], lengths: list[int]) -> tuple[int,
     return index, anchor, offset
 
 
-def prepare_pattern(elements: list[str | Counter], residue_frequency: np.ndarray) -> PreparedPattern | None:
+def prepare_pattern(elements: list[str | Counter], residue_counts: np.ndarray) -> PreparedPattern | None:
     """Choose a seed anchor and reduce the remaining elements to numpy steps.
 
     Parameters
     ----------
     elements : list[str | Counter]
         Parsed pattern from :func:`parse_pattern`.
-    residue_frequency : numpy.ndarray
-        Occurrence count per byte value, from :attr:`FlatProteome.residue_frequency`,
+    residue_counts : numpy.ndarray
+        Occurrence count per byte value, from :attr:`FlatProteome.residue_counts`,
         used to check the rarest residue first.
 
     Returns
@@ -600,7 +598,7 @@ def prepare_pattern(elements: list[str | Counter], residue_frequency: np.ndarray
             bag_steps.append((offset, length, np.frombuffer(bag.encode("ascii"), dtype=np.uint8)))
         offset += length
 
-    residue_steps.sort(key=lambda step: residue_frequency[step[1]])
+    residue_steps.sort(key=lambda step: residue_counts[step[1]])
     return PreparedPattern(sum(lengths), seed_anchor, seed_offset, residue_steps, bag_steps)
 
 
@@ -660,7 +658,7 @@ def match_pattern(
     list[PatternMatch]
         One entry per match, ordered by protein then position.
     """
-    prepared = prepare_pattern(elements, flat.residue_frequency) if elements else None
+    prepared = prepare_pattern(elements, flat.residue_counts) if elements else None
     if prepared is None:
         return []
     assert prepared.total_length <= flat.pad, f"pad {flat.pad} < pattern length {prepared.total_length}"
@@ -756,9 +754,9 @@ def anchor_bag_search(
 
     parsed = {p: parse_pattern(p, normalizer) for p in patterns_list}
     patterns_to_match = _build_patterns_to_match(parsed, expand=expand_mass_equivalents)
-    longest_pattern = max(sum(_compute_element_lengths(elements)) for _pattern, elements in patterns_to_match)
+    pattern_length_max = max(sum(_compute_element_lengths(elements)) for _pattern, elements in patterns_to_match)
 
-    flat = build_flat_proteome(fasta, normalizer, pad=longest_pattern)
+    flat = build_flat_proteome(fasta, normalizer, pad=pattern_length_max)
     positions = find_anchor_positions(sorted(_collect_seed_anchors(patterns_to_match)), flat)
 
     pattern_to_proteins: dict[str, set[str]] = {}
