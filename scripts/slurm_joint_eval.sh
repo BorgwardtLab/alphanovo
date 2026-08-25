@@ -10,6 +10,12 @@
 # Usage:
 #   sbatch scripts/slurm_joint_eval.sh \
 #     <checkpoint> <peak-dir> <out-dir> <tag> [dataset-type] [decode]
+#
+# Environment (all optional):
+#   SCRATCH_ROOT            Scratch base for uv state (default /dais/fs/scratch/$USER).
+#   UV_PROJECT_ENVIRONMENT  Where uv materializes the project venv
+#                           (default $SCRATCH_ROOT/venvs/alphanovo; created/synced by uv).
+#   UV_CACHE_DIR            uv package cache (default $SCRATCH_ROOT/uv-cache).
 #SBATCH --job-name=joint-eval
 #SBATCH --partition=gpu1
 #SBATCH --gres=gpu:1
@@ -47,17 +53,14 @@ cd "$REPO_ROOT"
 export OMP_NUM_THREADS=1
 SCRATCH_ROOT="${SCRATCH_ROOT:-/dais/fs/scratch/${USER}}"
 export UV_CACHE_DIR="${UV_CACHE_DIR:-${SCRATCH_ROOT}/uv-cache}"
-export VIRTUAL_ENV="${ALPHANOVO_UV_ENVIRONMENT:-${SCRATCH_ROOT}/venvs/reverse-peptide-decoding}"
-if [ ! -x "$VIRTUAL_ENV/bin/python" ]; then
-  echo "AlphaNovo uv environment not found at $VIRTUAL_ENV; set ALPHANOVO_UV_ENVIRONMENT." >&2
-  exit 2
-fi
+# Keep the venv on scratch, not in the repo checkout; uv creates and syncs it.
+export UV_PROJECT_ENVIRONMENT="${UV_PROJECT_ENVIRONMENT:-${SCRATCH_ROOT}/venvs/alphanovo}"
 mkdir -p "$OUT"
 
 nvidia-smi --query-gpu=name --format=csv,noheader || true
 echo "[$(date -Is)] joint eval | ckpt=$(basename "$CKPT") peaks=$PEAK_DIR tag=$TAG type=$DATASET_TYPE"
 
-srun uv run --active --no-sync python scripts/evaluate_per_file.py \
+srun uv run python scripts/evaluate_per_file.py \
   --checkpoint "$CKPT" \
   --peak-dir "$PEAK_DIR" \
   --output-csv "$OUT/metrics_${TAG}.csv" \
