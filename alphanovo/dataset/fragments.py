@@ -11,6 +11,9 @@ The vocabulary is derived directly from ``alphabase`` so it stays in sync if the
 fragment series change.
 """
 
+from typing import Any
+
+import numpy as np
 import torch
 from alphabase.peptide.fragment import SERIES_MAPPING, UNANNOTATED_TYPE
 from torch import Tensor
@@ -20,6 +23,39 @@ FRAGMENT_PAD_VALUE = -100
 
 ALLOWED_FRAGMENT_TYPES = (*sorted(SERIES_MAPPING.values()), UNANNOTATED_TYPE, FRAGMENT_PAD_VALUE)
 ALLOWED_FRAGMENT_CHARGES = (1, 2, UNANNOTATED_TYPE, FRAGMENT_PAD_VALUE)
+FRAGMENT_FIELD_COLUMNS = ("fragment_types", "fragment_charges", "fragment_numbers")
+
+
+def peak_arrays_from_row(row: dict[str, Any]) -> tuple[np.ndarray, np.ndarray, dict[str, np.ndarray]]:
+    """Extract aligned spectrum and fragment-annotation arrays from a row."""
+    mzs = np.asarray(row["mzs"], dtype=np.float32)
+    intensities = np.asarray(row["intensities"], dtype=np.float32)
+    fields = {name: np.asarray(row[name], dtype=np.uint8) for name in FRAGMENT_FIELD_COLUMNS}
+    return mzs, intensities, fields
+
+
+def labeled_peak_mask(fields: dict[str, np.ndarray]) -> np.ndarray:
+    """Return peaks with complete fragment annotations."""
+    return np.logical_and.reduce([fields[name] != UNANNOTATED_TYPE for name in FRAGMENT_FIELD_COLUMNS])
+
+
+def outside_conflict_window(peaks: np.ndarray, references: np.ndarray, tolerance_da: float) -> np.ndarray:
+    """Return peaks farther than ``tolerance_da`` from every reference m/z."""
+    if tolerance_da == 0.0 or peaks.size == 0 or references.size == 0:
+        return np.ones(peaks.shape, dtype=bool)
+
+    references = np.sort(references)
+    insertion = np.asarray(np.searchsorted(references, peaks), dtype=np.intp)
+    left_delta = np.full(peaks.shape, np.inf, dtype=np.float32)
+    right_delta = np.full(peaks.shape, np.inf, dtype=np.float32)
+
+    has_left = insertion > 0
+    left_delta[has_left] = np.abs(peaks[has_left] - references[insertion[has_left] - 1])
+
+    has_right = insertion < references.size
+    right_delta[has_right] = np.abs(peaks[has_right] - references[insertion[has_right]])
+
+    return np.minimum(left_delta, right_delta) > tolerance_da
 
 
 def validate_fragment_annotation_fields(

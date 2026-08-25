@@ -67,6 +67,21 @@ class TestInferenceConfig:
         assert cfg.logs.wandb.enable is False
         assert cfg.logs.comet.enable is False
 
+    def test_inference_config_has_no_unused_context_override(self):
+        config_dir = str(here() / "config")
+        with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+            cfg = compose(config_name="inference")
+
+        assert "context_path" not in cfg.inference
+
+    def test_test_inference_config_disables_speclib_export(self):
+        config_dir = str(here() / "config")
+        with initialize_config_dir(version_base="1.3", config_dir=config_dir):
+            cfg = compose(config_name="test")
+
+        assert cfg.inference.save_speclib is False
+        assert "context_path" not in cfg.inference
+
     def test_inference_overrides_yield_to_cli(self):
         config_dir = str(here() / "config")
         with initialize_config_dir(version_base="1.3", config_dir=config_dir):
@@ -274,6 +289,29 @@ class TestDataModuleInitialization:
         )
 
         assert datamodule.test_paths == "validation"
+
+    def test_fragment_loss_loads_all_training_fragment_fields(self, controller):
+        controller.config.data.dataset_type = "streaming"
+        with omegaconf.open_dict(controller.config.data):
+            controller.config.data.hf_streaming = {"shuffle_buffer_size": 100}
+        controller.config.training.multi_objective.enabled = True
+        controller.config.training.multi_objective.fragment_annotation.enabled = True
+
+        controller.initialize_data_module(train_paths="train", valid_paths="validation")
+
+        assert controller.datamodule.train_peak_field_columns == (
+            "fragment_types",
+            "fragment_charges",
+            "fragment_numbers",
+        )
+
+    def test_validation_alone_does_not_require_fragment_fields(self, controller):
+        controller.config.training.multi_objective.enabled = True
+        controller.config.training.multi_objective.fragment_annotation.enabled = True
+
+        controller.initialize_data_module(valid_paths=["validation.hdf"])
+
+        assert controller.datamodule.train_peak_field_columns == ()
 
     def test_initialize_data_module_train(self, controller):
         """Test data module initialization for training."""

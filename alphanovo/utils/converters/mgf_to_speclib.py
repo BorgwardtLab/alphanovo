@@ -164,13 +164,13 @@ class MGFParser(BaseSpectrumConverter):
             return count
 
     @classmethod
-    def process_single_file(cls, mgf_file: Path, output_folder: Path) -> int:
+    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
         """
         Process a single MGF file and save the result.
 
         Parameters
         ----------
-        mgf_file : Path
+        file_path : Path
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
@@ -185,13 +185,13 @@ class MGFParser(BaseSpectrumConverter):
         fragment_intensity = array("d")
         missing_isolation_window_count = 0
 
-        total_spectra = cls.count_spectra(str(mgf_file))
-        spectra_iterator = mgf.read(str(mgf_file), use_index=False)
+        total_spectra = cls.count_spectra(str(file_path))
+        spectra_iterator = mgf.read(str(file_path), use_index=False)
 
         for spectrum in tqdm(
             spectra_iterator,
             total=total_spectra,
-            desc=f"Processing {mgf_file.name}",
+            desc=f"Processing {file_path.name}",
         ):
             try:
                 params = spectrum.get("params", {})
@@ -239,18 +239,18 @@ class MGFParser(BaseSpectrumConverter):
                 precursor_list.append(precursor_data)
 
             except Exception as e:  # noqa: BLE001
-                warnings.warn(f"Error processing spectrum in {mgf_file.name}: {e!s}")
+                warnings.warn(f"Error processing spectrum in {file_path.name}: {e!s}")
                 continue
 
         if missing_isolation_window_count:
             warnings.warn(
-                f"{mgf_file.name}: {missing_isolation_window_count}/{len(precursor_list)} converted spectra "
+                f"{file_path.name}: {missing_isolation_window_count}/{len(precursor_list)} converted spectra "
                 "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
                 "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them.",
                 stacklevel=2,
             )
 
-        output_filename = mgf_file.stem + ".hdf"
+        output_filename = file_path.stem + ".hdf"
         cls.save_results(
             precursor_list,
             fragment_mz,

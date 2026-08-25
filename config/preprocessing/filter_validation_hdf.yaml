@@ -14,5 +14,3 @@ sequences_file: "/fs/pool/pool-mann-borgwardt/alphanovo/training_sequences_metap
 #   versions
 preprocessing_mode: "filter_only"
 activations_to_exclude: ["ETD"]
-
-n_jobs: 1

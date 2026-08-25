@@ -1,32 +1,22 @@
 """Spectrum augmentation configuration and factory."""
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any, Self
 
-from alphanovo.dataset.transforms import Compose, IntensityNoise, L2Normalize, MzJitter, PeakMask, SpectrumTransform
+from alphanovo.dataset.transforms import (
+    Compose,
+    IntensityNoise,
+    L2Normalize,
+    MzJitter,
+    PeakMask,
+    SpectrumTransform,
+)
 
 
 @dataclass(frozen=True, slots=True)
 class AugmentationConfig:
-    """Top-level augmentation configuration.
-
-    Parameters
-    ----------
-    enabled : bool
-        Master switch. When ``False``, :func:`build_augmentation` returns
-        ``None`` regardless of per-transform settings.
-    peak_mask_prob : float
-        Per-peak drop probability. Set to 0 to disable.
-    peak_mask_min_peaks : int
-        Minimum number of peaks that must survive masking.
-    intensity_noise_sigma : float
-        Standard deviation of the log-normal multiplier. Set to 0 to disable.
-    mz_jitter_sigma_ppm : float
-        Standard deviation in parts-per-million for m/z jitter. Set to 0 to
-        disable.
-    precursor_mz_noise_sigma_ppm : float
-        Standard deviation in parts-per-million for precursor m/z noise.
-        Set to 0 to disable.
-    """
+    """Uniform spectrum augmentation settings."""
 
     enabled: bool = False
     peak_mask_prob: float = 0.0
@@ -36,16 +26,18 @@ class AugmentationConfig:
     precursor_mz_noise_sigma_ppm: float = 0.0
 
     def __post_init__(self) -> None:
-        if not 0.0 <= self.peak_mask_prob <= 1.0:
-            raise ValueError(f"peak_mask_prob must be in [0, 1], got {self.peak_mask_prob}")
-        if self.peak_mask_min_peaks < 1:
-            raise ValueError(f"peak_mask_min_peaks must be >= 1, got {self.peak_mask_min_peaks}")
+        PeakMask(prob=self.peak_mask_prob, min_peaks=self.peak_mask_min_peaks)
         if self.intensity_noise_sigma < 0.0:
             raise ValueError(f"intensity_noise_sigma must be >= 0, got {self.intensity_noise_sigma}")
         if self.mz_jitter_sigma_ppm < 0.0:
             raise ValueError(f"mz_jitter_sigma_ppm must be >= 0, got {self.mz_jitter_sigma_ppm}")
         if self.precursor_mz_noise_sigma_ppm < 0.0:
             raise ValueError(f"precursor_mz_noise_sigma_ppm must be >= 0, got {self.precursor_mz_noise_sigma_ppm}")
+
+    @classmethod
+    def from_mapping(cls, values: Mapping[str, Any]) -> Self:
+        """Build a configuration from a Hydra or plain mapping."""
+        return cls(**dict(values))
 
 
 def build_augmentation(cfg: AugmentationConfig) -> SpectrumTransform | None:

@@ -36,11 +36,12 @@ def test_default_config_uses_winning_multi_objective_setup(hydra_config):
     assert cfg.model.precursor_encoding.encoder_pseudo_peak is True
     assert cfg.model.precursor_encoding.encoder_pseudo_peak_charge2 is True
     assert cfg.augmentation.enabled is True
-    assert cfg.augmentation.peak_mask_prob == 0.2
+    assert cfg.augmentation.peak_mask_prob == 0.1
+    assert cfg.model.context_conditioning.enabled is False
     assert cfg.training.max_epochs == 15
     assert cfg.training.max_steps == 58020
     assert cfg.training.accumulate_grad_batches == 2
-    assert cfg.training.checkpoint.save_top_k == 10
+    assert cfg.training.checkpoint.save_top_k == 5
     assert cfg.training.multi_objective.enabled is True
     assert cfg.training.multi_objective.contrastive.enabled is False
     assert cfg.training.multi_objective.fragment_annotation.enabled is True
@@ -55,22 +56,23 @@ def test_winning_multi_objective_losses_train_step_smoke(
     mock_trainer,
     create_test_batch,
     alphabet,
+    monkeypatch,
 ):
     cfg = hydra_config()
     mo_config = OmegaConf.to_container(cfg.training.multi_objective, resolve=True)
     mo_config["contrastive"]["peptide_encoder_layers"] = 1
 
     model = AlphaNovo(**{**tiny_model_kwargs, "multi_objective_config": mo_config})
+    mock_trainer.estimated_stepping_batches = 1000
+    mock_trainer.global_step = 0
     model._trainer = mock_trainer
-    model.trainer.estimated_stepping_batches = 1000
-    model.trainer.global_step = 0
 
     logged = {}
 
     def capture_log(name, value, **kwargs):
         logged[name] = value
 
-    model.log = capture_log
+    monkeypatch.setattr(model, "log", capture_log)
     batch = create_test_batch(batch_size=2)
     _add_fragment_annotations(batch, alphabet)
 

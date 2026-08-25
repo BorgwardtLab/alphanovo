@@ -1,5 +1,5 @@
 # Directory containing training HDF files
 training_dir: "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/training"
 
-# Path to cache file for saving/loading sequences
-cache_file: "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/training/training_sequences_metaptcm.txt"
+# Optional newline-separated sequence output
+output: "/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.7/training/training_sequences_metaptcm.txt"

@@ -329,26 +329,23 @@ class TrainingMixin:
             min_intensity=float(self.config.preprocessing.min_intensity),
             remove_precursor_tol=float(self.config.preprocessing.remove_precursor_tol),
         )
-        augmentation_config = AugmentationConfig(
-            enabled=self.config.augmentation.enabled,
-            peak_mask_prob=float(self.config.augmentation.peak_mask_prob),
-            peak_mask_min_peaks=int(self.config.augmentation.peak_mask_min_peaks),
-            intensity_noise_sigma=float(self.config.augmentation.intensity_noise_sigma),
-            mz_jitter_sigma_ppm=float(self.config.augmentation.mz_jitter_sigma_ppm),
-            precursor_mz_noise_sigma_ppm=float(self.config.augmentation.precursor_mz_noise_sigma_ppm),
-        )
+        augmentation_config = AugmentationConfig.from_mapping(self.config.augmentation)
 
         mo_cfg = self.config.training.multi_objective
         frag_enabled = mo_cfg.enabled and mo_cfg.fragment_annotation.enabled
-        requires_fragment_labels = train_paths is not None or valid_paths is not None
+        requires_fragment_labels = train_paths is not None and frag_enabled
 
-        if frag_enabled and requires_fragment_labels and self.config.data.dataset_type != "streaming":
+        if requires_fragment_labels and self.config.data.dataset_type != "streaming":
             raise ValueError(
-                "fragment_annotation requires dataset_type='streaming'. "
+                "Fragment annotation labels required by the training configuration need dataset_type='streaming'. "
                 "InMemoryDataset does not support peak field columns."
             )
 
-        train_peak_field_columns = ("fragment_types", "fragment_charges", "fragment_numbers") if frag_enabled else ()
+        train_peak_field_columns = (
+            ("fragment_types", "fragment_charges", "fragment_numbers")
+            if train_paths is not None and frag_enabled
+            else ()
+        )
 
         self.datamodule = DeNovoDataModule(
             train_paths=train_paths,
@@ -631,7 +628,7 @@ class InferenceMixin:
                     advance=1,
                     description=f"[cyan]Computing {metric}...",
                 )
-                metric_values[metric] = unbatchable_metrics[metric].compute(
+                metric_values[metric] = unbatchable_metrics[metric].compute_unbatched(
                     preds=pred_sequences,
                     targets=target_sequences,
                     prec_mz=prec_mz,

@@ -1,7 +1,7 @@
 # Shared groups + hydra run/sweep dirs for the train.yaml and inference.yaml roots.
 # searchpath stays per-root: hydra.searchpath is only honored from the primary config.
 defaults:
-  - data: mpib_metaptcm_v08_hf
+  - data: dais_metaptcm_v083_hf
   - model: alphanovo
   - preprocessing: default
   - training: default
@@ -11,7 +11,7 @@ defaults:
   - loaders: h100
   - compute: default
   - debug: default
-  - augmentation: noise
+  - augmentation: default
   - _self_
 
 hydra:

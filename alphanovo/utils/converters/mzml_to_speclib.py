@@ -155,13 +155,13 @@ class MzMLParser(BaseSpectrumConverter):
         }
 
     @classmethod
-    def process_single_file(cls, mzml_file: Path, output_folder: Path) -> int:
+    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
         """
         Process a single mzML file and save the result.
 
         Parameters
         ----------
-        mzml_file : Path
+        file_path : Path
             Path to the mzML file
         output_folder : Path
             The folder to save the output files
@@ -175,17 +175,17 @@ class MzMLParser(BaseSpectrumConverter):
         fragment_mz = array("d")
         fragment_intensity = array("d")
 
-        logger.info(f"Processing {mzml_file.name}...")
+        logger.info(f"Processing {file_path.name}...")
 
-        with mzml.MzML(str(mzml_file), use_index=False, iterative=True) as mzml_reader:
-            for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {mzml_file.name}")):
+        with mzml.MzML(str(file_path), use_index=False, iterative=True) as mzml_reader:
+            for spectrum_index, spectrum in enumerate(tqdm(mzml_reader, desc=f"Processing {file_path.name}")):
                 try:
                     if spectrum.get("ms level", None) != 2:
                         continue
 
                     precursor_data = cls._extract_precursor_info(spectrum, spectrum_index)
 
-                    precursor_data["source_file"] = mzml_file.name
+                    precursor_data["source_file"] = file_path.name
 
                     sequence = spectrum.get("seq")
                     if sequence:
@@ -221,13 +221,13 @@ class MzMLParser(BaseSpectrumConverter):
                     precursor_list.append(precursor_data)
 
                 except ValueError as e:
-                    logger.warning(f"Skipping spectrum {spectrum_index} in {mzml_file.name}: {e}")
+                    logger.warning(f"Skipping spectrum {spectrum_index} in {file_path.name}: {e}")
                     continue
                 except Exception as e:  # noqa: BLE001
-                    logger.warning(f"Error processing spectrum {spectrum_index} in {mzml_file.name}: {e}")
+                    logger.warning(f"Error processing spectrum {spectrum_index} in {file_path.name}: {e}")
                     continue
 
-        output_filename = mzml_file.stem + ".hdf"
+        output_filename = file_path.stem + ".hdf"
         cls.save_results(
             precursor_list,
             fragment_mz,

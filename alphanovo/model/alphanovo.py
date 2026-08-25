@@ -5,6 +5,7 @@ from typing import Any, Literal, cast
 import einops
 import lightning.pytorch as pl
 import torch
+from lightning.pytorch.utilities.types import OptimizerLRSchedulerConfig
 from loguru import logger
 from transformers import GenerationConfig, GenerationMixin, PretrainedConfig
 from transformers.cache_utils import EncoderDecoderCache
@@ -705,9 +706,7 @@ class AlphaNovo(
         """Deduplicate test outputs and compute metrics at epoch end."""
         self._process_epoch_end(self._test_outputs, self.test_metrics, "test")
 
-    def configure_optimizers(
-        self,
-    ) -> tuple[list[torch.optim.Optimizer], dict[str, Any]]:
+    def configure_optimizers(self) -> OptimizerLRSchedulerConfig:
         """
         Initialize the optimizer and learning rate scheduler.
 
@@ -724,9 +723,8 @@ class AlphaNovo(
 
         Returns
         -------
-        tuple[list[torch.optim.Optimizer], dict[str, Any]]
-            A list containing the initialized optimizer and its learning rate
-            scheduler configuration dict.
+        OptimizerLRSchedulerConfig
+            The initialized optimizer and its learning rate scheduler configuration.
         """
         lr_scale = 1.0
         if self.lr_scaling:
@@ -743,7 +741,10 @@ class AlphaNovo(
             warmup_iters=self.warmup_iters,
             polynomial_power=self.polynomial_power,
         )
-        return [optimizer], {"scheduler": lr_scheduler, "interval": "step", "name": "lr"}
+        return {
+            "optimizer": optimizer,
+            "lr_scheduler": {"scheduler": lr_scheduler, "interval": "step", "name": "lr"},
+        }
 
     def on_load_checkpoint(self, checkpoint: dict[str, Any]) -> None:
         """Override checkpoint optimizer LRs with current config values.

@@ -108,7 +108,7 @@ def filter_file(
 @hydra.main(
     version_base="1.3",
     config_path=str(here() / "config" / "preprocessing"),
-    config_name="filter_validation_data",
+    config_name="filter_validation_hdf",
 )
 def main(cfg: DictConfig) -> None:
     """

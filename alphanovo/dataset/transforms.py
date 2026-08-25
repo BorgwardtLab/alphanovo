@@ -37,38 +37,31 @@ class Compose:
 
 
 class PeakMask:
-    """Randomly drop peaks, never below ``min_peaks``.
+    """Randomly drop peaks while retaining at least ``min_peaks``."""
 
-    Simulates incomplete fragmentation / missing ions.
-
-    Parameters
-    ----------
-    prob : float
-        Per-peak drop probability.
-    min_peaks : int
-        Minimum number of peaks that must survive.
-    """
-
-    def __init__(self, prob: float = 0.1, min_peaks: int = 5) -> None:
+    def __init__(self, *, prob: float, min_peaks: int = 5) -> None:
+        if not 0.0 <= prob <= 1.0:
+            raise ValueError(f"prob must be in [0, 1], got {prob}")
+        if min_peaks < 1:
+            raise ValueError(f"min_peaks must be >= 1, got {min_peaks}")
         self.prob = prob
         self.min_peaks = min_peaks
 
     def __call__(
         self, mzs: np.ndarray, intensities: np.ndarray, peak_fields: PeakFields
     ) -> tuple[np.ndarray, np.ndarray, PeakFields]:
-        rng = get_worker_rng()
         n = len(mzs)
         if n <= self.min_peaks:
             return mzs, intensities, peak_fields
 
-        keep = rng.random(n) >= self.prob
+        keep = get_worker_rng().random(n) >= self.prob
         if keep.sum() < self.min_peaks:
             missing = self.min_peaks - keep.sum()
             candidates = np.where(~keep)[0]
             fill = candidates[np.argpartition(intensities[candidates], -missing)[-missing:]]
             keep[fill] = True
 
-        filtered_fields = {k: v[keep] for k, v in peak_fields.items()}
+        filtered_fields = {name: values[keep] for name, values in peak_fields.items()}
         return mzs[keep], intensities[keep], filtered_fields
 
 

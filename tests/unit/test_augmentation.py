@@ -9,7 +9,13 @@ from pyprojroot import here
 from alphanovo.dataset.augmentation import AugmentationConfig, build_augmentation
 from alphanovo.dataset.dataset import BaseSpectraDataset, InMemoryDataset
 from alphanovo.dataset.preprocessing import PreprocessingConfig
-from alphanovo.dataset.transforms import Compose, IntensityNoise, L2Normalize, MzJitter, PeakMask
+from alphanovo.dataset.transforms import (
+    Compose,
+    IntensityNoise,
+    L2Normalize,
+    MzJitter,
+    PeakMask,
+)
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.utils.io import _numpy_generators, get_worker_rng, seed_worker
 
@@ -327,7 +333,7 @@ class TestAugmentationConfig:
         assert isinstance(result.transforms[-1], L2Normalize)
 
     def test_invalid_prob_raises(self):
-        with pytest.raises(ValueError, match="peak_mask_prob must be in"):
+        with pytest.raises(ValueError, match="prob must be in"):
             AugmentationConfig(peak_mask_prob=1.5)
 
     def test_invalid_sigma_raises(self):
@@ -379,6 +385,30 @@ class TestTrainingOnlyGating:
             assert call.get("augmentation") is None or "augmentation" not in call
             assert "precursor_mz_noise_ppm" not in call
             assert call["load_isolation_windows"] is load_eval_windows
+
+    def test_peak_fields_are_loaded_only_for_training(self):
+        dm = DeNovoDataModule(
+            train_paths="/fake/train",
+            valid_paths="/fake/val",
+            test_paths="/fake/test",
+            dataset_type="streaming",
+            alphabet=MagicMock(),
+            hf_shuffle_buffer_size=100,
+            precursor_match_mode="ppm",
+            train_peak_field_columns=("fragment_types",),
+        )
+        captured_calls = []
+
+        def fake_dataset(*args, **kwargs):
+            captured_calls.append(kwargs)
+            return MagicMock(global_num_examples=100)
+
+        with patch.dict("alphanovo.model.datamodule.DATASET_CLASSES", {"streaming": fake_dataset}):
+            dm.setup(stage=None)
+
+        assert captured_calls[0]["peak_field_columns"] == ("fragment_types",)
+        assert "peak_field_columns" not in captured_calls[1]
+        assert "peak_field_columns" not in captured_calls[2]
 
 
 class TestRealDataPipeline:

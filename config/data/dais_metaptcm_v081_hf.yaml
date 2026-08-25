@@ -1,7 +1,7 @@
 dais_prefix: /dais/fs/scratch/phih/alphanovo/metaptcm/
 version: v0.8.1
 hf_prefix: ${data.dais_prefix}${data.version}/
-training_data_path: ${data.hf_prefix}train
+training_data_path: ${data.hf_prefix}train_peptdeep_bootstrap_5
 validation_data_path: ${data.dais_prefix}v0.8/hf_validation_filtered
 limit_loaded_files: null
 dataset_type: streaming

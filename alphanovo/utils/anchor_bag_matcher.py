@@ -24,6 +24,8 @@ from typing import Literal
 
 import ahocorasick
 
+from alphanovo.utils.peptides import normalize_peptide_sequence
+
 MASS_EQUIVALENCES: list[tuple[str, str]] = [
     ("N", "GG"),  # Asparagine <-> Gly-Gly (114.04 Da)
     ("Q", "AG"),  # Glutamine <-> Ala-Gly (128.06 Da)
@@ -56,15 +58,6 @@ class PatternVariant:
     expansion_type: ExpansionType
 
 
-def normalize_il(s: str) -> str:
-    """Normalize peptide by trimming, uppercasing, and collapsing I/L.
-
-    I/L are indistinguishable by mass spectrometry, so this enables
-    I/L-agnostic matching of peptide sequences.
-    """
-    return s.strip().upper().replace("L", "I")
-
-
 def _flush_anchor(
     current_anchor: list[str],
     elements: list[str | Counter],
@@ -89,7 +82,7 @@ def _flush_anchor(
 
 def parse_pattern(
     pattern: str,
-    normalizer: Callable[[str], str] = normalize_il,
+    normalizer: Callable[[str], str] = normalize_peptide_sequence,
 ) -> list[str | Counter]:
     """Parse an anchor-bag pattern string into elements.
 
@@ -489,7 +482,7 @@ def _select_seed_anchors_spaced(
 
 def is_searchable_pattern(
     pattern: str,
-    normalizer: Callable[[str], str] = normalize_il,
+    normalizer: Callable[[str], str] = normalize_peptide_sequence,
 ) -> bool:
     """Check if a pattern has sufficient anchor length to be searchable.
 
@@ -691,7 +684,7 @@ def match_pattern(
 
 def build_fasta_index(
     fasta: dict[str, str],
-    normalizer: Callable[[str], str] = normalize_il,
+    normalizer: Callable[[str], str] = normalize_peptide_sequence,
 ) -> dict[str, ProteinIndex]:
     """Build prefix-sum indices for all proteins in a FASTA.
 
@@ -743,7 +736,7 @@ def _collect_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
 def anchor_bag_search(
     patterns: Iterable[str],
     fasta: dict[str, str],
-    normalizer: Callable[[str], str] = normalize_il,
+    normalizer: Callable[[str], str] = normalize_peptide_sequence,
     *,
     expand_mass_equivalents: bool = False,
     find_any: bool = False,

@@ -28,7 +28,8 @@ by a `_2node` suffix.
 | Config | GPU | Partition | Nodes | GPUs/node | Notes |
 |--------|-----|-----------|-------|-----------|-------|
 | `slurm_dais_h200_gpu` | H200 | gpu | 2 | 8 | Multi-node, exclusive |
-| `slurm_dais_h200_gpu1` | H200 | gpu1 | 1 | 8 | Single node, shared |
+| `slurm_dais_h200_gpu1` | H200 | gpu1 | 1 | 1 | Single node, shared |
+| `slurm_dais_h200_gpu1_2gpu` | H200 | gpu1 | 1 | 2 | Two tasks, one GPU each |
 | `slurm_dais_b200_gpu` | B200 | gpu | 2 | 8 | Multi-node, exclusive |
 | `slurm_dais_b200_gpu1` | B200 | gpu1 | 1 | 8 | Single node, shared |
 

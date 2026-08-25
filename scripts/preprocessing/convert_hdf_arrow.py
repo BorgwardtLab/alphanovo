@@ -101,7 +101,7 @@ def _write_split_metadata(output_dir: Path, split_num_examples: dict[str, int]) 
             split: {
                 "name": split,
                 "num_examples": int(num_examples),
-                "num_bytes": 0,
+                "num_bytes": sum(path.stat().st_size for path in (output_dir / split).glob("*.arrow")),
             }
             for split, num_examples in split_num_examples.items()
         }

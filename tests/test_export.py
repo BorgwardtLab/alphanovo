@@ -7,7 +7,7 @@ from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.utils.data import Results
-from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
+from alphanovo.utils.prediction_speclib_writer import _attach_sequence_with_bags, export_predictions_as_speclib
 
 
 @pytest.fixture
@@ -40,6 +40,17 @@ def test_tokens_to_mod_annotations_terminal_mods(alphabet, encode_tokens):
     assert seq_out == sequence
     assert mods_out.split(";") == ["Acetyl@Protein_N-term", "Amidated@Any_C-term"]
     assert mod_sites_out.split(";") == ["0", "-1"]
+
+
+def test_tokens_to_mod_annotations_residue_specific_nterm_mod(alphabet, encode_tokens):
+    sequence = "QPEPTIDE"
+    mods = "Gln->pyro-Glu@Q^Any_N-term"
+    mod_sites = "1"
+    tokens = torch.tensor([alphabet.cls_idx, *encode_tokens(sequence, mods, mod_sites), alphabet.eos_idx])
+    seq_out, mods_out, mod_sites_out = alphabet.tokens_to_mod_annotations(tokens)
+    assert seq_out == sequence
+    assert mods_out == mods
+    assert mod_sites_out == mod_sites
 
 
 def test_tokens_to_mod_annotations_no_mods(alphabet, encode_tokens):
@@ -125,7 +136,7 @@ def test_tokens_to_mod_annotations_three_internal_mods(alphabet, encode_tokens):
     assert mod_sites_out.split(";") == ["3", "6", "8"]
 
 
-def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
+def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabet, encode_tokens):
     data_dir = Path(__file__).resolve().parent / "test_data"
     dataset_path = data_dir / "Apis_mellifera.hdf"
     dataset = InMemoryDataset(str(dataset_path))
@@ -135,19 +146,23 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     base_sequence = precursor["sequence"]
     mods = precursor.get("mods", "")
     mod_sites = precursor.get("mod_sites", "")
+    alternate_sequence = base_sequence[::-1]
 
     token_sequence = encode_tokens(base_sequence, mods, mod_sites)
+    alternate_tokens = encode_tokens(alternate_sequence)
     scores = [0.9] * max(1, len(token_sequence))
+    alternate_scores = [0.8] * max(1, len(alternate_tokens))
 
     predictions_df = pd.DataFrame(
         {
-            "spec_idx": [spec_idx],
-            "peptide_prediction": [token_sequence],
-            "score": [0.95],
-            "aa_scores": [scores],
-            "prec_charge": [int(precursor["charge"])],
-            "prec_mz": [float(precursor["precursor_mz"])],
-            "predicted_mz": [float(precursor["precursor_mz"])],
+            "spec_idx": [spec_idx, spec_idx],
+            "beam_rank": [0, 1],
+            "peptide_prediction": [token_sequence, alternate_tokens],
+            "score": [0.95, 0.85],
+            "aa_scores": [scores, alternate_scores],
+            "prec_charge": [int(precursor["charge"])] * 2,
+            "prec_mz": [float(precursor["precursor_mz"])] * 2,
+            "predicted_mz": [float(precursor["precursor_mz"])] * 2,
         }
     )
     results = Results(metrics=None, predictions=predictions_df, name="test_export")
@@ -164,12 +179,46 @@ def test_export_predictions_as_speclib(tmp_path, alphabet, encode_tokens):
     exported.load_hdf(str(output_path), load_mod_seq=True)
 
     prec_df = exported.precursor_df
-    assert len(prec_df) == 1
-    assert prec_df.iloc[0]["sequence"] == base_sequence
-    assert prec_df.iloc[0]["mods"] == (mods or "")
-    assert prec_df.iloc[0]["mod_sites"] == (mod_sites or "")
-    assert prec_df.iloc[0]["source_spec_idx"] == spec_idx
+    assert len(prec_df) == 2
+    assert set(zip(prec_df["spec_idx"], prec_df["beam_rank"], strict=True)) == {
+        (spec_idx, 0),
+        (spec_idx, 1),
+    }
+    by_beam = prec_df.set_index("beam_rank")
+    assert by_beam.loc[0, "sequence"] == base_sequence
+    assert by_beam.loc[0, "mods"] == (mods or "")
+    assert by_beam.loc[0, "mod_sites"] == (mod_sites or "")
+    assert by_beam.loc[1, "sequence"] == alternate_sequence
+    assert by_beam.loc[1, "mods"] == ""
+    assert by_beam.loc[1, "mod_sites"] == ""
+    assert prec_df["source_spec_idx"].eq(spec_idx).all()
+    assert prec_df["score"].notna().all()
+    assert prec_df["sequence_with_bags"].str.len().gt(0).all()
     assert "sequence_coverage" in prec_df.columns
     assert "sequence_gini" in prec_df.columns
     assert exported.fragment_df.shape[0] > 0
     assert output_path.exists()
+
+
+def test_attach_sequence_with_bags_distinguishes_beams_for_same_spectrum():
+    predictions = pd.DataFrame(
+        {
+            "spec_idx": [30771, 30771],
+            "beam_rank": [0, 3],
+            "peptide_prediction_detokenized_unmodified": ["AAAAPLPGP", "AAAAAPPVP"],
+        }
+    )
+    enriched = pd.DataFrame(
+        {
+            "spec_idx": [30771, 30771],
+            "beam_rank": [3, 0],
+            "sequence_with_bags": ["[AA]AAA[PPV]P", "[AAA]A[GLPPP]"],
+        }
+    )
+
+    attached = _attach_sequence_with_bags(predictions, enriched)
+
+    assert attached["sequence_with_bags"].tolist() == [
+        "[AAA]A[GLPPP]",
+        "[AA]AAA[PPV]P",
+    ]

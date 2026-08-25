@@ -2,7 +2,7 @@ from collections.abc import Callable, Iterable
 
 import ahocorasick
 
-from alphanovo.utils.anchor_bag_matcher import normalize_il
+from alphanovo.utils.peptides import normalize_peptide_sequence
 
 
 def _unique_preserve_order(items: Iterable[str], key: Callable[[str], str]) -> list[str]:
@@ -29,8 +29,8 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
     if not peptides_list:
         return {}
 
-    canonical_order = _unique_preserve_order(peptides_list, key=normalize_il)
-    canonical_map: dict[str, str] = {normalize_il(pep): pep.strip().upper() for pep in canonical_order}
+    canonical_order = _unique_preserve_order(peptides_list, key=normalize_peptide_sequence)
+    canonical_map: dict[str, str] = {normalize_peptide_sequence(pep): pep.strip().upper() for pep in canonical_order}
     canonical_keys = list(canonical_map.keys())
 
     automaton = ahocorasick.Automaton()
@@ -50,7 +50,7 @@ def map_substrings_to_superstrings(peptides: Iterable[str]) -> dict[str, str]:
 
     mapping: dict[str, str] = {}
     for peptide in peptides_list:
-        normalized = normalize_il(peptide)
+        normalized = normalize_peptide_sequence(peptide)
         representative_canonical = canonical_mapping.get(normalized, normalized)
         cleaned_peptide = peptide.strip().upper()
         representative = canonical_map.get(representative_canonical, cleaned_peptide)
