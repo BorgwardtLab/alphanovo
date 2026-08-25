@@ -129,10 +129,31 @@ def test_store_eval_outputs_selects_top_constrained_beam(num_beams: int) -> None
     )
     stored: list[dict[str, torch.Tensor]] = []
 
-    module._store_eval_outputs(stored, output)
+    module._store_eval_outputs(stored, output, module._eval_batch_metadata(output))
 
     torch.testing.assert_close(stored[0]["prediction"], prediction[:, 0])
     torch.testing.assert_close(stored[0]["conf"], confidence[:, 0])
+
+
+def test_stored_eval_records_share_batch_metadata_tensors() -> None:
+    module = _DummyEvalModule(owned_any=True)
+    output = InferenceOutput(
+        prediction=torch.arange(6).reshape(2, 3),
+        conf=torch.ones(2),
+        gt_tokens=torch.tensor([[1, 2, 3], [4, 5, 0]]),
+        precursors=torch.tensor([[1000.0, 2.0, 501.0], [1200.0, 3.0, 401.0]]),
+        spec_idx=torch.tensor([0, 1]),
+    )
+    metadata = module._eval_batch_metadata(output)
+    stored: list[dict[str, torch.Tensor]] = []
+    module._store_eval_outputs(stored, output, metadata)
+    module._store_eval_outputs(stored, output, metadata)
+
+    for key in ("spec_idx", "gt_tokens", "prec_mz", "prec_charge", "isolation_windows"):
+        assert stored[0][key] is stored[1][key]
+    torch.testing.assert_close(stored[0]["gt_tokens"], output.gt_tokens)
+    torch.testing.assert_close(stored[0]["prec_mz"], output.precursors[:, 2])
+    torch.testing.assert_close(stored[0]["prec_charge"], output.precursors[:, 1])
 
 
 class _DummyWindowMetric(_DummyMetric):

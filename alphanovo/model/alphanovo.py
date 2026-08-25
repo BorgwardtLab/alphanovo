@@ -646,6 +646,7 @@ class AlphaNovo(
         gt_tokens = batch["gt_tokens"]
         direction_outputs = self._directional_inference_step(batch, prediction_method="greedy")
         outputs = self._fuse_direction_outputs(direction_outputs)
+        eval_metadata = self._eval_batch_metadata(outputs)
 
         direction_losses: dict[DecodeDirection, torch.Tensor] = {}
         for direction, direction_output in direction_outputs.items():
@@ -670,7 +671,7 @@ class AlphaNovo(
                 on_epoch=True,
                 sync_dist=True,
             )
-            self._store_eval_outputs(self._val_direction_outputs[direction], direction_output)
+            self._store_eval_outputs(self._val_direction_outputs[direction], direction_output, eval_metadata)
 
         valid_loss = direction_losses[self.decode_direction]
         self.log(
@@ -681,7 +682,7 @@ class AlphaNovo(
             sync_dist=True,
             prog_bar=True,
         )
-        self._store_eval_outputs(self._val_outputs, outputs)
+        self._store_eval_outputs(self._val_outputs, outputs, eval_metadata)
 
         return {
             "val/valid_greedy_loss": valid_loss,
@@ -694,9 +695,10 @@ class AlphaNovo(
         """Run both decoders and store directional plus fused test outputs."""
         direction_outputs = self._directional_inference_step(batch, prediction_method=self.prediction_method)
         outputs = self._fuse_direction_outputs(direction_outputs)
+        eval_metadata = self._eval_batch_metadata(outputs)
         for direction, direction_output in direction_outputs.items():
-            self._store_eval_outputs(self._test_direction_outputs[direction], direction_output)
-        self._store_eval_outputs(self._test_outputs, outputs)
+            self._store_eval_outputs(self._test_direction_outputs[direction], direction_output, eval_metadata)
+        self._store_eval_outputs(self._test_outputs, outputs, eval_metadata)
         return outputs
 
     def predict_step(
