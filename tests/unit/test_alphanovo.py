@@ -539,11 +539,15 @@ def test_eval_steps_keep_canonical_inference_ground_truth(
 
     with (
         patch.object(alphanovo_model, "_directional_inference_step", return_value=direction_outputs),
-        patch.object(alphanovo_model, "_store_eval_outputs"),
+        patch.object(alphanovo_model, "_store_eval_outputs") as store_eval_outputs,
     ):
         getattr(alphanovo_model, step_method)(batch, 0)
 
-    assert all(output.gt_tokens is canonical_gt for output in direction_outputs.values())
+    stored = [call.args[1] for call in store_eval_outputs.call_args_list]
+    assert len(stored) == 3
+    assert stored[0] is direction_outputs["n_to_c"]
+    assert stored[1] is direction_outputs["c_to_n"]
+    assert all(output.gt_tokens is canonical_gt for output in stored)
 
 
 def test_validation_rejects_logits_from_wrong_coordinate_system(
@@ -797,16 +801,33 @@ def test_configure_optimizers(alphanovo_model: AlphaNovo):
 
 @pytest.mark.parametrize("stage", ["validation", "test"])
 def test_eval_epoch_end_reports_directional_and_fused_metrics(alphanovo_model: AlphaNovo, stage: str) -> None:
-    """Epoch-end evaluation reports N-to-C, C-to-N, and fused metrics."""
-    with patch.object(alphanovo_model, "_process_epoch_end") as process_epoch_end:
-        getattr(alphanovo_model, f"on_{stage}_epoch_end")()
+    """Epoch-end evaluation pairs each outputs list with its metrics dict and prefix."""
+    model = alphanovo_model
+    if stage == "validation":
+        prefix = "val"
+        direction_outputs, direction_metrics = model._val_direction_outputs, model.val_direction_metrics
+        fused_outputs, fused_metrics = model._val_outputs, model.val_metrics
+    else:
+        prefix = "test"
+        direction_outputs, direction_metrics = model._test_direction_outputs, model.test_direction_metrics
+        fused_outputs, fused_metrics = model._test_outputs, model.test_metrics
 
-    prefix = "val" if stage == "validation" else "test"
-    assert [call.args[2] for call in process_epoch_end.call_args_list] == [
-        f"{prefix}/n_to_c",
-        f"{prefix}/c_to_n",
-        prefix,
+    with patch.object(model, "_process_epoch_end") as process_epoch_end:
+        getattr(model, f"on_{stage}_epoch_end")()
+
+    expected = [
+        (direction_outputs["n_to_c"], direction_metrics["n_to_c"], f"{prefix}/n_to_c"),
+        (direction_outputs["c_to_n"], direction_metrics["c_to_n"], f"{prefix}/c_to_n"),
+        (fused_outputs, fused_metrics, prefix),
     ]
+    actual = [call.args for call in process_epoch_end.call_args_list]
+    assert len(actual) == len(expected)
+    for (got_outputs, got_metrics, got_prefix), (want_outputs, want_metrics, want_prefix) in zip(
+        actual, expected, strict=True
+    ):
+        assert got_outputs is want_outputs
+        assert got_metrics is want_metrics
+        assert got_prefix == want_prefix
 
 
 def test_on_train_epoch_end(alphanovo_model: AlphaNovo):
