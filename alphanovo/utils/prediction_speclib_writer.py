@@ -125,6 +125,39 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     return source_precursor, source_fragment
 
 
+# The alphabet carries two tokens for UniMod:121 at identical mass (242.1379 for the modified
+# residue): "GlyGly@K" and "GG@K". alphabase's modification table only defines "GG@K", so a
+# candidate decoded under the other name aborts fragment m/z calculation with KeyError. Deeper
+# beams reach the GlyGly@K token, so this only surfaces once more than one candidate is returned.
+ALPHABASE_MOD_ALIASES = {"GlyGly@K": "GG@K"}
+
+
+def _normalize_mod_names(mods: str) -> str:
+    """Rewrite alphabet modification names to the names alphabase's tables define.
+
+    Parameters
+    ----------
+    mods : str
+        Semicolon-separated modification names for one peptide.
+
+    Returns
+    -------
+    str
+        The same names with any alphabase alias substituted.
+
+    Example
+    -------
+    >>> from alphanovo.utils.prediction_speclib_writer import _normalize_mod_names
+    >>> _normalize_mod_names('GlyGly@K;Oxidation@M')
+    'GG@K;Oxidation@M'
+    >>> _normalize_mod_names('')
+    ''
+    """
+    if not mods:
+        return mods
+    return ";".join(ALPHABASE_MOD_ALIASES.get(name, name) for name in mods.split(";"))
+
+
 def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataFrame | None:
     """Convert predictions to alphabase format with sequence/mods/mod_sites columns.
 
@@ -178,7 +211,7 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     predictions["mods"] = list(mods)
     predictions["mod_sites"] = list(mod_sites)
     predictions["sequence"] = predictions["sequence"].fillna("").astype(str)
-    predictions["mods"] = predictions["mods"].fillna("").astype(str)
+    predictions["mods"] = predictions["mods"].fillna("").astype(str).apply(_normalize_mod_names)
     predictions["mod_sites"] = predictions["mod_sites"].fillna("").astype(str)
     predictions["nAA"] = predictions["sequence"].apply(len).astype(int)
 
