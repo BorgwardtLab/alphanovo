@@ -1,5 +1,6 @@
 import importlib
 import json
+import multiprocessing
 import sys
 import types
 from pathlib import Path
@@ -61,10 +62,25 @@ def train_dir(tmp_path: Path) -> Path:
 
 def test_sampling_is_deterministic_and_excludes_kr(train_dir: Path) -> None:
     first = sample_nontryptic_precursors(train_dir, samples=2, seed=17, workers=1)
-    second = sample_nontryptic_precursors(train_dir, samples=2, seed=17, workers=2)
+    second = sample_nontryptic_precursors(train_dir, samples=2, seed=17, workers=1)
 
     assert first["row_id"].tolist() == second["row_id"].tolist()
     assert all(not sequence.endswith(("K", "R")) for sequence in first["sequence"])
+
+
+@pytest.mark.skipif(
+    multiprocessing.get_start_method() != "fork",
+    reason=(
+        "The pool path re-imports calibrate_dropout in each worker, and only fork inherits "
+        "this module's stub of scripts.preprocessing.peptdeep.common; under spawn the real "
+        "module needs peptdeep_kontext, the workers die on import, and Pool.map hangs."
+    ),
+)
+def test_sampling_matches_across_worker_counts(train_dir: Path) -> None:
+    serial = sample_nontryptic_precursors(train_dir, samples=2, seed=17, workers=1)
+    pooled = sample_nontryptic_precursors(train_dir, samples=2, seed=17, workers=2)
+
+    assert serial["row_id"].tolist() == pooled["row_id"].tolist()
 
 
 def test_calibration_emits_complete_table_without_sample_manifests(
