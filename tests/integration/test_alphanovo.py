@@ -512,6 +512,56 @@ class TestMultiGPUTraining:
         if trainer.is_global_zero:
             assert len(results) > 0
 
+    def test_multi_gpu_gradient_cosine_diagnostic(
+        self,
+        integration_alphabet: Alphabet,
+        test_data_path: Path,
+        tiny_alphanovo_config: dict,
+        tiny_datamodule_config: dict,
+        tmp_path: Path,
+    ) -> None:
+        """Gradient-cosine diagnostic must survive real DDP and log a finite value.
+
+        This needs real hardware because none of its failure modes exist on CPU
+        with a mocked trainer:
+
+        - `_log_encoder_gradient_cosine` runs two extra
+          ``autograd.grad(retain_graph=True)`` traversals inside ``training_step``.
+          Under DDP the reducer attaches autograd hooks to the same graph, and a
+          premature traversal can trip "marking a variable ready twice"-style
+          errors that single-process runs never hit.
+        - The ``self.log(..., sync_dist=True)`` call is an NCCL collective: if any
+          rank skips it (e.g. the no-shared-gradient RuntimeError fires on one
+          rank only), the job deadlocks instead of failing — observable only with
+          a real process group and a timeout.
+        """
+        model = create_tiny_model(
+            {**tiny_alphanovo_config, "gradient_cosine_interval": 1},
+            integration_alphabet,
+        )
+        datamodule = create_datamodule(tiny_datamodule_config, integration_alphabet, test_data_path)
+
+        trainer = pl.Trainer(
+            accelerator="gpu",
+            devices=2,
+            strategy="ddp",
+            max_epochs=1,
+            enable_checkpointing=False,
+            logger=False,
+            enable_progress_bar=False,
+            num_sanity_val_steps=0,
+            limit_val_batches=0,
+            default_root_dir=str(tmp_path),
+        )
+
+        trainer.fit(model, datamodule=datamodule)
+
+        cosine = trainer.callback_metrics.get("train/encoder_gradient_cosine")
+        if trainer.is_global_zero:
+            assert cosine is not None, "gradient cosine was never logged despite interval=1"
+            assert torch.isfinite(cosine), f"logged gradient cosine is not finite: {cosine}"
+            assert -1.0 <= cosine.item() <= 1.0
+
 
 class TestEndToEndTraining:
     """End-to-end tests for the full training pipeline."""
