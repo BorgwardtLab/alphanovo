@@ -7,7 +7,7 @@ right optimizer from an opaque config object.
 
 from collections.abc import Callable, Iterator, MutableMapping
 from dataclasses import dataclass
-from typing import override
+from typing import overload, override
 
 import torch
 from loguru import logger
@@ -332,8 +332,12 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
         self.state: _CombinedState = _CombinedState(muon, adamw)
         self.param_groups: list[ParamGroup] = muon.param_groups + adamw.param_groups
 
+    @overload
+    def step(self, closure: None = ...) -> None: ...
+    @overload
+    def step(self, closure: Callable[[], float]) -> float: ...
     @override
-    def step(self, closure: Closure | None = None) -> float | None:
+    def step(self, closure: Callable[[], float] | None = None) -> float | None:
         """Run one optimisation step on both sub-optimizers."""
         loss = self._muon.step(closure)
         self._adamw.step()
@@ -368,7 +372,7 @@ class CombinedMuonAdamW(torch.optim.Optimizer):
         return f"CombinedMuonAdamW(\n  muon={self._muon},\n  adamw={self._adamw}\n)"
 
 
-class _CombinedState(MutableMapping[nn.Parameter, StateValue]):
+class _CombinedState(MutableMapping[torch.Tensor, StateValue]):
     """Proxy that merges ``optimizer.state`` dicts from two sub-optimizers.
 
     LR schedulers and Lightning inspect ``optimizer.state`` for things like
@@ -386,14 +390,14 @@ class _CombinedState(MutableMapping[nn.Parameter, StateValue]):
         self._muon_param_ids: set[int] = {id(p) for g in muon.param_groups for p in g["params"]}
         self._adamw_param_ids: set[int] = {id(p) for g in adamw.param_groups for p in g["params"]}
 
-    def __getitem__(self, key: nn.Parameter) -> StateValue:
+    def __getitem__(self, key: torch.Tensor) -> StateValue:
         if key in self._muon.state:
             return self._muon.state[key]
         if key in self._adamw.state:
             return self._adamw.state[key]
         raise KeyError(f"Parameter {key} not found in state")
 
-    def __setitem__(self, key: nn.Parameter, value: StateValue) -> None:
+    def __setitem__(self, key: torch.Tensor, value: StateValue) -> None:
         if id(key) in self._muon_param_ids:
             self._muon.state[key] = value
         elif id(key) in self._adamw_param_ids:
@@ -401,7 +405,7 @@ class _CombinedState(MutableMapping[nn.Parameter, StateValue]):
         else:
             raise KeyError(f"Parameter {key} not found in state")
 
-    def __delitem__(self, key: nn.Parameter) -> None:
+    def __delitem__(self, key: torch.Tensor) -> None:
         if key in self._muon.state:
             del self._muon.state[key]
         elif key in self._adamw.state:

@@ -272,13 +272,13 @@ class InMemoryDataset(BaseSpectraDataset):
     def __len__(self) -> int:
         return len(self.speclib_flat.precursor_df)
 
-    def __getitem__(self, idx: int) -> dict[str, Any]:
+    def __getitem__(self, index: int) -> dict[str, Any]:
         """
         Get a single item from the dataset.
 
         Parameters
         ----------
-        idx : int
+        index : int
             Index of the item to retrieve.
 
         Returns
@@ -286,7 +286,7 @@ class InMemoryDataset(BaseSpectraDataset):
         dict[str, Any]
             Dictionary containing the requested data.
         """
-        precursor = self.speclib_flat.precursor_df.iloc[idx]
+        precursor = self.speclib_flat.precursor_df.iloc[index]
 
         start = precursor["flat_frag_start_idx"]
         stop = precursor["flat_frag_stop_idx"]

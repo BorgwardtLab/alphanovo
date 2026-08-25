@@ -628,7 +628,7 @@ class InferenceMixin:
                     advance=1,
                     description=f"[cyan]Computing {metric}...",
                 )
-                metric_values[metric] = unbatchable_metrics[metric].compute(
+                metric_values[metric] = unbatchable_metrics[metric].compute_unbatched(
                     preds=pred_sequences,
                     targets=target_sequences,
                     prec_mz=prec_mz,

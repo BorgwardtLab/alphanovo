@@ -29,7 +29,7 @@ All metrics inherit from AbstractPeptideMetric and follow the torchmetrics API:
     metric.reset()
 
 Some metrics (MassAUC, MassPrecisionRecall, MassRecallAtFDR) cannot be computed
-in batches and require calling compute() directly with full dataset.
+in batches; call compute_unbatched() with the full dataset instead of update()/compute().
 """
 
 import bisect
@@ -986,7 +986,11 @@ class MassAUC(MassMetrics):
     ) -> None:
         raise NotImplementedError("MassAUC cannot be computed in batches via the .update() method.")
 
-    def compute(
+    def compute(self) -> Any:
+        """Not available: MassAUC needs the whole dataset, see ``compute_unbatched``."""
+        raise NotImplementedError("MassAUC cannot be computed from batch state; use compute_unbatched().")
+
+    def compute_unbatched(
         self,
         preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
@@ -1082,13 +1086,17 @@ class MassRecallAtFDR(MassMetrics):
         self,
         preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
-        prec_mz: torch.Tensor | None,
-        prec_charge: torch.Tensor | None,
-        conf: torch.Tensor | None,
+        prec_mz: torch.Tensor | None = None,
+        prec_charge: torch.Tensor | None = None,
+        conf: torch.Tensor | None = None,
     ) -> None:
         raise NotImplementedError("MassRecallAtFDR cannot be computed in batches via the .update() method.")
 
-    def compute(
+    def compute(self) -> Any:
+        """Not available: MassRecallAtFDR needs the whole dataset, see ``compute_unbatched``."""
+        raise NotImplementedError("MassRecallAtFDR cannot be computed from batch state; use compute_unbatched().")
+
+    def compute_unbatched(
         self,
         preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
@@ -1135,7 +1143,11 @@ class MassPrecisionRecall(MassMetrics):
     ) -> None:
         raise NotImplementedError("MassPrecisionRecall cannot be computed in batches via the .update() method.")
 
-    def compute(
+    def compute(self) -> Any:
+        """Not available: MassPrecisionRecall needs the whole dataset, see ``compute_unbatched``."""
+        raise NotImplementedError("MassPrecisionRecall cannot be computed from batch state; use compute_unbatched().")
+
+    def compute_unbatched(
         self,
         preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
@@ -1195,9 +1207,9 @@ class MassPrecisionRecallBatched(MassMetrics):
         self,
         preds: torch.Tensor | list[torch.Tensor],
         targets: torch.Tensor | list[torch.Tensor],
-        prec_mz: torch.Tensor | list[torch.Tensor],
-        prec_charge: torch.Tensor | list[torch.Tensor],
-        conf: torch.Tensor | list[float],
+        prec_mz: torch.Tensor | list[torch.Tensor] | None = None,
+        prec_charge: torch.Tensor | list[torch.Tensor] | None = None,
+        conf: torch.Tensor | list[float] | None = None,
     ) -> None:
         n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(
             preds, targets, conf, self.threshold

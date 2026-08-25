@@ -4,7 +4,7 @@ This is a collection of custom callbacks for lightning.
 """
 
 import tracemalloc
-from typing import Any
+from typing import Any, cast
 
 import lightning.pytorch as pl
 import pandas as pd
@@ -15,6 +15,7 @@ from lightning.pytorch.loggers import Logger
 from lightning.pytorch.utilities.types import STEP_OUTPUT
 from loguru import logger
 
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.ressources import compute_gpu_usage
 
 
@@ -82,16 +83,18 @@ class PrintGPUUsage(pl.Callback):
         pl_module: LightningModule,
         batch: Any,
         batch_idx: int,
+        dataloader_idx: int = 0,
     ) -> None:
         compute_gpu_usage("Validation - on_validation_batch_start")
 
-    def on_validation_batch_end(
+    def on_validation_batch_end(  # noqa: PLR0913 # Lightning's hook signature
         self,
         trainer: Trainer,
         pl_module: LightningModule,
         outputs: STEP_OUTPUT,
         batch: Any,
         batch_idx: int,
+        dataloader_idx: int = 0,
     ) -> None:
         compute_gpu_usage("Validation - on_validation_batch_end")
 
@@ -106,7 +109,12 @@ class SystemResourceLogger(pl.Callback):
     """Callback to log system resource usage."""
 
     def on_train_batch_end(
-        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        outputs: STEP_OUTPUT,
+        batch: Any,
+        batch_idx: int,
     ) -> None:
         cpu_usage = psutil.cpu_percent()
         ram_usage = psutil.virtual_memory().percent
@@ -175,7 +183,12 @@ class EmptyCache(pl.Callback):
             torch.cuda.empty_cache()
 
     def on_train_batch_end(
-        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        outputs: STEP_OUTPUT,
+        batch: Any,
+        batch_idx: int,
     ) -> None:
         torch.cuda.empty_cache()
 
@@ -260,12 +273,20 @@ class LogDecodedPeptides(pl.Callback):
         super().__init__()
         self.limit_rows = limit_rows
 
-    def on_validation_batch_end(
-        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    def on_validation_batch_end(  # noqa: PLR0913 # Lightning's hook signature
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        outputs: STEP_OUTPUT,
+        batch: Any,
+        batch_idx: int,
+        dataloader_idx: int = 0,
     ) -> None:
         """Log the decoded peptides for debugging."""
         if trainer.log_every_n_steps is not None:
-            # Assuming outputs is logits from the model
+            if not isinstance(outputs, dict):
+                raise TypeError(f"LogDecodedPeptides needs dict validation outputs, got {type(outputs).__name__}.")
+            alphabet = cast("Alphabet", pl_module.alphabet)
             spectra = batch["spectra"]
             truth = batch["gt_tokens"]
 
@@ -273,7 +294,7 @@ class LogDecodedPeptides(pl.Callback):
             seq_len = truth.shape[1]
             pred = outputs["pred"]
 
-            eos_idx = pl_module.alphabet.eos_idx
+            eos_idx = alphabet.eos_idx
             seq_len = pred.shape[1]
             batch_size = pred.shape[0]
 
@@ -292,27 +313,19 @@ class LogDecodedPeptides(pl.Callback):
 
             valid_mask = positions <= first_eos_positions.unsqueeze(1)
 
-            pred_masked = pred.masked_fill(~valid_mask, pl_module.alphabet.padding_idx)
+            pred_masked = pred.masked_fill(~valid_mask, alphabet.padding_idx)
 
             predictions = []
             for seq in pred_masked:
                 peptide = "".join(
-                    [
-                        pl_module.alphabet.idx_to_tok[idx.item()]
-                        for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx
-                    ]
+                    [alphabet.idx_to_tok[idx.item()] for idx in seq if idx.item() != alphabet.padding_idx]
                 )
                 predictions.append(peptide)
 
             truths = []
             for seq in truth:
                 peptide = "".join(
-                    [
-                        pl_module.alphabet.idx_to_tok[idx.item()]
-                        for idx in seq
-                        if idx.item() != pl_module.alphabet.padding_idx
-                    ]
+                    [alphabet.idx_to_tok[idx.item()] for idx in seq if idx.item() != alphabet.padding_idx]
                 )
                 truths.append(peptide)
 
@@ -446,7 +459,12 @@ class MemoryUsage(pl.Callback):
             tracemalloc.start()
 
     def on_train_batch_end(
-        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        outputs: STEP_OUTPUT,
+        batch: Any,
+        batch_idx: int,
     ) -> None:
         """Log memory usage at the end of each training batch."""
         current, peak = tracemalloc.get_traced_memory()
@@ -463,8 +481,14 @@ class MemoryUsage(pl.Callback):
         """Start memory tracing at the beginning of each validation epoch."""
         tracemalloc.start()
 
-    def on_validation_batch_end(
-        self, trainer: Trainer, pl_module: LightningModule, outputs: STEP_OUTPUT, batch: Any, batch_idx: int
+    def on_validation_batch_end(  # noqa: PLR0913 # Lightning's hook signature
+        self,
+        trainer: Trainer,
+        pl_module: LightningModule,
+        outputs: STEP_OUTPUT,
+        batch: Any,
+        batch_idx: int,
+        dataloader_idx: int = 0,
     ) -> None:
         """Log memory usage at the end of each validation batch."""
         current, peak = tracemalloc.get_traced_memory()

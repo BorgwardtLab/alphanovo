@@ -796,8 +796,7 @@ def compute_mass_metrics(
 
     # Check if metric is batchable and handle accordingly
     if not metric.is_batchable:
-        # For non-batchable metrics, call compute directly
-        return metric.compute(
+        return metric.compute_unbatched(
             truth,
             pred,
             prec_mz=precursor_mzs,
@@ -1054,9 +1053,9 @@ class TestMassMetricsReset:
         # Check if metric is batchable and handle accordingly
         if not metric.is_batchable:
             # For non-batchable metrics, call compute directly
-            result1 = metric.compute(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
-            result2 = metric.compute(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
-            result3 = metric.compute(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
+            result1 = metric.compute_unbatched(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
+            result2 = metric.compute_unbatched(truth2, pred2, prec_mz=mz2, prec_charge=charge2, conf=conf2)
+            result3 = metric.compute_unbatched(truth1, pred1, prec_mz=mz1, prec_charge=charge1, conf=conf1)
         else:
             # For batchable metrics, use update/compute pattern
             # First computation
@@ -1199,7 +1198,7 @@ def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_diffe
     prec_mz = torch.zeros(len(peptides))
     prec_charge = torch.ones(len(peptides), dtype=torch.int)
 
-    unbatched_result = unbatched_precision_recall.compute(truth, pred, conf=conf)
+    unbatched_result = unbatched_precision_recall.compute_unbatched(truth, pred, conf=conf)
 
     batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
     batched_result = batched_precision_recall.compute()
@@ -1218,7 +1217,7 @@ def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_diffe
     unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet, threshold=threshold)
     batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet, threshold=threshold)
 
-    unbatched_result = unbatched_precision_recall.compute(truth, pred, conf=conf)
+    unbatched_result = unbatched_precision_recall.compute_unbatched(truth, pred, conf=conf)
 
     batched_precision_recall.reset()
     batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)

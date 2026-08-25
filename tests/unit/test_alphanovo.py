@@ -462,10 +462,10 @@ def test_configure_optimizers(alphanovo_model: AlphaNovo):
     # Set up mock trainer with estimated_stepping_batches for scheduler creation
     alphanovo_model.trainer.estimated_stepping_batches = 1000
 
-    optimizers, schedulers = alphanovo_model.configure_optimizers()
+    config = alphanovo_model.configure_optimizers()
 
-    assert len(optimizers) == 1
-    assert isinstance(optimizers[0], torch.optim.Optimizer)
+    assert isinstance(config["optimizer"], torch.optim.Optimizer)
+    schedulers = config["lr_scheduler"]
     assert "scheduler" in schedulers
     assert schedulers["interval"] == "step"
     assert schedulers["scheduler"] is not None
@@ -611,9 +611,9 @@ def test_configure_optimizers_with_polynomial_schedule(tiny_model_kwargs: dict, 
     mock_trainer.estimated_stepping_batches = 1000
     model._trainer = mock_trainer
 
-    optimizers, schedulers = model.configure_optimizers()
+    config = model.configure_optimizers()
 
-    assert len(optimizers) == 1
+    schedulers = config["lr_scheduler"]
     assert isinstance(schedulers["scheduler"], PolynomialWarmupScheduler)
     assert schedulers["scheduler"].power == 1.0
 
@@ -652,9 +652,8 @@ def test_configure_optimizers_with_lr_scaling(tiny_model_kwargs: dict) -> None:
     trainer.datamodule = mock_datamodule
     model._trainer = trainer
 
-    optimizers, schedulers = model.configure_optimizers()
-
-    assert len(optimizers) == 1
+    config = model.configure_optimizers()
+    schedulers = config["lr_scheduler"]
 
     world_size = num_devices * num_nodes
     expected_lr = base_lr * (batch_size * accumulate_grad_batches * world_size) / reference_batch_size
@@ -675,10 +674,11 @@ def test_configure_optimizers_with_inverse_sqrt_schedule(tiny_model_kwargs: dict
     mock_trainer.estimated_stepping_batches = 1000
     model._trainer = mock_trainer
 
-    optimizers, schedulers = model.configure_optimizers()
+    config = model.configure_optimizers()
 
-    assert len(optimizers) == 1
-    assert isinstance(optimizers[0], torch.optim.AdamW), f"Expected AdamW, got {type(optimizers[0])}"
+    optimizer = config["optimizer"]
+    schedulers = config["lr_scheduler"]
+    assert isinstance(optimizer, torch.optim.AdamW), f"Expected AdamW, got {type(optimizer)}"
     assert schedulers["interval"] == "step"
     assert isinstance(schedulers["scheduler"], InverseSqrtWarmupScheduler), (
         f"Expected InverseSqrtWarmupScheduler, got {type(schedulers['scheduler'])}"
@@ -699,10 +699,10 @@ def test_configure_optimizers_inverse_sqrt_uses_configured_lr(tiny_model_kwargs:
     mock_trainer.estimated_stepping_batches = 1000
     model._trainer = mock_trainer
 
-    optimizers, schedulers = model.configure_optimizers()
+    config = model.configure_optimizers()
 
-    optimizer = optimizers[0]
-    scheduler = schedulers["scheduler"]
+    optimizer = config["optimizer"]
+    scheduler = config["lr_scheduler"]["scheduler"]
     assert isinstance(optimizer, torch.optim.AdamW)
     assert scheduler.base_lrs[0] == pytest.approx(base_lr)
 

@@ -198,7 +198,7 @@ def _compute_metric_results(  # noqa: PLR0913 # Too many arguments
 
     for name, metric in metrics.items():
         if name in get_unbatchable_metrics("test", alphabet):
-            results[name] = metric.compute(preds, targets, prec_mz, prec_charge, conf)
+            results[name] = metric.compute_unbatched(preds, targets, prec_mz, prec_charge, conf)
         else:
             results[name] = metric.compute()
         logger.info(f"Metric {name}: {results[name]}")
