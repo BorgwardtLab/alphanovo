@@ -95,7 +95,8 @@ class AlphaNovo(
     n_beams : int
         Number of beams used during beam search decoding.
     num_return_sequences : int
-        Number of sequences to return for each spectrum.
+        Number of fused sequences to return for each spectrum, selected across
+        both decode directions' beam candidates. Must be at most ``2 * n_beams``.
     train_label_smoothing : float
         Smoothing factor when calculating the training loss.
     optimizer_config : OptimizerConfig
@@ -226,6 +227,11 @@ class AlphaNovo(
         self.top_p = top_p
         self.top_k = top_k
         self.temperature = temperature
+        if num_return_sequences > 2 * n_beams:
+            raise ValueError(
+                f"num_return_sequences={num_return_sequences} exceeds the fused candidate pool: "
+                f"both decode directions together produce at most 2 * n_beams = {2 * n_beams} candidates."
+            )
         self.num_return_sequences = num_return_sequences
         self.use_constraints = use_constraints
         self.train_label_smoothing = train_label_smoothing
@@ -360,7 +366,9 @@ class AlphaNovo(
             top_p=top_p,
             top_k=top_k,
             temperature=temperature,
-            num_return_sequences=num_return_sequences,
+            # Each direction can return at most n_beams candidates; the fused
+            # top-num_return_sequences are selected across both directions' pools.
+            num_return_sequences=min(num_return_sequences, n_beams),
             eos_token_id=self.alphabet.eos_idx,
             pad_token_id=self.alphabet.padding_idx,
             bos_token_id=self.alphabet.cls_idx,
@@ -696,7 +704,7 @@ class AlphaNovo(
         batch: BatchDict,
         *_args: Any,
     ) -> InferenceOutput:
-        """Return the higher-scoring directional top-1 for each spectrum."""
+        """Return each spectrum's highest-scoring candidates merged across both directions."""
         gt_tokens = batch.get("gt_tokens")
         inference_batch: BatchDict = {**batch, "gt_tokens": None}
         output = self.inference_step(inference_batch, prediction_method=self.prediction_method)

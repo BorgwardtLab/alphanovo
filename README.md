@@ -69,8 +69,10 @@ AlphaNovo checkpoints contain one shared spectrum encoder and two direction-spec
 peptide decoders. Training evaluates the encoder once per batch and optimizes the
 mean of the N-to-C and C-to-N decoder losses. Validation and testing decode
 both directions and report N-to-C, C-to-N, and fused metrics. Inference decodes
-both directions and returns only the fused top-1 prediction from whichever
-decoder assigns its own answer the higher score. Ties
+both directions and merges their candidate pools: beam decoding returns the
+`num_return_sequences` highest-scoring candidates across both directions
+(`num_return_sequences` may be at most `2 * n_beams`), and greedy decoding
+returns the single higher-scoring direction's prediction. Ties
 select N-to-C. `model.decode_direction` selects which directional validation loss
 is also published under the existing `val/valid_greedy_loss` name; outputs and
 ground truth are always returned in canonical N-to-C order. Set

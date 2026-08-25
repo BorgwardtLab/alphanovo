@@ -734,24 +734,26 @@ def test_reverse_greedy_inference_returns_canonical_tokens(tiny_model_kwargs: di
 def test_inference_step_with_generation(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Constrained public inference returns the fused directional top-1."""
+    """Constrained public inference returns merged candidates sorted by score."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
+    num_return_sequences = alphanovo_model.num_return_sequences
     output = alphanovo_model.inference_step(batch, prediction_method="constrained")
 
     assert isinstance(output, InferenceOutput)
     assert output.logits is None
     assert output.prediction is not None
-    assert output.prediction.dim() == 2
-    assert output.prediction.shape[0] == batch["spectra"].shape[0]
+    assert output.prediction.dim() == 3
+    assert output.prediction.shape[:2] == (batch["spectra"].shape[0], num_return_sequences)
     assert output.gen_config is not None
     assert output.conf is not None
-    assert output.conf.shape == (batch["spectra"].shape[0],)
+    assert output.conf.shape == (batch["spectra"].shape[0], num_return_sequences)
+    assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
 
 
 def test_inference_step_with_both(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Greedy and constrained inference both return fused top-1 predictions."""
+    """Greedy inference returns a single fused row; constrained returns merged candidates."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
 
     output_greedy = alphanovo_model.inference_step(batch, prediction_method="greedy")
@@ -761,7 +763,7 @@ def test_inference_step_with_both(
 
     output_constrained = alphanovo_model.inference_step(batch, prediction_method="constrained")
     assert output_constrained.prediction is not None
-    assert output_constrained.prediction.dim() == 2
+    assert output_constrained.prediction.dim() == 3
     assert output_constrained.gen_config is not None
 
 
@@ -859,12 +861,13 @@ def test_validation_step_logs_metrics(
 
 
 @pytest.mark.parametrize("num_return_sequences", [1, 3])
-def test_directional_beam_scores_and_fused_top1(
+def test_directional_beam_scores_and_fused_merged_candidates(
     alphanovo_model: AlphaNovo,
     create_test_batch: Callable[[int, int], BatchDict],
     num_return_sequences: int,
 ) -> None:
-    """Decoders keep all beams while public inference exposes one fused row."""
+    """Decoders keep all beams and fusion returns the merged top candidates."""
+    alphanovo_model.num_return_sequences = num_return_sequences
     alphanovo_model.generation_config.num_return_sequences = num_return_sequences
     alphanovo_model.generation_config.num_beams = 5
     batch = create_test_batch(batch_size=2, n_peaks=10)
@@ -876,8 +879,75 @@ def test_directional_beam_scores_and_fused_top1(
         assert output.prediction.shape[:2] == output.conf.shape
 
     fused = alphanovo_model._fuse_direction_outputs(outputs)
-    assert fused.conf.shape == (2,)
-    assert fused.prediction.dim() == 2
+    assert fused.conf.shape == (2, num_return_sequences)
+    assert fused.prediction.shape[:2] == (2, num_return_sequences)
+    assert torch.all(fused.conf[:, :-1] >= fused.conf[:, 1:])
+
+
+def test_beam_inference_draws_candidates_from_both_directions(
+    tiny_model_kwargs: dict,
+    mock_trainer: MagicMock,
+    create_test_batch: Callable[[int, int], BatchDict],
+) -> None:
+    """num_return_sequences beyond n_beams is served from the merged two-direction pool."""
+    model = AlphaNovo(**{**tiny_model_kwargs, "dim_feedforward": 16, "num_return_sequences": 3, "n_beams": 2})
+    model._trainer = mock_trainer
+    model.eval()
+    assert model.generation_config.num_return_sequences == 2
+
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    output = model.inference_step(batch, prediction_method="constrained")
+
+    assert output.conf is not None
+    assert output.conf.shape == (2, 3)
+    assert output.prediction.shape[:2] == (2, 3)
+    assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
+
+
+def test_num_return_sequences_capped_at_twice_n_beams(tiny_model_kwargs: dict) -> None:
+    """Model construction rejects num_return_sequences beyond the fused candidate pool."""
+    with pytest.raises(ValueError, match="exceeds the fused candidate pool"):
+        AlphaNovo(**{**tiny_model_kwargs, "n_beams": 2, "num_return_sequences": 5})
+
+
+def test_fuse_direction_outputs_merges_and_sorts_pools(alphanovo_model: AlphaNovo) -> None:
+    """Fusion sorts the merged candidate pool per spectrum, preferring N-to-C on ties."""
+    assert alphanovo_model.num_return_sequences == 2
+    outputs = {
+        "n_to_c": InferenceOutput(
+            prediction=torch.tensor([[[11, 12], [13, 14]], [[21, 22], [23, 24]]]),
+            conf=torch.tensor([[0.9, 0.3], [0.4, 0.1]]),
+        ),
+        "c_to_n": InferenceOutput(
+            prediction=torch.tensor([[[41, 42, 43], [44, 45, 46]], [[51, 52, 53], [54, 55, 56]]]),
+            conf=torch.tensor([[0.8, 0.9], [0.6, 0.2]]),
+        ),
+    }
+
+    fused = alphanovo_model._fuse_direction_outputs(outputs)
+
+    pad = alphanovo_model.alphabet.padding_idx
+    expected = torch.tensor([[[11, 12, pad], [44, 45, 46]], [[51, 52, 53], [21, 22, pad]]])
+    torch.testing.assert_close(fused.prediction, expected)
+    torch.testing.assert_close(fused.conf, torch.tensor([[0.9, 0.9], [0.6, 0.4]]))
+
+
+def test_fuse_direction_outputs_rejects_undersized_pool(alphanovo_model: AlphaNovo) -> None:
+    """Fusion fails loudly when the merged pool cannot serve num_return_sequences."""
+    alphanovo_model.num_return_sequences = 5
+    outputs = {
+        "n_to_c": InferenceOutput(
+            prediction=torch.zeros((1, 2, 3), dtype=torch.long),
+            conf=torch.zeros((1, 2)),
+        ),
+        "c_to_n": InferenceOutput(
+            prediction=torch.zeros((1, 2, 3), dtype=torch.long),
+            conf=torch.zeros((1, 2)),
+        ),
+    }
+
+    with pytest.raises(ValueError, match="exceeds the fused candidate pool"):
+        alphanovo_model._fuse_direction_outputs(outputs)
 
 
 def test_weight_initialization_with_init_std(tiny_model_kwargs: dict, mock_trainer: MagicMock) -> None:

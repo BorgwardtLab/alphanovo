@@ -33,6 +33,9 @@ class BidirectionalDecodingMixin:
         Shared spectrum encoder.
     - decoders : torch.nn.ModuleDict
         Direction-specific decoders keyed by ``DECODER_DIRECTIONS``.
+    - num_return_sequences : int
+        Number of fused sequences returned per spectrum for beam decoding,
+        at most twice the per-direction beam count.
     - gradient_cosine_interval : int | None
         Optimizer-step interval for the gradient-cosine diagnostic.
     - _last_gradient_cosine_step : int | None
@@ -83,14 +86,14 @@ class BidirectionalDecodingMixin:
         return outputs
 
     @staticmethod
-    def _top1_prediction_and_confidence(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor]:
-        """Extract one decoder's top-ranked prediction and score."""
+    def _beams_and_scores(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor]:
+        """Normalize one decoder's output to beam form: (B, N, L) predictions, (B, N) scores."""
         if output.prediction is None or output.conf is None:
             raise RuntimeError("Bidirectional fusion requires predictions and confidence scores from both decoders.")
         if output.prediction.dim() == 2 and output.conf.dim() == 1:
-            return output.prediction, output.conf
+            return output.prediction.unsqueeze(1), output.conf.unsqueeze(1)
         if output.prediction.dim() == 3 and output.conf.dim() == 2:
-            return output.prediction[:, 0], output.conf[:, 0]
+            return output.prediction, output.conf
         raise ValueError(
             "Expected prediction/confidence shapes (B, L)/(B,) or (B, N, L)/(B, N), "
             f"got {tuple(output.prediction.shape)} and {tuple(output.conf.shape)}."
@@ -100,19 +103,39 @@ class BidirectionalDecodingMixin:
         self,
         outputs: dict[DecodeDirection, InferenceOutput],
     ) -> InferenceOutput:
-        """Select each spectrum's higher-scoring decoder top-1 prediction."""
+        """Merge both decoders' candidate pools and keep the highest-scoring sequences.
+
+        Greedy (2-D) inputs yield the single higher-scoring direction's
+        prediction; beam (3-D) inputs yield the ``num_return_sequences``
+        best candidates across both directions, sorted by descending score.
+        """
         n_output = outputs["n_to_c"]
         c_output = outputs["c_to_n"]
-        n_prediction, n_confidence = self._top1_prediction_and_confidence(n_output)
-        c_prediction, c_confidence = self._top1_prediction_and_confidence(c_output)
+        n_prediction, n_confidence = self._beams_and_scores(n_output)
+        c_prediction, c_confidence = self._beams_and_scores(c_output)
         max_length = max(n_prediction.size(-1), c_prediction.size(-1))
         n_prediction = self.alphabet.pad_to_length(n_prediction, max_length)
         c_prediction = self.alphabet.pad_to_length(c_prediction, max_length)
 
-        choose_n_to_c = n_confidence >= c_confidence
+        greedy_inputs = n_output.prediction.dim() == 2 and c_output.prediction.dim() == 2
+        num_fused = 1 if greedy_inputs else self.num_return_sequences
+        # n_to_c candidates come first so the stable sort resolves ties N-to-C.
+        pool_prediction = torch.cat([n_prediction, c_prediction], dim=1)
+        pool_confidence = torch.cat([n_confidence, c_confidence], dim=1)
+        if num_fused > pool_confidence.size(1):
+            raise ValueError(
+                f"num_return_sequences={num_fused} exceeds the fused candidate pool of "
+                f"{pool_confidence.size(1)} sequences from both decode directions."
+            )
+        order = pool_confidence.argsort(dim=1, descending=True, stable=True)[:, :num_fused]
+        conf = pool_confidence.gather(1, order)
+        prediction = pool_prediction.gather(1, order.unsqueeze(-1).expand(-1, -1, max_length))
+        if greedy_inputs:
+            prediction = prediction.squeeze(1)
+            conf = conf.squeeze(1)
         return InferenceOutput(
-            prediction=torch.where(choose_n_to_c.unsqueeze(-1), n_prediction, c_prediction),
-            conf=torch.where(choose_n_to_c, n_confidence, c_confidence),
+            prediction=prediction,
+            conf=conf,
             spec_idx=n_output.spec_idx,
             gt_tokens=n_output.gt_tokens,
             precursors=n_output.precursors,
@@ -126,10 +149,11 @@ class BidirectionalDecodingMixin:
         *,
         prediction_method: Literal["greedy", "constrained"] = "greedy",
     ) -> InferenceOutput:
-        """Decode in both directions and return the higher-scoring top-1 per spectrum.
+        """Decode in both directions and return the highest-scoring merged candidates.
 
         Both decoders reuse one spectrum-encoder pass. Each direction computes its
-        existing confidence score independently. Ties select the N-to-C direction.
+        existing confidence score independently; the candidate pools are merged
+        and sorted by score. Ties select the N-to-C direction.
 
         Parameters
         ----------
@@ -141,7 +165,9 @@ class BidirectionalDecodingMixin:
         Returns
         -------
         InferenceOutput
-            Canonical top-1 predictions and their winning confidence scores.
+            Canonical predictions and confidence scores in descending score
+            order: shapes (B, L)/(B,) for greedy decoding, or (B, N, L)/(B, N)
+            with N = ``num_return_sequences`` for constrained decoding.
             Direction-specific greedy logits remain available only from the
             directional inference method because fused rows may come from
             different decoder coordinate systems.
