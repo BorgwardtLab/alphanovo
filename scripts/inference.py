@@ -12,7 +12,7 @@ from pyprojroot import here
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
-from alphanovo.utils.prediction_speclib_writer import export_predictions_as_speclib
+from alphanovo.utils.prediction_speclib_writer import _attach_sequence_with_bags, export_predictions_as_speclib
 
 
 def _validate_config(config: DictConfig) -> None:
@@ -88,10 +88,8 @@ def main(config: DictConfig) -> None:
             dataset=model_controller.datamodule.test_dataset,
             output_path=speclib_path,
         )
-        # Add sequence_with_bags to predictions for CSV export
         if enriched is not None and "sequence_with_bags" in enriched.precursor_df.columns:
-            bags_map = enriched.precursor_df.set_index("spec_idx")["sequence_with_bags"].to_dict()
-            results.predictions["sequence_with_bags"] = results.predictions["spec_idx"].map(bags_map)
+            results.predictions = _attach_sequence_with_bags(results.predictions, enriched.precursor_df)
 
     results.save(Path(config.inference.output_path))
 

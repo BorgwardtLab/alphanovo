@@ -155,6 +155,7 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     >>> ac_tokens = torch.tensor([alphabet.cls_idx, *alphabet.encode('AC', '', ''), alphabet.eos_idx])
     >>> results = Results(metrics=None, predictions=pd.DataFrame({
     ...     'spec_idx': [0, 1],
+    ...     'beam_rank': [0, 0],
     ...     'peptide_prediction': [pep_tokens, ac_tokens],
     ... }))
     >>> df = _prepare_predictions_table(results, alphabet)
@@ -164,9 +165,7 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     [3, 2]
     """
     predictions = results.predictions.copy()
-    if "spec_idx" not in predictions.columns:
-        raise KeyError("Predictions DataFrame is missing 'spec_idx'.")
-    predictions["spec_idx"] = predictions["spec_idx"].astype(int)
+    predictions[["spec_idx", "beam_rank"]] = predictions[["spec_idx", "beam_rank"]].astype(int)
 
     def _annotations(row_tokens: Iterable[int] | torch.Tensor) -> tuple[str, str, str]:
         return alphabet.tokens_to_mod_annotations(_ensure_tensor(row_tokens))
@@ -342,7 +341,8 @@ def _reindex_fragment_data(
     joined["flat_frag_start_idx"] = joined["spec_idx"].map(lambda idx: index_map[int(idx)][0]).astype(int)
     joined["flat_frag_stop_idx"] = joined["spec_idx"].map(lambda idx: index_map[int(idx)][1]).astype(int)
     joined.drop(columns=["source_flat_frag_start_idx", "source_flat_frag_stop_idx"], inplace=True)
-    joined["source_spec_idx"] = joined["spec_idx"]
+    joined["source_spec_idx"] = joined["spec_idx"].astype(int)
+    joined["spec_idx"] = pd.RangeIndex(len(joined))
     return joined, fragment_df
 
 
@@ -447,7 +447,7 @@ def _build_enriched_library(
     True
     """
     flatlib = SpecLibFlat()
-    flatlib._precursor_df = precursor_df
+    flatlib._precursor_df = precursor_df.copy()
     flatlib._fragment_df = fragment_df
     if hasattr(speclib_flat, "protein_df") and speclib_flat.protein_df is not None:
         flatlib._protein_df = speclib_flat.protein_df.copy()
@@ -463,27 +463,23 @@ def _build_enriched_library(
     )
     enriched = add_dense_lib(flatlib, charged_frag_types)
 
-    key_columns = [
-        "sequence",
-        "mods",
-        "mod_sites",
-        "charge",
-        "precursor_mz",
-        "flat_frag_start_idx",
-        "flat_frag_stop_idx",
-    ]
-    non_serializable = {"peptide_prediction", "aa_scores", "truth"}
-    extra_columns = [
-        col
-        for col in precursor_df.columns
-        if col not in key_columns
-        and col not in {"spec_idx", "peak_start_idx", "peak_stop_idx"}
-        and col not in non_serializable
-    ]
-    metadata_df = precursor_df[key_columns + extra_columns].copy()
-    if metadata_df.duplicated(key_columns).any():
-        raise ValueError("Duplicate key combinations detected when reattaching metadata to SpecLibFlat.")
-    enriched_precursor = enriched.precursor_df.merge(metadata_df, on=key_columns, how="left")
+    candidate_metadata = ["source_spec_idx", "beam_rank"]
+    enriched_precursor = enriched.precursor_df.drop(columns=candidate_metadata, errors="ignore")
+    metadata = precursor_df.drop(
+        columns=["peptide_prediction", "aa_scores", "truth", "peak_start_idx", "peak_stop_idx"],
+        errors="ignore",
+    )
+    metadata_columns = metadata.columns.difference(enriched_precursor.columns, sort=False).union(
+        ["spec_idx"], sort=False
+    )
+    enriched_precursor = enriched_precursor.merge(
+        metadata[metadata_columns],
+        on="spec_idx",
+        how="left",
+        validate="one_to_one",
+    )
+    enriched_precursor[candidate_metadata] = enriched_precursor[candidate_metadata].astype(int)
+    enriched_precursor["spec_idx"] = enriched_precursor["source_spec_idx"]
 
     for col in [c for c in enriched_precursor.columns if enriched_precursor[c].dtype == object]:
         enriched_precursor[col] = enriched_precursor[col].fillna("").astype("S")
@@ -496,6 +492,11 @@ def _build_enriched_library(
     enriched._precursor_df["sequence_with_bags"] = [ab.to_string() for ab in anchor_bags]
 
     return enriched
+
+
+def _attach_sequence_with_bags(predictions: pd.DataFrame, enriched: pd.DataFrame) -> pd.DataFrame:
+    bags = enriched.set_index(["spec_idx", "beam_rank"])["sequence_with_bags"]
+    return predictions.join(bags, on=["spec_idx", "beam_rank"], validate="one_to_one")
 
 
 def export_predictions_as_speclib(
