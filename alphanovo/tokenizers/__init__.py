@@ -1,5 +1,6 @@
 from alphanovo.tokenizers.converters import BatchConverter
 from alphanovo.tokenizers.direction import (
+    DECODER_DIRECTIONS,
     DecodeDirection,
     reverse_peptide_token_tensors,
     to_canonical_token_order,
@@ -8,6 +9,7 @@ from alphanovo.tokenizers.direction import (
 from alphanovo.tokenizers.tokenizers import Alphabet
 
 __all__ = [
+    "DECODER_DIRECTIONS",
     "Alphabet",
     "BatchConverter",
     "DecodeDirection",

@@ -7,6 +7,7 @@ from loguru import logger
 
 from alphanovo.model.distributed import all_gather_variable_tensor
 from alphanovo.model.outputs import InferenceOutput
+from alphanovo.tokenizers import DECODER_DIRECTIONS
 
 
 class DistributedEvalMixin:
@@ -24,12 +25,10 @@ class DistributedEvalMixin:
         self._val_outputs: list[dict[str, torch.Tensor]] = []
         self._test_outputs: list[dict[str, torch.Tensor]] = []
         self._val_direction_outputs: dict[str, list[dict[str, torch.Tensor]]] = {
-            "n_to_c": [],
-            "c_to_n": [],
+            direction: [] for direction in DECODER_DIRECTIONS
         }
         self._test_direction_outputs: dict[str, list[dict[str, torch.Tensor]]] = {
-            "n_to_c": [],
-            "c_to_n": [],
+            direction: [] for direction in DECODER_DIRECTIONS
         }
 
     def _store_eval_outputs(

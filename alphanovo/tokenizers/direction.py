@@ -6,6 +6,8 @@ from alphanovo.tokenizers.tokenizers import Alphabet
 
 DecodeDirection = Literal["n_to_c", "c_to_n"]
 
+DECODER_DIRECTIONS: tuple[DecodeDirection, DecodeDirection] = get_args(DecodeDirection)
+
 
 def validate_decode_direction(direction: str) -> DecodeDirection:
     """Validate and normalize a peptide decoding direction.
