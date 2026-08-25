@@ -7,8 +7,10 @@ PARALLEL := -n auto --maxprocesses 8 --dist loadfile
 
 CLUSTER_SCRIPT := tests/test.sh
 
-# SLURM presets
-SBATCH_hyde  := --partition=p.hpcl93 --gres=gpu:2
+# SLURM presets. Each gres names the card: hpcl91 also exposes MIG slices, so a
+# bare `gpu:N` can allocate partial cards. Multi-GPU goes to hpcl94g, which has
+# the faster host-to-device link and is not shared with a co-tenant lab.
+SBATCH_hyde  := --partition=p.hpcl94g --gres=gpu:h100:2
 SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2
 SBATCH_raven := --partition=gpu --gres=gpu:a100:4 --cpus-per-task=8 --mem=256G
 
