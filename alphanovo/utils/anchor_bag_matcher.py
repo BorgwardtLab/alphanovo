@@ -494,6 +494,9 @@ def find_anchor_positions(anchors: list[str], flat: FlatProteome) -> dict[str, n
     buffer = flat.buffer
     longest = max(len(anchor) for anchor in anchors)
     assert flat.pad >= longest, f"pad {flat.pad} < longest anchor length {longest}"
+    assert buffer.size - longest <= np.iinfo(np.int32).max, (
+        f"proteome buffer ({buffer.size} bytes) exceeds int32 candidate index; arange would wrap silently"
+    )
     positions: dict[str, np.ndarray] = {}
     stack: list[tuple[np.ndarray, list[str], int]] = [
         (np.arange(buffer.size - longest, dtype=np.int32), list(anchors), 0)
