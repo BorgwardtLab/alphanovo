@@ -255,8 +255,8 @@ def test_overlapping_peptide_spans_deduplicates_il_equivalent_peptides() -> None
     )
 
     assert [(span.peptide, span.start, span.end) for span in spans] == [
-        ("KKKL", 3, 7),
-        ("LCCC", 6, 10),
+        ("KKKI", 3, 7),
+        ("ICCC", 6, 10),
     ]
 
 

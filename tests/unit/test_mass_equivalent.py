@@ -1,7 +1,6 @@
 import pytest
 
 from alphanovo.utils.mass_equivalent import (
-    build_swap_table,
     build_variant_index,
     generate_modified_mass_equivalent_variants,
     group_mass_equivalent,
@@ -61,17 +60,14 @@ def test_grouping_keeps_unrelated_peptides_apart() -> None:
     assert classes["FGHIK"] == "FGHIK"
 
 
-def test_analysis_convention_loses_no_substitution() -> None:
-    """Both I/L spellings are enumerated, so an I->L caller keeps the full relation."""
-    swap_table = build_swap_table()
-    canonical = {(normalize_peptide_sequence(orig), normalize_peptide_sequence(repl)) for orig, repl in swap_table}
-
-    assert canonical <= set(swap_table)
-    assert all(orig != repl for orig, repl in canonical)
+def test_a_leucine_spelled_peptide_is_rejected_rather_than_silently_unexpanded() -> None:
+    """The swap table is keyed with I/L collapsed onto I, so `GL` would find none of `GI`'s swaps."""
+    with pytest.raises(AssertionError, match="not I/L-normalized"):
+        build_variant_index(["PEPTGLK"])
 
 
-def test_normalizer_choice_reaches_the_callers_alphabet() -> None:
-    index = build_variant_index(["PEPTLGK"], normalize=normalize_peptide_sequence)
+def test_variant_keys_stay_in_the_canonical_alphabet() -> None:
+    index = build_variant_index([normalize_peptide_sequence("PEPTNLK")])
 
-    assert all("I" not in key for key in index)
-    assert any(key != "PEPTLGK" for key in index)
+    assert all("L" not in key for key in index)
+    assert index["PEPTGGIK"] == {"PEPTNIK"}

@@ -108,10 +108,10 @@ def test_the_swap_table_reaches_a_length_changing_equivalence() -> None:
 
 def test_a_variant_never_collides_with_its_own_peptide() -> None:
     """Ile/Leu is normalization, not a swap, so no variant can normalize back to the peptide."""
-    variants, _ = expand(["PEPTLDEK"])
+    variants, _ = expand(["PEPTIDEK"])
 
-    assert "PEPTLDEK" not in variants[0]
-    assert all(variant != "PEPTLDEK" for variant in variants[0])
+    assert "PEPTIDEK" not in variants[0]
+    assert all(variant != "PEPTIDEK" for variant in variants[0])
 
 
 def test_a_verbatim_hit_outranks_a_mass_equivalent_one() -> None:
@@ -136,7 +136,7 @@ def test_a_hit_cannot_span_the_join_between_two_entries() -> None:
 
 def test_the_scan_takes_the_best_distance_over_the_variants(text: ProteinText) -> None:
     """A transposed pair is two substitutions to the letter and mass-equal to the instrument."""
-    query = "SGTASVVCLLNNFYRP"
+    query = "SGTASVVCIINNFYRP"
     variants, _ = expand([query])
 
     plain = run_ladder(text, [query])
@@ -148,7 +148,7 @@ def test_the_scan_takes_the_best_distance_over_the_variants(text: ProteinText) -
 
 def test_the_run_reads_through_a_mass_equivalent_double(text: ProteinText) -> None:
     """A run truncated at an equivalent rewrite understates how much one protein spells."""
-    query = "SGTASVVCLLNNFYRP"
+    query = "SGTASVVCIINNFYRP"
     variants, _ = expand([query])
 
     assert run_ladder(text, [query]).longest_run[0] == 14
@@ -156,14 +156,14 @@ def test_the_run_reads_through_a_mass_equivalent_double(text: ProteinText) -> No
 
 
 def test_the_run_names_the_entry_that_carries_it(text: ProteinText) -> None:
-    ladder = run_ladder(text, ["SGTASVVCLLNNFYPR"])
+    ladder = run_ladder(text, ["SGTASVVCIINNFYPR"])
 
     assert ladder.entries[0] == "igkc"
 
 
 def test_the_mass_shift_is_read_from_the_peptide_and_not_from_a_variant(text: ProteinText) -> None:
     """A variant has spent its mass difference, so a shift measured on one matches nothing."""
-    query = "SGTASVVCLLNNFYPD"
+    query = "SGTASVVCIINNFYPD"
     variants, _ = expand([query])
 
     ladder = run_ladder(text, [query], variants)

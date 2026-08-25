@@ -195,7 +195,7 @@ def read_denovo_peptides(donors: list[Donor], min_length: int) -> dict[str, set[
     peptides = {}
     for donor in donors:
         calls = pd.read_csv(donor.peaks_csv, usecols=["Peptide"])["Peptide"].astype(str)
-        collapsed = calls.str.upper().str.replace("I", "L", regex=False)
+        collapsed = calls.str.upper().str.replace("L", "I", regex=False)
         peptides[donor.name] = set(collapsed[collapsed.str.len() >= min_length])
     return peptides
 

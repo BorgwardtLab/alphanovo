@@ -52,8 +52,9 @@ EXTRA = "Extra"
 SEPARATOR_BYTE = b"*"
 SEPARATOR = ord(SEPARATOR_BYTE)
 # PRISM's protein search folds isoleucine onto leucine (Prism.java searchProtein), so the
-# null has to search the same alphabet or it would call peptides absent that PRISM matched.
-IL_COLLAPSE = bytes.maketrans(b"I", b"L")
+# null has to search the same collapsed alphabet or it would call peptides absent that PRISM
+# matched. The repo spells that alphabet with isoleucine, which names the same equivalence.
+IL_COLLAPSE = bytes.maketrans(b"L", b"I")
 MIN_LENGTH = 9
 NULL_REPLICATES = 1_000
 NULL_SEED = 12_345
@@ -109,11 +110,12 @@ class Repertoire:
 def read_fasta_sequences(path: Path) -> list[bytes]:
     """Return the I/L-collapsed protein sequences in a FASTA.
 
-    Isoleucine is folded onto leucine because PRISM's own protein search does the same
-    (``Prism.java`` ``searchProtein``: ``seq = seq.replace('I','L')``). The null has to
-    search the alphabet PRISM searched, or it would call peptides absent from the
-    repertoire that PRISM legitimately matched. The FASTA on disk keeps the real
-    residues; the collapse belongs to the search, not to the data.
+    The isobaric pair is folded onto isoleucine because PRISM's own protein search folds it
+    too (``Prism.java`` ``searchProtein``: ``seq = seq.replace('I','L')``), and the repo
+    spells the collapsed alphabet with isoleucine. The null has to search the alphabet
+    PRISM searched, or it would call peptides absent from the repertoire that PRISM
+    legitimately matched. The FASTA on disk keeps the real residues; the collapse belongs
+    to the search, not to the data.
 
     Parameters
     ----------
@@ -386,7 +388,7 @@ def extra_targets(pep: pd.DataFrame, min_length: int = MIN_LENGTH) -> pd.DataFra
     rows = pep.loc[(pep["Decoy"] != "D") & (pep[stratum] == EXTRA)].copy()
     rows["peptide"] = rows["Sequence"].astype(str).str.split(";")
     rows = rows.explode("peptide", ignore_index=True)
-    rows["peptide"] = rows["peptide"].str.strip().str.upper().str.replace("I", "L", regex=False)
+    rows["peptide"] = rows["peptide"].str.strip().str.upper().str.replace("L", "I", regex=False)
     rows = rows.loc[rows["peptide"].str.len() >= min_length]
     rows["length"] = rows["peptide"].str.len()
     grouped = rows.groupby("peptide", as_index=False).agg(

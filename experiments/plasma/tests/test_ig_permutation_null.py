@@ -20,6 +20,10 @@ from ig_permutation_null import (
 
 HEAVY = "QVQLVQSGAEVKKPGASVKVSCKASGYTFTSYW"
 LIGHT = "DLVMTQSPLSLPVTPGEPASLSCRSSQSLLHSN"
+# The reader folds the isobaric pair onto isoleucine, so anything packed, queried or
+# matched carries the collapsed spelling of the FASTA record, not the record itself.
+HEAVY_IL = HEAVY.replace("L", "I")
+LIGHT_IL = LIGHT.replace("L", "I")
 
 
 @pytest.fixture
@@ -51,7 +55,7 @@ def test_fasta_is_packed_into_one_buffer(ig_fasta: Path) -> None:
 
     assert repertoire.n_sequences == 2
     assert repertoire.n_residues == len(HEAVY) + len(LIGHT)
-    assert sorted(_unpack(repertoire.packed)) == sorted([HEAVY, LIGHT])
+    assert sorted(_unpack(repertoire.packed)) == sorted([HEAVY_IL, LIGHT_IL])
 
 
 def test_sequences_are_packed_longest_first(tmp_path: Path) -> None:
@@ -71,7 +75,7 @@ def test_wrapped_fasta_records_are_joined(tmp_path: Path) -> None:
     path = tmp_path / "wrapped.fasta"
     path.write_text(f">IGH_a\n{HEAVY[:10]}\n{HEAVY[10:]}\n")
 
-    assert read_fasta_sequences(path) == [HEAVY.encode()]
+    assert read_fasta_sequences(path) == [HEAVY_IL.encode()]
 
 
 def test_a_sequence_over_the_length_bound_is_named_not_truncated(tmp_path: Path) -> None:
@@ -82,26 +86,26 @@ def test_a_sequence_over_the_length_bound_is_named_not_truncated(tmp_path: Path)
         read_fasta_sequences(path)
 
 
-def test_isoleucine_is_collapsed_the_way_prism_collapses_it(tmp_path: Path) -> None:
-    """PRISM searches I/L-collapsed protein, so a peptide with L must match an I."""
+def test_the_isobaric_pair_is_collapsed_the_way_prism_collapses_it(tmp_path: Path) -> None:
+    """PRISM searches an I/L-collapsed protein, so a record spelled with L must match an I."""
     path = tmp_path / "il.fasta"
     path.write_text(">IGH_a\nQVQLVQSGAEIKKPGASVKV\n")
 
     repertoire = read_repertoire_fasta(path)
 
-    assert "I" not in repertoire.packed.tobytes().decode()
-    assert observed_hits(repertoire, build_automaton(["SGAELKKPGA"])) == {"SGAELKKPGA"}
+    assert "L" not in repertoire.packed.tobytes().decode()
+    assert observed_hits(repertoire, build_automaton(["SGAEIKKPGA"])) == {"SGAEIKKPGA"}
 
 
 def test_peptides_present_in_the_repertoire_are_found(ig_fasta: Path) -> None:
     repertoire = read_repertoire_fasta(ig_fasta)
-    automaton = build_automaton([HEAVY[4:16], LIGHT[3:14], "WWWWWWWWWW"])
+    automaton = build_automaton([HEAVY_IL[4:16], LIGHT_IL[3:14], "WWWWWWWWWW"])
 
-    assert observed_hits(repertoire, automaton) == {HEAVY[4:16], LIGHT[3:14]}
+    assert observed_hits(repertoire, automaton) == {HEAVY_IL[4:16], LIGHT_IL[3:14]}
 
 
 def test_a_match_cannot_span_two_repertoire_sequences(ig_fasta: Path) -> None:
-    junction = HEAVY[-5:] + LIGHT[:5]
+    junction = HEAVY_IL[-5:] + LIGHT_IL[:5]
     repertoire = read_repertoire_fasta(ig_fasta)
 
     assert observed_hits(repertoire, build_automaton([junction])) == set()
@@ -114,7 +118,7 @@ def test_shuffling_preserves_each_sequence_composition(ig_fasta: Path) -> None:
     shuffle_into(repertoire, work, np.random.default_rng(0))
 
     compositions = sorted("".join(sorted(sequence)) for sequence in _unpack(work))
-    assert compositions == sorted("".join(sorted(sequence)) for sequence in (HEAVY, LIGHT))
+    assert compositions == sorted("".join(sorted(sequence)) for sequence in (HEAVY_IL, LIGHT_IL))
 
 
 def test_shuffling_actually_reorders_the_residues(ig_fasta: Path) -> None:
@@ -241,7 +245,7 @@ def test_only_extra_targets_at_the_length_floor_are_calibrated() -> None:
 
     targets = extra_targets(pep)
 
-    assert targets["peptide"].tolist() == ["SLLHSNGYTY"]
+    assert targets["peptide"].tolist() == ["SIIHSNGYTY"]
 
 
 def test_the_matched_repertoire_string_is_calibrated_not_the_de_novo_call() -> None:
@@ -255,20 +259,20 @@ def test_the_matched_repertoire_string_is_calibrated_not_the_de_novo_call() -> N
 
     targets = extra_targets(pep)
 
-    assert targets["peptide"].tolist() == ["NTLYLQMNGLR"]
+    assert targets["peptide"].tolist() == ["NTIYIQMNGIR"]
     assert targets["denovo_calls"].tolist() == ["NTLYLQMDGLR"]
 
 
 def test_one_call_matching_two_repertoire_strings_contributes_both() -> None:
     pep = _pep([{"Peptide": "NTLYLQMDGLR", "Sequence": "NTLYLQMNGLR;NTLYLQMDGLR", **_EXTRA_TARGET, **_SCORE}])
 
-    assert extra_targets(pep)["peptide"].tolist() == ["NTLYLQMDGLR", "NTLYLQMNGLR"]
+    assert extra_targets(pep)["peptide"].tolist() == ["NTIYIQMDGIR", "NTIYIQMNGIR"]
 
 
-def test_isoleucine_is_folded_onto_leucine_before_matching() -> None:
-    pep = _pep([{"Peptide": "IIIIIIIIII", "Sequence": "IIIIIIIIII", **_EXTRA_TARGET, **_SCORE}])
+def test_leucine_is_folded_onto_isoleucine_before_matching() -> None:
+    pep = _pep([{"Peptide": "LLLLLLLLLL", "Sequence": "LLLLLLLLLL", **_EXTRA_TARGET, **_SCORE}])
 
-    assert extra_targets(pep)["peptide"].tolist() == ["LLLLLLLLLL"]
+    assert extra_targets(pep)["peptide"].tolist() == ["IIIIIIIIII"]
 
 
 def test_repeated_psms_collapse_to_the_best_scoring_sequence() -> None:

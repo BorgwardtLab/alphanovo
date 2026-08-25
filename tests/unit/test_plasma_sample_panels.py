@@ -297,7 +297,7 @@ def test_sample_peptide_sets_join_manifest_runs_to_every_cohort_sample(
     sample_sets = _sample_peptide_sets(sample_source_root)
 
     assert set(sample_sets) == {(donor, prep) for donor in DONORS for prep in ("Neat", "SPEC")}
-    assert sample_sets[("Ind1", "Neat")] == {"PEPLL"}
+    assert sample_sets[("Ind1", "Neat")] == {"PEPII"}
     assert all(len(peptides) == 1 for peptides in sample_sets.values())
     assert len(set(sample_sets.values())) == 2 * len(DONORS)
 

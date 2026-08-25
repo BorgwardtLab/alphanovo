@@ -59,7 +59,7 @@ def test_the_gate_is_keyed_on_the_donor_that_confirmed_the_peptide(results_dir: 
 def test_candidates_carry_the_il_collapsed_peptide(results_dir: Path) -> None:
     candidates = pbd.load_candidates(min_len=8)
 
-    assert set(candidates["peptide_il"]) == {"PEPTLDEKR", "SHORTPEP", "UNCONFLRMEDPEP"}
+    assert set(candidates["peptide_il"]) == {"PEPTIDEKR", "SHORTPEP", "UNCONFIRMEDPEP"}
 
 
 def test_an_empty_gated_population_fails_loudly(results_dir: Path, tmp_path: Path) -> None:

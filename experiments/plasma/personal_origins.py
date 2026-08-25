@@ -62,7 +62,7 @@ RUN_PATTERN = re.compile(r"DIA_(?P<prep>Neat|SPEC)_(?P<donor>Ind\d+)_")
 VARIANT_HEADER = re.compile(
     r">sp\|(?P<accession>[A-Za-z0-9]+)_(?P<ref>[A-Z])(?P<pos>\d+)(?P<alt>[A-Z*])\|\S+.*?GN=(?P<gene>\S+)"
 )
-IL = str.maketrans("I", "L")
+IL = str.maketrans("L", "I")
 ORIGINS = ("CDS", "CDS_variant", "IG", "unassigned")
 
 

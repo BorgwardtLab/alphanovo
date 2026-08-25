@@ -28,7 +28,7 @@ def test_reference_sequences_are_il_collapsed(tmp_path: Path) -> None:
     path = tmp_path / "ref.fasta"
     path.write_text(">sp|P1|A\nMKVIIPSLL\nQVQLI\n>sp|P2|B\nDLVMTQ\n")
 
-    assert read_protein_fasta(path) == ["MKVLLPSLLQVQLL", "DLVMTQ"]
+    assert read_protein_fasta(path) == ["MKVIIPSIIQVQII", "DIVMTQ"]
 
 
 def test_a_canonical_peptide_outranks_every_personal_origin(ig_presence: dict[str, set[str]]) -> None:

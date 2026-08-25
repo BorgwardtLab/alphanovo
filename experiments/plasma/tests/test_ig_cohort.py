@@ -12,9 +12,11 @@ from ig_cohort import (
     repertoire_presence,
 )
 
-FRAMEWORK = "SLQTGVPSRFSGSGSGTDFTL"
-PRIVATE_A = "CARDYWGQGTLVTVSSGGGWD"
-PRIVATE_B = "CQQYYSTPYTFGQGTKLELKW"
+# Spelled in the collapsed alphabet the pipeline works in: `read_denovo_peptides` and the
+# repertoire reader both fold the isobaric pair onto isoleucine before anything is compared.
+FRAMEWORK = "SIQTGVPSRFSGSGSGTDFTI"
+PRIVATE_A = "CARDYWGQGTIVTVSSGGGWD"
+PRIVATE_B = "CQQYYSTPYTFGQGTKIEIKW"
 
 
 def _fasta(path: Path, sequences: list[str]) -> Path:

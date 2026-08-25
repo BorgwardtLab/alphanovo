@@ -1,6 +1,6 @@
 """B-cell receptor sequence helpers shared across the Plasma BCR pipeline.
 
-All peptide/repertoire matching collapses isoleucine to leucine because mass
+All peptide/repertoire matching collapses leucine onto isoleucine because mass
 spectrometry cannot distinguish the two isobaric residues.
 """
 
@@ -19,8 +19,8 @@ RecordOffset = tuple[int, int, str, str, str, str, str, str]
 
 
 def il(seq: str) -> str:
-    """Collapse isoleucine to leucine (mass spec cannot distinguish I from L)."""
-    return seq.replace("I", "L")
+    """Collapse leucine onto isoleucine (mass spec cannot distinguish I from L)."""
+    return seq.replace("L", "I")
 
 
 def build_pool(df: pd.DataFrame) -> tuple[str, list[RecordOffset]]:

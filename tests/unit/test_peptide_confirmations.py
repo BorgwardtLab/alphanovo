@@ -86,10 +86,10 @@ def cohort(tmp_path: Path) -> Path:
 def test_predictions_collapse_to_one_row_per_peptide(cohort: Path) -> None:
     table = read_predictions(cohort / "Ind1_predictions.csv", MIN_SCORE).set_index("peptide")
 
-    assert set(table.index) == {"PEPTLDEK", "ACDEFGHK"}
-    assert table.loc["PEPTLDEK", "prediction_rows"] == 2
-    assert table.loc["PEPTLDEK", "prediction_score_max"] == pytest.approx(0.99)
-    assert bool(table.loc["PEPTLDEK", "bagged"]) is True
+    assert set(table.index) == {"PEPTIDEK", "ACDEFGHK"}
+    assert table.loc["PEPTIDEK", "prediction_rows"] == 2
+    assert table.loc["PEPTIDEK", "prediction_score_max"] == pytest.approx(0.99)
+    assert bool(table.loc["PEPTIDEK", "bagged"]) is True
     assert bool(table.loc["ACDEFGHK", "bagged"]) is False
 
 
@@ -103,7 +103,7 @@ def test_predictions_drop_sequences_that_are_not_peptides(cohort: Path) -> None:
 def test_appended_peptides_come_from_the_run_that_searched_them(cohort: Path) -> None:
     appended = read_appended_peptides(cohort / "Ind1" / "extended.fasta")
 
-    assert appended == {"PEPTLDEK", "ACDEFGHK"}
+    assert appended == {"PEPTIDEK", "ACDEFGHK"}
 
 
 def test_confirmation_uses_each_preparation_independently(cohort: Path) -> None:
@@ -111,12 +111,12 @@ def test_confirmation_uses_each_preparation_independently(cohort: Path) -> None:
         "peptide"
     )
 
-    assert bool(table.loc["PEPTLDEK", "confirmed_neat"]) is True
-    assert bool(table.loc["PEPTLDEK", "confirmed_spec"]) is True
+    assert bool(table.loc["PEPTIDEK", "confirmed_neat"]) is True
+    assert bool(table.loc["PEPTIDEK", "confirmed_spec"]) is True
     assert bool(table.loc["ACDEFGHK", "confirmed_neat"]) is False
     assert bool(table.loc["ACDEFGHK", "confirmed_spec"]) is True
-    assert table.loc["PEPTLDEK", "best_q_value"] == pytest.approx(0.001)
-    assert table.loc["PEPTLDEK", "accepted_rows"] == 2
+    assert table.loc["PEPTIDEK", "best_q_value"] == pytest.approx(0.001)
+    assert table.loc["PEPTIDEK", "accepted_rows"] == 2
     assert table.loc["ACDEFGHK", "accepted_rows"] == 1
 
 
