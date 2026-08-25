@@ -212,6 +212,7 @@ def diann_threads() -> int:
 
     Example
     -------
+    >>> # xdoctest: +REQUIRES(LINUX)
     >>> import os
     >>> from alphanovo.cli.dia_search import diann_threads
     >>> diann_threads() == len(os.sched_getaffinity(0))
