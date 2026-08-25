@@ -3,7 +3,6 @@ PYTEST := uv run python -m pytest
 # Named explicitly because that overrides `testpaths`; `./alphanovo/` runs the doctests.
 TEST_PATHS := ./tests/ ./alphanovo/
 
-# Cap the process pool.
 PARALLEL := -n auto --maxprocesses 8 --dist loadfile
 
 CLUSTER_SCRIPT := tests/test.sh
@@ -36,8 +35,7 @@ help: ## List available targets
 test: ## Quick run on CPU only; GPU and distributed tests skip themselves
 	CUDA_VISIBLE_DEVICES= $(PYTEST) $(PARALLEL) $(TEST_PATHS)
 
-# A workstation and CI both lack `sbatch`. Say so and name the local lane rather than running
-# something other than what was asked for.
+# Fail with a pointer to the local lane rather than running something else.
 test-cluster: ## Submit the GPU and distributed suite to SLURM and print the job id
 	@command -v sbatch >/dev/null 2>&1 || { \
 		echo "sbatch not found: this target needs a SLURM login node."; \

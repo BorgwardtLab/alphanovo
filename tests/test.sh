@@ -9,10 +9,9 @@
 #SBATCH --output logs/slurm_logs/%j_%x.out
 #SBATCH --error logs/slurm_logs/%j_%x.err
 # Portable across SLURM clusters: the directives above describe the job shape only. No
-# partition, account or QoS is named, because those are what differ per site -- pass them as
-# sbatch flags (`SBATCH_ARGS` in the Makefile), which override any `#SBATCH` line here.
-# Sizing is a default, not a requirement: the GPU tests gate on device count and skip
-# themselves, so a site that grants fewer GPUs still gets a valid, narrower run.
+# partition, account or QoS is named -- pass those as sbatch flags (`SBATCH_ARGS` in the
+# Makefile), which override any `#SBATCH` line here. The GPU tests gate on device count,
+# so a smaller allocation still gets a valid, narrower run.
 
 # Reproducibility settings for multi-GPU determinism
 export CUBLAS_WORKSPACE_CONFIG=:4096:8
@@ -52,10 +51,7 @@ fi
 
 # Two lanes: the parallel bulk, then the `ddp`-marked tests serially, because their
 # launcher re-executes this argv and so cannot carry `-n` (see integration/test_alphanovo.py).
-# The xdist flags are passed here rather than inherited from `addopts`, which carries no
-# parallelism so that focused runs stay single-process.
-# Paths are named explicitly to override `testpaths` and pick up the doctests, which were
-# therefore never exercised on the cluster before.
+# Paths are named explicitly to override `testpaths` so the doctests run too.
 status=0
 PYTHONUNBUFFERED=1 pytest --durations=25 -n auto --maxprocesses 8 --dist loadfile ./tests/ ./alphanovo/ || status=$?
 

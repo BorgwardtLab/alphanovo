@@ -41,10 +41,9 @@ This pulls a Python 3.12 Singularity container, creates a venv at
 
 ## Running Tests
 
-No MN5-specific test script ships any more. `tests/test.sh` is the single portable entry
-point, but it activates a venv directly rather than entering a container, so on MN5 it has
-to be invoked inside the Singularity container with `VENV_DIR` pointing at the venv from
-the previous section. That combination is untested.
+Use `tests/test.sh` (the single portable entry point). It activates a venv rather than
+entering a container, so on MN5 run it inside the Singularity container with `VENV_DIR`
+pointing at the venv from the previous section. This combination is untested.
 
 ## Training
 

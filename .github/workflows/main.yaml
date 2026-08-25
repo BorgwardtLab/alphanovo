@@ -80,9 +80,7 @@ jobs:
         uv sync --extra dev --no-extra flash
         uv pip install -e ".[dev]"
 
-    # xdist is passed explicitly: pytest `addopts` carries no parallelism so that focused
-    # local runs stay single-process. `loadfile` keeps a module on one worker so its
-    # session-scoped fixtures build once instead of once per worker.
+    # `loadfile` keeps a module on one worker so its session-scoped fixtures build once.
     - name: Run tests with coverage
       run: |
         uv run python -m pytest ./tests/ \

@@ -757,8 +757,8 @@ def _spectra_dataset_cache() -> dict[tuple[int, bool], InMemoryDataset]:
     """Session cache of the HDF-backed datasets used to build test batches.
 
     Constructing an ``InMemoryDataset`` re-reads ``Homo_sapiens.hdf`` and opens it
-    twice more for column discovery. ``create_test_batch`` is called from ~30 sites,
-    so that read, not the model forward, dominated their setup cost on GPFS. Only
+    twice more for column discovery; ``create_test_batch`` has enough callers that
+    the read, not the model forward, dominated their setup cost on GPFS. Only
     ``n_peaks`` and ``enable_peak_features`` change the resulting spectra, so the
     dataset is keyed on those two values.
 

@@ -187,12 +187,10 @@ invalid-argument-type = "ignore"
 [tool.pytest.ini_options]
 testpaths = ["./tests/", "./alphanovo/"]
 python_files = ["test_*.py"]
-# Parallelism lives in the Makefile lanes and the CI workflow, not here. This suite is
-# startup-bound: every xdist worker re-imports the whole model stack, so booting a pool can
-# cost more than a focused run's tests and would make the documented iterating loop
-# (`uv run pytest <file>`) slower than the code it exercises. The bulk lanes opt in
-# explicitly; focused runs and the ddp lane stay single-process.
-# Do not add `--doctest-modules`: xdoctest unregisters it, and it imports every module.
+# No parallelism here: every xdist worker re-imports the whole model stack, which would
+# slow down focused runs (`uv run pytest <file>`). The bulk lanes (Makefile, CI, test.sh)
+# pass the xdist flags explicitly.
+# Do not add `--doctest-modules`: xdoctest unregisters the built-in doctest plugin.
 addopts = ["--xdoctest-modules"]
 markers = [
     "ddp: Lightning DDP tests; the launcher re-executes the pytest argv, so they need a serial lane",
