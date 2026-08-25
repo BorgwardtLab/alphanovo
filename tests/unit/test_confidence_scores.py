@@ -52,6 +52,7 @@ def test_greedy_decode_requires_isolation_windows_in_window_mode(greedy_alphanov
             BaseModelOutput(last_hidden_state=torch.zeros(1, 1, 1)),
             torch.ones(1, 1, dtype=torch.bool),
             batch,
+            decode_direction=model.decode_direction,
         )
 
 
@@ -75,6 +76,7 @@ def test_greedy_decode_rejects_malformed_isolation_windows(greedy_alphanovo_mode
             BaseModelOutput(last_hidden_state=torch.zeros(1, 1, 1)),
             torch.ones(1, 1, dtype=torch.bool),
             {**base_batch, "isolation_windows": torch.tensor([[500.0, float("nan"), 0.5]])},
+            decode_direction=model.decode_direction,
         )
 
     with pytest.raises(IsolationWindowInvalid, match="must not contain infinite"):
@@ -82,6 +84,7 @@ def test_greedy_decode_rejects_malformed_isolation_windows(greedy_alphanovo_mode
             BaseModelOutput(last_hidden_state=torch.zeros(1, 1, 1)),
             torch.ones(1, 1, dtype=torch.bool),
             {**base_batch, "isolation_windows": torch.tensor([[500.0, float("inf"), 0.5]])},
+            decode_direction=model.decode_direction,
         )
 
 

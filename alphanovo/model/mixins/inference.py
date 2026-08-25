@@ -101,7 +101,8 @@ class InferenceHelpersMixin:
         batch: BatchDict,
         context: torch.Tensor | None = None,
         encoder_mz: torch.Tensor | None = None,
-        decode_direction: DecodeDirection | None = None,
+        *,
+        decode_direction: DecodeDirection,
     ) -> InferenceOutput:
         """Perform autoregressive greedy decoding.
 
@@ -117,13 +118,15 @@ class InferenceHelpersMixin:
             Projected context vectors for conditioning.
         encoder_mz : torch.Tensor, optional
             Encoder m/z values for cross-attention RoPE.
+        decode_direction : DecodeDirection
+            Direction whose decoder generates the sequence.
 
         Returns
         -------
         InferenceOutput
             Output container with logits, predictions, confidences, and metadata.
         """
-        decode_direction = validate_decode_direction(decode_direction or self.decode_direction)
+        decode_direction = validate_decode_direction(decode_direction)
         decoder = self.decoders[decode_direction]
         batch_size = batch["spectra"].size(0)
         precursors = batch["precursors"]
@@ -434,7 +437,8 @@ class InferenceHelpersMixin:
         self,
         precursors: torch.Tensor,
         isolation_windows: torch.Tensor | None = None,
-        decode_direction: DecodeDirection | None = None,
+        *,
+        decode_direction: DecodeDirection,
     ) -> tuple[LogitsProcessorList, StoppingCriteriaList]:
         """Create Casanovo-style generation constraints.
 
@@ -449,6 +453,8 @@ class InferenceHelpersMixin:
         isolation_windows : torch.Tensor | None, optional
             Optional per-spectrum window tensor with columns
             ``[target_mz, lower_offset, upper_offset]``.
+        decode_direction : DecodeDirection
+            Direction whose terminal-modification boundary the constraints enforce.
 
         Returns
         -------
@@ -457,7 +463,7 @@ class InferenceHelpersMixin:
         stopping_criteria : StoppingCriteriaList
             Empty list since constraints are enforced via LogitsProcessors.
         """
-        decode_direction = validate_decode_direction(decode_direction or self.decode_direction)
+        decode_direction = validate_decode_direction(decode_direction)
         processors = [
             # Prevent generation of the padding token which leads to empty sequences in greedy decoding.
             PadTokenLogitsProcessor(pad_token_id=self.alphabet.padding_idx, eos_token_id=self.alphabet.eos_idx),
@@ -502,7 +508,8 @@ class InferenceHelpersMixin:
         batch: BatchDict,
         context: torch.Tensor | None = None,
         encoder_mz: torch.Tensor | None = None,
-        decode_direction: DecodeDirection | None = None,
+        *,
+        decode_direction: DecodeDirection,
     ) -> InferenceOutput:
         """Perform constrained generation using beam search with optional constraints.
 
@@ -518,13 +525,15 @@ class InferenceHelpersMixin:
             Projected context vectors for conditioning.
         encoder_mz : torch.Tensor, optional
             Encoder m/z values for cross-attention RoPE.
+        decode_direction : DecodeDirection
+            Direction whose decoder generates the sequence.
 
         Returns
         -------
         InferenceOutput
             Output container with generated sequences, confidence scores, and config.
         """
-        decode_direction = validate_decode_direction(decode_direction or self.decode_direction)
+        decode_direction = validate_decode_direction(decode_direction)
         batch_size = batch["spectra"].size(0)
         precursors = batch["precursors"]
         gt_tokens = batch["gt_tokens"]

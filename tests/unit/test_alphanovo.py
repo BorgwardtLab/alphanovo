@@ -726,6 +726,7 @@ def test_reverse_greedy_inference_returns_canonical_tokens(tiny_model_kwargs: di
             encoder_mask,
             batch,
             encoder_mz=encoder_mz,
+            decode_direction=model.decode_direction,
         )
 
     assert output.prediction.tolist() == [[token_a, token_e, token_p, alphabet.eos_idx, alphabet.padding_idx]]

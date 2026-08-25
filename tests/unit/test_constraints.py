@@ -210,7 +210,10 @@ def test_ppm_mode_masks_token_inside_window_but_outside_ppm_tolerance(alphabet):
 
 def test_generation_constraints_include_precursor_mass_processor(alphanovo_model):
     """Precursor mass/window pruning is part of the generation constraints for matching modes."""
-    processors, _stopping = alphanovo_model._create_generation_constraints(torch.tensor([[100.0, 2.0, 50.0]]))
+    processors, _stopping = alphanovo_model._create_generation_constraints(
+        torch.tensor([[100.0, 2.0, 50.0]]),
+        decode_direction=alphanovo_model.decode_direction,
+    )
 
     assert any(isinstance(processor, PrecursorMassLogitsProcessor) for processor in processors)
 
