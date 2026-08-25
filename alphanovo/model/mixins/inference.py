@@ -219,9 +219,15 @@ class InferenceHelpersMixin:
             logits = logits.masked_fill(logits_pad_mask, 0.0)
             probs_tensor = probs_tensor.masked_fill(probs_pad_mask, 1.0)
 
-        # Calculate confidence scores
+        # Calculate confidence scores: mean top-token probability, minus the same
+        # 1.0 precursor-mass penalty the beam path applies so mass-invalid
+        # sequences can never outrank mass-valid ones during fusion.
         mask = greedy_prediction != self.alphabet.padding_idx
         conf = (probs_tensor * mask.float()).sum(dim=1) / mask.float().sum(dim=1)
+        matches_precursor = self._compute_precursor_match_mask(
+            greedy_prediction.unsqueeze(1), precursors, isolation_windows
+        ).squeeze(1)
+        conf = conf - (~matches_precursor).to(dtype=conf.dtype)
         greedy_prediction = to_canonical_token_order(greedy_prediction, decode_direction, self.alphabet)
 
         return InferenceOutput(

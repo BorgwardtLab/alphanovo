@@ -608,6 +608,21 @@ def test_directional_greedy_inference_keeps_arm_logits(
         assert output.logits_decode_direction == direction
 
 
+def test_greedy_confidence_applies_precursor_mass_penalty(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Greedy confidence subtracts 1.0 for sequences outside the precursor bounds."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+
+    with patch.object(alphanovo_model, "_compute_precursor_match_mask", return_value=torch.tensor([[True], [True]])):
+        matched = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+    with patch.object(alphanovo_model, "_compute_precursor_match_mask", return_value=torch.tensor([[True], [False]])):
+        mixed = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
+
+    for direction in ("n_to_c", "c_to_n"):
+        torch.testing.assert_close(mixed[direction].conf, matched[direction].conf - torch.tensor([0.0, 1.0]))
+
+
 def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
     alphanovo_model: AlphaNovo,
 ) -> None:
