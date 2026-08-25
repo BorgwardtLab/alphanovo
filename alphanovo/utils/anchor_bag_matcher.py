@@ -452,8 +452,9 @@ def build_flat_proteome(
 def _split_by_char(starts: np.ndarray, chars: np.ndarray, needed: list[int]) -> list[tuple[int, np.ndarray]]:
     """Partition ``starts`` by ``chars``, preserving ascending order.
 
-    One stable argsort plus contiguous slices, so the cost is O(n) rather than
-    the O(n * children) of one comparison pass per child.
+    One stable argsort plus contiguous slices. numpy's stable sort on uint8
+    keys is a radix sort, so the cost is O(n) rather than the O(n * children)
+    of one comparison pass per child.
     """
     order = np.argsort(chars, kind="stable")
     sorted_chars = chars[order]
@@ -466,12 +467,13 @@ def _split_by_char(starts: np.ndarray, chars: np.ndarray, needed: list[int]) -> 
 
 
 def find_anchor_positions(anchors: list[str], flat: FlatProteome) -> dict[str, np.ndarray]:
-    """Locate every anchor in the proteome by descending a prefix trie with numpy.
+    """Locate every anchor by refining candidate positions one byte at a time.
 
-    Anchors sharing a prefix share the descent, so the whole set costs a few
-    passes over the proteome instead of one Python iteration per occurrence.
-    Every split is a stable partition of an ascending array, so the returned
-    position arrays are ascending.
+    Anchors are grouped by shared prefix (an implicit prefix trie — none is
+    built), so anchors sharing a prefix share each refinement step. Only depth
+    0 reads the whole proteome; every deeper step touches just that group's
+    surviving candidates. Every split is a stable partition of an ascending
+    array, so the returned position arrays are ascending.
 
     Parameters
     ----------
@@ -531,7 +533,7 @@ class PreparedPattern:
     ``find_anchor_positions``, so it is known to match. Every other exact residue
     becomes a single byte comparison against the flat buffer, ordered by
     increasing proteome frequency so the most selective residue prunes first.
-    Bags come last, being the only step that costs more than one read per row.
+    Bags come last, the only step that reads more than one byte per candidate.
     """
 
     total_length: int
@@ -544,13 +546,15 @@ class PreparedPattern:
 def select_seed(elements: list[str | Counter], lengths: list[int]) -> tuple[int, str, int] | None:
     """Return ``(element_index, anchor, offset_from_pattern_start)`` for the seed.
 
-    The seed is the anchor whose occurrences are looked up in the trie index;
-    every other resolved residue is verified directly against the buffer.
+    The seed is the anchor whose occurrences are looked up via
+    ``find_anchor_positions``; every other resolved residue is verified
+    directly against the buffer.
 
     Returns
     -------
     tuple[int, str, int] | None
-        ``None`` when the pattern has no anchor long enough to search.
+        ``None`` when the pattern is not searchable (see
+        :func:`is_searchable_pattern`).
     """
     seed = _select_seed_anchor(elements)
     if seed is not None:
@@ -577,7 +581,8 @@ def prepare_pattern(elements: list[str | Counter], residue_counts: np.ndarray) -
     Returns
     -------
     PreparedPattern | None
-        ``None`` when the pattern has no anchor long enough to search.
+        ``None`` when the pattern is not searchable (see
+        :func:`is_searchable_pattern`).
     """
     lengths = _compute_element_lengths(elements)
     seed = select_seed(elements, lengths)
@@ -615,7 +620,8 @@ def _verify(prepared: PreparedPattern, starts: np.ndarray, buffer: np.ndarray) -
     """Reduce candidate starts to those where the whole pattern matches.
 
     Residues are checked one at a time with the candidate array pruned after
-    each, rarest first, so only the first comparison touches every candidate.
+    each, rarest first, so later comparisons typically touch far fewer
+    candidates.
     """
     for offset, residue in prepared.residue_steps:
         if starts.size == 0:
@@ -706,7 +712,7 @@ def _build_patterns_to_match(
 
 
 def _collect_seed_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
-    """The anchors needing trie positions: one seed per searchable pattern.
+    """The anchors needing indexed positions: one seed per searchable pattern.
 
     Only seeds are indexed. Every other resolved residue is a known byte at a
     known offset, so it is cheaper to read it from the buffer than to intersect

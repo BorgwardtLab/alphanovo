@@ -160,7 +160,7 @@ class TestFlatProteome:
 
 
 class TestAnchorFinder:
-    """Test trie-based anchor location."""
+    """Test prefix-grouped anchor location."""
 
     def test_find_single_anchor(self):
         """Find single anchor in single protein."""
