@@ -458,7 +458,7 @@ def _split_by_char(starts: np.ndarray, chars: np.ndarray, needed: list[int]) -> 
     order = np.argsort(chars, kind="stable")
     sorted_chars = chars[order]
     wanted = np.asarray(needed, dtype=np.uint8)
-    lows = np.searchsorted(sorted_chars, wanted)
+    lows = np.searchsorted(sorted_chars, wanted, side="left")
     highs = np.searchsorted(sorted_chars, wanted, side="right")
     return [
         (ch, starts[order[lo:hi]]) for ch, lo, hi in zip(needed, lows.tolist(), highs.tolist(), strict=True) if hi > lo
@@ -504,7 +504,7 @@ def find_anchor_positions(anchors: list[str], flat: FlatProteome) -> dict[str, n
         candidates, group, depth = stack.pop()
         longer: list[str] = []
         for anchor in group:
-            if len(anchor) != depth:
+            if len(anchor) > depth:
                 longer.append(anchor)
             elif candidates.size:
                 positions[anchor] = candidates
@@ -606,7 +606,7 @@ def _candidate_starts(prepared: PreparedPattern, positions: dict[str, np.ndarray
     """Pattern-start offsets implied by the seed anchor's occurrences."""
     seed_positions = positions.get(prepared.seed_anchor)
     if seed_positions is None:
-        return np.empty(0, dtype=np.int64)
+        return np.empty(0, dtype=np.int32)
     starts = seed_positions - prepared.seed_offset
     return starts[starts >= 0]
 
