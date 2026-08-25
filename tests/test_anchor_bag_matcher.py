@@ -117,7 +117,7 @@ class TestFlatProteome:
     """Test proteome flattening."""
 
     def test_protein_starts_account_for_separators(self):
-        """Each protein starts one past the end of the previous one."""
+        """Each protein starts just after the previous protein's terminating separator."""
         flat = _flat({"P1": "ACDEF", "P2": "GHIKL"})
         assert flat.protein_ids == ["P1", "P2"]
         assert flat.protein_starts.tolist() == [0, 6]
@@ -135,15 +135,6 @@ class TestFlatProteome:
         """Trailing separators let a window start at the last residue."""
         flat = _flat({"P1": "ACDEF"}, pad=10)
         assert flat.buffer.size == len("ACDEF") + 10 + 1
-
-    def test_bag_composition_must_match_exactly(self):
-        """A window with the wrong residue counts is not a match."""
-        assert _match({"P1": "AABPEPTIDE"}, [Counter("AAA"), "PEPTIDE"]) == []
-        assert len(_match({"P1": "AAAPEPTIDE"}, [Counter("AAA"), "PEPTIDE"])) == 1
-
-    def test_bag_matches_any_permutation(self):
-        """Bags are unordered, so any arrangement of the residues matches."""
-        assert len(_match({"P1": "YBAXXXXDCY"}, [Counter("AB"), "XXXX", Counter("CD")])) == 1
 
     def test_find_anchor_positions_rejects_insufficient_pad(self):
         """A pad shorter than the longest anchor would silently drop trailing matches."""
@@ -204,6 +195,15 @@ class TestAnchorFinder:
 
 class TestPatternMatcher:
     """Test full pattern matching."""
+
+    def test_bag_composition_must_match_exactly(self):
+        """A window with the wrong residue counts is not a match."""
+        assert _match({"P1": "AABPEPTIDE"}, [Counter("AAA"), "PEPTIDE"]) == []
+        assert len(_match({"P1": "AAAPEPTIDE"}, [Counter("AAA"), "PEPTIDE"])) == 1
+
+    def test_bag_matches_any_permutation(self):
+        """Bags are unordered, so any arrangement of the residues matches."""
+        assert len(_match({"P1": "YBAXXXXDCY"}, [Counter("AB"), "XXXX", Counter("CD")])) == 1
 
     def test_match_simple_anchor_only(self):
         """Pattern with only anchors (no bags)."""

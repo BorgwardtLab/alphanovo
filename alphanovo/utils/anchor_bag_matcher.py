@@ -407,6 +407,21 @@ class FlatProteome:
     their longest anchor or pattern. Global offsets ascend in FASTA order and
     within each protein, so ``match_pattern`` with ``find_any`` returns the
     first match in FASTA order.
+
+    Attributes
+    ----------
+    buffer : numpy.ndarray
+        uint8 view of every normalized sequence joined by ``|``, ending with
+        ``pad + 1`` separators.
+    protein_ids : list[str]
+        Protein IDs in FASTA order.
+    protein_starts : numpy.ndarray
+        Global offset of each protein's first residue, ascending.
+    residue_counts : numpy.ndarray
+        Occurrence count per byte value over the buffer (length 256).
+    pad : int
+        Number of extra trailing separators; the longest pattern this
+        proteome can be searched for.
     """
 
     buffer: np.ndarray
@@ -439,7 +454,8 @@ def build_flat_proteome(
     Returns
     -------
     FlatProteome
-        Buffer, protein IDs in FASTA order, and each protein's start offset.
+        Buffer, protein IDs in FASTA order, each protein's start offset,
+        per-byte residue counts, and the stored ``pad``.
     """
     sequences = [normalizer(seq) for seq in fasta.values()]
     spans = np.fromiter((len(seq) + 1 for seq in sequences), dtype=np.int64, count=len(sequences))
@@ -550,6 +566,13 @@ def select_seed(elements: list[str | Counter], lengths: list[int]) -> tuple[int,
     ``find_anchor_positions``; every other resolved residue is verified
     directly against the buffer.
 
+    Parameters
+    ----------
+    elements : list[str | Counter]
+        Parsed pattern from :func:`parse_pattern`.
+    lengths : list[int]
+        Residue length of each element, aligned with ``elements``.
+
     Returns
     -------
     tuple[int, str, int] | None
@@ -655,7 +678,7 @@ def match_pattern(
         Anchor positions from :func:`find_anchor_positions`.
     flat : FlatProteome
         Flattened proteome to search.
-    find_any : bool
+    find_any : bool, optional
         Stop at the first match. Candidates are consumed in ascending order, so
         the match returned is the first one in FASTA order.
 
