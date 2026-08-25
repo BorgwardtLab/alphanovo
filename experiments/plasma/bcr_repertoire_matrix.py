@@ -170,12 +170,16 @@ def load_matrix(matrix_dir: Path) -> pd.DataFrame:
 
 
 def _draw_matrix(matrix: pd.DataFrame, denominators: pd.Series) -> Figure:
-    # 0.33 (60.4 mm): 18 columns need a cell wide enough to read as a cell, and the row of
-    # sparse donor labels plus the colorbar fit beside it inside the 5-7 pt band.
-    fig, axm = create_figure(figsize=("0.33", "0.33"))
+    # 0.4 x 0.33 (73.2 x 60.4 mm): the smallest preset pair whose ink clears 92% of both axes,
+    # measured on the emitted raster. The grid is square and the colorbar takes width, so a square
+    # canvas leaves 19% of its height empty; the wider canvas is the one the content asks for.
+    fig, axm = create_figure(figsize=("0.4", "0.33"))
     ax = axm.next()
     values = matrix.to_numpy()
     image = ax.imshow(values, cmap="Blues", interpolation="nearest", aspect="equal", vmin=0)
+    # The shared style draws a grid, which over a heatmap lands on top of the cells it is meant
+    # to separate and reads as data.
+    ax.grid(visible=False)
     for index in range(N_DONORS):
         # The diagonal is the claim; outlining it keeps it readable at a 3 mm cell, where a
         # number would not fit and the colour alone does not say which cell is the owner's.
