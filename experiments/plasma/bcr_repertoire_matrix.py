@@ -16,8 +16,6 @@ One column is one job: a repertoire is around 380 M residues, so the pools are l
 column and every row is scanned against that one text.
 """
 
-import re
-from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib as mpl
@@ -27,17 +25,9 @@ import typer
 from loguru import logger
 from matplotlib.figure import Figure
 
-from alphanovo.cli.extend_fasta import (
-    FilterOptions,
-    _aggregate_predictions,
-    _build_peptide_bag_map,
-    _find_mass_equivalent_matches,
-    _perform_anchor_bag_search,
-)
-from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, set_panel_title
-from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.fasta_match import load_donor_queries, match, private_queries
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     TEXT_COLOR,
@@ -71,86 +61,6 @@ LINE_MEDIUM = plot_settings.linewidths["medium"]
 COLUMN_FIELDS = ("plasma_donor", "repertoire_donor", "n_private", "exact", "bags", "mass_equiv", "found", "fraction")
 
 
-@dataclass(frozen=True)
-class DonorPeptides:
-    """One donor's private peptides with the two side inputs the matcher needs.
-
-    Attributes
-    ----------
-    private : set[str]
-        Peptides at or above the length floor that no other donor's plasma detected.
-    bags : dict[str, str]
-        Peptide to its ``sequence_with_bags`` pattern, for the anchor-bag layer.
-    modified : dict[str, set[str]]
-        Peptide to the modified prediction strings carrying a carbamidomethyl site, which the
-        mass-equivalent layer expands into its CG/GC spellings.
-    """
-
-    private: set[str]
-    bags: dict[str, str]
-    modified: dict[str, set[str]]
-
-
-def load_donor_peptides(
-    predictions_dir: Path,
-    min_score: float = SCORE_CUTOFF,
-    min_length: int = MIN_LENGTH,
-) -> dict[str, DonorPeptides]:
-    """Return each donor's private peptides, read exactly as the FASTA extension reads them.
-
-    Parameters
-    ----------
-    predictions_dir : pathlib.Path
-        Directory of one ``*_predictions.csv`` per donor.
-    min_score : float
-        Prediction score floor.
-    min_length : int
-        Peptide length floor.
-
-    Returns
-    -------
-    dict[str, DonorPeptides]
-        Donor label to its private peptides and their bag and modified-string side inputs.
-
-    Raises
-    ------
-    ValueError
-        If the directory does not hold exactly one prediction file per cohort donor.
-    """
-    options = FilterOptions(use_anchor_bags=True, mass_equiv=True)
-    per_donor: dict[str, tuple[set[str], dict[str, str], dict[str, set[str]]]] = {}
-    for path in sorted(predictions_dir.glob("*_predictions.csv")):
-        match = re.search(r"_(Ind\d+)_", path.name)
-        if match is None:
-            raise ValueError(f"prediction file does not name a donor: {path}")
-        donor = match.group(1)
-        if donor in per_donor:
-            raise ValueError(f"{donor} has more than one prediction file in {predictions_dir}")
-        data = _aggregate_predictions([path], min_score, options)
-        peptides = {peptide for peptide in data.peptides if len(peptide) >= min_length}
-        per_donor[donor] = (peptides, _build_peptide_bag_map(data.peptides, data.bags), data.peptide_to_modified)
-    if set(per_donor) != set(DONORS):
-        raise ValueError(f"{predictions_dir} does not hold one prediction file per cohort donor")
-
-    detections: dict[str, int] = {}
-    for peptides, _, _ in per_donor.values():
-        for peptide in peptides:
-            detections[peptide] = detections.get(peptide, 0) + 1
-    loaded = {}
-    for donor, (peptides, bags, modified) in per_donor.items():
-        private = {peptide for peptide in peptides if detections[peptide] == 1}
-        if not private:
-            raise ValueError(f"{donor} has no private peptide at length {min_length}")
-        loaded[donor] = DonorPeptides(private=private, bags=bags, modified=modified)
-    logger.info(
-        "loaded {} donors, {:,} distinct peptides, {:,} private",
-        len(loaded),
-        len(detections),
-        sum(len(entry.private) for entry in loaded.values()),
-    )
-    return loaded
-
-
 def repertoire_text(pool_dir: Path, donor_index: int) -> dict[str, str]:
     """Return one donor's repertoire as the single searchable text the matcher takes.
 
@@ -180,34 +90,20 @@ def repertoire_text(pool_dir: Path, donor_index: int) -> dict[str, str]:
     return {f"pool_S{donor_index:02d}": pool}
 
 
-def match_counts(peptides: DonorPeptides, repertoire: dict[str, str]) -> dict[str, int]:
-    """Count the private peptides one repertoire explains, layer by layer.
-
-    Parameters
-    ----------
-    peptides : DonorPeptides
-        The row donor's private peptides and side inputs.
-    repertoire : dict[str, str]
-        The column donor's repertoire text.
-
-    Returns
-    -------
-    dict[str, int]
-        Peptides found by the exact, anchor-bag and mass-equivalent layers, and their union.
-    """
-    not_found, _, _ = peptide_search(peptides.private, repertoire, normalizer=normalize_peptide_sequence)
-    exact = peptides.private - not_found
-    by_bags, unsearchable, _ = _perform_anchor_bag_search(not_found, peptides.bags, repertoire)
-    by_mass = _find_mass_equivalent_matches(
-        not_found - by_bags - unsearchable,
-        repertoire,
-        peptide_to_modified=peptides.modified,
-    )
+def _row_counts(row_donor: str, column_donor: str, queries: dict, repertoire: dict[str, str]) -> dict[str, object]:
+    """Return one grid cell: the layer counts and the fraction of the row's private peptides."""
+    result = match(queries[row_donor], repertoire)
+    n_private = len(queries[row_donor].peptides)
+    found = len(result.found)
     return {
-        "exact": len(exact),
-        "bags": len(by_bags),
-        "mass_equiv": len(by_mass),
-        "found": len(exact | by_bags | by_mass),
+        "plasma_donor": row_donor,
+        "repertoire_donor": column_donor,
+        "n_private": n_private,
+        "exact": len(result.exact),
+        "bags": len(result.bags),
+        "mass_equiv": len(result.mass_equiv),
+        "found": found,
+        "fraction": found / n_private,
     }
 
 
@@ -221,24 +117,21 @@ def column(  # noqa: PLR0913 - one option per input path and threshold; a bundle
     min_length: int = typer.Option(MIN_LENGTH, min=1, help="Peptide length floor."),
 ) -> None:
     """Search every donor's private peptides against one donor's repertoire."""
-    donors = load_donor_peptides(predictions_dir, min_score, min_length)
+    queries = private_queries(load_donor_queries(predictions_dir, min_score, min_length))
+    if set(queries) != set(DONORS):
+        raise ValueError(f"{predictions_dir} does not hold one prediction file per cohort donor")
     repertoire = repertoire_text(pool_dir, donor_index)
     column_donor = DONORS[donor_index - 1]
     rows = []
     for row_donor in DONORS:
-        counts = match_counts(donors[row_donor], repertoire)
-        n_private = len(donors[row_donor].private)
-        rows.append(
-            {
-                "plasma_donor": row_donor,
-                "repertoire_donor": column_donor,
-                "n_private": n_private,
-                **counts,
-                "fraction": counts["found"] / n_private,
-            }
-        )
+        rows.append(_row_counts(row_donor, column_donor, queries, repertoire))
         logger.info(
-            "{} -> {}: {}/{} = {:.4f}", row_donor, column_donor, counts["found"], n_private, rows[-1]["fraction"]
+            "{} -> {}: {}/{} = {:.4f}",
+            row_donor,
+            column_donor,
+            rows[-1]["found"],
+            rows[-1]["n_private"],
+            rows[-1]["fraction"],
         )
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"column_S{donor_index:02d}.tsv"

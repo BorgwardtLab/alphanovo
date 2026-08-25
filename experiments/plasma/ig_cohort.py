@@ -22,7 +22,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import typer
-from ig_permutation_null import MIN_LENGTH, build_automaton, extra_targets, observed_hits, read_repertoire_fasta
+from fasta_match import QuerySet, match
+from ig_permutation_null import MIN_LENGTH, extra_targets, read_repertoire_fasta
 from loguru import logger
 
 app = typer.Typer(add_completion=False)
@@ -95,18 +96,24 @@ def detected_sequences(donors: list[Donor], min_length: int) -> dict[str, pd.Dat
 
 
 def repertoire_presence(donors: list[Donor], sequences: list[str]) -> dict[str, set[str]]:
-    """Return, per donor, which of ``sequences`` occur in that donor's repertoire.
+    """Return, per donor, which of ``sequences`` that donor's repertoire explains.
 
-    One automaton over the whole cohort's sequences is built once and each repertoire is
-    loaded, scanned and released in turn, so peak memory is one repertoire rather than
-    eighteen.
+    The relation is the one the FASTA extension used to admit these peptides in the first place
+    (:mod:`experiments.plasma.fasta_match`), so a sequence counted as explained here is explained
+    the same way in every other panel. PRISM reports carry no ``sequence_with_bags`` column, so
+    the anchor-bag layer has nothing to search and the relation reduces to the exact and
+    mass-equivalent layers for this input.
+
+    Each repertoire is loaded, scanned and released in turn, so peak memory is one repertoire
+    rather than eighteen.
     """
     assert sequences, "presence needs at least one sequence to look for"
-    automaton = build_automaton(sequences)
+    queries = QuerySet(peptides=set(sequences), bags={}, modified={})
     presence = {}
     for donor in donors:
         repertoire = read_repertoire_fasta(donor.ig_fasta)
-        presence[donor.name] = observed_hits(repertoire, automaton)
+        text = {donor.ig_fasta.name: repertoire.packed.tobytes().decode("ascii")}
+        presence[donor.name] = match(queries, text).found
         logger.info(
             "{}: repertoire holds {} of {} cohort IG sequences",
             donor.name,
