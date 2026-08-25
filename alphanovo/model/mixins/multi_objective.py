@@ -86,11 +86,7 @@ class MultiObjectiveMixin:
             dropout=self.dropout,
             max_charge=self.max_charge,
             max_length=self.max_length,
-            vocab_embedding=nn.Embedding(
-                self.alphabet.vocab_size,
-                self.dim_model,
-                padding_idx=self.alphabet.padding_idx,
-            ),
+            vocab_embedding=self.decoders["n_to_c"].aa_encoder,
             token_masses=self.decoders["n_to_c"].token_masses,
             rope_lambda_max=self.hparams.rope_lambda_max,
             rope_lambda_min=self.hparams.rope_lambda_min,

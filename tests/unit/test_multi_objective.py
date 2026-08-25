@@ -208,6 +208,9 @@ class TestMultiObjectiveEnabled:
         assert not hasattr(mo_model, "spectrum_pooler")
         assert not hasattr(mo_model, "peptide_pooler")
 
+    def test_peptide_encoder_embedding_tied_to_canonical_decoder(self, mo_model):
+        assert mo_model.peptide_encoder.vocab_embedding is mo_model.decoders["n_to_c"].aa_encoder
+
     @pytest.mark.parametrize(
         ("pooling", "expected_pooler_type"),
         [
