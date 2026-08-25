@@ -485,7 +485,7 @@ class AlphaNovo(
 
     @staticmethod
     def _top1_prediction_and_confidence(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor]:
-        """Extract one decoder arm's top-ranked prediction and score."""
+        """Extract one decoder's top-ranked prediction and score."""
         if output.prediction is None or output.conf is None:
             raise RuntimeError("Bidirectional fusion requires predictions and confidence scores from both decoders.")
         if output.prediction.dim() == 2 and output.conf.dim() == 1:
@@ -529,15 +529,15 @@ class AlphaNovo(
     ) -> InferenceOutput:
         """Decode in both directions and return the higher-scoring top-1 per spectrum.
 
-        Both decoder arms reuse one spectrum-encoder pass. Each arm computes its
-        existing confidence score independently. Ties select the N-to-C arm.
+        Both decoders reuse one spectrum-encoder pass. Each direction computes its
+        existing confidence score independently. Ties select the N-to-C direction.
 
         Parameters
         ----------
         batch : BatchDict
             Batched spectra, precursors, spectrum indices, and optional targets.
         prediction_method : {"greedy", "constrained"}, optional
-            Decoding strategy used independently by both decoder arms.
+            Decoding strategy used independently by both decoders.
 
         Returns
         -------
@@ -776,7 +776,7 @@ class AlphaNovo(
 
     @torch.inference_mode()
     def validation_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> dict[str, torch.Tensor | None]:
-        """Run both greedy decoder arms, fuse their top-1, and store all three views."""
+        """Run greedy decoding in both directions, fuse their top-1, and store all three views."""
         gt_tokens = batch["gt_tokens"]
         direction_outputs = self._directional_inference_step(batch, prediction_method="greedy")
         outputs = self._fuse_direction_outputs(direction_outputs)
@@ -825,7 +825,7 @@ class AlphaNovo(
 
     @torch.inference_mode()
     def test_step(self, batch: BatchDict, batch_idx: int, *_args: Any) -> InferenceOutput:
-        """Run both decoder arms and store directional plus fused test outputs."""
+        """Run both decoders and store directional plus fused test outputs."""
         direction_outputs = self._directional_inference_step(batch, prediction_method=self.prediction_method)
         outputs = self._fuse_direction_outputs(direction_outputs)
         for direction, direction_output in direction_outputs.items():

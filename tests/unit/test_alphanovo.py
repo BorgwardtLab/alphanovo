@@ -518,7 +518,7 @@ def test_eval_steps_keep_canonical_inference_ground_truth(
     create_test_batch: Callable[[int, int], BatchDict],
     step_method: str,
 ) -> None:
-    """Evaluation wrappers must reuse canonical ground truth from both decoder arms."""
+    """Evaluation wrappers must reuse canonical ground truth from both decoders."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     canonical_gt = batch["gt_tokens"].clone()
     common = {
@@ -595,10 +595,10 @@ def test_inference_step_fuses_greedy_top1(
     assert output.prediction.dim() == 2
 
 
-def test_directional_greedy_inference_keeps_arm_logits(
+def test_directional_greedy_inference_keeps_directional_logits(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Each greedy decoder arm retains logits in its own coordinate system."""
+    """Each greedy decoder retains logits in its own coordinate system."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
     outputs = alphanovo_model._directional_inference_step(batch, prediction_method="greedy")
 
@@ -651,8 +651,8 @@ def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
     torch.testing.assert_close(fused.conf, torch.tensor([0.9, 0.7, 0.5]))
 
 
-def test_fuse_direction_outputs_requires_scores_from_both_arms(alphanovo_model: AlphaNovo) -> None:
-    """Fusion fails loudly when one decoder arm carries no confidence scores."""
+def test_fuse_direction_outputs_requires_scores_from_both_decoders(alphanovo_model: AlphaNovo) -> None:
+    """Fusion fails loudly when one decoder carries no confidence scores."""
     outputs = {
         "n_to_c": InferenceOutput(prediction=torch.tensor([[11, 12]]), conf=None),
         "c_to_n": InferenceOutput(prediction=torch.tensor([[21, 22]]), conf=torch.tensor([0.5])),
@@ -685,7 +685,7 @@ def test_fuse_direction_outputs_rejects_mismatched_ranks(
 def test_bidirectional_inference_encodes_spectra_once(
     alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
 ) -> None:
-    """Both decoder arms reuse a single spectrum-encoder result."""
+    """Both decoders reuse a single spectrum-encoder result."""
     batch = create_test_batch(batch_size=2, n_peaks=10)
 
     with patch.object(alphanovo_model, "encode_inputs", wraps=alphanovo_model.encode_inputs) as encode_inputs:
@@ -864,7 +864,7 @@ def test_directional_beam_scores_and_fused_top1(
     create_test_batch: Callable[[int, int], BatchDict],
     num_return_sequences: int,
 ) -> None:
-    """Decoder arms keep all beams while public inference exposes one fused row."""
+    """Decoders keep all beams while public inference exposes one fused row."""
     alphanovo_model.generation_config.num_return_sequences = num_return_sequences
     alphanovo_model.generation_config.num_beams = 5
     batch = create_test_batch(batch_size=2, n_peaks=10)

@@ -88,6 +88,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
 - Do not use section-separator comments such as `# ------- section -------`.
 - Prefer clear, explicit code over clever abstractions.
+- Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
 - Avoid defensive defaults that hide data, model, or training problems.
