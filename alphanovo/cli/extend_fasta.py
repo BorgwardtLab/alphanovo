@@ -9,8 +9,14 @@ giving a single quoted glob pattern (e.g. ``--predictions "results/*/predictions
 which the tool expands internally.
 """
 
+import ast
+import concurrent.futures
 import gzip
+import multiprocessing
+import os
 import re
+import resource
+import time
 from collections import defaultdict
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -21,14 +27,20 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import (
-    anchor_bag_search,
     is_searchable_pattern,
     normalize_il,
 )
 from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_bag_matcher import (
+    MassBagQuery,
+    clear_query_caches,
+    mass_bag_search,
+    query_seed_variant_bound,
+)
 from alphanovo.utils.mass_equivalent import (
     build_swap_table,
     generate_modified_mass_equivalent_variants,
@@ -38,7 +50,28 @@ from alphanovo.utils.mass_equivalent import (
 PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
 PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
 
+MASS_BAG_QUERY_CHUNK_SIZE = 10_000
+"""Queries per mass_bag_search call. Bounds the seed-variant position index held in
+memory at once; chunks are independent, so results are unaffected."""
+
+HEAVY_QUERY_VARIANT_LIMIT = 100_000
+"""Seed-variant fan-out bound above which a query is not searched at all. Indexing
+one such query's variants exceeded 60 GiB before being killed, so these queries are
+skipped with a logged count and their peptides fall through to mass-equivalence and
+novelty — the conservative direction. The bound overestimates, so only true
+pathologies are excluded."""
+
+
+def _process_memory_gib() -> tuple[float, float]:
+    """Return current and peak resident set size in GiB (Linux)."""
+    current_pages = int(Path("/proc/self/statm").read_text().split()[1])
+    current = current_pages * os.sysconf("SC_PAGESIZE") / 2**30
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 2**20
+    return current, peak
+
+
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
+INVALID_PREDICTION_TOKEN_PATTERN = re.compile(r"<(?:unk|sep|mask)>", re.IGNORECASE)
 
 
 def _extract_sample_id(path: Path) -> str:
@@ -123,14 +156,30 @@ class FilterOptions:
     remove_precursor_penalty: bool = False
 
 
+def _parse_prediction_tokens(value: object) -> list[int]:
+    """Parse one token-ID sequence serialized by pandas CSV output."""
+    try:
+        parsed = ast.literal_eval(value) if isinstance(value, str) else value
+    except (SyntaxError, ValueError) as error:
+        raise ValueError(f"Invalid peptide_prediction token-ID list: {value!r}.") from error
+    if not isinstance(parsed, (list, tuple)):
+        raise TypeError(f"Expected peptide_prediction to contain a token-ID list, got {value!r}.")
+    try:
+        return [int(token_id) for token_id in parsed]
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Invalid peptide_prediction token-ID list: {value!r}.") from error
+
+
 def _load_filtered_peptides(
     path: Path,
     min_score: float,
     options: FilterOptions,
-) -> tuple[list[str], list[str], list[str], int, int, int]:
+) -> tuple[list[str], list[tuple[str, str] | None], list[str], int, int, int, int]:
     """Load a prediction CSV and return peptides passing the score cutoff."""
     load_bags = options.use_anchor_bags or options.require_full_coverage
     columns = PREDICTION_COLUMNS_WITH_BAGS if load_bags else PREDICTION_COLUMNS
+    if options.use_anchor_bags:
+        columns = [*columns, "peptide_prediction"]
     available_columns = set(pd.read_csv(path, nrows=0).columns)
     load_modified = options.mass_equiv and "peptide_prediction_detokenized" in available_columns
     if load_modified:
@@ -149,12 +198,32 @@ def _load_filtered_peptides(
         df = df[~df["sequence_with_bags"].astype(str).str.contains(r"\[", regex=True, na=False)]
     passed_coverage = len(df)
 
+    invalid_mask = (
+        df["peptide_prediction_detokenized_unmodified"]
+        .astype(str)
+        .str.contains(
+            INVALID_PREDICTION_TOKEN_PATTERN,
+            na=False,
+        )
+    )
+    invalid_dropped = int(invalid_mask.sum())
+    df = df[~invalid_mask]
+
     peptides = df["peptide_prediction_detokenized_unmodified"].astype(str).str.strip().str.upper().tolist()
     peptides = [normalize_il(p) for p in peptides]
     bags = df["sequence_with_bags"].astype(str).str.strip().tolist() if load_bags else []
     modified = df["peptide_prediction_detokenized"].astype(str).str.strip().tolist() if load_modified else []
+    bag_rows: list[tuple[str, str] | None]
+    if options.use_anchor_bags:
+        token_values = df["peptide_prediction"].astype(str).tolist()
+        bag_rows = [
+            (bag, tokens) if bag != "nan" and "[" in bag else None
+            for bag, tokens in zip(bags, token_values, strict=True)
+        ]
+    else:
+        bag_rows = [None] * len(peptides)
 
-    return peptides, bags, modified, total, passed_score, passed_coverage
+    return peptides, bag_rows, modified, total, passed_score, passed_coverage, invalid_dropped
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -208,7 +277,13 @@ def _append_to_fasta(
                 handle.write(f">a|{tag}|{tag}\n{peptide}\n")
 
 
-def build_summary_line(label: str, total: int, passed_score: int, passed_coverage: int | None = None) -> str:
+def build_summary_line(
+    label: str,
+    total: int,
+    passed_score: int,
+    passed_coverage: int | None = None,
+    invalid_dropped: int = 0,
+) -> str:
     """Format a summary line describing how many predictions passed filtering.
 
     Parameters
@@ -227,58 +302,213 @@ def build_summary_line(label: str, total: int, passed_score: int, passed_coverag
     str
         Human-readable summary string suitable for printing.
     """
+    parts = [f"- {label}: total={total:,}", f"score_pass={passed_score:,}"]
     if passed_coverage is not None and passed_coverage != passed_score:
-        return f"- {label}: total={total:,} | score_pass={passed_score:,} | coverage_pass={passed_coverage:,}"
-    return f"- {label}: total={total:,} | score_pass={passed_score:,}"
+        parts.append(f"coverage_pass={passed_coverage:,}")
+    if invalid_dropped:
+        parts.append(f"invalid_dropped={invalid_dropped:,}")
+    return " | ".join(parts)
 
 
-def _perform_anchor_bag_search(
+def _perform_mass_bag_search(
     not_found_exact: set[str],
-    peptide_to_bag: dict[str, str],
+    peptide_to_bag_tokens: dict[str, set[tuple[str, str]]],
     fasta: dict[str, str],
+    workers: int,
 ) -> tuple[set[str], set[str], int]:
-    """Perform anchor-bag search for peptides not found by exact match.
+    """Search fixed prediction masses for peptides not found by exact match.
+
+    Fixed-mass queries are materialized here, once per unique searchable
+    ``(pattern, serialized token IDs)`` pair, so per-row token lists are never
+    parsed for peptides already settled by exact matching or the searchability
+    rule. Query chunks are independent; with ``workers > 1`` they run in a
+    spawn-based process pool that receives the parsed FASTA once per worker.
 
     Returns
     -------
     tuple[set[str], set[str], int]
         (found_by_bags, unsearchable_peptides, patterns_searched_count)
     """
-    patterns_to_search: list[str] = []
-    pattern_to_peptides: dict[str, set[str]] = defaultdict(set)
+    pair_to_peptides: dict[tuple[str, str], set[str]] = defaultdict(set)
     unsearchable: set[str] = set()
 
     for peptide in not_found_exact:
-        bag = peptide_to_bag.get(peptide)
-        if bag and "[" in bag:
-            if is_searchable_pattern(bag):
-                patterns_to_search.append(bag)
-                pattern_to_peptides[bag].add(peptide)
-            else:
-                unsearchable.add(peptide)
+        pairs = peptide_to_bag_tokens.get(peptide, set())
+        searchable = {pair for pair in pairs if is_searchable_pattern(pair[0])}
+        for pair in searchable:
+            pair_to_peptides[pair].add(peptide)
+        if pairs and not searchable:
+            unsearchable.add(peptide)
 
-    if not patterns_to_search:
+    if not pair_to_peptides:
         return set(), unsearchable, 0
 
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta, find_any=True)
+    alphabet = Alphabet()
+    query_to_peptides: dict[MassBagQuery, set[str]] = defaultdict(set)
+    for (pattern, tokens), peptides in pair_to_peptides.items():
+        query = MassBagQuery.from_tokens(pattern, _parse_prediction_tokens(tokens), alphabet)
+        query_to_peptides[query].update(peptides)
+
+    ordered_queries = sorted(query_to_peptides, key=lambda query: (query.pattern, query.residue_masses))
+    light_queries: list[MassBagQuery] = []
+    heavy_queries: list[MassBagQuery] = []
+    for query in ordered_queries:
+        target = heavy_queries if query_seed_variant_bound(query) > HEAVY_QUERY_VARIANT_LIMIT else light_queries
+        target.append(query)
+    if heavy_queries:
+        logger.warning(
+            f"Skipping {len(heavy_queries):,} queries whose seed fan-out bound exceeds "
+            f"{HEAVY_QUERY_VARIANT_LIMIT:,}; indexing them is memory-unsafe. Their peptides "
+            f"fall through to mass-equivalence and novelty."
+        )
+
+    chunks = [
+        light_queries[chunk_start : chunk_start + MASS_BAG_QUERY_CHUNK_SIZE]
+        for chunk_start in range(0, len(light_queries), MASS_BAG_QUERY_CHUNK_SIZE)
+    ]
     found_by_bags: set[str] = set()
-    for pattern in pattern_to_proteins:
-        found_by_bags.update(pattern_to_peptides.get(pattern, set()))
-    return found_by_bags, unsearchable, len(patterns_to_search)
+    searched = 0
+    for chunk, (matched_queries, worker_peak_gib) in zip(chunks, _search_chunks(chunks, fasta, workers), strict=True):
+        searched += len(chunk)
+        for query in matched_queries:
+            found_by_bags.update(query_to_peptides[query])
+        current_gib, peak_gib = _process_memory_gib()
+        logger.info(
+            f"Mass-bag chunk {searched:,}/{len(light_queries):,} queries: "
+            f"{len(found_by_bags):,} peptides matched so far | "
+            f"rss={current_gib:.1f}GiB peak={peak_gib:.1f}GiB worker_peak={worker_peak_gib:.1f}GiB"
+        )
+
+    return found_by_bags, unsearchable, len(light_queries)
+
+
+_WORKER_STATE: dict[str, dict[str, str]] = {}
+
+
+def _init_search_worker(fasta: dict[str, str]) -> None:
+    """Provide the parsed FASTA to a spawned pool worker."""
+    _WORKER_STATE["fasta"] = fasta
+
+
+def _search_chunk_worker(chunk: list[MassBagQuery]) -> tuple[set[MassBagQuery], float]:
+    """Search one chunk against the fork-inherited FASTA and report peak memory."""
+    fasta = _WORKER_STATE.get("fasta")
+    if fasta is None:
+        raise RuntimeError("Worker FASTA is not set; _search_chunk_worker requires a fork-inherited FASTA.")
+    _, query_to_proteins, _ = mass_bag_search(chunk, fasta, find_any=True)
+    clear_query_caches()
+    _, peak_gib = _process_memory_gib()
+    return set(query_to_proteins), peak_gib
+
+
+def _search_chunks(
+    chunks: list[list[MassBagQuery]],
+    fasta: dict[str, str],
+    workers: int,
+) -> Iterable[tuple[set[MassBagQuery], float]]:
+    """Yield per-chunk matched queries, in order, sequentially or via a spawn pool.
+
+    Workers are spawned rather than forked: the matcher imports torch, and forking
+    a process with live library threads deadlocked the pool after its first wave of
+    tasks. Spawned workers receive the parsed FASTA once via the initializer.
+
+    A worker dying (e.g. OOM-killed) breaks the executor instead of hanging the
+    run; chunks whose results were lost are re-run sequentially in the parent so
+    the search stays complete, with a warning identifying the offending chunks.
+    """
+    _WORKER_STATE["fasta"] = fasta
+    try:
+        pool_size = min(workers, len(chunks))
+        if pool_size <= 1:
+            for chunk in chunks:
+                yield _search_chunk_worker(chunk)
+            return
+        context = multiprocessing.get_context("spawn")
+        results: dict[int, tuple[set[MassBagQuery], float]] = {}
+        try:
+            with concurrent.futures.ProcessPoolExecutor(
+                pool_size,
+                mp_context=context,
+                initializer=_init_search_worker,
+                initargs=(fasta,),
+            ) as executor:
+                futures = {executor.submit(_search_chunk_worker, chunk): index for index, chunk in enumerate(chunks)}
+                for future in concurrent.futures.as_completed(futures):
+                    results[futures[future]] = future.result()
+        except concurrent.futures.process.BrokenProcessPool:
+            lost = sorted(set(range(len(chunks))) - set(results))
+            logger.warning(
+                f"Worker pool broke (worker died, likely out-of-memory); re-running chunks {lost} sequentially."
+            )
+        for index, chunk in enumerate(chunks):
+            if index not in results:
+                logger.warning(f"Re-running lost chunk {index} ({len(chunk):,} queries) sequentially")
+                results[index] = _search_chunk_worker(chunk)
+            yield results[index]
+    finally:
+        _WORKER_STATE.pop("fasta", None)
 
 
 @dataclass
 class _AggregatedData:
-    """Container for aggregated prediction data."""
+    """Container for aggregated prediction data.
+
+    Bag rows stay as raw ``(pattern, serialized token IDs)`` string pairs so that
+    fixed-mass queries are only materialized for peptides that survive exact and
+    searchability filtering.
+    """
 
     peptides: list[str]
-    bags: list[str]
+    peptide_to_bag_tokens: dict[str, set[tuple[str, str]]]
     summary_entries: list[str]
     total_rows: int
     total_passed_score: int
     total_passed_coverage: int
+    total_invalid_dropped: int
     peptide_to_samples: dict[str, set[str]] = field(default_factory=dict)
     peptide_to_modified: dict[str, set[str]] = field(default_factory=dict)
+    swap_eligible_peptides: set[str] = field(default_factory=set)
+    """Peptides whose visible letters are valid fixed-mass evidence: at least one
+    prediction row carries no modified tokens, or the row's file lacks the
+    detokenized column entirely. Only these may use letter-based swap variants."""
+
+
+def _classify_modified_rows(
+    file_peptides: list[str],
+    file_modified: list[str],
+    peptide_to_modified: dict[str, set[str]],
+    swap_eligible_peptides: set[str],
+    *,
+    tokens_loaded: bool,
+) -> None:
+    """Record CAM strings and swap eligibility from one file's modified strings.
+
+    CAM variant strings are recorded only when carbamidomethyl is the sole
+    modification: ``generate_modified_mass_equivalent_variants`` restores every
+    other modified token to its canonical residue, which silently drops that
+    token's mass delta.
+
+    When the detokenized column is missing but token IDs were loaded, modification
+    evidence exists in an unusable form, so letter swaps are disabled for the file.
+    Only files with neither source of evidence keep blanket eligibility, under the
+    documented assumption that such legacy CSVs contain unmodified predictions.
+    """
+    if not file_modified:
+        if tokens_loaded:
+            logger.warning(
+                "peptide_prediction_detokenized is missing while token IDs are loaded; "
+                "letter-swap mass equivalence is disabled for this file."
+            )
+            return
+        swap_eligible_peptides.update(peptide for peptide in file_peptides if peptide)
+        return
+    for unmodified, modified in zip(file_peptides, file_modified, strict=True):
+        if not unmodified:
+            continue
+        if "[Carbamidomethyl@C]" in modified and "[" not in modified.replace("[Carbamidomethyl@C]", ""):
+            peptide_to_modified[unmodified].add(modified)
+        if "[" not in modified:
+            swap_eligible_peptides.add(unmodified)
 
 
 def _aggregate_predictions(
@@ -288,45 +518,67 @@ def _aggregate_predictions(
 ) -> _AggregatedData:
     """Aggregate peptides from all prediction files."""
     peptides: list[str] = []
-    bags: list[str] = []
+    peptide_to_bag_tokens: dict[str, set[tuple[str, str]]] = defaultdict(set)
     summary_entries: list[str] = []
     peptide_to_samples: dict[str, set[str]] = defaultdict(set)
     peptide_to_modified: dict[str, set[str]] = defaultdict(set)
+    swap_eligible_peptides: set[str] = set()
     total_rows = 0
     total_passed_score = 0
     total_passed_coverage = 0
+    total_invalid_dropped = 0
 
     for path in prediction_paths:
         sample_id = _extract_sample_id(path)
-        file_peptides, file_bags, file_modified, rows, passed_score, passed_coverage = _load_filtered_peptides(
-            path, min_score, options
-        )
+        (
+            file_peptides,
+            file_bag_rows,
+            file_modified,
+            rows,
+            passed_score,
+            passed_coverage,
+            invalid_dropped,
+        ) = _load_filtered_peptides(path, min_score, options)
         for pep in file_peptides:
             if pep:
                 peptide_to_samples[pep].add(sample_id)
-        for unmodified, modified in zip(file_peptides, file_modified, strict=False):
-            if unmodified and "[Carbamidomethyl@C]" in modified:
-                peptide_to_modified[unmodified].add(modified)
+        if options.mass_equiv:
+            _classify_modified_rows(
+                file_peptides,
+                file_modified,
+                peptide_to_modified,
+                swap_eligible_peptides,
+                tokens_loaded=options.use_anchor_bags,
+            )
+        for peptide, bag_row in zip(file_peptides, file_bag_rows, strict=True):
+            if peptide and bag_row is not None:
+                peptide_to_bag_tokens[peptide].add(bag_row)
         peptides.extend(file_peptides)
-        bags.extend(file_bags)
         summary_entries.append(
             build_summary_line(
-                path.name, rows, passed_score, passed_coverage if options.require_full_coverage else None
+                path.name,
+                rows,
+                passed_score,
+                passed_coverage if options.require_full_coverage else None,
+                invalid_dropped,
             )
         )
         total_rows += rows
         total_passed_score += passed_score
         total_passed_coverage += passed_coverage
+        total_invalid_dropped += invalid_dropped
 
     return _AggregatedData(
-        peptides=[pep for pep in peptides if pep],
-        bags=bags,
+        peptides=[peptide for peptide in peptides if peptide],
+        peptide_to_bag_tokens=dict(peptide_to_bag_tokens),
         summary_entries=summary_entries,
         total_rows=total_rows,
         total_passed_score=total_passed_score,
         total_passed_coverage=total_passed_coverage,
+        total_invalid_dropped=total_invalid_dropped,
         peptide_to_samples=dict(peptide_to_samples),
         peptide_to_modified=dict(peptide_to_modified),
+        swap_eligible_peptides=swap_eligible_peptides,
     )
 
 
@@ -337,6 +589,7 @@ class FilterStats:
     total_rows: int
     total_passed_score: int
     total_passed_coverage: int
+    invalid_dropped: int
     unique_count: int
     collapsed_count: int
     exact_match: int
@@ -358,13 +611,6 @@ class FilterResult:
     options: FilterOptions
 
 
-def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, str]:
-    """Build peptide -> bag mapping if bags are available."""
-    if not bags or len(bags) != len(peptides):
-        return {}
-    return {pep: bag for pep, bag in zip(peptides, bags, strict=False) if bag and bag != "nan"}
-
-
 def _build_representative_to_originals(
     unique_peptides: list[str],
     representative_map: dict[str, str],
@@ -380,16 +626,23 @@ def _build_representative_to_originals(
 def _find_mass_equivalent_matches(
     peptides: set[str],
     fasta: dict[str, str],
+    swap_eligible: set[str],
     peptide_to_modified: dict[str, set[str]] | None = None,
 ) -> set[str]:
     """Find peptides whose mass-equivalent variants exist in the FASTA.
 
     Generates two kinds of variants:
 
-    1. Swap-table variants such as GV/A and deamidation equivalences.
+    1. Swap-table variants such as GV/A and deamidation equivalences. Visible
+       letters are only fixed-mass evidence when a prediction row carries no
+       modified tokens, so these are generated only for ``swap_eligible``
+       peptides. A modified token (e.g. deamidated N) has a different mass than
+       its visible letter, and swapping the letter would be a second
+       prediction-side expansion.
     2. Carbamidomethyl-to-CG/GC variants, because carbamidomethyl has the same
        nominal mass as glycine. These are generated only when modified peptide
-       strings are available.
+       strings are available, and remain valid for any peptide because they are
+       derived from the actual modified strings.
 
     Parameters
     ----------
@@ -397,6 +650,8 @@ def _find_mass_equivalent_matches(
         Original peptide sequences to check.
     fasta : dict[str, str]
         Parsed FASTA as ``{header: sequence}`` mapping.
+    swap_eligible : set[str]
+        Peptides with at least one prediction row free of modified tokens.
     peptide_to_modified : dict[str, set[str]] | None
         Mapping from unmodified peptides to modified prediction strings.
 
@@ -408,7 +663,7 @@ def _find_mass_equivalent_matches(
     swap_table = build_swap_table()
 
     variant_to_peptides: dict[str, set[str]] = {}
-    for peptide in peptides:
+    for peptide in peptides & swap_eligible:
         for variant in generate_variants(normalize_il(peptide), swap_table):
             variant_to_peptides.setdefault(variant, set()).add(peptide)
 
@@ -439,6 +694,7 @@ def filter_novel_peptides(
     fasta: dict[str, str],
     min_score: float,
     options: FilterOptions,
+    workers: int = 8,
 ) -> FilterResult:
     """Run the full peptide filtering pipeline.
 
@@ -457,14 +713,17 @@ def filter_novel_peptides(
     options : FilterOptions
         Filtering options controlling anchor-bag, mass-equivalent, coverage,
         and precursor penalty behavior.
+    workers : int
+        Process count for mass-bag search chunks; 1 runs sequentially.
 
     Returns
     -------
     FilterResult
         Novel peptides, sample mapping, statistics, and summary entries.
     """
+    start = time.perf_counter()
     data = _aggregate_predictions(prediction_paths, min_score, options)
-    peptide_to_bag = _build_peptide_bag_map(data.peptides, data.bags)
+    logger.info(f"Aggregated {len(prediction_paths)} prediction files in {time.perf_counter() - start:.0f}s")
 
     if not data.peptides:
         logger.warning("No peptides passed the filters.")
@@ -472,6 +731,7 @@ def filter_novel_peptides(
             total_rows=data.total_rows,
             total_passed_score=data.total_passed_score,
             total_passed_coverage=data.total_passed_coverage,
+            invalid_dropped=data.total_invalid_dropped,
             unique_count=0,
             collapsed_count=0,
             exact_match=0,
@@ -493,25 +753,39 @@ def filter_novel_peptides(
     representative_map = map_substrings_to_superstrings(unique_peptides)
     rep_to_originals = _build_representative_to_originals(unique_peptides, representative_map)
 
+    start = time.perf_counter()
     not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_il)
     found_exact = set(unique_peptides) - not_found_exact
-
-    found_by_bags, unsearchable, bag_patterns_searched = (
-        _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
-        if options.use_anchor_bags and peptide_to_bag
-        else (set(), set(), 0)
+    logger.info(
+        f"Exact search: {len(found_exact):,}/{len(unique_peptides):,} found in {time.perf_counter() - start:.0f}s"
     )
 
+    start = time.perf_counter()
+    found_by_bags, unsearchable, bag_patterns_searched = (
+        _perform_mass_bag_search(not_found_exact, data.peptide_to_bag_tokens, fasta, workers)
+        if options.use_anchor_bags and data.peptide_to_bag_tokens
+        else (set(), set(), 0)
+    )
+    if options.use_anchor_bags:
+        logger.info(
+            f"Mass-bag search: {len(found_by_bags):,} peptides found "
+            f"({bag_patterns_searched:,} queries) in {time.perf_counter() - start:.0f}s"
+        )
+
+    start = time.perf_counter()
     mass_equiv_candidates = not_found_exact - found_by_bags - unsearchable
     found_by_mass_equiv = (
         _find_mass_equivalent_matches(
             mass_equiv_candidates,
             fasta,
+            data.swap_eligible_peptides,
             peptide_to_modified=data.peptide_to_modified,
         )
         if options.mass_equiv
         else set()
     )
+    if options.mass_equiv:
+        logger.info(f"Mass-equivalent search: {len(found_by_mass_equiv):,} found in {time.perf_counter() - start:.0f}s")
 
     # A representative is "covered" if ANY of its originals was found
     all_found = found_exact | found_by_bags | found_by_mass_equiv
@@ -535,6 +809,7 @@ def filter_novel_peptides(
         total_rows=data.total_rows,
         total_passed_score=data.total_passed_score,
         total_passed_coverage=data.total_passed_coverage,
+        invalid_dropped=data.total_invalid_dropped,
         unique_count=len(unique_peptides),
         collapsed_count=len(representatives),
         exact_match=len(found_exact),
@@ -568,6 +843,7 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
 
     parts = [
         f"Overall: {filter_str}",
+        f"invalid_dropped={stats.invalid_dropped:,}",
         f"unique_after_filters={stats.unique_count:,}",
         f"collapsed={stats.collapsed_count:,}",
         f"exact_match={stats.exact_match:,}",
@@ -588,6 +864,7 @@ def extend_fasta(  # noqa: PLR0913
     min_score: float,
     options: FilterOptions,
     prefix: str = "alphanovo",
+    workers: int = 8,
 ) -> FilterResult:
     """Extend a reference FASTA with filtered novel peptide predictions.
 
@@ -605,6 +882,8 @@ def extend_fasta(  # noqa: PLR0913
         Controls for filtering and reference matching.
     prefix : str
         Prefix used in synthetic FASTA headers.
+    workers : int
+        Process count for mass-bag search chunks; 1 runs sequentially.
 
     Returns
     -------
@@ -628,7 +907,7 @@ def extend_fasta(  # noqa: PLR0913
     if not is_valid:
         raise ValueError(f"Reference FASTA validation failed: {validation_message}")
 
-    result = filter_novel_peptides(prediction_paths, parse_fasta(input_fasta_path), min_score, options)
+    result = filter_novel_peptides(prediction_paths, parse_fasta(input_fasta_path), min_score, options, workers)
     _append_to_fasta(
         input_fasta_path,
         output_fasta_path,
@@ -654,8 +933,8 @@ def main(  # noqa: PLR0913
     min_score: float = typer.Option(..., help="Minimum prediction score to consider."),
     use_anchor_bags: bool = typer.Option(  # noqa: FBT001
         default=True,
-        help="Use anchor-bag matching to find partial matches in FASTA. "
-        "Requires sequence_with_bags column in predictions CSV.",
+        help="Use prediction-token mass-bag matching to find partial matches in FASTA. "
+        "Requires sequence_with_bags and peptide_prediction columns in predictions CSV.",
     ),
     require_full_coverage: bool = typer.Option(  # noqa: FBT001
         default=False,
@@ -675,6 +954,11 @@ def main(  # noqa: PLR0913
         help="Add +1 to negative scores before filtering (removes the precursor-mass mismatch penalty). "
         "Spectra penalised for precursor disagreement are treated by their underlying confidence instead.",
     ),
+    workers: int = typer.Option(
+        8,
+        help="Process count for mass-bag search chunks (fork pool). Each worker holds one "
+        "chunk's proteome index, so memory scales roughly linearly; use 1 for sequential.",
+    ),
 ) -> None:
     """Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."""
     output_fasta_path = output_fasta.resolve()
@@ -688,7 +972,9 @@ def main(  # noqa: PLR0913
     )
 
     try:
-        result = extend_fasta(predictions, fasta.resolve(), output_fasta_path, min_score, options, prefix=prefix)
+        result = extend_fasta(
+            predictions, fasta.resolve(), output_fasta_path, min_score, options, prefix=prefix, workers=workers
+        )
     except (FileNotFoundError, ValueError) as error:
         logger.error(str(error))
         raise typer.Exit(code=1) from error

@@ -5,11 +5,25 @@ import pandas as pd
 import pytest
 from typer.testing import CliRunner
 
-from alphanovo.cli.extend_fasta import _perform_anchor_bag_search, app
+from alphanovo.cli.extend_fasta import _perform_mass_bag_search, app
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.fasta_mapping import parse_fasta
 
 runner = CliRunner()
+
+
+def prediction_tokens(sequence: str, replacements: dict[int, str] | None = None) -> list[int]:
+    """Encode an unmodified prediction with the framing used by inference."""
+    alphabet = Alphabet()
+    replacements = replacements or {}
+    residue_tokens = [alphabet.tok_to_idx[replacements.get(index, residue)] for index, residue in enumerate(sequence)]
+    return [alphabet.cls_idx, *residue_tokens, alphabet.eos_idx]
+
+
+def bag_pair(pattern: str) -> tuple[str, str]:
+    """Build an unparsed (pattern, serialized tokens) pair for a test pattern."""
+    return pattern, str(prediction_tokens(pattern.replace("[", "").replace("]", "")))
 
 
 def write_fasta(path: Path, entries: dict[str, str]) -> None:
@@ -131,23 +145,58 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
     assert "appended=0" in result.stdout
 
 
+def test_extend_fasta_drops_invalid_special_token_predictions(extend_fasta_paths) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "PEPTIDE"})
+    alphabet = Alphabet()
+
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["<mask>FLSTLEHHL"],
+            "score": [0.95],
+            "sequence_with_bags": ["[<>akms]FLSTLEHHL"],
+            "peptide_prediction": [
+                [
+                    alphabet.cls_idx,
+                    alphabet.mask_idx,
+                    *(alphabet.tok_to_idx[residue] for residue in "FLSTLEHHL"),
+                    alphabet.eos_idx,
+                ]
+            ],
+        }
+    ).to_csv(predictions_path, index=False)
+
+    result = invoke_extend_fasta(
+        predictions_path,
+        fasta_path,
+        output_path,
+        min_score="0.9",
+        use_anchor_bags=True,
+        mass_equiv=False,
+    )
+
+    assert read_fasta_entries(output_path) == {"prot1": "PEPTIDE"}
+    assert "invalid_dropped=1" in result.stdout
+    assert "appended=0" in result.stdout
+
+
 class TestHasSearchableAnchor:
     """Tests for is_searchable_pattern function."""
 
     def test_anchor_longer_than_min_length(self):
         """Pattern with anchor >= 4 should be searchable."""
-        assert is_searchable_pattern("[AB]CDEFGH[IJ]") is True  # "CDEFGH" is 6
-        assert is_searchable_pattern("ABCDEFGH") is True  # Single anchor of 8
+        assert is_searchable_pattern("[AG]CDEFGH[IK]") is True  # "CDEFGH" is 6
+        assert is_searchable_pattern("ACDEFGHI") is True  # Single anchor of 8
 
     def test_anchor_exactly_min_length(self):
         """Pattern with anchor == 4 should be searchable."""
-        assert is_searchable_pattern("[AB]CDEF[GH]") is True  # "CDEF" is 4
-        assert is_searchable_pattern("ABCD") is True  # Single anchor of 4
+        assert is_searchable_pattern("[AG]CDEF[HK]") is True  # "CDEF" is 4
+        assert is_searchable_pattern("ACDE") is True  # Single anchor of 4
 
     def test_no_anchor_long_enough(self):
         """Pattern with all anchors < 4 should not be searchable."""
-        assert is_searchable_pattern("[ABC]DE[FGH]") is False  # "DE" is only 2
-        assert is_searchable_pattern("[ABCDEFGH]") is False  # No anchors at all
+        assert is_searchable_pattern("[ACD]EF[GHI]") is False  # "EF" is only 2
+        assert is_searchable_pattern("[ACDEFGHI]") is False  # No anchors at all
         assert is_searchable_pattern("PE[IPT]DE") is False  # "PE" is 2, "DE" is 2
 
     def test_all_bag_pattern(self):
@@ -156,7 +205,7 @@ class TestHasSearchableAnchor:
 
     def test_short_anchors_only(self):
         """Multiple short anchors should not be searchable."""
-        assert is_searchable_pattern("AB[C]DE[F]GH") is False  # All anchors are 2
+        assert is_searchable_pattern("AC[DE]FG[HI]KL") is False  # All anchors are 2
 
 
 class TestSearchBeforeCollapse:
@@ -170,18 +219,19 @@ class TestSearchBeforeCollapse:
     def test_substring_bag_match_covers_superstring(self, extend_fasta_paths):
         """When a substring matches via bag, its superstring should NOT be added.
 
-        This is the key bug fix: previously, if ABCDEFGHIJ collapsed into
-        XXABCDEFGHIJXX, only the superstring's bag was searched. Now we search
+        This is the key bug fix: previously, if PEPTACDEFG collapsed into
+        WWPEPTACDEFGWW, only the superstring's bag was searched. Now we search
         the original's bag first.
         """
         fasta_path, predictions_path, output_path = extend_fasta_paths
-        write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
+        write_fasta(fasta_path, {"prot1": "YYYPEPTCADEFGYYY"})
 
         pd.DataFrame(
             {
-                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "peptide_prediction_detokenized_unmodified": ["PEPTACDEFG", "WWPEPTACDEFGWW"],
                 "score": [0.95, 0.95],
-                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
+                "sequence_with_bags": ["PEPT[AC]DEFG", "WWPEPTACDEFGWW"],
+                "peptide_prediction": [prediction_tokens("PEPTACDEFG"), prediction_tokens("WWPEPTACDEFGWW")],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -191,6 +241,7 @@ class TestSearchBeforeCollapse:
             output_path,
             min_score="0.9",
             use_anchor_bags=True,
+            mass_equiv=False,
         )
 
         entries = read_fasta_entries(output_path)
@@ -204,13 +255,14 @@ class TestSearchBeforeCollapse:
     def test_neither_found_collapses_to_superstring(self, extend_fasta_paths):
         """When neither peptide is found, collapse to superstring and add it."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
-        write_fasta(fasta_path, {"prot1": "XYZUNRELATEDXYZ"})
+        write_fasta(fasta_path, {"prot1": "YYYWYRMKYYY"})
 
         pd.DataFrame(
             {
-                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "peptide_prediction_detokenized_unmodified": ["PEPTACDEFG", "WWPEPTACDEFGWW"],
                 "score": [0.95, 0.95],
-                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
+                "sequence_with_bags": ["PEPT[AC]DEFG", "WWPEPTACDEFGWW"],
+                "peptide_prediction": [prediction_tokens("PEPTACDEFG"), prediction_tokens("WWPEPTACDEFGWW")],
             }
         ).to_csv(predictions_path, index=False)
 
@@ -220,6 +272,7 @@ class TestSearchBeforeCollapse:
             output_path,
             min_score="0.9",
             use_anchor_bags=True,
+            mass_equiv=False,
         )
 
         entries = read_fasta_entries(output_path)
@@ -227,7 +280,33 @@ class TestSearchBeforeCollapse:
 
         # Should add the superstring (collapsed)
         assert len(novel_entries) == 1
-        assert next(iter(novel_entries.values())) == "XXABCDEFGHIJXX"
+        assert next(iter(novel_entries.values())) == "WWPEPTACDEFGWW"
+
+    def test_resolved_phospho_mass_maps_through_valid_bag_query(self, extend_fasta_paths):
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "PEPSATCDE"})
+
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PEPSTACDE"],
+                "score": [0.95],
+                "sequence_with_bags": ["PEPS[TA]CDE"],
+                "peptide_prediction": [prediction_tokens("PEPSTACDE", {3: "[Phospho@S]"})],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=True,
+            mass_equiv=False,
+        )
+
+        entries = read_fasta_entries(output_path)
+        assert {key: value for key, value in entries.items() if key.startswith("a|alphanovo_")} == {}
+        assert "bag_match=1 (of 1 searched)" in result.stdout
 
     def test_exact_match_of_substring_covers_superstring(self, extend_fasta_paths):
         """When a substring is found exactly, its superstring should NOT be added."""
@@ -319,7 +398,6 @@ class TestSearchBeforeCollapse:
             ("PEPCGIDE", "PEPCIDE", "PEP[Carbamidomethyl@C]IDE"),
             ("ACGDGCE", "ACDCE", "A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"),
             ("AGCDCGE", "ACDCE", "A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"),
-            ("PEPCGMIDE", "PEPCMIDE", "PEP[Carbamidomethyl@C][Oxidation@M]IDE"),
         ],
     )
     def test_cam_modification_counts_as_mass_equivalent(
@@ -351,6 +429,94 @@ class TestSearchBeforeCollapse:
 
         assert "mass_equiv=1" in result.stdout
 
+    def test_modified_token_blocks_letter_swap_variants(self, extend_fasta_paths):
+        """A deamidated N (mass of D) must not be explained by the visible-letter N->GG swap."""
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "XYZPEPGGTIDEXYZ"})
+
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PEPNTIDE"],
+                "peptide_prediction_detokenized": ["PEP[Deamidated@N]TIDE"],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
+        )
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert len(novel_entries) == 1
+        assert next(iter(novel_entries.values())) == "PEPNTIDE"
+        assert "mass_equiv=0" in result.stdout
+
+    def test_unmodified_row_keeps_letter_swap_variants(self, extend_fasta_paths):
+        """A truly unmodified N prediction is still explained by the N->GG swap."""
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "XYZPEPGGTIDEXYZ"})
+
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PEPNTIDE"],
+                "peptide_prediction_detokenized": ["PEPNTIDE"],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
+        )
+
+        entries = read_fasta_entries(output_path)
+        assert {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")} == {}
+        assert "mass_equiv=1" in result.stdout
+
+    @pytest.mark.parametrize(
+        ("reference_peptide", "unmodified", "modified"),
+        [
+            ("PEPCGNTIDE", "PEPCNTIDE", "PEP[Carbamidomethyl@C][Deamidated@N]TIDE"),
+            ("PEPCGMIDE", "PEPCMIDE", "PEP[Carbamidomethyl@C][Oxidation@M]IDE"),
+        ],
+    )
+    def test_cam_with_other_modifications_blocks_cam_variants(
+        self, extend_fasta_paths, reference_peptide, unmodified, modified
+    ):
+        """CAM variants restore other modified tokens to canonical residues, dropping
+        their mass deltas, so mixed-modification predictions stay novel."""
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": f"XYZ{reference_peptide}XYZ"})
+
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": [unmodified],
+                "peptide_prediction_detokenized": [modified],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=False,
+        )
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert len(novel_entries) == 1
+        assert "mass_equiv=0" in result.stdout
+
     def test_double_cam_without_mass_equivalent_reference_is_appended(self, extend_fasta_paths):
         """Double-CAM predictions should stay novel without a valid mass-equivalent reference."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
@@ -379,6 +545,35 @@ class TestSearchBeforeCollapse:
 
         assert "mass_equiv=0" in result.stdout
         assert "appended=1" in result.stdout
+
+    def test_tokens_without_detokenized_column_disable_letter_swaps(self, extend_fasta_paths):
+        """Token IDs carry modification evidence; without detokenized strings to read
+        it, letter swaps must not assume the visible letters are unmodified."""
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "XYZPEGGTIDEXYZ"})
+
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PENTIDE"],
+                "score": [0.95],
+                "sequence_with_bags": ["PENTIDE"],
+                "peptide_prediction": [prediction_tokens("PENTIDE")],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            min_score="0.9",
+            use_anchor_bags=True,
+        )
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert len(novel_entries) == 1
+        assert next(iter(novel_entries.values())) == "PENTIDE"
+        assert "mass_equiv=0" in result.stdout
 
     def test_no_mass_equiv_disables_cam_modification(self, extend_fasta_paths):
         """Disabling mass equivalence should also disable CAM-derived variants."""
@@ -442,8 +637,8 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
     assert next(iter(novel_entries.values())) == "NEWPEP"
 
 
-class TestPerformAnchorBagSearch:
-    """Tests for _perform_anchor_bag_search with unsearchable tracking."""
+class TestPerformMassBagSearch:
+    """Tests for _perform_mass_bag_search with unsearchable tracking."""
 
     def test_returns_unsearchable_peptides(self, tmp_path):
         """Peptides with no anchor >= 4 should be marked as unsearchable."""
@@ -452,12 +647,12 @@ class TestPerformAnchorBagSearch:
         fasta = parse_fasta(fasta_path)
 
         not_found_exact = {"PEPTIDE", "SHORT"}
-        peptide_to_bag = {
-            "PEPTIDE": "PE[IPT]DE",  # Has no anchor >= 4
-            "SHORT": "[SHORT]",  # All bag, no anchors
+        peptide_to_bag_tokens = {
+            "PEPTIDE": {bag_pair("PE[IPT]DE")},  # Has no anchor >= 4
+            "SHORT": {bag_pair("[PEPTIDE]")},  # All bag, no anchors
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_mass_bag_search(not_found_exact, peptide_to_bag_tokens, fasta, workers=1)
 
         assert "PEPTIDE" in unsearchable  # No anchor >= 4
         assert "SHORT" in unsearchable  # No anchors at all
@@ -470,11 +665,11 @@ class TestPerformAnchorBagSearch:
         fasta = parse_fasta(fasta_path)
 
         not_found_exact = {"TESTPEPTIDE"}
-        peptide_to_bag = {
-            "TESTPEPTIDE": "[AB]LONGANCHOR[CD]",  # "LONGANCHOR" is 10 chars
+        peptide_to_bag_tokens = {
+            "TESTPEPTIDE": {bag_pair("[AC]PEPTIDE[DG]")},
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_mass_bag_search(not_found_exact, peptide_to_bag_tokens, fasta, workers=1)
 
         assert "TESTPEPTIDE" not in unsearchable
         assert searched == 1
@@ -486,12 +681,12 @@ class TestPerformAnchorBagSearch:
         fasta = parse_fasta(fasta_path)
 
         not_found_exact = {"SEARCHABLE", "UNSEARCHABLE"}
-        peptide_to_bag = {
-            "SEARCHABLE": "[AB]LONGANCHOR[CD]",  # Anchor >= 4
-            "UNSEARCHABLE": "[ABC]DE[FGH]",  # No anchor >= 4
+        peptide_to_bag_tokens = {
+            "SEARCHABLE": {bag_pair("[AC]PEPTIDE[DG]")},
+            "UNSEARCHABLE": {bag_pair("[ACD]EF[GHI]")},
         }
 
-        _, unsearchable, searched = _perform_anchor_bag_search(not_found_exact, peptide_to_bag, fasta)
+        _, unsearchable, searched = _perform_mass_bag_search(not_found_exact, peptide_to_bag_tokens, fasta, workers=1)
 
         assert "UNSEARCHABLE" in unsearchable
         assert "SEARCHABLE" not in unsearchable

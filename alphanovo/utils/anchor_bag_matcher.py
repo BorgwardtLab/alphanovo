@@ -24,6 +24,7 @@ from dataclasses import dataclass
 import numpy as np
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
+
 MIN_ANCHOR_LENGTH = 4
 MIN_SPACED_ANCHOR_LENGTH = 3
 
