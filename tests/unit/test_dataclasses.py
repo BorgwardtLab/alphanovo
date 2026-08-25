@@ -7,8 +7,6 @@ from alphanovo.utils.windows import ISOLATION_WINDOW_COLUMNS
 
 
 def test_coordinate_system_contract_is_explicit():
-    assert InferenceOutput.canonical_decode_direction == "n_to_c"
-
     with pytest.raises(ValueError, match="logits and logits_decode_direction"):
         InferenceOutput(logits=torch.randn(1, 2, 3))
     with pytest.raises(ValueError, match="logits and logits_decode_direction"):

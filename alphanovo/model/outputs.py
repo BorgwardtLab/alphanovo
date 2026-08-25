@@ -1,7 +1,7 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
 from dataclasses import dataclass
-from typing import Any, ClassVar, Self
+from typing import Any, Self
 
 import pandas as pd
 import torch
@@ -47,8 +47,6 @@ class InferenceOutput(ModelOutput):
         ``(batch, num_return_sequences)`` for beam search). ``None`` for
         directional (unfused) outputs.
     """
-
-    canonical_decode_direction: ClassVar[DecodeDirection] = "n_to_c"
 
     logits: torch.Tensor | None = None
     conf: torch.Tensor | None = None
