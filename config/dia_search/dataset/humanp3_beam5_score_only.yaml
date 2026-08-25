@@ -1,0 +1,53 @@
+# @package _global_
+# Elledge human plate 3 (E041), beam-search predictions narrowed by select_mapped_beams.py.
+# All beam candidates surviving the window rescue, bags included: the widest novel set (~276k appended).
+#
+# The prediction CSVs here are already filtered to 8-14 aa, inside the isolation window, and
+# above the window-corrected confidence cut, and their score column carries that corrected
+# confidence: the pipeline does not wire remove_precursor_penalty through, so a raw penalised
+# score would drop every window-rescued row at the min_score gate.
+paths:
+  checkpoint: /fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt
+  reference_fasta: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
+  hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/DDA/raw/hdf
+  predictions:
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/benchmark_joint_beam5/extend_inputs/score_only/*_predictions.csv
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/benchmark_beam5_score_only
+  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/diann_search/HumanP3_DIA_all_files.csv
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  # Shared Hyde installation for Thermo RAW support.
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
+
+inference:
+  hydra_overrides:
+    - data.dataset_type=in_memory
+    - loaders.val_batch_size=32
+
+filter:
+  # The input is pre-filtered; this gate only restates the confidence cut already applied.
+  min_score: 0.9
+  # Coverage is decided by which table the input came from, not re-applied here.
+  require_full_coverage: false
+  mass_equiv: true
+
+speclib:
+  mode: hla
+  hla_threshold: 0.9
+  binding_model: null
+  min_len: 8
+  max_len: 14
+  charge_min: 1
+  charge_max: 3
+  missed_cleavages: 1
+  max_var_mods: 0
+  var_mods: []
+
+diann:
+  max_pr_charge: 4
+  # Pinned rather than auto-optimised: DIA-NN's per-run optimisation cost a large share of the
+  # per-run budget on these 24-core nodes, and its own estimates across these runs clustered
+  # near these values, so they sit at or above what it would have chosen for nearly every run.
+  mass_acc: 6
+  mass_acc_ms1: 4
