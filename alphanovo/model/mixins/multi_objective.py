@@ -320,7 +320,7 @@ class MultiObjectiveMixin:
                 types=corrupt_cfg["types"],
                 special_token_ids=self._contrastive_corruption_special_token_ids,
                 candidate_token_ids=self._contrastive_corruption_candidate_token_ids,
-                token_masses=self.decoder.token_masses,
+                token_masses=self.decoders["n_to_c"].token_masses,
                 mass_tolerance_da=corrupt_cfg["mass_tolerance_da"],
                 ensure_changed=corrupt_cfg["ensure_changed"],
             ),
