@@ -446,6 +446,7 @@ class TestProcessPredictions:
             isolation_windows=torch.tensor([[250.1, 0.4, 0.6]]),
             conf=torch.tensor([[0.9, 0.8]]),
             spec_idx=torch.tensor([0]),
+            chosen_direction=torch.tensor([[0, 1]]),
         )
 
         predictions_df = controller._process_predictions([mock_output])
@@ -453,6 +454,7 @@ class TestProcessPredictions:
         assert predictions_df["isolation_window_target_mz"].tolist() == pytest.approx([250.1, 250.1])
         assert predictions_df["isolation_window_lower_offset"].tolist() == pytest.approx([0.4, 0.4])
         assert predictions_df["isolation_window_upper_offset"].tolist() == pytest.approx([0.6, 0.6])
+        assert predictions_df["chosen_direction"].tolist() == ["n_to_c", "c_to_n"]
 
     def test_process_predictions_sorts_and_deduplicates_by_spec_idx(self, controller):
         """Duplicate spectra should collapse to the highest-score row per beam."""

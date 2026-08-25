@@ -548,12 +548,17 @@ class InferenceMixin:
                 output.prediction = output.prediction.unsqueeze(1)
             if output.conf is not None and output.conf.dim() == 1:
                 output.conf = output.conf.unsqueeze(1)
+            if output.chosen_direction is not None and output.chosen_direction.dim() == 1:
+                output.chosen_direction = output.chosen_direction.unsqueeze(1)
 
             num_beams = output.prediction.shape[1]
             batch_size = output.prediction.shape[0]
 
             pred_flat = output.prediction.reshape(batch_size * num_beams, -1)
             conf_flat = output.conf.reshape(batch_size * num_beams) if output.conf is not None else None
+            chosen_direction_flat = (
+                output.chosen_direction.reshape(batch_size * num_beams) if output.chosen_direction is not None else None
+            )
             spec_idx_flat = output.spec_idx.repeat_interleave(num_beams)
             gt_flat = output.gt_tokens.repeat_interleave(num_beams, dim=0) if output.gt_tokens is not None else None
             prec_flat = output.precursors.repeat_interleave(num_beams, dim=0) if output.precursors is not None else None
@@ -571,6 +576,7 @@ class InferenceMixin:
                 gt_tokens=gt_flat,
                 precursors=prec_flat,
                 isolation_windows=isolation_windows_flat,
+                chosen_direction=chosen_direction_flat,
             )
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()

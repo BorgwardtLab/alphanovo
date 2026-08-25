@@ -649,6 +649,7 @@ def test_fuse_direction_outputs_selects_higher_score_and_n_to_c_on_tie(
     )
     torch.testing.assert_close(fused.prediction, expected)
     torch.testing.assert_close(fused.conf, torch.tensor([0.9, 0.7, 0.5]))
+    torch.testing.assert_close(fused.chosen_direction, torch.tensor([0, 1, 0]))
 
 
 def test_fuse_direction_outputs_requires_scores_from_both_decoders(alphanovo_model: AlphaNovo) -> None:
@@ -930,6 +931,7 @@ def test_fuse_direction_outputs_merges_and_sorts_pools(alphanovo_model: AlphaNov
     expected = torch.tensor([[[11, 12, pad], [44, 45, 46]], [[51, 52, 53], [21, 22, pad]]])
     torch.testing.assert_close(fused.prediction, expected)
     torch.testing.assert_close(fused.conf, torch.tensor([[0.9, 0.9], [0.6, 0.4]]))
+    torch.testing.assert_close(fused.chosen_direction, torch.tensor([[0, 1], [1, 0]]))
 
 
 def test_fuse_direction_outputs_rejects_undersized_pool(alphanovo_model: AlphaNovo) -> None:

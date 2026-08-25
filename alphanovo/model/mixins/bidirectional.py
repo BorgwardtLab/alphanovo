@@ -130,12 +130,16 @@ class BidirectionalDecodingMixin:
         order = pool_confidence.argsort(dim=1, descending=True, stable=True)[:, :num_fused]
         conf = pool_confidence.gather(1, order)
         prediction = pool_prediction.gather(1, order.unsqueeze(-1).expand(-1, -1, max_length))
+        # Pool positions >= the n_to_c candidate count belong to c_to_n.
+        chosen_direction = (order >= n_confidence.size(1)).long()
         if greedy_inputs:
             prediction = prediction.squeeze(1)
             conf = conf.squeeze(1)
+            chosen_direction = chosen_direction.squeeze(1)
         return InferenceOutput(
             prediction=prediction,
             conf=conf,
+            chosen_direction=chosen_direction,
             spec_idx=n_output.spec_idx,
             gt_tokens=n_output.gt_tokens,
             precursors=n_output.precursors,
