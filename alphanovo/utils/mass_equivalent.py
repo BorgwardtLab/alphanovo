@@ -94,6 +94,7 @@ def generate_variants(
     set[str]
         Variant sequences, I/L-normalized, excluding the original.
     """
+    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
     variants: set[str] = set()
     length = len(peptide)
     for pos in range(length):
