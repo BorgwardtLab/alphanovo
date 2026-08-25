@@ -1,4 +1,4 @@
-"""Modification-aware mass-bag matching for FASTA extension.
+"""Modification-aware fixed-mass matching for FASTA extension.
 
 A query carries one fixed mass for every predicted residue token. Brackets only say
 which consecutive token masses form an unresolved bag; the bag target is computed by
@@ -28,7 +28,7 @@ semantic verification around each candidate.
 
 import math
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from functools import cache
 from itertools import combinations_with_replacement, product
 
@@ -66,8 +66,8 @@ HEAVIEST = 186.07931
 MAX_BAG_VARIABLE_MODIFICATIONS = 2
 """Shared reference-modification budget across all bags in one query."""
 
-MAX_RESOLVED_SEGMENT_LENGTH = 2
-"""Largest local query/reference decomposition considered in resolved regions."""
+MAX_REFERENCE_FRAGMENT_LENGTH = 2
+"""Largest reference fragment that may explain one resolved prediction token."""
 
 COMMON_REFERENCE_MODIFICATIONS = {
     "N": (MODIFICATIONS["[Deamidated@N]"],),
@@ -212,7 +212,7 @@ def build_mass_proteome(
 
 
 @dataclass(frozen=True, slots=True)
-class MassBagQuery:
+class FixedMassQuery:
     """Visible anchor-bag pattern plus one mass per prediction residue.
 
     Parameters
@@ -234,7 +234,7 @@ class MassBagQuery:
         residue_count = sum(len(element) if isinstance(element, str) else sum(element.values()) for element in elements)
         masses = tuple(float(mass) for mass in self.residue_masses)
         if residue_count == 0:
-            raise ValueError("Mass-bag queries must contain at least one residue.")
+            raise ValueError("Fixed-mass queries must contain at least one residue.")
         if len(masses) != residue_count:
             raise ValueError(f"Pattern contains {residue_count} residues but received {len(masses)} prediction masses.")
         if any(not math.isfinite(mass) or mass <= 0 for mass in masses):
@@ -247,7 +247,7 @@ class MassBagQuery:
         pattern: str,
         prediction_tokens: Iterable[int] | torch.Tensor,
         alphabet: Alphabet,
-    ) -> "MassBagQuery":
+    ) -> "FixedMassQuery":
         """Build a query from the original model token IDs.
 
         Special framing tokens are removed. Residue-specific modified tokens
@@ -266,7 +266,7 @@ class MassBagQuery:
 
         Returns
         -------
-        MassBagQuery
+        FixedMassQuery
             Query retaining one fixed mass per predicted residue.
 
         Raises
@@ -309,13 +309,6 @@ class ResolvedMassBlock:
     """Ordered prediction masses from one resolved region."""
 
     masses: tuple[float, ...]
-    prefix_masses: tuple[float, ...] = field(init=False, repr=False, compare=False)
-
-    def __post_init__(self) -> None:
-        prefix = [0.0]
-        for mass in self.masses:
-            prefix.append(prefix[-1] + mass)
-        object.__setattr__(self, "prefix_masses", tuple(prefix))
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,14 +319,14 @@ class BagMass:
 
 
 def prepare_mass_query(
-    query: MassBagQuery,
+    query: FixedMassQuery,
     normalizer: Callable[[str], str] = normalize_il,
 ) -> tuple[ResolvedMassBlock | BagMass, ...]:
     """Derive resolved targets and bag sums from ordered prediction masses.
 
     Parameters
     ----------
-    query : MassBagQuery
+    query : FixedMassQuery
         Pattern and one mass per original prediction residue.
     normalizer : Callable[[str], str]
         Pattern normalizer. It affects visible provenance only.
@@ -375,7 +368,7 @@ def _reference_fragment_masses(fragment: str) -> tuple[float, ...]:
 def _reference_fragment_mass_catalog() -> tuple[np.ndarray, tuple[str, ...]]:
     """Build the finite mass-sorted catalog of one/two-residue explanations."""
     entries: list[tuple[float, str]] = []
-    for length in range(1, MAX_RESOLVED_SEGMENT_LENGTH + 1):
+    for length in range(1, MAX_REFERENCE_FRAGMENT_LENGTH + 1):
         for residues in product(REFERENCE_RESIDUES, repeat=length):
             fragment = "".join(residues)
             entries.extend((mass, fragment) for mass in _reference_fragment_masses(fragment))
@@ -394,22 +387,14 @@ def _reference_fragments_matching_mass(target_mass: float) -> tuple[str, ...]:
 
 @cache
 def _resolved_reference_variants(masses: tuple[float, ...]) -> tuple[str, ...]:
-    """Generate reference strings satisfying one short resolved prediction seed."""
-    prefix_masses = [0.0]
+    """Generate reference strings satisfying one resolved prediction token at a time."""
+    variants = ("",)
     for mass in masses:
-        prefix_masses.append(prefix_masses[-1] + mass)
-
-    states: list[set[str]] = [set() for _ in range(len(masses) + 1)]
-    states[0].add("")
-    for query_start in range(len(masses)):
-        if not states[query_start]:
-            continue
-        max_query_end = min(len(masses), query_start + MAX_RESOLVED_SEGMENT_LENGTH)
-        for query_end in range(query_start + 1, max_query_end + 1):
-            target_mass = prefix_masses[query_end] - prefix_masses[query_start]
-            fragments = _reference_fragments_matching_mass(target_mass)
-            states[query_end].update(prefix + fragment for prefix in states[query_start] for fragment in fragments)
-    return tuple(sorted(states[-1]))
+        fragments = _reference_fragments_matching_mass(mass)
+        if not fragments:
+            return ()
+        variants = tuple(sorted({prefix + fragment for prefix in variants for fragment in fragments}))
+    return variants
 
 
 FANOUT_SATURATION = 10**9
@@ -417,54 +402,37 @@ FANOUT_SATURATION = 10**9
 
 
 def _resolved_block_fanout_bound(masses: tuple[float, ...]) -> int:
-    """Upper-bound the reference-variant count of one resolved block without
-    materializing any variant string.
-
-    Mirrors the segmentation DP of ``_resolved_reference_variants`` but propagates
-    path counts instead of string sets, so it never allocates more than O(L) ints.
-    Shared strings across paths make this an overestimate, which is the safe
-    direction for scheduling decisions.
-    """
+    """Upper-bound a resolved seed's variants without materializing strings."""
     catalog_masses, _ = _reference_fragment_mass_catalog()
-    prefix_masses = [0.0]
+    count = 1
     for mass in masses:
-        prefix_masses.append(prefix_masses[-1] + mass)
-
-    counts = [0] * (len(masses) + 1)
-    counts[0] = 1
-    for query_start in range(len(masses)):
-        if counts[query_start] == 0:
-            continue
-        max_query_end = min(len(masses), query_start + MAX_RESOLVED_SEGMENT_LENGTH)
-        for query_end in range(query_start + 1, max_query_end + 1):
-            target_mass = prefix_masses[query_end] - prefix_masses[query_start]
-            lower = int(np.searchsorted(catalog_masses, target_mass - MASS_TOL))
-            upper = int(np.searchsorted(catalog_masses, target_mass + MASS_TOL, side="right"))
-            counts[query_end] = min(FANOUT_SATURATION, counts[query_end] + counts[query_start] * (upper - lower))
-    return counts[-1]
+        lower = int(np.searchsorted(catalog_masses, mass - MASS_TOL))
+        upper = int(np.searchsorted(catalog_masses, mass + MASS_TOL, side="right"))
+        count = min(FANOUT_SATURATION, count * (upper - lower))
+    return count
 
 
 def query_seed_variant_bound(
-    query: MassBagQuery,
+    query: FixedMassQuery,
     normalizer: Callable[[str], str] = normalize_il,
 ) -> int:
     """Upper-bound the total seed-variant fan-out of a query without materializing it.
 
     Materializing a pathological seed's variants (and their occurrence index) can
     take tens of GiB, so schedulers must be able to identify such queries safely
-    beforehand. Bounds are summed over the blocks that could serve as seeds.
+    beforehand. The least-expensive eligible resolved block supplies the one seed.
 
     Parameters
     ----------
-    query : MassBagQuery
+    query : FixedMassQuery
         Query whose seed fan-out is bounded.
     normalizer : Callable[[str], str]
-        Normalizer applied to the pattern, as in ``mass_bag_search``.
+        Normalizer applied to the pattern, as in ``fixed_mass_search``.
 
     Returns
     -------
     int
-        Saturating upper bound on the summed variant count over eligible seeds;
+        Saturating bound for the selected seed;
         0 for queries with no eligible seed.
     """
     elements = prepare_mass_query(query, normalizer)
@@ -476,11 +444,12 @@ def query_seed_variant_bound(
         default=0,
     )
     minimum_seed_length = 4 if longest_block >= 4 else 3
-    total = 0
-    for element in elements:
-        if isinstance(element, ResolvedMassBlock) and len(element.masses) >= minimum_seed_length:
-            total = min(FANOUT_SATURATION, total + _resolved_block_fanout_bound(element.masses))
-    return total
+    bounds = [
+        _resolved_block_fanout_bound(element.masses[:minimum_seed_length])
+        for element in elements
+        if isinstance(element, ResolvedMassBlock) and len(element.masses) >= minimum_seed_length
+    ]
+    return min(bounds, default=0)
 
 
 def clear_query_caches() -> None:
@@ -503,48 +472,41 @@ class IndexedMassQuery:
     variants: tuple[str, ...]
 
 
-def _prepare_indexed_queries(
+def _prepare_indexed_query(
     elements: tuple[ResolvedMassBlock | BagMass, ...],
-) -> tuple[IndexedMassQuery, ...]:
-    """Compile every eligible resolved seed for later occurrence-based selection."""
+) -> IndexedMassQuery | None:
+    """Compile the eligible resolved seed with the smallest variant fan-out."""
     resolved_count = sum(len(element.masses) for element in elements if isinstance(element, ResolvedMassBlock))
     if resolved_count < 4:
-        return ()
+        return None
 
     longest_block = max(
         (len(element.masses) for element in elements if isinstance(element, ResolvedMassBlock)),
         default=0,
     )
-    minimum_seed_length = 4 if longest_block >= 4 else 3
-    candidates: list[IndexedMassQuery] = []
-    for element_index, element in enumerate(elements):
-        if not isinstance(element, ResolvedMassBlock) or len(element.masses) < minimum_seed_length:
-            continue
-        variants = _resolved_reference_variants(element.masses)
-        if not variants:
-            continue
-        prefix = tuple(elements[:element_index])
-        candidates.append(
-            IndexedMassQuery(
-                _reverse_query_elements(prefix),
-                tuple(elements[element_index + 1 :]),
-                variants,
-            )
-        )
-    return tuple(candidates)
+    seed_length = 4 if longest_block >= 4 else 3
+    candidates = [
+        (element_index, element)
+        for element_index, element in enumerate(elements)
+        if isinstance(element, ResolvedMassBlock) and len(element.masses) >= seed_length
+    ]
+    element_index, element = min(
+        candidates,
+        key=lambda candidate: _resolved_block_fanout_bound(candidate[1].masses[:seed_length]),
+    )
+    variants = _resolved_reference_variants(element.masses[:seed_length])
+    if not variants:
+        return None
 
-
-def _select_indexed_query(
-    candidates: tuple[IndexedMassQuery, ...],
-    positions: dict[str, np.ndarray],
-) -> IndexedMassQuery:
-    """Select the seed producing the fewest actual proteome occurrences."""
-
-    def cost(candidate: IndexedMassQuery) -> tuple[int, int]:
-        occurrences = sum(positions[variant].size for variant in candidate.variants if variant in positions)
-        return occurrences, len(candidate.variants)
-
-    return min(candidates, key=cost)
+    suffix: list[ResolvedMassBlock | BagMass] = []
+    if seed_length < len(element.masses):
+        suffix.append(ResolvedMassBlock(element.masses[seed_length:]))
+    suffix.extend(elements[element_index + 1 :])
+    return IndexedMassQuery(
+        _reverse_query_elements(elements[:element_index]),
+        tuple(suffix),
+        variants,
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -605,28 +567,25 @@ def _resolved_block_ends(
     cursor: ReferenceCursor,
     reference_start: int,
 ) -> set[int]:
-    """Align one resolved block by local 1/2-residue mass equivalences."""
-    states = {(0, reference_start)}
-    complete: set[int] = set()
-    while states:
-        query_start, current_reference = states.pop()
-        if query_start == len(block.masses):
-            complete.add(current_reference)
-            continue
-
-        max_query_end = min(len(block.masses), query_start + MAX_RESOLVED_SEGMENT_LENGTH)
-        for query_end in range(query_start + 1, max_query_end + 1):
-            target_mass = block.prefix_masses[query_end] - block.prefix_masses[query_start]
-            reference_matches = _reference_segment_matches(
-                cursor,
-                current_reference,
-                target_mass,
-                max_modifications=MAX_RESOLVED_SEGMENT_LENGTH,
-                max_length=MAX_RESOLVED_SEGMENT_LENGTH,
+    """Align one resolved block one prediction token at a time."""
+    states = {reference_start}
+    for target_mass in block.masses:
+        next_states: set[int] = set()
+        for current_reference in states:
+            next_states.update(
+                reference_end
+                for reference_end, _ in _reference_segment_matches(
+                    cursor,
+                    current_reference,
+                    target_mass,
+                    max_modifications=MAX_REFERENCE_FRAGMENT_LENGTH,
+                    max_length=MAX_REFERENCE_FRAGMENT_LENGTH,
+                )
             )
-            states.update((query_end, reference_end) for reference_end, _ in reference_matches)
-
-    return complete
+        if not next_states:
+            return set()
+        states = next_states
+    return states
 
 
 def _advance_query_elements(
@@ -682,22 +641,22 @@ def _reverse_query_elements(
     return tuple(reversed_elements)
 
 
-def mass_bag_search_exhaustive(
-    queries: Iterable[MassBagQuery],
+def fixed_mass_search_exhaustive(
+    queries: Iterable[FixedMassQuery],
     fasta: dict[str, str],
     normalizer: Callable[[str], str] = normalize_il,
     *,
     find_any: bool = False,
 ) -> tuple[
-    set[MassBagQuery],
-    dict[MassBagQuery, set[str]],
-    dict[str, set[MassBagQuery]],
+    set[FixedMassQuery],
+    dict[FixedMassQuery, set[str]],
+    dict[str, set[FixedMassQuery]],
 ]:
     """Exhaustively search fixed prediction masses against references.
 
     Parameters
     ----------
-    queries : Iterable[MassBagQuery]
+    queries : Iterable[FixedMassQuery]
         Visible patterns paired with their original prediction-token masses.
     fasta : dict[str, str]
         Protein identifiers mapped to canonical reference sequences.
@@ -708,7 +667,7 @@ def mass_bag_search_exhaustive(
 
     Returns
     -------
-    tuple[set[MassBagQuery], dict[MassBagQuery, set[str]], dict[str, set[MassBagQuery]]]
+    tuple[set[FixedMassQuery], dict[FixedMassQuery, set[str]], dict[str, set[FixedMassQuery]]]
         Unmatched queries, query-to-protein matches, and protein-to-query matches.
 
     This is the semantic oracle for testing the indexed implementation and is not
@@ -720,8 +679,8 @@ def mass_bag_search_exhaustive(
 
     prepared = {query: prepare_mass_query(query, normalizer) for query in query_list}
     proteome = build_mass_proteome(fasta, normalizer)
-    query_to_proteins: dict[MassBagQuery, set[str]] = {}
-    protein_to_queries: dict[str, set[MassBagQuery]] = {}
+    query_to_proteins: dict[FixedMassQuery, set[str]] = {}
+    protein_to_queries: dict[str, set[FixedMassQuery]] = {}
     for query, elements in prepared.items():
         for protein_index, protein in enumerate(proteome.protein_ids):
             protein_start = int(proteome.protein_starts[protein_index])
@@ -1078,30 +1037,27 @@ def _matching_proteins(
     return matched
 
 
-def mass_bag_search(
-    queries: Iterable[MassBagQuery],
+def fixed_mass_search(
+    queries: Iterable[FixedMassQuery],
     fasta: dict[str, str],
     normalizer: Callable[[str], str] = normalize_il,
     *,
     find_any: bool = False,
 ) -> tuple[
-    set[MassBagQuery],
-    dict[MassBagQuery, set[str]],
-    dict[str, set[MassBagQuery]],
+    set[FixedMassQuery],
+    dict[FixedMassQuery, set[str]],
+    dict[str, set[FixedMassQuery]],
 ]:
     """Search fixed prediction masses with mass-generated resolved seed variants.
 
-    Complete resolved blocks are eligible seeds when the existing anchor
-    searchability rule is met. Keeping block boundaries intact prevents a seed from
-    splitting a valid two-token/one-residue mass equivalence. Every canonical
-    reference string satisfying each eligible block is located in one flat-proteome
-    trie traversal, and the block with the fewest actual occurrences is selected.
-    Vectorized mass filtering rejects candidates at adjacent bags before the
-    semantic DP verifies both sides and combines their bag-modification counts.
+    The eligible resolved block with the smallest variant fan-out contributes one
+    prefix seed. Each prediction token is position-specific and may be explained by
+    one or two reference residues. Vectorized bag filtering rejects candidates before
+    semantic verification combines the shared bag-modification count.
 
     Parameters
     ----------
-    queries : Iterable[MassBagQuery]
+    queries : Iterable[FixedMassQuery]
         Visible patterns paired with their original prediction-token masses.
     fasta : dict[str, str]
         Protein identifiers mapped to canonical reference sequences.
@@ -1112,7 +1068,7 @@ def mass_bag_search(
 
     Returns
     -------
-    tuple[set[MassBagQuery], dict[MassBagQuery, set[str]], dict[str, set[MassBagQuery]]]
+    tuple[set[FixedMassQuery], dict[FixedMassQuery, set[str]], dict[str, set[FixedMassQuery]]]
         Unmatched queries, query-to-protein matches, and protein-to-query matches.
         Queries outside the existing anchor searchability rule are unmatched.
     """
@@ -1120,15 +1076,12 @@ def mass_bag_search(
     if not query_list:
         return set(), {}, {}
 
-    elements = {query: prepare_mass_query(query, normalizer) for query in query_list}
-    indexed = {query: _prepare_indexed_queries(prepared) for query, prepared in elements.items()}
-    searchable = {query: candidates for query, candidates in indexed.items() if candidates}
+    indexed = {query: _prepare_indexed_query(prepare_mass_query(query, normalizer)) for query in query_list}
+    searchable = {query: prepared for query, prepared in indexed.items() if prepared is not None}
     if not searchable:
         return set(query_list), {}, {}
 
-    variants = sorted(
-        {variant for candidates in searchable.values() for prepared in candidates for variant in prepared.variants}
-    )
+    variants = sorted({variant for prepared in searchable.values() for variant in prepared.variants})
     longest_variant = max(map(len, variants))
     proteome = build_mass_proteome(fasta, normalizer, pad=longest_variant)
     flat = FlatProteome(
@@ -1138,11 +1091,9 @@ def mass_bag_search(
         np.bincount(proteome.buffer, minlength=256),
     )
     positions = find_anchor_positions(variants, flat)
-    selected = {query: _select_indexed_query(candidates, positions) for query, candidates in searchable.items()}
-
-    query_to_proteins: dict[MassBagQuery, set[str]] = {}
-    protein_to_queries: dict[str, set[MassBagQuery]] = {}
-    for query, prepared in selected.items():
+    query_to_proteins: dict[FixedMassQuery, set[str]] = {}
+    protein_to_queries: dict[str, set[FixedMassQuery]] = {}
+    for query, prepared in searchable.items():
         matched_proteins = _matching_proteins(
             prepared,
             positions,

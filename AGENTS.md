@@ -30,6 +30,33 @@ Main paths:
 - `tests/`: pytest test suite and small committed fixtures under `tests/test_data/`.
 - `nbs/`, `figures/`, `docs/`: notebooks, figure scripts, and project documentation.
 
+## Mass-equivalence matching
+
+Treat de novo prediction tokens as fixed mass evidence, not as uniquely identified
+chemical sequences. Derive every unresolved bag mass by summing the original
+prediction-token masses at the residue positions belonging to that bag; never infer a
+bag mass from its visible unmodified letters. An unresolved bag must contain at least
+two prediction residues; reject single-residue bracket forms.
+
+Attach standalone N- and C-terminal prediction-token masses to the first and last
+prediction residue, respectively, before applying resolved or bag constraints. If the
+terminal residue is in a bag, include the terminal token mass in that bag's sum.
+
+Drop predictions containing non-residue `<unk>`, `<sep>`, or `<mask>` tokens before
+FASTA matching or appending, and report the dropped count explicitly.
+
+Search ambiguity belongs only to the reference side. Resolved prediction tokens impose
+ordered, position-specific mass constraints and may use local mass-equivalent reference
+explanations without consuming a modification budget. Unresolved bags impose summed-mass
+constraints; common reference modifications hypothesized inside bags share a fixed global
+limit of two per candidate. Do not expose that limit as a runtime option, and do not run a
+second prediction-variant expansion in addition to reference-side mass matching.
+Route every tokenized prediction through fixed-mass matching after exact search, including
+fully resolved predictions with no bags. Only rows genuinely lacking token evidence may use
+legacy visible-letter mass-equivalence variants.
+If a query is skipped for computational safety, exclude every peptide represented by that
+query from FASTA extension; an unsearched query must never be treated as evidence of novelty.
+
 When changing repository organization, public workflows, training/inference entry points, or major data/model flow, update the relevant documentation in the same change so docs do not drift.
 
 Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
@@ -87,7 +114,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not add `from __future__ import annotations`. The project targets Python 3.12+, where PEP 604 unions and builtin generics already work at runtime, so the import is unnecessary noise.
 - Do not add comments that simply restate the code. Use comments only to explain non-obvious reasoning, constraints, or domain assumptions.
 - Do not use section-separator comments such as `# ------- section -------`.
-- Prefer clear, explicit code over clever abstractions.
+- Prefer clear, explicit code over clever abstractions. Remove obsolete modes and helpers instead of retaining speculative flexibility.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
 - Avoid defensive defaults that hide data, model, or training problems.

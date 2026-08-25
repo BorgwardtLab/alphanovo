@@ -1,4 +1,4 @@
-"""Tests for modification-aware mass-bag matching.
+"""Tests for modification-aware fixed-mass matching.
 
 Targeted cases define the prediction-mass and reference-modification semantics.
 The seeded oracle additionally compares the canonical subset against an independent
@@ -19,10 +19,10 @@ from alphanovo.utils.mass_bag_matcher import (
     MAX_BAG_VARIABLE_MODIFICATIONS,
     SENTINEL_MASS,
     BagMass,
-    MassBagQuery,
+    FixedMassQuery,
     build_mass_proteome,
-    mass_bag_search,
-    mass_bag_search_exhaustive,
+    fixed_mass_search,
+    fixed_mass_search_exhaustive,
     prepare_mass_query,
     residue_mass_table,
 )
@@ -36,10 +36,10 @@ def toy() -> dict[str, str]:
     return {"P1": "YYPEPNTIDERWW", "P2": "GGGGPEPQTIDEACKRR"}
 
 
-def _canonical_query(pattern: str) -> MassBagQuery:
+def _canonical_query(pattern: str) -> FixedMassQuery:
     """Build a fixed-mass query for an unmodified visible prediction."""
     masses = tuple(AA_MASS[normalize_il(residue)] for residue in pattern if residue not in "[]")
-    return MassBagQuery(pattern, masses)
+    return FixedMassQuery(pattern, masses)
 
 
 def _search(
@@ -50,7 +50,7 @@ def _search(
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Adapt canonical test patterns to the explicit query API."""
     queries = [_canonical_query(pattern) for pattern in patterns]
-    not_found, query_to_proteins, protein_to_queries = mass_bag_search(queries, fasta, find_any=find_any)
+    not_found, query_to_proteins, protein_to_queries = fixed_mass_search(queries, fasta, find_any=find_any)
     return (
         {query.pattern for query in not_found},
         {query.pattern: proteins for query, proteins in query_to_proteins.items()},
@@ -148,7 +148,7 @@ class TestPredictionMassContract:
             alphabet.padding_idx,
         ]
 
-        query = MassBagQuery.from_tokens("PEP[AC]TIDE", tokens, alphabet)
+        query = FixedMassQuery.from_tokens("PEP[AC]TIDE", tokens, alphabet)
         elements = prepare_mass_query(query)
 
         assert isinstance(elements[1], BagMass)
@@ -158,11 +158,11 @@ class TestPredictionMassContract:
 
     def test_pattern_must_have_one_mass_per_prediction_residue(self):
         with pytest.raises(ValueError, match="contains 7 residues"):
-            MassBagQuery("PEPTIDE", (AA_MASS["P"],))
+            FixedMassQuery("PEPTIDE", (AA_MASS["P"],))
 
     def test_empty_query_is_rejected(self):
         with pytest.raises(ValueError, match="at least one residue"):
-            MassBagQuery("", ())
+            FixedMassQuery("", ())
 
     def test_single_residue_bag_is_rejected(self):
         with pytest.raises(ValueError, match="at least two"):
@@ -177,7 +177,7 @@ class TestPredictionMassContract:
             alphabet.eos_idx,
         ]
 
-        query = MassBagQuery.from_tokens("PEP[TI]DE", tokens, alphabet)
+        query = FixedMassQuery.from_tokens("PEP[TI]DE", tokens, alphabet)
 
         assert query.residue_masses[0] == pytest.approx(alphabet.masses["P"] + alphabet.masses["[Acetyl@Any_N-term]"])
         assert isinstance(prepare_mass_query(query)[1], BagMass)
@@ -197,8 +197,8 @@ class TestPredictionMassContract:
             alphabet.eos_idx,
         ]
 
-        n_terminal = prepare_mass_query(MassBagQuery.from_tokens("[PE]PTIDE", n_terminal_tokens, alphabet))
-        c_terminal = prepare_mass_query(MassBagQuery.from_tokens("PEPTI[DE]", c_terminal_tokens, alphabet))
+        n_terminal = prepare_mass_query(FixedMassQuery.from_tokens("[PE]PTIDE", n_terminal_tokens, alphabet))
+        c_terminal = prepare_mass_query(FixedMassQuery.from_tokens("PEPTI[DE]", c_terminal_tokens, alphabet))
 
         assert isinstance(n_terminal[0], BagMass)
         assert n_terminal[0].mass == pytest.approx(
@@ -211,7 +211,7 @@ class TestPredictionMassContract:
 
 
 class TestMatching:
-    def test_composition_equal_bag_matches(self, toy):
+    def test_composition_equal_fixed_mass_matches(self, toy):
         assert _search(["PEP[NT]IDER"], toy, find_any=True)[1]
 
     @pytest.mark.parametrize(
@@ -257,9 +257,9 @@ class TestMatching:
         canonical = _canonical_query("PEP[AN]TIDE")
         residue_masses = list(canonical.residue_masses)
         residue_masses[4] = AA_MASS["D"]
-        deamidated = MassBagQuery("PEP[AN]TIDE", tuple(residue_masses))
+        deamidated = FixedMassQuery("PEP[AN]TIDE", tuple(residue_masses))
 
-        not_found, matches, _ = mass_bag_search([canonical, deamidated], fasta)
+        not_found, matches, _ = fixed_mass_search([canonical, deamidated], fasta)
 
         assert not_found == {canonical}
         assert matches == {deamidated: {"P1"}}
@@ -277,17 +277,24 @@ class TestMatching:
 
 
 class TestReferenceModifications:
+    def test_one_resolved_token_can_match_two_reference_residues(self):
+        query = _canonical_query("PEPNTIDE")
+
+        assert fixed_mass_search([query], {"P1": "PEPGGTIDE"})[1] == {query: {"P1"}}
+
     @pytest.mark.parametrize(
         ("prediction", "reference"),
         [
-            ("PEPNTIDE", "PEPGGTIDE"),
-            ("PEPAGTIDE", "PEPQTIDE"),
             ("PEPGGTIDE", "PEPNTIDE"),
+            ("PEPAGTIDE", "PEPQTIDE"),
+            ("PEPADIDE", "PEPEGIDE"),
+            ("SAMPETIDE", "SAMEPTIDE"),
         ],
     )
-    def test_resolved_mass_decompositions_emerge_without_a_swap_table(self, prediction, reference):
+    def test_resolved_prediction_tokens_are_never_pooled(self, prediction, reference):
         query = _canonical_query(prediction)
-        assert mass_bag_search([query], {"P1": reference})[1] == {query: {"P1"}}
+
+        assert fixed_mass_search([query], {"P1": reference})[0] == {query}
 
     @pytest.mark.parametrize(
         ("prediction", "reference"),
@@ -298,30 +305,30 @@ class TestReferenceModifications:
     )
     def test_resolved_deamidation_is_a_local_free_explanation(self, prediction, reference):
         query = _canonical_query(prediction)
-        assert mass_bag_search([query], {"P1": reference})[1] == {query: {"P1"}}
+        assert fixed_mass_search([query], {"P1": reference})[1] == {query: {"P1"}}
 
     def test_resolved_cam_c_matches_modified_c_and_canonical_cg(self):
         query = _canonical_query("PEPCTIDE")
         masses = list(query.residue_masses)
         masses[3] += MODIFICATIONS["[Carbamidomethyl@C]"]
-        cam_query = MassBagQuery(query.pattern, tuple(masses))
+        cam_query = FixedMassQuery(query.pattern, tuple(masses))
         fasta = {"modified_C": "PEPCTIDE", "canonical_CG": "PEPCGTIDE"}
 
-        assert mass_bag_search([cam_query], fasta)[1] == {cam_query: {"modified_C", "canonical_CG"}}
+        assert fixed_mass_search([cam_query], fasta)[1] == {cam_query: {"modified_C", "canonical_CG"}}
 
-    def test_two_reference_modifications_inside_one_bag_match(self):
+    def test_two_reference_modifications_inside_one_fixed_mass_match(self):
         query = _canonical_query("PEP[DDD]TIDE")
         fasta = {"two": "PEPNNDTIDE", "three": "PEPNNNTIDE"}
 
         assert MAX_BAG_VARIABLE_MODIFICATIONS == 2
-        assert mass_bag_search([query], fasta)[1] == {query: {"two"}}
+        assert fixed_mass_search([query], fasta)[1] == {query: {"two"}}
 
     def test_modification_limit_is_shared_across_bags(self):
         two = _canonical_query("PEPT[AD]TI[AD]TAIL")
         three = _canonical_query("PEPT[AD]T[AD][AD]TAIL")
         fasta = {"two": "PEPTANTIANTAIL", "three": "PEPTANTANANTAIL"}
 
-        not_found, matches, _ = mass_bag_search([two, three], fasta)
+        not_found, matches, _ = fixed_mass_search([two, three], fasta)
 
         assert matches[two] == {"two"}
         assert three in not_found
@@ -330,27 +337,27 @@ class TestReferenceModifications:
         query = _canonical_query("DPEP[DD]TIDE")
         fasta = {"P1": "NPEPNNTIDE"}
 
-        assert mass_bag_search([query], fasta)[1] == {query: {"P1"}}
+        assert fixed_mass_search([query], fasta)[1] == {query: {"P1"}}
 
     def test_spaced_resolved_positions_use_three_token_seed(self):
         query = _canonical_query("PEP[NT]T[AG]")
         fasta = {"P1": "XXPEPTNTGAYY"}
 
-        assert mass_bag_search([query], fasta)[1] == {query: {"P1"}}
+        assert fixed_mass_search([query], fasta)[1] == {query: {"P1"}}
 
     def test_canonical_decomposition_does_not_use_the_bag_budget(self):
         query = _canonical_query("PEPT[AD][AD][AN]TAIL")
         fasta = {"P1": "PEPTANANAGGTAIL"}
 
-        assert mass_bag_search([query], fasta)[1] == {query: {"P1"}}
+        assert fixed_mass_search([query], fasta)[1] == {query: {"P1"}}
 
     def test_resolved_oxidation_matches_reference_methionine(self):
         query = _canonical_query("PEPMTIDE")
         masses = list(query.residue_masses)
         masses[3] += MODIFICATIONS["[Oxidation@M]"]
-        oxidized = MassBagQuery(query.pattern, tuple(masses))
+        oxidized = FixedMassQuery(query.pattern, tuple(masses))
 
-        assert mass_bag_search([oxidized], {"P1": "PEPMTIDE"})[1] == {oxidized: {"P1"}}
+        assert fixed_mass_search([oxidized], {"P1": "PEPMTIDE"})[1] == {oxidized: {"P1"}}
 
     @pytest.mark.parametrize(
         ("residue", "modification"),
@@ -360,9 +367,9 @@ class TestReferenceModifications:
         query = _canonical_query(f"PEP{residue}TIDE")
         masses = list(query.residue_masses)
         masses[3] += MODIFICATIONS[modification]
-        phosphorylated = MassBagQuery(query.pattern, tuple(masses))
+        phosphorylated = FixedMassQuery(query.pattern, tuple(masses))
 
-        assert mass_bag_search([phosphorylated], {"P1": f"PEP{residue}TIDE"})[1] == {phosphorylated: {"P1"}}
+        assert fixed_mass_search([phosphorylated], {"P1": f"PEP{residue}TIDE"})[1] == {phosphorylated: {"P1"}}
 
     @pytest.mark.parametrize(
         ("residue", "modification"),
@@ -372,9 +379,9 @@ class TestReferenceModifications:
         query = _canonical_query(f"PEPT[A{residue}]TIDE")
         masses = list(query.residue_masses)
         masses[5] += MODIFICATIONS[modification]
-        modified = MassBagQuery(query.pattern, tuple(masses))
+        modified = FixedMassQuery(query.pattern, tuple(masses))
 
-        assert mass_bag_search([modified], {"P1": f"PEPT{residue}ATIDE"})[1] == {modified: {"P1"}}
+        assert fixed_mass_search([modified], {"P1": f"PEPT{residue}ATIDE"})[1] == {modified: {"P1"}}
 
 
 class TestAgainstSemanticOracle:
@@ -382,12 +389,12 @@ class TestAgainstSemanticOracle:
         oxidized_bag = _canonical_query("PEPT[AM]TIDE")
         oxidized_masses = list(oxidized_bag.residue_masses)
         oxidized_masses[5] += MODIFICATIONS["[Oxidation@M]"]
-        oxidized_bag = MassBagQuery(oxidized_bag.pattern, tuple(oxidized_masses))
+        oxidized_bag = FixedMassQuery(oxidized_bag.pattern, tuple(oxidized_masses))
 
         resolved_phospho = _canonical_query("PEPS[TA]CDE")
         phospho_masses = list(resolved_phospho.residue_masses)
         phospho_masses[3] += MODIFICATIONS["[Phospho@S]"]
-        resolved_phospho = MassBagQuery(resolved_phospho.pattern, tuple(phospho_masses))
+        resolved_phospho = FixedMassQuery(resolved_phospho.pattern, tuple(phospho_masses))
 
         queries = [
             _canonical_query("DPEP[DD]TIDE"),
@@ -403,7 +410,17 @@ class TestAgainstSemanticOracle:
             "unrelated": "WYRMKACDEF",
         }
 
-        assert mass_bag_search(queries, fasta) == mass_bag_search_exhaustive(queries, fasta)
+        assert fixed_mass_search(queries, fasta) == fixed_mass_search_exhaustive(queries, fasta)
+
+    def test_one_selected_seed_preserves_token_local_reference_expansion(self):
+        query = _canonical_query("NANA")
+        fasta = {"mass_equivalent": "GGAGGA", "unrelated": "WYRMK"}
+
+        indexed = fixed_mass_search([query], fasta)
+        exhaustive = fixed_mass_search_exhaustive([query], fasta)
+
+        assert indexed == exhaustive
+        assert indexed[1] == {query: {"mass_equivalent"}}
 
 
 class TestAgainstBruteForce:
