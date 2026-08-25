@@ -145,6 +145,19 @@ class TestFlatProteome:
         """Bags are unordered, so any arrangement of the residues matches."""
         assert len(_match({"P1": "YBAXXXXDCY"}, [Counter("AB"), "XXXX", Counter("CD")])) == 1
 
+    def test_find_anchor_positions_rejects_insufficient_pad(self):
+        """A pad shorter than the longest anchor would silently drop trailing matches."""
+        flat = build_flat_proteome({"P1": "ABCDEFGHXXXPEPT"}, str, pad=2)
+        with pytest.raises(AssertionError, match="pad"):
+            find_anchor_positions(["ABCDEFGH", "PEPT"], flat)
+
+    def test_match_pattern_rejects_pattern_longer_than_pad(self):
+        """A pattern longer than the pad would read past the buffer end."""
+        flat = build_flat_proteome({"P1": "AAAPEPTIDE"}, str, pad=7)
+        positions = find_anchor_positions(["PEPTIDE"], flat)
+        with pytest.raises(AssertionError, match="pad"):
+            match_pattern([Counter("AAA"), "PEPTIDE"], positions, flat)
+
 
 class TestAnchorFinder:
     """Test trie-based anchor location."""

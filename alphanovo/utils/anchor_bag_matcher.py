@@ -401,21 +401,26 @@ class FlatProteome:
 
     ``|`` is not an amino acid, so no anchor or bag can match across a protein
     boundary and any candidate window straddling one fails on the separator byte.
-    The buffer is padded at the end so a window starting at the last residue can
-    be read without a bounds check. Global offsets ascend in FASTA order and
-    within each protein, which is what makes ``find_any`` deterministic.
+    The buffer ends with ``pad + 1`` separators, so a window of up to ``pad``
+    bytes starting at any residue can be read without a bounds check;
+    ``find_anchor_positions`` and ``match_pattern`` assert that ``pad`` covers
+    their longest anchor or pattern. Global offsets ascend in FASTA order and
+    within each protein, so ``match_pattern`` with ``find_any`` returns the
+    first match in FASTA order.
     """
 
     buffer: np.ndarray
     protein_ids: list[str]
     protein_starts: np.ndarray
     residue_frequency: np.ndarray
+    pad: int
 
 
 def build_flat_proteome(
     fasta: dict[str, str],
     normalizer: Callable[[str], str] = normalize_peptide_sequence,
-    pad: int = 0,
+    *,
+    pad: int,
 ) -> FlatProteome:
     """Flatten a FASTA into a separator-delimited uint8 buffer.
 
@@ -423,11 +428,13 @@ def build_flat_proteome(
     ----------
     fasta : dict[str, str]
         Mapping of protein ID to sequence.
-    normalizer : Callable[[str], str]
+    normalizer : Callable[[str], str], optional
         Applied to each sequence before concatenation.
     pad : int
-        Number of trailing separators, which must be at least the longest
-        pattern length so verification never reads past the end.
+        Extra separators appended after the terminating one, so the buffer
+        ends with ``pad + 1`` separators. Must be at least the longest pattern
+        length so verification never reads past the end;
+        ``find_anchor_positions`` and ``match_pattern`` assert this.
 
     Returns
     -------
@@ -439,7 +446,7 @@ def build_flat_proteome(
     protein_starts = np.concatenate(([0], np.cumsum(spans)[:-1])) if sequences else np.zeros(0, dtype=np.int64)
     text = SEPARATOR.join(sequences) + SEPARATOR * (pad + 1)
     buffer = np.frombuffer(text.encode("ascii"), dtype=np.uint8)
-    return FlatProteome(buffer, list(fasta), protein_starts, np.bincount(buffer, minlength=256))
+    return FlatProteome(buffer, list(fasta), protein_starts, np.bincount(buffer, minlength=256), pad)
 
 
 def _split_by_char(positions: np.ndarray, chars: np.ndarray, needed: list[int]) -> list[tuple[int, np.ndarray]]:
@@ -486,6 +493,7 @@ def find_anchor_positions(anchors: list[str], flat: FlatProteome) -> dict[str, n
 
     buffer = flat.buffer
     longest = max(len(anchor) for anchor in anchors)
+    assert flat.pad >= longest, f"pad {flat.pad} < longest anchor length {longest}"
     positions: dict[str, np.ndarray] = {}
     stack: list[tuple[np.ndarray, list[str], int]] = [
         (np.arange(buffer.size - longest, dtype=np.int32), list(anchors), 0)
@@ -652,6 +660,7 @@ def match_pattern(
     prepared = prepare_pattern(elements, flat.residue_frequency) if elements else None
     if prepared is None:
         return []
+    assert prepared.total_length <= flat.pad, f"pad {flat.pad} < pattern length {prepared.total_length}"
 
     starts = _candidate_starts(prepared, positions)
     if starts.size == 0:
