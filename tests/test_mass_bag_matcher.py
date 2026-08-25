@@ -12,7 +12,7 @@ import pytest
 
 from alphanovo.constants import MODIFICATIONS
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, normalize_il, parse_pattern
+from alphanovo.utils.anchor_bag_matcher import normalize_il, parse_pattern
 from alphanovo.utils.mass_bag_matcher import (
     HEAVIEST,
     LIGHTEST,
@@ -375,14 +375,6 @@ class TestReferenceModifications:
         modified = MassBagQuery(query.pattern, tuple(masses))
 
         assert mass_bag_search([modified], {"P1": f"PEPT{residue}ATIDE"})[1] == {modified: {"P1"}}
-
-
-class TestAgainstCompositionMatching:
-    def test_every_composition_match_is_also_a_mass_match(self, toy):
-        patterns = ["PEP[NT]IDER", "PEPNTIDER", "PEP[TN]IDER", "PEP[GG]TIDER", "PEP[WW]TIDER"]
-        composition = set(anchor_bag_search(patterns, toy, find_any=True)[1])
-        mass = set(_search(patterns, toy, find_any=True)[1])
-        assert composition <= mass
 
 
 class TestAgainstSemanticOracle:

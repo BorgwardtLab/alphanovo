@@ -1,24 +1,19 @@
-"""Anchor-bag FASTA pattern matching.
+"""Anchor-bag pattern primitives shared by the fixed-mass matcher.
 
-Match partially-ordered peptide patterns against protein sequences.
-Patterns use the anchor-bag representation where anchors are exact
-sequences and bags are unordered multisets of amino acids.
+Parses anchor-bag patterns (anchors are exact sequences, brackets are unordered
+multisets), decides pattern searchability, and locates exact anchor strings in a
+flattened proteome via a prefix-trie descent.
 
 Example
 -------
->>> from pyprojroot import here
->>> from alphanovo.utils.anchor_bag_matcher import anchor_bag_search
->>> from alphanovo.utils.fasta_mapping import parse_fasta
->>> fasta = parse_fasta(here() / "tests/test_data/toy_proteome.fasta")
->>> not_found, p2prot, _ = anchor_bag_search(["PEPTIDE", "NOTFOUND"], fasta)
->>> sorted(not_found)
-['NOTFOUND']
->>> sorted(p2prot.keys())
-['PEPTIDE']
+>>> from alphanovo.utils.anchor_bag_matcher import build_flat_proteome, find_anchor_positions
+>>> flat = build_flat_proteome({"P1": "XYZPEPTIDE"})
+>>> find_anchor_positions(["PEPTIDE"], flat)["PEPTIDE"].tolist()
+[3]
 """
 
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable
 from dataclasses import dataclass
 
 import numpy as np
@@ -29,7 +24,6 @@ MIN_ANCHOR_LENGTH = 4
 MIN_SPACED_ANCHOR_LENGTH = 3
 
 SEPARATOR = "|"
-FIND_ANY_CHUNK = 1 << 16
 
 
 def normalize_il(s: str) -> str:
@@ -122,15 +116,6 @@ def parse_pattern(
 
     _flush_anchor(current_anchor, elements, normalizer)
     return elements
-
-
-@dataclass(frozen=True, slots=True)
-class PatternMatch:
-    """A match of an anchor-bag pattern in a protein."""
-
-    protein_id: str
-    start: int
-    end: int
 
 
 def _compute_element_lengths(elements: list[str | Counter]) -> list[int]:
@@ -359,236 +344,3 @@ def find_anchor_positions(anchors: list[str], flat: FlatProteome) -> dict[str, n
                 stack.append((subset, by_next[char], depth + 1))
 
     return positions
-
-
-@dataclass(slots=True)
-class PreparedPattern:
-    """A pattern reduced to the steps needed to verify it with numpy.
-
-    The seed element is skipped during verification: its occurrences came from
-    ``find_anchor_positions``, so it is known to match. Every other exact residue
-    becomes a single byte comparison against the flat buffer, ordered by
-    increasing proteome frequency so the most selective residue prunes first.
-    Bags come last, being the only step that costs more than one read per row.
-    """
-
-    total_length: int
-    seed_anchor: str
-    seed_offset: int
-    residue_steps: list[tuple[int, int]]
-    bag_steps: list[tuple[int, int, np.ndarray]]
-
-
-def select_seed(elements: list[str | Counter], lengths: list[int]) -> tuple[int, str, int] | None:
-    """Return ``(element_index, anchor, offset_from_pattern_start)`` for the seed.
-
-    The seed is the anchor whose occurrences are looked up in the trie index;
-    every other resolved residue is verified directly against the buffer.
-
-    Returns
-    -------
-    tuple[int, str, int] | None
-        ``None`` when the pattern has no anchor long enough to search.
-    """
-    seed = _select_seed_anchor(elements)
-    if seed is not None:
-        index = seed[0]
-        return index, seed[1], sum(lengths[:index])
-    spaced = _select_seed_anchors_spaced(elements, lengths)
-    if spaced is None:
-        return None
-    index, anchor, offset = spaced[0]
-    return index, anchor, offset
-
-
-def prepare_pattern(elements: list[str | Counter], residue_frequency: np.ndarray) -> PreparedPattern | None:
-    """Choose a seed anchor and reduce the remaining elements to numpy steps.
-
-    Parameters
-    ----------
-    elements : list[str | Counter]
-        Parsed pattern from :func:`parse_pattern`.
-    residue_frequency : numpy.ndarray
-        Occurrence count per byte value, from :attr:`FlatProteome.residue_frequency`,
-        used to check the rarest residue first.
-
-    Returns
-    -------
-    PreparedPattern | None
-        ``None`` when the pattern has no anchor long enough to search.
-    """
-    lengths = _compute_element_lengths(elements)
-    seed = select_seed(elements, lengths)
-    if seed is None:
-        return None
-    seed_index, seed_anchor, seed_offset = seed
-
-    residue_steps: list[tuple[int, int]] = []
-    bag_steps: list[tuple[int, int, np.ndarray]] = []
-    offset = 0
-    for index, (element, length) in enumerate(zip(elements, lengths, strict=True)):
-        if index == seed_index:
-            pass
-        elif isinstance(element, str):
-            residue_steps.extend((offset + position, ord(residue)) for position, residue in enumerate(element))
-        else:
-            bag = "".join(sorted(element.elements()))
-            bag_steps.append((offset, length, np.frombuffer(bag.encode("ascii"), dtype=np.uint8)))
-        offset += length
-
-    residue_steps.sort(key=lambda step: residue_frequency[step[1]])
-    return PreparedPattern(sum(lengths), seed_anchor, seed_offset, residue_steps, bag_steps)
-
-
-def _candidate_starts(prepared: PreparedPattern, positions: dict[str, np.ndarray]) -> np.ndarray:
-    """Pattern-start offsets implied by the seed anchor's occurrences."""
-    seed_positions = positions.get(prepared.seed_anchor)
-    if seed_positions is None:
-        return np.empty(0, dtype=np.int64)
-    starts = seed_positions - prepared.seed_offset
-    return starts[starts >= 0]
-
-
-def _verify(prepared: PreparedPattern, starts: np.ndarray, buffer: np.ndarray) -> np.ndarray:
-    """Reduce candidate starts to those where the whole pattern matches.
-
-    Residues are checked one at a time with the candidate array pruned after
-    each, rarest first, so only the first comparison touches every candidate.
-    """
-    for offset, residue in prepared.residue_steps:
-        if starts.size == 0:
-            return starts
-        starts = starts[buffer[starts + offset] == residue]
-
-    for offset, length, bag in prepared.bag_steps:
-        if starts.size == 0:
-            return starts
-        window = buffer[starts[:, None] + (offset + np.arange(length))]
-        window.sort(axis=1)
-        starts = starts[(window == bag).all(axis=1)]
-
-    return starts
-
-
-def match_pattern(
-    elements: list[str | Counter],
-    positions: dict[str, np.ndarray],
-    flat: FlatProteome,
-    *,
-    find_any: bool = False,
-) -> list[PatternMatch]:
-    """Match an anchor-bag pattern against a flattened proteome.
-
-    Parameters
-    ----------
-    elements : list[str | Counter]
-        Parsed pattern from :func:`parse_pattern`.
-    positions : dict[str, numpy.ndarray]
-        Anchor positions from :func:`find_anchor_positions`.
-    flat : FlatProteome
-        Flattened proteome to search.
-    find_any : bool
-        Stop at the first match. Candidates are consumed in ascending order, so
-        the match returned is the first one in FASTA order.
-
-    Returns
-    -------
-    list[PatternMatch]
-        One entry per match, ordered by protein then position.
-    """
-    prepared = prepare_pattern(elements, flat.residue_frequency) if elements else None
-    if prepared is None:
-        return []
-
-    starts = _candidate_starts(prepared, positions)
-    if starts.size == 0:
-        return []
-
-    if find_any:
-        first = np.empty(0, dtype=np.int64)
-        for lo in range(0, starts.size, FIND_ANY_CHUNK):
-            survivors = _verify(prepared, starts[lo : lo + FIND_ANY_CHUNK], flat.buffer)
-            if survivors.size:
-                first = survivors[:1]
-                break
-        starts = first
-    else:
-        starts = _verify(prepared, starts, flat.buffer)
-    if starts.size == 0:
-        return []
-
-    protein_index = np.searchsorted(flat.protein_starts, starts, side="right") - 1
-    return [
-        PatternMatch(
-            flat.protein_ids[index],
-            start - int(flat.protein_starts[index]),
-            start - int(flat.protein_starts[index]) + prepared.total_length,
-        )
-        for start, index in zip(starts.tolist(), protein_index.tolist(), strict=True)
-    ]
-
-
-def _collect_seed_anchors(patterns_to_match: list[tuple[str, list]]) -> set[str]:
-    """The anchors needing trie positions: one seed per searchable pattern.
-
-    Only seeds are indexed. Every other resolved residue is a known byte at a
-    known offset, so it is cheaper to read it from the buffer than to intersect
-    occurrence arrays.
-    """
-    seeds: set[str] = set()
-    for _pattern, elements in patterns_to_match:
-        seed = select_seed(elements, _compute_element_lengths(elements))
-        if seed is not None:
-            seeds.add(seed[1])
-    return seeds
-
-
-def anchor_bag_search(
-    patterns: Iterable[str],
-    fasta: dict[str, str],
-    normalizer: Callable[[str], str] = normalize_il,
-    *,
-    find_any: bool = False,
-) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
-    """Search anchor-bag patterns in a FASTA.
-
-    Similar interface to peptide_search from fasta_mapping.py.
-
-    Args:
-        patterns: Iterable of pattern strings like "[FL]ELIQQ[AM]"
-        fasta: Dict mapping protein IDs to sequences (from parse_fasta).
-        normalizer: Function to normalize sequences (default: I/L collapsing).
-                    Applied to both patterns and FASTA sequences.
-                    Pass str for no normalization.
-        find_any: If True, stop after first match per pattern (faster for presence check).
-
-    Returns:
-        Tuple of:
-        - not_found: Patterns that matched no proteins (or were skipped)
-        - pattern_to_proteins: Dict[pattern_str, set[protein_id]]
-        - protein_to_patterns: Dict[protein_id, set[pattern_str]]
-    """
-    patterns_list = list(patterns)
-    if not patterns_list:
-        return set(), {}, {}
-
-    # dict keyed by pattern: callers may pass the same pattern for several peptides
-    patterns_to_match = list({p: parse_pattern(p, normalizer) for p in patterns_list}.items())
-    longest_pattern = max(sum(_compute_element_lengths(elements)) for _pattern, elements in patterns_to_match)
-
-    flat = build_flat_proteome(fasta, normalizer, pad=longest_pattern)
-    positions = find_anchor_positions(sorted(_collect_seed_anchors(patterns_to_match)), flat)
-
-    pattern_to_proteins: dict[str, set[str]] = {}
-    protein_to_patterns: dict[str, set[str]] = {}
-
-    for original_pattern, elements in patterns_to_match:
-        matches = match_pattern(elements, positions, flat, find_any=find_any)
-        if matches:
-            matched_proteins = {m.protein_id for m in matches}
-            pattern_to_proteins.setdefault(original_pattern, set()).update(matched_proteins)
-            for prot_id in matched_proteins:
-                protein_to_patterns.setdefault(prot_id, set()).add(original_pattern)
-
-    not_found = set(patterns_list) - set(pattern_to_proteins)
-    return not_found, pattern_to_proteins, protein_to_patterns

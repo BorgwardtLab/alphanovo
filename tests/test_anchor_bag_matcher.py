@@ -1,7 +1,4 @@
-"""Tests for anchor-bag FASTA pattern matching.
-
-TDD approach: tests written first, then implementation.
-"""
+"""Tests for anchor-bag pattern parsing, searchability, and anchor location."""
 
 from collections import Counter
 
@@ -12,14 +9,11 @@ from alphanovo.utils.anchor_bag_matcher import (
     MIN_SPACED_ANCHOR_LENGTH,
     _compute_element_lengths,
     _select_seed_anchors_spaced,
-    anchor_bag_search,
     build_flat_proteome,
     find_anchor_positions,
-    match_pattern,
     normalize_il,
     parse_pattern,
 )
-from alphanovo.utils.fasta_mapping import parse_fasta
 
 
 def _flat(sequences: dict[str, str], pad: int = 32):
@@ -31,13 +25,6 @@ def _positions(sequences: dict[str, str], anchors: list[str]) -> dict[str, list[
     """Anchor positions as plain lists of global offsets."""
     found = find_anchor_positions(anchors, _flat(sequences))
     return {anchor: array.tolist() for anchor, array in found.items()}
-
-
-def _match(sequences: dict[str, str], elements: list, *, find_any: bool = False) -> list:
-    """Match a parsed pattern against sequences, without I/L normalization."""
-    flat = _flat(sequences, pad=sum(_compute_element_lengths(elements)))
-    anchors = sorted({e for e in elements if isinstance(e, str)})
-    return match_pattern(elements, find_anchor_positions(anchors, flat), flat, find_any=find_any)
 
 
 class TestParsePattern:
@@ -129,15 +116,6 @@ class TestFlatProteome:
         flat = _flat({"P1": "ACDEF"}, pad=10)
         assert flat.buffer.size == len("ACDEF") + 10 + 1
 
-    def test_bag_composition_must_match_exactly(self):
-        """A window with the wrong residue counts is not a match."""
-        assert _match({"P1": "AABPEPTIDE"}, [Counter("AAA"), "PEPTIDE"]) == []
-        assert len(_match({"P1": "AAAPEPTIDE"}, [Counter("AAA"), "PEPTIDE"])) == 1
-
-    def test_bag_matches_any_permutation(self):
-        """Bags are unordered, so any arrangement of the residues matches."""
-        assert len(_match({"P1": "YBAXXXXDCY"}, [Counter("AB"), "XXXX", Counter("CD")])) == 1
-
 
 class TestAnchorFinder:
     """Test trie-based anchor location."""
@@ -180,103 +158,6 @@ class TestAnchorFinder:
     def test_anchor_never_spans_protein_boundary(self):
         """The separator prevents matches straddling two proteins."""
         assert _positions({"P1": "XYZPEP", "P2": "TIDEXYZ"}, ["PEPTIDE"]) == {}
-
-
-class TestPatternMatcher:
-    """Test full pattern matching."""
-
-    def test_match_simple_anchor_only(self):
-        """Pattern with only anchors (no bags)."""
-        elements = ["PEPTIDE"]
-        matches = _match({"P1": "XYZPEPTIDEXYZ"}, elements)
-        assert len(matches) == 1
-        assert matches[0].protein_id == "P1"
-        assert matches[0].start == 3
-        assert matches[0].end == 10
-
-    def test_match_bag_anchor_bag(self):
-        """Pattern [FL]ELIQQ[AM]."""
-        elements = [Counter("FL"), "ELIQQ", Counter("AM")]
-        # XFLELIQQAMX: FL at 1-2, ELIQQ at 3-7, AM at 8-9
-        matches = _match({"P1": "XFLELIQQAMX"}, elements)
-        assert len(matches) == 1
-        assert matches[0].start == 1
-        assert matches[0].end == 10
-
-    def test_match_anchor_bag(self):
-        """Pattern PEPT[IPT]DEXYZ (anchors must be >= 4 chars)."""
-        elements = ["PEPT", Counter("IPT"), "DEXY"]
-        matches = _match({"P1": "XPEPTTIPDEXYZ"}, elements)
-        assert len(matches) == 1
-        assert matches[0].start == 1
-        assert matches[0].end == 12
-
-    def test_no_match_wrong_bag_composition(self):
-        """Bag has wrong composition."""
-        elements = [Counter("AAA"), "PEPTIDE"]
-        matches = _match({"P1": "AABPEPTIDE"}, elements)
-        assert len(matches) == 0  # AAB != AAA
-
-    def test_match_adjacent_bags(self):
-        """Pattern [AB][CD] matches any permutation."""
-        # We need an anchor > 3 chars, so this test should skip
-        # Let's test with anchor instead
-        elements = [Counter("AB"), "XXXX", Counter("CD")]
-        matches = _match({"P1": "YBAXXXXDCY"}, elements)
-        assert len(matches) == 1
-
-    def test_no_match_anchor_not_found(self):
-        """Pattern anchor not in protein."""
-        elements = ["NOTFOUND"]
-        matches = _match({"P1": "ABCDEF"}, elements)
-        assert len(matches) == 0
-
-    def test_empty_pattern(self):
-        """Empty pattern returns no matches."""
-        elements: list = []
-        matches = _match({"P1": "ABCDEF"}, elements)
-        assert len(matches) == 0
-
-    def test_multiple_matches_same_protein(self):
-        """Pattern matches multiple times in same protein."""
-        elements = ["AAAA"]
-        matches = _match({"P1": "XAAAAXAAAAX"}, elements)
-        assert len(matches) == 2
-
-    def test_skip_no_long_anchor(self):
-        """Skip pattern if no anchor > 3 chars."""
-        # Only bags and short anchors - should be skipped
-        elements = [Counter("AB"), "XX", Counter("CD")]
-        matches = _match({"P1": "ABXXCD"}, elements)
-        assert len(matches) == 0  # Skipped due to no anchor > 3 chars
-
-    def test_match_at_sequence_start(self):
-        """Match at position 0."""
-        elements = ["PEPTIDE"]
-        matches = _match({"P1": "PEPTIDEXYZ"}, elements)
-        assert len(matches) == 1
-        assert matches[0].start == 0
-
-    def test_match_at_sequence_end(self):
-        """Match at end of sequence."""
-        elements = ["PEPTIDE"]
-        matches = _match({"P1": "XYZPEPTIDE"}, elements)
-        assert len(matches) == 1
-        assert matches[0].end == 10  # len("XYZPEPTIDE")
-
-    def test_match_bag_at_start(self):
-        """Bag at N-terminus."""
-        elements = [Counter("AB"), "PEPTIDE"]
-        matches = _match({"P1": "BAPEPTIDEXYZ"}, elements)
-        assert len(matches) == 1
-        assert matches[0].start == 0
-
-    def test_match_bag_at_end(self):
-        """Bag at C-terminus."""
-        elements = ["PEPTIDE", Counter("XY")]
-        matches = _match({"P1": "ABCPEPTIDEYX"}, elements)
-        assert len(matches) == 1
-        assert matches[0].end == 12  # len("ABCPEPTIDEYX")
 
 
 class TestSpacedAnchorMatching:
@@ -337,162 +218,6 @@ class TestSpacedAnchorMatching:
         assert result[0][1] == "GHI"
         assert result[0][2] == 6  # offset
 
-    def test_match_pattern_spaced_basic(self):
-        """Match pattern with 3-char anchor via spaced matching."""
-        # Pattern: A[BC]DEF (no anchor >= 4, but DEF is 3, total = 4)
-        elements = ["A", Counter("BC"), "DEF"]
-        matches = _match({"P1": "XYZACBDEFXYZ"}, elements)
-
-        assert len(matches) == 1
-        assert matches[0].protein_id == "P1"
-        assert matches[0].start == 3  # "ACBDEF" starts at position 3
-        assert matches[0].end == 9
-
-    def test_match_pattern_spaced_primary_at_end(self):
-        """Primary anchor at pattern end."""
-        # Pattern: ABC[DE]F -> anchor ABC (3) at start, F (1) at end
-        elements = ["ABC", Counter("DE"), "F"]
-        matches = _match({"P1": "XYZABCEDFXYZ"}, elements)
-
-        assert len(matches) == 1
-        assert (matches[0].start, matches[0].end) == (3, 9)
-
-    def test_match_pattern_spaced_multiple_secondary(self):
-        """Multiple secondary anchors verified at expected offsets."""
-        # Pattern: AB[C]DE[F]GHI -> primary=GHI, secondary=AB,DE
-        elements = ["AB", Counter("C"), "DE", Counter("F"), "GHI"]
-        matches = _match({"P1": "XYZABCDEFGHIXYZ"}, elements)
-
-        assert len(matches) == 1
-        assert (matches[0].start, matches[0].end) == (3, 12)
-
-    def test_match_pattern_spaced_no_match_secondary_mismatch(self):
-        """No match when secondary anchor at wrong position."""
-        # Pattern: AB[C]DEF -> expects AB at start, DEF 3 positions later
-        elements = ["AB", Counter("C"), "DEF"]
-        # Protein has AB...DEF but with wrong spacing
-        matches = _match({"P1": "XYZABXXDEFXYZ"}, elements)
-
-        # No match: AB at 3, DEF at 7 (offset 4, not 3)
-        assert len(matches) == 0
-
-    def test_match_pattern_spaced_bag_mismatch(self):
-        """No match when bag composition doesn't match."""
-        # Pattern: A[BC]DEF -> expects bag with B,C
-        elements = ["A", Counter("BC"), "DEF"]
-        # Protein has A-XX-DEF where XX != BC
-        matches = _match({"P1": "XYZAXXDEFXYZ"}, elements)
-
-        assert len(matches) == 0
-
-    def test_match_pattern_spaced_multiple_matches(self):
-        """Multiple matches in same protein."""
-        # Pattern: A[B]CDE -> primary=CDE (3), secondary=A
-        elements = ["A", Counter("B"), "CDE"]
-        matches = _match({"P1": "ABCDEXXABCDEXX"}, elements)
-
-        assert len(matches) == 2
-
-    def test_match_pattern_still_skips_max_anchor_2(self):
-        """Pattern with max anchor 2 is still skipped."""
-        # Pattern: A[BC]D[EF]GH -> max anchor = 2, total = 4
-        elements = ["A", Counter("BC"), "D", Counter("EF"), "GH"]
-        matches = _match({"P1": "ACBDFEGH"}, elements)
-
-        # Should be skipped - primary anchor < 3
-        assert len(matches) == 0
-
-    def test_anchor_bag_search_spaced(self, tmp_path):
-        """High-level API finds patterns via spaced matching."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nXYZACBDEFXYZ\n")
-        fasta = parse_fasta(fasta_path)
-
-        # Pattern with 3-char max anchor
-        patterns = ["A[BC]DEF"]
-        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta)
-
-        assert "A[BC]DEF" in p2prot
-        assert p2prot["A[BC]DEF"] == {"P1"}
-
-    def test_anchor_bag_search_spaced_not_found(self, tmp_path):
-        """High-level API correctly reports not found for spaced patterns."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nXYZABCDEFXYZ\n")
-        fasta = parse_fasta(fasta_path)
-
-        # Pattern doesn't match (wrong bag composition)
-        patterns = ["A[XY]DEF"]
-        not_found, _, _ = anchor_bag_search(patterns, fasta)
-
-        assert "A[XY]DEF" in not_found
-
-
-class TestAnchorBagSearch:
-    """Test anchor_bag_search() high-level API."""
-
-    def test_anchor_bag_search_basic(self, tmp_path):
-        """Basic search with mixed patterns."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n>P2\nABCDEF\n")
-        fasta = parse_fasta(fasta_path)
-
-        patterns = ["PEPTIDE", "NOTFOUND"]
-        not_found, p2prot, prot2p = anchor_bag_search(patterns, fasta)
-
-        assert "NOTFOUND" in not_found
-        assert p2prot["PEPTIDE"] == {"P1"}
-        assert "P1" in prot2p
-        assert "PEPTIDE" in prot2p["P1"]
-
-    def test_anchor_bag_search_with_bags(self, tmp_path):
-        """Search with anchor-bag pattern."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nXFLELIQQAMX\n")
-        fasta = parse_fasta(fasta_path)
-
-        patterns = ["[FL]ELIQQ[AM]"]
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
-
-        assert len(not_found) == 0
-        assert "[FL]ELIQQ[AM]" in p2prot
-        assert p2prot["[FL]ELIQQ[AM]"] == {"P1"}
-
-    def test_anchor_bag_search_empty_patterns(self, tmp_path):
-        """Empty pattern list."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nABCDEF\n")
-        fasta = parse_fasta(fasta_path)
-
-        not_found, p2prot, prot2p = anchor_bag_search([], fasta)
-
-        assert not_found == set()
-        assert p2prot == {}
-        assert prot2p == {}
-
-    def test_anchor_bag_search_multiple_proteins(self, tmp_path):
-        """Search across multiple proteins."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nXPEPTIDEX\n>P2\nYPEPTIDEY\n>P3\nABCDEF\n")
-        fasta = parse_fasta(fasta_path)
-
-        patterns = ["PEPTIDE"]
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
-
-        assert len(not_found) == 0
-        assert p2prot["PEPTIDE"] == {"P1", "P2"}
-
-    def test_anchor_bag_search_skip_short_anchors(self, tmp_path):
-        """Patterns with only short anchors are skipped."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nABCD\n")
-        fasta = parse_fasta(fasta_path)
-
-        patterns = ["[AB][CD]"]  # All bags, no long anchors
-        not_found, _p2prot, _prot2p = anchor_bag_search(patterns, fasta)
-
-        assert "[AB][CD]" in not_found  # Skipped due to no anchor >= 4
-
 
 class TestILNormalization:
     """Test I/L agnostic matching behavior."""
@@ -514,43 +239,3 @@ class TestILNormalization:
         # Bag normalization - L becomes I
         result = parse_pattern("[FL]ELIQQ", normalizer=normalize_il)
         assert result == [Counter({"F": 1, "I": 1}), "EIIQQ"]
-
-    def test_anchor_bag_search_il_agnostic_by_default(self, tmp_path):
-        """anchor_bag_search is I/L agnostic by default."""
-        fasta_path = tmp_path / "test.fasta"
-        # Protein has I, pattern has L - should still match
-        fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n")
-        fasta = parse_fasta(fasta_path)
-
-        patterns = ["PEPTLDE"]  # L instead of I
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
-
-        assert len(not_found) == 0
-        assert "PEPTLDE" in p2prot
-        assert p2prot["PEPTLDE"] == {"P1"}
-
-    def test_anchor_bag_search_il_agnostic_bags(self, tmp_path):
-        """Bags are also I/L agnostic."""
-        fasta_path = tmp_path / "test.fasta"
-        # Protein has FLEIIQQ (with I), pattern has [FL]ELIQQ (with L in bag)
-        fasta_path.write_text(">P1\nXFIEIIQQAMX\n")
-        fasta = parse_fasta(fasta_path)
-
-        patterns = ["[FL]EIIQQ[AM]"]  # L in bag
-        not_found, p2prot, _prot2p = anchor_bag_search(patterns, fasta)
-
-        assert len(not_found) == 0
-        assert "[FL]EIIQQ[AM]" in p2prot
-
-    def test_anchor_bag_search_no_normalization(self, tmp_path):
-        """anchor_bag_search can disable I/L normalization."""
-        fasta_path = tmp_path / "test.fasta"
-        fasta_path.write_text(">P1\nXYZPEPTIDEXYZ\n")
-        fasta = parse_fasta(fasta_path)
-
-        patterns = ["PEPTLDE"]  # L instead of I
-        # Use str identity to disable I/L normalization
-        not_found, _p2prot, _prot2p = anchor_bag_search(patterns, fasta, normalizer=str)
-
-        # Should NOT match because L != I without normalization
-        assert "PEPTLDE" in not_found
