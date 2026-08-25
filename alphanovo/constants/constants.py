@@ -1,6 +1,7 @@
 """Biochemical constants for peptide sequences."""
 
 import os
+from collections.abc import Mapping
 
 import yaml
 from alphabase.constants.aa import aa_formula
@@ -136,9 +137,51 @@ METAPTCM_MODIFICATIONS: tuple[str, ...] = (
     "mTRAQ@Y",
 )
 
+# Names the corpus and alphabet use that alphabase registers under a different spelling. Each
+# aliased pair is the same Unimod entry, so rewriting the name never changes the modification,
+# only whether a lookup finds it. alphabase's modification (mass) table defines GG@K but not
+# GlyGly@K (both Unimod:121).
 MODIFICATION_ALIASES: dict[str, str] = {
     "GlyGly@K": "GG@K",
 }
+
+# alphabase's SMILES dictionary, which decides what Kontext can predict, additionally lacks the
+# TMT6plex spellings; TMT6plex and TMT10plex are the same Unimod entry (id 737) under two kit
+# names. TMT10plex@S/T/Y are absent from that dictionary too, so aliasing those would change
+# nothing.
+KONTEXT_MOD_ALIASES: dict[str, str] = {
+    **MODIFICATION_ALIASES,
+    "TMT6plex@Any_N-term": "TMT10plex@Any_N-term",
+    "TMT6plex@K": "TMT10plex@K",
+}
+
+
+def normalize_mod_names(mods: str, aliases: Mapping[str, str]) -> str:
+    """Rewrite modification names to the spelling an alphabase table defines.
+
+    Parameters
+    ----------
+    mods : str
+        Semicolon-separated alphabase modification names for one peptide.
+    aliases : Mapping[str, str]
+        Alias table, ``MODIFICATION_ALIASES`` or ``KONTEXT_MOD_ALIASES``.
+
+    Returns
+    -------
+    str
+        The same list with aliased names substituted.
+
+    Example
+    -------
+    >>> from alphanovo.constants import KONTEXT_MOD_ALIASES, normalize_mod_names
+    >>> normalize_mod_names("TMT6plex@K;Oxidation@M", KONTEXT_MOD_ALIASES)
+    'TMT10plex@K;Oxidation@M'
+    >>> normalize_mod_names("", KONTEXT_MOD_ALIASES)
+    ''
+    """
+    if not mods:
+        return mods
+    return ";".join(aliases.get(name, name) for name in mods.split(";"))
 
 
 def generate_modifications() -> dict[str, float]:

@@ -24,6 +24,7 @@ import time
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from multiprocessing import Pool
 from pathlib import Path
 from typing import Annotated, Any
@@ -38,6 +39,7 @@ import typer
 from loguru import logger
 from pyarrow import ipc
 
+from alphanovo.constants import KONTEXT_MOD_ALIASES, normalize_mod_names
 from alphanovo.dataset.peptdeep_backbone import (
     BackboneDropoutTable,
     PeptDeepBackboneConfig,
@@ -45,7 +47,6 @@ from alphanovo.dataset.peptdeep_backbone import (
     add_unchanged_peptdeep_audit_columns,
     audit_unchanged_peptdeep_row,
     load_backbone_dropout_table,
-    normalize_kontext_mods,
     replace_backbone_with_peptdeep,
     rng_for_synthetic_copy,
 )
@@ -124,7 +125,7 @@ def _process_shard(  # noqa: PLR0913
     )
     text_columns = ["sequence", "mods", "mod_sites", "project", "partition", "raw_name"]
     candidate_df[text_columns] = candidate_df[text_columns].fillna("").astype(str)
-    candidate_df["mods"] = candidate_df["mods"].map(normalize_kontext_mods)
+    candidate_df["mods"] = candidate_df["mods"].map(partial(normalize_mod_names, aliases=KONTEXT_MOD_ALIASES))
     row_ids = [f"{shard_path.name}:{index}" for index in eligible_indices]
     candidate_df.insert(0, "row_id", row_ids)
 
