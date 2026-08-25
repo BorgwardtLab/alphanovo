@@ -7,6 +7,7 @@ mass-equivalent variants of a peptide and can check them against a set of
 known sequences or a FASTA proteome.
 """
 
+from collections import defaultdict
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
@@ -21,69 +22,92 @@ MASS_TOL = 0.02
 CAM_MODIFICATION = "Carbamidomethyl@C"
 
 
-def build_swap_table() -> list[tuple[str, str]]:
-    """Build all mass-equivalent substitution pairs.
+def _mass_equivalent_pairs() -> list[tuple[str, str]]:
+    """Enumerate ordered fragment pairs of equal mass within ``MASS_TOL``.
 
-    Returns pairs ``(original, replacement)`` where each element is a 1- or
-    2-character amino acid string. I/L swaps are excluded (handled separately
-    by the I/L normalizer).
-
-    Returns
-    -------
-    list[tuple[str, str]]
-        List of (original_fragment, replacement_fragment) pairs.
+    Covers single residue against di-residue (N <-> GG) and di-residue against
+    di-residue (AD <-> EG). Pairs that differ only by I/L are skipped, since the
+    I/L normalizer already collapses those.
     """
-    singles = dict(AA_MASS)
     di_combos: dict[str, float] = {}
     for a1, a2 in product(AA_MASS, repeat=2):
         di_combos[a1 + a2] = AA_MASS[a1] + AA_MASS[a2]
 
-    swaps: list[tuple[str, str]] = []
+    pairs: list[tuple[str, str]] = []
+    for aa, single_mass in AA_MASS.items():
+        for combo, combo_mass in di_combos.items():
+            if abs(single_mass - combo_mass) < MASS_TOL:
+                pairs.append((aa, combo))
+                pairs.append((combo, aa))
 
-    for aa, m1 in singles.items():
-        for combo, m2 in di_combos.items():
-            if abs(m1 - m2) < MASS_TOL:
-                swaps.append((aa, combo))
-                swaps.append((combo, aa))
+    combos = list(di_combos)
+    for i, first in enumerate(combos):
+        for second in combos[i + 1 :]:
+            if abs(di_combos[first] - di_combos[second]) < MASS_TOL and normalize_peptide_sequence(
+                first
+            ) != normalize_peptide_sequence(second):
+                pairs.append((first, second))
+                pairs.append((second, first))
 
-    di_keys = list(di_combos.keys())
-    for i, c1 in enumerate(di_keys):
-        for c2 in di_keys[i + 1 :]:
-            if c1 == c2:
-                continue
-            if abs(di_combos[c1] - di_combos[c2]) < MASS_TOL:
-                if normalize_peptide_sequence(c1) == normalize_peptide_sequence(c2):
-                    continue
-                swaps.append((c1, c2))
-                swaps.append((c2, c1))
+    return pairs
 
-    return swaps
+
+def build_swap_table() -> dict[str, tuple[str, ...]]:
+    """Build the mass-equivalent substitution table.
+
+    Maps each 1- or 2-residue fragment to the fragments of equal mass that may
+    replace it. Both sides are I/L-normalized, since I and L are indistinguishable
+    by mass, so lookups work directly on normalized peptides.
+
+    Returns
+    -------
+    dict[str, tuple[str, ...]]
+        Fragment to its mass-equivalent replacements.
+    """
+    table: dict[str, set[str]] = defaultdict(set)
+    for original, replacement in _mass_equivalent_pairs():
+        fragment = normalize_peptide_sequence(original)
+        equivalent = normalize_peptide_sequence(replacement)
+        if fragment != equivalent:
+            table[fragment].add(equivalent)
+    return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
 
 
 def generate_variants(
     peptide: str,
-    swap_table: list[tuple[str, str]],
+    swap_table: dict[str, tuple[str, ...]],
 ) -> set[str]:
     """Generate all single-substitution mass-equivalent variants.
+
+    Walks the peptide once and looks up the 1- and 2-residue fragment at each
+    position, rather than scanning the whole swap table per position.
 
     Parameters
     ----------
     peptide : str
         Peptide sequence (upper-case, I/L-normalized).
-    swap_table : list[tuple[str, str]]
+    swap_table : dict[str, tuple[str, ...]]
         Swap table from :func:`build_swap_table`.
 
     Returns
     -------
     set[str]
-        Variant sequences (excluding the original).
+        Variant sequences, I/L-normalized, excluding the original.
     """
+    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
     variants: set[str] = set()
-    for orig, repl in swap_table:
-        orig_len = len(orig)
-        for pos in range(len(peptide) - orig_len + 1):
-            if peptide[pos : pos + orig_len] == orig:
-                variant = peptide[:pos] + repl + peptide[pos + orig_len :]
+    length = len(peptide)
+    for pos in range(length):
+        for fragment_len in (1, 2):
+            if pos + fragment_len > length:
+                break
+            replacements = swap_table.get(peptide[pos : pos + fragment_len])
+            if replacements is None:
+                continue
+            prefix = peptide[:pos]
+            suffix = peptide[pos + fragment_len :]
+            for replacement in replacements:
+                variant = prefix + replacement + suffix
                 if variant != peptide:
                     variants.add(variant)
     return variants
@@ -147,37 +171,3 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
         index = end + 1
 
     return {"".join(parts) for parts in product(*alternatives)}
-
-
-def find_mass_equiv_matches(
-    peptides: list[str],
-    reference_set: set[str],
-    swap_table: list[tuple[str, str]] | None = None,
-) -> set[str]:
-    """Find peptides that have a mass-equivalent variant in a reference set.
-
-    Parameters
-    ----------
-    peptides : list[str]
-        Peptides to check (I/L-normalized).
-    reference_set : set[str]
-        Known sequences to match against (I/L-normalized).
-    swap_table : list[tuple[str, str]] | None
-        Pre-built swap table. Built automatically if ``None``.
-
-    Returns
-    -------
-    set[str]
-        Subset of *peptides* that have at least one mass-equivalent variant
-        present in *reference_set*.
-    """
-    if swap_table is None:
-        swap_table = build_swap_table()
-
-    matched: set[str] = set()
-    for pep in peptides:
-        for variant in generate_variants(pep, swap_table):
-            if normalize_peptide_sequence(variant) in reference_set:
-                matched.add(pep)
-                break
-    return matched
