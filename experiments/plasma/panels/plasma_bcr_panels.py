@@ -174,6 +174,12 @@ AIRR_COLUMNS = (
 
 
 def _validate_donors(table: pd.DataFrame, source: Path, *, require_all: bool) -> None:
+    """Reject donors the cohort does not have, and optionally demand every donor be present.
+
+    Absence is only an error where a table is a per-donor census. In a retained-peptide table it is
+    a measurement: a donor whose peptides all fall below the resolved-residue floor, or whose only
+    matches are shared, contributes no row and the panels draw that donor as zero.
+    """
     donors = set(table["individual"].astype(int))
     unexpected = donors - set(DONORS)
     if unexpected:
@@ -189,7 +195,7 @@ def _load_cdr_counts(results_dir: Path) -> pd.DataFrame:
     table = pd.read_csv(path, sep="\t", usecols=["individual", "peptide", "locus", "consensus_region"])
     if table.empty:
         raise ValueError(f"{path} is empty")
-    _validate_donors(table, path, require_all=True)
+    _validate_donors(table, path, require_all=False)
     if table.duplicated(["individual", "peptide"]).any():
         raise ValueError(f"{path} repeats donor-peptide rows")
     unexpected_loci = set(table["locus"]) - set(LOCI)
@@ -211,7 +217,7 @@ def _load_retained_counts(results_dir: Path) -> pd.DataFrame:
     table = pd.read_csv(path, sep="\t", usecols=["individual", "peptide", "locus"])
     if table.empty:
         raise ValueError(f"{path} is empty")
-    _validate_donors(table, path, require_all=True)
+    _validate_donors(table, path, require_all=False)
     unexpected_loci = set(table["locus"]) - set(LOCI)
     if unexpected_loci:
         raise ValueError(f"{path} contains unexpected loci: {sorted(unexpected_loci)}")
@@ -225,9 +231,8 @@ def _load_retained_counts(results_dir: Path) -> pd.DataFrame:
     )
     counts = counts.reindex(index=DONORS, columns=LOCI, fill_value=0)
     counts["total"] = counts.loc[:, LOCI].sum(axis=1)
-    if (counts["total"] <= 0).any():
-        missing = counts.index[counts["total"] <= 0].tolist()
-        raise ValueError(f"{path} has no retained peptides for donors: {missing}")
+    # A donor with no retained peptide is a result, not a broken table: the resolved-residue floor
+    # can leave a donor with nothing donor-specific, and the panel draws that as the zero it is.
     return counts
 
 
