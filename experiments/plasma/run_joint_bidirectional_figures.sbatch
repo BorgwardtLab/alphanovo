@@ -129,18 +129,35 @@ for command in \
 done
 
 echo "=== unknown pool panels ==="
+# pool-legend is a static key and composition reads the origins table; neither takes --ladder-dir.
 for command in \
-    explanation-ladder anchor-threshold pool-legend mass-shift distance-profile composition \
+    explanation-ladder anchor-threshold mass-shift distance-profile \
     source-reach protein-census reassignment-null public-evidence anchor-families misread-family; do
     echo "--- unknown_pool_panels $command ---"
     "$PY" -m experiments.plasma.panels.unknown_pool_panels "$command" \
         --ladder-dir "$LADDER_DIR" --out-dir "$PANEL_DIR/unknown"
 done
+"$PY" -m experiments.plasma.panels.unknown_pool_panels pool-legend --out-dir "$PANEL_DIR/unknown"
+"$PY" -m experiments.plasma.panels.unknown_pool_panels composition \
+    --origins "$COHORT/personal_origins/peptide_origins.tsv" --out-dir "$PANEL_DIR/unknown"
 
 echo "=== composites ==="
-"$PY" -m experiments.plasma.panels.plasma_composite --panel-dir "$PANEL_DIR" --output "$PANEL_DIR/composites/plasma_composite.pdf"
-"$PY" -m experiments.plasma.panels.unknown_composite --panel-dir "$PANEL_DIR/unknown" --output "$PANEL_DIR/composites/unknown_composite.pdf"
-"$PY" -m experiments.plasma.panels.joint_composite --standard-dir "$PANEL_DIR" --pool-dir "$PANEL_DIR/unknown" --output-dir "$PANEL_DIR/composites"
+# plasma_composite reads one flat directory, so the pool panels it names are linked beside the
+# standard ones rather than rendered twice.
+mkdir -p "$PANEL_DIR/composites"
+for stem in unknown_protein_census unknown_reassignment_null unknown_misread_family \
+    unknown_explanation_ladder unknown_pool_legend; do
+    for suffix in png pdf; do
+        [ -e "$PANEL_DIR/unknown/$stem.$suffix" ] && ln -sfn "$PANEL_DIR/unknown/$stem.$suffix" "$PANEL_DIR/$stem.$suffix"
+    done
+done
+
+"$PY" -m experiments.plasma.panels.unknown_composite \
+    --panel-dir "$PANEL_DIR/unknown" --output "$PANEL_DIR/composites/unknown_composite.pdf"
+
+# plasma_composite and joint_composite both place BCR panels, which the BCR arm rebuilds on its
+# own eight-hour nulls. They are composed there, once every cell they declare exists.
+echo "plasma_composite and joint_composite deferred: they place BCR panels this stage does not build"
 
 echo "=== done ==="
 echo "panels in $PANEL_DIR"

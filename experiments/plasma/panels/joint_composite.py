@@ -61,7 +61,10 @@ DRAFT_CEILING_MM = 320.0
 
 ROWS: tuple[tuple[Cell, ...], ...] = (
     (
-        Cell("plasma_search_yield", STANDARD, "0.4", "0.25"),
+        # 0.25 x 0.33, the size the panel is authored at: it was stepped down to a quarter-width,
+        # third-height cell when the plasma composite was laid out in columns around its hinge, and
+        # this row kept the transposed pair it had before that.
+        Cell("plasma_search_yield", STANDARD, "0.25", "0.33"),
         Cell("plasma_alphanovo_origin_flow", STANDARD, "0.58", "0.25"),
     ),
     (
