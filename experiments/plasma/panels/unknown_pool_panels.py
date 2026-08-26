@@ -292,12 +292,15 @@ def _keep_out_of_layout(labels: list[Text]) -> list[Text]:
 
 
 def _fit_trailing_labels(fig: Figure, ax: Axes, labels: Sequence[Text]) -> None:
-    """Grow the x axis until every trailing count label fits inside it.
+    """Grow the x axis until every trailing count label and x tick label fits inside it.
 
     A multiplier on the data maximum cannot do this. The labels are absolute-sized, so the room one
     needs is set by its digit count and the axis width in millimetres, not by the value it sits
     beside; the same multiplier that holds a three-digit count lets a five-digit one through the
-    canvas edge, which is what ``save_panel``'s edge guard then rejects.
+    canvas edge, which is what ``save_panel``'s edge guard then rejects. The x tick labels are
+    held to the same constraint: a fixed decade locator puts its last tick wherever the data
+    reaches, and the first dataset whose top count crosses a decade parks that tick at the spine
+    with half its label past the canvas.
 
     The limit is solved, not measured twice. A label's width is a fixed fraction of the axis, and
     its anchor sits at a fraction the axis' own scale fixes, so growing the limit slides the anchor
@@ -336,7 +339,28 @@ def _fit_trailing_labels(fig: Figure, ax: Axes, labels: Sequence[Text]) -> None:
             raise RuntimeError(f"trailing label {label.get_text()!r} is wider than its {width:.0f} px axis")
         anchor = float(scaled.transform((to_data.transform((box.x0, 0.0))[0], 0.0))[0])
         fitted = max(fitted, scaled_lower + (anchor - scaled_lower) * width / room)
-    ax.set_xlim(lower, float(scaled.inverted().transform((fitted, 0.0))[0]))
+
+    # Ticks are centred on a fixed data value, so their anchor is the tick itself and the width
+    # past it is half the label. Growing the limit pulls a tick inward but can also bring the next
+    # fixed tick into range, so the pass is repeated until the limit stops moving; the budget
+    # mirrors the panel family's pin passes.
+    for _ in range(4):
+        ax.set_xlim(lower, float(scaled.inverted().transform((fitted, 0.0))[0]))
+        fig.canvas.draw()
+        grown = fitted
+        for tick_value, tick_label in zip(ax.get_xticks(), ax.get_xticklabels(), strict=True):
+            anchor = float(scaled.transform((tick_value, 0.0))[0])
+            if not tick_label.get_text() or anchor <= scaled_lower or anchor > fitted:
+                continue
+            half = tick_label.get_window_extent().width / 2
+            room = width - half - width * LABEL_CLEARANCE
+            if room <= 0:
+                raise RuntimeError(f"tick label {tick_label.get_text()!r} is wider than its {width:.0f} px axis")
+            grown = max(grown, scaled_lower + (anchor - scaled_lower) * width / room)
+        if grown == fitted:
+            return
+        fitted = grown
+    raise RuntimeError("x limit did not settle while fitting tick labels")
 
 
 def _reanchor_callouts(fig: Figure, ax: Axes, callouts: Sequence[Annotation], shifts: Sequence[float]) -> None:
@@ -1191,7 +1215,7 @@ def misread_family(
         fig,
         ax,
         f"{family['members']} unassigned peptides share the {family['anchor']} anchor of {family['gene']};\n"
-        "grey is spelled exactly by that protein, magenta is invented",
+        "grey is spelled exactly by that protein, magenta residues are invented",
         pad=0.4,
     )
     save_panel(fig, out_dir, "unknown_misread_family")
