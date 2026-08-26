@@ -50,30 +50,49 @@ if [ ! -e "$COHORT/combined_search_diann/report.parquet" ]; then
     exit 1
 fi
 
-echo "=== confirmations ==="
-"$PY" -m alphanovo.cli.peptide_confirmations run --cohort-root "$COHORT"
+# Each step runs only when its own output is absent. The analysis CLIs refuse to overwrite, so
+# without this a rerun to fix one panel would either abort at the first finished step or need a
+# finished ladder deleted to get past it.
+if [ ! -e "$COHORT/peptide_confirmations.tsv" ]; then
+    echo "=== confirmations ==="
+    "$PY" -m alphanovo.cli.peptide_confirmations --cohort-root "$COHORT"
+fi
 
-echo "=== origins ==="
-"$PY" experiments/plasma/personal_origins.py run \
-    --search-dir "$COHORT/combined_search_diann" \
-    --reference-fasta "$REFERENCE_FASTA" \
-    --ig-manifest "$IG_MANIFEST" \
-    --wgs-fasta-dir "$WGS_FASTA_DIR" \
-    --out-dir "$COHORT/personal_origins" \
-    --mass-equiv
+if [ ! -e "$COHORT/personal_origins/peptide_origins.tsv" ]; then
+    echo "=== origins ==="
+    "$PY" experiments/plasma/personal_origins.py run \
+        --search-dir "$COHORT/combined_search_diann" \
+        --reference-fasta "$REFERENCE_FASTA" \
+        --ig-manifest "$IG_MANIFEST" \
+        --wgs-fasta-dir "$WGS_FASTA_DIR" \
+        --out-dir "$COHORT/personal_origins" \
+        --mass-equiv
+fi
 
-echo "=== division ==="
-"$PY" -m experiments.plasma.build_cohort_division --data-root "$COHORT"
+if [ ! -e "$COHORT/cohort_division.tsv" ]; then
+    echo "=== division ==="
+    "$PY" -m experiments.plasma.build_cohort_division --data-root "$COHORT"
+fi
 
-echo "=== unknown pool ladder ==="
-"$PY" experiments/plasma/unknown_pool.py ladder \
-    --origins "$COHORT/personal_origins/peptide_origins.tsv" \
-    --search-dir "$COHORT/combined_search_diann" \
-    --reference-fasta "$REFERENCE_FASTA" \
-    --ig-manifest "$IG_MANIFEST" \
-    --source "contaminant_uniprot=$UNKNOWN_DB/contaminants.fasta" \
-    --source "contaminant_curated=$UNKNOWN_DB/thisp_contaminant.fasta" \
-    --out-dir "$LADDER_DIR"
+# All six databases, not a subset: the origin donut's outer ring is the ladder's measurement of
+# the unassigned block, and it refuses to draw when the frame carries no column for a source it
+# expects. A ladder built on fewer databases is not a cheaper version of this one, it is a
+# different measurement.
+if [ ! -e "$LADDER_DIR/unknown_ladder.parquet" ]; then
+    echo "=== unknown pool ladder ==="
+    "$PY" experiments/plasma/unknown_pool.py ladder \
+        --origins "$COHORT/personal_origins/peptide_origins.tsv" \
+        --search-dir "$COHORT/combined_search_diann" \
+        --reference-fasta "$REFERENCE_FASTA" \
+        --ig-manifest "$IG_MANIFEST" \
+        --source "contaminant_uniprot=$UNKNOWN_DB/contaminants.fasta" \
+        --source "contaminant_curated=$UNKNOWN_DB/thisp_contaminant.fasta" \
+        --source "ig_germline:nt=$UNKNOWN_DB/ig_germline_nt.fasta" \
+        --source "isoform_chess=$UNKNOWN_DB/chess.protein.fa" \
+        --source "ncorf_nuorfdb=$UNKNOWN_DB/nuorfdb.fasta" \
+        --source "observed_plasma=$UNKNOWN_DB/apd_plasma.fasta" \
+        --out-dir "$LADDER_DIR"
+fi
 
 echo "=== panels ==="
 run_panel() {
@@ -86,17 +105,23 @@ run_panel() {
 for command in ig-origin-shares dia-confirmed-origins ig-by-donor ig-donor-concordance ig-donor-spread; do
     run_panel ig_panels "$command"
 done
-for command in origin-strata-pie grouped-origins-pie alphanovo-origins-pie; do
+# origin-strata-pie draws the ladder's measurement as the outer ring of the division table's
+# unassigned wedge, so it must read this run's ladder: the default points at the frozen one, and
+# the panel refuses to draw a ring whose parent wedge came from a different run.
+run_panel plasma_origin_donut origin-strata-pie --ladder-dir "$LADDER_DIR"
+for command in grouped-origins-pie alphanovo-origins-pie; do
     run_panel plasma_origin_donut "$command"
 done
-run_panel plasma_origin_flow render-alphanovo-flow
+# A Typer app with one command and no callback takes its options directly: naming the command
+# would be read as a positional argument and rejected.
+run_panel plasma_origin_flow
 for command in prep-replication-matrix prep-replication search-yield; do
     run_panel plasma_sample_panels "$command"
 done
 for command in render render-grouped; do
     run_panel plasma_sankey "$command"
 done
-run_panel plasma_sankey_plotly render
+run_panel plasma_sankey_plotly
 for command in \
     private-owner-heatmap private-owner-rank private-owner-concordance \
     private-detection-multiplicity private-ig-by-donor; do
@@ -111,6 +136,11 @@ for command in \
     "$PY" -m experiments.plasma.panels.unknown_pool_panels "$command" \
         --ladder-dir "$LADDER_DIR" --out-dir "$PANEL_DIR/unknown"
 done
+
+echo "=== composites ==="
+"$PY" -m experiments.plasma.panels.plasma_composite --panel-dir "$PANEL_DIR" --output "$PANEL_DIR/composites/plasma_composite.pdf"
+"$PY" -m experiments.plasma.panels.unknown_composite --panel-dir "$PANEL_DIR/unknown" --output "$PANEL_DIR/composites/unknown_composite.pdf"
+"$PY" -m experiments.plasma.panels.joint_composite --standard-dir "$PANEL_DIR" --pool-dir "$PANEL_DIR/unknown" --output-dir "$PANEL_DIR/composites"
 
 echo "=== done ==="
 echo "panels in $PANEL_DIR"
