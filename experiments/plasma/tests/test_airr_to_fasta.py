@@ -6,9 +6,7 @@ import pytest
 from airr_to_fasta import (
     Selection,
     build_cohort_cmd,
-    donor_from_peaks,
     donor_label,
-    pair_cmd,
     read_repertoire,
     sequence_id,
     write_fasta,
@@ -111,7 +109,7 @@ def test_fasta_holds_one_record_per_distinct_sequence(tmp_path: Path) -> None:
     assert lines[1] == "DLVMTQSPLS"
 
 
-def test_fasta_identifier_survives_prism_header_splitting(tmp_path: Path) -> None:
+def test_fasta_identifier_stands_alone_before_the_first_space(tmp_path: Path) -> None:
     out = tmp_path / "ig.fasta"
 
     write_fasta({"QVQLVQSGAE": ("IGH", 3)}, out)
@@ -130,15 +128,6 @@ def test_a_directory_outside_the_convention_is_rejected() -> None:
         donor_label("S01")
 
 
-def test_donor_is_read_from_the_acquisition_name() -> None:
-    assert donor_from_peaks("/x/20260301_KaKo_Plasma_DDA_Neat_Ind7_A7_predictions.peaks.csv") == "Ind7"
-
-
-def test_a_peaks_name_without_a_donor_token_is_rejected() -> None:
-    with pytest.raises(ValueError, match="exactly one Ind"):
-        donor_from_peaks("plasma_pool_predictions.peaks.csv")
-
-
 def test_build_cohort_writes_a_fasta_and_selection_per_donor(
     tmp_path: Path, repertoire_rows: list[tuple[str, ...]]
 ) -> None:
@@ -154,32 +143,3 @@ def test_build_cohort_writes_a_fasta_and_selection_per_donor(
     assert manifest["donor"].tolist() == ["Ind1", "Ind2"]
     assert manifest["distinct"].tolist() == [2, 2]
     assert json.loads((out_dir / "Ind1.ig.selection.json").read_text())["kept"] == 3
-
-
-def test_pairing_rejects_a_donor_without_a_repertoire(tmp_path: Path) -> None:
-    peaks = tmp_path / "manifest.tsv"
-    pd.DataFrame({"key": ["p", "p"], "cohort": ["plasma"] * 2, "peaks_csv": ["a_Ind1_x.csv", "a_Ind2_x.csv"]}).to_csv(
-        peaks, sep="\t", index=False
-    )
-    fastas = tmp_path / "ig_fasta_manifest.tsv"
-    pd.DataFrame({"donor": ["Ind1"], "ig_fasta": ["/x/Ind1.ig.fasta"]}).to_csv(fastas, sep="\t", index=False)
-
-    with pytest.raises(ValueError, match="only one side"):
-        pair_cmd(peaks_manifest=peaks, fasta_manifest=fastas, out=tmp_path / "manifest_ig.tsv")
-
-
-def test_pairing_orders_donors_numerically(tmp_path: Path) -> None:
-    peaks = tmp_path / "manifest.tsv"
-    names = ["a_Ind10_x.csv", "a_Ind2_x.csv"]
-    pd.DataFrame({"key": ["p"] * 2, "cohort": ["plasma"] * 2, "peaks_csv": names}).to_csv(peaks, sep="\t", index=False)
-    fastas = tmp_path / "ig_fasta_manifest.tsv"
-    pd.DataFrame({"donor": ["Ind2", "Ind10"], "ig_fasta": ["/x/Ind2.fa", "/x/Ind10.fa"]}).to_csv(
-        fastas, sep="\t", index=False
-    )
-    out = tmp_path / "manifest_ig.tsv"
-
-    pair_cmd(peaks_manifest=peaks, fasta_manifest=fastas, out=out)
-
-    paired = pd.read_csv(out, sep="\t")
-    assert paired["donor"].tolist() == ["Ind2", "Ind10"]
-    assert paired["ig_fasta"].tolist() == ["/x/Ind2.fa", "/x/Ind10.fa"]

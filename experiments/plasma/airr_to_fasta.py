@@ -1,22 +1,19 @@
-"""Build the IG repertoire FASTA that Peptide-PRISM searches through ``-extra``.
+"""Build the per-donor IG repertoire FASTA the plasma analyses search.
 
-Peptide-PRISM searches the genome in six reading frames, so it cannot see an antibody:
-V(D)J recombination and somatic hypermutation produce protein that exists only in a
-donor's B cells and nowhere in the reference. PRISM's ``-extra`` takes a protein FASTA,
-searches it as a fourth track with its own reverse decoys, and labels every hit
-``Extra``, which then earns its own (peptide length, Extra) stratum in the mixture-model
-FDR. This module turns one donor's IgBLAST AIRR table into that FASTA.
+V(D)J recombination and somatic hypermutation produce protein that exists only in a donor's B
+cells and nowhere in the reference proteome, so an antibody peptide can only be explained by that
+donor's own repertoire. This module turns one donor's IgBLAST AIRR table into the protein FASTA
+that `personal_origins.py` and `unknown_pool.py` ask through `fasta_match`.
 
-Selection keeps productive IGH/IGK/IGL rearrangements whose amino-acid alignment is
-stop-free, then collapses identical sequences: a repertoire is mostly clonal copies, and
-PRISM needs each distinct protein only once. ``X`` is kept rather than dropped, because
-PRISM matches exactly and an ambiguous residue can only ever fail to match; removing it
-would instead splice two unrelated stretches together and invent peptides.
+Selection keeps productive IGH/IGK/IGL rearrangements whose amino-acid alignment is stop-free,
+then collapses identical sequences: a repertoire is mostly clonal copies, and each distinct
+protein only has to be searched once. ``X`` is kept rather than dropped, because an ambiguous
+residue can only ever fail to match; removing it would instead splice two unrelated stretches
+together and invent peptides.
 """
 
 import hashlib
 import json
-import re
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -319,64 +316,6 @@ def build_cohort_cmd(
     manifest = out_dir / "ig_fasta_manifest.tsv"
     pd.DataFrame(records).to_csv(manifest, sep="\t", index=False)
     logger.info("wrote {} donor FASTAs and {}", len(records), manifest)
-
-
-def donor_from_peaks(path: str) -> str:
-    """Return the donor a plasma PEAKS CSV belongs to.
-
-    The acquisition file names carry the donor as an ``Ind<n>`` token, e.g.
-    ``..._Plasma_DDA_Neat_Ind10_A10_predictions.peaks.csv``.
-
-    Parameters
-    ----------
-    path : str
-        PEAKS CSV path or file name.
-
-    Returns
-    -------
-    str
-        Donor label such as ``Ind10``.
-
-    Raises
-    ------
-    ValueError
-        If the name carries no donor token, or more than one.
-
-    Example
-    -------
-    >>> from airr_to_fasta import donor_from_peaks
-    >>> donor_from_peaks("20260301_KaKo_SA_Plasma_DDA_Neat_Ind10_A10_predictions.peaks.csv")
-    'Ind10'
-    """
-    tokens = set(re.findall(r"Ind\d+", Path(path).name))
-    if len(tokens) != 1:
-        raise ValueError(f"expected exactly one Ind<n> token in {Path(path).name}, found {sorted(tokens)}")
-    return tokens.pop()
-
-
-@app.command("pair")
-def pair_cmd(
-    peaks_manifest: Path = typer.Option(..., help="convert-cohort manifest.tsv with a peaks_csv column."),
-    fasta_manifest: Path = typer.Option(..., help="ig_fasta_manifest.tsv from build-cohort."),
-    out: Path = typer.Option(..., help="Destination manifest for run_prism_ig.sbatch."),
-) -> None:
-    """Pair each donor's PEAKS CSV with their own repertoire FASTA.
-
-    Fails when a donor has peptides but no repertoire, or a repertoire but no peptides:
-    a partially paired cohort searched as if it were complete is the failure that would
-    quietly shrink the IG result.
-    """
-    peaks = pd.read_csv(peaks_manifest, sep="\t")
-    fastas = pd.read_csv(fasta_manifest, sep="\t")
-    peaks["donor"] = peaks["peaks_csv"].map(donor_from_peaks)
-    paired = peaks.merge(fastas[["donor", "ig_fasta"]], on="donor", how="outer", indicator=True)
-    unmatched = paired.loc[paired["_merge"] != "both", ["donor", "_merge"]]
-    if not unmatched.empty:
-        raise ValueError(f"donors present on only one side:\n{unmatched.to_string(index=False)}")
-    out.parent.mkdir(parents=True, exist_ok=True)
-    paired = paired.sort_values("donor", key=lambda s: s.str.removeprefix("Ind").astype(int), ignore_index=True)
-    paired[["donor", "peaks_csv", "ig_fasta"]].to_csv(out, sep="\t", index=False)
-    logger.info("paired {} donors into {}", len(paired), out)
 
 
 if __name__ == "__main__":
