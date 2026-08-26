@@ -28,7 +28,7 @@ from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
 
 app = typer.Typer(add_completion=False)
 
-OUTPUT_STEM = "figure_4"
+OUTPUT_STEM = "fig4"
 
 # One tuple per composite block, in reading order; inside a block, one tuple per column, top to
 # bottom. A block's columns are authored to reach the same height and its widths to tile the double

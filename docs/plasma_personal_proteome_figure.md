@@ -1,8 +1,13 @@
 # Figure 4 — extended caption
 
-Artwork: `runs/plasma/panels_gated/figure_4.png`, 183.0 × 164.6 mm at 300 dpi.
-Every number below is read from the frozen run named under **Provenance**; nothing here is rounded from
-a previous draft.
+**Superseded.** This caption describes the nine-panel figure built on the
+`no_PXD006939_ptm_holdout` population with no resolved-residue floor. The figure is now five panels
+on the joint-bidirectional population at a nine-resolved-residue floor, and the unexplained-pool
+panels it leans on are supplements rather than cells. Every count below belongs to the superseded
+run: do not quote it. The current control is in `plasma_repertoire_promiscuity_null.md`, and the
+current numbers are in the run's own `personal_origins_summary.json`.
+
+Artwork: `runs/plasma/panels_resolved9/fig4.png`, 183.0 × 124.9 mm at 300 dpi.
 
 ---
 
