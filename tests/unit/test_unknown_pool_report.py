@@ -176,9 +176,12 @@ def test_a_missing_composite_is_refused(
     tmp_path: Path, panel_dir: Path, standard_panel_dir: Path, composite_dir: Path
 ) -> None:
     """A figure that was never composed must stop the build, not quietly leave a gap in the page."""
-    (composite_dir / f"{COMPOSITES[0][0]}.png").unlink()
+    stem, _, _, source, _ = COMPOSITES[0]
+    # Each composite declares the directory it is read from, and the standard one is emitted beside
+    # its own panels rather than into the composites directory.
+    (composite_dir if source == COMPOSITE_DIR else standard_panel_dir).joinpath(f"{stem}.png").unlink()
 
-    with pytest.raises(FileNotFoundError, match=f"{COMPOSITES[0][0]}.png"):
+    with pytest.raises(FileNotFoundError, match=f"{stem}.png"):
         build(panel_dir, standard_panel_dir, composite_dir, tmp_path / "out.html")
 
 

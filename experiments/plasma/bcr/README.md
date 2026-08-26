@@ -90,13 +90,12 @@ flowchart TD
 | `bcr.py` | I=L collapse, AIRR pool building/scanning, FR/CDR region helpers. |
 | `01`–`08` | Aggregation, categorisation, reporting, IgBLAST, BCR matching, contaminant screen, final report, CDR overlap. |
 | `09`–`11` | Track plots, cross-individual overlap, origin sankey. |
-| `12`/`13` | Depth rarefaction and matching null (caveat quantification). |
+| `12` | Depth rarefaction (caveat quantification). |
 | `panels.py` | Shared figure styling and panel-drawing functions (read tables, draw onto axes). |
-| `14`/`15` | Main biological-validation figure and the null/rarefaction supplements. |
+| `14`/`15` | Main biological-validation figure and the rarefaction/sharing supplements. |
 | `06b` | Confirmatory human-proteome contaminant screen (E5). |
 | `16`/`17`/`18` | Claim-strengthening add-ons: IMGT germline/SHM partition (E2), MS fragment-ion evidence (E3), clonal-lineage check (E4). |
 | `peptdeep_predict.py` | AlphaPeptDeep MS2 prediction + per-peptide NCE calibration for the E3 mirror spectra. |
-| `collect_claim_results.py` | Consolidate the E1–E5 result tables across all model variants into one markdown summary. |
 
 All scripts are Typer CLIs; run them from the repo root.
 
@@ -254,7 +253,6 @@ which is how a comparison tree gets rendered without touching the canonical one.
 | Sharing distribution / Jaccard / UpSets | `10_visualize_overlaps.py` | `<FIGURES_DIR>/fig_share_distribution.png`, `fig_pairwise_jaccard.png`, `fig_upset_validated.png`, `fig_upset_noncanonical.png` |
 | Origin sankey | `11_origin_tree.py` | `<FIGURES_DIR>/fig_origin_sankey.{html,png}` |
 | Depth rarefaction | `12_depth_rarefaction.py` | `<RESULTS_DIR>/12_depth_rarefaction/depth_rarefaction.png` |
-| Matching null | `13_matching_null.py` | `<RESULTS_DIR>/13_matching_null/matching_null.png` |
 | Hero / median mirror spectra (E3) | `17_fragment_evidence.py` | `<FIGURES_DIR>/hero_{n}_Ind{NN}_{pep}.{png,pdf,svg}`, `median_{n}_Ind{NN}_{pep}.{png,pdf,svg}` |
 | Clonotype-sharing comparison | `clonotype_sharing_explore.py` | `/fs/gpfs41/lv03/fileset01/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/clonotype_sharing_explore/clonotype_sharing_compare.png` (hardcoded) |
 
@@ -267,14 +265,12 @@ output of its own. Figure scripts for other experiments live with their own code
 A set of add-on analyses that quantify how strongly the figure's claims can be made
 (see `EXPERIMENTS_hyde.md` at the repo root for the claim/decision-rule rationale).
 They run on an existing results tree, reuse the shared pools/IgBLAST, and write
-self-contained result tables next to them. The tree is `PLASMA_BCR_RESULTS_DIR`, which falls back
-to the canonical `results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv` root, so a bare run
-reports the canonical numbers; pointing them at a `results_fulldepth_<variant>/` tree from the
-Snakemake sweep produces the comparison figures.
+to the canonical `results_dia_confirmed_joint_bidirectional_epoch08_mass_equiv` root, so a bare run
+reports the canonical numbers.
 
 | # | What | Script(s) | Output (under the results root) |
 |---|------|-----------|-----------------------------------------------|
-| E1 | Donor-specificity null | `13` (len≥9) | `13_matching_null_len9/null_summary.tsv` |
+| E1 | Donor-specificity, descriptive | `05_match_peptides_to_bcr.py` | `05_bcr_matches/peptide_match_summary.tsv` |
 | E2 | Germline-vs-SHM and framework-vs-CDR partition (descriptive; no null) | `16_imgt_partition.py` | `16_imgt_partition/peptide_strata.tsv` |
 | E3 | MS fragment-ion evidence | `17_fragment_evidence.py` | `17_fragment_evidence/fragment_evidence.tsv`, `figures/{hero,median}_*.{png,pdf,svg}` |
 | E4 | Clonal-lineage check | `18_clonal_lineage.py` | `19_clonal_lineage/clonal_lineage{,_summary}.tsv` |
@@ -283,14 +279,10 @@ Snakemake sweep produces the comparison figures.
 
 E6 recovers per-donor germline variants from the de novo calls, so it is gated the same way the
 matching chain is: `wgs_variant_recovery.py` takes `--dia-confirmed-root` (default the canonical
-DIA root), `--mass-equiv/--exact` (default `--mass-equiv`), `--min-len` (default 9), plus
-`--out-dir` and `--mapping`, all on its `recover` subcommand. It has no `--results-dir`:
-candidates come from `load_candidates` against `PLASMA_BCR_RESULTS_DIR`, the one place the
-population is decided. On the canonical tree that gate takes 149,114 ungated non-canonical
-(donor, peptide) rows at score ≥ 0.9 and length ≥ 9 down to 68,369 DIA-confirmed rows (45.9%),
-which dedup to 67,505 distinct (donor, I/L-collapsed peptide) pairs. That is not the funnel's
-first bar: stage 05 runs at `min_len: 7`, so its 72,903 counts peptides this length-9 gate
-never sees.
+DIA root), `--mass-equiv/--exact` (default `--mass-equiv`), plus `--out-dir` and `--mapping`, all
+on its `recover` subcommand. It has no `--results-dir` and no length option: candidates come from
+`load_candidates` against `PLASMA_BCR_RESULTS_DIR`, the one place the population is decided, and
+that is also the one place the 8-resolved-residue floor is applied.
 
 `recover` closes by writing `21_wgs_variants/donor_mapping_stats.json`: matched vs off-diagonal
 recovery medians, the one-sided paired Wilcoxon test of matched > off-diagonal over donors, and

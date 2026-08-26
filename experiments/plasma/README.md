@@ -7,15 +7,54 @@ answer one question — how much of a plasma proteome is personal — from two d
 
 | Directory | Contents |
 |---|---|
-| `bcr/` | The DDA/repertoire pipeline: numbered stages `01_aggregate_alphanovo.py` through `20_null_analytic.py`, the shared matching core (`pipeline_core.py`, `bcr.py`), IgBLAST and pool builders, the Snakefile, and the SLURM runners. Needs `blastp` and IgBLAST, so it carries its own pixi environment. |
+| `bcr/` | The DDA/repertoire pipeline: numbered stages `01_aggregate_alphanovo.py` through `22_annotate_variants.py`, the shared matching core (`pipeline_core.py`, `bcr.py`), IgBLAST and pool builders, the Snakefile, and the SLURM runners. Needs `blastp` and IgBLAST, so it carries its own pixi environment. |
 | `panels/` | Figure modules. One unlettered panel per file in PDF, PNG and SVG. The claim, encoding, numbers and caveat of every panel live in `plasma_figure_narrative.py`, which `unknown_pool_report.py` builds into the single browsable document. |
 | `personal_proteome_panel/` | Per-donor variant proteomes: VEP plus `vcf2maf` turn a Mutect2 VCF into a MAF, then `vcf_to_fasta.py` and `merge_cohort_fasta.py` turn that MAF into per-donor and cohort FASTAs. |
 | `tests/` | Tests for the analysis entry points below; panel tests live in `tests/unit/test_plasma_*.py`. |
 
 Top-level entry points: `personal_origins.py` assigns each accepted DIA peptide an origin,
-`unknown_pool.py` stratifies the peptides it could not assign, `airr_to_fasta.py` builds the
-per-donor repertoire FASTAs it searches, `ig_cohort.py` and `ig_permutation_null.py` supply the
-repertoire primitives and the permutation null.
+`ig_promiscuity_null.py` measures the repertoire background that origin is read against,
+`unknown_pool.py` stratifies the peptides it could not assign, and `airr_to_fasta.py` builds the
+per-donor repertoire FASTAs both of them search.
+
+## One population, one floor
+
+A peptide enters the analysis when its prediction resolved at least **9 residues**. The count is
+of resolved residues, not of sequence length: a bag stands for a stretch the spectrum did not
+order, so those residues carry mass and nothing else, and a peptide with six resolved residues
+inside a thirteen-residue call says nothing about which protein it came from. The floor lives in
+two places, one per side of the analysis, because the flat `bcr/` scripts cannot import the
+plasma package: `fasta_match.MIN_RESOLVED_LENGTH` for the DIA/origin side and
+`plasma_bcr_data.MIN_RESOLVED_LENGTH` for the DDA/repertoire side. Both are 9 and must move
+together.
+
+The matching relation is `alphanovo.cli.extend_fasta`'s, unchanged: an exact hit, then an
+anchor-bag hit, then a mass-equivalent hit. Nothing in this directory adds a layer on top of it.
+
+## What the floor is chosen from
+
+`ig_promiscuity_null.py` measures the background the IG origin is read against. Every queried
+peptide is redrawn as a composition-preserving scramble, and both arms are asked the same question
+against the same 18 repertoires, per resolved length:
+
+```bash
+uv run --frozen python experiments/plasma/ig_promiscuity_null.py run \
+  --search-dir $COHORT/combined_search_diann \
+  --ig-manifest $DATA/plasma_ig_fasta/ig_fasta_manifest.tsv \
+  --predictions-dir $PREDICTIONS \
+  --out-dir $COHORT/ig_promiscuity_null
+```
+
+It reports two rates per length: the **match rate**, how often a peptide lands in at least one
+repertoire, and the **promiscuity rate**, how often a peptide that landed anywhere landed in more
+than one donor. The first bounds the IG origin, the second bounds *donor-specific*, which is the
+claim the private-IG wedge rests on. Both arms are matched by exact substring, because a scramble
+carries no bag pattern and no modified spelling; running the two wider layers on the observed arm
+alone would compare a wide relation against a narrow one.
+
+`promiscuity_by_length.tsv` carries the curve and `promiscuity_summary.json` the pooled rates at
+the floor. The floor is read off that curve rather than assumed, so moving it means rerunning this
+and looking at where the two arms separate.
 
 ## Personal proteome generation
 
@@ -301,44 +340,20 @@ variants.
 The repertoire analysis can start from de novo predictions alone or from the subset a
 paired DIA run independently identified at 1% FDR in the same donor. The gate is keyed on
 the (donor, peptide) pair, because a sequence confirmed in one donor says nothing about
-another. `load_candidates` in `bcr/plasma_bcr_data.py` is the one place that decides this,
-so owner matching, depth rarefaction and both nulls cannot drift apart.
+another. `load_candidates` in `bcr/plasma_bcr_data.py` is the one place that decides this and the
+one place that applies the resolved-residue floor, so owner matching, depth rarefaction and the
+IMGT partition cannot drift apart.
 
 ```bash
 cd experiments/plasma/bcr
-DIA=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv
-uv run --frozen python 05_match_peptides_to_bcr.py --min-len 9 --dia-confirmed-root "$DIA"
-sbatch --cpus-per-task=32 --mem=200G --time=08:00:00 --export=ALL,STAGE=13 run_dia_confirmed.sbatch
+DIA=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_jbd_epoch08_per_run
+uv run --frozen python 05_match_peptides_to_bcr.py --dia-confirmed-root "$DIA"
+sbatch --cpus-per-task=8 --mem=96G --time=08:00:00 --export=ALL,STAGE=16 run_dia_confirmed.sbatch
 ```
 
 Stage 05 appends its summary to `RESULTS_DIR/REPORT.md` whatever `--out-dir` says, so a
 gated rerun needs its own `PLASMA_BCR_RESULTS_DIR` with the upstream tables symlinked in.
 Writing into an existing tree truncates the report of the run that produced its numbers.
-
-What the gate costs and buys, with the matching relation held at exact in both columns so that
-only the gate moves. Neither column is the canonical population: both are comparisons computed on
-the superseded `peptdeep_retrained_2pp` predictions, and no code default points at either. They
-are kept as the record of what the gate cost on that run. The canonical population applies this
-same gate under mass-equivalent matching to the current checkpoint and is quantified in the next
-section.
-
-| | All DDA candidates (comparison) | 1% DIA-confirmed, exact (comparison) |
-|---|---:|---:|
-| Candidate (donor, peptide) pairs | 153,002 | 44,128 |
-| Own-repertoire hits | 27,285 | 16,062 |
-| Donor-specific peptides | 333 | 217 |
-| Retained after contaminant and human screens | 294 | 217 |
-| CDR consensus | 221 (75.2%) | 163 (75.1%) |
-| Placed on the IMGT V-domain frame | 285 | 212 |
-| Peptide-scramble null mean (FDR) | 0.66 (0.22%) | 0.28 (0.13%) |
-| Repertoire-scramble null mean (FDR) | 90.82 (30.89%) | 52.02 (23.97%) |
-
-Both permutation p values stay at 1/201 in either population. The CDR share barely moves, so
-the gate removes peptides roughly uniformly across regions rather than enriching one class,
-and deeper repertoire sampling still lowers the donor-specific count (280 at 1M records to
-217 at full depth), which is the direction that argues against a depth artifact. The
-composition-preserving null is what the gate really buys: requiring independent DIA evidence
-takes the estimated false-discovery fraction from 30.9% to 24.0%.
 
 ## The matching relation in the BCR arm
 
@@ -353,128 +368,29 @@ witness in one individual's repertoire evidence about that individual only.
 
 `sequence_with_bags` and the modified spelling both come from the prediction CSVs and are carried
 through `01_aggregate_alphanovo.py`, because neither is recoverable from the sequence afterwards.
-`05_match_peptides_to_bcr.py`, `12_depth_rarefaction.py`, `13_matching_null.py` and the WGS
-variant-recovery stage all take the same `--mass-equiv/--exact` flag, defaulting to `--mass-equiv`;
-stage 05's second pass (`collect_records`, which locates the V/J/CDR3 record behind each
-donor-specific peptide) reuses the identical `build_search_index` call rather than a second
-implementation, and stamps a `matched_spelling` column onto every record naming the literal
-string the repertoire actually contained (equal to the peptide's own spelling under `--exact`,
-possibly a mass-equivalent variant under `--mass-equiv`).
+The bag column is also what the resolved-residue floor reads, so dropping it would both narrow the
+relation and admit peptides the floor exists to remove. `05_match_peptides_to_bcr.py`,
+`12_depth_rarefaction.py` and the WGS variant-recovery stage all take the same
+`--mass-equiv/--exact` flag, defaulting to `--mass-equiv`; stage 05's second pass
+(`collect_records`, which locates the V/J/CDR3 record behind each donor-specific peptide) reuses
+the identical `build_search_index` call rather than a second implementation, and stamps a
+`matched_spelling` column onto every record naming the literal string the repertoire actually
+contained.
 
-Two isolated results trees carry the mass-equiv matching under `plasma_bcr/`, neither touching the
-frozen `results_dia_confirmed_peptdeep_retrained_2pp` tree above:
+The canonical BCR root is `results_dia_confirmed_joint_bidirectional_epoch08_mass_equiv`: the
+1%-DIA-confirmed, AlphaNovo-only population from the joint-bidirectional checkpoint, matched under
+`--mass-equiv`. Superseded trees from earlier checkpoints remain on disk and no code default points
+at them.
 
-- `results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv` -- **the canonical BCR root.** The
-  same 1%-DIA-confirmed, AlphaNovo-only population as the frozen tree, matched under
-  `--mass-equiv` instead of exact and read from the checkpoint the DIA gate itself was built from.
-  Every panel and pipeline default resolves here.
-- `results_any_hit_peptdeep_retrained_2pp_mass_equiv` -- a comparison only; no default points at
-  it. It is sourced directly from every DIA-NN identification in the combined search
-  (`bcr/01b_aggregate_diann.py` reads `combined_search_diann/report.parquet`, already gated at 1%
-  run-level FDR), not only the ones AlphaNovo's de novo model happened to call; `01b` writes the
-  same table names and columns `01_aggregate_alphanovo.py` does, so `02_categorise_peptides.py`
-  and `03_per_individual_report.py` run unmodified against it. It needs no `--dia-confirmed-root`
-  gate, because these are already independent 1%-FDR identifications rather than de novo calls
-  needing a second confirmation pass (`run_dia_confirmed.sbatch` takes `DIA_ROOT=` empty to opt an
-  ungated population out of that flag entirely). It answers "how much of the personalized
-  repertoire do AlphaNovo and DIA-NN together recover" -- a different question, and one the figure
-  cannot be built on: dropping the requirement that AlphaNovo called the peptide dissolves the de
-  novo claim that the WGS-variant and score-calibration results rest on.
-
-All three columns below were computed from the superseded `peptdeep_retrained_2pp` predictions, so
-the comparison isolates the matching relation and the gate rather than the checkpoint. The
-canonical population's own funnel follows.
-
-| | AN-only, exact (comparison) | 1% DIA-confirmed, mass-equiv (comparison) | Any-hit, mass-equiv (comparison) |
-|---|---:|---:|---:|
-| Candidate (donor, peptide) pairs | 44,128 | 44,128 | 72,025 |
-| Own-repertoire hits | 16,062 | 17,785 | 20,576 |
-| Donor-specific peptides | 217 | 194 | 234 |
-| Retained after cRAP contaminant screen | 217 | 194 | 234 |
-| Peptide-scramble null mean (FDR) | 0.28 (0.13%) | 3.85 (1.98%) | 4.79 (2.05%) |
-| Repertoire-scramble null mean (FDR) | 52.02 (23.97%) | 96.91 (49.95%) | 123.72 (52.87%) |
-
-Candidates are identical between the exact and mass-equiv AN-only runs, as expected --
-`--mass-equiv` only changes the matching relation, not candidate selection. Own-repertoire hits
-rise under the looser relation, also as expected, but donor-specific count is not guaranteed to
-move the same direction: it fell (217 -> 194) on that population, because some peptides
-that gained a same-mass match in their owner's pool also gained one in another donor's pool
-under the same looser relation, disqualifying them from "donor-specific" even as their own-pool
-hit rate improved. The "Retained" row here is the cRAP contaminant screen only (`06_local_blast.py`);
-the frozen tree's 294-vs-217 comparison above also includes the E5 human-contaminant screen
-(`06b_human_screen.py`), which was out of scope for this rerun, so the two "retained" rows are
-not directly comparable -- what is confirmed is that the mass-equiv rerun's cRAP screen removed
-nothing on either tree (0 contaminants, 0 invalidated, verified from `blast_summary.tsv`),
-including the peptides that only became reachable through the `collect_records` fix below.
-
-Both nulls got measurably weaker under mass-equiv matching on the AN-only population --
-peptide-scramble FDR 0.13% -> 1.98%, repertoire-scramble FDR 24.0% -> 49.95%, nearly doubling --
-which is a real, substantive change in evidentiary strength, not a data artifact: a looser
-matching relation inflates the null's own false-positive rate along with the true one, because a
-shuffled decoy peptide (or a shuffled repertoire) can now also register a hit through a
-mass-equivalent variant, not only an exact substring.
-
-The canonical population, on the `no_PXD006939_ptm_holdout` checkpoint whose predictions the DIA
-gate was itself built from:
-
-| | 1% DIA-confirmed, mass-equiv (canonical) |
-|---|---:|
-| Candidate (donor, peptide) pairs | 72,903 |
-| Own-repertoire hits | 23,347 |
-| Donor-specific peptides | 238 |
-| Retained after length >= 9 and cRAP screens | 226 |
-| Peptide-scramble null mean (FDR) | 4.66 (2.06%) |
-| Repertoire-scramble null mean (FDR) | 119.58 (52.91%) |
-
-Both permutation p values stay at 1/201. The candidate population is 65% larger than the same
-gate applied to the superseded predictions, because the candidates and the DIA library now come
-from one model rather than two: 45.9% of the length-9 candidates are DIA-confirmed where the
-cross-checkpoint join confirmed 33.9%. cRAP still removes nothing; the 238 -> 226 step is the
-9-aa screening floor. The composition-preserving null moved with the population, from 49.95% to
-52.91%, so it now accounts for more than half the retained set -- that fraction, not the count,
-is what bounds the claim.
-
-`collect_records` fix: before it reused `build_search_index`, a peptide that was
-donor-specific only through a mass-equivalent variant (not its own literal spelling) had no way
-to be located in the owner's pool, so it never reached `peptide_matches.tsv`,
-`peptides_for_blast.tsv`, `validated_candidates.tsv` or `cdr_overlap.tsv` even though
-`peptide_match_summary.tsv` counted it as donor-specific: 159/194 annotated on the AN-only
-tree, 179/234 on the any-hit tree. After the fix both trees resolve every donor-specific
-peptide to a record -- 194/194 and 234/234 -- confirmed by rerunning 05 through 08 on both
-trees and checking that the donor-specific count itself did not move (it is computed by the
-membership pass, which the fix does not touch) while the annotated count rose to match it. Both
-counts come from the superseded `peptdeep_retrained_2pp` trees; the fix is checkpoint-independent,
-and on the canonical tree all 238 donor-specific peptides resolve to a record.
-
-A note on two numbers that look like a discrepancy but are not: `05_match_peptides_to_bcr.py`,
-`12_depth_rarefaction.py` and `13_matching_null.py` all log a raw candidate row count straight
-out of `load_candidates()` before any per-donor I/L-collapse dedup -- 68,369 rows at the
-`match_min_len: 9` floor the nulls and rarefaction use, which dedup to 67,505 distinct (donor,
-I/L-collapsed peptide) pairs. The 72,903 in the table above is a different quantity: stage 05 runs
-at `min_len: 7`, so the funnel's first bar counts peptides the length-9 stages never see. The
-864-row gap between 68,369 and 67,505 is entirely
-within-donor I/L-spelling duplicates: the same donor calling the physically-indistinguishable
-peptide with `I` in one PSM and `L` in another, both surviving `01_aggregate_alphanovo.py`'s
-best-PSM dedup (keyed on the raw peptide string, not its I/L-collapsed form) as two rows that
-later collapse to one candidate. All three scripts operate on the identical gated population;
-there is no divergence between the observed statistic and either null's population.
-
-Stage 12/13 SLURM commands (mirrors "DIA-confirmed population" above; `MASS_EQUIV=1` appends
-`--mass-equiv` to both stages, `DIA_ROOT=` opts an ungated population out of the DIA-confirmed
-gate). The first pair rebuilds the canonical root; the second pair rebuilds the any-hit
-comparison and is needed for no panel:
+Stage 12 and 16 SLURM commands (`MASS_EQUIV=1` appends `--mass-equiv`, `DIA_ROOT=` opts an ungated
+population out of the DIA-confirmed gate):
 
 ```bash
-RESULTS_AN_ONLY=.../plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv  # canonical
-RESULTS_ANY_HIT=.../plasma_bcr/results_any_hit_peptdeep_retrained_2pp_mass_equiv        # comparison
-sbatch --cpus-per-task=8  --mem=64G  --time=02:00:00 \
-  --export=ALL,STAGE=12,MASS_EQUIV=1,RESULTS=$RESULTS_AN_ONLY experiments/plasma/bcr/run_dia_confirmed.sbatch
-sbatch --cpus-per-task=32 --mem=200G --time=08:00:00 \
-  --export=ALL,STAGE=13,MASS_EQUIV=1,RESULTS=$RESULTS_AN_ONLY experiments/plasma/bcr/run_dia_confirmed.sbatch
-sbatch --cpus-per-task=8  --mem=64G  --time=02:00:00 \
-  --export=ALL,STAGE=12,MASS_EQUIV=1,DIA_ROOT=,RESULTS=$RESULTS_ANY_HIT experiments/plasma/bcr/run_dia_confirmed.sbatch
-sbatch --cpus-per-task=32 --mem=200G --time=08:00:00 \
-  --export=ALL,STAGE=13,MASS_EQUIV=1,DIA_ROOT=,RESULTS=$RESULTS_ANY_HIT experiments/plasma/bcr/run_dia_confirmed.sbatch
+RESULTS=.../plasma_bcr/results_dia_confirmed_joint_bidirectional_epoch08_mass_equiv
+sbatch --cpus-per-task=8 --mem=64G --time=02:00:00 \
+  --export=ALL,STAGE=12,MASS_EQUIV=1,RESULTS=$RESULTS experiments/plasma/bcr/run_dia_confirmed.sbatch
+sbatch --cpus-per-task=8 --mem=96G --time=08:00:00 \
+  --export=ALL,STAGE=16,MASS_EQUIV=1,RESULTS=$RESULTS experiments/plasma/bcr/run_dia_confirmed.sbatch
 ```
 
 Submit from the repo root (the script resolves its own directory from wherever `sbatch` ran, but

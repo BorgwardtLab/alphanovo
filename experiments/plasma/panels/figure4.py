@@ -20,6 +20,7 @@ the axes would slide it under the letter on a panel whose axes reaches its cell 
 right on a panel with wide y labels.
 """
 
+import math
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,8 +36,7 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure, draw_legend, pin_panel_axes, set_panel_title
 from alphanovo.utils.figures.layout import POINTS_PER_INCH, add_axes_pt, draw_panel_label
 from experiments.plasma.panels import ig_panels, plasma_bcr_panels, plasma_origin_donut, plasma_sample_panels
-from experiments.plasma.panels import unknown_pool_panels as pool
-from experiments.plasma.panels.panel_style import GATED_PANEL_DIR, LADDER_DIR
+from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
 from experiments.plasma.panels.plasma_bcr_panels import DEFAULT_BCR_POOLS_DIR, DEFAULT_BCR_RESULTS_DIR
 from experiments.plasma.panels.plasma_composite import LEGEND_STEMS, OUTPUT_STEM
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
@@ -95,11 +95,15 @@ def cell_size_pt(cell: Cell, legend_height_pt: float) -> tuple[float, float]:
 def page_height_pt(blocks: Sequence[Sequence[Sequence[Cell]]], legend_height_pt: float) -> float:
     """Return the page height that holds every block, in points.
 
-    A block is as tall as its tallest column and blocks stack flush, so the page is their sum.
+    A block is as tall as its tallest column and blocks stack flush, so the page is their sum,
+    rounded up to a whole point. The rounding is what keeps the bottom row on the page: this sums
+    per block while :func:`place_cells` accumulates per column, and the two orders differ in the
+    last bits, which is enough to place the final cell a fraction of a point below zero.
     """
-    return sum(
+    exact = sum(
         max(sum(cell_size_pt(cell, legend_height_pt)[1] for cell in column) for column in block) for block in blocks
     )
+    return math.ceil(exact)
 
 
 def place_cells(
@@ -162,19 +166,17 @@ def place_cells(
     return placed
 
 
-def _no_trailing(draw: Callable[[Axes], None]) -> Callable[[Axes], list[Text]]:
-    """Adapt a draw function with no post-layout artists to the cell contract."""
+def _no_trailing(draw: Callable[[Axes], None]) -> Callable[[Axes], None]:
+    """Adapt a panel's draw function to the cell contract."""
 
-    def call(ax: Axes) -> list[Text]:
+    def call(ax: Axes) -> None:
         draw(ax)
-        return []
 
     return call
 
 
 def blocks_for(
     data_root: Path,
-    ladder_dir: Path,
     results_dir: Path,
     pools_dir: Path,
 ) -> tuple[tuple[tuple[Cell, ...], ...], ...]:
@@ -187,8 +189,6 @@ def blocks_for(
     ----------
     data_root : pathlib.Path
         Matched-search figure-data directory behind the origin, IG and search-yield panels.
-    ladder_dir : pathlib.Path
-        Directory holding the unexplained-pool ladder behind the pool panels.
     results_dir : pathlib.Path
         DIA-confirmed BCR result directory behind the antibody-domain coverage panel.
     pools_dir : pathlib.Path
@@ -200,22 +200,21 @@ def blocks_for(
         Block-major then column-major cells.
     """
     counts = plasma_sample_panels.load_search_yield(data_root)
-    strata = plasma_origin_donut.load_origin_strata(data_root, ladder_dir)
-    census = pool.load_protein_census(ladder_dir)
-    claims = pool.load_reassignment_null(ladder_dir)
+    groups, accepted = plasma_origin_donut.load_grouped_origins(data_root)
     spread = ig_panels.load_ig_donor_spread(data_root)
     by_donor = ig_panels.load_ig_by_donor(data_root)
-    misread = pool.load_misread_family(ladder_dir)
     coverage = plasma_bcr_panels._load_imgt_coverage(results_dir, pools_dir)
-    ladder = pool.load_explanation_ladder(ladder_dir)
 
     return (
         (
             (
+                # 0.4 rather than the 0.33 the standalone panel uses: this panel writes its two
+                # group labels below its tick labels as figure text, which the pinned band does not
+                # reserve, so a shorter cell runs them into the key beneath it.
                 Cell(
                     "plasma_search_yield",
                     "0.25",
-                    "0.33",
+                    "0.4",
                     _no_trailing(lambda ax: plasma_sample_panels.draw_search_yield(ax, counts)),
                 ),
                 Cell(
@@ -228,79 +227,40 @@ def blocks_for(
             ),
             (
                 Cell(
-                    "plasma_origin_strata_pie",
+                    "plasma_grouped_origins_pie",
+                    "0.38",
                     "0.4",
-                    "0.4",
-                    _no_trailing(
-                        lambda ax: plasma_origin_donut.draw_reassigned_origin_donut(
-                            ax, strata.searched, strata.reassigned, strata.bracket_label
-                        )
-                    ),
+                    _no_trailing(lambda ax: plasma_origin_donut.draw_grouped_origins_pie(ax, groups, accepted)),
                     pin=False,
                 ),
             ),
             (
-                Cell(
-                    "unknown_protein_census",
-                    "0.33",
-                    "0.25",
-                    lambda ax: pool.draw_protein_census(ax, census.counts, census.named_total, census.protein_total),
-                ),
-                Cell(
-                    "unknown_reassignment_null",
-                    "0.33",
-                    "0.15",
-                    lambda ax: pool.draw_reassignment_null(ax, claims.counts, claims.nulls, claims.total),
-                ),
-            ),
-        ),
-        (
-            (
+                # 0.2, a step down from the standalone square: the two of them stacked then reach
+                # the height of the column beside them instead of running past it.
                 Cell(
                     "ig_donor_spread",
                     "0.25",
-                    "0.25",
+                    "0.2",
                     _no_trailing(lambda ax: ig_panels.draw_donor_spread(ax, spread)),
                 ),
-            ),
-            (
                 Cell(
                     "plasma_ig_by_donor",
                     "0.25",
-                    "0.25",
+                    "0.2",
                     _no_trailing(lambda ax: ig_panels.draw_ig_by_donor(ax, by_donor)),
-                ),
-            ),
-            (
-                Cell(
-                    "unknown_misread_family",
-                    "0.5",
-                    "0.25",
-                    _no_trailing(
-                        lambda ax: pool.draw_misread_family(
-                            ax, misread.family, misread.peptides, misread.evidence, misread.text
-                        )
-                    ),
                 ),
             ),
         ),
         (
             (
+                # The page's bottom strip, so it is declared at the full measure rather than at the
+                # half-width its standalone file uses: alone in its block, a half-width cell would
+                # leave the other half of the row empty.
                 Cell(
                     "plasma_bcr_imgt_coverage",
-                    "0.5",
+                    "1",
                     "0.25",
                     _no_trailing(lambda ax: plasma_bcr_panels.draw_imgt_coverage(ax, coverage)),
-                ),
-            ),
-            (
-                Cell(
-                    "unknown_explanation_ladder",
-                    "0.5",
-                    "0.25",
-                    _no_trailing(
-                        lambda ax: pool.draw_explanation_ladder(ax, ladder.counts, ladder.nulls, ladder.total)
-                    ),
                 ),
             ),
         ),
@@ -353,13 +313,12 @@ def reanchor_title(fig: Figure, ax: Axes, cell_left_pt: float) -> None:
 @app.command()
 def render(
     data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Matched-search figure-data directory."),
-    ladder_dir: Path = typer.Option(LADDER_DIR, help="Directory holding the unexplained-pool ladder."),
     results_dir: Path = typer.Option(DEFAULT_BCR_RESULTS_DIR, help="DIA-confirmed BCR result directory."),
     pools_dir: Path = typer.Option(DEFAULT_BCR_POOLS_DIR, help="Full-depth AIRR metadata directory."),
     out_dir: Path = typer.Option(GATED_PANEL_DIR, help="Destination directory."),
 ) -> None:
     """Draw the figure as one vector page and write it as PDF and PNG."""
-    blocks = blocks_for(data_root, ladder_dir, results_dir, pools_dir)
+    blocks = blocks_for(data_root, results_dir, pools_dir)
     page_w_pt = millimetres_to_points(plot_settings.preset_sizes["double"])
     ceiling_pt = millimetres_to_points(plot_settings.max_figure_height_mm)
 
@@ -382,11 +341,8 @@ def render(
     figure.set_size_inches(page_w_pt / POINTS_PER_INCH, page_h_pt / POINTS_PER_INCH)
     placed = place_cells(figure, blocks, legend_height_pt)
 
-    trailing: list[tuple[Axes, list[Text]]] = []
     for cell, ax, _ in placed:
-        artists = cell.draw(ax)
-        if artists:
-            trailing.append((ax, artists))
+        cell.draw(ax)
 
     letters = iter(
         chr(ord("a") + index) for index in range(sum(1 for cell, _, _ in placed if cell.stem not in LEGEND_STEMS))
@@ -403,8 +359,6 @@ def render(
                 rect[1] + rect[3] - millimetres_to_points(LETTER_INSET_MM),
                 gid=f"panel-label-{cell.stem}",
             )
-    for ax, artists in trailing:
-        pool._fit_trailing_labels(figure, ax, artists)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     written = [out_dir / f"{OUTPUT_STEM}.{suffix}" for suffix in ("pdf", "png")]

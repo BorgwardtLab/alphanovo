@@ -39,17 +39,17 @@ NON_DATA_STEMS: frozenset[str] = frozenset({COMPOSITE_STEM, CONTACT_SHEET_STEM, 
 
 CLAIM = (
     "Plasma carries a person-specific proteome that a reference database cannot see. The "
-    "identifiable part of it is antibody variable regions: peptides that DIA-NN or "
-    "AlphaNovo identified at 1% FDR, matched against the donor's own BCR repertoire, and "
-    "confirmed absent from every other donor's — 226 peptides survive and localize to the "
-    "complementarity-determining regions."
+    "identifiable part of it is antibody variable regions: peptides a paired DIA run identified at "
+    "1% FDR, matched against the donor's own BCR repertoire, and confirmed absent from every other "
+    "donor's — 74 peptides survive, and a composition-preserving scramble of the same peptides "
+    "lands in a repertoire 3,300 times less often than they do."
 )
 
 EVIDENCE_CHAIN: tuple[tuple[str, str], ...] = (
-    ("72,903", "non-reference candidate pairs"),
-    ("23,347", "in donor's own repertoire"),
-    ("238", "donor-specific"),
-    ("226", "retained"),
+    ("82,159", "non-reference candidate pairs"),
+    ("3,912", "in donor's own repertoire"),
+    ("74", "donor-specific"),
+    ("74", "retained after the contaminant screen"),
 )
 
 # The data provenance of the panels: which result trees they were computed from. Every one of these
@@ -59,22 +59,26 @@ EVIDENCE_CHAIN: tuple[tuple[str, str], ...] = (
 DATA_PROVENANCE: tuple[tuple[str, str], ...] = (
     (
         "BCR panels",
-        "plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv — AlphaNovo candidates "
-        "gated on paired-DIA confirmation at 1% FDR, keyed on the (donor, peptide) pair, matched "
-        "against the repertoire under mass-equivalent residue collapse.",
+        "plasma_bcr/results_dia_confirmed_jbd_epoch08_resolved9 — AlphaNovo candidates gated on "
+        "paired-DIA confirmation at 1% FDR, keyed on the (donor, peptide) pair, matched against the "
+        "repertoire under mass-equivalent residue collapse, at the 9-resolved-residue floor.",
     ),
     (
         "Origin and IG panels",
-        "dia_search/lab_cohort_holdout_per_run_mass_equiv — the same mass-equivalent population, "
-        "resolved into five origin strata with no genome-search sub-strata.",
+        "dia_search/lab_cohort_jbd_epoch08_per_run/personal_origins_resolved9 — the same "
+        "joint-bidirectional population, resolved into four origin strata at the same floor.",
     ),
     (
-        "Origin donut outer ring, reassignment null and pool panels",
-        "runs/plasma/unknown/mass_equiv — the same population's unassigned block, measured against "
-        "every searched database and against a pseudo-reversed copy of itself, at ANCHOR_RUN_MIN = "
-        "10 and MAX_MISMATCH = 3. The ring, the protein census, the misread family, the distance "
-        "ladder and the reassignment null all read these tables, so the ring and the panels that "
-        "defend it cannot come from different runs.",
+        "Repertoire background",
+        "dia_search/lab_cohort_jbd_epoch08_per_run/ig_promiscuity_null — every queried peptide "
+        "redrawn as ten composition-preserving scrambles and asked the same question against the "
+        "same 18 repertoires, per resolved length.",
+    ),
+    (
+        "Pool panels",
+        "runs/plasma/unknown/mass_equiv — the unassigned block of the superseded population, kept "
+        "as a supplement. The unexplained pool is analysed separately and its panels are not part "
+        "of this figure.",
     ),
 )
 
@@ -134,6 +138,30 @@ PANELS: tuple[PanelNote, ...] = (
         caveat=(
             "The conversion rate is a per-donor median with novel FASTA entries as the denominator, "
             "so it measures how often a predicted sequence is worth searching for, not precision."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_grouped_origins_pie",
+        title="Peptide origins — what the search could name",
+        encoding=(
+            "One ring over every peptide a paired DIA run confirmed at 1% FDR and that resolved at "
+            "least nine residues, the total in the centre. Wedges are the origin the assignment "
+            "reached first, canonical before personal: coding sequence, then a germline variant "
+            "some donor carries, then a donor's own antibody repertoire, then the block no searched "
+            "database explains. Wedge area is the share of that same total."
+        ),
+        numbers=(
+            "Origins are read from `personal_origins/peptide_origins.tsv` of the run being drawn",
+            "The unassigned wedge is a statement about the databases searched, not about the genome",
+        ),
+        support=(
+            "Precedence is what makes the personal wedges mean anything: a peptide that the "
+            "reference proteome already spells is not evidence about a donor, so it is taken by "
+            "coding sequence before the repertoire is ever asked."
+        ),
+        caveat=(
+            "The unassigned wedge is not a discovery claim. It is analysed separately, and the "
+            "measured promiscuity of the repertoire layer is what bounds the IG wedge beside it."
         ),
     ),
     PanelNote(
@@ -1057,37 +1085,6 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="plasma_bcr_null_model_comparison",
-        title="Supplement — the two nulls disagree, and the gap between them is the result",
-        encoding=(
-            "X is the donor-specific pair count after rerunning the whole matching and filtering "
-            "step on scrambled input. Each point is one null draw, the black points are the null "
-            "means and the pink line is the observed count. Peptide scrambling preserves each "
-            "peptide's length and composition; repertoire scrambling preserves each pool's "
-            "composition and record boundaries."
-        ),
-        numbers=(
-            "Observed 226 retained donor-specific pairs",
-            "Shuffled peptides: mean 4.66 (range 0-10), estimated false-discovery fraction 2.06%",
-            "Shuffled repertoires: mean 119.58 (range 87-150), estimated false-discovery fraction 52.91%",
-            "Both permutation p values are 1/201 over 200 draws",
-        ),
-        support=(
-            "The honest bound on the 226 is the weaker control, not the stronger one. A null that "
-            "preserves repertoire composition and record boundaries already reaches more than half "
-            "the retained set, so '226 donor-specific peptides' has to be quoted with that fraction, "
-            "and the distance between 2.06% and 52.91% is the measurement the panel actually makes."
-        ),
-        caveat=(
-            "Neither null is a per-peptide confidence: they bound how often the procedure returns a "
-            "count this large, so they cannot say which of the 226 survives. p = 1/201 is the "
-            "resolution floor of 200 draws rather than a measured significance, and the observed "
-            "count lying outside both null ranges is all the draws can show. Both nulls scramble "
-            "sequence and not spectra, so neither addresses whether a peptide was read correctly -- "
-            "the failure mode the unexplained pool is made of."
-        ),
-    ),
-    PanelNote(
         stem="plasma_bcr_cdr_localization",
         title="Supplement — which antibody region the retained peptides land in",
         encoding=(
@@ -1215,11 +1212,15 @@ SUPPLEMENT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Supplements: where the confirmed peptides came from",
-        ("plasma_dia_confirmed_origins", "plasma_alphanovo_origin_flow"),
+        ("plasma_origin_strata_pie", "plasma_dia_confirmed_origins", "plasma_alphanovo_origin_flow"),
     ),
     (
         "Supplements: the pool the assignment could not place",
         (
+            "unknown_protein_census",
+            "unknown_reassignment_null",
+            "unknown_misread_family",
+            "unknown_explanation_ladder",
             "unknown_anchor_threshold",
             "unknown_source_reach",
             "unknown_distance_profile",
@@ -1241,7 +1242,6 @@ SUPPLEMENT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         "Supplements: the antibody evidence filter and its controls",
         (
             "plasma_bcr_validation_funnel",
-            "plasma_bcr_null_model_comparison",
             "plasma_bcr_depth_specificity",
             "plasma_bcr_retained_by_donor",
         ),
@@ -1274,43 +1274,45 @@ if sorted(_PLACED) != sorted(NOTES):
 
 SUPPORTING_STATISTICS: tuple[tuple[str, str], ...] = (
     (
-        "Peptide-scramble null",
-        "Rerun on the DIA-confirmed population this figure shows. Scrambling each candidate "
-        "peptide while preserving length and composition, then rerunning the whole match and "
-        "filter: mean 4.66 retained peptides (range 0-10), estimated false-discovery fraction "
-        "2.06%, permutation p = 1/201 over 200 draws.",
+        "Repertoire match rate against a composition-preserving null",
+        "Every queried peptide redrawn as ten scrambles of its own residues, both arms asked the "
+        "same question against the same 18 repertoires by exact substring. At the 9-resolved-residue "
+        "floor, 7,266 of 47,438 peptides land in at least one repertoire (15.3%) against 22 of "
+        "474,376 scrambles (0.0046%): the background the IG origin is read against is three orders "
+        "of magnitude below it.",
     ),
     (
-        "Repertoire-scramble null",
-        "Also rerun on the DIA-confirmed population. Scrambling repertoire sequences while "
-        "preserving composition and record boundaries: mean 119.58 (range 87-150), estimated "
-        "false-discovery fraction 52.91%, permutation p = 1/201. The observed 226 exceeds every "
-        "draw under either null, but the composition-preserving control accounts for more than half "
-        "the retained set: the gap between the two controls is the result, not either rate alone.",
+        "Promiscuity, and why the floor is nine",
+        "A matched peptide is usually in several repertoires -- 83.3% of the matched peptides are in "
+        "more than one donor -- which is why the private wedge, not the IG wedge, carries the "
+        "donor-specific claim. The null's match rate is what sets the floor: 1.69% at seven "
+        "resolved residues, 0.39% at eight, 0.060% at nine, and effectively zero above it. Nine is "
+        "the shortest length where a scramble essentially stops landing.",
     ),
     (
         "Mutation status",
-        "Recomputed for the population this figure shows, from the DIA-confirmed tree's own "
-        "`16_imgt_partition/peptide_strata.tsv`: 173 of 226 peptides differ from their nearest "
-        "germline (150 by somatic mutation, 23 junctional); 53 (23.5%) could not be classified "
-        "-- no matched read had a usable germline alignment within the record cap. Region class "
-        "splits 128 CDR, 42 framework, 56 uncertain.",
+        "Recomputed for the population this figure shows, from the tree's own "
+        "`16_imgt_partition/peptide_strata.tsv`: 40 of 74 peptides differ from their nearest "
+        "germline (33 by somatic mutation, 7 junctional); 34 could not be classified -- no matched "
+        "read had a usable germline alignment within the record cap. Region class splits 33 CDR, "
+        "7 framework, 34 uncertain, and the loci split 33 IGH, 22 IGK, 19 IGL.",
     ),
 )
 
 OPEN_ITEMS: tuple[str, ...] = (
-    "The funnel is 72,903 candidate pairs → 23,347 in the donor's own repertoire → 238 in that "
-    "repertoire and no other → 226 after the length and cRAP screen. cRAP removes nothing; the "
-    "12 the last row drops are shorter than the 9-aa screening floor.",
+    "The funnel is 82,159 candidate pairs → 3,912 in the donor's own repertoire → 74 in that "
+    "repertoire and no other → 74 after the cRAP screen, which removes nothing. The floor is not a "
+    "screening step at the end any more: a peptide whose prediction resolved fewer than nine "
+    "residues never enters the candidate table, so the first number already carries it.",
     "The per-stratum null is gone rather than restated: every retained peptide is "
     "individual-specific by construction, so each stratum's observed count is the stratum's own "
     "size and the statistic could not separate strata -- it scored framework above CDR, backwards "
     "from the mechanism it was built to test. What stage 16 leaves is the descriptive partition, "
-    "and that now exists on the canonical tree: 173 of 226 peptides differ from their nearest "
-    "germline (150 somatic, 23 junctional), 53 are unclassifiable, and the region split is 128 "
-    "CDR / 42 framework / 56 uncertain. The number that bounds the discovery claim is the "
-    "whole-population repertoire-scramble null above -- observed 226 against a null mean of "
-    "119.58, false-discovery fraction 52.91%.",
+    "reported above. What bounds the claim is the repertoire background: at the floor, a "
+    "composition-preserving scramble lands in some donor's repertoire 0.0046% of the time against "
+    "15.3% for the peptides themselves.",
+    "The unexplained pool is not analysed here. It is 69.0% of the accepted population and its "
+    "panels are supplements to this figure, kept for the separate analysis that owns them.",
 )
 
 # Scoped under `.narrative` with CSS nesting, because these rules live inside the report's own

@@ -582,10 +582,15 @@ def draw_search_yield(ax: Axes, counts: SearchYieldCounts) -> None:
     # overlap the bars, and neither is lost by moving out: the conversion numbers are in this
     # command's log line and in the panel's narrative note, and the key is emitted as its own
     # legend panel, which is where AGENTS.md puts a legend for a figure family anyway.
+    #
+    # The two group names stay inside the axes, in the headroom above the bars. Below the tick
+    # labels they are free text that no band reserves -- `pin_panel_axes` measures the axis, not
+    # loose artists -- so on a composite page they escaped this panel's cell and landed on the one
+    # beneath it.
     for x, label in ((0.4, "Spectra"), (2.4, "Sequences")):
         ax.text(
             x,
-            -0.22,
+            0.97,
             label,
             transform=ax.get_xaxis_transform(),
             ha="center",

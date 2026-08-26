@@ -34,30 +34,16 @@ OUTPUT_STEM = "figure_4"
 # bottom. A block's columns are authored to reach the same height and its widths to tile the double
 # column, give or take the gutter `compose` distributes.
 #
-# The figure reads left to right around its hinge, and every block keeps the same two sides: what
-# the search bought and how the IG signal splits on the left, the origin donut in the middle, and
-# what the block it could not assign turns out to be made of on the right. That is the arrangement
-# the donut's own rotation states -- its unassigned wedge faces right, under the outer ring that
-# takes it apart, and its searched strata face left, towards the panels that measure those.
-#
-# The donut sits at 73.2 mm rather than the 91.5 mm it first took. Its labels are absolute-sized, so
-# the wider cell bought no ring: it went to the four corners the leaders left empty. Stepping the
-# cell down is what makes room for two more rows inside the height ceiling.
+# The figure reads left to right: what the search bought, the origins the assignment could name, and
+# how the antibody signal splits across donors, with the antibody-domain coverage of the retained
+# peptides as the bottom strip.
 BLOCKS: tuple[tuple[tuple[str, ...], ...], ...] = (
     (
         ("plasma_search_yield", "plasma_search_yield_legend"),
-        ("plasma_origin_strata_pie",),
-        ("unknown_protein_census", "unknown_reassignment_null"),
+        ("plasma_grouped_origins_pie",),
+        ("ig_donor_spread", "plasma_ig_by_donor"),
     ),
-    (
-        ("ig_donor_spread",),
-        ("plasma_ig_by_donor",),
-        ("unknown_misread_family",),
-    ),
-    (
-        ("plasma_bcr_imgt_coverage",),
-        ("unknown_explanation_ladder",),
-    ),
+    (("plasma_bcr_imgt_coverage",),),
 )
 
 # Stems that carry a colour key rather than data. They are placed but never lettered -- a key is

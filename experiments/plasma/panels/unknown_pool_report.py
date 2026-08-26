@@ -44,8 +44,6 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.plasma.panels.joint_composite import OUTPUT_STEM as JOINT_STEM
-from experiments.plasma.panels.joint_composite import PANEL_LETTERS as JOINT_LETTERS
 from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
 from experiments.plasma.panels.plasma_composite import OUTPUT_STEM as STANDARD_STEM
 from experiments.plasma.panels.plasma_composite import PANEL_LETTERS as STANDARD_LETTERS
@@ -92,40 +90,27 @@ BRIDGE_SECTION = (
     "places the flow beside these panels without saying which stage each one stands at.</p>\n"
     "</section>\n"
 )
-# Every composite these panels assemble into, and which one the paper leads with. There is exactly
-# one main figure: the analyses do not stand apart, so a paper that opened with one composite per
-# analysis would ask the reader to join them. The other two are earlier cuts of the same panels and
-# stay reachable as supplements rather than being deleted. `source` selects the directory a raster is
+# Every composite these panels assemble into, and which one the paper leads with. The figure is the
+# standard composite; the pool composite stays reachable as a supplement for the case where the
+# unexplained-pool analysis is carried by its own figure. `source` selects the directory a raster is
 # read from, because the standard composite is emitted beside its own panels.
 MAIN, SUPPLEMENT = "main", "supplement"
 COMPOSITE_DIR, STANDARD_DIR = "composites", "standard"
 COMPOSITES: tuple[tuple[str, dict[str, str], str, str, str], ...] = (
     (
-        JOINT_STEM,
-        JOINT_LETTERS,
+        STANDARD_STEM,
+        STANDARD_LETTERS,
         MAIN,
-        COMPOSITE_DIR,
-        "The origin flow ends in the block this document takes apart, so one page carries the search, "
-        "the arm the origin assignment could name, and the arm it could not: antibody-domain coverage "
-        "and per-donor retention beside the unassigned ladder and the misread mechanism. This is a "
-        "draft carrying every candidate panel, so it is over the artwork height ceiling by design and "
-        "has to be cut before submission; the measured height below says by how much.",
+        STANDARD_DIR,
+        "The figure: what the search bought, the origins it could name, how the antibody signal "
+        "splits across donors, and the antibody-domain coverage of what it retained.",
     ),
     (
         POOL_STEM,
         POOL_LETTERS,
         SUPPLEMENT,
         COMPOSITE_DIR,
-        "The unexplained pool without the standard analysis in front of it, for the case where that "
-        "half is carried by its own figure.",
-    ),
-    (
-        STANDARD_STEM,
-        STANDARD_LETTERS,
-        SUPPLEMENT,
-        STANDARD_DIR,
-        "The standard analysis on its own, and the only composite carrying the antibody arm: the "
-        "IMGT-domain coverage and per-donor retention that the main figure has no room for.",
+        "The unexplained pool on its own, for the case where that half is carried by its own figure.",
     ),
 )
 DEFAULT_COMPOSITE_DIR = Path("runs/plasma/composites")
