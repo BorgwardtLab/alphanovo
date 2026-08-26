@@ -1,6 +1,26 @@
-"""Mass-equivalent query expansion in the shared BCR matching core (:mod:`pipeline_core`)."""
+"""The matching relation in the shared BCR matching core (:mod:`pipeline_core`).
 
+``13_matching_null`` starts with a digit, so its decoy-pattern redraw is loaded via
+``importlib`` rather than a normal ``import`` statement.
+"""
+
+import importlib
+
+import numpy as np
+import pandas as pd
 import pipeline_core as pc
+import pytest
+
+null13 = importlib.import_module("13_matching_null")
+
+CAM_SPELLING = "MY[Carbamidomethyl@C]ADEFHK"
+
+
+def candidates(rows: list[dict]) -> pd.DataFrame:
+    """A candidate table shaped like the one :func:`plasma_bcr_data.load_candidates` returns."""
+    frame = pd.DataFrame(rows)
+    frame["peptide_il"] = frame["peptide"].map(pc.il)
+    return frame
 
 
 def test_exact_matching_needs_the_literal_spelling() -> None:
@@ -57,3 +77,90 @@ def test_specific_total_composes_with_mass_equiv_membership() -> None:
     hits = pc.membership(automaton, ["XXPEPTGGXX", "UNRELATED"], variant_index=variant_index)
 
     assert pc.specific_total(owners, hits) == 1
+
+
+def test_query_side_inputs_reads_the_pattern_and_the_carbamidomethyl_spelling() -> None:
+    cand = candidates(
+        [
+            {
+                "individual": 1,
+                "peptide": "MASTERKDEF",
+                "peptide_mod": "MASTERKDEF",
+                "sequence_with_bags": "MASTER[KDE]F",
+            },
+            {"individual": 1, "peptide": "MYCADEFHK", "peptide_mod": CAM_SPELLING, "sequence_with_bags": None},
+        ]
+    )
+
+    bags, modified = pc.query_side_inputs(cand)
+
+    assert bags == {"MASTERKDEF": {"MASTER[KDE]F"}}
+    assert modified == {"MYCADEFHK": {CAM_SPELLING}}
+
+
+def test_query_side_inputs_fails_loudly_when_a_prediction_column_never_reached_the_table() -> None:
+    """A missing column is an aggregation that predates the relation, not a peptide without a pattern."""
+    cand = candidates([{"individual": 1, "peptide": "MASTERKDEF", "peptide_mod": "MASTERKDEF"}])
+
+    with pytest.raises(KeyError, match="sequence_with_bags"):
+        pc.query_side_inputs(cand)
+
+
+def test_carbamidomethyl_spellings_reach_records_the_swap_layer_alone_misses() -> None:
+    peptides = ["MYCADEFHK"]
+    swap_only, index_swap = pc.build_search_index(peptides, mass_equiv=True)
+    with_cam, index_cam = pc.build_search_index(peptides, mass_equiv=True, modified={"MYCADEFHK": {CAM_SPELLING}})
+
+    assert pc.membership(swap_only, ["XXMYCGADEFHKXX"], variant_index=index_swap) == {}
+    assert pc.membership(with_cam, ["XXMYCGADEFHKXX"], variant_index=index_cam) == {"MYCADEFHK": {1}}
+
+
+def test_a_carbamidomethyl_map_without_mass_equivalence_is_a_misconfiguration() -> None:
+    with pytest.raises(AssertionError):
+        pc.build_search_index(["MYCADEFHK"], modified={"MYCADEFHK": {CAM_SPELLING}})
+
+
+def test_bag_patterns_applies_the_fasta_extension_gate() -> None:
+    """A resolved spelling has nothing to search for; a pattern with no long anchor cannot be seeded."""
+    patterns, unsearchable = pc.bag_patterns(
+        {
+            "MASTERKDEF": {"MASTER[KDE]F"},
+            "MYSTERYPEP": {"MYSTERYPEP"},
+            "AGADEK": {"[AG][ADEK]"},
+        }
+    )
+
+    assert patterns == {"MASTER[KDE]F": {"MASTERKDEF"}}
+    assert unsearchable == {"AGADEK"}
+
+
+def test_the_bag_layer_explains_a_reordering_no_swap_reaches_and_names_its_witness() -> None:
+    patterns, _ = pc.bag_patterns({"MASTERKDEF": {"MASTER[KDE]F"}})
+    automaton, variant_index = pc.build_search_index(["MASTERKDEF"], mass_equiv=True)
+    pools = ["XXMASTEREDKFXX", "UNRELATED"]
+
+    assert pc.membership(automaton, pools, variant_index=variant_index) == {}
+    assert pc.relation_hits(automaton, pools, variant_index=variant_index, patterns=patterns) == {"MASTERKDEF": {1}}
+    assert pc.bag_hits(patterns, {"entry": pools[0]}) == {"MASTERKDEF": {("MASTER[KDE]F", "entry")}}
+
+
+def test_record_reference_maps_every_pool_record_to_its_own_entry() -> None:
+    seq = "AAPEPTNAA*BBPEPTGGBB"
+    pool = pc.Pool(
+        ind=1,
+        il_seq=seq,
+        starts=np.array([0, seq.index("BBPEPTGGBB")]),
+        lens=np.array([len("AAPEPTNAA"), len("BBPEPTGGBB")]),
+    )
+
+    assert pc.record_reference(pool) == {"0": "AAPEPTNAA", "1": "BBPEPTGGBB"}
+
+
+def test_a_redrawn_decoy_pattern_keeps_the_structure_and_the_residues() -> None:
+    """The decoy null has to ask the bag layer an equally hard question, not the real one."""
+    redrawn = null13.shuffle_pattern("MASTER[KDE]F", np.random.default_rng(0))
+
+    assert sorted(redrawn.replace("[", "").replace("]", "")) == sorted("MASTERKDEF")
+    assert redrawn.index("[") == 6
+    assert redrawn.index("]") == 10
+    assert pc.bag_patterns({"decoy": {redrawn}})[0] != {}

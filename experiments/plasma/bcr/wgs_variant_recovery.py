@@ -13,10 +13,14 @@ Candidates come from :func:`plasma_bcr_data.load_candidates`, the same populatio
 matching stage consumes: non-canonical AlphaNovo calls that the paired DIA run of the *same*
 donor independently identified at 1% FDR. Without that gate this stage would rest on de novo
 sequences with no second acquisition behind them, and its counts would not be comparable to
-the nulls the other stages report. Matching is mass-equivalent by default -- a mutated protein
-spelling the same mass a different way explains the call just as well -- and the span
-requirement is evaluated on the matched string, not on the peptide, because a mass-equivalent
-substitution shifts length.
+the nulls the other stages report. Matching is the relation the search FASTA was built with,
+the same one every other matching stage asks -- the peptide's own spelling, a protein filling
+its unresolved region (anchor-bag pattern), an equal-mass substitution, and a
+carbamidomethylated cysteine spelled ``CG``/``GC`` -- and every layer still has to span the
+variant residue. For the string layers the span is evaluated on the matched string, not on the
+peptide, because a mass-equivalent substitution shifts length; for the pattern layer, which
+reports the protein it matched rather than the offset, the span is established by masking the
+variant residue (see :func:`variant_references`).
 
 Outputs
 -------
@@ -69,12 +73,17 @@ class VariantPool:
         I/L-collapsed mutated proteins joined by ``*``, which no peptide contains.
     starts : list[int]
         Ascending offset of every entry in ``seq``.
+    seqs : list[str]
+        The I/L-collapsed proteins themselves, row-aligned with ``starts``. The anchor-bag layer
+        reports which reference entry a pattern matched rather than where, so it needs the
+        proteins as separate entries; they are the pieces ``seq`` is joined from, not a copy.
     variants : list[wd.Variant]
         The variant carried by each entry, row-aligned with ``starts``.
     """
 
     seq: str
     starts: list[int]
+    seqs: list[str]
     variants: list[wd.Variant]
 
 
@@ -90,7 +99,7 @@ def build_variant_pool(variants: list[wd.Variant]) -> VariantPool:
     for s in seqs:
         starts.append(pos)
         pos += len(s) + 1  # +1 for the separator
-    return VariantPool(seq=SEP.join(seqs), starts=starts, variants=variants)
+    return VariantPool(seq=SEP.join(seqs), starts=starts, seqs=seqs, variants=variants)
 
 
 def recoveries_against(
@@ -116,6 +125,85 @@ def recoveries_against(
         if start - entry_start <= var_local <= end_idx - entry_start:
             for pep_il in hit_index[matched_il]:
                 yield matched_il, pep_il, variant
+
+
+def variant_references(pool: VariantPool) -> tuple[dict[str, str], dict[str, str]]:
+    """Per-protein references for the anchor-bag layer: as sequenced, and with the variant masked.
+
+    The layer reports which entries a pattern matched, not where, so the span requirement cannot
+    be tested on an offset the way :func:`recoveries_against` tests it. Masking the variant
+    residue with the separator -- which is neither an anchor residue nor a bag member, so no
+    pattern matches across it -- answers the same question: a pattern that matches a protein and
+    stops matching it masked can only have matched over the variant residue. A protein holding a
+    second match away from the variant keeps matching when masked and hides the spanning one, so
+    the test errs toward reporting no recovery.
+
+    Parameters
+    ----------
+    pool : VariantPool
+        The WGS donor's mutated proteins.
+
+    Returns
+    -------
+    tuple[dict[str, str], dict[str, str]]
+        Entry row (as a string) to the protein, and to the same protein with its variant residue
+        replaced by the separator.
+    """
+    assert pool.variants, "no variant to build a reference from"
+    assert len(pool.seqs) == len(pool.variants), "proteins and variants disagree on the entry count"
+    full: dict[str, str] = {}
+    masked: dict[str, str] = {}
+    for entry, (seq, variant) in enumerate(zip(pool.seqs, pool.variants, strict=True)):
+        var_local = variant.pos - 1
+        assert 0 <= var_local < len(seq), f"{variant.key} sits outside the protein it was applied to"
+        full[str(entry)] = seq
+        masked[str(entry)] = seq[:var_local] + SEP + seq[var_local + 1 :]
+    return full, masked
+
+
+def bag_recoveries_against(patterns: dict[str, set[str]], pool: VariantPool) -> Iterator[tuple[str, str, wd.Variant]]:
+    """Yield ``(pattern, peptide_il, variant)`` for bag matches that span a variant residue.
+
+    Parameters
+    ----------
+    patterns : dict[str, set[str]]
+        Pattern to the peptides it stands for, from :func:`pipeline_core.bag_patterns`.
+    pool : VariantPool
+        The WGS donor's mutated proteins.
+
+    Yields
+    ------
+    tuple[str, str, wd.Variant]
+        The pattern that matched, the peptide it stands for, and the variant it spans.
+    """
+    assert patterns, "no searchable bag pattern to look for"
+    assert pool.variants, "no variant to search"
+    full, masked = variant_references(pool)
+    matched = pc.bag_hits(patterns, full, find_any=False)
+    off_variant = pc.bag_hits(patterns, masked, find_any=False) if matched else {}
+    for pep_il, witnesses in matched.items():
+        for pattern, entry in witnesses - off_variant.get(pep_il, set()):
+            yield pattern, pep_il, pool.variants[int(entry)]
+
+
+def recovery_record(
+    plasma: int, sample: str, variant: wd.Variant, peptide: str, peptide_il: str, score: float, cohort_freq: int
+) -> dict:
+    """One ``recovered_variants.tsv`` row, before its witnesses and layers are joined onto it."""
+    assert peptide, "a recovery with no peptide is not a recovery"
+    assert cohort_freq >= 1, "a recovered variant is carried by at least the genome it was read from"
+    return {
+        "plasma": f"Ind{plasma}",
+        "wgs": sample,
+        "gene": variant.gene,
+        "accession": variant.acc,
+        "change": variant.change,
+        "peptide": peptide,
+        "peptide_il": peptide_il,
+        "score": round(float(score), 4),
+        "cohort_freq": cohort_freq,
+        "private": cohort_freq == 1,
+    }
 
 
 def derive_mapping(matrix: pd.DataFrame, plasma: list[int], wgs: list[str], mode: str) -> dict[int, str]:
@@ -239,6 +327,16 @@ def recover(
         f"matching={'mass_equivalent' if mass_equiv else 'exact'}"
     )
     swap_table = build_swap_table() if mass_equiv else None
+    modified: dict[str, set[str]] | None = None
+    cohort_patterns: dict[str, set[str]] = {}
+    if mass_equiv:
+        bags, modified = pc.query_side_inputs(denovo)
+        cohort_patterns, unsearchable = pc.bag_patterns(bags)
+        logger.info(
+            f"query side inputs: {len(cohort_patterns):,} distinct searchable anchor-bag patterns "
+            f"({len(unsearchable):,} peptides have no anchor long enough to search) | "
+            f"{len(modified):,} peptides carry a carbamidomethyl site"
+        )
 
     # plasma donor x WGS donor: distinct recovered variants + the detailed records.
     matrix = pd.DataFrame(0, index=[f"Ind{p}" for p in plasma], columns=wgs, dtype=int)
@@ -247,30 +345,35 @@ def recover(
         sub = denovo[denovo["individual"] == p]
         pep_of = dict(zip(sub["peptide_il"], sub["peptide"]))
         score_of = dict(zip(sub["peptide_il"], sub["score"]))
-        automaton, hit_index = pc.build_search_index(sub["peptide_il"], mass_equiv=mass_equiv, swap_table=swap_table)
+        # One search index per plasma donor, reused across every WGS donor's proteins: the
+        # queries are the donor's peptides, the databases are the 19 genomes.
+        automaton, hit_index = pc.build_search_index(
+            sub["peptide_il"], mass_equiv=mass_equiv, swap_table=swap_table, modified=modified
+        )
+        owned = set(sub["peptide_il"])
+        patterns = {
+            pattern: peptides & owned for pattern, peptides in cohort_patterns.items() if not peptides.isdisjoint(owned)
+        }
         for s in wgs:
             seen: dict[str, dict] = {}
             spellings: dict[str, set[str]] = {}
+            layers: dict[str, set[str]] = {}
             for matched_il, pep_il, v in recoveries_against(automaton, hit_index, pools[s]):
                 key = f"{v.key}|{pep_il}"
                 spellings.setdefault(key, set()).add(matched_il)
-                seen.setdefault(
-                    key,
-                    {
-                        "plasma": f"Ind{p}",
-                        "wgs": s,
-                        "gene": v.gene,
-                        "accession": v.acc,
-                        "change": v.change,
-                        "peptide": pep_of[pep_il],
-                        "peptide_il": pep_il,
-                        "score": round(float(score_of[pep_il]), 4),
-                        "cohort_freq": freq[v.key],
-                        "private": freq[v.key] == 1,
-                    },
-                )
+                layers.setdefault(key, set()).add("exact" if matched_il == pep_il else "mass_equivalent")
+                if key not in seen:
+                    seen[key] = recovery_record(p, s, v, pep_of[pep_il], pep_il, score_of[pep_il], freq[v.key])
+            if patterns:
+                for pattern, pep_il, v in bag_recoveries_against(patterns, pools[s]):
+                    key = f"{v.key}|{pep_il}"
+                    spellings.setdefault(key, set()).add(pattern)
+                    layers.setdefault(key, set()).add("anchor_bag")
+                    if key not in seen:
+                        seen[key] = recovery_record(p, s, v, pep_of[pep_il], pep_il, score_of[pep_il], freq[v.key])
             for key, record in seen.items():
                 record["matched_spellings"] = ";".join(sorted(spellings[key]))
+                record["match_layer"] = ";".join(sorted(layers[key]))
             matrix.loc[f"Ind{p}", s] = len({r["change"] + r["accession"] for r in seen.values()})
             records[(p, s)] = list(seen.values())
     matrix.to_csv(out_dir / "recovery_matrix.tsv", sep="\t")

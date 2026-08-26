@@ -1,7 +1,9 @@
 import pytest
 
+from alphanovo.cli.extend_fasta import _find_mass_equivalent_matches
 from alphanovo.utils.mass_equivalent import (
     build_variant_index,
+    carbamidomethyl_modified_map,
     generate_modified_mass_equivalent_variants,
     group_mass_equivalent,
 )
@@ -71,3 +73,56 @@ def test_variant_keys_stay_in_the_canonical_alphabet() -> None:
 
     assert all("L" not in key for key in index)
     assert index["PEPTGGIK"] == {"PEPTNIK"}
+
+
+def test_carbamidomethyl_map_keeps_only_the_mass_equivalent_modification() -> None:
+    """Carbamidomethyl is the one modification whose nominal mass equals a residue's."""
+    pairs = carbamidomethyl_modified_map(
+        ["PEPTCK", "PEPTMK"],
+        ["PEPT[Carbamidomethyl@C]K", "PEPT[Oxidation@M]K"],
+    )
+
+    assert pairs == {"PEPTCK": {"PEPT[Carbamidomethyl@C]K"}}
+
+
+def test_modified_layer_explains_a_peptide_the_swap_layer_alone_misses() -> None:
+    """A reference spelling `CG` explains a carbamidomethylated cysteine; without the layer it does not."""
+    peptide = "PEPTCK"
+    modified = {peptide: {"PEPT[Carbamidomethyl@C]K"}}
+
+    assert "PEPTCGK" not in build_variant_index([peptide])
+    assert build_variant_index([peptide], modified=modified)["PEPTCGK"] == {peptide}
+
+
+def test_index_relation_matches_the_fasta_extension_that_admitted_the_peptides() -> None:
+    """The index is the relation `extend_fasta` used to decide novelty, or a panel disagrees with it.
+
+    `_find_mass_equivalent_matches` is the authority: whatever it calls explained, a scan over this
+    index must also call explained, otherwise a peptide the search FASTA never received is counted
+    as unexplained evidence downstream.
+    """
+    peptides = ["PEPTNK", "PEPTCK", "ACDEK"]
+    modified = {"PEPTCK": {"PEPT[Carbamidomethyl@C]K"}}
+    reference = {"sp|TEST|TEST": "MKWVTPEPTGGKAAPEPTCGKYYACDEKZZ"}
+
+    canonical = _find_mass_equivalent_matches(set(peptides), reference, peptide_to_modified=modified)
+    index = build_variant_index(peptides, modified=modified)
+    text = next(iter(reference.values()))
+    scanned = {peptide for key, sources in index.items() if key in text for peptide in sources}
+
+    assert canonical <= scanned
+    assert {"PEPTNK", "PEPTCK"} <= scanned
+
+
+def test_a_pathological_fan_out_is_named_rather_than_absorbed() -> None:
+    """An unbounded index is an OOM kill naming no peptide; the cap makes it a reported error.
+
+    The swap layer substitutes one position at a time, so it grows with length. Only the modified
+    layer takes a product over sites, so a peptide carrying many carbamidomethylated cysteines is
+    the input that can actually exhaust memory.
+    """
+    peptide = "C" * 13
+    modified = {peptide: {"[Carbamidomethyl@C]" * 13}}
+
+    with pytest.raises(ValueError, match="over the"):
+        build_variant_index([peptide], modified=modified)

@@ -29,6 +29,7 @@ from alphanovo.cli.extend_fasta import (
     _find_mass_equivalent_matches,
     _perform_anchor_bag_search,
 )
+from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -213,3 +214,97 @@ def private_queries(queries: dict[str, QuerySet]) -> dict[str, QuerySet]:
         sum(len(entry.peptides) for entry in private.values()),
     )
     return private
+
+
+def queries_for(peptides: set[str], predictions_dir: Path, min_score: float) -> QuerySet:
+    """Recover the bag and modified side inputs for peptides a search already identified.
+
+    A DIA report names a stripped sequence and nothing else, so a stage reading one cannot see the
+    unresolved region or the carbamidomethyl site that the prediction it came from carried. Without
+    those two inputs such a stage can only ask the swap layer, which is a narrower relation than the
+    one that decided these peptides were novel in the first place -- so it reports peptides as
+    unexplained that the FASTA extension had already explained. This joins them back.
+
+    Parameters
+    ----------
+    peptides : set[str]
+        Normalized peptides to describe, typically the identifications of one search.
+    predictions_dir : pathlib.Path
+        Directory of the ``*_predictions.csv`` files the search FASTA was built from.
+    min_score : float
+        Prediction score floor, matching the floor the FASTA extension ran at.
+
+    Returns
+    -------
+    QuerySet
+        ``peptides`` unchanged, carrying whatever bags and modified strings the predictions hold.
+
+    Raises
+    ------
+    ValueError
+        If no prediction file is found, or if no queried peptide appears in the predictions at all,
+        which means the directory or the normalization does not correspond to these peptides.
+    """
+    paths = sorted(predictions_dir.glob("*_predictions.csv"))
+    if not paths:
+        raise ValueError(f"no prediction files in {predictions_dir}")
+
+    data = _aggregate_predictions(paths, min_score, FilterOptions(use_anchor_bags=True, mass_equiv=True))
+    predicted = set(data.peptides)
+    shared = peptides & predicted
+    if not shared:
+        raise ValueError(
+            f"none of the {len(peptides):,} queried peptides appear among the {len(predicted):,} "
+            f"predicted in {predictions_dir}"
+        )
+
+    bags = {
+        peptide: bag for peptide, bag in _build_peptide_bag_map(data.peptides, data.bags).items() if peptide in peptides
+    }
+    modified = {peptide: strings for peptide, strings in data.peptide_to_modified.items() if peptide in peptides}
+    logger.info(
+        "{:,} of {:,} queried peptides are predicted here; {:,} carry a bag, {:,} a carbamidomethyl site",
+        len(shared),
+        len(peptides),
+        len(bags),
+        len(modified),
+    )
+    return QuerySet(peptides=set(peptides), bags=bags, modified=modified)
+
+
+def bag_entries(queries: QuerySet, reference: dict[str, str]) -> dict[str, set[str]]:
+    """Which reference entries can fill each peptide's unresolved region.
+
+    :func:`match` answers presence only, which is all the FASTA extension needed. A stage that has
+    to say *where* a peptide landed -- which donor's repertoire, which record, which protein --
+    needs the entry back, so this returns the bag layer's own attribution rather than discarding it.
+
+    Only the first entry found per pattern is reported, because that is what the extension resolves:
+    the layer establishes that the reference can spell the peptide, not how many ways it can.
+
+    Parameters
+    ----------
+    queries : QuerySet
+        Peptides and their bag patterns. Peptides with no pattern never reach the layer.
+    reference : dict[str, str]
+        Reference as ``{identifier: sequence}``.
+
+    Returns
+    -------
+    dict[str, set[str]]
+        Peptide to the reference identifiers whose sequence can fill its unresolved region.
+    """
+    patterns: dict[str, set[str]] = {}
+    for peptide in queries.peptides:
+        bag = queries.bags.get(peptide)
+        if bag and "[" in bag and is_searchable_pattern(bag):
+            patterns.setdefault(bag, set()).add(peptide)
+    if not patterns:
+        return {}
+
+    _, pattern_to_proteins, _ = anchor_bag_search(list(patterns), reference, find_any=True)
+    entries: dict[str, set[str]] = {}
+    for pattern, proteins in pattern_to_proteins.items():
+        for peptide in patterns[pattern]:
+            entries.setdefault(peptide, set()).update(proteins)
+    return entries

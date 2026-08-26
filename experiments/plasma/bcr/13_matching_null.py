@@ -1,15 +1,20 @@
 """Empirical null for the BCR matching / individual-specificity step (caveat 3).
 
-The matching step calls a candidate peptide *individual-specific* when it is an
-I/L-collapsed substring of the owner's repertoire pool -- by default up to
-mass-equivalent residue substitutions, ``--exact`` for literal identity -- and absent
-from the other 17 pools. This bounds the chance rate of that outcome with two nulls,
-each re-running the same matching relation:
+The matching step calls a candidate peptide *individual-specific* when the owner's repertoire
+pool explains it and the other 17 pools do not. By default the relation is the one the search
+FASTA was built with -- the peptide's own I/L-collapsed spelling, a record filling its
+unresolved region (anchor-bag pattern), an equal-mass substitution, and a carbamidomethylated
+cysteine spelled ``CG``/``GC`` -- and ``--exact`` narrows it to literal identity. This bounds
+the chance rate of that outcome with two nulls, each re-running the *same* relation, layer for
+layer: a null that asks a narrower question than the observed statistic does not bound it.
 
 - ``decoy``      shuffle each candidate peptide's residues (preserve length + AA
-                 composition) and match the decoys against the real repertoires.
-- ``repertoire`` keep the real peptides but shuffle each pool's residues (preserve
-                 per-pool composition and record boundaries) and re-match.
+                 composition) and match the decoys against the real repertoires. Each side
+                 input is redrawn with the peptide: the bag pattern's residues are permuted
+                 inside its own anchor/bag structure, and a decoy of a carbamidomethylated
+                 peptide marks its own cysteines.
+- ``repertoire`` keep the real peptides and their side inputs but shuffle each pool's residues
+                 (preserve per-pool composition and record boundaries) and re-match.
 
 For each null we draw ``n_shuffles`` permutations and report the observed
 individual-specific count against the null: empirical FDR (mean(null)/observed), a
@@ -51,7 +56,8 @@ from plasma_bcr_data import (
     load_candidates,
 )
 
-from alphanovo.utils.mass_equivalent import build_swap_table
+from alphanovo.utils.anchor_bag_matcher import parse_pattern
+from alphanovo.utils.mass_equivalent import CAM_TOKEN, build_swap_table, carbamidomethyl_modified_map
 
 app = typer.Typer(add_completion=False)
 SEP = ord("*")
@@ -60,21 +66,75 @@ SEP = ord("*")
 _G: dict = {}
 
 
+def shuffle_pattern(pattern: str, rng: np.random.Generator) -> str:
+    """Redraw a bag pattern's residues, keeping its anchor and bag structure.
+
+    The decoy null asks what a peptide of this composition would match by chance, so the pattern
+    it carries has to be redrawn the same way the peptide is. Anchor lengths and bag sizes are
+    left alone because they alone decide whether and how the pattern can be searched, so the
+    decoy asks the layer an equally hard question. Keeping the real pattern would let a decoy
+    answer with real evidence; dropping it would leave the null one layer short of the statistic
+    it bounds.
+
+    Parameters
+    ----------
+    pattern : str
+        A ``sequence_with_bags`` pattern.
+    rng : numpy.random.Generator
+        The draw's generator, so a decoy pattern is reproducible from the draw's seed.
+
+    Returns
+    -------
+    str
+        A pattern with the same element structure and residue multiset, redrawn.
+    """
+    elements = parse_pattern(pattern, str)
+    assert elements, f"{pattern} parses to no pattern element"
+    residues = [
+        residue for element in elements for residue in (element if isinstance(element, str) else element.elements())
+    ]
+    assert residues, f"{pattern} holds no residue to redraw"
+    rng.shuffle(residues)
+
+    parts: list[str] = []
+    taken = 0
+    for element in elements:
+        size = len(element) if isinstance(element, str) else sum(element.values())
+        drawn = "".join(residues[taken : taken + size])
+        parts.append(drawn if isinstance(element, str) else f"[{drawn}]")
+        taken += size
+    assert taken == len(residues), "the redrawn pattern consumed a different number of residues"
+    return "".join(parts)
+
+
 def _decoy_draw(seed: int) -> int:
-    """One decoy-null draw: shuffle peptide residues, match against real pools."""
+    """One decoy-null draw: shuffle peptide residues and side inputs, match against real pools."""
     rng = np.random.default_rng(seed)
     owners: dict[str, set[int]] = {}
-    for ind, pep in _G["cand_pairs"]:
+    decoys: list[str] = []
+    spellings: list[str] = []
+    patterns: dict[str, set[str]] = {}
+    for ind, pep, bag, carbamidomethylated in _G["cand_rows"]:
         chars = list(pep)
         rng.shuffle(chars)
-        owners.setdefault(il("".join(chars)), set()).add(ind)
-    if _G.get("mass_equiv", False):
-        automaton, variant_index = pc.build_search_index(
-            owners.keys(), mass_equiv=True, swap_table=_G.get("swap_table")
-        )
-        hits = pc.membership(automaton, _G["real_seqs"], variant_index=variant_index)
-    else:
-        hits = pc.membership(pc.build_automaton(owners.keys()), _G["real_seqs"])
+        decoy = il("".join(chars))
+        owners.setdefault(decoy, set()).add(ind)
+        decoys.append(decoy)
+        # A permutation moves the cysteines but keeps their number, so the decoy of a
+        # carbamidomethylated peptide marks its own; a source with no site contributes a
+        # spelling the gate in carbamidomethyl_modified_map drops.
+        spellings.append(decoy.replace("C", CAM_TOKEN) if carbamidomethylated else decoy)
+        if bag:
+            patterns.setdefault(shuffle_pattern(bag, rng), set()).add(decoy)
+    if not _G["mass_equiv"]:
+        return pc.specific_total(owners, pc.membership(pc.build_automaton(owners.keys()), _G["real_seqs"]))
+    automaton, variant_index = pc.build_search_index(
+        owners.keys(),
+        mass_equiv=True,
+        swap_table=_G["swap_table"],
+        modified=carbamidomethyl_modified_map(decoys, spellings),
+    )
+    hits = pc.relation_hits(automaton, _G["real_seqs"], variant_index=variant_index, patterns=patterns)
     return pc.specific_total(owners, hits)
 
 
@@ -83,11 +143,14 @@ def _repertoire_draw(seed: int) -> int:
 
     Shuffles and scans one pool at a time and frees it before the next, so a worker
     only ever holds a single pool copy (not all 18) -- otherwise 32 fork workers each
-    copying every pool exhausts node memory at full depth.
+    copying every pool exhausts node memory at full depth. The anchor-bag layer is asked of the
+    same shuffled pool, as a whole-pool reference: this null needs only whether a pool explains
+    a peptide, not which record does.
     """
     rng = np.random.default_rng(seed)
     automaton = _G["automaton_real"]
-    variant_index = _G.get("variant_index_real")
+    variant_index = _G["variant_index_real"]
+    patterns = _G["bag_patterns"]
     hits: dict[str, set[int]] = {}
     for ind, (arr, nonsep_idx) in enumerate(_G["pool_arrays"], start=1):
         a = arr.copy()
@@ -96,8 +159,11 @@ def _repertoire_draw(seed: int) -> int:
         a[nonsep_idx] = vals
         seq = a.tobytes().decode("ascii")
         for _end, (pep, _plen) in automaton.iter(seq):
-            for orig in variant_index[pep] if variant_index is not None else (pep,):
+            for orig in variant_index[pep]:
                 hits.setdefault(orig, set()).add(ind)
+        if patterns:
+            for peptide in pc.bag_hits(patterns, {pc.POOL_ENTRY: seq}):
+                hits.setdefault(peptide, set()).add(ind)
         del a, seq
     return pc.specific_total(_G["owners_real"], hits)
 
@@ -155,35 +221,51 @@ def main(
     kinds = [k.strip() for k in nulls.split(",") if k.strip()]
 
     cand = load_candidates(score_cutoff, min_len, dia_confirmed_root)
-    cand_pairs = [(int(ind), pep) for ind, pep in zip(cand["individual"], cand["peptide"])]
     owners_real: dict[str, set[int]] = {}
     for ind, p_il in zip(cand["individual"], cand["peptide_il"]):
         owners_real.setdefault(p_il, set()).add(int(ind))
-    logger.info(f"Candidates: {len(cand_pairs):,} (ind, peptide) | {len(owners_real):,} distinct I/L peptides")
+
+    modified: dict[str, set[str]] | None = None
+    bag_patterns: dict[str, set[str]] = {}
+    if mass_equiv:
+        bags, modified = pc.query_side_inputs(cand)
+        bag_patterns, unsearchable = pc.bag_patterns(bags)
+        # Only a gated pattern is worth carrying into a draw: shuffling preserves anchor lengths
+        # and bag sizes, so a pattern the layer cannot seed on stays unsearchable when redrawn.
+        searchable = set(bag_patterns)
+        cand_rows = [
+            (int(ind), pep, bag if bag in searchable else "", il(pep) in modified)
+            for ind, pep, bag in zip(cand["individual"], cand["peptide"], cand["sequence_with_bags"].astype(str))
+        ]
+        logger.info(
+            f"Query side inputs: {len(bag_patterns):,} distinct searchable anchor-bag patterns "
+            f"({len(unsearchable):,} peptides have no anchor long enough to search) | "
+            f"{len(modified):,} peptides carry a carbamidomethyl site"
+        )
+    else:
+        cand_rows = [(int(ind), pep, "", False) for ind, pep in zip(cand["individual"], cand["peptide"])]
+    logger.info(f"Candidates: {len(cand_rows):,} (ind, peptide) | {len(owners_real):,} distinct I/L peptides")
 
     logger.info("Loading repertoire pools ...")
     real_seqs = [pc.get_pool(ind).il_seq for ind in range(1, N_INDIVIDUALS + 1)]
-    variant_index_real: dict[str, set[str]] | None = None
     swap_table = build_swap_table() if mass_equiv else None
-    if mass_equiv:
-        automaton_real, variant_index_real = pc.build_search_index(
-            owners_real.keys(), mass_equiv=True, swap_table=swap_table
-        )
-        observed = pc.specific_total(
-            owners_real, pc.membership(automaton_real, real_seqs, variant_index=variant_index_real)
-        )
-    else:
-        automaton_real = pc.build_automaton(owners_real.keys())
-        observed = pc.specific_total(owners_real, pc.membership(automaton_real, real_seqs))
+    automaton_real, variant_index_real = pc.build_search_index(
+        owners_real.keys(), mass_equiv=mass_equiv, swap_table=swap_table, modified=modified
+    )
+    observed = pc.specific_total(
+        owners_real,
+        pc.relation_hits(automaton_real, real_seqs, variant_index=variant_index_real, patterns=bag_patterns),
+    )
     logger.info(f"Observed individual-specific (ind, peptide) pairs: {observed}")
 
-    _G["cand_pairs"] = cand_pairs
+    _G["cand_rows"] = cand_rows
     _G["real_seqs"] = real_seqs
     _G["owners_real"] = owners_real
     _G["automaton_real"] = automaton_real
     _G["mass_equiv"] = mass_equiv
     _G["swap_table"] = swap_table
     _G["variant_index_real"] = variant_index_real
+    _G["bag_patterns"] = bag_patterns
     if "repertoire" in kinds:
         _G["pool_arrays"] = [
             (arr := np.frombuffer(seq.encode("ascii"), dtype=np.uint8).copy(), np.flatnonzero(arr != SEP))

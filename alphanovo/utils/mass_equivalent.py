@@ -21,6 +21,14 @@ AA_MASS: dict[str, float] = {
 }
 MASS_TOL = 0.02
 CAM_MODIFICATION = "Carbamidomethyl@C"
+CAM_TOKEN = f"[{CAM_MODIFICATION}]"
+
+# Ceiling on one peptide's search strings. The swap layer substitutes one position at a time, so it
+# grows with length; the modified layer takes a product over carbamidomethyl sites, so it grows
+# exponentially in them. Without a cap a pathological sequence is absorbed into the index and
+# surfaces as an OOM kill, which names no peptide. Set far above the fan-out real predictions
+# produce, so it bounds the failure rather than the measurement.
+VARIANT_FAN_OUT_MAX = 4096
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:
@@ -174,11 +182,56 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
     return {"".join(parts) for parts in product(*alternatives)}
 
 
+def carbamidomethyl_modified_map(
+    peptides: Iterable[str],
+    modified: Iterable[str],
+) -> dict[str, set[str]]:
+    """Pair each peptide with the modified strings that carry a carbamidomethyl site.
+
+    Only carbamidomethyl sites are collected, because that is the one modification whose nominal
+    mass equals a residue's -- it spells the same mass as glycine, so a reference entry reading
+    ``CG`` explains an observation the unmodified sequence does not. Restricting the map here keeps
+    every caller's mass-equivalent layer identical to the one the FASTA extension applied, instead
+    of each stage choosing its own set of modifications.
+
+    The two iterables are positional: ``modified[i]`` is the modified spelling of ``peptides[i]``,
+    which is the shape a prediction table is read in.
+
+    Parameters
+    ----------
+    peptides : Iterable[str]
+        Unmodified peptide sequences.
+    modified : Iterable[str]
+        Modified spelling of the peptide at the same position.
+
+    Returns
+    -------
+    dict[str, set[str]]
+        Peptide to its carbamidomethyl-bearing modified strings, ready for
+        :func:`build_variant_index`'s ``modified`` argument.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import carbamidomethyl_modified_map
+    >>> carbamidomethyl_modified_map(
+    ...     ["PEPTC", "PEPTIDE"],
+    ...     ["PEPT[Carbamidomethyl@C]", "PEPT[Oxidation@M]IDE"],
+    ... )
+    {'PEPTC': {'PEPT[Carbamidomethyl@C]'}}
+    """
+    pairs: dict[str, set[str]] = defaultdict(set)
+    for peptide, spelling in zip(peptides, modified, strict=False):
+        if peptide and CAM_TOKEN in spelling:
+            pairs[peptide].add(spelling)
+    return dict(pairs)
+
+
 def build_variant_index(
     peptides: Iterable[str],
     swap_table: dict[str, tuple[str, ...]] | None = None,
     *,
     normalize: Callable[[str], str] = normalize_peptide_sequence,
+    modified: dict[str, set[str]] | None = None,
 ) -> dict[str, set[str]]:
     """Map every searchable string to the peptides it can explain.
 
@@ -203,6 +256,12 @@ def build_variant_index(
         Pre-built swap table. Built automatically if ``None``.
     normalize : Callable[[str], str]
         Canonicalizer applied to generated variants.
+    modified : dict[str, set[str]] | None
+        Peptide to the modified prediction strings carrying a carbamidomethyl site. Supplying it
+        adds the carbamidomethyl-to-CG/GC spellings, which is the layer that makes this index the
+        same relation the FASTA extension used to decide a peptide was novel. Omitting it searches
+        the swap layer alone, which is a narrower relation and will call some peptides unexplained
+        that the extension considered explained.
 
     Returns
     -------
@@ -217,15 +276,31 @@ def build_variant_index(
     ['PEPTN']
     >>> index["PEPTN"]
     {'PEPTN'}
+    >>> with_cam = build_variant_index(
+    ...     ["PEPTC"],
+    ...     modified={"PEPTC": {"PEPT[Carbamidomethyl@C]"}},
+    ... )
+    >>> sorted(with_cam["PEPTCG"])
+    ['PEPTC']
     """
     if swap_table is None:
         swap_table = build_swap_table()
 
+    # Materialized because the modified layer reads each peptide again: a generator would be
+    # exhausted by the swap pass and silently contribute nothing.
+    queries = list(peptides)
     index: dict[str, set[str]] = {}
-    for peptide in peptides:
+    for peptide in queries:
+        assert peptide, "an empty peptide has no searchable string"
+        variants = generate_variants(peptide, swap_table)
+        for string in () if modified is None else modified.get(peptide, ()):
+            variants |= generate_modified_mass_equivalent_variants(string)
+        if len(variants) > VARIANT_FAN_OUT_MAX:
+            raise ValueError(f"{peptide} expands to {len(variants):,} strings, over the {VARIANT_FAN_OUT_MAX:,} cap")
         index.setdefault(peptide, set()).add(peptide)
-        for variant in generate_variants(peptide, swap_table):
+        for variant in variants:
             index.setdefault(normalize(variant), set()).add(peptide)
+    assert index or not queries, "queries were supplied but no search string was indexed"
     return index
 
 

@@ -226,18 +226,24 @@ def pseudo_reverse(peptide: str) -> str:
 def read_identifications(search_dir: Path, q_max: float = Q_VALUE_MAX) -> pd.DataFrame:
     """Return accepted precursor rows labelled with donor, preparation and peptide.
 
-    Only the consolidated ``report.parquet`` is read, as in
+    The consolidated ``report.parquet`` is preferred, as in
     :func:`experiments.plasma.personal_origins.read_identifications`: DIA-NN 2.3 writes auxiliary
     parquets beside it -- a PTM-site table among them, which carries no ``Stripped.Sequence`` --
     so reading every parquet in the directory fails on the schema of a file that is not a
-    precursor report. A directory without the consolidated report is a search that did not
-    finish, so it fails here instead of being reconstructed from per-acquisition files.
+    precursor report. Per-acquisition parquets are read only when no consolidated report exists.
     """
     consolidated = search_dir / "report.parquet"
-    if not consolidated.is_file():
-        raise FileNotFoundError(f"no consolidated DIA report at {consolidated}")
     columns = ["Run", "Stripped.Sequence", "Precursor.Charge", "Q.Value", "PEP"]
-    table = pd.read_parquet(consolidated, columns=columns)
+    if consolidated.is_file():
+        frames = [pd.read_parquet(consolidated, columns=columns)]
+    else:
+        frames = [
+            pd.read_parquet(path, columns=columns)
+            for path in sorted(search_dir.glob("*.raw.parquet"))
+            if RUN_PATTERN.search(path.name) is not None
+        ]
+    assert frames, f"no precursor report under {search_dir}"
+    table = pd.concat(frames, ignore_index=True)
     table = table.loc[table["Q.Value"] <= q_max].copy()
     labels = table["Run"].str.extract(RUN_PATTERN)
     table["donor"] = labels["donor"]

@@ -16,6 +16,12 @@ Pipeline
 
 AlphaNovo score is a log-prob style confidence; higher is better. The unfiltered
 table is persisted so thresholds can be applied downstream.
+
+Both tables carry the prediction's modified spelling (``peptide_mod``) and its anchor-bag
+pattern (``sequence_with_bags``) beside the sequence, because the matching relation the
+later stages apply asks about all three: the sequence, the carbamidomethyl sites and the
+unresolved region. Neither can be recovered from a peptide string, so dropping them here
+silently narrows every stage that matches peptides to a reference.
 """
 
 from __future__ import annotations
@@ -32,6 +38,21 @@ app = typer.Typer(add_completion=False)
 
 IND_RE = re.compile(r"_Ind(?P<ind>\d+)_", re.IGNORECASE)
 SCORE_CUTOFFS = (-1.0, -0.5, 0.0, 0.5, 0.9)
+MIN_PEP_LEN = 6
+# Columns read off every prediction CSV. ``sequence_with_bags`` is the pattern whose unresolved
+# region the anchor-bag layer searches for, and ``peptide_prediction_detokenized`` carries the
+# carbamidomethyl sites the mass-equivalent layer expands; both are properties of the prediction
+# that cannot be recovered from the sequence, so the matching stages can only ask the narrower
+# relation without them.
+PREDICTION_COLS = (
+    "prec_charge",
+    "prec_mz",
+    "score",
+    "spec_idx",
+    "peptide_prediction_detokenized",
+    "peptide_prediction_detokenized_unmodified",
+    "sequence_with_bags",
+)
 
 
 def parse_individual(fname: str) -> int:
@@ -54,19 +75,22 @@ def load_one(path: Path) -> pd.DataFrame:
     -------
     pd.DataFrame
         Spectrum-level predictions for one individual with peptides of length
-        >= 6 retained.
+        >= 6 retained, carrying the modified spelling and the anchor-bag pattern the
+        matching relation needs.
+
+    Raises
+    ------
+    ValueError
+        If the file lacks a prediction column. A missing column is an export that predates the
+        matching relation, not a prediction without a pattern, so it fails here naming the file
+        instead of narrowing the relation of every stage downstream.
     """
-    df = pd.read_csv(
-        path,
-        usecols=[
-            "prec_charge",
-            "prec_mz",
-            "score",
-            "spec_idx",
-            "peptide_prediction_detokenized",
-            "peptide_prediction_detokenized_unmodified",
-        ],
-    )
+    header = pd.read_csv(path, nrows=0).columns
+    missing = [column for column in PREDICTION_COLS if column not in header]
+    if missing:
+        raise ValueError(f"{path} lacks prediction column(s) {missing}; re-export it with them")
+
+    df = pd.read_csv(path, usecols=list(PREDICTION_COLS))
     df = df.rename(
         columns={
             "peptide_prediction_detokenized": "peptide_mod",
@@ -76,8 +100,10 @@ def load_one(path: Path) -> pd.DataFrame:
     df["individual"] = parse_individual(path.name)
     df["source_file"] = path.name
     df = df.dropna(subset=["peptide"])
-    df = df[df["peptide"].str.len() >= 6]
+    df = df[df["peptide"].str.len() >= MIN_PEP_LEN]
     df["pep_len"] = df["peptide"].str.len()
+    assert not df.empty, f"{path} holds no prediction of at least {MIN_PEP_LEN} residues"
+    assert df["sequence_with_bags"].notna().any(), f"{path} holds no anchor-bag pattern at all"
     return df
 
 

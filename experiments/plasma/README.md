@@ -32,10 +32,24 @@ MATCHING=exact sbatch experiments/plasma/run_personal_origins.sbatch  # exact co
 
 `run_personal_origins.sbatch` defaults to mass equivalence, the canonical relation for every
 number in this experiment; `MATCHING=exact` runs the control. Either way the relation is
-recorded in `personal_origins_summary.json`, so a rerun states which question it answered. Under mass
-equivalence each accepted peptide also searches for every string one mass-equivalent
-substitution away, which turns roughly 49,000 peptides into 1.5 million search strings
-scanned against the reference proteome, the 18 repertoire FASTAs and the variant proteomes.
+recorded in `personal_origins_summary.json`, so a rerun states which question it answered.
+
+Under mass equivalence the relation is the one `alphanovo.cli.extend_fasta` applies when it decides
+which predictions the search FASTA receives, asked in the same precedence: an exact substring hit,
+then an anchor-bag hit for a prediction whose sequence carries an unresolved region, then a
+mass-equivalent hit by swap table and by the carbamidomethyl-to-CG/GC spellings. Any narrower
+relation downstream reports peptides as unexplained that the extension had already explained, which
+is why the stages share `fasta_match.py` rather than each expanding queries their own way.
+
+Expansion stays on the query side, so the databases are untouched and one scan serves the reference
+proteome, the 18 repertoire FASTAs and the variant proteomes; the cost is that each peptide becomes
+many search strings, bounded per peptide by `mass_equivalent.VARIANT_FAN_OUT_MAX` so a pathological
+sequence is named rather than absorbed into an index that exhausts memory.
+
+The bag and carbamidomethyl layers need the prediction that produced each peptide, which a DIA
+report does not carry: it names a stripped sequence only. `--predictions-dir` supplies them and is
+required. It must be the predictions this cohort's search FASTA was built from, or the relation
+stops matching the one that admitted these peptides.
 
 ## The unexplained pool
 
@@ -326,13 +340,19 @@ and deeper repertoire sampling still lowers the donor-specific count (280 at 1M 
 composition-preserving null is what the gate really buys: requiring independent DIA evidence
 takes the estimated false-discovery fraction from 30.9% to 24.0%.
 
-## Mass-equivalent BCR matching
+## The matching relation in the BCR arm
 
-`bcr/pipeline_core.py`'s `build_search_index(peptides_il, *, mass_equiv, swap_table=None)` mirrors
-`personal_origins.py`'s own query-side expansion: under `mass_equiv=True` it expands each query
-peptide into every mass-equivalent single-substitution variant
-(`alphanovo.utils.mass_equivalent.build_variant_index`) before building the Aho-Corasick
-automaton, and `membership()` translates a matched variant back to the peptide(s) it explains.
+`bcr/pipeline_core.py`'s `build_search_index(peptides_il, *, mass_equiv, modified, swap_table=None)`
+mirrors `personal_origins.py`'s own query-side expansion: under `mass_equiv=True` it expands each
+query peptide into its mass-equivalent single-substitution variants and, through `modified`, into the
+carbamidomethyl-to-CG/GC spellings (`alphanovo.utils.mass_equivalent.build_variant_index`) before
+building the Aho-Corasick automaton, and `membership()` translates a matched variant back to the
+peptide(s) it explains. The anchor-bag layer cannot ride that scan, because a bag is a pattern rather
+than a string, so it is searched per pool by `relation_hits`; searching it per pool is what keeps a
+witness in one individual's repertoire evidence about that individual only.
+
+`sequence_with_bags` and the modified spelling both come from the prediction CSVs and are carried
+through `01_aggregate_alphanovo.py`, because neither is recoverable from the sequence afterwards.
 `05_match_peptides_to_bcr.py`, `12_depth_rarefaction.py`, `13_matching_null.py` and the WGS
 variant-recovery stage all take the same `--mass-equiv/--exact` flag, defaulting to `--mass-equiv`;
 stage 05's second pass (`collect_records`, which locates the V/J/CDR3 record behind each

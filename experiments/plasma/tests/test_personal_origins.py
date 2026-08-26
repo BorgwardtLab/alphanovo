@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from fasta_match import QuerySet
 from personal_origins import (
     Variant,
     assign_origins,
@@ -68,8 +69,9 @@ def test_a_variant_is_only_recovered_when_the_peptide_spans_it() -> None:
     position = protein.index("S", protein.index("QGS")) + 1
     proteomes = {"Ind1": [Variant("Q9UK55", "SERPINA10", "T161S", position, protein)]}
 
-    automaton, hit_index = build_search_index([spanning, downstream], mass_equiv=False)
-    carriers = variant_carriers(proteomes, automaton, hit_index)
+    automaton, hit_index = build_search_index([spanning, downstream], modified={}, mass_equiv=False)
+    queries = QuerySet(peptides={spanning, downstream}, bags={}, modified={})
+    carriers = variant_carriers(proteomes, automaton, hit_index, queries, use_bags=False)
 
     assert carriers[spanning] == {"Ind1"}
     assert downstream not in carriers
@@ -80,8 +82,8 @@ def test_exact_matching_misses_a_database_entry_that_spells_the_same_mass_differ
     peptide = "AAANAAA"
     protein = "KAAAGGAAAR"
 
-    exact_automaton, exact_index = build_search_index([peptide], mass_equiv=False)
-    equiv_automaton, equiv_index = build_search_index([peptide], mass_equiv=True)
+    exact_automaton, exact_index = build_search_index([peptide], modified={}, mass_equiv=False)
+    equiv_automaton, equiv_index = build_search_index([peptide], modified={}, mass_equiv=True)
     exact_hits = {p for _, hit in exact_automaton.iter(protein) for p in exact_index[hit]}
     equiv_hits = {p for _, hit in equiv_automaton.iter(protein) for p in equiv_index[hit]}
 
@@ -96,8 +98,9 @@ def test_a_mass_equivalent_span_is_measured_on_the_matched_string() -> None:
     protein = "KAAAGGAAAR"
     proteomes = {"Ind1": [Variant("Q9UK55", "SERPINA10", "A2G", 2, protein)]}
 
-    automaton, hit_index = build_search_index([peptide], mass_equiv=True)
-    carriers = variant_carriers(proteomes, automaton, hit_index)
+    automaton, hit_index = build_search_index([peptide], modified={}, mass_equiv=True)
+    queries = QuerySet(peptides={peptide}, bags={}, modified={})
+    carriers = variant_carriers(proteomes, automaton, hit_index, queries, use_bags=False)
 
     assert carriers[peptide] == {"Ind1"}
 

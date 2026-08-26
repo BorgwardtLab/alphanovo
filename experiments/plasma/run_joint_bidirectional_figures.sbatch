@@ -36,6 +36,10 @@ FIGURE_DATA=/fs/pool/pool-mann-borgwardt/alphanovo/figure_data
 REFERENCE_FASTA=/fs/pool/pool-mann-projects/Kathrin/Projects/09_Alphanovo/20260302_Lab_cohort/03_DIANN_output/20230606_Human_SwissProt_Isoforms_FASTA.fasta
 IG_MANIFEST=$FIGURE_DATA/peptide_prism/plasma_ig_fasta/ig_fasta_manifest.tsv
 WGS_FASTA_DIR=/fs/pool/pool-mann-borgwardt/alphanovo/wgs/fasta
+# The origin assignment reads these to recover each peptide's unresolved region and its
+# carbamidomethyl spelling, which the DIA report does not carry. They must be the predictions this
+# cohort's search FASTA was built from, or the relation stops matching the one that admitted them.
+PREDICTIONS=${PREDICTIONS:-/fs/pool/pool-mann-borgwardt/alphanovo/kaleidoscope/predictions_joint_bidirectional_epoch08/plasma}
 UNKNOWN_DB=runs/plasma/unknown
 PANEL_DIR=runs/plasma/panels_jbd
 LADDER_DIR=$PANEL_DIR/unknown/mass_equiv
@@ -65,6 +69,7 @@ if [ ! -e "$COHORT/personal_origins/peptide_origins.tsv" ]; then
         --reference-fasta "$REFERENCE_FASTA" \
         --ig-manifest "$IG_MANIFEST" \
         --wgs-fasta-dir "$WGS_FASTA_DIR" \
+        --predictions-dir "$PREDICTIONS" \
         --out-dir "$COHORT/personal_origins" \
         --mass-equiv
 fi

@@ -1,15 +1,24 @@
 """Match candidate non-canonical peptides against per-individual BCR repertoires.
 
-Candidate peptides (non-canonical, score >= cutoff, length >= min) are Aho-Corasick
-scanned (I=L) against every individual's productive ``sequence_alignment_aa`` pool.
-A peptide is *individual-specific* when it is in its owner's pool and in no other.
+Candidate peptides (non-canonical, score >= cutoff, length >= min) are matched (I=L) against
+every individual's productive ``sequence_alignment_aa`` pool. A peptide is
+*individual-specific* when its owner's pool explains it and no other pool does.
+
+Under ``--mass-equiv`` the relation is the one the search FASTA was built with, so a peptide
+counted as explained here is explained the same way in every other panel: the peptide's own
+spelling, a record filling its unresolved region (anchor-bag pattern), an equal-mass
+substitution, and a carbamidomethylated cysteine spelled ``CG``/``GC``. The first, third and
+fourth layers are query-side string expansions and ride one Aho-Corasick scan per pool; the
+anchor-bag layer is a pattern, not a string, so it is searched per pool separately. ``--exact``
+drops every expansion and asks for literal identity as a comparison.
 
 Two passes (memory-bounded at full depth):
 
-1. A membership pass records only *which individuals'* pools contain each peptide
+1. A membership pass records only *which individuals'* pools explain each peptide
    (sets, no per-record rows) -> self-hit / cross / individual-specific counts.
-2. For the individual-specific peptides only, a second scan of the owner pool
-   collects the matched records (with V/J/CDR3 metadata) for BLAST + region steps.
+2. For the individual-specific peptides only, a second pass over the owner pool
+   collects the matched records (with V/J/CDR3 metadata) for BLAST + region steps,
+   reusing the membership pass's search index and stamping the layer onto each row.
 
 Pools come from :mod:`pipeline_core` (mmap artifact if built, else built in memory).
 
@@ -30,6 +39,7 @@ import json
 from pathlib import Path
 from typing import Annotated
 
+import ahocorasick
 import numpy as np
 import pandas as pd
 import pipeline_core as pc
@@ -47,6 +57,11 @@ from plasma_bcr_data import (
 from alphanovo.utils.mass_equivalent import build_swap_table
 
 MATCHING_MARKER = "\n## BCR-seq matching results"
+# Which layer of the relation explained a record: the peptide's own spelling, an equal-mass
+# substitution of it (swap or carbamidomethyl), or a repertoire record filling its unresolved
+# region. Stamped onto every match row so a reader can report the evidence rather than assume
+# the strongest one.
+MATCH_LAYERS = ("exact", "mass_equivalent", "anchor_bag")
 
 app = typer.Typer(add_completion=False)
 
@@ -55,10 +70,15 @@ def append_matching_report(
     repertoire_meta: list[dict], sumdf: pd.DataFrame, spec: pd.DataFrame, *, mass_equiv: bool
 ) -> None:
     """Append (or refresh) the BCR-seq matching section of REPORT.md (I/L-collapsed counts)."""
+    assert not sumdf.empty, "no per-individual matching rollup to report"
+    assert "match_layer" in spec.columns, "match rows carry no evidence layer to report"
+    layers = spec["match_layer"].value_counts()
     md = [
         "\n## BCR-seq matching results\n",
         f"Matching relation: **{'mass_equivalent' if mass_equiv else 'exact'}** substring matching (I/L-collapsed; "
-        "see `matching_relation.json` in this stage's output directory).\n",
+        "see `matching_relation.json` in this stage's output directory). The mass-equivalent relation is the one "
+        "the search FASTA was built with: the peptide's own spelling, a repertoire record filling its unresolved "
+        "region (anchor-bag), an equal-mass substitution, and a carbamidomethylated cysteine spelled `CG`/`GC`.\n",
         "18 BCR-seq libraries (S1-S18) <-> individuals Ind1-Ind18.\n",
         "\n### Repertoire summary (productive Ig records per individual)\n",
         "| Ind | productive | unique V | loci breakdown |\n|---:|---:|---:|---|\n",
@@ -78,6 +98,11 @@ def append_matching_report(
         f"- Individual-specific non-canonical peptides with BCR-seq support: **{spec['peptide_il'].nunique()}** "
         f"unique (I/L-collapsed); {len(spec)} (individual, peptide) observations\n"
     )
+    md.append(
+        "- Evidence layer of the matched records: "
+        + ", ".join(f"{layer} {int(count)}" for layer, count in layers.items())
+        + "\n"
+    )
     md.append("- 'individual-specific' means absent from the 17 other sequenced repertoires, not the population.\n")
 
     rep_path = RESULTS_DIR / "REPORT.md"
@@ -87,46 +112,100 @@ def append_matching_report(
     rep_path.write_text(text + "".join(md), encoding="utf-8")
 
 
+def match_row(ind: int, peptide: str, peptide_il: str, spelling: str, layer: str, record: pd.Series) -> dict:
+    """One ``peptide_matches.tsv`` row: the record that explained a peptide, and how.
+
+    ``spelling`` is what the repertoire actually held -- the peptide itself under the exact layer,
+    an equal-mass variant under the mass-equivalent layer, and the bag pattern the record filled
+    under the anchor-bag layer, where no single substring stands for the match.
+    """
+    assert layer in MATCH_LAYERS, f"{layer} is not one of the relation's layers {MATCH_LAYERS}"
+    assert spelling, "a match whose spelling is empty explains nothing"
+    return {
+        "individual": ind,
+        "peptide": peptide,
+        "peptide_il": peptide_il,
+        "matched_spelling": spelling,
+        "match_layer": layer,
+        "sequence_id": record["sequence_id"],
+        "locus": record["locus"],
+        "v_call": record["v_call"],
+        "j_call": record["j_call"],
+        "cdr3_aa": record["cdr3_aa"],
+    }
+
+
 def collect_records(
     pool: pc.Pool,
     specific_il: set[str],
     orig_by_il: dict[str, set[str]],
     ind: int,
     *,
-    mass_equiv: bool = False,
-    swap_table: list[tuple[str, str]] | None = None,
+    automaton: ahocorasick.Automaton,
+    variant_index: dict[str, set[str]],
+    patterns: dict[str, set[str]],
 ) -> list[dict]:
-    """Scan the owner pool for the individual-specific peptides and map hits to records.
+    """Map every individual-specific peptide back to the owner records that explain it.
 
-    Under ``mass_equiv``, a peptide can be individual-specific through a mass-equivalent
-    variant rather than its own literal spelling (the membership pass found it that way),
-    so the automaton searches the same expanded variant set via :func:`pc.build_search_index`
-    -- every individual-specific peptide gets a record, not just the ones present verbatim.
-    ``matched_spelling`` records the actual string the repertoire contained, which can differ
-    from ``peptide_il`` under mass equivalence.
+    The membership pass already found these peptides, possibly through an equal-mass variant or
+    through a record filling the unresolved region rather than through the literal spelling, so
+    this pass has to ask the same relation or an individual-specific peptide ends up with no
+    record. It reuses the automaton and variant index the membership pass built instead of
+    rebuilding a narrower one per individual, and restricts the anchor-bag patterns to the
+    peptides that survived specificity.
+
+    Parameters
+    ----------
+    pool : pc.Pool
+        The owner's pool.
+    specific_il : set[str]
+        The owner's individual-specific peptides.
+    orig_by_il : dict[str, set[str]]
+        Peptide_il to the original spellings the owner's candidates carried.
+    ind : int
+        The owning individual.
+    automaton : ahocorasick.Automaton
+        Automaton over every search string, from :func:`pc.build_search_index`.
+    variant_index : dict[str, set[str]]
+        Search string to peptides, from :func:`pc.build_search_index`.
+    patterns : dict[str, set[str]]
+        Pattern to peptides, from :func:`pc.bag_patterns`; empty under exact matching.
+
+    Returns
+    -------
+    list[dict]
+        One row per (peptide, record, witness), each naming the layer that explained it.
     """
     if not specific_il:
         return []
+    assert specific_il <= orig_by_il.keys(), "an individual-specific peptide carries no original spelling"
+    assert ind > 0, "individuals are numbered from 1"
+
     meta = pool.load_meta()
-    automaton, variant_index = pc.build_search_index(specific_il, mass_equiv=mass_equiv, swap_table=swap_table)
     rows: list[dict] = []
     for end_idx, (matched_il, plen) in automaton.iter(pool.il_seq):
+        explained = variant_index[matched_il]
+        if explained.isdisjoint(specific_il):
+            continue
         j = int(np.searchsorted(pool.starts, end_idx - plen + 1, side="right") - 1)
         rec = meta.iloc[j]
-        for pep_il in variant_index[matched_il]:
-            for orig in orig_by_il.get(pep_il, {pep_il}):
-                rows.append(
-                    {
-                        "individual": ind,
-                        "peptide": orig,
-                        "peptide_il": pep_il,
-                        "matched_spelling": matched_il,
-                        "sequence_id": rec["sequence_id"],
-                        "locus": rec["locus"],
-                        "v_call": rec["v_call"],
-                        "j_call": rec["j_call"],
-                        "cdr3_aa": rec["cdr3_aa"],
-                    }
+        for pep_il in explained:
+            if pep_il not in specific_il:
+                continue
+            layer = "exact" if matched_il == pep_il else "mass_equivalent"
+            rows.extend(match_row(ind, orig, pep_il, matched_il, layer, rec) for orig in sorted(orig_by_il[pep_il]))
+
+    owned_patterns = {
+        pattern: peptides & specific_il
+        for pattern, peptides in patterns.items()
+        if not peptides.isdisjoint(specific_il)
+    }
+    if owned_patterns:
+        for pep_il, witnesses in pc.bag_hits(owned_patterns, pc.record_reference(pool)).items():
+            for pattern, entry in sorted(witnesses):
+                rec = meta.iloc[int(entry)]
+                rows.extend(
+                    match_row(ind, orig, pep_il, pattern, "anchor_bag", rec) for orig in sorted(orig_by_il[pep_il])
                 )
     return rows
 
@@ -180,16 +259,35 @@ def main(
     pd.DataFrame(repertoire_meta).to_csv(out_dir / "repertoire_summary.tsv", sep="\t", index=False)
 
     swap_table = build_swap_table() if mass_equiv else None
+    patterns: dict[str, set[str]] = {}
+    modified: dict[str, set[str]] | None = None
     if mass_equiv:
-        automaton, variant_index = pc.build_search_index(owners.keys(), mass_equiv=True, swap_table=swap_table)
-        hits = pc.membership(
-            automaton, [pools[ind].il_seq for ind in range(1, N_INDIVIDUALS + 1)], variant_index=variant_index
+        bags, modified = pc.query_side_inputs(cand)
+        patterns, unsearchable = pc.bag_patterns(bags)
+        logger.info(
+            f"Query side inputs: {len(bags):,} peptides carry an anchor-bag pattern "
+            f"({len(patterns):,} distinct searchable patterns; {len(unsearchable):,} peptides have no anchor long "
+            f"enough to search) | {len(modified):,} carry a carbamidomethyl site"
         )
-    else:
-        automaton = pc.build_automaton(owners.keys())
-        hits = pc.membership(automaton, [pools[ind].il_seq for ind in range(1, N_INDIVIDUALS + 1)])
+    automaton, variant_index = pc.build_search_index(
+        owners.keys(), mass_equiv=mass_equiv, swap_table=swap_table, modified=modified
+    )
+    hits = pc.relation_hits(
+        automaton,
+        [pools[ind].il_seq for ind in range(1, N_INDIVIDUALS + 1)],
+        list(range(1, N_INDIVIDUALS + 1)),
+        variant_index=variant_index,
+        patterns=patterns,
+    )
     (out_dir / "matching_relation.json").write_text(
-        json.dumps({"matching": "mass_equivalent" if mass_equiv else "exact"}, indent=2) + "\n"
+        json.dumps(
+            {
+                "matching": "mass_equivalent" if mass_equiv else "exact",
+                "layers": list(MATCH_LAYERS) if mass_equiv else ["exact"],
+            },
+            indent=2,
+        )
+        + "\n"
     )
 
     summ_rows = []
@@ -211,7 +309,7 @@ def main(
         )
         for p_il in cross_il:
             n_other = len(hits[p_il] - {ind})
-            for orig in orig_by_ind_il[ind].get(p_il, {p_il}):
+            for orig in orig_by_ind_il[ind][p_il]:
                 cross_rows.append({"peptide_owner": ind, "peptide": orig, "n_other_individuals_with_hit": n_other})
     sumdf = pd.DataFrame(summ_rows).sort_values("individual")
     sumdf.to_csv(out_dir / "peptide_match_summary.tsv", sep="\t", index=False)
@@ -221,7 +319,15 @@ def main(
     own_rows = []
     for ind, spec_il in specific_by_ind.items():
         own_rows.extend(
-            collect_records(pools[ind], spec_il, orig_by_ind_il[ind], ind, mass_equiv=mass_equiv, swap_table=swap_table)
+            collect_records(
+                pools[ind],
+                spec_il,
+                orig_by_ind_il[ind],
+                ind,
+                automaton=automaton,
+                variant_index=variant_index,
+                patterns=patterns,
+            )
         )
     own_df = pd.DataFrame(own_rows).drop_duplicates(["individual", "peptide", "sequence_id"])
     own_df.to_csv(out_dir / "peptide_matches.tsv", sep="\t", index=False)
