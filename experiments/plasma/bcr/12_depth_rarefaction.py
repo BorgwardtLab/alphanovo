@@ -35,7 +35,6 @@ import pipeline_core as pc
 import typer
 from loguru import logger
 from plasma_bcr_data import (
-    DEFAULT_MIN_LEN,
     DEFAULT_SCORE_CUTOFF,
     FIGURES_DIR,
     N_INDIVIDUALS,
@@ -51,7 +50,6 @@ DEFAULT_DEPTHS = "2000,5000,10000,20000,34000,50000,100000,200000,500000,1000000
 @app.command()
 def main(
     score_cutoff: float = typer.Option(DEFAULT_SCORE_CUTOFF, "--score-cutoff", help="Candidate score cutoff"),
-    min_len: int = typer.Option(DEFAULT_MIN_LEN, "--min-len", help="Minimum candidate peptide length"),
     depths: str = typer.Option(DEFAULT_DEPTHS, "--depths", help="Comma-separated record-count depths to rarefy to"),
     out_dir: Path = typer.Option(RESULTS_DIR / "12_depth_rarefaction", "--out-dir", help="Output directory"),
     dia_confirmed_root: Path = typer.Option(
@@ -73,7 +71,7 @@ def main(
     FIGURES_DIR.mkdir(parents=True, exist_ok=True)
     depth_grid = sorted({int(d) for d in depths.split(",") if d.strip()})
 
-    cand = load_candidates(score_cutoff, min_len, dia_confirmed_root)
+    cand = load_candidates(score_cutoff, dia_confirmed_root)
     owners: dict[str, set[int]] = defaultdict(set)
     for ind, p_il in zip(cand["individual"], cand["peptide_il"]):
         owners[p_il].add(int(ind))

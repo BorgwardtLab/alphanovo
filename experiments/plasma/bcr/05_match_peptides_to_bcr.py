@@ -47,7 +47,6 @@ import typer
 from loguru import logger
 from plasma_bcr_data import (
     BCR_MATCH_DIR,
-    DEFAULT_MIN_LEN,
     DEFAULT_SCORE_CUTOFF,
     N_INDIVIDUALS,
     RESULTS_DIR,
@@ -213,7 +212,6 @@ def collect_records(
 @app.command()
 def main(
     score_cutoff: float = typer.Option(DEFAULT_SCORE_CUTOFF, "--score-cutoff", help="Candidate score cutoff"),
-    min_len: int = typer.Option(DEFAULT_MIN_LEN, "--min-len", help="Minimum candidate peptide length"),
     out_dir: Path = typer.Option(BCR_MATCH_DIR, "--out-dir", help="Output directory for match tables"),
     dia_confirmed_root: Path = typer.Option(
         None,
@@ -232,7 +230,7 @@ def main(
     """Find self and cross-individual BCR matches and the individual-specific set."""
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    cand = load_candidates(score_cutoff, min_len, dia_confirmed_root)
+    cand = load_candidates(score_cutoff, dia_confirmed_root)
     logger.info(f"Candidate (ind, peptide) rows: {len(cand):,} | unique peptides: {cand['peptide'].nunique():,}")
 
     owners: dict[str, set[int]] = {}

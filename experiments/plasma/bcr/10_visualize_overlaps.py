@@ -25,12 +25,13 @@ import typer
 import upsetplot
 from loguru import logger
 from plasma_bcr_data import (
-    DEFAULT_MIN_LEN,
     DEFAULT_SCORE_CUTOFF,
     FIGURES_DIR,
+    MIN_RESOLVED_LENGTH,
     N_INDIVIDUALS,
     RESULTS_DIR,
     load_classified,
+    resolved_lengths,
 )
 
 app = typer.Typer(add_completion=False)
@@ -51,10 +52,11 @@ CAT_COLOR = {
 }
 
 
-def build_category_dict(results_dir: Path, score_cutoff: float, min_len: int) -> dict[str, dict[int, set[str]]]:
+def build_category_dict(results_dir: Path, score_cutoff: float) -> dict[str, dict[int, set[str]]]:
     """Return ``category -> {individual -> set of peptides}`` for each category."""
     df = load_classified()
-    df = df[(df["score"] >= score_cutoff) & (df["pep_len"] >= min_len)]
+    resolved = resolved_lengths(df["peptide"], df["sequence_with_bags"])
+    df = df[(df["score"] >= score_cutoff) & (resolved >= MIN_RESOLVED_LENGTH)]
     out: dict[str, dict[int, set[str]]] = {}
     for cat, _ in CATEGORIES:
         if cat == "validated_bcr_v":
@@ -161,11 +163,10 @@ def main(
     results_dir: Path = typer.Option(RESULTS_DIR, "--results-dir", help="Results directory"),
     figures_dir: Path = typer.Option(FIGURES_DIR, "--figures-dir", help="Output figures directory"),
     score_cutoff: float = typer.Option(DEFAULT_SCORE_CUTOFF, "--score-cutoff", help="Score cutoff"),
-    min_len: int = typer.Option(DEFAULT_MIN_LEN, "--min-len", help="Minimum peptide length"),
 ) -> None:
     """Render the cross-individual overlap figures and overlap_summary.tsv."""
     figures_dir.mkdir(parents=True, exist_ok=True)
-    cat_sets = build_category_dict(results_dir, score_cutoff, min_len)
+    cat_sets = build_category_dict(results_dir, score_cutoff)
     for cat, _ in CATEGORIES:
         sizes = [len(cat_sets[cat][i]) for i in range(1, N_INDIVIDUALS + 1)]
         total_unique = len({p for s in cat_sets[cat].values() for p in s})

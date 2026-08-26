@@ -91,7 +91,6 @@ def main(
     ),
     out_dir: Path = typer.Option(BLAST_DIR, "--out-dir", help="Output directory for BLAST results"),
     crap_db: Path = typer.Option(CRAP_BLAST_DB, "--crap-db", help="cRAP contaminants BLAST db"),
-    min_len: int = typer.Option(9, "--min-len", help="Minimum peptide length to BLAST"),
     threads: int = typer.Option(8, "--threads", help="blastp threads"),
     blastp: str = typer.Option("blastp", "--blastp", help="blastp binary"),
     force: bool = typer.Option(False, "--force", help="Recompute even if cached hits exist"),
@@ -101,10 +100,11 @@ def main(
         raise FileNotFoundError(f"Missing {input_path}. Run 05_match_peptides_to_bcr.py first.")
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    # Stage 05 already applied the analysis-wide resolved-residue floor, so the only reduction
+    # here is the I/L collapse: two spellings of one physical peptide are one BLAST query.
     df = pd.read_csv(input_path, sep="\t")
-    df = df[df["peptide"].str.len() >= min_len].copy()
     peps = df.drop_duplicates("peptide_il").reset_index(drop=True)
-    logger.info(f"After length>={min_len} and I/L dedup: {len(peps)} peptides")
+    logger.info(f"After I/L dedup: {len(peps)} peptides")
 
     query_fa = out_dir / "query_peptides.fasta"
     query_fa.write_text("".join(f">{p}\n{p}\n" for p in peps["peptide"]))

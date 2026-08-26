@@ -54,8 +54,7 @@ from typing import Annotated
 import ahocorasick
 import pandas as pd
 import typer
-from fasta_match import QuerySet, bag_entries, queries_for
-from ig_permutation_null import build_automaton, read_repertoire_fasta
+from fasta_match import MIN_RESOLVED_LENGTH, QuerySet, bag_entries, queries_for
 from loguru import logger
 
 from alphanovo.utils.mass_equivalent import build_variant_index
@@ -171,6 +170,31 @@ def read_protein_fasta(path: Path) -> list[str]:
         sequences.append("".join(current))
     assert sequences, f"no sequences in {path}"
     return [sequence.translate(IL) for sequence in sequences]
+
+
+def build_automaton(search_strings: list[str]) -> ahocorasick.Automaton:
+    """Return an Aho-Corasick automaton over the strings to scan every database for.
+
+    Scanning the databases for the peptides, rather than the peptides for the databases, is what
+    makes one pass per database enough: the automaton is built once and each database costs one
+    linear scan of its text.
+
+    Parameters
+    ----------
+    search_strings : list[str]
+        Every string a peptide searches for, expansions included.
+
+    Returns
+    -------
+    ahocorasick.Automaton
+        Automaton reporting each string it finds.
+    """
+    assert search_strings, "an automaton over no string would find nothing"
+    automaton = ahocorasick.Automaton()
+    for search_string in search_strings:
+        automaton.add_word(search_string, search_string)
+    automaton.make_automaton()
+    return automaton
 
 
 def read_personal_proteome(path: Path) -> list[Variant]:
@@ -463,7 +487,7 @@ def ig_presence_by_donor(
     assert manifest["donor"].is_unique, f"a donor is listed more than once in {ig_manifest}"
     presence: dict[str, set[str]] = {}
     for row in manifest.itertuples():
-        text = read_repertoire_fasta(Path(row.ig_fasta)).packed.tobytes().decode("ascii")
+        text = SEPARATOR.join(read_protein_fasta(Path(row.ig_fasta)))
         present = {peptide for _, hit in automaton.iter(text) for peptide in hit_index[hit]}
         if use_bags:
             unexplained = queries.restricted_to(queries.peptides - present)
@@ -561,10 +585,20 @@ def run_cmd(  # noqa: PLR0913
 ) -> None:
     """Split accepted identifications into shared and donor-private origins."""
     identifications = read_identifications(search_dir, q_max)
-    peptides = sorted(set(identifications["peptide"]))
+    accepted = sorted(set(identifications["peptide"]))
     donors = sorted(set(identifications["donor"]), key=lambda d: int(d.removeprefix("Ind")))
-    logger.info("{} accepted peptides across {} donors", len(peptides), len(donors))
-    queries = queries_for(set(peptides), predictions_dir, min_score)
+    logger.info("{} accepted peptides across {} donors", len(accepted), len(donors))
+    # The floor is applied once, here, on the accepted set: every table this command writes and
+    # every panel that reads one then describes the same peptides.
+    queries = queries_for(set(accepted), predictions_dir, min_score)
+    peptides = sorted(queries.peptides)
+    identifications = identifications.loc[identifications["peptide"].isin(queries.peptides)]
+    logger.info(
+        "{} peptides resolve at least {} residues; {} are dropped below the floor",
+        len(peptides),
+        MIN_RESOLVED_LENGTH,
+        len(accepted) - len(peptides),
+    )
     automaton, hit_index = build_search_index(peptides, modified=queries.modified, mass_equiv=mass_equiv)
 
     canonical = reference_presence(reference_fasta, automaton, hit_index, queries, use_bags=mass_equiv)
@@ -611,13 +645,15 @@ def run_cmd(  # noqa: PLR0913
         "predictions_dir": str(predictions_dir),
         "q_max": q_max,
         "min_score": min_score,
+        "min_resolved_length": MIN_RESOLVED_LENGTH,
         "matching": "mass_equivalent" if mass_equiv else "exact",
         "layers": list(MATCHING_LAYERS) if mass_equiv else [MATCHING_LAYERS[0]],
         "queried_bag_patterns": len(queries.bags),
         "queried_carbamidomethyl": len(queries.modified),
         "search_strings": len(hit_index),
         "donors": len(donors),
-        "accepted_peptides": len(peptides),
+        "accepted_peptides": len(accepted),
+        "analysed_peptides": len(peptides),
         "origins": {origin: int((origins["origin"] == origin).sum()) for origin in ORIGINS},
         "private": {
             origin: int(((origins["origin"] == origin) & (origins["sharing"] == "private")).sum())

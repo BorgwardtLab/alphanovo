@@ -108,16 +108,15 @@ def _row_counts(row_donor: str, column_donor: str, queries: dict, repertoire: di
 
 
 @app.command()
-def column(  # noqa: PLR0913 - one option per input path and threshold; a bundle would hide them
+def column(
     donor_index: int = typer.Option(..., min=1, max=N_DONORS, help="One-based repertoire donor to search."),
     predictions_dir: Path = typer.Option(DEFAULT_PREDICTIONS_DIR, help="Directory of per-donor prediction CSVs."),
     pool_dir: Path = typer.Option(DEFAULT_POOL_DIR, help="Full-depth repertoire pool artifacts."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Destination for the per-column table."),
     min_score: float = typer.Option(SCORE_CUTOFF, help="Prediction score floor."),
-    min_length: int = typer.Option(MIN_LENGTH, min=1, help="Peptide length floor."),
 ) -> None:
     """Search every donor's private peptides against one donor's repertoire."""
-    queries = private_queries(load_donor_queries(predictions_dir, min_score, min_length))
+    queries = private_queries(load_donor_queries(predictions_dir, min_score))
     if set(queries) != set(DONORS):
         raise ValueError(f"{predictions_dir} does not hold one prediction file per cohort donor")
     repertoire = repertoire_text(pool_dir, donor_index)

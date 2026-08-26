@@ -49,7 +49,6 @@ from bcr import il
 from loguru import logger
 from plasma_bcr_data import (
     DEFAULT_DIA_CONFIRMED_ROOT,
-    DEFAULT_MATCH_MIN_LEN,
     DEFAULT_SCORE_CUTOFF,
     RESULTS_DIR,
     load_candidates,
@@ -286,7 +285,6 @@ def write_donor_mapping_stats(out_dir: Path) -> dict[str, float | int | str]:
 def recover(
     out_dir: Path = typer.Option(RESULTS_DIR / "21_wgs_variants", "--out-dir", help="Output directory"),
     score_cutoff: float = typer.Option(DEFAULT_SCORE_CUTOFF, "--score-cutoff", help="De novo confidence cutoff"),
-    min_len: int = typer.Option(DEFAULT_MATCH_MIN_LEN, "--min-len", help="Minimum de novo peptide length"),
     dia_confirmed_root: Path = typer.Option(
         DEFAULT_DIA_CONFIRMED_ROOT,
         "--dia-confirmed-root",
@@ -313,8 +311,8 @@ def recover(
     )
     pools = {s: build_variant_pool(by_sample[s]) for s in wgs}
 
-    ungated = load_candidates(score_cutoff, min_len)
-    gated = load_candidates(score_cutoff, min_len, dia_confirmed_root)
+    ungated = load_candidates(score_cutoff)
+    gated = load_candidates(score_cutoff, dia_confirmed_root)
     logger.info(
         f"candidates: {len(ungated):,} (donor, peptide) rows ungated -> {len(gated):,} confirmed at 1% DIA FDR "
         f"({len(gated) / len(ungated):.1%}) from {dia_confirmed_root}"

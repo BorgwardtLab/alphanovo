@@ -38,7 +38,6 @@ P = config["params"]
 RESULTS_SUFFIX = "_mass_equiv" if MASS_EQUIV else ""
 MATCH_FLAG = "--mass-equiv" if MASS_EQUIV else "--exact"
 DIA_GATE = "--dia-confirmed-root " + DIA_CONFIRMED_ROOT
-NULL_DIR = "13_matching_null_len" + str(P["match_min_len"])
 
 # Per-variant results dir (wildcard form for rule input/output) and the shared,
 # pre-existing pool artifacts (declared as inputs so a missing pool fails loudly).
@@ -51,7 +50,6 @@ PANELS = [
     "panel_C_region",
     "panel_D_individual_common_circle",
     "panel_E_retained_by_donor",
-    "supp_null",
     "supp_rarefaction",
     "supp_upset_bcr_supported",
 ]
@@ -152,7 +150,7 @@ rule report:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/03_per_individual_report.py "
         "--results-dir {params.rd} "
-        "--score-cutoff " + str(P["score_cutoff"]) + " --min-len " + str(P["min_len"])
+        "--score-cutoff " + str(P["score_cutoff"])
 
 
 # Steps 05-08 form a linear sub-DAG; group them so the SLURM executor submits them as
@@ -177,8 +175,7 @@ rule match:
     shell:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/05_match_peptides_to_bcr.py "
-        "--score-cutoff " + str(P["score_cutoff"]) + " --min-len " + str(P["min_len"]) + " "
-        + DIA_GATE + " " + MATCH_FLAG
+        "--score-cutoff " + str(P["score_cutoff"]) + " " + DIA_GATE + " " + MATCH_FLAG
 
 
 rule blast:
@@ -198,7 +195,7 @@ rule blast:
     shell:
         "cd " + REPO_ROOT + " && {params.env} PATH=" + PIXI_BIN + ":$PATH "
         "uv run python experiments/plasma/bcr/06_local_blast.py "
-        "--threads {resources.cpus_per_task} --min-len " + str(P["blast_min_len"])
+        "--threads {resources.cpus_per_task}"
 
 
 rule final_report:
@@ -257,32 +254,26 @@ rule rarefaction:
     shell:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/12_depth_rarefaction.py --depths '" + P["depths"] + "' "
-        "--min-len " + str(P["match_min_len"]) + " " + DIA_GATE + " " + MATCH_FLAG
+        + DIA_GATE + " " + MATCH_FLAG
 
 
-rule nulls:
+rule supplement:
     input:
-        RD + "/peptides_classified.parquet",
-        POOLS,
+        RD + "/12_depth_rarefaction/rarefaction_by_depth.tsv",
+        RD + "/05_bcr_matches/peptide_matches.tsv",
     output:
-        RD + "/" + NULL_DIR + "/null_summary.tsv",
+        RD + "/figures/supp_rarefaction.png",
+        RD + "/figures/supp_upset_bcr_supported.png",
     params:
         env=env_of,
         rd=rd_of,
     resources:
-        cpus_per_task=32,
-        # 400 draws on 32 workers took just over four hours on this candidate set, so the old
-        # 240-minute wall killed the job at 80% of the draws. This is the 8 h envelope
-        # `run_dia_confirmed.sbatch` documents for the same stage. Do not swap the worker count
-        # for `$(nproc)` as that launcher does: under the SLURM executor the wrapper's cgroup
-        # reports one CPU, and the run drops to a single worker.
-        runtime=480,
+        cpus_per_task=2,
+        runtime=30,
     shell:
         "cd " + REPO_ROOT + " && {params.env} "
-        "uv run python experiments/plasma/bcr/13_matching_null.py "
-        "--n-shuffles " + str(P["n_shuffles"]) + " --workers {resources.cpus_per_task} "
-        "--min-len " + str(P["match_min_len"]) + " " + DIA_GATE + " " + MATCH_FLAG + " "
-        "--out-dir {params.rd}/" + NULL_DIR
+        "uv run python experiments/plasma/bcr/15_supplement.py "
+        "--results-dir {params.rd} --figures-dir {params.rd}/figures --rarefaction-results-dir {params.rd}"
 
 
 rule main_figure:
@@ -310,25 +301,3 @@ rule main_figure:
         "cd " + REPO_ROOT + " && {params.env} "
         "uv run python experiments/plasma/bcr/14_main_figure.py "
         "--results-dir {params.rd} --figures-dir {params.rd}/figures"
-
-
-rule supplement:
-    input:
-        RD + "/" + NULL_DIR + "/null_summary.tsv",
-        RD + "/12_depth_rarefaction/rarefaction_by_depth.tsv",
-        RD + "/05_bcr_matches/peptide_matches.tsv",
-    output:
-        RD + "/figures/supp_null.png",
-        RD + "/figures/supp_rarefaction.png",
-        RD + "/figures/supp_upset_bcr_supported.png",
-    params:
-        env=env_of,
-        rd=rd_of,
-    resources:
-        cpus_per_task=2,
-        runtime=30,
-    shell:
-        "cd " + REPO_ROOT + " && {params.env} "
-        "uv run python experiments/plasma/bcr/15_supplement.py "
-        "--results-dir {params.rd} --figures-dir {params.rd}/figures --rarefaction-results-dir {params.rd} "
-        "--match-min-len " + str(P["match_min_len"])

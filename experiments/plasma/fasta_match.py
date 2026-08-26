@@ -17,6 +17,7 @@ only. Those callers keep their own positional scan and use this relation for the
 """
 
 import re
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -29,11 +30,80 @@ from alphanovo.cli.extend_fasta import (
     _find_mass_equivalent_matches,
     _perform_anchor_bag_search,
 )
-from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern
+from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern, parse_pattern
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 DONOR_PATTERN = re.compile(r"_(Ind\d+)_")
+
+# A bag stands for residues the spectrum did not order, so they carry mass and nothing else: they
+# cannot seed a match and they cannot say which protein the peptide came from. Nine resolved
+# residues is the floor every plasma stage applies, so a peptide whose prediction resolved fewer
+# leaves the analysis rather than entering it with a weaker claim than its neighbours. Nine, not
+# eight: `ig_promiscuity_null.py` measures how often a scrambled peptide of the same length and
+# composition still lands in some donor's repertoire, and that promiscuity rate is what sets the
+# floor.
+MIN_RESOLVED_LENGTH = 9
+
+
+def resolved_length(peptide: str, bag: str | None) -> int:
+    """Return how many of a peptide's residues its prediction resolved.
+
+    Parameters
+    ----------
+    peptide : str
+        The peptide as the search reports it, every residue spelled out.
+    bag : str | None
+        Its ``sequence_with_bags`` pattern, or ``None`` when the prediction resolved the whole
+        sequence and there is nothing bracketed to discount.
+
+    Returns
+    -------
+    int
+        Residues outside every bag: the anchor part of the pattern, or the whole peptide when the
+        prediction carries no pattern.
+
+    Example
+    -------
+    >>> from experiments.plasma.fasta_match import resolved_length
+    >>> resolved_length("PEPTIDEKR", None)
+    9
+    >>> resolved_length("PEPTIDEKR", "PEPT[IDE]KR")
+    6
+    """
+    assert peptide, "a peptide with no residues has no resolved length"
+    if not bag or "[" not in bag:
+        return len(peptide)
+    resolved = sum(len(element) for element in parse_pattern(bag) if isinstance(element, str))
+    assert resolved <= len(bag), "a pattern cannot resolve more residues than it spells"
+    return resolved
+
+
+def long_enough(
+    peptides: Iterable[str],
+    bags: Mapping[str, str],
+    min_resolved: int = MIN_RESOLVED_LENGTH,
+) -> set[str]:
+    """Keep the peptides whose prediction resolved at least ``min_resolved`` residues.
+
+    Parameters
+    ----------
+    peptides : Iterable[str]
+        Candidate peptides.
+    bags : Mapping[str, str]
+        Peptide to its bag pattern. A peptide absent from it is fully resolved.
+    min_resolved : int
+        Resolved-residue floor, defaulting to the analysis floor.
+
+    Returns
+    -------
+    set[str]
+        The peptides that clear the floor.
+    """
+    assert min_resolved > 0, "a floor of zero residues admits a peptide with no sequence evidence"
+    kept = {peptide for peptide in peptides if resolved_length(peptide, bags.get(peptide)) >= min_resolved}
+    assert kept <= set(peptides), "the floor selects from the queried peptides, it cannot invent one"
+    return kept
 
 
 @dataclass(frozen=True)
@@ -117,7 +187,7 @@ def match(queries: QuerySet, reference: dict[str, str]) -> MatchResult:
     return MatchResult(exact=exact, bags=by_bags, mass_equiv=by_mass, unsearchable=unsearchable)
 
 
-def load_queries(prediction_csv: Path, min_score: float, min_length: int) -> QuerySet:
+def load_queries(prediction_csv: Path, min_score: float) -> QuerySet:
     """Read one prediction CSV the way the FASTA extension reads it.
 
     Parameters
@@ -126,23 +196,19 @@ def load_queries(prediction_csv: Path, min_score: float, min_length: int) -> Que
         A ``*_predictions.csv`` written by ``scripts/inference.py``.
     min_score : float
         Prediction score floor.
-    min_length : int
-        Peptide length floor.
 
     Returns
     -------
     QuerySet
-        Peptides above both floors, with their bag patterns and modified strings.
+        Peptides above the score floor that resolved at least :data:`MIN_RESOLVED_LENGTH`
+        residues, with their bag patterns and modified strings.
     """
     data = _aggregate_predictions([prediction_csv], min_score, FilterOptions(use_anchor_bags=True, mass_equiv=True))
-    return QuerySet(
-        peptides={peptide for peptide in data.peptides if len(peptide) >= min_length},
-        bags=_build_peptide_bag_map(data.peptides, data.bags),
-        modified=data.peptide_to_modified,
-    )
+    bags = _build_peptide_bag_map(data.peptides, data.bags)
+    return QuerySet(peptides=long_enough(data.peptides, bags), bags=bags, modified=data.peptide_to_modified)
 
 
-def load_donor_queries(predictions_dir: Path, min_score: float, min_length: int) -> dict[str, QuerySet]:
+def load_donor_queries(predictions_dir: Path, min_score: float) -> dict[str, QuerySet]:
     """Read one prediction CSV per donor, keyed by the donor its filename names.
 
     Parameters
@@ -151,8 +217,6 @@ def load_donor_queries(predictions_dir: Path, min_score: float, min_length: int)
         Directory holding one ``*_predictions.csv`` per donor.
     min_score : float
         Prediction score floor.
-    min_length : int
-        Peptide length floor.
 
     Returns
     -------
@@ -172,7 +236,7 @@ def load_donor_queries(predictions_dir: Path, min_score: float, min_length: int)
         donor = match_donor.group(1)
         if donor in queries:
             raise ValueError(f"{donor} has more than one prediction file in {predictions_dir}")
-        queries[donor] = load_queries(path, min_score, min_length)
+        queries[donor] = load_queries(path, min_score)
     if not queries:
         raise ValueError(f"no prediction files in {predictions_dir}")
     logger.info("loaded {} donors from {}", len(queries), predictions_dir)
@@ -216,7 +280,12 @@ def private_queries(queries: dict[str, QuerySet]) -> dict[str, QuerySet]:
     return private
 
 
-def queries_for(peptides: set[str], predictions_dir: Path, min_score: float) -> QuerySet:
+def queries_for(
+    peptides: set[str],
+    predictions_dir: Path,
+    min_score: float,
+    min_resolved: int = MIN_RESOLVED_LENGTH,
+) -> QuerySet:
     """Recover the bag and modified side inputs for peptides a search already identified.
 
     A DIA report names a stripped sequence and nothing else, so a stage reading one cannot see the
@@ -233,11 +302,15 @@ def queries_for(peptides: set[str], predictions_dir: Path, min_score: float) -> 
         Directory of the ``*_predictions.csv`` files the search FASTA was built from.
     min_score : float
         Prediction score floor, matching the floor the FASTA extension ran at.
+    min_resolved : int
+        Resolved-residue floor. Defaults to the analysis floor; the promiscuity null lowers it
+        because the curve the floor is chosen from has to include the lengths the floor excludes.
 
     Returns
     -------
     QuerySet
-        ``peptides`` unchanged, carrying whatever bags and modified strings the predictions hold.
+        The queried peptides that resolved at least ``min_resolved`` residues, carrying whatever
+        bags and modified strings the predictions hold for them.
 
     Raises
     ------
@@ -262,14 +335,25 @@ def queries_for(peptides: set[str], predictions_dir: Path, min_score: float) -> 
         peptide: bag for peptide, bag in _build_peptide_bag_map(data.peptides, data.bags).items() if peptide in peptides
     }
     modified = {peptide: strings for peptide, strings in data.peptide_to_modified.items() if peptide in peptides}
+    kept = long_enough(peptides, bags, min_resolved=min_resolved)
     logger.info(
-        "{:,} of {:,} queried peptides are predicted here; {:,} carry a bag, {:,} a carbamidomethyl site",
+        "{:,} of {:,} queried peptides are predicted here; {:,} carry a bag, {:,} a carbamidomethyl site; "
+        "{:,} resolve at least {} residues and {:,} are dropped below that floor",
         len(shared),
         len(peptides),
         len(bags),
         len(modified),
+        len(kept),
+        min_resolved,
+        len(peptides) - len(kept),
     )
-    return QuerySet(peptides=set(peptides), bags=bags, modified=modified)
+    if not kept:
+        raise ValueError(f"no queried peptide resolves {min_resolved} residues")
+    return QuerySet(
+        peptides=kept,
+        bags={peptide: bag for peptide, bag in bags.items() if peptide in kept},
+        modified={peptide: strings for peptide, strings in modified.items() if peptide in kept},
+    )
 
 
 def bag_entries(queries: QuerySet, reference: dict[str, str]) -> dict[str, set[str]]:

@@ -8,8 +8,8 @@
 # proteome, the 18 repertoire FASTAs (1.08 GB) and the per-donor variant proteomes.
 #
 # Usage:
-#   sbatch experiments/peptide_prism/run_personal_origins.sbatch                 # mass-equivalent
-#   MATCHING=exact sbatch experiments/peptide_prism/run_personal_origins.sbatch  # exact control
+#   sbatch experiments/plasma/run_personal_origins.sbatch                 # mass-equivalent
+#   MATCHING=exact sbatch experiments/plasma/run_personal_origins.sbatch  # exact control
 #SBATCH --job-name=plasma-personal-origins
 #SBATCH --partition=p.hpcl94c
 #SBATCH --cpus-per-task=4

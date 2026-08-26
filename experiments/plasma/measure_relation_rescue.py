@@ -86,7 +86,6 @@ def run(  # noqa: PLR0913
     ig_manifest: Annotated[Path, typer.Option(help="TSV of donor to repertoire FASTA.")],
     out_tsv: Annotated[Path, typer.Option(help="Destination for the per-donor table.")],
     min_score: Annotated[float, typer.Option(help="Prediction score floor.")] = 0.9,
-    min_length: Annotated[int, typer.Option(help="Peptide length floor.")] = 7,
 ) -> None:
     """Write per-donor CDS and IG rescue counts for both models, layer by layer."""
     configure_logging()
@@ -94,7 +93,7 @@ def run(  # noqa: PLR0913
     logger.info("reference: {:,} entries", len(reference))
 
     models = {"old": old_predictions, "new": new_predictions}
-    queries = {label: load_donor_queries(path, min_score, min_length) for label, path in models.items()}
+    queries = {label: load_donor_queries(path, min_score) for label, path in models.items()}
     for label, per_donor in queries.items():
         assert len(per_donor) == DONORS_EXPECTED, f"{label} has {len(per_donor)} donors, expected {DONORS_EXPECTED}"
 

@@ -21,6 +21,8 @@ from pathlib import Path
 import pandas as pd
 from bcr import il
 
+from alphanovo.utils.anchor_bag_matcher import parse_pattern
+
 SOURCE_DIR = Path(os.environ.get("PLASMA_BCR_SOURCE", "/fs/pool/pool-mann-projects/Johannes/Plasma_BCR"))
 ALPHANOVO_DIR = SOURCE_DIR / "alphanovo"
 # IgBLAST AIRR output. Defaults to the collaborator's 50k-read subsample under the
@@ -57,7 +59,6 @@ GERMLINE_DIR = OUTPUT_DIR / "igblast_germline"
 
 N_INDIVIDUALS = 18
 DEFAULT_SCORE_CUTOFF = 0.9
-DEFAULT_MIN_LEN = 7
 # The finalized DIA cohort whose 1%-FDR identifications gate the candidate population, with
 # mass-equivalent matching, so every artifact of the panel describes one population.
 # Same root as panels/plasma_panel_data.DEFAULT_DATA_ROOT: the flat bcr scripts cannot import
@@ -65,10 +66,12 @@ DEFAULT_MIN_LEN = 7
 DEFAULT_DIA_CONFIRMED_ROOT = Path(
     "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv"
 )
-# Matching floor for the null/rarefaction stages (12/13). The composition-preserving
-# repertoire null degenerates on shorter peptides (empirical FDR ~0.80 at 7 AA, 0.68 at
-# 8 AA, ~0.31 at 9 AA), so donor-specific counts below 9 AA are not quotable.
-DEFAULT_MATCH_MIN_LEN = 9
+# One floor for every stage, on the residues the prediction resolved rather than on the peptide's
+# length: a bag stands for residues the spectrum did not order, so they cannot say which antibody
+# the peptide came from. Kept as a literal beside the root above for the same reason -- the flat
+# bcr scripts cannot import the plasma package that defines it -- and it must move with
+# `fasta_match.MIN_RESOLVED_LENGTH`.
+MIN_RESOLVED_LENGTH = 9
 
 # Shared, versioned local BLAST databases (see download_nr_blastdb.sbatch and the
 # human/cRAP build). Invalidation BLAST runs against human + cRAP contaminants; a
@@ -167,16 +170,50 @@ def load_dia_confirmed(root: Path) -> set[tuple[int, str]]:
     }
 
 
+def resolved_lengths(peptides: pd.Series, bags: pd.Series) -> pd.Series:
+    """Return how many residues each prediction resolved.
+
+    Parameters
+    ----------
+    peptides : pandas.Series
+        Peptide sequences.
+    bags : pandas.Series
+        Their ``sequence_with_bags`` patterns. A parquet round-trip can spell a resolved
+        prediction's absent pattern as the string ``"nan"``, which the FASTA extension reads as no
+        pattern and so does this.
+
+    Returns
+    -------
+    pandas.Series
+        Residues outside every bag, indexed like the inputs.
+    """
+    assert len(peptides) == len(bags), "every peptide needs its own pattern column entry"
+    patterns = bags.astype(str)
+    return pd.Series(
+        [
+            len(peptide)
+            if pattern in {"", "nan", "None"} or "[" not in pattern
+            else sum(len(element) for element in parse_pattern(pattern) if isinstance(element, str))
+            for peptide, pattern in zip(peptides, patterns, strict=True)
+        ],
+        index=peptides.index,
+        dtype=int,
+    )
+
+
 def load_candidates(
     score_cutoff: float = DEFAULT_SCORE_CUTOFF,
-    min_len: int = DEFAULT_MIN_LEN,
     dia_confirmed_root: Path | None = None,
 ) -> pd.DataFrame:
     """Return non-reference candidate (individual, peptide) rows for the matching steps.
 
-    Every downstream step - owner matching, depth rarefaction, both nulls, the IMGT
-    partition and WGS recovery - must start from one population, or their counts are not
-    comparable and the nulls stop bounding the observed statistic.
+    Every downstream step - owner matching, depth rarefaction, the IMGT partition and WGS
+    recovery - must start from one population, or their counts are not comparable.
+
+    A candidate has to resolve at least :data:`MIN_RESOLVED_LENGTH` residues. A peptide whose
+    prediction left more of itself in a bag is not a shorter claim about an antibody, it is a
+    claim the spectrum never supported, so it leaves the analysis here rather than at any later
+    stage.
 
     Passing ``dia_confirmed_root`` restricts candidates to the peptides a paired DIA run
     independently identified at 1% FDR in the same donor. That trades depth for evidence:
@@ -184,10 +221,11 @@ def load_candidates(
     claim is then about peptides two acquisitions agree on.
     """
     candidates = load_classified()
+    resolved = resolved_lengths(candidates["peptide"], candidates["sequence_with_bags"])
     candidates = candidates[
         (candidates["score"] >= score_cutoff)
         & (candidates["category"] == "non_canonical")
-        & (candidates["pep_len"] >= min_len)
+        & (resolved >= MIN_RESOLVED_LENGTH)
     ].copy()
     candidates["peptide_il"] = candidates["peptide"].map(il)
 
