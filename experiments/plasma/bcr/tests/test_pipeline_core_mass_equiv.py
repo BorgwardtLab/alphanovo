@@ -1,17 +1,9 @@
-"""The matching relation in the shared BCR matching core (:mod:`pipeline_core`).
-
-``13_matching_null`` starts with a digit, so its decoy-pattern redraw is loaded via
-``importlib`` rather than a normal ``import`` statement.
-"""
-
-import importlib
+"""The matching relation in the shared BCR matching core (:mod:`pipeline_core`)."""
 
 import numpy as np
 import pandas as pd
 import pipeline_core as pc
 import pytest
-
-null13 = importlib.import_module("13_matching_null")
 
 CAM_SPELLING = "MY[Carbamidomethyl@C]ADEFHK"
 
@@ -154,13 +146,3 @@ def test_record_reference_maps_every_pool_record_to_its_own_entry() -> None:
     )
 
     assert pc.record_reference(pool) == {"0": "AAPEPTNAA", "1": "BBPEPTGGBB"}
-
-
-def test_a_redrawn_decoy_pattern_keeps_the_structure_and_the_residues() -> None:
-    """The decoy null has to ask the bag layer an equally hard question, not the real one."""
-    redrawn = null13.shuffle_pattern("MASTER[KDE]F", np.random.default_rng(0))
-
-    assert sorted(redrawn.replace("[", "").replace("]", "")) == sorted("MASTERKDEF")
-    assert redrawn.index("[") == 6
-    assert redrawn.index("]") == 10
-    assert pc.bag_patterns({"decoy": {redrawn}})[0] != {}

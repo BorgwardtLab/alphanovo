@@ -9,17 +9,14 @@ from experiments.plasma.panels.plasma_literature_panels import (
     CONFIRMATION_FIELDS,
     DONORS,
     N_COVERAGE_POINTS,
-    NULL_TYPES,
     ORIGIN_STRATA,
     ORIGIN_STRATUM_BY_SOURCE,
     PREPARATIONS,
     _confirmation_curve,
     _draw_confirmation_curve,
-    _draw_null_models,
     _draw_origin_rarefaction,
     _draw_preparation_complementarity,
     _load_confirmation_candidates,
-    _load_null_models,
     _origin_rarefaction,
     _preparation_complementarity,
 )
@@ -85,46 +82,6 @@ def _origin_inputs() -> tuple[dict[tuple[str, str], frozenset[str]], pd.DataFram
             )
             sample_sets[(donor, preparation)] = frozenset(peptides)
     return sample_sets, origins
-
-
-@pytest.fixture
-def null_results(tmp_path: Path) -> Path:
-    null_dir = tmp_path / "13_matching_null_len9"
-    null_dir.mkdir()
-    pd.DataFrame(
-        [
-            {"null_type": null_type, "draw": draw, "count": count}
-            for null_type, counts in (("decoy", (0, 1, 0, 1)), ("repertoire", (2, 3, 4, 3)))
-            for draw, count in enumerate(counts)
-        ]
-    ).to_csv(null_dir / "null_draws.tsv", sep="\t", index=False)
-    pd.DataFrame(
-        [
-            {
-                "null_type": "decoy",
-                "n_shuffles": 4,
-                "observed": 10,
-                "null_mean": 0.5,
-                "empirical_fdr": 0.05,
-                "null_sd": 0.58,
-                "null_min": 0,
-                "null_max": 1,
-                "p_value": 0.2,
-            },
-            {
-                "null_type": "repertoire",
-                "n_shuffles": 4,
-                "observed": 10,
-                "null_mean": 3.0,
-                "empirical_fdr": 0.3,
-                "null_sd": 0.82,
-                "null_min": 2,
-                "null_max": 4,
-                "p_value": 0.2,
-            },
-        ]
-    ).to_csv(null_dir / "null_summary.tsv", sep="\t", index=False)
-    return tmp_path
 
 
 def test_confirmation_loader_keeps_only_appended_candidates(tmp_path: Path) -> None:
@@ -220,55 +177,20 @@ def test_preparation_complementarity_partitions_each_donor_origin_union() -> Non
     assert table[fraction_columns].to_numpy() == pytest.approx(1 / 3)
 
 
-def test_null_loader_preserves_both_full_candidate_controls(null_results: Path) -> None:
-    draws, summary = _load_null_models(null_results)
-
-    assert tuple(summary["null_type"]) == NULL_TYPES
-    assert draws.groupby("null_type", observed=False).size().tolist() == [4, 4]
-    assert summary.set_index("null_type").loc["repertoire", "empirical_fdr"] == pytest.approx(0.3)
-
-
-def test_null_loader_rejects_duplicate_draw_ids(null_results: Path) -> None:
-    path = null_results / "13_matching_null_len9" / "null_draws.tsv"
-    draws = pd.read_csv(path, sep="\t")
-    draws.loc[(draws["null_type"] == "decoy") & (draws["draw"] == 3), "draw"] = 2
-    draws.to_csv(path, sep="\t", index=False)
-
-    with pytest.raises(ValueError, match="draws 0 through 3 once"):
-        _load_null_models(null_results)
-
-
-@pytest.mark.parametrize("field", ["null_mean", "null_sd", "empirical_fdr", "p_value"])
-def test_null_loader_rejects_summary_values_not_supported_by_draws(null_results: Path, field: str) -> None:
-    path = null_results / "13_matching_null_len9" / "null_summary.tsv"
-    summary = pd.read_csv(path, sep="\t")
-    summary.loc[summary["null_type"] == "decoy", field] = 99
-    summary.to_csv(path, sep="\t", index=False)
-
-    with pytest.raises(ValueError, match=f"{field} does not match"):
-        _load_null_models(null_results)
-
-
-def test_literature_panels_expose_their_measurement_scales(null_results: Path) -> None:
+def test_literature_panels_expose_their_measurement_scales() -> None:
     confirmation = _confirmation_curve(_confirmation_rows(), n_bootstraps=20, seed=7)
     sample_sets, origins = _origin_inputs()
     rarefaction = _origin_rarefaction(sample_sets, origins, n_permutations=20, seed=7)
     complementarity = _preparation_complementarity(sample_sets, origins)
-    null_draws, null_summary = _load_null_models(null_results)
     figures = [
         _draw_confirmation_curve(confirmation),
         _draw_origin_rarefaction(rarefaction),
         _draw_preparation_complementarity(complementarity),
-        _draw_null_models(null_draws, null_summary),
     ]
     try:
         assert figures[0].axes[0].get_xlim() == pytest.approx((0, 100))
         assert figures[1].axes[0].get_yscale() == "log"
         assert figures[2].axes[0].get_ylim()[1] == pytest.approx(110)
-        assert [tick.get_text() for tick in figures[3].axes[0].get_yticklabels()] == [
-            "Peptide scramble",
-            "Repertoire scramble",
-        ]
     finally:
         for figure in figures:
             plt.close(figure)

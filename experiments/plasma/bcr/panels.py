@@ -23,11 +23,11 @@ import pandas as pd
 from bcr import il, locate_peptide, region_labels, region_spans
 from loguru import logger
 from plasma_bcr_data import (
-    DEFAULT_MATCH_MIN_LEN,
-    DEFAULT_MIN_LEN,
     DEFAULT_SCORE_CUTOFF,
+    MIN_RESOLVED_LENGTH,
     RESULTS_DIR,
     load_airr,
+    resolved_lengths,
 )
 
 TEXT = "#3f3f3f"
@@ -180,7 +180,7 @@ def load_alphanovo_flow(results_dir: Path = RESULTS_DIR) -> FlowDiagram:
     candidate_mask = (
         (pairs["score"] >= DEFAULT_SCORE_CUTOFF)
         & (pairs["category"] == "non_canonical")
-        & (pairs["pep_len"] >= DEFAULT_MIN_LEN)
+        & (resolved_lengths(pairs["peptide"], pairs["sequence_with_bags"]) >= MIN_RESOLVED_LENGTH)
     )
     candidates = int(candidate_mask.sum())
     lower_confidence = noncanonical - candidates
@@ -442,30 +442,6 @@ def load_bcr_supported_memberships(results_dir: Path = RESULTS_DIR) -> dict[str,
     patterns = patterns.sort_values(["size", "degree"], ascending=[False, False]).reset_index(drop=True)
     set_sizes = matches.groupby("individual")["peptide_il"].nunique().reindex(range(1, 19), fill_value=0).astype(int)
     return {"patterns": patterns, "set_sizes": set_sizes}
-
-
-def load_null(
-    results_dir: Path = RESULTS_DIR, match_min_len: int = DEFAULT_MATCH_MIN_LEN
-) -> tuple[dict[str, list[int]], pd.DataFrame]:
-    """Load null draws and the summary table written by ``13_matching_null.py``.
-
-    Parameters
-    ----------
-    results_dir : Path
-        Results tree holding the stage-13 output directory.
-    match_min_len : int
-        Peptide-length floor the nulls were run at; selects ``13_matching_null_len<n>``.
-
-    Returns
-    -------
-    tuple[dict[str, list[int]], pd.DataFrame]
-        Per-null-type draw counts and the summary table.
-    """
-    null_dir = results_dir / f"13_matching_null_len{match_min_len}"
-    nd = pd.read_csv(null_dir / "null_draws.tsv", sep="\t")
-    summ = pd.read_csv(null_dir / "null_summary.tsv", sep="\t")
-    draws = {k: g["count"].tolist() for k, g in nd.groupby("null_type")}
-    return draws, summ
 
 
 def load_rarefaction(results_dir: Path = RESULTS_DIR) -> pd.DataFrame:
@@ -1655,123 +1631,6 @@ def draw_gallery(ax: mpl.axes.Axes, gallery: list[Alignment]) -> None:
             ha="left",
             color="#666",
         )
-
-
-def draw_null(ax: mpl.axes.Axes, draws: dict[str, list[int]], summ: pd.DataFrame) -> None:
-    """Permutation null tests as effect-size and p-value evidence (supplement S1)."""
-
-    labels = {"decoy": "shuffled peptide", "repertoire": "shuffled repertoire"}
-    kinds = [k for k in ("decoy", "repertoire") if k in draws]
-    y_pos = np.arange(len(kinds))[::-1]
-    rows = []
-    max_obs = 1
-    max_null = 0.0
-    for y, kind in zip(y_pos, kinds):
-        row = summ[summ["null_type"] == kind].iloc[0]
-        obs = int(row["observed"])
-        vals = np.asarray(sorted(draws[kind]), dtype=float)
-        rows.append((y, kind, row, obs, vals))
-        max_obs = max(max_obs, obs)
-        max_null = max(max_null, float(vals.max()) if vals.size else 0.0)
-
-    if not rows:
-        ax.text(0.5, 0.5, "No null draws", ha="center", va="center", transform=ax.transAxes, color=MUTED_TEXT)
-        ax.axis("off")
-        return
-
-    left_limit = max(10.0, float(np.ceil((max_null + 2.0) / 5.0) * 5.0))
-    use_break = max_obs > left_limit * 1.6
-    break_gap = max(3.0, left_limit * 0.12)
-    right_span = max(6.0, left_limit * 0.22)
-    right_start = left_limit + break_gap
-
-    def xform(values: np.ndarray | list[float]) -> np.ndarray:
-        arr = np.asarray(values, dtype=float)
-        if not use_break:
-            return arr
-        scale = right_span / max(max_obs - left_limit, 1.0)
-        right_values = right_start + np.maximum(arr - left_limit, 0.0) * scale
-        return np.where(arr <= left_limit, arr, right_values)
-
-    for y, _kind, row, obs, vals in rows:
-        xs = xform(vals)
-        jitter = np.linspace(-0.10, 0.10, len(vals)) if len(vals) > 1 else np.array([0.0])
-        ax.scatter(
-            xs, y + jitter, s=18, color=PUBLIC, alpha=0.72, edgecolor="white", linewidth=0.25, label="null draws"
-        )
-        q1, med, q3 = np.percentile(vals, [25, 50, 75])
-        ax.plot(xform([q1, q3]), [y, y], color=MUTED_TEXT, lw=5.4, solid_capstyle="round")
-        ax.plot(xform([med])[0], y, marker="|", color="white", markersize=10, markeredgewidth=1.4)
-        obs_x = xform([obs])[0]
-        ax.scatter([obs_x], [y], s=68, marker="D", color=RETAINED, edgecolor="white", linewidth=0.5, zorder=5)
-
-        null_mean = float(row["null_mean"])
-        enrichment = obs / null_mean if null_mean else np.inf
-        null_max = float(vals.max()) if vals.size else 0.0
-        null_range = f"null {int(vals.min())}-{int(vals.max())}, mean {null_mean:.1f}" if vals.size else "null empty"
-        null_label_x = min(left_limit - 0.7, xform([max(null_max, null_mean)])[0] + 1.0)
-        ax.text(
-            null_label_x,
-            y + 0.18,
-            null_range,
-            ha="right",
-            va="bottom",
-            fontsize=6.1,
-            color=MUTED_TEXT,
-        )
-        obs_label = (
-            f"observed {obs:,}\n"
-            f"p={float(row['p_value']):.3g}, FDR={float(row['empirical_fdr']):.3g}\n"
-            f"{enrichment:.0f}x null mean"
-        )
-        ax.text(
-            obs_x + 0.85,
-            y,
-            obs_label,
-            ha="left",
-            va="center",
-            fontsize=7.0,
-            color=TEXT,
-        )
-
-    if use_break:
-        left_ticks = [0, 5, 10, 20, 30, 40, 50]
-        left_ticks = [t for t in left_ticks if t <= left_limit]
-        if int(left_limit) not in left_ticks:
-            left_ticks.append(int(left_limit))
-        tick_counts = [*left_ticks, max_obs]
-        ax.set_xticks(xform(tick_counts))
-        ax.set_xticklabels([str(t) for t in tick_counts])
-        obs_x = xform([max_obs])[0]
-        label_pad = max(8.0, left_limit * 0.42)
-        ax.set_xlim(-0.7, obs_x + label_pad)
-
-        trans = mpl.transforms.blended_transform_factory(ax.transData, ax.transAxes)
-        break_x = left_limit + break_gap / 2
-        ax.text(break_x, -0.04, "//", ha="center", va="top", fontsize=9.0, color=AXIS, transform=trans, clip_on=False)
-        ax.text(
-            break_x,
-            0.98,
-            f"{int(left_limit) + 1}-{max_obs - 1} omitted",
-            ha="center",
-            va="top",
-            fontsize=5.6,
-            color=MUTED_TEXT,
-            transform=trans,
-        )
-    else:
-        tick_counts = [0, 1, 2, 5, 10, 20, 50, 100, max_obs]
-        tick_counts = sorted({t for t in tick_counts if t <= max_obs})
-        ax.set_xticks(xform(tick_counts))
-        ax.set_xticklabels([str(t) for t in tick_counts])
-        ax.set_xlim(-0.7, max_obs * 1.08)
-
-    ax.set_yticks(y_pos)
-    ax.set_yticklabels([labels.get(k, k) for k in kinds])
-    ax.set_ylim(float(y_pos.min()) - 0.32, float(y_pos.max()) + 0.32)
-    ax.set_xlabel("Donor-specific pairs (count; broken x-axis)")
-    ax.set_title(f"Observed {max_obs:,} pairs; permutation nulls peak at {int(max_null)}", loc="left")
-    ax.grid(axis="x", alpha=0.45)
 
 
 def draw_rarefaction(ax: mpl.axes.Axes, df: pd.DataFrame, baseline_records: int = 34000) -> None:

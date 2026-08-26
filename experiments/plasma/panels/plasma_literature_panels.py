@@ -37,7 +37,7 @@ from experiments.plasma.panels.panel_style import (
     X_LABEL_SIZE,
     Y_LABEL_SIZE,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_BCR_RESULTS_DIR, DEFAULT_DATA_ROOT, DONORS, N_DONORS
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS
 from experiments.plasma.panels.plasma_sample_panels import PREPARATIONS, _sample_peptide_sets
 
 mpl.use("Agg")
@@ -464,169 +464,9 @@ def _draw_preparation_complementarity(table: pd.DataFrame) -> Figure:
     return fig
 
 
-def _validate_null_block(
-    null_type: str,
-    draws: pd.DataFrame,
-    summary_row: pd.Series,
-    draws_path: Path,
-    summary_path: Path,
-) -> None:
-    """Verify one stored null summary against its individual draws."""
-    n_shuffles_value = float(summary_row["n_shuffles"])
-    observed_value = float(summary_row["observed"])
-    if (
-        not np.isfinite([n_shuffles_value, observed_value]).all()
-        or not n_shuffles_value.is_integer()
-        or not observed_value.is_integer()
-        or n_shuffles_value < 1
-        or observed_value < 1
-    ):
-        raise ValueError(f"{summary_path} contains invalid null dimensions")
-
-    n_shuffles = int(n_shuffles_value)
-    observed = int(observed_value)
-    block = draws.loc[draws["null_type"] == null_type]
-    draw_ids = pd.to_numeric(block["draw"], errors="coerce").to_numpy(dtype=float)
-    counts = pd.to_numeric(block["count"], errors="coerce").to_numpy(dtype=float)
-    if (
-        len(block) != n_shuffles
-        or not np.isfinite(draw_ids).all()
-        or not np.equal(draw_ids, np.floor(draw_ids)).all()
-        or not np.array_equal(np.sort(draw_ids.astype(int)), np.arange(n_shuffles))
-    ):
-        raise ValueError(f"{draws_path} must contain draws 0 through {n_shuffles - 1} once for {null_type}")
-    if not np.isfinite(counts).all() or not np.equal(counts, np.floor(counts)).all() or (counts < 0).any():
-        raise ValueError(f"{draws_path} contains invalid counts for {null_type}")
-
-    expected = {
-        "null_mean": (float(counts.mean()), 0.005),
-        "null_sd": (float(counts.std(ddof=1)) if n_shuffles > 1 else 0.0, 0.005),
-        "null_min": (float(counts.min()), 0),
-        "null_max": (float(counts.max()), 0),
-        "empirical_fdr": (float(counts.mean()) / observed, 0.00005),
-        "p_value": ((int((counts >= observed).sum()) + 1) / (n_shuffles + 1), 0.00005),
-    }
-    for field, (expected_value, tolerance) in expected.items():
-        value = float(summary_row[field])
-        if not np.isfinite(value) or not np.isclose(value, expected_value, rtol=0, atol=tolerance):
-            raise ValueError(f"{summary_path} {field} does not match {draws_path} for {null_type}")
-
-
-def _load_null_models(results_dir: Path) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Load the two full-candidate empirical BCR null distributions."""
-    null_dir = results_dir / "13_matching_null_len9"
-    draws_path = null_dir / "null_draws.tsv"
-    summary_path = null_dir / "null_summary.tsv"
-    draws = pd.read_csv(draws_path, sep="\t")
-    summary = pd.read_csv(summary_path, sep="\t")
-    _require_columns(draws, {"null_type", "draw", "count"}, draws_path)
-    _require_columns(
-        summary,
-        {
-            "null_type",
-            "n_shuffles",
-            "observed",
-            "null_mean",
-            "null_sd",
-            "null_min",
-            "null_max",
-            "empirical_fdr",
-            "p_value",
-        },
-        summary_path,
-    )
-
-    if (
-        len(summary) != len(NULL_TYPES)
-        or summary["null_type"].duplicated().any()
-        or set(summary["null_type"]) != set(NULL_TYPES)
-        or set(draws["null_type"]) != set(NULL_TYPES)
-    ):
-        raise ValueError(f"null outputs must contain exactly one row and one or more draws for each of {NULL_TYPES}")
-    observed_values = pd.to_numeric(summary["observed"], errors="coerce").to_numpy(dtype=float)
-    if (
-        not np.isfinite(observed_values).all()
-        or not np.equal(observed_values, np.floor(observed_values)).all()
-        or len(np.unique(observed_values)) != 1
-        or observed_values[0] <= 0
-    ):
-        raise ValueError(f"{summary_path} must define one positive integral observed count")
-    for null_type in NULL_TYPES:
-        row = summary.loc[summary["null_type"] == null_type].iloc[0]
-        _validate_null_block(null_type, draws, row, draws_path, summary_path)
-
-    summary = summary.set_index("null_type").loc[list(NULL_TYPES)].reset_index()
-    draws = draws.assign(null_type=pd.Categorical(draws["null_type"], NULL_TYPES, ordered=True)).sort_values(
-        ["null_type", "draw"], ignore_index=True
-    )
-    return draws, summary
-
-
-def _draw_null_models(draws: pd.DataFrame, summary: pd.DataFrame) -> Figure:
-    """Contrast peptide- and repertoire-scramble specificity nulls."""
-    fig, axm = create_figure(figsize=("0.5", "0.25"))
-    ax = axm.next()
-    colors = {"decoy": CANONICAL_COLOR, "repertoire": IG_PUBLIC_COLOR}
-
-    for y_position, null_type in enumerate(NULL_TYPES):
-        values = draws.loc[draws["null_type"] == null_type, "count"].to_numpy(dtype=float)
-        offsets = 0.14 * np.sin(np.arange(len(values), dtype=float) * 2.399963)
-        ax.scatter(
-            values,
-            y_position + offsets,
-            s=plot_settings.marker_sizes["small"],
-            color=colors[null_type],
-            alpha=0.55,
-            linewidths=0,
-            rasterized=False,
-            zorder=2,
-        )
-        row = summary.loc[summary["null_type"] == null_type].iloc[0]
-        ax.scatter(
-            [float(row["null_mean"])],
-            [y_position],
-            s=plot_settings.marker_sizes["large"],
-            color=TEXT_COLOR,
-            edgecolors="white",
-            linewidths=LINE_SMALL,
-            zorder=3,
-        )
-        ax.text(
-            0.50,
-            y_position - 0.25,
-            f"mean {float(row['null_mean']):.2g} · FDR {100 * float(row['empirical_fdr']):.1f}%",
-            transform=ax.get_yaxis_transform(),
-            fontsize=FONT_SMALL,
-            color=MUTED_TEXT_COLOR,
-            va="center",
-        )
-
-    observed = int(summary["observed"].iloc[0])
-    ax.axvline(observed, color=IG_PRIVATE_COLOR, linewidth=LINE_MEDIUM, zorder=1)
-    ax.text(
-        observed - 4,
-        -0.43,
-        f"observed {observed:,}",
-        ha="right",
-        va="bottom",
-        fontsize=FONT_SMALL,
-        color=IG_PRIVATE_COLOR,
-    )
-    ax.set_yticks(range(len(NULL_TYPES)), [NULL_LABELS[null_type] for null_type in NULL_TYPES])
-    ax.set_ylim(len(NULL_TYPES) - 0.5, -0.5)
-    ax.set_xlim(-0.035 * observed, observed * 1.06)
-    ax.set_xlabel("Donor-specific pairs under the null", fontsize=X_LABEL_SIZE)
-    set_panel_title(fig, ax, "Null model changes estimated specificity", fontsize=TITLE_SIZE)
-    ax.grid(axis="x", color=GRID_COLOR)
-    stylize(ax)
-    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
-    return fig
-
-
 @app.command()
 def run(
     data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Finalized paired plasma cohort directory."),
-    results_dir: Path = typer.Option(DEFAULT_BCR_RESULTS_DIR, help="Canonical DIA-confirmed BCR result directory."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Standalone panel output directory."),
     n_bootstraps: int = typer.Option(N_BOOTSTRAPS, min=1, help="Donor bootstrap draws for score calibration."),
     n_rarefaction_permutations: int = typer.Option(
@@ -635,14 +475,12 @@ def run(
         help="Random donor orders for origin rarefaction.",
     ),
 ) -> None:
-    """Render four literature-grounded plasma analysis panels.
+    """Render three literature-grounded plasma analysis panels.
 
     Parameters
     ----------
     data_root : pathlib.Path
         Paired plasma cohort containing confirmation, DIA, and origin tables.
-    results_dir : pathlib.Path
-        Plasma BCR result directory containing empirical null tables.
     out_dir : pathlib.Path
         Destination for PDF, PNG, SVG, and self-contained HTML panels.
     n_bootstraps : int
@@ -660,7 +498,6 @@ def run(
         seed=RANDOM_SEED,
     )
     complementarity = _preparation_complementarity(sample_sets, origins)
-    null_draws, null_summary = _load_null_models(results_dir)
 
     save_panel(
         _draw_confirmation_curve(confirmation),
@@ -680,17 +517,10 @@ def run(
         "plasma_origin_prep_complementarity",
         formats=PANEL_FORMATS,
     )
-    save_panel(
-        _draw_null_models(null_draws, null_summary),
-        out_dir,
-        "plasma_bcr_null_model_comparison",
-        formats=PANEL_FORMATS,
-    )
     logger.info(
-        "Calibration candidates {:,}; accepted origins {:,}; null observed {:,}",
+        "Calibration candidates {:,}; accepted origins {:,}",
         confirmation.n_candidates,
         len(origins),
-        int(null_summary["observed"].iloc[0]),
     )
     logger.info(
         "Median eighteenth-donor addition: {}",
