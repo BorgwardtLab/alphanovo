@@ -5,6 +5,7 @@ import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
 
+from alphanovo.utils.figures.figure import create_figure
 from experiments.plasma.panels import (
     ig_panels,
     panel_output,
@@ -23,14 +24,14 @@ from experiments.plasma.panels.plasma_private_ig_panels import (
     owner_rank_enrichment,
 )
 from experiments.plasma.panels.plasma_sample_panels import (
+    SearchYieldCounts,
     _distance_groups,
-    _draw_search_yield,
     _paired_preparation_minima,
     _peptide_distance_matrix,
     _sample_peptide_sets,
     _search_conversion_summary,
-    _search_yield_counts,
-    _SearchYieldCounts,
+    draw_search_yield,
+    load_search_yield,
 )
 
 
@@ -435,9 +436,9 @@ def test_search_yield_counts_require_alphanovo_only_protein_groups(tmp_path: Pat
     ).to_parquet(extended_path, index=False)
     _write_search_conversion_reports(data_root)
 
-    counts = _search_yield_counts(data_root)
+    counts = load_search_yield(data_root)
 
-    assert counts == _SearchYieldCounts(
+    assert counts == SearchYieldCounts(
         control_identifications=2,
         extended_canonical_identifications=4,
         extended_alphanovo_identifications=2,
@@ -477,7 +478,7 @@ def test_search_conversion_rejects_invalid_count_bounds(
 
 
 def test_search_yield_panel_labels_both_count_scales() -> None:
-    counts = _SearchYieldCounts(
+    counts = SearchYieldCounts(
         control_identifications=100,
         extended_canonical_identifications=98,
         extended_alphanovo_identifications=12,
@@ -489,7 +490,8 @@ def test_search_yield_panel_labels_both_count_scales() -> None:
         conversion_maximum=0.577,
     )
 
-    figure = _draw_search_yield(counts)
+    figure, axm = create_figure(figsize=("0.25", "0.33"))
+    draw_search_yield(axm.next(), counts)
     try:
         assert len(figure.axes) == 2
         assert figure.axes[0].get_ylabel() == "Precursor-run IDs"

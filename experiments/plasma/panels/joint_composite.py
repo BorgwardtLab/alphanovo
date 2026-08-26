@@ -68,8 +68,10 @@ ROWS: tuple[tuple[Cell, ...], ...] = (
         Cell("plasma_alphanovo_origin_flow", STANDARD, "0.58", "0.25"),
     ),
     (
-        Cell("plasma_bcr_imgt_coverage", STANDARD, "single", "0.25"),
-        Cell("plasma_bcr_retained_by_donor", STANDARD, "single", "0.25"),
+        # 0.5, not "single": both panels are authored at 91.5 mm, and that is the pair that tiles
+        # the double column exactly. Two 89 mm cells leave 5 mm the row cannot account for.
+        Cell("plasma_bcr_imgt_coverage", STANDARD, "0.5", "0.25"),
+        Cell("plasma_bcr_retained_by_donor", STANDARD, "0.5", "0.25"),
     ),
     (
         Cell("ig_donor_spread", STANDARD, "0.25", "0.25"),

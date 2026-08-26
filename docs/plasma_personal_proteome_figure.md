@@ -1,6 +1,6 @@
-# Personal proteome figure — extended caption
+# Figure 4 — extended caption
 
-Artwork: `runs/plasma/panels_gated/plasma_personal_proteome_composite.png`, 183.0 × 164.6 mm at 300 dpi.
+Artwork: `runs/plasma/panels_gated/figure_4.png`, 183.0 × 164.6 mm at 300 dpi.
 Every number below is read from the frozen run named under **Provenance**; nothing here is rounded from
 a previous draft.
 

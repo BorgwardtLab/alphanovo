@@ -419,12 +419,16 @@ def _draw_domain_schematic(ax: Axes, height: float) -> None:
     ax.set_ylim(0, height)
 
 
-def _draw_imgt_coverage(coverage: _ImgtCoverage) -> Figure:
-    # 0.5 (91.5 mm): row 2 of the composite is two half cells, tiling the 183 mm double column
-    # exactly. The 128-position x axis and its region strip need the width to label FR1 through
-    # FR4 inside the 5-7 pt band.
-    fig, axm = create_figure(figsize=("0.5", "0.25"))
-    ax = axm.next()
+def draw_imgt_coverage(ax: Axes, coverage: _ImgtCoverage) -> None:
+    """Draw retained-peptide coverage of the IMGT V-DOMAIN frame, stacked by locus.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw into. The caller owns the figure, its size and its margins.
+    coverage : _ImgtCoverage
+        Per-locus position counts with the placed and retained totals.
+    """
     positions = np.arange(1, IMGT_POSITIONS + 1)
     bottom = np.zeros(IMGT_POSITIONS)
     for locus_index, locus in enumerate(LOCI):
@@ -437,7 +441,7 @@ def _draw_imgt_coverage(coverage: _ImgtCoverage) -> Figure:
     ax.set_ylabel("Retained peptides", fontsize=Y_LABEL_SIZE)
     _add_panel_header(
         ax,
-        "Antibody-domain coverage",
+        "Antibody-domain coverage\nthe junction bracket's D marks IGH only; IGK/IGL join V straight to J",
         note=f"{coverage.mapped}/{coverage.retained} peptides placed",
     )
     locus_handles = [Patch(color=LOCUS_COLORS[locus], label=locus) for locus in LOCI]
@@ -460,7 +464,6 @@ def _draw_imgt_coverage(coverage: _ImgtCoverage) -> Figure:
     ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
     _draw_domain_schematic(ax, float(bottom.max()) / STRIP_BOTTOM * 1.02)
     ax.set_yticks([tick for tick in ax.get_yticks() if 0 <= tick <= bottom.max()])
-    return fig
 
 
 def _track_from_record(
@@ -1041,7 +1044,12 @@ def run(
     save_panel(_draw_cdr_counts(cdr_counts), out_dir, "plasma_bcr_cdr_localization", formats=PANEL_FORMATS)
     save_panel(_draw_retained_counts(retained_counts), out_dir, "plasma_bcr_retained_by_donor", formats=PANEL_FORMATS)
     save_panel(_draw_ig_sharing(sharing), out_dir, "plasma_bcr_ig_germline_sharing", formats=PANEL_FORMATS)
-    save_panel(_draw_imgt_coverage(imgt_coverage), out_dir, "plasma_bcr_imgt_coverage", formats=PANEL_FORMATS)
+    # 0.5 (91.5 mm): row 3 of the composite is two half cells, tiling the 183 mm double column
+    # exactly. The 128-position x axis and its region strip need the width to label FR1 through
+    # FR4 inside the artwork's type band.
+    coverage_figure, coverage_axm = create_figure(figsize=("0.5", "0.25"))
+    draw_imgt_coverage(coverage_axm.next(), imgt_coverage)
+    save_panel(coverage_figure, out_dir, "plasma_bcr_imgt_coverage", formats=PANEL_FORMATS)
     logger.info(
         "Rendered {:,} retained peptides; {:,} have CDR consensus; {:,} placed on the IMGT frame; "
         "{} overlap patterns span {:,} AIRR records.",

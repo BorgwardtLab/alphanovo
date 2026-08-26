@@ -36,6 +36,7 @@ assignment, so the on-figure numbers are exactly the numbers in those tables.
 
 import re
 from collections.abc import Sequence
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated
 
@@ -163,6 +164,7 @@ CENSUS_TOP = 12
 ANCHOR_LENGTH = 7
 ANCHOR_MIN_MEMBERS = 8
 FAMILY_TOP = 12
+FAMILY_MEMBERS = 16
 # The run `misread-family` shades as one block: this panel's drawing unit, not a threshold any
 # analysis reads.
 FAMILY_RUN_MIN = 5
@@ -235,30 +237,65 @@ def _style(ax: Axes) -> None:
     ax.tick_params(labelsize=TICK_LABEL_SIZE, colors=TEXT_COLOR, width=LINE_MEDIUM, length=1.6, pad=1.2)
 
 
-def _finish_layout(fig: Figure, ax: Axes, title: str, *, pad: float) -> None:
-    """Lay the panel out and place its header at the figure-wide title inset.
+def _set_header(ax: Axes, title: str) -> None:
+    """Set the panel header on the axes, which is where a layout can reserve a band for it.
 
-    ``set_panel_title`` anchors the title's left edge to the figure and its baseline to the axes,
-    so it has to run once the axes box is final. ``tight_layout`` in turn only reserves a top band
-    for a title that is already on the axes. Each order fails on its own -- laying out without the
-    header runs it off the canvas, placing it first measures it against an axes box that then
-    moves -- so the text is set once for the band to be sized from and placed once the band exists.
+    ``tight_layout`` only reserves a top band for a title that is already on the axes, and the
+    composite's pinning measures the same artist when it sizes a cell's top band, so the header is
+    set by whatever draws the panel and moved later by whoever owns the figure. An axes-level title
+    also travels with its cell, which the figure-anchored placement below cannot do.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes carrying the header. In a multi-column panel this is the leftmost one, because the
+        composite stamps one letter per panel file.
+    title : str
+        Header text; newlines give a multi-line header whose lines share the inset.
+    """
+    ax.set_title(title, loc="left", fontsize=TITLE_SIZE, color=TEXT_COLOR, pad=PANEL_TITLE_PAD_PT)
+
+
+def _place_header(fig: Figure, ax: Axes, *, pad: float) -> None:
+    """Lay a single-panel figure out and move its header to the figure-wide title inset.
+
+    ``set_panel_title`` anchors the header's left edge to the figure, so it has to run once the
+    axes box is final and it belongs to a figure carrying one panel: on a shared page every
+    header it placed would stack at the same page margin. Each order fails on its own -- laying
+    out without the header runs it off the canvas, placing it first measures it against an axes
+    box that then moves -- so the text is set for the band to be sized from and placed once the
+    band exists. The text comes off the axes rather than from the caller, so the panel names its
+    header exactly once, where it draws it.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Figure holding ``ax``, and no other panel.
+    ax : matplotlib.axes.Axes
+        Axes whose header is already set.
+    pad : float
+        ``tight_layout`` padding, in multiples of the default font size.
+    """
+    fig.tight_layout(pad=pad)
+    set_panel_title(fig, ax, ax.get_title(loc="left"), fontsize=TITLE_SIZE, color=TEXT_COLOR)
+
+
+def _finish_layout(fig: Figure, ax: Axes, title: str, *, pad: float) -> None:
+    """Set a standalone panel's header and place it, for a panel drawn in its own command.
 
     Parameters
     ----------
     fig : matplotlib.figure.Figure
         Figure holding ``ax``.
     ax : matplotlib.axes.Axes
-        Axes carrying the header. In a multi-column panel this is the leftmost one, because the
-        composite stamps one letter per panel file.
+        Axes carrying the header.
     title : str
         Header text; newlines give a multi-line header whose lines share the inset.
     pad : float
         ``tight_layout`` padding, in multiples of the default font size.
     """
-    ax.set_title(title, loc="left", fontsize=TITLE_SIZE, color=TEXT_COLOR, pad=PANEL_TITLE_PAD_PT)
-    fig.tight_layout(pad=pad)
-    set_panel_title(fig, ax, title, fontsize=TITLE_SIZE, color=TEXT_COLOR)
+    _set_header(ax, title)
+    _place_header(fig, ax, pad=pad)
 
 
 # Clearance between the widest trailing label and the axis end, as a fraction of the axis span. Not
@@ -397,21 +434,48 @@ def _reanchor_callouts(fig: Figure, ax: Axes, callouts: Sequence[Annotation], sh
     fig.canvas.draw()
 
 
-@app.command("explanation-ladder")
-def explanation_ladder(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
-    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
-) -> None:
-    """Draw how far the unexplained pool sits from the nearest searched source."""
-    observed, decoy = _load(ladder_dir)
-    total = len(observed)
-    counts = categorise(observed).to_numpy()
-    nulls = categorise(decoy).to_numpy()
+@dataclass(frozen=True)
+class ExplanationLadder:
+    """The pool's distance to the nearest searched source, beside its pseudo-reversed null."""
 
-    # 0.25 height (45.75 mm) matches the main figure's other rows exactly, so this row does not
-    # make the stack taller than the grid it joins. Two of these tile the 183 mm double column.
-    fig, axes = create_figure(figsize=("0.5", "0.25"))
-    ax = axes.next()
+    counts: np.ndarray
+    nulls: np.ndarray
+    total: int
+
+
+def load_explanation_ladder(ladder_dir: Path = LADDER_DIR) -> ExplanationLadder:
+    """Count the pool and its null by distance to the nearest searched source.
+
+    Parameters
+    ----------
+    ladder_dir : pathlib.Path
+        Directory written by ``unknown_pool ladder``.
+
+    Returns
+    -------
+    ExplanationLadder
+        Observed and null count per :data:`CATEGORIES` entry, and the pool the rows divide.
+    """
+    observed, decoy = _load(ladder_dir)
+    return ExplanationLadder(
+        counts=categorise(observed).to_numpy(), nulls=categorise(decoy).to_numpy(), total=len(observed)
+    )
+
+
+def draw_explanation_ladder(ax: Axes, counts: np.ndarray, nulls: np.ndarray, total: int) -> None:
+    """Draw how far the unexplained pool sits from the nearest searched source.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on. Rows run top down in :data:`CATEGORIES` order.
+    counts : numpy.ndarray
+        Observed peptide count per :data:`CATEGORIES` entry.
+    nulls : numpy.ndarray
+        The same counts measured on the pseudo-reversed pool.
+    total : int
+        Unexplained peptides the rows divide, named by the x label.
+    """
     positions = np.arange(len(CATEGORIES))[::-1]
     ax.barh(positions + LADDER_BAR_OFFSET, counts, height=LADDER_BAR_HEIGHT, color=OBSERVED_COLOR, linewidth=0)
     ax.barh(positions - LADDER_BAR_OFFSET, nulls, height=LADDER_BAR_HEIGHT, color=DECOY_COLOR, linewidth=0)
@@ -445,7 +509,23 @@ def explanation_ladder(
     # One short header, left-aligned like every other panel in the composite. The grey/magenta
     # gloss the second line used to carry now lives in the shared pool legend strip, so repeating
     # it here spent a line of a 45.75 mm cell on the key twice.
-    _finish_layout(fig, ax, "Distance to nearest source", pad=0.5)
+    _set_header(ax, "Distance to nearest source")
+
+
+@app.command("explanation-ladder")
+def explanation_ladder(
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
+    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
+) -> None:
+    """Draw how far the unexplained pool sits from the nearest searched source."""
+    ladder = load_explanation_ladder(ladder_dir)
+
+    # 0.25 height (45.75 mm) matches the main figure's other rows exactly, so this row does not
+    # make the stack taller than the grid it joins. Two of these tile the 183 mm double column.
+    fig, axes = create_figure(figsize=("0.5", "0.25"))
+    ax = axes.next()
+    draw_explanation_ladder(ax, ladder.counts, ladder.nulls, ladder.total)
+    _place_header(fig, ax, pad=0.5)
     save_panel(fig, out_dir, "unknown_explanation_ladder")
 
 
@@ -854,12 +934,29 @@ def source_reach(
     save_panel(fig, out_dir, "unknown_source_reach")
 
 
-@app.command("protein-census")
-def protein_census(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
-    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
-) -> None:
-    """Draw which proteins the near misses misread, over the pool that names a protein."""
+@dataclass(frozen=True)
+class ProteinCensus:
+    """The proteins the near misses misread, over the pool that names one."""
+
+    counts: pd.Series
+    named_total: int
+    protein_total: int
+
+
+def load_protein_census(ladder_dir: Path = LADDER_DIR) -> ProteinCensus:
+    """Count the peptides within :data:`MAX_MISMATCH` substitutions by the gene they misread.
+
+    Parameters
+    ----------
+    ladder_dir : pathlib.Path
+        Directory written by ``unknown_pool ladder``.
+
+    Returns
+    -------
+    ProteinCensus
+        The :data:`CENSUS_TOP` most misread genes ascending, the near misses that name a protein
+        and the distinct proteins they misread.
+    """
     observed, _ = _load(ladder_dir)
     near = observed.loc[observed["distance"].between(1, MAX_MISMATCH)]
     entries = _anchor_entry(near)
@@ -867,10 +964,32 @@ def protein_census(
     # census and its denominator together rather than counting against a protein it never named.
     named = entries[entries.astype(bool)]
     genes = _gene_symbol(named)
-    counts = genes.value_counts().head(CENSUS_TOP).sort_values()
+    return ProteinCensus(
+        counts=genes.value_counts().head(CENSUS_TOP).sort_values(),
+        named_total=len(named),
+        protein_total=genes.nunique(),
+    )
 
-    fig, axes = create_figure(figsize=("0.33", "0.25"))
-    ax = axes.next()
+
+def draw_protein_census(ax: Axes, counts: pd.Series, named_total: int, protein_total: int) -> list[Text]:
+    """Draw which proteins the near misses misread, over the pool that names a protein.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on. Rows run bottom up, so ``counts`` arrives ascending.
+    counts : pandas.Series
+        Peptides misreading each gene symbol, cut to :data:`CENSUS_TOP` and sorted ascending.
+    named_total : int
+        Near misses that name a protein, the denominator the x label states.
+    protein_total : int
+        Distinct proteins the near misses misread, named by the header.
+
+    Returns
+    -------
+    list of matplotlib.text.Text
+        The trailing count labels, for the x axis to be fitted around once the figure is laid out.
+    """
     positions = np.arange(len(counts))
     ax.barh(positions, counts.to_numpy(), height=0.74, color=CANONICAL_COLOR, linewidth=0)
     # The count alone, not the count and its share: the share is this count over the denominator
@@ -907,19 +1026,61 @@ def protein_census(
     # "Misreading", not "of": every peptide counted here spells something the named protein does
     # not, which is the opposite of a peptide belonging to it.
     ax.set_xlabel(
-        f"Peptides misreading the protein,\nof {len(named):,} named near misses (log scale)",
+        f"Peptides misreading the protein,\nof {named_total:,} named near misses (log scale)",
         fontsize=X_LABEL_SIZE,
     )
     _style(ax)
     ax.tick_params(axis="y", length=0)
     # One header line: the two-line form the tall cell carried would take a row of genes off a cell
     # that holds twelve, and the ordering it named is what the bars themselves show.
-    _finish_layout(fig, ax, f"Top {CENSUS_TOP} of {genes.nunique():,} proteins misread", pad=0.3)
+    _set_header(ax, f"Top {CENSUS_TOP} of {protein_total:,} proteins misread")
+    return trailing
+
+
+@app.command("protein-census")
+def protein_census(
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
+    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
+) -> None:
+    """Draw which proteins the near misses misread, over the pool that names a protein."""
+    census = load_protein_census(ladder_dir)
+
+    fig, axes = create_figure(figsize=("0.33", "0.25"))
+    ax = axes.next()
+    trailing = draw_protein_census(ax, census.counts, census.named_total, census.protein_total)
+    _place_header(fig, ax, pad=0.3)
     _fit_trailing_labels(fig, ax, trailing)
     save_panel(fig, out_dir, "unknown_protein_census")
 
 
-def _draw_claim_marks(ax: Axes, counts: pd.Series, nulls: pd.Series) -> list[Text]:
+@dataclass(frozen=True)
+class ReassignmentNull:
+    """Each reassignment the origin ring claims, beside the count its null reaches."""
+
+    counts: pd.Series
+    nulls: pd.Series
+    total: int
+
+
+def load_reassignment_null(ladder_dir: Path = LADDER_DIR) -> ReassignmentNull:
+    """Count the reassignment classes on the pool and on its pseudo-reversed null.
+
+    Parameters
+    ----------
+    ladder_dir : pathlib.Path
+        Directory written by ``unknown_pool ladder``.
+
+    Returns
+    -------
+    ReassignmentNull
+        Observed and null count per :data:`REASSIGNMENT_CLASSES` entry, and the pool the claims
+        are drawn out of.
+    """
+    observed, decoy = _load(ladder_dir)
+    return ReassignmentNull(counts=reassignment_counts(observed), nulls=reassignment_counts(decoy), total=len(observed))
+
+
+def draw_claim_marks(ax: Axes, counts: pd.Series, nulls: pd.Series) -> list[Text]:
     """Draw each claimed reassignment as a bar with its null marked across it.
 
     The null is a mark, not a second bar. ``misread-family`` sits in the same figure and spends
@@ -986,46 +1147,69 @@ def _draw_claim_marks(ax: Axes, counts: pd.Series, nulls: pd.Series) -> list[Tex
     return _keep_out_of_layout(trailing)
 
 
+def draw_reassignment_null(ax: Axes, counts: pd.Series, nulls: pd.Series, total: int) -> list[Text]:
+    """Draw each reassignment the origin ring claims beside the count its null reaches.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on. Rows run top down in :data:`CLAIMED_CLASSES` order.
+    counts : pandas.Series
+        Observed peptide count per :data:`REASSIGNMENT_CLASSES` entry.
+    nulls : pandas.Series
+        The same counts measured on the pseudo-reversed pool.
+    total : int
+        Unexplained peptides the claims are drawn out of, named by the x label.
+
+    Returns
+    -------
+    list of matplotlib.text.Text
+        The trailing count-and-enrichment labels, for the x axis to be fitted around once the
+        figure is laid out.
+    """
+    trailing = draw_claim_marks(ax, counts, nulls)
+    ax.set_xscale("log")
+    ax.set_xlim(LADDER_FLOOR, float(counts[list(CLAIMED_CLASSES)].max()))
+    ax.xaxis.set_major_locator(FixedLocator(LADDER_TICKS))
+    ax.xaxis.set_major_formatter(FuncFormatter(_count_tick))
+    ax.xaxis.set_minor_locator(NullLocator())
+    ax.set_xlabel(f"Peptides of {total:,}, log scale", fontsize=X_LABEL_SIZE)
+    _style(ax)
+    ax.tick_params(axis="y", length=0)
+    # No legend and no second header line: the mark carries its own name in the row it marks, which
+    # is the only key a 27.45 mm cell can hold without spending a bar on it.
+    _set_header(ax, "Reassignment claims against their null")
+    return trailing
+
+
 @app.command("reassignment-null")
 def reassignment_null(
     ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
     out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
 ) -> None:
     """Draw each reassignment the origin ring claims beside the count its null reaches."""
-    observed, decoy = _load(ladder_dir)
-    counts = reassignment_counts(observed)
-    nulls = reassignment_counts(decoy)
+    claims = load_reassignment_null(ladder_dir)
     claimed = list(CLAIMED_CLASSES)
 
     fig, axes = create_figure(figsize=("0.33", "0.15"))
     ax = axes.next()
-    trailing = _draw_claim_marks(ax, counts, nulls)
-    ax.set_xscale("log")
-    ax.set_xlim(LADDER_FLOOR, float(counts[claimed].max()))
-    ax.xaxis.set_major_locator(FixedLocator(LADDER_TICKS))
-    ax.xaxis.set_major_formatter(FuncFormatter(_count_tick))
-    ax.xaxis.set_minor_locator(NullLocator())
-    ax.set_xlabel(f"Peptides of {len(observed):,}, log scale", fontsize=X_LABEL_SIZE)
-    _style(ax)
-    ax.tick_params(axis="y", length=0)
-    # No legend and no second header line: the mark carries its own name in the row it marks, which
-    # is the only key a 27.45 mm cell can hold without spending a bar on it.
-    _finish_layout(fig, ax, "Reassignment claims against their null", pad=0.3)
+    trailing = draw_reassignment_null(ax, claims.counts, claims.nulls, claims.total)
+    _place_header(fig, ax, pad=0.3)
     _fit_trailing_labels(fig, ax, trailing)
     for name in claimed:
         logger.info(
             "{}: {:,} observed, {:,} in the pseudo-reversed null, {:.1f}x",
             name,
-            int(counts[name]),
-            int(nulls[name]),
-            int(counts[name]) / max(int(nulls[name]), 1),
+            int(claims.counts[name]),
+            int(claims.nulls[name]),
+            int(claims.counts[name]) / max(int(claims.nulls[name]), 1),
         )
     logger.info(
         "Claimed in total: {:,} observed, {:,} null, {:.1f}x, out of {:,} unexplained peptides",
-        int(counts[claimed].sum()),
-        int(nulls[claimed].sum()),
-        int(counts[claimed].sum()) / max(int(nulls[claimed].sum()), 1),
-        len(observed),
+        int(claims.counts[claimed].sum()),
+        int(claims.nulls[claimed].sum()),
+        int(claims.counts[claimed].sum()) / max(int(claims.nulls[claimed].sum()), 1),
+        claims.total,
     )
     save_panel(fig, out_dir, "unknown_reassignment_null")
 
@@ -1112,19 +1296,39 @@ def _terminal_anchors(peptides: list[str], text: ProteinText) -> pd.DataFrame:
     return pd.DataFrame(rows).sort_values("members", ascending=False).reset_index(drop=True)
 
 
-@app.command("anchor-families")
-def anchor_families(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
-    reference_fasta: Annotated[Path, typer.Option(help="Canonical reference proteome.")] = DEFAULT_REFERENCE_FASTA,
-    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
-) -> None:
-    """Draw how many distinct unexplained peptides each correctly-read protein region produced."""
+def load_anchor_families(
+    ladder_dir: Path = LADDER_DIR, reference_fasta: Path = DEFAULT_REFERENCE_FASTA
+) -> pd.DataFrame:
+    """Rank the terminal-anchor families the pool shares, deepest last.
+
+    Parameters
+    ----------
+    ladder_dir : pathlib.Path
+        Directory written by ``unknown_pool ladder``.
+    reference_fasta : pathlib.Path
+        Canonical reference proteome an anchor has to be present in to count.
+
+    Returns
+    -------
+    pandas.DataFrame
+        The :data:`FAMILY_TOP` largest families as ``_terminal_anchors`` returns them, ascending by
+        ``members`` so the rows draw bottom up.
+    """
     observed, _ = _load(ladder_dir)
     text = build_protein_text(read_fasta(reference_fasta))
-    families = _terminal_anchors(observed["peptide"].tolist(), text).head(FAMILY_TOP).sort_values("members")
+    return _terminal_anchors(observed["peptide"].tolist(), text).head(FAMILY_TOP).sort_values("members")
 
-    fig, axes = create_figure(figsize=("0.5", "0.33"))
-    ax = axes.next()
+
+def draw_anchor_families(ax: Axes, families: pd.DataFrame) -> None:
+    """Draw how many distinct unexplained peptides each correctly-read protein region produced.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on. Rows run bottom up, so ``families`` arrives ascending by ``members``.
+    families : pandas.DataFrame
+        Terminal-anchor families as ``_terminal_anchors`` returns them, sorted ascending.
+    """
     positions = np.arange(len(families))
     ax.barh(positions, families["members"].to_numpy(), height=0.74, color=OBSERVED_COLOR, linewidth=0)
     for position, row in zip(positions, families.itertuples(), strict=True):
@@ -1145,31 +1349,90 @@ def anchor_families(
     ax.set_xlabel("Unexplained peptides", fontsize=X_LABEL_SIZE)
     _style(ax)
     ax.tick_params(axis="y", length=0)
-    _finish_layout(fig, ax, "One correctly-read protein region,\nmany different wrong completions", pad=0.4)
+    _set_header(ax, "One correctly-read protein region,\nmany different wrong completions")
+
+
+@app.command("anchor-families")
+def anchor_families(
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
+    reference_fasta: Annotated[Path, typer.Option(help="Canonical reference proteome.")] = DEFAULT_REFERENCE_FASTA,
+    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
+) -> None:
+    """Draw how many distinct unexplained peptides each correctly-read protein region produced."""
+    families = load_anchor_families(ladder_dir, reference_fasta)
+
+    fig, axes = create_figure(figsize=("0.5", "0.33"))
+    ax = axes.next()
+    draw_anchor_families(ax, families)
+    _place_header(fig, ax, pad=0.4)
     save_panel(fig, out_dir, "unknown_anchor_families")
 
 
-@app.command("misread-family")
-def misread_family(
-    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
-    reference_fasta: Annotated[Path, typer.Option(help="Canonical reference proteome.")] = DEFAULT_REFERENCE_FASTA,
-    anchor: Annotated[str, typer.Option(help="Anchor to draw; defaults to the largest family.")] = "",
-    members: Annotated[int, typer.Option(help="Family members to draw.")] = 16,
-    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
-) -> None:
-    """Draw one family residue by residue, shading what one protein spells exactly."""
+@dataclass(frozen=True)
+class MisreadFamily:
+    """One anchor family, the members drawn for it and the tables they are drawn against."""
+
+    family: pd.Series
+    peptides: list[str]
+    evidence: pd.DataFrame
+    text: ProteinText
+
+
+def load_misread_family(
+    ladder_dir: Path = LADDER_DIR,
+    reference_fasta: Path = DEFAULT_REFERENCE_FASTA,
+    anchor: str = "",
+    members: int = FAMILY_MEMBERS,
+) -> MisreadFamily:
+    """Pick one anchor family and the members drawn for it, best-attested first.
+
+    Parameters
+    ----------
+    ladder_dir : pathlib.Path
+        Directory written by ``unknown_pool ladder``.
+    reference_fasta : pathlib.Path
+        Canonical reference proteome, read both for the anchors and for the runs the rows shade.
+    anchor : str
+        Anchor to draw; the largest family when empty.
+    members : int
+        Family members to keep, taken by donor count and then alphabetically.
+
+    Returns
+    -------
+    MisreadFamily
+        The chosen family, its members in row order, the ladder table indexed by peptide and the
+        reference text the rows are shaded against.
+    """
     observed, _ = _load(ladder_dir)
     text = build_protein_text(read_fasta(reference_fasta))
     families = _terminal_anchors(observed["peptide"].tolist(), text)
     family = families.loc[families["anchor"] == anchor].iloc[0] if anchor else families.iloc[0]
     evidence = observed.set_index("peptide")
-    chosen = sorted(family["peptides"], key=lambda p: (-int(evidence.loc[p, "donors"]), p))[:members]
-    width = max(len(peptide) for peptide in chosen)
+    ranked = sorted(family["peptides"], key=lambda peptide: (-int(evidence.loc[peptide, "donors"]), peptide))
+    return MisreadFamily(family=family, peptides=ranked[:members], evidence=evidence, text=text)
 
-    # 0.25 height (45.75 mm): same row height as the rest of the main figure; see explanation-ladder.
-    fig, axes = create_figure(figsize=("0.5", "0.25"))
-    ax = axes.next()
-    for row, peptide in enumerate(chosen):
+
+def draw_misread_family(
+    ax: Axes, family: pd.Series, peptides: Sequence[str], evidence: pd.DataFrame, text: ProteinText
+) -> None:
+    """Draw one family residue by residue, shading what one protein spells exactly.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw on. One row per peptide, top down in the order given, and no axis furniture:
+        the grid carries its own residue labels.
+    family : pandas.Series
+        The family being drawn, read for its anchor, terminus, gene and member count.
+    peptides : Sequence of str
+        Family members, in row order.
+    evidence : pandas.DataFrame
+        Ladder table indexed by peptide, read for the donor and PSM counts beside each row.
+    text : alphanovo.utils.near_match.ProteinText
+        Reference proteome the exactly-spelled runs are found in.
+    """
+    width = max(len(peptide) for peptide in peptides)
+    for row, peptide in enumerate(peptides):
         covered = set()
         for start, length, _ in anchor_coverage(text, peptide, min_run=FAMILY_RUN_MIN).runs:
             covered.update(range(start, start + length))
@@ -1209,15 +1472,31 @@ def misread_family(
     # The reserve to the right of the grid holds the donor and PSM count and nothing else, so it is
     # sized to that string rather than rounded up: 9.5 columns left 5.5 mm of the canvas unused.
     ax.set_xlim(-0.4, width + 8.7)
-    ax.set_ylim(-len(chosen) + 0.6, 1.4)
+    ax.set_ylim(-len(peptides) + 0.6, 1.4)
     ax.axis("off")
-    _finish_layout(
-        fig,
+    _set_header(
         ax,
         f"{family['members']} unassigned peptides share the {family['anchor']} anchor of {family['gene']};\n"
         "grey is spelled exactly by that protein, magenta residues are invented",
-        pad=0.4,
     )
+
+
+@app.command("misread-family")
+def misread_family(
+    ladder_dir: Annotated[Path, typer.Option(help="Directory written by unknown_pool ladder.")] = LADDER_DIR,
+    reference_fasta: Annotated[Path, typer.Option(help="Canonical reference proteome.")] = DEFAULT_REFERENCE_FASTA,
+    anchor: Annotated[str, typer.Option(help="Anchor to draw; defaults to the largest family.")] = "",
+    members: Annotated[int, typer.Option(help="Family members to draw.")] = FAMILY_MEMBERS,
+    out_dir: Annotated[Path, typer.Option(help="Panel destination.")] = DEFAULT_OUT_DIR,
+) -> None:
+    """Draw one family residue by residue, shading what one protein spells exactly."""
+    chosen = load_misread_family(ladder_dir, reference_fasta, anchor, members)
+
+    # 0.25 height (45.75 mm): same row height as the rest of the main figure; see explanation-ladder.
+    fig, axes = create_figure(figsize=("0.5", "0.25"))
+    ax = axes.next()
+    draw_misread_family(ax, chosen.family, chosen.peptides, chosen.evidence, chosen.text)
+    _place_header(fig, ax, pad=0.4)
     save_panel(fig, out_dir, "unknown_misread_family")
 
 

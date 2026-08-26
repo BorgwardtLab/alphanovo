@@ -223,6 +223,7 @@ def pin_panel_axes(  # noqa: PLR0913 - one keyword per band; grouping them would
     right_floor_pt: float = PANEL_RIGHT_FLOOR_PT,
     top_floor_pt: float = PANEL_TOP_FLOOR_PT,
     bottom_floor_pt: float = PANEL_BOTTOM_FLOOR_PT,
+    cell_pt: tuple[float, float, float, float] | None = None,
 ) -> None:
     """Size one panel's four margins from the artists in them and freeze the layout.
 
@@ -256,9 +257,9 @@ def pin_panel_axes(  # noqa: PLR0913 - one keyword per band; grouping them would
     two panels whose tick pads differ measure different bands and their baselines part. Pass those
     panels a common floor, taken from the largest band the row measures.
 
-    Adapted from ``pin_atlas_grid`` in the benchmark suite, which pins an n x m grid inside one
-    figure. Manuscript plasma panels are rendered one per file and pasted as rasters, so the grid
-    is across canvases rather than within one.
+    ``cell_pt`` is what lets a vector composite use this: many panels share one page, so the bands
+    have to come off the rectangle the panel was given rather than off the whole canvas. Omitting it
+    measures against the page, which is the standalone panel's own case.
 
     Call after every artist is placed. The figure is drawn here to measure them.
 
@@ -270,6 +271,9 @@ def pin_panel_axes(  # noqa: PLR0913 - one keyword per band; grouping them would
         The panel's primary axes. Twinned axes follow it automatically.
     left_floor_pt, right_floor_pt, top_floor_pt, bottom_floor_pt : float
         Smallest each band may be, in points, for an axes with nothing in that band to measure.
+    cell_pt : tuple of (float, float, float, float), optional
+        The rectangle this panel occupies as ``(x, y, width, height)`` in points from the page's
+        bottom-left. Defaults to the whole page.
 
     Raises
     ------
@@ -282,7 +286,14 @@ def pin_panel_axes(  # noqa: PLR0913 - one keyword per band; grouping them would
     assert bottom_floor_pt >= 0, "bottom floor cannot be negative"
     fig.set_layout_engine("none")
     fig.canvas.draw()
-    width_pt, height_pt = (dim * 72.0 for dim in fig.get_size_inches())
+    page_w_pt, page_h_pt = (dim * 72.0 for dim in fig.get_size_inches())
+    cell_x_pt, cell_y_pt, cell_w_pt, cell_h_pt = cell_pt if cell_pt is not None else (0.0, 0.0, page_w_pt, page_h_pt)
+    assert cell_w_pt > 0, "a cell with no width holds no panel"
+    assert cell_h_pt > 0, "a cell with no height holds no panel"
+    assert cell_x_pt >= 0, "a cell starting left of the page cannot be drawn"
+    assert cell_y_pt >= 0, "a cell starting below the page cannot be drawn"
+    assert cell_x_pt + cell_w_pt <= page_w_pt + PANEL_PIN_TOLERANCE_PT, "cell runs off the right of the page"
+    assert cell_y_pt + cell_h_pt <= page_h_pt + PANEL_PIN_TOLERANCE_PT, "cell runs off the top of the page"
     points_per_pixel = 72.0 / fig.dpi
     twins = [
         sibling
@@ -309,14 +320,20 @@ def pin_panel_axes(  # noqa: PLR0913 - one keyword per band; grouping them would
             return
         bands = measured
         left_pt, right_pt, top_pt, bottom_pt = bands
-        cell_w = width_pt - left_pt - right_pt
-        cell_h = height_pt - top_pt - bottom_pt
-        assert cell_w > 0, f"furniture needs {left_pt:.1f} + {right_pt:.1f} pt of a {width_pt:.1f} pt canvas"
-        assert cell_h > 0, f"furniture needs {top_pt:.1f} + {bottom_pt:.1f} pt of a {height_pt:.1f} pt canvas"
-        box = [left_pt / width_pt, bottom_pt / height_pt, cell_w / width_pt, cell_h / height_pt]
+        inner_w = cell_w_pt - left_pt - right_pt
+        inner_h = cell_h_pt - top_pt - bottom_pt
+        assert inner_w > 0, f"furniture needs {left_pt:.1f} + {right_pt:.1f} pt of a {cell_w_pt:.1f} pt cell"
+        assert inner_h > 0, f"furniture needs {top_pt:.1f} + {bottom_pt:.1f} pt of a {cell_h_pt:.1f} pt cell"
+        box = [
+            (cell_x_pt + left_pt) / page_w_pt,
+            (cell_y_pt + bottom_pt) / page_h_pt,
+            inner_w / page_w_pt,
+            inner_h / page_h_pt,
+        ]
         for target in (ax, *twins):
             target.set_position(box)
         fig.canvas.draw()
+    assert bands is not None, "PANEL_PIN_PASSES guarantees at least one measuring pass"
     raise RuntimeError(
         f"panel margins did not settle in {PANEL_PIN_PASSES} passes; last measured left "
         f"{bands[0]:.2f}, right {bands[1]:.2f}, top {bands[2]:.2f}, bottom {bands[3]:.2f} pt"
@@ -329,6 +346,7 @@ def set_panel_title(
     text: str,
     *,
     pad_pt: float = PANEL_TITLE_PAD_PT,
+    cell_left_pt: float = 0.0,
     **title_kwargs,
 ) -> Text:
     """Place a panel title at the figure-wide title inset, clear of the stamped panel letter.
@@ -340,6 +358,11 @@ def set_panel_title(
     and only y stays in axes coordinates, so the title holds ``PANEL_TITLE_INSET_PT`` from the
     canvas edge whatever the axes box does, and still tracks the axes top when constrained layout
     or `pin_panel_axes` moves it.
+
+    ``cell_left_pt`` moves that anchor to a cell's left edge, which is what a composite needs: the
+    inset exists to clear the letter stamped at each placed panel's own corner, so on a shared page
+    the relationship is per cell rather than per page. Left at zero the inset is measured from the
+    canvas, which is the standalone panel's own case.
 
     Call after any other title on the same axes: ``Axes.set_title`` rebuilds all three title
     transforms from its ``pad``, so a later flush-right note would drop this one back onto axes
@@ -371,19 +394,21 @@ def set_panel_title(
         If the rendered title runs outside the canvas.
     """
     assert pad_pt >= 0, "title pad cannot be negative"
+    assert cell_left_pt >= 0, "a cell cannot start left of the page"
+    inset_pt = cell_left_pt + PANEL_TITLE_INSET_PT
     title = ax.set_title(text, loc="left", pad=pad_pt, y=1.0, **title_kwargs)
     title.set_transform(
         blended_transform_factory(fig.dpi_scale_trans, ax.transAxes)
         + ScaledTranslation(0.0, pad_pt / 72.0, fig.dpi_scale_trans)
     )
-    title.set_position((PANEL_TITLE_INSET_PT / 72.0, 1.0))
+    title.set_position((inset_pt / 72.0, 1.0))
 
     fig.canvas.draw()
     points_per_pixel = 72.0 / fig.dpi
     extent = title.get_window_extent(renderer=fig.canvas.get_renderer())
     placed_pt = extent.x0 * points_per_pixel
-    assert abs(placed_pt - PANEL_TITLE_INSET_PT) < 0.5, (
-        f"panel title {text!r} rendered at {placed_pt:.2f} pt, not the {PANEL_TITLE_INSET_PT} pt inset"
+    assert abs(placed_pt - inset_pt) < 0.5, (
+        f"panel title {text!r} rendered at {placed_pt:.2f} pt, not the {inset_pt:.2f} pt inset"
     )
     width_pt, height_pt = (dim * 72.0 for dim in fig.get_size_inches())
     right_pt = extent.x1 * points_per_pixel
@@ -464,6 +489,51 @@ def _fit_legend_canvas(fig: plt.Figure, ax: Axes, legend: Legend) -> None:
         raise RuntimeError("legend ink reaches the canvas edge")
 
 
+def draw_legend(ax: Axes, handles: Sequence[Artist], *, ncols: int) -> Legend:
+    """Draw a frameless, zero-padded key into an axes and return it.
+
+    The padding values are the panel series' compactness: matplotlib's default ``borderpad`` costs a
+    legend-only cell a visible share of its height, which is invisible in the standalone panel and
+    becomes a gap once the key is placed under the column it explains. They live here so a key drawn
+    into a composite cell and a key emitted as its own panel cannot drift apart.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Axes to draw into. Its frame is turned off and its box filled.
+    handles : collections.abc.Sequence[matplotlib.artist.Artist]
+        Labelled artists to place in the key.
+    ncols : int
+        Number of legend columns.
+
+    Returns
+    -------
+    matplotlib.legend.Legend
+        The drawn key, so a caller that must measure it can.
+
+    Raises
+    ------
+    ValueError
+        If no handle is supplied, or ``ncols`` is not positive.
+    """
+    if not handles:
+        raise ValueError("legend requires at least one handle")
+    if ncols < 1:
+        raise ValueError("legend ncols must be positive")
+    ax.set_axis_off()
+    return ax.legend(
+        handles=handles,
+        loc="center",
+        ncols=ncols,
+        frameon=False,
+        borderpad=0,
+        borderaxespad=0,
+        handletextpad=0.4,
+        handleheight=1.0,
+        columnspacing=0.8,
+    )
+
+
 def create_legend_figure(handles: Sequence[Artist], *, ncols: int) -> plt.Figure:
     """Create a standalone legend whose canvas is measured from its artists.
 
@@ -479,29 +549,14 @@ def create_legend_figure(handles: Sequence[Artist], *, ncols: int) -> plt.Figure
     matplotlib.figure.Figure
         Unlettered legend panel with one raster pixel of padding around visible ink.
     """
-    if not handles:
-        raise ValueError("legend requires at least one handle")
-    if ncols < 1:
-        raise ValueError("legend ncols must be positive")
-
     fig, axm = create_figure(figsize=("0.125", "0.125"), subplots_kwargs={"constrained_layout": False})
     try:
         fig.set_dpi(plot_settings.resolution["dpi"])
-        ax = axm.next()
-        ax.set_axis_off()
-        ax.set_position((0, 0, 1, 1))
-        legend = ax.legend(
-            handles=handles,
-            loc="center",
-            ncols=ncols,
-            frameon=False,
-            borderpad=0,
-            borderaxespad=0,
-            handletextpad=0.4,
-            handleheight=1.0,
-            columnspacing=0.8,
-        )
-        _fit_legend_canvas(fig, ax, legend)
+        legend = draw_legend(axm.next(), handles, ncols=ncols)
+        # The standalone key owns its whole canvas, which the crop below then trims to its ink. A
+        # key drawn into a composite cell keeps the rectangle the compositor gave it.
+        legend.axes.set_position((0, 0, 1, 1))
+        _fit_legend_canvas(fig, legend.axes, legend)
     except Exception:
         plt.close(fig)
         raise

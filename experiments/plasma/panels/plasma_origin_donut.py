@@ -14,6 +14,7 @@ ever read off an arc.
     uv run python -m experiments.plasma.panels.plasma_origin_donut --help
 """
 
+from dataclasses import dataclass
 from pathlib import Path
 
 import matplotlib as mpl
@@ -23,7 +24,7 @@ import typer
 from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.patches import Wedge
-from matplotlib.transforms import ScaledTranslation, blended_transform_factory
+from matplotlib.transforms import ScaledTranslation
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import PANEL_TITLE_INSET_PT, PANEL_TITLE_PAD_PT, create_figure
@@ -37,10 +38,11 @@ from experiments.plasma.panels.panel_style import (
     TEXT_COLOR,
     UNEXPLAINED_COLOR,
 )
-from experiments.plasma.panels.plasma_origin_flow import load_alphanovo_flow
+from experiments.plasma.panels.plasma_origin_flow import AlphaNovoFlow, load_alphanovo_flow
 from experiments.plasma.panels.plasma_panel_data import (
     CDS_VARIANT_STRATA,
     DEFAULT_DATA_ROOT,
+    OriginGroup,
     load_coding_merged_division,
     load_grouped_origins,
     stratum_counts,
@@ -352,21 +354,87 @@ def _draw_parent_bracket(ax: Axes, span: tuple[float, float], label: str) -> Non
             linewidth=LINE_MEDIUM,
         )
     # Flush left at the inset every other panel's title uses, not centred over the ring. This axes
-    # fills its canvas and is turned off, so `set_panel_title` cannot be used here -- it hangs the
-    # title above the axes box, which is off-canvas -- but the one thing that must not differ from
-    # the rest of the family is where the text starts. The blended transform reads x in figure
-    # inches, so the inset is the same measured distance here as there.
+    # is turned off and the title would hang above its box, so `set_panel_title` cannot be used
+    # here, but the one thing that must not differ from the rest of the family is where the text
+    # starts. The inset is measured in inches from the axes' own left edge rather than the canvas',
+    # so it holds the same printed distance whether the axes fills the canvas or sits in a
+    # composite cell.
     ax.text(
-        PANEL_TITLE_INSET_PT / 72,
+        0,
         1.0,
         label,
-        transform=blended_transform_factory(ax.figure.dpi_scale_trans, ax.transAxes)
-        + ScaledTranslation(0, -PANEL_TITLE_PAD_PT / 72, ax.figure.dpi_scale_trans),
+        transform=ax.transAxes
+        + ScaledTranslation(PANEL_TITLE_INSET_PT / 72, -PANEL_TITLE_PAD_PT / 72, ax.figure.dpi_scale_trans),
         ha="left",
         va="top",
         fontsize=FONT_SMALL,
         color=MUTED_TEXT_COLOR,
         linespacing=1.3,
+    )
+
+
+@dataclass(frozen=True)
+class OriginStrata:
+    """The origin donut's two rings, plus the counts its command reports beside them."""
+
+    searched: list[tuple[str, int, str]]
+    reassigned: list[tuple[str, int, str, bool]]
+    bracket_label: str
+    unexplained: int
+    variants: dict[str, int]
+    claimed: int
+    claimed_null: int
+
+
+def load_origin_strata(data_root: Path, ladder_dir: Path) -> OriginStrata:
+    """Read the search's origin strata and the ladder that takes its unassigned block apart.
+
+    Parameters
+    ----------
+    data_root : Path
+        Cohort figure-data root.
+    ladder_dir : Path
+        Directory holding ``unknown_ladder.parquet`` and its pseudo-reversed twin.
+
+    Returns
+    -------
+    OriginStrata
+        The two rings and the bracket label :func:`draw_reassigned_origin_donut` takes, with the
+        reassignment counts that only the log line reports.
+    """
+    division = data_root / "cohort_division.tsv"
+    counts = stratum_counts(division)
+    merged, unexplained = load_coding_merged_division(division)
+    # Reading order: the unassigned wedge is centred on the right and the rest run clockwise from
+    # its upper boundary, which puts coding sequence at the top left, against the outer ring's own
+    # reference wedge, and the IG pair at the lower left.
+    searched = [
+        ("Unassigned\nby the search", unexplained, UNEXPLAINED_COLOR),
+        *reversed(merged),
+    ]
+    observed = pd.read_parquet(ladder_dir / "unknown_ladder.parquet")
+    null = pd.read_parquet(ladder_dir / "unknown_ladder_decoy.parquet")
+    ring = reassignment_counts(observed)
+    ring_null = reassignment_counts(null)
+    # The verb lives in the bracket label, once, so a wedge label is just the source it names. Spelt
+    # into each wedge ("Misread of the reference proteome") the three labels cost the ring a third of
+    # the cell's width and shrank the only thing the panel is for.
+    reassigned = [
+        ("Reference\nproteome", int(ring["Misread of the reference proteome"]), CANONICAL_COLOR, True),
+        ("Antibody\nrepertoires", int(ring["Misread of a donor antibody repertoire"]), IG_PUBLIC_COLOR, True),
+        ("Unresolved", int(ring[CLAIM_UNRESOLVED]), UNEXPLAINED_COLOR, False),
+    ]
+    return OriginStrata(
+        searched=searched,
+        reassigned=reassigned,
+        bracket_label=(
+            f"Outer ring: the {unexplained:,} the search left unassigned, matched by\n"
+            "sequence proximity afterwards; hatched, so inferred and not identified"
+        ),
+        unexplained=unexplained,
+        variants={key: counts[key] for key in CDS_VARIANT_STRATA},
+        claimed=int(unexplained - ring[CLAIM_UNRESOLVED]),
+        claimed_null=int(unexplained - ring_null[CLAIM_UNRESOLVED]),
     )
 
 
@@ -507,17 +575,43 @@ def draw_percentage_pie(ax: Axes, segments: list[tuple[str, int, str]], centre_l
     ax.axis("off")
 
 
-def _render_percentage_pie(
-    segments: list[tuple[str, int, str]],
-    centre_label: str,
-    output: Path,
-    figsize: tuple[str, str],
-) -> None:
-    fig, axm = create_figure(figsize=figsize, subplots_kwargs={"constrained_layout": False})
-    ax = axm.next()
-    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-    draw_percentage_pie(ax, segments, centre_label)
-    save_panel(fig, output.parent, output.name)
+def draw_grouped_origins_pie(ax: Axes, groups: list[OriginGroup], total: int) -> None:
+    """Draw the accepted-peptide donut over the top-level origin groups.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Target axes.
+    groups : list[OriginGroup]
+        Top-level origin groups, each carrying the child strata it collapses.
+    total : int
+        Accepted peptides the groups have to account for.
+
+    Raises
+    ------
+    ValueError
+        If the collapsed group counts do not sum to ``total``.
+    """
+    segments = [(label, sum(count for _, count, _ in children), color) for label, color, children in groups]
+    if sum(count for _, count, _ in segments) != total:
+        raise ValueError("grouped origin segments do not conserve the accepted peptide total")
+    draw_percentage_pie(ax, segments, "accepted\npeptides")
+
+
+def draw_alphanovo_origins_pie(ax: Axes, flow: AlphaNovoFlow) -> None:
+    """Draw the donut over the origins the search confirmed for AlphaNovo peptides.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Target axes.
+    flow : AlphaNovoFlow
+        Reference-screen and confirmation counts holding the confirmed origin strata.
+    """
+    # The pie calls out every positive wedge, so it keeps the strata the flow panel omits.
+    strata = (*flow.origins, *flow.omitted_origins)
+    origins = [(label.removesuffix(" reference"), count, color) for label, count, color in strata]
+    draw_percentage_pie(ax, origins, "confirmed\nAlphaNovo\npeptides")
 
 
 @app.command("origin-strata-pie")
@@ -542,60 +636,29 @@ def render_origin_strata_pie(
     out_dir : Path
         Panel output directory.
     """
-    division = data_root / "cohort_division.tsv"
-    counts = stratum_counts(division)
-    merged, unexplained = load_coding_merged_division(division)
-    # Reading order: the unassigned wedge is centred on the right and the rest run clockwise from
-    # its upper boundary, which puts coding sequence at the top left, against the outer ring's own
-    # reference wedge, and the IG pair at the lower left.
-    searched = [
-        ("Unassigned\nby the search", unexplained, UNEXPLAINED_COLOR),
-        *reversed(merged),
-    ]
-    observed = pd.read_parquet(ladder_dir / "unknown_ladder.parquet")
-    null = pd.read_parquet(ladder_dir / "unknown_ladder_decoy.parquet")
-    ring = reassignment_counts(observed)
-    ring_null = reassignment_counts(null)
-    # The verb lives in the bracket label, once, so a wedge label is just the source it names. Spelt
-    # into each wedge ("Misread of the reference proteome") the three labels cost the ring a third of
-    # the cell's width and shrank the only thing the panel is for.
-    reassigned = [
-        ("Reference\nproteome", int(ring["Misread of the reference proteome"]), CANONICAL_COLOR, True),
-        ("Antibody\nrepertoires", int(ring["Misread of a donor antibody repertoire"]), IG_PUBLIC_COLOR, True),
-        ("Unresolved", int(ring[CLAIM_UNRESOLVED]), UNEXPLAINED_COLOR, False),
-    ]
-
+    strata = load_origin_strata(data_root, ladder_dir)
     # 0.4 (73.2 mm), down one step from the half cell. The ring never needed the extra width: the
     # labels are absolute-sized and the leaders were spending it on four empty corners, so the step
     # down removes blank space rather than information.
     fig, axm = create_figure(figsize=("0.4", "0.4"), subplots_kwargs={"constrained_layout": False})
     ax = axm.next()
     fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-    draw_reassigned_origin_donut(
-        ax,
-        searched,
-        reassigned,
-        f"Outer ring: the {unexplained:,} the search left unassigned, matched by\n"
-        "sequence proximity afterwards; hatched, so inferred and not identified",
-    )
+    draw_reassigned_origin_donut(ax, strata.searched, strata.reassigned, strata.bracket_label)
     save_panel(fig, out_dir, "plasma_origin_strata_pie")
     # Straight from the TSV, not from the drawn nodes: the coding-variant node sums both halves, so
     # this is the only place the reader can still see which half is which. The ring's null rate goes
     # beside it because the outer ring prints no null of its own -- the wedges it draws are the ones
     # the pseudo-reversed pool cannot reach, and this line is where that is checkable.
-    variants = {key: counts[key] for key in CDS_VARIANT_STRATA}
-    claimed = int(unexplained - ring[CLAIM_UNRESOLVED])
-    claimed_null = int(unexplained - ring_null[CLAIM_UNRESOLVED])
     logger.info(
         "Origin donut: {} | outer ring: {} | germline variants folded into coding sequence: {} | "
         "reassigned {:,} of {:,} against {:,} of the pseudo-reversed pool ({:.0f}x)",
-        "; ".join(f"{label.replace(chr(10), ' ')} {count:,}" for label, count, _ in searched),
-        "; ".join(f"{label.replace(chr(10), ' ')} {count:,}" for label, count, _, _ in reassigned),
-        "; ".join(f"{label} {count:,}" for label, count in variants.items()),
-        claimed,
-        unexplained,
-        claimed_null,
-        claimed / claimed_null,
+        "; ".join(f"{label.replace(chr(10), ' ')} {count:,}" for label, count, _ in strata.searched),
+        "; ".join(f"{label.replace(chr(10), ' ')} {count:,}" for label, count, _, _ in strata.reassigned),
+        "; ".join(f"{label} {count:,}" for label, count in strata.variants.items()),
+        strata.claimed,
+        strata.unexplained,
+        strata.claimed_null,
+        strata.claimed / strata.claimed_null,
     )
 
 
@@ -614,15 +677,11 @@ def render_grouped_origins_pie(
         Panel output directory.
     """
     groups, total = load_grouped_origins(data_root)
-    segments = [(label, sum(count for _, count, _ in children), color) for label, color, children in groups]
-    if sum(count for _, count, _ in segments) != total:
-        raise ValueError("grouped origin segments do not conserve the accepted peptide total")
-    _render_percentage_pie(
-        segments,
-        "accepted\npeptides",
-        out_dir / "plasma_grouped_origins_pie",
-        ("0.38", "0.25"),
-    )
+    fig, axm = create_figure(figsize=("0.38", "0.25"), subplots_kwargs={"constrained_layout": False})
+    ax = axm.next()
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    draw_grouped_origins_pie(ax, groups, total)
+    save_panel(fig, out_dir, "plasma_grouped_origins_pie")
 
 
 @app.command("alphanovo-origins-pie")
@@ -640,15 +699,11 @@ def render_alphanovo_origins_pie(
         Panel output directory.
     """
     flow = load_alphanovo_flow(data_root)
-    # The pie calls out every positive wedge, so it keeps the strata the flow panel omits.
-    strata = (*flow.origins, *flow.omitted_origins)
-    origins = [(label.removesuffix(" reference"), count, color) for label, count, color in strata]
-    _render_percentage_pie(
-        origins,
-        "confirmed\nAlphaNovo\npeptides",
-        out_dir / "plasma_alphanovo_origins_pie",
-        ("0.38", "0.25"),
-    )
+    fig, axm = create_figure(figsize=("0.38", "0.25"), subplots_kwargs={"constrained_layout": False})
+    ax = axm.next()
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    draw_alphanovo_origins_pie(ax, flow)
+    save_panel(fig, out_dir, "plasma_alphanovo_origins_pie")
 
 
 if __name__ == "__main__":

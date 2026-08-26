@@ -20,6 +20,7 @@ import typer
 from loguru import logger
 from matplotlib import image as mpimg
 from matplotlib import pyplot as plt
+from matplotlib.figure import Figure
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
@@ -27,7 +28,7 @@ from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
 
 app = typer.Typer(add_completion=False)
 
-OUTPUT_STEM = "plasma_personal_proteome_composite"
+OUTPUT_STEM = "figure_4"
 
 # One tuple per composite block, in reading order; inside a block, one tuple per column, top to
 # bottom. A block's columns are authored to reach the same height and its widths to tile the double
@@ -243,6 +244,52 @@ def compose(
     return canvas, tuple(placements)
 
 
+def lettered_figure(canvas: np.ndarray, placements: Sequence[Placement]) -> Figure:
+    """Return the composite as a figure whose panel letters are still text.
+
+    The panel bodies are a pasted raster, so only the letters this function draws stay vector. Any
+    format written from this figure inherits that split: selectable letters over a 300 dpi image of
+    the panels. Editable panel text would require composing the panels' own PDFs instead of their
+    PNGs, which this assembly does not do.
+
+    Parameters
+    ----------
+    canvas : numpy.ndarray
+        RGB canvas from :func:`compose`.
+    placements : Sequence[Placement]
+        Panel positions from :func:`compose`.
+
+    Returns
+    -------
+    matplotlib.figure.Figure
+        Open figure sized to the canvas. The caller closes it.
+    """
+    dpi = plot_settings.resolution["dpi"]
+    inset = _millimetres_to_pixels(LETTER_INSET_MM)
+    height, width = canvas.shape[:2]
+    plt.rcParams.update(MANUSCRIPT_RCPARAMS)
+    assert_manuscript_font()
+    figure = plt.figure(dpi=dpi)
+    # nextafter keeps the canvas from rounding down a pixel, which would crop the
+    # right and bottom edges of the pasted panels.
+    figure.set_size_inches(np.nextafter(width / dpi, np.inf), np.nextafter(height / dpi, np.inf))
+    figure.figimage(canvas, 0, 0, origin="upper")
+    for placement in placements:
+        if not placement.letter:
+            continue
+        figure.text(
+            (placement.x + inset) / width,
+            1 - (placement.y + inset) / height,
+            placement.letter,
+            fontsize=LETTER_POINT_SIZE,
+            fontweight="bold",
+            ha="left",
+            va="top",
+            color="black",
+        )
+    return figure
+
+
 def stamp_letters(canvas: np.ndarray, placements: Sequence[Placement]) -> np.ndarray:
     """Draw the panel letter at the top-left corner of every placed panel.
 
@@ -258,30 +305,8 @@ def stamp_letters(canvas: np.ndarray, placements: Sequence[Placement]) -> np.nda
     numpy.ndarray
         RGB canvas of the same shape, with the letters rasterized into it.
     """
-    dpi = plot_settings.resolution["dpi"]
-    inset = _millimetres_to_pixels(LETTER_INSET_MM)
-    height, width = canvas.shape[:2]
-    plt.rcParams.update(MANUSCRIPT_RCPARAMS)
-    assert_manuscript_font()
-    figure = plt.figure(dpi=dpi)
+    figure = lettered_figure(canvas, placements)
     try:
-        # nextafter keeps the canvas from rounding down a pixel, which would crop the
-        # right and bottom edges of the pasted panels.
-        figure.set_size_inches(np.nextafter(width / dpi, np.inf), np.nextafter(height / dpi, np.inf))
-        figure.figimage(canvas, 0, 0, origin="upper")
-        for placement in placements:
-            if not placement.letter:
-                continue
-            figure.text(
-                (placement.x + inset) / width,
-                1 - (placement.y + inset) / height,
-                placement.letter,
-                fontsize=LETTER_POINT_SIZE,
-                fontweight="bold",
-                ha="left",
-                va="top",
-                color="black",
-            )
         figure.canvas.draw()
         lettered = np.asarray(figure.canvas.buffer_rgba())[..., :3].astype(np.float32) / 255.0
     finally:
@@ -296,22 +321,31 @@ def render(
     panel_dir: Path = typer.Option(GATED_PANEL_DIR, help="Directory holding the rendered panel PNGs."),
     output: Path | None = typer.Option(None, help=f"Composite path. Defaults to PANEL_DIR/{OUTPUT_STEM}.png."),
 ) -> None:
-    """Compose the plasma personal-proteome panels into one PNG."""
+    """Compose the plasma personal-proteome panels into a PNG and a PDF.
+
+    Both come from one figure, because a PDF written separately from the PNG drifts out of date
+    without looking any different -- and the stale one is the file that gets submitted.
+    """
     destination = output if output is not None else panel_dir / f"{OUTPUT_STEM}.png"
     canvas, placements = compose(load_blocks(panel_dir))
-    lettered = stamp_letters(canvas, placements)
+    dpi = plot_settings.resolution["dpi"]
     destination.parent.mkdir(parents=True, exist_ok=True)
-    mpimg.imsave(destination, lettered, dpi=plot_settings.resolution["dpi"])
-    millimetres = tuple(
-        side / plot_settings.resolution["dpi"] * 25.4 for side in (lettered.shape[1], lettered.shape[0])
-    )
+    figure = lettered_figure(canvas, placements)
+    try:
+        written = [destination.with_suffix(f".{suffix}") for suffix in ("png", "pdf")]
+        for path in written:
+            figure.savefig(path, dpi=dpi)
+    finally:
+        plt.close(figure)
+    height, width = canvas.shape[:2]
     logger.info(
-        "Wrote {} at {}x{} px ({:.1f} x {:.1f} mm, {} dpi); letters {}",
-        destination,
-        lettered.shape[1],
-        lettered.shape[0],
-        *millimetres,
-        plot_settings.resolution["dpi"],
+        "Wrote {} at {}x{} px ({:.1f} x {:.1f} mm, {} dpi); panel letters are vector, panel bodies raster; letters {}",
+        ", ".join(str(path) for path in written),
+        width,
+        height,
+        width / dpi * 25.4,
+        height / dpi * 25.4,
+        dpi,
         " ".join(f"{placement.letter}={placement.stem}" for placement in placements),
     )
 

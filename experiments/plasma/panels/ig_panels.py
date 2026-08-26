@@ -31,7 +31,7 @@ from matplotlib.ticker import FuncFormatter, MultipleLocator
 from scipy.stats import binomtest
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, pin_panel_axes, set_panel_title
+from alphanovo.utils.figures.figure import PANEL_TITLE_PAD_PT, create_figure, pin_panel_axes, set_panel_title
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
@@ -52,7 +52,7 @@ from experiments.plasma.panels.plasma_literature_panels import (
     ORIGIN_STRATUM_BY_SOURCE,
 )
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS, load_private_ig
-from experiments.plasma.panels.plasma_sample_panels import _prep_replication
+from experiments.plasma.panels.plasma_sample_panels import load_prep_replication
 
 mpl.use("Agg")
 
@@ -75,6 +75,10 @@ EXPLAINED_STRATA: list[tuple[str, list[str], str]] = [
     ("IG private", ["IG private"], IG_PRIVATE_COLOR),
 ]
 IG_LABELS = ("IG public", "IG private")
+IG_BY_DONOR_TITLE = "IG peptides per donor"
+# The two callouts already name private and public, so the header only has to say what the
+# axis counts over; it sits left like every other panel header in the composite.
+IG_DONOR_SPREAD_TITLE = "IG sharing across donors"
 
 
 def _despine(ax: Axes, *, left: bool = False) -> None:
@@ -372,7 +376,9 @@ def draw_ig_by_donor(ax: Axes, counts: pd.DataFrame) -> None:
     public_axis.set_ylabel("Public IG peptides", color=IG_PUBLIC_COLOR, fontsize=Y_LABEL_SIZE)
     public_axis.tick_params(axis="y", colors=IG_PUBLIC_COLOR, labelsize=TICK_LABEL_SIZE)
     public_axis.grid(visible=False)
-    set_panel_title(ax.get_figure(), ax, "IG peptides per donor", fontsize=TITLE_SIZE)
+    # An axes-level title so the composite reserves and moves it with this cell; the standalone
+    # command re-places it at the figure-wide inset afterwards.
+    ax.set_title(IG_BY_DONOR_TITLE, loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=TITLE_SIZE)
 
 
 @app.command("ig-by-donor")
@@ -393,6 +399,7 @@ def ig_by_donor(
     fig, axm = create_figure(figsize=("0.25", "0.25"))
     ax = axm.next()
     draw_ig_by_donor(ax, counts)
+    set_panel_title(fig, ax, IG_BY_DONOR_TITLE, fontsize=TITLE_SIZE)
     # Pinned to the measured panel bands so this cell's axes box holds exactly its own furniture.
     pin_panel_axes(fig, ax)
     save_panel(fig, out_dir, "plasma_ig_by_donor")
@@ -465,7 +472,7 @@ def load_concordance(data_root: Path) -> Concordance:
     n_total = len(single)
     test = binomtest(n_own, n_total, 1 / N_DONORS)
     ci = test.proportion_ci(confidence_level=0.95)
-    jaccard = _prep_replication(data_root)["jaccard"]
+    jaccard = load_prep_replication(data_root)["jaccard"]
     return Concordance(
         n_own=n_own,
         n_total=n_total,
@@ -659,9 +666,9 @@ def draw_donor_spread(ax: Axes, spread: pd.Series) -> None:
     ax.set_ylabel("IG peptides", fontsize=Y_LABEL_SIZE)
     ax.yaxis.set_major_formatter(FuncFormatter(lambda y, _: f"{y / 1000:g}k" if y >= 1000 else f"{y:.0f}"))
     ax.tick_params(axis="both", length=2.5, width=LINE_MEDIUM, pad=1.5, labelsize=TICK_LABEL_SIZE)
-    # The two callouts already name private and public, so the header only has to say what the
-    # axis counts over; it sits left like every other panel header in the composite.
-    set_panel_title(ax.get_figure(), ax, "IG sharing across donors", fontsize=TITLE_SIZE)
+    # An axes-level title so the composite reserves and moves it with this cell; the standalone
+    # command re-places it at the figure-wide inset afterwards.
+    ax.set_title(IG_DONOR_SPREAD_TITLE, loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=TITLE_SIZE)
     _despine(ax)
 
 
@@ -683,6 +690,7 @@ def ig_donor_spread(
     fig, axm = create_figure(figsize=("0.25", "0.25"))
     ax = axm.next()
     draw_donor_spread(ax, spread)
+    set_panel_title(fig, ax, IG_DONOR_SPREAD_TITLE, fontsize=TITLE_SIZE)
     pin_panel_axes(fig, ax)
     save_panel(fig, out_dir, "ig_donor_spread")
     logger.info("IG peptides {:,}; private (n=1) {:,}", int(spread.sum()), int(spread.loc[1]))

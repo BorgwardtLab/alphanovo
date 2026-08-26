@@ -20,8 +20,8 @@ from experiments.plasma.panels.panel_style import (
 from experiments.plasma.panels.unknown_pool_panels import (
     CENSUS_TOP,
     CLAIMED_CLASSES,
-    _draw_claim_marks,
     _finish_layout,
+    draw_claim_marks,
 )
 from experiments.plasma.unknown_pool import REASSIGNMENT_CLASSES
 
@@ -57,7 +57,7 @@ def claim_panel() -> tuple[Figure, Axes]:
     """The reassignment-null cell, with the frozen run's claims drawn on it."""
     fig, axes = create_figure(figsize=("0.33", "0.15"))
     ax = axes.next()
-    _draw_claim_marks(ax, OBSERVED_CLAIMS, NULL_CLAIMS)
+    draw_claim_marks(ax, OBSERVED_CLAIMS, NULL_CLAIMS)
     return fig, ax
 
 
