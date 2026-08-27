@@ -749,6 +749,54 @@ def test_inference_step_with_generation(
     assert torch.all(output.conf[:, :-1] >= output.conf[:, 1:])
 
 
+def test_inference_step_token_scores_reproduce_confidence(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Fused per-token probabilities carry the confidence: their geometric mean matches.
+
+    The depenalized confidence must equal the geometric mean of the finite
+    per-token probabilities, so any post-hoc rescoring from ``aa_scores`` can
+    reproduce (or replace) the stored sequence score.
+    """
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    output = alphanovo_model.inference_step(batch, prediction_method="constrained")
+
+    assert output.token_scores is not None
+    assert output.token_scores.shape == output.prediction.shape
+
+    pad = alphanovo_model.alphabet.padding_idx
+    cls_idx = alphanovo_model.alphabet.cls_idx
+    finite = ~torch.isnan(output.token_scores)
+    # Every non-pad position is scored except the leading CLS seed; a CLS emitted
+    # mid-sequence is a generated token like any other and carries a probability.
+    scored_positions = output.prediction != pad
+    scored_positions[..., 0] &= output.prediction[..., 0] != cls_idx
+    torch.testing.assert_close(finite, scored_positions)
+
+    depenalized = torch.where(output.conf < 0, output.conf + 1, output.conf)
+    log_probs = torch.where(finite, output.token_scores, torch.ones_like(output.token_scores)).log()
+    geometric = torch.exp(log_probs.sum(dim=-1) / finite.sum(dim=-1).clamp_min(1))
+    torch.testing.assert_close(geometric, depenalized, atol=1e-4, rtol=1e-4)
+
+
+def test_greedy_inference_token_scores_are_arithmetic_mean(
+    alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]
+) -> None:
+    """Greedy fused per-token probabilities average to the depenalized confidence."""
+    batch = create_test_batch(batch_size=2, n_peaks=10)
+    output = alphanovo_model.inference_step(batch, prediction_method="greedy")
+
+    assert output.token_scores is not None
+    assert output.token_scores.shape == output.prediction.shape
+
+    finite = ~torch.isnan(output.token_scores)
+    depenalized = torch.where(output.conf < 0, output.conf + 1, output.conf)
+    arithmetic = torch.where(finite, output.token_scores, torch.zeros_like(output.token_scores)).sum(
+        dim=-1
+    ) / finite.sum(dim=-1).clamp_min(1)
+    torch.testing.assert_close(arithmetic, depenalized, atol=1e-4, rtol=1e-4)
+
+
 def test_predict_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
     """Test predict_step method."""
     batch = create_test_batch(batch_size=2, n_peaks=10)

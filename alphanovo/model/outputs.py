@@ -1,5 +1,6 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
+import math
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -9,6 +10,13 @@ from transformers.utils.generic import ModelOutput
 
 from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, DecodeDirection, validate_decode_direction
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
+
+
+def _finite_scores(row: list) -> list:
+    """Keep the finite per-token scores, preserving order and nesting."""
+    if row and isinstance(row[0], list):
+        return [_finite_scores(inner) for inner in row]
+    return [value for value in row if not math.isnan(value)]
 
 
 @dataclass
@@ -46,6 +54,10 @@ class InferenceOutput(ModelOutput):
         fused prediction, shaped like ``conf`` (``(batch,)`` for greedy,
         ``(batch, num_return_sequences)`` for beam search). ``None`` for
         directional (unfused) outputs.
+    token_scores : torch.Tensor | None
+        Per-token probability of each predicted token, aligned index-for-index
+        with ``prediction`` (same shape). Positions without a generated-token
+        probability (padding, and the leading CLS of beam outputs) hold NaN.
     """
 
     logits: torch.Tensor | None = None
@@ -58,6 +70,7 @@ class InferenceOutput(ModelOutput):
     isolation_windows: torch.Tensor | None = None
     logits_decode_direction: DecodeDirection | None = None
     chosen_direction: torch.Tensor | None = None
+    token_scores: torch.Tensor | None = None
 
     def __post_init__(self) -> None:
         """Validate tensor coordinate-system metadata."""
@@ -84,6 +97,7 @@ class InferenceOutput(ModelOutput):
             isolation_windows=_cpu(self.isolation_windows),
             logits_decode_direction=self.logits_decode_direction,
             chosen_direction=_cpu(self.chosen_direction),
+            token_scores=_cpu(self.token_scores),
         )
 
     @classmethod
@@ -200,6 +214,22 @@ class InferenceOutput(ModelOutput):
             raise ValueError(f"logits_decode_direction differs between outputs: {sorted(logits_directions)}")
         logits_decode_direction = next(iter(logits_directions), None)
 
+        token_scores_vals = [o.token_scores for o in outputs_cpu]
+        token_scores_present = [v for v in token_scores_vals if v is not None]
+        if token_scores_present and len(token_scores_present) != len(token_scores_vals):
+            raise ValueError("Some outputs have 'token_scores' while others don't; cannot concatenate.")
+        if token_scores_present:
+            max_seq_len = max(v.size(-1) for v in token_scores_present)
+            padded_scores = []
+            for tensor in token_scores_present:
+                pad = max_seq_len - tensor.size(-1)
+                padded_scores.append(
+                    torch.nn.functional.pad(tensor, (0, pad), value=float("nan")) if pad > 0 else tensor
+                )
+            token_scores = torch.cat(padded_scores, dim=0)
+        else:
+            token_scores = None
+
         return cls(
             logits=logits,
             conf=conf,
@@ -211,6 +241,7 @@ class InferenceOutput(ModelOutput):
             isolation_windows=cls._gather_attribute(outputs_cpu, "isolation_windows"),
             logits_decode_direction=logits_decode_direction,
             chosen_direction=cls._gather_attribute(outputs_cpu, "chosen_direction"),
+            token_scores=token_scores,
         )
 
     def to_df(self) -> pd.DataFrame:
@@ -246,6 +277,8 @@ class InferenceOutput(ModelOutput):
             "conf": self.conf.tolist() if self.conf is not None else None,
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
         }
+        if self.token_scores is not None:
+            data["aa_scores"] = [_finite_scores(row) for row in self.token_scores.tolist()]
         if self.chosen_direction is not None:
             data["chosen_direction"] = [
                 DECODER_DIRECTIONS[row] if isinstance(row, int) else [DECODER_DIRECTIONS[i] for i in row]
