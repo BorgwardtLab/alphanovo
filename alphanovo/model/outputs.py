@@ -12,13 +12,6 @@ from alphanovo.tokenizers import DECODER_DIRECTIONS, Alphabet, DecodeDirection, 
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS
 
 
-def _finite_scores(row: list) -> list:
-    """Keep the finite per-token scores, preserving order and nesting."""
-    if row and isinstance(row[0], list):
-        return [_finite_scores(inner) for inner in row]
-    return [value for value in row if not math.isnan(value)]
-
-
 @dataclass
 class InferenceOutput(ModelOutput):
     """Container for batched inference results.
@@ -56,8 +49,8 @@ class InferenceOutput(ModelOutput):
         directional (unfused) outputs.
     token_scores : torch.Tensor | None
         Per-token probability of each predicted token, aligned index-for-index
-        with ``prediction`` (same shape). Positions without a generated-token
-        probability (padding, and the leading CLS of beam outputs) hold NaN.
+        with ``prediction`` (same shape); unscored positions (padding, and the
+        leading CLS of beam outputs) hold NaN and reach ``to_df`` as ``None``.
     """
 
     logits: torch.Tensor | None = None
@@ -135,6 +128,12 @@ class InferenceOutput(ModelOutput):
                     raise ValueError(f"Expected 3D logits tensor, got {tensor.dim()}D for attr `{attr}`")
                 padded, mask = alphabet.pad_to_length(tensor, max_seq_len, dim=1, return_mask=True)
                 padded_tensors.append(padded.masked_fill(mask, 0.0))
+        elif attr == "token_scores":
+            max_seq_len = max(tensor.size(-1) for tensor in present)
+            padded_tensors = [
+                torch.nn.functional.pad(tensor, (0, max_seq_len - tensor.size(-1)), value=float("nan"))
+                for tensor in present
+            ]
         else:
             # Token-like tensors: pad along last dimension using alphabet utility.
             max_seq_len = max(tensor.size(-1) for tensor in present)
@@ -214,22 +213,6 @@ class InferenceOutput(ModelOutput):
             raise ValueError(f"logits_decode_direction differs between outputs: {sorted(logits_directions)}")
         logits_decode_direction = next(iter(logits_directions), None)
 
-        token_scores_vals = [o.token_scores for o in outputs_cpu]
-        token_scores_present = [v for v in token_scores_vals if v is not None]
-        if token_scores_present and len(token_scores_present) != len(token_scores_vals):
-            raise ValueError("Some outputs have 'token_scores' while others don't; cannot concatenate.")
-        if token_scores_present:
-            max_seq_len = max(v.size(-1) for v in token_scores_present)
-            padded_scores = []
-            for tensor in token_scores_present:
-                pad = max_seq_len - tensor.size(-1)
-                padded_scores.append(
-                    torch.nn.functional.pad(tensor, (0, pad), value=float("nan")) if pad > 0 else tensor
-                )
-            token_scores = torch.cat(padded_scores, dim=0)
-        else:
-            token_scores = None
-
         return cls(
             logits=logits,
             conf=conf,
@@ -241,7 +224,7 @@ class InferenceOutput(ModelOutput):
             isolation_windows=cls._gather_attribute(outputs_cpu, "isolation_windows"),
             logits_decode_direction=logits_decode_direction,
             chosen_direction=cls._gather_attribute(outputs_cpu, "chosen_direction"),
-            token_scores=token_scores,
+            token_scores=cls._gather_attribute_unequal_shape(outputs_cpu, alphabet, "token_scores"),
         )
 
     def to_df(self) -> pd.DataFrame:
@@ -278,7 +261,9 @@ class InferenceOutput(ModelOutput):
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
         }
         if self.token_scores is not None:
-            data["aa_scores"] = [_finite_scores(row) for row in self.token_scores.tolist()]
+            data["aa_scores"] = [
+                [None if math.isnan(value) else value for value in row] for row in self.token_scores.tolist()
+            ]
         if self.chosen_direction is not None:
             data["chosen_direction"] = [
                 DECODER_DIRECTIONS[row] if isinstance(row, int) else [DECODER_DIRECTIONS[i] for i in row]

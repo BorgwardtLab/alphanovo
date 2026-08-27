@@ -4,6 +4,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import torch
+from torch.nn import functional
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.outputs import InferenceOutput
@@ -15,14 +16,6 @@ from alphanovo.tokenizers import (
 )
 
 _CHECKPOINT_DECODER_DIRECTIONS_KEY = "alphanovo_decoder_directions"
-
-
-def _pad_token_scores(token_scores: torch.Tensor, length: int) -> torch.Tensor:
-    """Pad per-token scores along the sequence dimension with NaN."""
-    pad = length - token_scores.size(-1)
-    if pad <= 0:
-        return token_scores
-    return torch.nn.functional.pad(token_scores, (0, pad), value=float("nan"))
 
 
 class BidirectionalDecodingMixin:
@@ -95,11 +88,8 @@ class BidirectionalDecodingMixin:
 
     @staticmethod
     def _beams_and_scores(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
-        """Normalize one decoder's output to beam form: (B, N, L) predictions, (B, N) scores.
-
-        Per-token scores, when present, are normalized to ``(B, N, L)`` alongside
-        the predictions; outputs without them yield ``None``.
-        """
+        """Normalize one decoder's output to beam form: (B, N, L) predictions, (B, N) scores,
+        and optional (B, N, L) per-token scores."""
         if output.prediction is None or output.conf is None:
             raise RuntimeError("Bidirectional fusion requires predictions and confidence scores from both decoders.")
         if output.prediction.dim() == 2 and output.conf.dim() == 1:
@@ -134,9 +124,13 @@ class BidirectionalDecodingMixin:
             raise ValueError("Bidirectional fusion requires per-token scores from both decoders or neither.")
         pool_token_scores = None
         if n_token_scores is not None and c_token_scores is not None:
-            n_token_scores = _pad_token_scores(n_token_scores, max_length)
-            c_token_scores = _pad_token_scores(c_token_scores, max_length)
-            pool_token_scores = torch.cat([n_token_scores, c_token_scores], dim=1)
+            pool_token_scores = torch.cat(
+                [
+                    functional.pad(n_token_scores, (0, max_length - n_token_scores.size(-1)), value=float("nan")),
+                    functional.pad(c_token_scores, (0, max_length - c_token_scores.size(-1)), value=float("nan")),
+                ],
+                dim=1,
+            )
 
         greedy_inputs = n_output.prediction.dim() == 2 and c_output.prediction.dim() == 2
         num_fused = 1 if greedy_inputs else self.num_return_sequences

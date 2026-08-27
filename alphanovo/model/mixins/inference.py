@@ -4,6 +4,7 @@ from typing import Any
 
 import einops
 import torch
+from torch.nn import functional
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
@@ -360,12 +361,10 @@ class InferenceHelpersMixin:
 
         The log-probability of the actually-selected token at every decoding step
         is recovered with HuggingFace's ``compute_transition_scores`` (which follows
-        ``beam_indices`` for beam search), then averaged over each sequence's real
-        tokens: the positions up to and including its first EOS. Beam search pads
-        finished hypotheses to the batch's longest generation with EOS/pad filler
-        whose transition scores are zero; counting that filler in the denominator would
-        shrink the mean log-probability toward zero and inflate the exponentiated
-        confidence by an amount that depends on the other sequences in the batch.
+        ``beam_indices`` for beam search), then averaged over the positions up to and
+        including each sequence's first EOS. Beam search pads finished hypotheses to
+        the batch's longest generation; counting that filler would inflate the
+        exponentiated confidence by an amount set by the batch's longest sequence.
         Exponentiating this mean in ``_compute_beam_confidence`` yields the geometric
         mean of per-token probabilities. We do not use HuggingFace's
         ``sequences_scores`` directly so the same code path serves both beam and
@@ -423,16 +422,11 @@ class InferenceHelpersMixin:
         token_counts = valid_mask.sum(dim=1).clamp_min(1)
         sequence_scores = transition_scores.sum(dim=1) / token_counts
 
-        # Per-token probabilities aligned to `sequences`: NaN at the CLS seed and
-        # beyond each sequence's first EOS.
-        token_probs = torch.exp(transition_scores).masked_fill(~valid_mask, float("nan"))
-        leading_nan = torch.full(
-            (token_probs.size(0), sequences.size(1) - token_probs.size(1)),
-            float("nan"),
-            dtype=token_probs.dtype,
-            device=token_probs.device,
+        token_probs = functional.pad(
+            torch.exp(transition_scores).masked_fill(~valid_mask, float("nan")),
+            (sequences.size(1) - transition_scores.size(1), 0),
+            value=float("nan"),
         )
-        token_probs = torch.cat([leading_nan, token_probs], dim=1)
 
         limit = batch_size * num_return_sequences
         return sequence_scores[:limit], token_probs[:limit]

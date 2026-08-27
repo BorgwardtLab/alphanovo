@@ -185,8 +185,7 @@ class TestComputeSequenceScoresFromTokenScores:
 
         real_tokens = [aa[0], aa[1], alphabet.eos_idx]
         sequences = torch.tensor([[alphabet.cls_idx, *real_tokens, alphabet.eos_idx, alphabet.eos_idx]])
-        # Filler steps carry a different log-probability than the real tokens so an
-        # implementation that averages over them produces a visibly different mean.
+        # Filler logits differ from the real tokens' so averaging over them is visible.
         logits_per_step = [
             *[soft_logits(token_id, 2.0) for token_id in real_tokens],
             soft_logits(alphabet.eos_idx, 8.0),

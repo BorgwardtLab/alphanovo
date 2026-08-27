@@ -84,37 +84,6 @@ def _peptide_reversal_indices(flat_tokens: torch.Tensor, alphabet: Alphabet) -> 
     return torch.where(in_peptide, reversed_positions, positions).expand_as(flat_tokens)
 
 
-def reverse_aligned_with_peptide(values: torch.Tensor, tokens: torch.Tensor, alphabet: Alphabet) -> torch.Tensor:
-    """Reverse per-position values with the same permutation their tokens undergo.
-
-    Use this to keep a companion tensor (for example per-token probabilities)
-    aligned with :func:`reverse_peptide_token_tensors` output: the permutation is
-    derived from ``tokens`` and applied to ``values``.
-
-    Parameters
-    ----------
-    values : torch.Tensor
-        Per-position values of the same shape as ``tokens``.
-    tokens : torch.Tensor
-        Token tensor of shape ``(..., sequence_length)`` in its pre-reversal order.
-    alphabet : Alphabet
-        Peptide alphabet defining CLS, EOS, and padding indices.
-
-    Returns
-    -------
-    torch.Tensor
-        ``values`` with each row's biological span reversed.
-    """
-    if values.shape != tokens.shape:
-        raise ValueError(f"values shape {tuple(values.shape)} must match tokens shape {tuple(tokens.shape)}")
-    sequence_length = tokens.shape[-1]
-    if sequence_length == 0:
-        return values.clone()
-    flat_tokens = tokens.reshape(-1, sequence_length)
-    gather_indices = _peptide_reversal_indices(flat_tokens, alphabet)
-    return values.reshape(-1, sequence_length).gather(dim=1, index=gather_indices).reshape(values.shape)
-
-
 def aligned_values_to_canonical_order(
     values: torch.Tensor,
     tokens: torch.Tensor,
@@ -123,9 +92,8 @@ def aligned_values_to_canonical_order(
 ) -> torch.Tensor:
     """Convert per-position values aligned with checkpoint-order tokens to canonical order.
 
-    Companion to :func:`to_canonical_token_order`: values stay aligned with their
-    tokens through the same reversal (or lack of one). Pass the tokens in their
-    pre-canonicalization order.
+    Companion to :func:`to_canonical_token_order`: values undergo the same
+    permutation as their tokens, which must be passed in pre-canonicalization order.
 
     Parameters
     ----------
@@ -144,9 +112,14 @@ def aligned_values_to_canonical_order(
         ``values`` in canonical N-to-C alignment.
     """
     validate_decode_direction(direction)
-    if direction == "n_to_c":
+    if values.shape != tokens.shape:
+        raise ValueError(f"values shape {tuple(values.shape)} must match tokens shape {tuple(tokens.shape)}")
+    sequence_length = tokens.shape[-1]
+    if direction == "n_to_c" or sequence_length == 0:
         return values
-    return reverse_aligned_with_peptide(values, tokens, alphabet)
+    flat_tokens = tokens.reshape(-1, sequence_length)
+    gather_indices = _peptide_reversal_indices(flat_tokens, alphabet)
+    return values.reshape(-1, sequence_length).gather(dim=1, index=gather_indices).reshape(values.shape)
 
 
 def to_canonical_token_order(
