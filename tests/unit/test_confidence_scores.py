@@ -155,6 +155,42 @@ class TestComputeSequenceScoresFromTokenScores:
 
         assert abs(score_with_pad[0].item() - score_no_pad[0].item()) < 1e-5
 
+    def test_ignores_eos_filler_after_first_eos(self, greedy_alphanovo_model: AlphaNovo):
+        """Filler tokens beyond the first EOS do not enter the token count.
+
+        Beam search pads finished hypotheses to the batch's longest generation, and
+        that filler can be EOS tokens rather than padding. Counting it shrinks the
+        mean log-probability toward zero and inflates the exponentiated confidence.
+        """
+        model = greedy_alphanovo_model
+        alphabet = model.alphabet
+        aa = alphabet.vanilla_aa_indices[:2].tolist()
+
+        def soft_logits(token_id: int, strength: float) -> torch.Tensor:
+            logits = torch.full((1, alphabet.vocab_size), -1.0)
+            logits[:, token_id] = strength
+            return logits
+
+        real_tokens = [aa[0], aa[1], alphabet.eos_idx]
+        sequences = torch.tensor([[alphabet.cls_idx, *real_tokens, alphabet.eos_idx, alphabet.eos_idx]])
+        # Filler steps carry a different log-probability than the real tokens so an
+        # implementation that averages over them produces a visibly different mean.
+        logits_per_step = [
+            *[soft_logits(token_id, 2.0) for token_id in real_tokens],
+            soft_logits(alphabet.eos_idx, 8.0),
+            soft_logits(alphabet.eos_idx, 8.0),
+        ]
+        gen_output = {"scores": tuple(logits_per_step), "sequences": sequences}
+
+        score_with_filler = model._compute_sequence_scores_from_token_scores(
+            gen_output=gen_output,
+            predictions=sequences.unsqueeze(1),
+            batch_size=1,
+        )
+
+        expected = _expected_mean_log_prob(logits_per_step[: len(real_tokens)], real_tokens)
+        assert abs(score_with_filler[0].item() - expected) < 1e-4
+
     def test_independent_per_row_scores(self, alphanovo_model: AlphaNovo):
         """Each beam's score is gathered from its own row with its own probabilities.
 

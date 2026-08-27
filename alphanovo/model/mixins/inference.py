@@ -348,7 +348,12 @@ class InferenceHelpersMixin:
 
         The log-probability of the actually-selected token at every decoding step
         is recovered with HuggingFace's ``compute_transition_scores`` (which follows
-        ``beam_indices`` for beam search), then averaged over the non-pad positions.
+        ``beam_indices`` for beam search), then averaged over each sequence's real
+        tokens: the positions up to and including its first EOS. Beam search pads
+        finished hypotheses to the batch's longest generation with EOS/pad filler
+        whose transition scores are zero; counting that filler in the denominator would
+        shrink the mean log-probability toward zero and inflate the exponentiated
+        confidence by an amount that depends on the other sequences in the batch.
         Exponentiating this mean in ``_compute_beam_confidence`` yields the geometric
         mean of per-token probabilities. We do not use HuggingFace's
         ``sequences_scores`` directly so the same code path serves both beam and
@@ -398,7 +403,8 @@ class InferenceHelpersMixin:
             )
 
         generated_tokens = sequences[:, -transition_scores.size(1) :]
-        valid_mask = generated_tokens != self.alphabet.padding_idx
+        _, valid_mask = self.alphabet.trim_after_eos(generated_tokens)
+        valid_mask &= generated_tokens != self.alphabet.padding_idx
         transition_scores = transition_scores.masked_fill(~valid_mask, 0.0)
         token_counts = valid_mask.sum(dim=1).clamp_min(1)
         sequence_scores = transition_scores.sum(dim=1) / token_counts
