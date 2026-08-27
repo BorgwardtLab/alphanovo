@@ -238,7 +238,7 @@ class InferenceHelpersMixin:
         ).squeeze(1)
         conf = conf - (~matches_precursor).to(dtype=conf.dtype)
         token_scores = aligned_values_to_canonical_order(
-            probs_tensor.masked_fill(~mask, float("nan")), greedy_prediction, decode_direction, self.alphabet
+            probs_tensor.masked_fill(~mask, 0.0), greedy_prediction, decode_direction, self.alphabet
         )
         greedy_prediction = to_canonical_token_order(greedy_prediction, decode_direction, self.alphabet)
 
@@ -386,7 +386,7 @@ class InferenceHelpersMixin:
         tuple[torch.Tensor, torch.Tensor]
             Mean log-probability for each sequence, shape
             ``(batch_size * num_return_sequences,)``, and per-token probabilities
-            aligned index-for-index with ``sequences`` (NaN at the CLS seed and
+            aligned index-for-index with ``sequences`` (zero at the CLS seed and
             beyond each sequence's first EOS).
         """
         num_return_sequences = self.generation_config.num_return_sequences
@@ -423,9 +423,8 @@ class InferenceHelpersMixin:
         sequence_scores = transition_scores.sum(dim=1) / token_counts
 
         token_probs = functional.pad(
-            torch.exp(transition_scores).masked_fill(~valid_mask, float("nan")),
+            torch.exp(transition_scores).masked_fill(~valid_mask, 0.0),
             (sequences.size(1) - transition_scores.size(1), 0),
-            value=float("nan"),
         )
 
         limit = batch_size * num_return_sequences

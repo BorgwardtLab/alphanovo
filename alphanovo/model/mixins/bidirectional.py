@@ -4,7 +4,6 @@ from pathlib import Path
 from typing import Any, Literal
 
 import torch
-from torch.nn import functional
 
 from alphanovo.dataset.types import BatchDict
 from alphanovo.model.outputs import InferenceOutput
@@ -124,13 +123,9 @@ class BidirectionalDecodingMixin:
             raise ValueError("Bidirectional fusion requires per-token scores from both decoders or neither.")
         pool_token_scores = None
         if n_token_scores is not None and c_token_scores is not None:
-            pool_token_scores = torch.cat(
-                [
-                    functional.pad(n_token_scores, (0, max_length - n_token_scores.size(-1)), value=float("nan")),
-                    functional.pad(c_token_scores, (0, max_length - c_token_scores.size(-1)), value=float("nan")),
-                ],
-                dim=1,
-            )
+            n_token_scores = self.alphabet.pad_to_length(n_token_scores, max_length)
+            c_token_scores = self.alphabet.pad_to_length(c_token_scores, max_length)
+            pool_token_scores = torch.cat([n_token_scores, c_token_scores], dim=1)
 
         greedy_inputs = n_output.prediction.dim() == 2 and c_output.prediction.dim() == 2
         num_fused = 1 if greedy_inputs else self.num_return_sequences

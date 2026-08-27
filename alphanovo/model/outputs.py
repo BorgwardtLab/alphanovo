@@ -1,6 +1,5 @@
 """Dataclasses for the de novo peptide sequencing model."""
 
-import math
 from dataclasses import dataclass
 from typing import Any, Self
 
@@ -50,7 +49,7 @@ class InferenceOutput(ModelOutput):
     token_scores : torch.Tensor | None
         Per-token probability of each predicted token, aligned index-for-index
         with ``prediction`` (same shape); unscored positions (padding, and the
-        leading CLS of beam outputs) hold NaN and reach ``to_df`` as ``None``.
+        leading CLS of beam outputs) hold 0.0.
     """
 
     logits: torch.Tensor | None = None
@@ -128,12 +127,6 @@ class InferenceOutput(ModelOutput):
                     raise ValueError(f"Expected 3D logits tensor, got {tensor.dim()}D for attr `{attr}`")
                 padded, mask = alphabet.pad_to_length(tensor, max_seq_len, dim=1, return_mask=True)
                 padded_tensors.append(padded.masked_fill(mask, 0.0))
-        elif attr == "token_scores":
-            max_seq_len = max(tensor.size(-1) for tensor in present)
-            padded_tensors = [
-                torch.nn.functional.pad(tensor, (0, max_seq_len - tensor.size(-1)), value=float("nan"))
-                for tensor in present
-            ]
         else:
             # Token-like tensors: pad along last dimension using alphabet utility.
             max_seq_len = max(tensor.size(-1) for tensor in present)
@@ -261,9 +254,7 @@ class InferenceOutput(ModelOutput):
             "spec_idx": self.spec_idx.tolist() if self.spec_idx is not None else None,
         }
         if self.token_scores is not None:
-            data["aa_scores"] = [
-                [None if math.isnan(value) else value for value in row] for row in self.token_scores.tolist()
-            ]
+            data["aa_scores"] = self.token_scores.tolist()
         if self.chosen_direction is not None:
             data["chosen_direction"] = [
                 DECODER_DIRECTIONS[row] if isinstance(row, int) else [DECODER_DIRECTIONS[i] for i in row]

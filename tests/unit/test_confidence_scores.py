@@ -125,7 +125,7 @@ class TestComputeSequenceScoresFromTokenScores:
         assert scores.shape == (1,)
         assert abs(scores[0].item() - expected) < 1e-5
         assert token_probs.shape == sequences.shape
-        assert torch.isnan(token_probs[0, 0])
+        assert token_probs[0, 0] == 0.0
         assert torch.allclose(
             token_probs[0, 1:].log(),
             torch.tensor(
@@ -201,7 +201,7 @@ class TestComputeSequenceScoresFromTokenScores:
 
         expected = _expected_mean_log_prob(logits_per_step[: len(real_tokens)], real_tokens)
         assert abs(score_with_filler[0].item() - expected) < 1e-4
-        assert torch.isnan(filler_token_probs[0, -2:]).all()
+        assert (filler_token_probs[0, -2:] == 0).all()
 
     def test_independent_per_row_scores(self, alphanovo_model: AlphaNovo):
         """Each beam's score is gathered from its own row with its own probabilities.
@@ -305,7 +305,7 @@ class TestComputeBeamConfidence:
         assert conf.shape == (1, num_return_sequences)
         assert abs(conf[0, 0].item() - expected) < 1e-5
         assert token_probs.shape == predictions.shape
-        assert torch.isnan(token_probs[0, :, 0]).all()
+        assert (token_probs[0, :, 0] == 0).all()
 
     def test_precursor_mismatch_applies_penalty(self, alphanovo_model: AlphaNovo):
         """Confidence is penalized by 1.0 when the precursor mass does not match."""
