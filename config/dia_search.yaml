@@ -7,6 +7,9 @@ defaults:
   - _self_
   - dia_search/dataset: null
 
+paths:
+  dia_name: null
+
 workflow:
   from_stage: inference
   only_stage: null

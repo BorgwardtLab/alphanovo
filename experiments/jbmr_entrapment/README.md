@@ -1,0 +1,77 @@
+# JBMR cross-species entrapment
+
+Measures the false discovery proportion of a de novo FASTA extension. One species'
+predictions are appended to another species' proteome, and every identification landing on
+an appended foreign peptide is counted as an error. FDP is measured; DIA-NN's `Q.Value` is
+an estimate, and the two differ because a set-level average hides a tail of individually
+weak identifications.
+
+## What counts as novel
+
+A prediction is novel only if the reference FASTA cannot explain it. The panel build
+attributes a prediction to the reference when it matches exactly, through an anchor bag, or
+through up to **two composed mass-equivalent substitutions** — equal-mass rewritings such as
+N against GG, and one-directional deamidation reversions (a predicted `D` may be a
+deamidated `N`, which is mass-identical). Attribution *raises* measured FDP, because safe
+target-side members leave the denominator; the resulting number is the FDP of the genuinely
+novel remainder rather than of a set padded with known peptidoforms.
+
+## Inputs
+
+| Input | Provisioning |
+| --- | --- |
+| Reference proteomes | `./fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. Accessions and the record counts at capture are in `contaminants/proteomes.tsv`; UniProt releases change the counts. |
+| Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, committed here. `haogroup_universal` explains most contaminant matches; cRAP alone is close to a subset of it, and cRAP also supplies the curated trypsin and Lys-C records the panel build screens against. |
+| Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. |
+| Spectra | Per-species DIA raw paths selected from the single `config/dia_search/dataset/jbmr.yaml` profile. Existing prediction CSVs make the HDF inputs unnecessary for this rerun. |
+
+## Running it
+
+From the repository root, the default command is fire-and-forget:
+
+```bash
+uv run python -m experiments.jbmr_entrapment.workflow run
+```
+
+The command immediately submits a CPU coordinator and writes
+`<jbmr-root>/entrapment_launch.json` with its job ID. The coordinator:
+
+1. builds nine fresh target-specific foreign-proteome panels with two composed
+   mass-equivalent substitutions;
+2. validates every receipt, FASTA, panel source, raw file, executable, and search configuration;
+3. submits the independent `speclib -> search -> analysis` chains; and
+4. submits one final job with an `afterok` dependency on every analysis job.
+
+The final job writes `entrapment_fdp_stack.csv` under the JBMR root. Its job ID and the
+complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
+locale from the shared runner, so no shell environment setup is required.
+
+The default generation never reuses an existing directory or receipt. For another independent
+generation, pass a new `--panel-prefix`. After inspecting a failed or interrupted search chain,
+restart only incomplete stages and regenerate the result tables with:
+
+```bash
+uv run python -m experiments.jbmr_entrapment.workflow resubmit-incomplete
+```
+
+To provision a different proteome directory, run `fetch_proteomes.sh <output-dir>` and pass
+that directory with `--proteome-dir`; the cluster experiment paths in the default profile need
+no overrides.
+
+## Reading the result
+
+`fdp_report` uses the combined estimator from equation 1 of Wen et al.,
+*Nature Methods* 22, 1454--1463 (2025), doi:10.1038/s41592-025-02719-x:
+`N_E (1 + 1/r) / (N_T + N_E)`. This is an estimated upper bound on FDP in
+the combined target and entrapment discovery list. The uncorrected entrapment
+fraction is only a lower bound and cannot establish successful FDR control.
+
+`fdp_report stack` reports three stages: the panel as built, then the contaminant screen,
+then the accept-list. The accept-list keeps an identification only when `Q.Value <= 0.01`
+**and** `PEP <= 0.01` **and** `Ms1.Profile.Corr >= 0.2`. `PEP` is per-identification where
+`Q.Value` is a set-level average, and a low MS1 profile correlation means the identification
+rests on fragments with no matching precursor trace.
+
+D_radiodurans shares predictions with its acquisition batch-mate G_tundricola that neither
+proteome contains. It also shows a high rate of unresolved `<unk>` residues in its predictions,
+so its FDP is an upper bound on material that may be physically present in the sample.
