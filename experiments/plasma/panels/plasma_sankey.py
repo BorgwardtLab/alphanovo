@@ -5,7 +5,7 @@ attributed to the *first* origin that can explain it, canonical first: the Swiss
 CDS, then a germline-variant residue in that donor's personalized proteome, then that donor's IG
 repertoire, public sharing before private. Peptides no searched database explains stay
 unassigned. The panel is the three-column view of that waterfall: all accepted peptides ->
-explained versus unexplained -> the explained strata of
+explained versus unassigned -> the explained strata of
 :data:`experiments.plasma.panels.plasma_panel_data.STRATA`.
 
 Ribbon thickness is proportional to peptide count, with one deliberate exception:
@@ -26,14 +26,14 @@ from matplotlib.axes import Axes
 from matplotlib.patches import FancyBboxPatch
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure
+from experiments.plasma.panels.figure import create_figure
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     DEFAULT_OUT_DIR,
     IG_PUBLIC_COLOR,
     MUTED_TEXT_COLOR,
     TEXT_COLOR,
-    UNEXPLAINED_COLOR,
+    UNASSIGNED_COLOR,
 )
 from experiments.plasma.panels.plasma_panel_data import (
     DEFAULT_DATA_ROOT,
@@ -117,10 +117,10 @@ def _centres(heights: list[float], top: float, gap: float = 0.0) -> list[float]:
     return centres
 
 
-def draw_sankey(ax: Axes, strata: list[tuple[str, int, str]], unexplained: int) -> None:
+def draw_sankey(ax: Axes, strata: list[tuple[str, int, str]], unassigned: int) -> None:
     """Render the plasma peptide-origin Sankey into ``ax``.
 
-    Column 0 is every accepted peptide, column 1 splits explained from unexplained, and
+    Column 0 is every accepted peptide, column 1 splits explained from unassigned, and
     column 2 fans the explained trunk into its seven strata. Ribbon thickness tracks the
     peptide count but is clamped at :data:`MIN_THICKNESS`, so the four sub-100-peptide
     strata are legible rather than area-accurate; every node carries its exact count.
@@ -131,7 +131,7 @@ def draw_sankey(ax: Axes, strata: list[tuple[str, int, str]], unexplained: int) 
         Target axes, reconfigured here as a ``[0, 1] x [0, 1]`` canvas with ticks off.
     strata : list of (str, int, str)
         Explained strata as ``(display label, peptides, hex colour)``, top to bottom.
-    unexplained : int
+    unassigned : int
         Peptides no searched database explains.
     """
     # The canvas stops just past the count column so the fixed-size export does
@@ -141,7 +141,7 @@ def draw_sankey(ax: Axes, strata: list[tuple[str, int, str]], unexplained: int) 
     ax.axis("off")
 
     explained = sum(n for _, n, _ in strata)
-    total = explained + unexplained
+    total = explained + unassigned
 
     x_total, x_split, x_strata = 0.048, 0.235, 0.480
     w_total, w_split, w_strata = 0.072, 0.145, 0.026
@@ -156,17 +156,17 @@ def draw_sankey(ax: Axes, strata: list[tuple[str, int, str]], unexplained: int) 
     gap = 0.035
     stack = budget - gap
     h_exp = stack * explained / total
-    h_unexp = stack * unexplained / total
+    h_unexp = stack * unassigned / total
     y_exp = y_top - h_exp / 2
     y_unexp = y_bot + h_unexp / 2
 
     # Un-gapped slice centres of the column-0 node: each ribbon leaves the total at the
     # vertical centre of the flow it carries.
     y_total_exp = y_top - budget * explained / total / 2
-    y_total_unexp = y_bot + budget * unexplained / total / 2
+    y_total_unexp = y_bot + budget * unassigned / total / 2
 
     ribbon(ax, (x_total + w_total / 2, y_total_exp), (x_split - w_split / 2, y_exp), h_exp, IG_PUBLIC_COLOR)
-    ribbon(ax, (x_total + w_total / 2, y_total_unexp), (x_split - w_split / 2, y_unexp), h_unexp, UNEXPLAINED_COLOR)
+    ribbon(ax, (x_total + w_total / 2, y_total_unexp), (x_split - w_split / 2, y_unexp), h_unexp, UNASSIGNED_COLOR)
 
     # Terminal anchors are evenly spaced rather than stacked by size: at true stacking
     # the four tiny strata would collide with their neighbours' two-line labels.
@@ -179,7 +179,7 @@ def draw_sankey(ax: Axes, strata: list[tuple[str, int, str]], unexplained: int) 
 
     node(ax, (x_total, (y_top + y_bot) / 2, w_total, budget), TEXT_COLOR)
     node(ax, (x_split, y_exp, w_split, h_exp), IG_PUBLIC_COLOR)
-    node(ax, (x_split, y_unexp, w_split, h_unexp), UNEXPLAINED_COLOR)
+    node(ax, (x_split, y_unexp, w_split, h_unexp), UNASSIGNED_COLOR)
 
     y_mid = (y_top + y_bot) / 2
     ax.text(
@@ -208,7 +208,7 @@ def draw_sankey(ax: Axes, strata: list[tuple[str, int, str]], unexplained: int) 
 
     for y_c, h_c, count, label in (
         (y_exp, h_exp, explained, "Explained\nby a database"),
-        (y_unexp, h_unexp, unexplained, "Unexplained\n(not in genome)"),
+        (y_unexp, h_unexp, unassigned, "Unassigned\n(not in genome)"),
     ):
         ax.text(
             x_split,
@@ -276,17 +276,17 @@ def render(
     out_dir : Path
         Panel output directory.
     """
-    strata, unexplained = load_division(data_root / "cohort_division.tsv")
+    strata, unassigned = load_division(data_root / "cohort_division.tsv")
 
     fig, axm = create_figure(figsize=("one_and_half", "0.4"), subplots_kwargs={"constrained_layout": False})
     ax = axm.next()
     fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
-    draw_sankey(ax, strata, unexplained)
+    draw_sankey(ax, strata, unassigned)
 
     save_panel(fig, out_dir, "plasma_sankey")
 
     explained = sum(n for _, n, _ in strata)
-    logger.info("explained {:,} + unexplained {:,} = {:,}", explained, unexplained, explained + unexplained)
+    logger.info("explained {:,} + unassigned {:,} = {:,}", explained, unassigned, explained + unassigned)
 
 
 def draw_grouped(ax: Axes, groups: list[OriginGroup], total: int) -> None:

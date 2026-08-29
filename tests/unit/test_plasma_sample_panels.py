@@ -5,7 +5,6 @@ import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
 
-from alphanovo.utils.figures.figure import create_figure
 from experiments.plasma.panels import (
     ig_panels,
     panel_output,
@@ -16,7 +15,8 @@ from experiments.plasma.panels import (
     plasma_sample_panels,
     plasma_sankey,
 )
-from experiments.plasma.panels.plasma_panel_data import DONORS, load_private_ig
+from experiments.plasma.panels.figure import create_figure
+from experiments.plasma.panels.plasma_panel_data import load_private_ig
 from experiments.plasma.panels.plasma_private_ig_panels import (
     _detection_multiplicity,
     _owner_concordance,
@@ -33,6 +33,7 @@ from experiments.plasma.panels.plasma_sample_panels import (
     draw_search_yield,
     load_search_yield,
 )
+from experiments.plasma.plasma_config import DONORS
 
 
 @pytest.fixture
@@ -145,7 +146,7 @@ def test_ig_panel_loaders_reconstruct_frozen_table_contracts(tmp_path: Path) -> 
             ("human variant - private", 2),
             ("IG public", 40),
             ("IG private", 10),
-            ("unexplained (no searched database)", 50),
+            ("unassigned (no searched database)", 50),
         ],
         columns=["stratum", "peptides"],
     ).to_csv(data_root / "cohort_division.tsv", sep="\t", index=False)
@@ -286,7 +287,7 @@ def sample_source_root(tmp_path: Path) -> Path:
             peptide = f"PEP{alphabet[sample_index // len(alphabet)]}{alphabet[sample_index % len(alphabet)]}TIDE"
             report_rows.append({"Run": run, "Stripped.Sequence": peptide, "Q.Value": 0.005})
         manifest_rows.append({"donor": donor, **runs})
-    report_rows[0]["Stripped.Sequence"] = "pepii"
+    report_rows[0]["Stripped.Sequence"] = "pepiiACDE"
     pd.DataFrame(manifest_rows).to_csv(data_root / "cohort_manifest.tsv", sep="\t", index=False)
     pd.DataFrame(report_rows).to_parquet(report_path, index=False)
     return data_root
@@ -298,7 +299,7 @@ def test_sample_peptide_sets_join_manifest_runs_to_every_cohort_sample(
     sample_sets = _sample_peptide_sets(sample_source_root)
 
     assert set(sample_sets) == {(donor, prep) for donor in DONORS for prep in ("Neat", "SPEC")}
-    assert sample_sets[("Ind1", "Neat")] == {"PEPII"}
+    assert sample_sets[("Ind1", "Neat")] == {"PEPIIACDE"}
     assert all(len(peptides) == 1 for peptides in sample_sets.values())
     assert len(set(sample_sets.values())) == 2 * len(DONORS)
 
@@ -414,15 +415,24 @@ def test_search_yield_counts_require_alphanovo_only_protein_groups(tmp_path: Pat
     extended_path.parent.mkdir(parents=True)
     pd.DataFrame(
         {
-            "Global.Q.Value": [0.005, 0.009, 0.02],
-            "Stripped.Sequence": ["AIL", "PEPTIDE", "REJECTED"],
-            "Protein.Ids": ["sp|P1", "sp|P2", "sp|P3"],
+            "Global.Q.Value": [0.005, 0.009, 0.007, 0.02],
+            "Stripped.Sequence": ["ACDEFGHIK", "PEPTIDEKR", "SHORT", "REJECTEDK"],
+            "Protein.Ids": ["sp|P1", "sp|P2", "sp|SHORT", "sp|P3"],
         }
     ).to_parquet(control_path, index=False)
     pd.DataFrame(
         {
-            "Q.Value": [0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.02],
-            "Stripped.Sequence": ["AIL", "ALL", "NOVEL", "AMBIGUOUS", "AMBIGUOUS", "MIXED", "REJECTED"],
+            "Q.Value": [0.001, 0.002, 0.003, 0.004, 0.005, 0.006, 0.007, 0.02],
+            "Stripped.Sequence": [
+                "ACDEFGHIK",
+                "ACDEFGHLK",
+                "NPQRSTVWY",
+                "MPEPTIDEK",
+                "MPEPTIDEK",
+                "QRSTVWYAC",
+                "SHORT",
+                "REJECTEDK",
+            ],
             "Protein.Ids": [
                 "sp|P1",
                 "sp|P1",
@@ -430,6 +440,7 @@ def test_search_yield_counts_require_alphanovo_only_protein_groups(tmp_path: Pat
                 "a|alphanovo_2",
                 "sp|P4",
                 "sp|P5;a|alphanovo_3",
+                "a|alphanovo_short",
                 "a|alphanovo_4",
             ],
         }
@@ -477,7 +488,7 @@ def test_search_conversion_rejects_invalid_count_bounds(
         _search_conversion_summary(tmp_path)
 
 
-def test_search_yield_panel_labels_both_count_scales() -> None:
+def test_search_yield_panel_keeps_only_the_two_count_scales() -> None:
     counts = SearchYieldCounts(
         control_identifications=100,
         extended_canonical_identifications=98,
@@ -496,15 +507,9 @@ def test_search_yield_panel_labels_both_count_scales() -> None:
         assert len(figure.axes) == 2
         assert figure.axes[0].get_ylabel() == "Precursor-run IDs"
         assert figure.axes[1].get_ylabel() == "Unique peptides"
-        # Two-line title, and no in-axes legend or conversion note: the panel is a 45.75 mm
-        # quarter cell, where the single-line title overran the canvas and the key overlapped the
-        # bars. The key is emitted as its own legend panel instead.
-        assert figure.axes[0].get_title(loc="left") == "Search-confirmed\nplasma peptides"
+        assert figure.axes[0].get_title(loc="left") == "Search yield"
         assert figure.axes[0].get_legend() is None
-        labels = {text.get_text() for axis in figure.axes for text in axis.texts}
-        assert {"100", "110", "10", "12"}.issubset(labels)
-        assert {"Spectra", "Sequences"}.issubset(labels)
-        assert not any("Conversion:" in label for label in labels)
+        assert not {text.get_text() for axis in figure.axes for text in axis.texts}
     finally:
         plt.close(figure)
 

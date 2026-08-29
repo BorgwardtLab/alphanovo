@@ -7,7 +7,7 @@ from matplotlib import pyplot as plt
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
     IG_PUBLIC_COLOR,
-    UNEXPLAINED_COLOR,
+    UNASSIGNED_COLOR,
     VARIANT_COLOR,
 )
 from experiments.plasma.panels.plasma_origin_flow import (
@@ -73,15 +73,22 @@ def test_load_alphanovo_flow_rejects_stratum_that_is_neither_drawn_nor_omitted(t
         load_alphanovo_flow(tmp_path)
 
 
-def test_load_alphanovo_flow_rejects_unclassified_confirmed_peptide(tmp_path: Path) -> None:
+def test_a_confirmed_peptide_with_no_origin_narrows_the_ribbons_not_the_confirmation(tmp_path: Path) -> None:
+    """The two gates differ: origins come from the combined search, confirmation from a donor run.
+
+    A confirmed peptide the origin table never assigned is counted as confirmed and left out of
+    the origin split, which is what `assigned` is for.
+    """
     _write_flow_tables(tmp_path)
     origin_path = tmp_path / "personal_origins" / "peptide_origins.tsv"
     origins = pd.read_csv(origin_path, sep="\t")
-    origins = origins[origins["peptide"] != "CANONICAL"]
-    origins.to_csv(origin_path, sep="\t", index=False)
+    origins[origins["peptide"] != "CANONICAL"].to_csv(origin_path, sep="\t", index=False)
 
-    with pytest.raises(ValueError, match="lacks 1 confirmed AlphaNovo peptides"):
-        load_alphanovo_flow(tmp_path)
+    flow = load_alphanovo_flow(tmp_path)
+
+    assert flow.confirmed == 3
+    assert flow.assigned == 2
+    assert {label: count for label, count, _ in flow.origins}["Canonical reference"] == 0
 
 
 def test_alphanovo_flow_draws_stage_totals_and_discloses_omitted_strata() -> None:
@@ -93,9 +100,10 @@ def test_alphanovo_flow_draws_stage_totals_and_discloses_omitted_strata() -> Non
         origins=(
             ("Canonical reference", 2, CANONICAL_COLOR),
             ("IG public", 10, IG_PUBLIC_COLOR),
-            ("Unassigned", 28, UNEXPLAINED_COLOR),
+            ("Unassigned", 28, UNASSIGNED_COLOR),
         ),
         omitted_origins=(("CDS variant", 2, VARIANT_COLOR),),
+        assigned=42,
     )
     figure, axis = plt.subplots()
     try:

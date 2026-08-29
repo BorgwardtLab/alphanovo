@@ -3,34 +3,28 @@
 The IG origin says a peptide is antibody protein because some donor's repertoire spells it. A
 repertoire is a few million variations on a few dozen V and J frameworks, so that statement is only
 worth something if a peptide of the same length and composition does *not* land in a repertoire
-routinely. This measures that background rate directly: every queried peptide is redrawn as a
-composition-preserving scramble, and both arms are asked the same question against the same 18
+routinely. This measures the background directly. Every observed peptide is redrawn as
+composition-preserving randomized peptides, and both groups are tested against the same 18
 repertoires.
 
-Two numbers come out of it, per resolved length:
+Two rates are reported per resolved length:
 
-- the **match rate**, how often a peptide lands in at least one repertoire, and
-- the **promiscuity rate**, how often a peptide that landed anywhere landed in more than one donor.
+``match_rate``
+    Fraction found in at least one repertoire.
+``promiscuity_rate``
+    Among matches, the fraction found in more than one repertoire.
 
-Both matter and they fail in opposite directions. A high null match rate says the origin itself is
-chance. A high null promiscuity rate says the origin may hold while *donor-specific* does not, which
-is what the private-IG claim rests on.
+Both groups use exact match on the I/L-collapsed repertoire. Randomized peptides carry no
+``sequence_with_bags`` pattern or modified spelling, so applying the unresolved-region and
+mass-equivalent matches only to observed peptides would compare different relations.
 
-The null is drawn per length, and the arms are compared within a length, because both rates rise
-steeply as peptides get shorter: a shorter string has more places to land. Reporting one pooled
-number would hide exactly the effect the resolved-residue floor exists to control, and the floor is
-chosen off this curve rather than assumed.
-
-Both arms are matched by exact substring on the I/L-collapsed repertoire, not by the full relation.
-A scramble carries no bag pattern and no modified spelling, so the anchor-bag and mass-equivalent
-layers have nothing to ask of it; running them on the observed arm alone would compare a wide
-relation against a narrow one. The measured rate is therefore the exact layer's, and the two wider
-layers can only raise both arms.
+Resolved length is reported explicitly because shorter peptides have more places to land. The
+configured minimum resolved residues is read from this curve.
 
 Usage
 -----
 ```bash
-uv run --frozen python experiments/plasma/ig_promiscuity_null.py run \\
+uv run --frozen python -m experiments.plasma.ig_promiscuity_null run \\
   --search-dir $COHORT/combined_search_diann \\
   --ig-manifest $DATA/plasma_ig_fasta/ig_fasta_manifest.tsv \\
   --predictions-dir $PREDICTIONS \\
@@ -45,9 +39,10 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import typer
-from fasta_match import MIN_RESOLVED_LENGTH, queries_for, resolved_length
 from loguru import logger
-from personal_origins import (
+
+from experiments.plasma.fasta_match import anchored_positions, queries_for
+from experiments.plasma.personal_origins import (
     MIN_SCORE,
     Q_VALUE_MAX,
     SEPARATOR,
@@ -55,31 +50,29 @@ from personal_origins import (
     read_identifications,
     read_protein_fasta,
 )
+from experiments.plasma.plasma_config import MIN_RESOLVED_RESIDUES, N_DONORS
 
 app = typer.Typer(add_completion=False)
 
 
 @app.callback()
 def _main() -> None:
-    """Repertoire match and promiscuity rates against a composition-preserving null."""
+    """Repertoire match rates for observed peptides and randomized peptides."""
 
 
-# The curve is reported from here up. Below seven residues a scramble matches so often that the
-# rate stops discriminating, and the arms are indistinguishable rather than merely close.
+# The curve starts below the configured minimum so the randomized-peptide rate shows the boundary.
 LENGTH_MIN = 7
 # Lengths above this are pooled into one bucket: each is thinly populated and they all sit at the
 # same near-zero null rate, so splitting them reports noise rather than a trend.
 LENGTH_MAX = 14
 REPLICATES = 10
 SEED = 12_345
-DONORS_EXPECTED = 18
 
 
 def scramble(peptide: str, rng: np.random.Generator) -> str:
-    """Return the peptide's residues in a new order.
+    """Randomize the peptide's residue order while preserving its composition.
 
-    Length and composition are preserved, so the scramble is drawn from the same residue pool the
-    real peptide is: what changes is only the order, which is the part a repertoire match reads.
+    The randomized peptide differs only in residue order, which is what an exact match reads.
 
     Parameters
     ----------
@@ -106,26 +99,26 @@ def scramble(peptide: str, rng: np.random.Generator) -> str:
 
 
 def draw_decoys(peptides: dict[str, int], replicates: int, rng: np.random.Generator) -> dict[str, int]:
-    """Return scrambled counterparts of every peptide, keyed by their resolved length.
+    """Return randomized peptides keyed by the observed peptide's resolved length.
 
-    A scramble that spells a real queried peptide is dropped: it would be scored as a decoy while
-    being an observation, which is the one way this null can flatter itself.
+    A randomized peptide that spells an observed peptide is dropped because it belongs to the
+    observed group.
 
     Parameters
     ----------
     peptides : dict[str, int]
         Queried peptide to its resolved length.
     replicates : int
-        Scrambles drawn per peptide.
+        Randomized peptides drawn per observed peptide.
     rng : numpy.random.Generator
         Source of the permutations.
 
     Returns
     -------
     dict[str, int]
-        Decoy string to the resolved length of the peptide it was drawn from.
+        Randomized peptide to the resolved length of its observed peptide.
     """
-    assert replicates > 0, "a null with no replicate measures nothing"
+    assert replicates > 0, "at least one randomized peptide is required"
     decoys: dict[str, int] = {}
     for peptide, length in peptides.items():
         for _ in range(replicates):
@@ -133,22 +126,22 @@ def draw_decoys(peptides: dict[str, int], replicates: int, rng: np.random.Genera
             if drawn in peptides or drawn == peptide:
                 continue
             decoys[drawn] = length
-    logger.info("drew {:,} distinct decoys for {:,} peptides", len(decoys), len(peptides))
+    logger.info("drew {:,} distinct randomized peptides for {:,} observed peptides", len(decoys), len(peptides))
     return decoys
 
 
-def donors_per_string(strings: list[str], repertoires: dict[str, str]) -> Counter:
+def donors_per_string(strings: list[str], repertoire_paths: dict[str, Path]) -> Counter:
     """Count, for every string, how many donor repertoires contain it.
 
-    One automaton over both arms and one scan per repertoire: the repertoires are the expensive
-    side, so a replicate costs another string rather than another pass over a gigabyte of protein.
+    One automaton over both randomized and observed peptides scans one repertoire at a time, so
+    memory holds only the current donor's joined protein sequences.
 
     Parameters
     ----------
     strings : list[str]
-        Every string to look for, both arms together.
-    repertoires : dict[str, str]
-        Donor to their repertoire as one separator-joined, I/L-collapsed text.
+        Every string to look for.
+    repertoire_paths : dict[str, pathlib.Path]
+        Donor to repertoire FASTA.
 
     Returns
     -------
@@ -157,10 +150,11 @@ def donors_per_string(strings: list[str], repertoires: dict[str, str]) -> Counte
         are absent rather than zero.
     """
     assert strings, "an automaton over no string would find nothing"
-    assert repertoires, "a match count over no repertoire is undefined"
+    assert repertoire_paths, "a match count over no repertoire is undefined"
     automaton = build_automaton(strings)
     counts: Counter = Counter()
-    for donor, text in repertoires.items():
+    for donor, path in repertoire_paths.items():
+        text = SEPARATOR.join(read_protein_fasta(path))
         found = {hit for _, hit in automaton.iter(text)}
         counts.update(found)
         logger.info("{}: {:,} of {:,} strings present", donor, len(found), len(strings))
@@ -173,7 +167,7 @@ def bucket(length: int) -> int:
 
 
 def arm_rates(lengths: dict[str, int], counts: Counter, label: str) -> pd.DataFrame:
-    """Summarise one arm: how often a string matched, and how widely.
+    """Summarise one condition: how often a string matched, and how widely.
 
     Parameters
     ----------
@@ -198,7 +192,7 @@ def arm_rates(lengths: dict[str, int], counts: Counter, label: str) -> pd.DataFr
         rows.append(
             {
                 "arm": label,
-                "resolved_length": length,
+                "anchored_positions": length,
                 "strings": len(members),
                 "matched": int(matched.sum()),
                 "match_rate": float(matched.mean()),
@@ -217,20 +211,19 @@ def run_cmd(  # noqa: PLR0913 - one option per input path and threshold; a bundl
     predictions_dir: Path = typer.Option(..., help="Directory of the *_predictions.csv the FASTA was built from."),
     out_dir: Path = typer.Option(..., help="Destination directory."),
     q_max: float = typer.Option(Q_VALUE_MAX, help="Run-level q-value cutoff."),
-    min_score: float = typer.Option(MIN_SCORE, help="Prediction score floor."),
-    replicates: int = typer.Option(REPLICATES, min=1, help="Scrambles drawn per peptide."),
-    seed: int = typer.Option(SEED, help="RNG seed for the scrambles."),
+    min_score: float = typer.Option(MIN_SCORE, help="Minimum prediction score."),
+    replicates: int = typer.Option(REPLICATES, min=1, help="Randomized peptides drawn per observed peptide."),
+    seed: int = typer.Option(SEED, help="RNG seed for randomized peptides."),
 ) -> None:
-    """Measure the repertoire match and promiscuity rates against a composition-preserving null."""
+    """Measure repertoire match rates for observed peptides and randomized peptides."""
     identifications = read_identifications(search_dir, q_max)
     accepted = set(identifications["peptide"])
-    # Below the analysis floor as well, because the curve the floor is chosen from has to show the
-    # lengths the floor excludes.
-    queries = queries_for(accepted, predictions_dir, min_score, min_resolved=LENGTH_MIN)
+    # Include lengths below the analysis minimum so the curve shows the excluded observations.
+    queries = queries_for(accepted, predictions_dir, min_score, minimum_resolved_residues=LENGTH_MIN)
     lengths = {
-        peptide: resolved_length(peptide, queries.bags.get(peptide))
+        peptide: anchored_positions(peptide, queries.bags.get(peptide))
         for peptide in queries.peptides
-        if resolved_length(peptide, queries.bags.get(peptide)) >= LENGTH_MIN
+        if anchored_positions(peptide, queries.bags.get(peptide)) >= LENGTH_MIN
     }
     logger.info("{:,} queried peptides resolve at least {} residues", len(lengths), LENGTH_MIN)
 
@@ -238,35 +231,35 @@ def run_cmd(  # noqa: PLR0913 - one option per input path and threshold; a bundl
     decoys = draw_decoys(lengths, replicates, rng)
 
     manifest = pd.read_csv(ig_manifest, sep="\t")
-    assert len(manifest) == DONORS_EXPECTED, f"{ig_manifest} lists {len(manifest)} donors"
-    repertoires = {row.donor: SEPARATOR.join(read_protein_fasta(Path(row.ig_fasta))) for row in manifest.itertuples()}
+    assert len(manifest) == N_DONORS, f"{ig_manifest} lists {len(manifest)} donors"
+    repertoire_paths = {row.donor: Path(row.ig_fasta) for row in manifest.itertuples()}
 
-    counts = donors_per_string([*lengths, *decoys], repertoires)
+    counts = donors_per_string([*lengths, *decoys], repertoire_paths)
     observed = arm_rates(lengths, counts, "observed")
-    null = arm_rates(decoys, counts, "null")
-    table = pd.concat([observed, null], ignore_index=True)
+    randomized = arm_rates(decoys, counts, "randomized")
+    table = pd.concat([observed, randomized], ignore_index=True)
 
     out_dir.mkdir(parents=True, exist_ok=True)
     table.to_csv(out_dir / "promiscuity_by_length.tsv", sep="\t", index=False)
 
-    at_floor = {
-        arm: frame.loc[frame["resolved_length"] >= MIN_RESOLVED_LENGTH]
-        for arm, frame in (("observed", observed), ("null", null))
+    at_minimum = {
+        group: frame.loc[frame["anchored_positions"] >= MIN_RESOLVED_RESIDUES]
+        for group, frame in (("observed", observed), ("randomized", randomized))
     }
     summary = {
         "search_dir": str(search_dir),
         "predictions_dir": str(predictions_dir),
         "q_max": q_max,
         "min_score": min_score,
-        "min_resolved_length": MIN_RESOLVED_LENGTH,
+        "minimum_resolved_residues": MIN_RESOLVED_RESIDUES,
         "length_min_reported": LENGTH_MIN,
         "replicates": replicates,
         "seed": seed,
         "layers": ["exact"],
         "peptides": len(lengths),
-        "decoys": len(decoys),
-        "at_floor": {
-            arm: {
+        "randomized_peptides": len(decoys),
+        "at_minimum": {
+            group: {
                 "strings": int(frame["strings"].sum()),
                 "matched": int(frame["matched"].sum()),
                 "match_rate": float(frame["matched"].sum() / frame["strings"].sum()),
@@ -274,18 +267,19 @@ def run_cmd(  # noqa: PLR0913 - one option per input path and threshold; a bundl
                 if frame["matched"].sum()
                 else float("nan"),
             }
-            for arm, frame in at_floor.items()
+            for group, frame in at_minimum.items()
         },
     }
     (out_dir / "promiscuity_summary.json").write_text(json.dumps(summary, indent=2) + "\n")
     logger.info("promiscuity by length:\n{}", table.to_string(index=False))
     logger.info(
-        "at the {}-residue floor: observed match {:.3%} promiscuity {:.3%}; null match {:.3%} promiscuity {:.3%}",
-        MIN_RESOLVED_LENGTH,
-        summary["at_floor"]["observed"]["match_rate"],
-        summary["at_floor"]["observed"]["promiscuity_rate"],
-        summary["at_floor"]["null"]["match_rate"],
-        summary["at_floor"]["null"]["promiscuity_rate"],
+        "at the minimum of {} resolved residues: observed-peptide match {:.3%} promiscuity {:.3%}; "
+        "randomized-peptide match {:.3%} promiscuity {:.3%}",
+        MIN_RESOLVED_RESIDUES,
+        summary["at_minimum"]["observed"]["match_rate"],
+        summary["at_minimum"]["observed"]["promiscuity_rate"],
+        summary["at_minimum"]["randomized"]["match_rate"],
+        summary["at_minimum"]["randomized"]["promiscuity_rate"],
     )
 
 

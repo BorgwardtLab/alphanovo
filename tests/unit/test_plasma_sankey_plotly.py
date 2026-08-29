@@ -36,7 +36,7 @@ def test_build_discloses_transformed_width_and_omitted_assignments(
 ) -> None:
     groups = [
         ("Coding sequence", "#4477AA", [("coding", 12, "#4477AA")]),
-        ("Unknown", "#BBBBBB", [("Unknown", 7, "#BBBBBB")]),
+        ("Unassigned", "#BBBBBB", [("Unassigned", 7, "#BBBBBB")]),
     ]
     monkeypatch.setattr(plasma_sankey_plotly, "assert_manuscript_font", lambda: None)
 
@@ -77,7 +77,7 @@ def test_grouped_origin_loader_conserves_counts_and_omits_zero_children(tmp_path
     assert grouped_counts == {
         "Coding sequence": {"SwissProt": 2, "CDS variant": 1},
         "Immunoglobulin": {"private": 2},
-        "Unknown": {"Unknown": 5},
+        "Unassigned": {"Unassigned": 5},
     }
     assert sum(sum(children.values()) for children in grouped_counts.values()) == total
 
@@ -134,7 +134,7 @@ def test_render_includes_unmatched_peptides_and_uses_local_default(
                 ("variant private", 1, "#CCBB44"),
             ],
         ),
-        ("Unknown", "#BBBBBB", [("Unknown", 7, "#BBBBBB")]),
+        ("Unassigned", "#BBBBBB", [("Unassigned", 7, "#BBBBBB")]),
     ]
     captured: dict[str, object] = {}
     figure = _FakeFigure()

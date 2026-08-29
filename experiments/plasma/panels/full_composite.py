@@ -16,7 +16,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
+from experiments.plasma.panels.panel_style import DEFAULT_OUT_DIR
 from experiments.plasma.panels.plasma_composite import OUTPUT_STEM as COMPOSITE_STEM
 from experiments.plasma.panels.plasma_composite import _millimetres_to_pixels
 
@@ -79,7 +79,7 @@ def compose(rows: Sequence[Sequence[tuple[str, np.ndarray]]], row_width: int, gu
 
 @app.command()
 def render(
-    panel_dir: Path = typer.Option(GATED_PANEL_DIR, help="Directory holding rendered panel PNGs."),
+    panel_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Directory holding rendered panel PNGs."),
     output: Path | None = typer.Option(None, help=f"Destination. Defaults to <panel-dir>/{OUTPUT_STEM}.png"),
 ) -> None:
     """Compose every panel in a directory into one unbounded contact sheet."""

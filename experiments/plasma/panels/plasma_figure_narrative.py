@@ -5,9 +5,9 @@ prose without the panel it came from being re-rendered in the same command. Pane
 rasters are embedded as data URIs: the document has to survive being copied out of the
 run directory, and a broken image is worse than a large file.
 
-Nothing here writes a file. ``unknown_pool_report`` owns the one HTML document covering both
+Nothing here writes a file. ``unassigned_peptide_report`` owns the one HTML document covering both
 plasma analyses and calls :func:`narrative_sections` for the standard half of it, exactly as it
-calls ``unknown_pool_layout.layout_sections`` for the composite proposal.
+calls ``unassigned_peptide_layout.layout_sections`` for the composite proposal.
 
 Every hand-written number in the prose below is a measured scientific result. The two provenance
 lines that describe the *files* -- when the panels were rendered, and how large the composite is --
@@ -27,15 +27,14 @@ from pathlib import Path
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.plasma.panels.full_composite import OUTPUT_STEM as CONTACT_SHEET_STEM
+from experiments.plasma.panels.panel_style import FIGURE_STEM, RASTER_PREVIEW_STEM
 from experiments.plasma.panels.plasma_composite import LEGEND_STEMS, PANEL_LETTERS
-from experiments.plasma.panels.plasma_composite import OUTPUT_STEM as COMPOSITE_STEM
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# Rendered PNGs that are not data panels and therefore need no note: the two assembled images, which
-# are the panels below rearranged, and the two colour keys, which carry no measurement. Every other
-# raster in a panel directory is a panel a reader will try to read, so the report refuses to build
-# without a note for it.
-NON_DATA_STEMS: frozenset[str] = frozenset({COMPOSITE_STEM, CONTACT_SHEET_STEM, *LEGEND_STEMS})
+# Rendered PNGs that are not data panels and therefore need no note: the vector page, its raster
+# preview, the contact sheet, and the colour keys. Everything else in the directory is a panel and
+# the document refuses to build without a note for it.
+NON_DATA_STEMS: frozenset[str] = frozenset({FIGURE_STEM, RASTER_PREVIEW_STEM, CONTACT_SHEET_STEM, *LEGEND_STEMS})
 
 CLAIM = (
     "Plasma carries a person-specific proteome that a reference database cannot see. The "
@@ -59,25 +58,25 @@ EVIDENCE_CHAIN: tuple[tuple[str, str], ...] = (
 DATA_PROVENANCE: tuple[tuple[str, str], ...] = (
     (
         "BCR panels",
-        "plasma_bcr/results_dia_confirmed_jbd_epoch08_resolved9 — AlphaNovo candidates gated on "
-        "paired-DIA confirmation at 1% FDR, keyed on the (donor, peptide) pair, matched against the "
-        "repertoire under mass-equivalent residue collapse, at the 9-resolved-residue floor.",
+        "plasma_bcr/results_dia_confirmed_jbd_epoch08 — AlphaNovo candidates observed by paired DIA "
+        "at 1% FDR in the same donor, matched to the repertoire by exact match, unresolved-region "
+        "match, or mass-equivalent match, with a minimum of nine resolved residues.",
     ),
     (
         "Origin and IG panels",
         "dia_search/lab_cohort_jbd_epoch08_per_run/personal_origins_resolved9 — the same "
-        "joint-bidirectional population, resolved into four origin strata at the same floor.",
+        "joint-bidirectional population, resolved into four origin strata at the same minimum.",
     ),
     (
         "Repertoire background",
-        "dia_search/lab_cohort_jbd_epoch08_per_run/ig_promiscuity_null — every queried peptide "
-        "redrawn as ten composition-preserving scrambles and asked the same question against the "
-        "same 18 repertoires, per resolved length.",
+        "dia_search/lab_cohort_jbd_epoch08_per_run/ig_promiscuity_null — every observed peptide "
+        "redrawn as ten composition-preserving randomized peptides and asked the same question "
+        "against the same 18 repertoires, per resolved length.",
     ),
     (
         "Pool panels",
-        "runs/plasma/unknown/mass_equiv — the unassigned block of the superseded population, kept "
-        "as a supplement. The unexplained pool is analysed separately and its panels are not part "
+        "runs/plasma/unassigned_peptides/mass_equiv — the unassigned block of the superseded population, kept "
+        "as a supplement. The unassigned pool is analysed separately and its panels are not part "
         "of this figure.",
     ),
 )
@@ -168,12 +167,12 @@ PANELS: tuple[PanelNote, ...] = (
         stem="plasma_origin_strata_pie",
         title="Peptide origins — what the search assigned, and what its leftovers turn out to be",
         encoding=(
-            "Two concentric rings over all 48,995 peptides a paired DIA run confirmed at 1% FDR, "
+            "Two concentric rings over all 49,896 peptides a paired DIA run confirmed at 1% FDR, "
             "the total in the centre. The inner ring is the search's own verdict: coding sequence, "
             "IG public, IG private, and the block it left unassigned. The outer ring subdivides "
             "that one wedge and nothing else, and is hatched, because it is inferred from sequence "
             "proximity after the search rather than identified by it. Wedge angle and area are the "
-            "share of the same 48,995 in both rings, so an outer wedge reads directly against any "
+            "share of the same 49,896 in both rings, so an outer wedge reads directly against any "
             "inner one; an external connector callout names every wedge and prints its exact count "
             "and percentage, so the sub-percent wedges are readable rather than lost. Inner strata "
             "are assigned by priority -- canonical reference first, then a donor's germline-variant "
@@ -182,23 +181,22 @@ PANELS: tuple[PanelNote, ...] = (
             "one wedge of each ring."
         ),
         numbers=(
-            "Inner ring, what the search assigned: coding sequence 8,689 (17.7%); IG public 11,834 "
-            "(24.2%); IG private 1,642 (3.4%)",
-            "Inner ring, what it left: unassigned by the search 26,830 (54.8%)",
-            "Outer ring, that block by proximity: reference proteome 12,202 (24.9% of 48,995, "
-            "45.5% of the block); antibody repertoires 4,802 (9.8%, 17.9%); unresolved 9,826 "
-            "(20.1%, 36.6%)",
-            "Reassigned 17,004 of the 26,830, against 670 of the pseudo-reversed pool: 25x",
-            "Total immunoglobulin 18,278 (37.3%), against the 13,476 (27.6%) the search assigned",
+            "Inner ring, what the search assigned: coding sequence 6,671 (13.4%); IG public 8,397 "
+            "(16.8%); IG private 1,395 (2.8%)",
+            "Inner ring, what it left: unassigned by the search 33,433 (67.0%)",
+            "Outer ring, that block by proximity: reference proteome 15,871 (31.8% of 49,896, "
+            "47.5% of the block); antibody repertoires 4,245 (8.5%, 12.7%); unresolved 13,317 "
+            "(26.7%, 39.8%)",
+            "Reassigned 20,116 of the 33,433, against 544 of the pseudo-reversed pool: 37x",
         ),
         support=(
             "The outer ring changes what the figure's largest stratum is. What the search could not "
-            "place is not one block of unknown protein: 17,004 of those 26,830 peptides sit within "
+            "place is not one block of unknown protein: 20,116 of those 33,433 peptides sit within "
             "reach of the reference proteome or of a donor's own antibody repertoire, at rates the "
-            "pseudo-reversed pool reaches 25 times less often. The largest single stratum left is "
-            "unresolved, at 20.1%, and the largest identified block is antibody — 37.3% of every "
-            "confirmed peptide against 17.7% coding sequence. The personal fraction is not a "
-            "rounding error on a reference-dominated search; it is the larger part of the figure."
+            "pseudo-reversed pool reaches 37 times less often. The largest single stratum left is "
+            "unresolved, at 26.7%, and the largest identified block is antibody -- 25.3% of every "
+            "confirmed peptide once the ring's 4,245 are added, against 13.4% coding sequence. The "
+            "personal fraction is not a rounding error on a reference-dominated search."
         ),
         caveat=(
             "The outer ring is inference, which is what the hatching says: a peptide is claimed by "
@@ -207,7 +205,7 @@ PANELS: tuple[PanelNote, ...] = (
             "identification, and the class is assigned by priority -- reference proteome, then "
             "donor antibody repertoire -- never by which source is closest, because the distance is "
             "k-mer seeded and is therefore a lower bound whose tightness falls as the index grows. "
-            "The ring claims 17,004 and not more because two measured rungs are refused, the "
+            "The ring claims 20,116 and not more because two measured categories are refused, the "
             "pseudo-reversed pool reaching them nearly as often as the pool does: an unanchored "
             "mass-equivalent variant, and an unanchored two- or three-substitution window. Four "
             "databases are refused as well. `contaminant_uniprot` and `ncorf_nuorfdb` coincide with "
@@ -222,7 +220,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="unknown_protein_census",
+        stem="unassigned_protein_census",
         title="Whose protein the near misses are — the plasma abundance ranking",
         encoding=(
             "Twelve horizontal bars, one per gene, largest at the top. Y is the gene of the "
@@ -266,11 +264,11 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="unknown_reassignment_null",
+        stem="unassigned_reassignment_null",
         title="The outer ring against its null — how often a scrambled pool would claim the same",
         encoding=(
             "One bar per source class the donut's outer ring claims, on a logarithmic count axis "
-            "over the same 26,830 peptides the ring divides, each bar in that class's own ring "
+            "over the same 33,433 peptides the ring divides, each bar in that class's own ring "
             "colour so a wedge and the bar defending it read as one thing. The pseudo-reversed "
             "pool's count is a mark drawn across each bar in the text colour rather than a second "
             "bar: the magenta that means 'unsupported by the evidence' is already spent in this "
@@ -281,15 +279,15 @@ PANELS: tuple[PanelNote, ...] = (
             "it asserts nothing a scrambled pool could be asked to match."
         ),
         numbers=(
-            "Reference proteome: 12,202 claimed, against 618 of the pseudo-reversed pool — 20x",
-            "Donor repertoires: 4,802 claimed, against 52 — 92x",
-            "Both classes together: 17,004 of the 26,830 unassigned peptides, against 670 — 25x",
+            "Reference proteome: 15,871 claimed, against 511 of the pseudo-reversed pool -- 31x",
+            "Donor repertoires: 4,245 claimed, against 33 -- 129x",
+            "Both classes together: 20,116 of the 33,433 unassigned peptides, against 544 -- 37x",
         ),
         support=(
             "The outer ring is inference, and this is the only printed control it has anywhere in "
             "the figure. Under a pool that holds every peptide's length, composition and cleavage "
-            "residue fixed, the same rule against the same databases claims 618 peptides for the "
-            "reference proteome and 52 for the repertoires, so the ring's 12,202 and 4,802 are not "
+            "residue fixed, the same rule against the same databases claims 511 peptides for the "
+            "reference proteome and 33 for the repertoires, so the ring's 15,871 and 4,245 are not "
             "an arithmetic property of how large those databases are."
         ),
         caveat=(
@@ -324,7 +322,7 @@ PANELS: tuple[PanelNote, ...] = (
         caveat=(
             "'Private' means absent from the other 17 sequenced repertoires, not absent from the "
             "population. The count is a property of this 18-donor panel. The denominator is what "
-            "the search assigned to a repertoire; the 4,802 peptides the donut's outer ring "
+            "the search assigned to a repertoire; the 4,245 peptides the donut's outer ring "
             "reassigns to the repertoires are not in this histogram, because the search never "
             "matched them and they have no donor spread to plot."
         ),
@@ -365,7 +363,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="unknown_misread_family",
+        stem="unassigned_misread_family",
         title="The mechanism on one anchor — a family of misspellings",
         encoding=(
             "One row per pool peptide in a single anchor family, residues aligned on the shared "
@@ -407,9 +405,9 @@ PANELS: tuple[PanelNote, ...] = (
             "the reads instead of defined."
         ),
         numbers=(
-            "164 of 226 retained peptides carry a fully annotated donor read and place on the frame",
+            "68 of 76 retained peptides place on the frame",
             "Coverage peaks across CDR2 and the CDR3 junction, not framework",
-            "Consensus region assignment: 128 CDR, 42 framework, 56 uncertain",
+            "Consensus region assignment: 33 CDR, 7 framework, 36 uncertain",
         ),
         support=(
             "Personal sequence has to come from somatic mutation and junctional diversity. The "
@@ -417,19 +415,85 @@ PANELS: tuple[PanelNote, ...] = (
             "germline artefact."
         ),
         caveat=(
-            "Placement needs a read with every framework and CDR boundary annotated; 62 peptides "
-            "have no such read and are absent from this panel. The junction bracket is the IMGT "
-            "window 105-117 rather than a measurement: D is a gene with no coordinates in this "
-            "frame, and the AIRR records the pools were built from cannot place it. It is "
-            "heavy-chain only -- 137 of the 226 peptides are IGK or IGL, which recombine V to J "
+            "A peptide is placed on the spelling its donor's repertoire actually held. An exact "
+            "match uses the peptide spelling, a mass-equivalent match uses the reference spelling, "
+            "and an unresolved-region match uses the region resolved by the repertoire read. "
+            "Placement applies the same minimum of nine resolved residues to positions supported by "
+            "both the prediction and the read. A match that resolves fewer positions is not placed. "
+            "A peptide can also run beyond the V-DOMAIN frame, as Ind2 VAVSSASPTSPK does when it "
+            "crosses FR4 into an IGHA constant domain. `plasma_vc_junction_coverage` measures that "
+            "class across the candidate population. The junction bracket is the IMGT window 105-117 "
+            "rather than a measurement: D is a gene with no coordinates in this frame, and the AIRR "
+            "records the repertoires were built from carry no D-region coordinates even for IGH. "
+            "No single D bracket could be correct for IGH and for IGK or IGL, which recombine V to J "
             "and have no D at all."
         ),
     ),
     PanelNote(
-        stem="unknown_explanation_ladder",
-        title="The distance ladder the ring's claim rule was chosen from",
+        stem="plasma_vc_junction_coverage",
+        title="The variable-to-constant boundary — peptides no reference database can return",
         encoding=(
-            "One row per distance category, closest first, over the 26,830 peptides the search left "
+            "Coverage over residue offsets around the first constant-domain residue, which sits at "
+            "0, so -1 is the last residue of FR4 and the boundary falls between the two. Blue is "
+            "the variable side and purple the constant side, the same two hues the germline-sharing "
+            "panel uses. Every peptide drawn contributes ink to both, which is the panel's whole "
+            "claim. The strip above names the two domains and the rule marks the boundary."
+        ),
+        numbers=(
+            "218 of 293 boundary-crossing candidate peptides are DIA-confirmed at 1% FDR",
+            "Every one of the 218 covers offsets -5 to +3; the profile spans -11 to +6",
+            "199 of the 218 are heavy chain and 19 lambda",
+            "Median 8 residues on the variable side, 4 on the constant side",
+        ),
+        support=(
+            "A secreted antibody is one polypeptide, so the assembled V(D)J domain runs straight "
+            "into a germline constant domain. The reference proteome stores those as separate "
+            "entries and never their in-frame concatenation, so a peptide covering both sides "
+            "exists in the plasma of every donor and in no searchable database. This is a blind "
+            "spot of the method rather than of the database version, and de novo sequencing is "
+            "what reaches it."
+        ),
+        caveat=(
+            "The constant side is short because trypsin makes it so: IgG's first constant residues "
+            "are ASTK and the cut follows that K, which leaves four residues to identify the "
+            "isotype with. IGHG1 to IGHG4 all begin ASTKGPSVFPLAP and the lambda constant genes "
+            "agree across their whole N-terminal window, so a peptide stopping inside the shared "
+            "prefix names an isotype and not a subclass; the stage emits it once per compatible "
+            "gene and the peptide counts here collapse that fan-out. The boundary is reconstructed "
+            "from each donor's own FR4 rather than from a germline J allele, so a peptide is only "
+            "counted for a donor whose repertoire spells the variable side of it."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_vc_junction_sharing",
+        title="Boundary peptides per donor — most of the class is one donor's",
+        encoding=(
+            "How many of the 18 donor repertoires carry each boundary-crossing peptide. Blue is "
+            "the one-donor bar; grey is everything shared. Counting is over I/L-collapsed peptides, "
+            "so the four IgG subclasses a short constant side cannot separate are one peptide."
+        ),
+        numbers=(
+            "96 of 218 boundary peptides occur in exactly one donor",
+            "The germline spelling WGQGTLVTVSS + ASTK is at the other end, in all 18",
+        ),
+        support=(
+            "The boundary itself is germline on both sides, so the class could have been entirely "
+            "public. It is not: nearly half of it is one donor's, because FR4 carries somatic "
+            "mutation and the J allele differs between donors. The class is personal sequence and "
+            "not a fixed constant-region artefact."
+        ),
+        caveat=(
+            "One donor here means absent from the 17 other sequenced repertoires, not absent from "
+            "the population, and the repertoires differ in depth by a factor of seven. A peptide "
+            "called private in a shallow donor is a weaker statement than the same call in a deep "
+            "one."
+        ),
+    ),
+    PanelNote(
+        stem="unassigned_sequence_match_categories",
+        title="The sequence-match categories the ring's claim rule was chosen from",
+        encoding=(
+            "One row per distance category, closest first, over the 33,433 peptides the search left "
             "unassigned. X is peptides on a logarithmic axis, because the extremes differ by three "
             "orders of magnitude. Grey is the observed pool and magenta the same measurement on a "
             "pseudo-reversed copy of it -- every peptide reversed except its C-terminal residue, "
@@ -441,25 +505,25 @@ PANELS: tuple[PanelNote, ...] = (
             "by an exact window."
         ),
         numbers=(
-            "26,830 peptides, the block the search left unassigned, enter the measurement",
-            "187 occur verbatim in a source never searched, against 8 of the null: 23x",
-            "156 need a mass-equivalent rewrite, against 95 of the null: 1.6x",
-            "7,908 sit one substitution out against 706 (11x); 5,804 two against 1,694 (3.4x); "
-            "3,960 three against 2,721 (1.5x)",
-            "8,815 (32.9%) are further than three from every source, against 21,606 (80.5%) of the null",
+            "33,433 peptides, the block the search left unassigned, enter the measurement",
+            "138 occur verbatim in a source never searched, against 4 of the null: 35x",
+            "127 need a mass-equivalent rewrite, against 57 of the null: 2.2x",
+            "7,645 sit one substitution out against 540 (14x); 6,741 two against 1,446 (4.7x); "
+            "4,847 three against 2,530 (1.9x)",
+            "13,935 (41.7%) are further than three from every source, against 28,856 (86.3%) of the null",
         ),
         support=(
             "This is the measurement the donut's outer ring is built on, and the measurement that "
-            "decides which rungs the ring may use. Enrichment collapses as the distance grows -- "
-            "23x, 11x, 3.4x, 1.5x -- so a two- or three-substitution window is a rung the null "
-            "nearly matches, and the ring refuses it. The rungs it keeps are the ones the null "
+            "decides which categories the ring may use. Enrichment collapses as the distance grows -- "
+            "35x, 14x, 4.7x, 1.9x -- so a two- or three-substitution window is a category the null "
+            "nearly matches, and the ring refuses it. The categories it keeps are the ones the null "
             "cannot follow. The ring states a conclusion; this panel is where the reader can see "
-            "the distance the conclusion was cut at, and why it was cut there rather than one rung "
+            "the distance the conclusion was cut at, and why it was cut there rather than one category "
             "further out."
         ),
         caveat=(
-            "Every rung is drawn, including the two the ring refuses, so a count here is not a "
-            "claim the figure makes: the 5,804 peptides at two substitutions and the 3,960 at "
+            "Every category is drawn, including the two the ring refuses, so a count here is not a "
+            "claim the figure makes: the 6,741 peptides at two substitutions and the 4,847 at "
             "three are on the panel to show why they are not in the ring. Two properties of the "
             "measurement itself: a distance is k-mer seeded, so it is a lower bound rather than a "
             "certified minimum, and a category is a distance rather than a mechanism -- a peptide "
@@ -474,24 +538,24 @@ PANELS: tuple[PanelNote, ...] = (
             "that donor's count of unique I/L-collapsed retained peptides."
         ),
         numbers=(
-            "226 total across 18 donors: IGH 89, IGK 69, IGL 68",
-            "Range 2 (Ind13) to 38 (Ind10); Ind11 contributes 26",
-            "Every donor contributes at least one peptide",
+            "76 total across 18 donors: IGH 35, IGK 22, IGL 19",
+            "Range 0 (Ind4) to 12 (Ind11); 17 of 18 donors contribute at least one",
+            "Ind4's zero follows from the minimum resolved residues, not a missing donor",
         ),
         support=(
-            "No single donor drives the result. A per-donor spread this wide with no zeros is what "
-            "you expect from a real repertoire depth gradient rather than one contaminated sample."
+            "No single donor drives the result. A per-donor spread this wide is what you expect "
+            "from a real repertoire depth gradient rather than one contaminated sample."
         ),
         caveat=(
             "Per-donor counts track how deeply each repertoire was sequenced, so the ranking is "
-            "not a biological ordering of donors. What is counted here is the 226-peptide retained "
-            "set the main figure's antibody-domain track places on the IMGT frame, not the private "
-            "IG peptides the main figure's per-donor panel draws: that set is larger by an order "
-            "of magnitude and passes no cross-donor evidence filter."
+            "not a biological ordering of donors. What is counted here is the retained set the "
+            "main figure's antibody-domain track places on the IMGT frame, not the private IG "
+            "peptides the main figure's per-donor panel draws: that set is larger by orders of "
+            "magnitude and passes no cross-donor evidence filter."
         ),
     ),
     PanelNote(
-        stem="unknown_anchor_threshold",
+        stem="unassigned_anchor_threshold",
         title="Supplement — why the claim rule is keyed on run length, and whose protein it finds",
         encoding=(
             "Left: the whole pool cut by the longest contiguous run of residues any searched source "
@@ -502,25 +566,25 @@ PANELS: tuple[PanelNote, ...] = (
             "subset."
         ),
         numbers=(
-            "15,043 of 26,830 (56.1%) carry an exact run of >= 10; the null manages 201 (0.7%)",
-            "6,197 carry a run of >= 13, which the null reaches for 1 of 26,830 peptides",
-            "Below the threshold the null dominates: 49.7% at <= 7 and 49.6% at 8-9, against 13.9% "
-            "and 30.0% of the pool",
-            "Albumin carries 19.1% of the anchored set, serotransferrin 6.8%, IGHG1 4.4%",
+            "18,496 of 33,433 (55.3%) carry an exact run of >= 10; the null manages 207 (0.6%)",
+            "8,084 carry a run of >= 13, which the null reaches for 1 of 33,433 peptides",
+            "Below the threshold the null dominates: 52.3% at <= 7 and 47.1% at 8-9, against 14.9% "
+            "and 29.8% of the pool",
+            "Albumin carries 18.3% of the anchored set, serotransferrin 5.3%, IGHG1 3.8%",
         ),
         support=(
             "This is the evidence for the run length the claim rule uses. Coverage fractions are "
             "awarded for runs of five and the null's own longest run is routinely seven, so a "
             "fraction built on short seeds cannot separate a misread from a coincidence. Run length "
-            "can, and past ten residues it separates almost completely: 15,043 peptides against 201 "
+            "can, and past ten residues it separates almost completely: 18,496 peptides against 207 "
             "of the null. It also puts the anchored set on exactly the proteins the rest of the "
             "analysis names -- albumin, transferrin and the immunoglobulin constant regions, the "
             "most abundant and hardest-to-sequence species in plasma."
         ),
         caveat=(
-            "The claim rule has two halves and the main figure draws one of them: the distance "
-            "ladder is there, this run-length threshold is here, because two main-figure cells "
-            "arguing for one rule asked the reader to certify the same decision twice. Its "
+            "The claim rule has two halves and the main figure draws one of them: the substitution "
+            "categories are there and this run-length threshold is here. Putting both in the main "
+            "figure would ask the reader to certify the same decision twice. Its "
             "right-hand ranking is the protein census's claim on a different denominator, which is "
             "the other reason it is the half that moved. A shared run is also a sequence argument, "
             "not a spectral one: it identifies the protein a family sits on, not which spectrum "
@@ -537,21 +601,21 @@ PANELS: tuple[PanelNote, ...] = (
             "carry no absolute scale."
         ),
         numbers=(
-            "72,903 non-reference candidate (donor, peptide) pairs",
-            "23,347 found in the donor's own repertoire (-49,556, 68.0%)",
-            "238 absent from the 17 other repertoires (-23,109, 99.0%)",
-            "226 after the length >= 9 aa and cRAP contaminant screens (-12, 5.0%)",
+            "87,223 non-reference candidate peptides",
+            "4,996 found in the donor's own repertoire (-82,227, 94.3%)",
+            "76 absent from the 17 other repertoires (-4,920, 98.5%)",
+            "76 after the cRAP contaminant screen, which removes none",
         ),
         support=(
-            "Cross-donor uniqueness is the step that does the work, discarding 99.0% of "
+            "Cross-donor uniqueness is the step that does the work, discarding 98.5% of "
             "repertoire matches: framework sequence is germline and therefore shared, so almost "
             "nothing that matches one repertoire fails to match the others."
         ),
         caveat=(
-            "72,903 is the DIA-confirmed candidate population: every (donor, peptide) pair a "
-            "paired DIA run independently identified at 1% FDR in the same donor. Row 1 shows a "
-            "full bar because it is the denominator; row 4 keeps all but the 12 peptides shorter "
-            "than the 9-aa screening floor, and cRAP itself removes none."
+            "Row 1 is the DIA-confirmed candidate population: every peptide was observed by a paired "
+            "DIA run at 1% FDR in the same donor and its prediction resolved at least nine residues. "
+            "It shows a full bar because it is the denominator. The minimum resolved residues is an "
+            "admission rule, so a peptide below it never enters row 1."
         ),
     ),
     PanelNote(
@@ -597,17 +661,22 @@ PANELS: tuple[PanelNote, ...] = (
             "analysis."
         ),
         numbers=(
-            "Own-repertoire hits rise from 4,832 at 2,000 records to 20,214 at full depth (mean 2.82M records)",
-            "Own-repertoire-only candidates peak at 371 near 100,000 records",
-            "They fall to 226 at full depth",
+            "Own-repertoire hits rise from 1,180 at 2,000 records to 4,102 at the deepest rarefied "
+            "point (mean 2.82M realized records)",
+            "Own-repertoire-only candidates peak at 108 near 100,000 records",
+            "They fall to 73 there; the unrarefied analysis retains 76",
         ),
         support=(
             "Donor specificity decreases as the repertoire is sequenced more deeply, which is the "
-            "direction that argues against a shallow-sampling artefact. 226 is a floor, not a peak."
+            "direction that argues against a shallow-sampling artefact. The retained set is a "
+            "floor, not a peak."
         ),
         caveat=(
             "The number is depth-dependent, so it only means something quoted with its depth. A "
-            "shallower cohort would report a larger, weaker set."
+            "shallower cohort would report a larger, weaker set. The deepest rarefied point is not "
+            "full depth either: records are taken in read order to a fixed target, and the largest "
+            "repertoires still exceed the largest target, which is why its 73 sits just under the "
+            "unrarefied 76 rather than equalling it."
         ),
     ),
     PanelNote(
@@ -717,7 +786,7 @@ PANELS: tuple[PanelNote, ...] = (
         caveat=(
             "DIA confirmation is orthogonal support, not truth. Both searches read the same spectra, "
             "so a systematically mis-sequenced peptide confirms itself -- which is exactly the "
-            "failure mode the unexplained-pool panels measure -- and no rate here is a false "
+            "failure mode the unassigned-pool panels measure -- and no rate here is a false "
             "discovery rate. The denominator is appended candidates, so the curve says nothing about "
             "the sequences the canonical-FASTA screen refused to append. Rates are donor-macro "
             "means, so a donor with few appended candidates weighs as much as one with many, and the "
@@ -846,7 +915,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="unknown_source_reach",
+        stem="unassigned_source_reach",
         title="Supplement — how far each searched database reaches into the pool, against its own coincidence rate",
         encoding=(
             "One row per searched database, widest reach at the top. X is the share of the 26,830 "
@@ -871,9 +940,9 @@ PANELS: tuple[PanelNote, ...] = (
             "explains a large share of the pool is not thereby the database that explains it."
         ),
         caveat=(
-            "Every row is a three-substitution window, which is deliberately looser than the rung "
+            "Every row is a three-substitution window, which is deliberately looser than the category "
             "the donut's outer ring is allowed to claim on, so a reach here is not a reassignment: "
-            "the ring reads only the closest rungs of the ladder. Rows are not exclusive and do not "
+            "the ring reads only the closest sequence-match categories. Rows are not exclusive and do not "
             "sum -- a peptide within reach of four databases appears in four rows -- and the ratio "
             "is a count ratio, printed to whole numbers, so a printed 1x can be any weak "
             "enrichment. Distances are k-mer seeded lower bounds, which flatters every row equally. "
@@ -883,7 +952,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="unknown_distance_profile",
+        stem="unassigned_distance_profile",
         title="Supplement — enrichment against the null falls with every extra substitution",
         encoding=(
             "X is the number of substitutions to the closest equal-length window, searched over each "
@@ -907,16 +976,16 @@ PANELS: tuple[PanelNote, ...] = (
             "outer ring claims at one substitution and refuses two and three."
         ),
         caveat=(
-            "Bars are per-rung shares, not cumulative, and the three series are measured "
+            "Bars are per-category shares, not cumulative, and the three series are measured "
             "independently, so they cannot be added: a peptide near both the reference and a "
-            "repertoire is counted in both groups. The missing zero-substitution rung for reference "
+            "repertoire is counted in both groups. The missing zero-substitution category for reference "
             "and repertoires is bookkeeping, not a finding -- an exact hit there would have left the "
             "peptide out of this pool. Distances are k-mer seeded, so each is a lower bound that can "
             "only put a peptide too close, and the pool and its null are equally flattered by that."
         ),
     ),
     PanelNote(
-        stem="unknown_public_evidence",
+        stem="unassigned_public_evidence",
         title="Supplement — has anyone else ever observed these sequences",
         encoding=(
             "X is the substitution distance to the closest of the 288,930 peptides in the "
@@ -933,7 +1002,7 @@ PANELS: tuple[PanelNote, ...] = (
             "The pool is not a backlog of sequences the field has been missing: barely one peptide "
             "in a hundred has ever been reported in any human plasma dataset. What the pool is full "
             "of instead is sequences one residue away from one that has -- 5,436 of them, at 63 "
-            "times the null rate -- which is the same statement the distance ladder makes, made "
+            "times the null rate -- which is the same statement the sequence-match categories makes, made "
             "against a database of observations rather than of proteins."
         ),
         caveat=(
@@ -941,13 +1010,13 @@ PANELS: tuple[PanelNote, ...] = (
             "public observation is refused as a wedge of the donut's outer ring however strong its "
             "enrichment. A miss is equally weak in the other direction: the build covers the "
             "datasets it aggregates at the depths they reached, so absence from it is not novelty. "
-            "And the near-miss bars share the ladder's construction, so the enrichments bound "
+            "And the near-miss bars share the sequence-match measurements' construction, so the enrichments bound "
             "coincidence rather than establishing that any individual peptide is a misread of a "
             "published one."
         ),
     ),
     PanelNote(
-        stem="unknown_anchor_families",
+        stem="unassigned_anchor_families",
         title="Supplement — one correctly-read protein region, many wrong completions",
         encoding=(
             "Y is a seven-residue terminal anchor that the reference proteome spells exactly, "
@@ -981,7 +1050,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="unknown_mass_shift",
+        stem="unassigned_mass_shift",
         title="Supplement — the substitution masses pile up on chemistry the search did not model",
         encoding=(
             "X is the mass of the observed residue minus the mass of the reference residue it "
@@ -1016,7 +1085,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="unknown_composition",
+        stem="unassigned_composition",
         title="Supplement — the pool's residue composition is what a filled-in mass gap looks like",
         encoding=(
             "X lists residues with I and L collapsed, ordered by the difference. Y is the "
@@ -1025,7 +1094,7 @@ PANELS: tuple[PanelNote, ...] = (
             "magenta depletion; the axis label prints both populations."
         ),
         numbers=(
-            "26,830 unexplained peptides against 8,669 reference-matching peptides",
+            "26,830 unassigned peptides against 8,669 reference-matching peptides",
             "I/L is depleted by 5.4 percentage points, the largest shift on the panel",
             "Enriched: serine +1.9, threonine +1.5, histidine +1.1, aspartate +1.1 percentage points",
             "Also depleted: glutamine -0.9, arginine -0.9, asparagine -0.4, lysine -0.3",
@@ -1093,9 +1162,9 @@ PANELS: tuple[PanelNote, ...] = (
             "peptide's matched reads."
         ),
         numbers=(
-            "128 of 226 retained peptides (56.6%) have a CDR consensus: 27 CDR1, 77 CDR2, 24 CDR3",
-            "42 are framework and 56 uncertain",
-            "Locus totals: IGH 89, IGK 69, IGL 68",
+            "33 of 76 retained peptides (43.4%) have a CDR consensus: 6 CDR1, 18 CDR2, 9 CDR3",
+            "7 are framework and 36 uncertain",
+            "Locus totals: IGH 35, IGK 22, IGL 19",
         ),
         support=(
             "Most retained peptides localise to a complementarity-determining region rather than to "
@@ -1105,7 +1174,7 @@ PANELS: tuple[PanelNote, ...] = (
         ),
         caveat=(
             "'Uncertain' is not 'outside a CDR': it is a peptide whose matched reads disagree or lack "
-            "the annotation, so dropping those 56 would raise the CDR share to 128 of 170 and the "
+            "the annotation, so dropping those 36 would raise the CDR share to 33 of 40 and the "
             "panel deliberately keeps them in the denominator. A region call is a coordinate on a "
             "read's annotation, not evidence that the peptide's divergent residues are the mutated "
             "ones. The split among CDR1, CDR2 and CDR3 is also not a statement about which loop "
@@ -1155,7 +1224,7 @@ PANELS: tuple[PanelNote, ...] = (
             "twice by the search rather than once."
         ),
         caveat=(
-            "This is n = 1 out of 226 retained peptides, so it is an anecdote and not a rate, and "
+            "This is n = 1 out of 76 retained peptides, so it is an anecdote and not a rate, and "
             "the requirement for fully annotated reads is what makes it rare -- the panel does not "
             "show how many overlaps a looser criterion would admit. The two peptides are nested, the "
             "shorter a substring of the longer, so they are not independent observations: one "
@@ -1172,9 +1241,9 @@ PANELS: tuple[PanelNote, ...] = (
             "from variable-region peptides."
         ),
         numbers=(
-            "793 variable-region peptides, median 6 donors",
-            "357 constant-region peptides, median 11 donors",
-            "107 variable and 101 constant peptides occur in all 18 donors",
+            "756 variable-region peptides, median 6 donors",
+            "420 constant-region peptides, median 10 donors",
+            "115 variable and 106 constant peptides occur in all 18 donors",
         ),
         support=(
             "The two halves of an antibody behave the way the biology predicts: the constant region "
@@ -1183,8 +1252,8 @@ PANELS: tuple[PanelNote, ...] = (
             "is the background a private peptide has to stand out against."
         ),
         caveat=(
-            "These are canonical IG peptides matched by exact string, not the 226 retained "
-            "donor-specific peptides, so nothing here is the figure's claim -- and 107 variable-region "
+            "These are canonical IG peptides matched by exact string, not the retained "
+            "donor-specific peptides, so nothing here is the figure's claim -- and 115 variable-region "
             "peptides in all 18 donors is the reminder that most variable-region sequence is still "
             "shared. Sharing is counted on the exact string, a stricter identity than the "
             "I/L-collapsed and mass-equivalent matching used everywhere else in this document, so "
@@ -1217,17 +1286,17 @@ SUPPLEMENT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Supplements: the pool the assignment could not place",
         (
-            "unknown_protein_census",
-            "unknown_reassignment_null",
-            "unknown_misread_family",
-            "unknown_explanation_ladder",
-            "unknown_anchor_threshold",
-            "unknown_source_reach",
-            "unknown_distance_profile",
-            "unknown_public_evidence",
-            "unknown_anchor_families",
-            "unknown_mass_shift",
-            "unknown_composition",
+            "unassigned_protein_census",
+            "unassigned_reassignment_null",
+            "unassigned_misread_family",
+            "unassigned_sequence_match_categories",
+            "unassigned_anchor_threshold",
+            "unassigned_source_reach",
+            "unassigned_distance_profile",
+            "unassigned_public_evidence",
+            "unassigned_anchor_families",
+            "unassigned_mass_shift",
+            "unassigned_composition",
         ),
     ),
     (
@@ -1255,6 +1324,13 @@ SUPPLEMENT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
             "plasma_bcr_ig_germline_sharing",
         ),
     ),
+    (
+        "Supplements: the boundary the reference proteome cannot spell",
+        (
+            "plasma_vc_junction_coverage",
+            "plasma_vc_junction_sharing",
+        ),
+    ),
 )
 
 NOTES: dict[str, PanelNote] = {note.stem: note for note in PANELS}
@@ -1274,25 +1350,23 @@ if sorted(_PLACED) != sorted(NOTES):
 
 SUPPORTING_STATISTICS: tuple[tuple[str, str], ...] = (
     (
-        "Repertoire match rate against a composition-preserving null",
-        "Every queried peptide redrawn as ten scrambles of its own residues, both arms asked the "
-        "same question against the same 18 repertoires by exact substring. At the 9-resolved-residue "
-        "floor, 7,266 of 47,438 peptides land in at least one repertoire (15.3%) against 22 of "
-        "474,376 scrambles (0.0046%): the background the IG origin is read against is three orders "
-        "of magnitude below it.",
+        "Repertoire match rate for randomized peptides",
+        "Every observed peptide was redrawn as ten randomized peptides with the same composition. "
+        "Both groups were tested against the same 18 repertoires by exact match. At the minimum of "
+        "nine resolved residues, 7,266 of 47,438 observed peptides land in at least one repertoire "
+        "(15.3%), against 22 of 474,376 randomized peptides (0.0046%).",
     ),
     (
-        "Promiscuity, and why the floor is nine",
-        "A matched peptide is usually in several repertoires -- 83.3% of the matched peptides are in "
-        "more than one donor -- which is why the private wedge, not the IG wedge, carries the "
-        "donor-specific claim. The null's match rate is what sets the floor: 1.69% at seven "
-        "resolved residues, 0.39% at eight, 0.060% at nine, and effectively zero above it. Nine is "
-        "the shortest length where a scramble essentially stops landing.",
+        "Promiscuity, and why the minimum is nine",
+        "A matched peptide is usually in several repertoires: 83.3% of matched observed peptides are "
+        "in more than one donor. The randomized-peptide match rate is 1.69% at seven resolved "
+        "residues, 0.39% at eight, 0.060% at nine, and effectively zero above it. Nine is the "
+        "shortest length where a randomized peptide essentially stops landing.",
     ),
     (
         "Mutation status",
         "Recomputed for the population this figure shows, from the tree's own "
-        "`16_imgt_partition/peptide_strata.tsv`: 40 of 74 peptides differ from their nearest "
+        "`06_compare_germline/peptide_strata.tsv`: 40 of 74 peptides differ from their nearest "
         "germline (33 by somatic mutation, 7 junctional); 34 could not be classified -- no matched "
         "read had a usable germline alignment within the record cap. Region class splits 33 CDR, "
         "7 framework, 34 uncertain, and the loci split 33 IGH, 22 IGK, 19 IGL.",
@@ -1311,7 +1385,7 @@ OPEN_ITEMS: tuple[str, ...] = (
     "reported above. What bounds the claim is the repertoire background: at the floor, a "
     "composition-preserving scramble lands in some donor's repertoire 0.0046% of the time against "
     "15.3% for the peptides themselves.",
-    "The unexplained pool is not analysed here. It is 69.0% of the accepted population and its "
+    "The unassigned pool is not analysed here. It is 69.0% of the accepted population and its "
     "panels are supplements to this figure, kept for the separate analysis that owns them.",
 )
 
@@ -1381,7 +1455,7 @@ def data_panels(panel_dirs: Iterable[Path]) -> tuple[str, ...]:
     return tuple(sorted(stems - NON_DATA_STEMS))
 
 
-def unexplained(stems: Iterable[str]) -> tuple[str, ...]:
+def missing_panel_notes(stems: Iterable[str]) -> tuple[str, ...]:
     """Return the stems no :data:`PANELS` note explains.
 
     Parameters
@@ -1540,7 +1614,7 @@ def narrative_sections(panel_dir: Path) -> str:
     # The composite itself is not shown here. Every composite the panels assemble into is placed
     # together further down the report, under the one main-paper figure, so a reader meets the
     # standard cut beside its alternatives instead of ahead of them.
-    composite, composite_width = _read_panel(panel_dir / f"{COMPOSITE_STEM}.png")
+    composite, composite_width = _read_panel(panel_dir / f"{FIGURE_STEM}.png")
     composite_height = int.from_bytes(composite[20:24], "big")
     sections = "\n".join(
         f"<h2>{escape(heading)}</h2>\n" + "\n".join(_panel_section(panel_dir, NOTES[stem]) for stem in stems)

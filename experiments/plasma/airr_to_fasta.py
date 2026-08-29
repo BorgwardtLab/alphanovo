@@ -1,26 +1,27 @@
-"""Build the per-donor IG repertoire FASTA the plasma analyses search.
+"""Build protein FASTAs and record tables from AIRR repertoire tables.
 
-V(D)J recombination and somatic hypermutation produce protein that exists only in a donor's B
-cells and nowhere in the reference proteome, so an antibody peptide can only be explained by that
-donor's own repertoire. This module turns one donor's IgBLAST AIRR table into the protein FASTA
-that `personal_origins.py` and `unknown_pool.py` ask through `fasta_match`.
-
-Selection keeps productive IGH/IGK/IGL rearrangements whose amino-acid alignment is stop-free,
-then collapses identical sequences: a repertoire is mostly clonal copies, and each distinct
-protein only has to be searched once. ``X`` is kept rather than dropped, because an ambiguous
-residue can only ever fail to match; removing it would instead splice two unrelated stretches
-together and invent peptides.
+Productive IGH, IGK, and IGL rows are ungapped, checked for stop codons, and collapsed by protein
+sequence. Ambiguous ``X`` residues remain because removing them would join unrelated sequence.
+The selected AIRR protein column is recorded with each output generation.
 """
 
 import hashlib
 import json
+import multiprocessing
+import os
+import shutil
+import tempfile
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import typer
 from loguru import logger
+
+from experiments.plasma.plasma_config import DONORS
 
 app = typer.Typer(add_completion=False)
 
@@ -28,45 +29,68 @@ LOCI = ("IGH", "IGK", "IGL")
 PRODUCTIVE = "T"
 STOP_CODON = "*"
 GAPS = str.maketrans("", "", ".-")
-REQUIRED_COLUMNS = ("locus", "productive", "sequence_alignment_aa")
-# 64 bits of a SHA-256. A few million distinct sequences put the birthday collision
-# probability near 1e-7; write_fasta still fails loud if one ever lands.
+REGIONS = ("fwr1", "cdr1", "fwr2", "cdr2", "fwr3", "cdr3", "fwr4")
+RECORD_COLUMNS = tuple(
+    dict.fromkeys(
+        (
+            "sequence_id",
+            "locus",
+            "v_call",
+            "j_call",
+            "cdr3_aa",
+            "sequence_alignment_aa",
+            "germline_alignment_aa",
+            *(f"{region}_aa" for region in REGIONS),
+        )
+    )
+)
+BASE_COLUMNS = ("locus", "productive")
+# ``sequence_alignment_aa`` ends at FR4 and cannot represent variable-to-constant junctions.
+# ``sequence_aa`` translates the whole read and may include upstream amplicon residues. The caller
+# chooses the biological scope, and the generation record preserves that choice.
+SEQUENCE_FIELDS = ("sequence_alignment_aa", "sequence_aa")
+DEFAULT_SEQUENCE_FIELD = SEQUENCE_FIELDS[0]
+# Each worker streams one donor and retains its distinct sequences, so memory bounds concurrency.
+DEFAULT_WORKERS = int(os.environ.get("SLURM_CPUS_PER_TASK", "1"))
+# Use a 64-bit digest prefix; ``write_fasta`` detects collisions.
 ID_HEX = 16
-# IgBLAST sample directories are sample_S01..sample_S18 and the plasma runs are
-# Ind1..Ind18. Nothing in the read headers carries a donor label -- the libraries share
-# one flowcell and were demultiplexed by barcode -- so the pairing is the cohort
-# convention inherited from the plasma BCR analysis, the same index identity the WGS
-# pairing uses (Ind_i = s_i). Override it in the run manifest if it ever changes.
+# AIRR ``sample_S01`` through ``sample_S18`` map by index to plasma ``Ind1`` through ``Ind18``.
 SAMPLE_PREFIX = "sample_S"
+GENERATION_ROOT_NAME = ".ig_fasta_generations"
+CURRENT_GENERATION_NAME = "current"
+GENERATION_RECORD_NAME = "generation.json"
+COHORT_MANIFEST_NAME = "ig_fasta_manifest.tsv"
 
 
 @dataclass(frozen=True)
 class Selection:
     """Row disposition for one AIRR table.
 
-    The four exclusion counts and ``kept`` partition ``rows``, so a silent parser change
-    shows up as a sum that no longer adds up rather than as a quietly smaller FASTA.
+    The exclusion counts and ``kept`` partition ``rows``.
 
     Attributes
     ----------
+    sequence_field : str
+        AIRR protein column used for this selection.
     rows : int
-        Rearrangement rows read.
+        Rows read.
     not_productive : int
-        ``productive`` was not ``T``.
+        Rows whose ``productive`` value was not ``T``.
     other_locus : int
-        Locus was blank or not IGH/IGK/IGL.
+        Rows outside IGH, IGK, and IGL.
     empty_alignment : int
-        No amino-acid alignment left after removing gap characters.
+        Rows empty after removing alignment gaps.
     stop_codon : int
-        Alignment carried a stop codon, so it is not a protein product.
+        Rows containing a stop codon.
     kept : int
-        Rows that survived every filter, counting clonal copies.
+        Rows retained, including clonal copies.
     distinct : int
-        Distinct sequences written to the FASTA.
+        Distinct protein sequences.
     multi_locus : int
-        Distinct sequences seen under more than one locus.
+        Distinct sequences observed at multiple loci.
     """
 
+    sequence_field: str
     rows: int
     not_productive: int
     other_locus: int
@@ -78,17 +102,12 @@ class Selection:
 
 
 def sequence_id(locus: str, sequence: str) -> str:
-    """Return the FASTA identifier for one repertoire sequence.
-
-    Derived from the sequence itself so two runs of this script over the same repertoire
-    produce byte-identical FASTAs and a hit can be traced back without a side table. The
-    charset stays ``[A-Za-z0-9_]``: PRISM turns the identifier into a GEDI chromosome
-    name and prefixes decoys with ``REV_``.
+    """Return a deterministic FASTA identifier for one repertoire sequence.
 
     Parameters
     ----------
     locus : str
-        IGH, IGK or IGL.
+        IGH, IGK, or IGL.
     sequence : str
         Ungapped amino-acid sequence.
 
@@ -97,8 +116,8 @@ def sequence_id(locus: str, sequence: str) -> str:
     str
         Identifier of the form ``IGH_<16 hex digits>``.
 
-    Example
-    -------
+    Examples
+    --------
     >>> from airr_to_fasta import sequence_id
     >>> sequence_id("IGH", "QVQLVQSGAEVKKPGASVKVSCKAS")
     'IGH_0b0a800c1af13a5b'
@@ -109,8 +128,6 @@ def sequence_id(locus: str, sequence: str) -> str:
 
 @dataclass
 class _Excluded:
-    """Running count of the rows each filter removed, in the order they are applied."""
-
     not_productive: int = 0
     other_locus: int = 0
     empty_alignment: int = 0
@@ -118,66 +135,71 @@ class _Excluded:
 
     @property
     def total(self) -> int:
-        """Rows removed by any filter."""
         return self.not_productive + self.other_locus + self.empty_alignment + self.stop_codon
 
 
-def _retained(chunk: pd.DataFrame, excluded: _Excluded) -> pd.DataFrame:
-    """Return one chunk's surviving locus and ungapped sequence, counting what was dropped.
-
-    Filters run in a fixed order and each counts only what the previous ones left, so the
-    exclusion counts partition the chunk instead of overlapping.
-    """
+def _retained(chunk: pd.DataFrame, excluded: _Excluded, sequence_field: str) -> pd.DataFrame:
+    """Filter one chunk and update disjoint exclusion counts."""
     productive = chunk.loc[chunk["productive"] == PRODUCTIVE]
     excluded.not_productive += len(chunk) - len(productive)
     located = productive.loc[productive["locus"].isin(LOCI)]
     excluded.other_locus += len(productive) - len(located)
-    sequences = located["sequence_alignment_aa"].str.upper().str.translate(GAPS)
+    sequences = located[sequence_field].str.upper().str.translate(GAPS)
     present = sequences.str.len() > 0
     excluded.empty_alignment += int((~present).sum())
     sequences = sequences.loc[present]
     coding = ~sequences.str.contains(STOP_CODON, regex=False)
     excluded.stop_codon += int((~coding).sum())
     sequences = sequences.loc[coding]
-    return pd.DataFrame({"locus": located["locus"].loc[sequences.index], "sequence": sequences})
+    return located.loc[sequences.index].assign(sequence=sequences)
 
 
-def read_repertoire(airr: Path, chunk_rows: int = 500_000) -> tuple[dict[str, tuple[str, int]], Selection]:
-    """Read one AIRR table and return its distinct productive IG protein sequences.
-
-    Streams in chunks because a full-depth repertoire table runs to tens of gigabytes.
+def read_repertoire(
+    airr: Path,
+    sequence_field: str = DEFAULT_SEQUENCE_FIELD,
+    chunk_rows: int = 500_000,
+) -> tuple[dict[str, tuple[str, int]], Selection]:
+    """Read distinct productive IG protein sequences from an AIRR table.
 
     Parameters
     ----------
     airr : pathlib.Path
-        IgBLAST AIRR TSV.
+        AIRR TSV.
+    sequence_field : str
+        AIRR protein column, one of :data:`SEQUENCE_FIELDS`.
     chunk_rows : int
         Rows per read chunk.
 
     Returns
     -------
     dict[str, tuple[str, int]]
-        Ungapped sequence to its locus and the number of rows carrying it.
+        Ungapped sequence mapped to locus and row count.
     Selection
-        Row disposition, for the run record.
+        Row disposition.
 
     Raises
     ------
     ValueError
-        If the table keeps no sequence at all, which means the input or the filter is
-        wrong rather than the donor being empty.
+        If ``sequence_field`` is unsupported or no sequence survives.
     """
     assert chunk_rows > 0, "streaming needs at least one row per chunk"
+    if sequence_field not in SEQUENCE_FIELDS:
+        raise ValueError(f"sequence_field must be one of {SEQUENCE_FIELDS}, not {sequence_field!r}")
     entries: dict[str, list] = {}
     conflicted: set[str] = set()
     excluded = _Excluded()
     rows = 0
     reader = pd.read_csv(
-        airr, sep="\t", usecols=list(REQUIRED_COLUMNS), dtype=str, na_filter=False, chunksize=chunk_rows
+        airr,
+        sep="\t",
+        usecols=[*BASE_COLUMNS, sequence_field],
+        dtype=str,
+        na_filter=False,
+        chunksize=chunk_rows,
     )
     for chunk in reader:
         rows += len(chunk)
-        kept_chunk = _retained(chunk, excluded)
+        kept_chunk = _retained(chunk, excluded, sequence_field)
         for locus, sequence in zip(kept_chunk["locus"], kept_chunk["sequence"], strict=True):
             entry = entries.get(sequence)
             if entry is None:
@@ -193,6 +215,7 @@ def read_repertoire(airr: Path, chunk_rows: int = 500_000) -> tuple[dict[str, tu
     assert excluded.total + kept == rows, "row dispositions must partition the input"
     assert len(entries) <= kept, "a distinct sequence needs at least one row"
     return {sequence: (locus, count) for sequence, (locus, count) in entries.items()}, Selection(
+        sequence_field=sequence_field,
         rows=rows,
         not_productive=excluded.not_productive,
         other_locus=excluded.other_locus,
@@ -204,24 +227,86 @@ def read_repertoire(airr: Path, chunk_rows: int = 500_000) -> tuple[dict[str, tu
     )
 
 
-def write_fasta(entries: dict[str, tuple[str, int]], path: Path) -> None:
-    """Write repertoire sequences as the protein FASTA PRISM reads with ``-extra``.
+def build_record_table(
+    airr: Path,
+    path: Path,
+    sequence_field: str = DEFAULT_SEQUENCE_FIELD,
+    chunk_rows: int = 500_000,
+) -> int:
+    """Write retained AIRR records keyed by their FASTA identifiers.
 
-    Records are sorted by sequence so the file is reproducible. PRISM's header parser
-    splits on the first space, so the identifier stands alone and the copy count rides
-    behind it as a comment.
+    Records remain in AIRR row order and use the same filter as the FASTA.
+
+    Parameters
+    ----------
+    airr : pathlib.Path
+        AIRR TSV.
+    path : pathlib.Path
+        Destination parquet.
+    sequence_field : str
+        AIRR protein column, one of :data:`SEQUENCE_FIELDS`.
+    chunk_rows : int
+        Rows per read chunk.
+
+    Returns
+    -------
+    int
+        Records written.
+
+    Raises
+    ------
+    ValueError
+        If ``sequence_field`` is unsupported or no record survives.
+    """
+    assert chunk_rows > 0, "streaming needs at least one row per chunk"
+    if sequence_field not in SEQUENCE_FIELDS:
+        raise ValueError(f"sequence_field must be one of {SEQUENCE_FIELDS}, not {sequence_field!r}")
+    columns = list(dict.fromkeys([*BASE_COLUMNS, sequence_field, *RECORD_COLUMNS]))
+    excluded = _Excluded()
+    written = 0
+    writer: pq.ParquetWriter | None = None
+    reader = pd.read_csv(airr, sep="\t", usecols=columns, dtype=str, na_filter=False, chunksize=chunk_rows)
+    try:
+        for chunk in reader:
+            kept = _retained(chunk, excluded, sequence_field)
+            if kept.empty:
+                continue
+            names = [
+                sequence_id(locus, sequence) for locus, sequence in zip(kept["locus"], kept["sequence"], strict=True)
+            ]
+            table = pa.Table.from_pydict(
+                {
+                    "name": names,
+                    "sequence": kept["sequence"].tolist(),
+                    **{column: kept[column].tolist() for column in RECORD_COLUMNS},
+                }
+            )
+            if writer is None:
+                writer = pq.ParquetWriter(path, table.schema)
+            writer.write_table(table)
+            written += len(kept)
+    finally:
+        if writer is not None:
+            writer.close()
+    if not written:
+        raise ValueError(f"no productive IGH/IGK/IGL record in {airr}")
+    return written
+
+
+def write_fasta(entries: dict[str, tuple[str, int]], path: Path) -> None:
+    """Write distinct protein sequences as a deterministic FASTA.
 
     Parameters
     ----------
     entries : dict[str, tuple[str, int]]
-        Ungapped sequence to its locus and copy count.
+        Ungapped sequence mapped to locus and copy count.
     path : pathlib.Path
         Destination FASTA.
 
     Raises
     ------
     ValueError
-        If two distinct sequences share a truncated digest.
+        If two sequences share a truncated digest.
     """
     seen: dict[str, str] = {}
     with path.open("w") as handle:
@@ -235,7 +320,7 @@ def write_fasta(entries: dict[str, tuple[str, int]], path: Path) -> None:
 
 
 def donor_label(sample_dir: str) -> str:
-    """Return the plasma donor label for an IgBLAST sample directory.
+    """Return the plasma donor label for an AIRR sample directory.
 
     Parameters
     ----------
@@ -259,63 +344,235 @@ def donor_label(sample_dir: str) -> str:
     'Ind7'
     """
     if not sample_dir.startswith(SAMPLE_PREFIX):
-        raise ValueError(f"not an IgBLAST sample directory: {sample_dir}")
+        raise ValueError(f"not an AIRR sample directory: {sample_dir}")
     index = sample_dir.removeprefix(SAMPLE_PREFIX)
     if not index.isdigit():
         raise ValueError(f"sample directory has no numeric index: {sample_dir}")
     return f"Ind{int(index)}"
 
 
-def iter_sample_dirs(igblast_dir: Path) -> Iterator[Path]:
-    """Yield the IgBLAST sample directories under a cohort root, in donor order."""
-    samples = sorted(path for path in igblast_dir.iterdir() if path.is_dir() and path.name.startswith(SAMPLE_PREFIX))
+def record_path(fasta: Path) -> Path:
+    return fasta.with_suffix(".records.parquet")
+
+
+def iter_sample_dirs(airr_dir: Path) -> Iterator[Path]:
+    samples = sorted(path for path in airr_dir.iterdir() if path.is_dir() and path.name.startswith(SAMPLE_PREFIX))
     if not samples:
-        raise FileNotFoundError(f"no {SAMPLE_PREFIX}* directories under {igblast_dir}")
+        raise FileNotFoundError(f"no {SAMPLE_PREFIX}* directories under {airr_dir}")
     yield from samples
 
 
-def build_one(airr: Path, out_fasta: Path) -> Selection:
-    """Build one donor's repertoire FASTA and its selection record."""
-    logger.info("reading {}", airr)
-    entries, selection = read_repertoire(airr)
+def build_one(airr: Path, out_fasta: Path, sequence_field: str = DEFAULT_SEQUENCE_FIELD) -> Selection:
+    """Build one donor's FASTA, AIRR record table, and selection record."""
+    logger.info("reading {} ({})", airr, sequence_field)
+    entries, selection = read_repertoire(airr, sequence_field)
     out_fasta.parent.mkdir(parents=True, exist_ok=True)
     write_fasta(entries, out_fasta)
+    records = build_record_table(airr, record_path(out_fasta), sequence_field)
+    assert records == selection.kept, "the record table and the FASTA disagree on the records kept"
     out_fasta.with_suffix(".selection.json").write_text(json.dumps(asdict(selection), indent=2) + "\n")
     logger.info(
-        "{}: {} rows -> {} kept -> {} distinct sequences",
+        "{}: {} rows -> {} kept -> {} distinct sequences, {} records",
         out_fasta.name,
         selection.rows,
         selection.kept,
         selection.distinct,
+        records,
     )
     return selection
 
 
 @app.command("build")
 def build_cmd(
-    airr: Path = typer.Option(..., help="IgBLAST AIRR TSV for one donor."),
+    airr: Path = typer.Option(..., help="AIRR TSV for one donor."),
     out: Path = typer.Option(..., help="Destination FASTA."),
+    sequence_field: str = typer.Option(DEFAULT_SEQUENCE_FIELD, help=f"AIRR protein column {SEQUENCE_FIELDS}."),
 ) -> None:
-    """Build the ``-extra`` repertoire FASTA for one donor."""
-    build_one(airr, out)
+    """Build one donor's repertoire artifacts."""
+    build_one(airr, out, sequence_field)
+
+
+def _build_task(job: tuple[Path, Path, str]) -> Selection:
+    airr, fasta, sequence_field = job
+    return build_one(airr, fasta, sequence_field)
+
+
+def _cohort_samples(airr_dir: Path) -> list[Path]:
+    """Return the complete cohort in canonical donor order."""
+    by_donor: dict[str, Path] = {}
+    for path in iter_sample_dirs(airr_dir):
+        donor = donor_label(path.name)
+        if donor in by_donor:
+            raise ValueError(f"{airr_dir} names {donor} more than once: {by_donor[donor].name}, {path.name}")
+        by_donor[donor] = path
+    missing = set(DONORS) - set(by_donor)
+    unexpected = set(by_donor) - set(DONORS)
+    if missing or unexpected:
+        raise ValueError(
+            f"{airr_dir} must hold the complete {len(DONORS)}-donor AIRR roster; "
+            f"missing={sorted(missing)}, unexpected={sorted(unexpected)}"
+        )
+    return [by_donor[donor] for donor in DONORS]
+
+
+def _input_record(samples: list[Path], sequence_field: str) -> dict:
+    """Describe the AIRR inputs that define one immutable output generation."""
+    airr_inputs = []
+    for sample in samples:
+        airr = (sample / "airr.tsv").resolve(strict=True)
+        stat = airr.stat()
+        if not airr.is_file() or stat.st_size <= 0:
+            raise ValueError(f"AIRR input is not a non-empty file: {airr}")
+        airr_inputs.append(
+            {
+                "donor": donor_label(sample.name),
+                "sample": sample.name,
+                "airr": str(airr),
+                "size": stat.st_size,
+                "mtime_ns": stat.st_mtime_ns,
+            }
+        )
+    return {"schema": 2, "sequence_field": sequence_field, "airr_inputs": airr_inputs}
+
+
+def _generation_digest(record: dict) -> str:
+    encoded = json.dumps(record, sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+def _manifest_rows(
+    samples: list[Path],
+    destination: Path,
+    selections: dict[int, Selection],
+    input_record: dict,
+) -> list[dict]:
+    rows = []
+    for slot, sample in enumerate(samples):
+        donor = donor_label(sample.name)
+        fasta = (destination / f"{donor}.ig.fasta").resolve(strict=False)
+        rows.append(
+            {
+                "donor": donor,
+                "sample": sample.name,
+                "airr": input_record["airr_inputs"][slot]["airr"],
+                "ig_fasta": str(fasta),
+                "records": str(record_path(fasta)),
+                "selection": str(fasta.with_suffix(".selection.json")),
+                **asdict(selections[slot]),
+            }
+        )
+    return rows
+
+
+def _validate_generation(destination: Path, record: dict) -> None:
+    """Reject a generation unless every donor artifact agrees with its manifest."""
+    saved_record = json.loads((destination / GENERATION_RECORD_NAME).read_text(encoding="utf-8"))
+    if saved_record != record:
+        raise RuntimeError(f"generation identity disagrees at {destination}")
+    manifest_path = destination / COHORT_MANIFEST_NAME
+    manifest = pd.read_csv(manifest_path, sep="\t")
+    if manifest["donor"].tolist() != list(DONORS):
+        raise ValueError(f"{manifest_path} does not contain the complete donor roster")
+    for row in manifest.itertuples(index=False):
+        fasta = Path(row.ig_fasta).resolve(strict=True)
+        records = Path(row.records).resolve(strict=True)
+        selection = Path(row.selection).resolve(strict=True)
+        expected = destination.resolve() / f"{row.donor}.ig.fasta"
+        if (
+            fasta != expected
+            or records != record_path(expected)
+            or selection != expected.with_suffix(".selection.json")
+        ):
+            raise ValueError(f"{row.donor} manifest paths do not resolve inside {destination}")
+        selected = json.loads(selection.read_text(encoding="utf-8"))
+        parquet = pq.ParquetFile(records)
+        missing_columns = sorted({"name", "sequence", *RECORD_COLUMNS} - set(parquet.schema_arrow.names))
+        if fasta.stat().st_size <= 0 or parquet.metadata.num_rows != selected["kept"]:
+            raise ValueError(f"{row.donor} FASTA, records, and selection do not describe one complete build")
+        if missing_columns:
+            raise ValueError(f"{row.donor} AIRR record parquet lacks published columns: {missing_columns}")
+
+
+def _publish_pointer(out_dir: Path, generation: Path) -> Path:
+    """Atomically point readers at one complete cohort generation."""
+    current = out_dir / CURRENT_GENERATION_NAME
+    temporary = out_dir / f".{CURRENT_GENERATION_NAME}.{os.getpid()}.tmp"
+    temporary.unlink(missing_ok=True)
+    temporary.symlink_to(Path(GENERATION_ROOT_NAME) / generation.name, target_is_directory=True)
+    temporary.replace(current)
+    return current / COHORT_MANIFEST_NAME
+
+
+def _build_generation(
+    samples: list[Path],
+    out_dir: Path,
+    sequence_field: str,
+    workers: int,
+    record: dict,
+) -> Path:
+    """Build into staging, validate, then rename the immutable generation into place."""
+    generations = out_dir / GENERATION_ROOT_NAME
+    generations.mkdir(parents=True, exist_ok=True)
+    destination = generations / _generation_digest(record)
+    if destination.exists():
+        _validate_generation(destination, record)
+        return destination
+    staging = Path(tempfile.mkdtemp(prefix=f".{destination.name}.", dir=generations))
+    try:
+        jobs = [
+            (sample / "airr.tsv", staging / f"{donor}.ig.fasta", sequence_field)
+            for sample, donor in zip(samples, DONORS, strict=True)
+        ]
+        order = sorted(range(len(jobs)), key=lambda slot: -jobs[slot][0].stat().st_size)
+        worker_count = min(workers, len(jobs))
+        if worker_count == 1:
+            done = [_build_task(jobs[slot]) for slot in order]
+        else:
+            with multiprocessing.get_context("fork").Pool(worker_count) as children:
+                done = children.map(_build_task, [jobs[slot] for slot in order], chunksize=1)
+        selections = dict(zip(order, done, strict=True))
+        rows = _manifest_rows(samples, destination, selections, record)
+        pd.DataFrame(rows).to_csv(staging / COHORT_MANIFEST_NAME, sep="\t", index=False)
+        (staging / GENERATION_RECORD_NAME).write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8")
+        staging.replace(destination)
+    finally:
+        if staging.exists():
+            shutil.rmtree(staging)
+    _validate_generation(destination, record)
+    return destination
+
+
+def build_cohort(
+    airr_dir: Path,
+    out_dir: Path,
+    sequence_field: str = DEFAULT_SEQUENCE_FIELD,
+    workers: int = DEFAULT_WORKERS,
+) -> Path:
+    """Build and atomically publish one complete 18-donor repertoire generation."""
+    assert workers >= 1, "a cohort build needs at least one worker"
+    if sequence_field not in SEQUENCE_FIELDS:
+        raise ValueError(f"sequence_field must be one of {SEQUENCE_FIELDS}, not {sequence_field!r}")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    samples = _cohort_samples(airr_dir)
+    record = _input_record(samples, sequence_field)
+    logger.info("building {} donor FASTAs from {} on {} workers", len(samples), sequence_field, workers)
+    generation = _build_generation(samples, out_dir, sequence_field, workers, record)
+    manifest = _publish_pointer(out_dir, generation)
+    logger.info(
+        "published {} donor FASTAs through {} -> {}", len(samples), out_dir / CURRENT_GENERATION_NAME, generation
+    )
+    return manifest
 
 
 @app.command("build-cohort")
 def build_cohort_cmd(
-    igblast_dir: Path = typer.Option(..., help="Directory holding sample_S* IgBLAST outputs."),
+    airr_dir: Path = typer.Option(..., help="Directory holding sample_S*/airr.tsv inputs."),
     out_dir: Path = typer.Option(..., help="Directory to write <donor>.ig.fasta into."),
+    sequence_field: str = typer.Option(DEFAULT_SEQUENCE_FIELD, help=f"AIRR protein column {SEQUENCE_FIELDS}."),
+    workers: int = typer.Option(DEFAULT_WORKERS, min=1, help="Donors to build at once, one child process each."),
 ) -> None:
     """Build one repertoire FASTA per donor and a manifest pairing donors to files."""
-    out_dir.mkdir(parents=True, exist_ok=True)
-    records = []
-    for sample in iter_sample_dirs(igblast_dir):
-        donor = donor_label(sample.name)
-        fasta = out_dir / f"{donor}.ig.fasta"
-        selection = build_one(sample / "airr.tsv", fasta)
-        records.append({"donor": donor, "sample": sample.name, "ig_fasta": str(fasta), **asdict(selection)})
-    manifest = out_dir / "ig_fasta_manifest.tsv"
-    pd.DataFrame(records).to_csv(manifest, sep="\t", index=False)
-    logger.info("wrote {} donor FASTAs and {}", len(records), manifest)
+    build_cohort(airr_dir, out_dir, sequence_field, workers)
 
 
 if __name__ == "__main__":

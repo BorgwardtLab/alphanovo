@@ -580,15 +580,9 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
 def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     """Run the PEP 723 spectral-library generator."""
     script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
-    # `--python 3.11` is not redundant with the script's own `requires-python`: a `.python-version`
-    # in the repository wins over it, and uv then resolves the dependency set universally instead
-    # of for 3.11. That path builds numpy from its sdist, which needs GCC >= 8.4 against the
-    # cluster's 7.5 and fails the stage minutes in.
     command = [
         "uv",
         "run",
-        "--python",
-        "3.11",
         "--script",
         str(script),
         "--fasta",

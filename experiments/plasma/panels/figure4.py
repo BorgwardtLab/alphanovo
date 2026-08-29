@@ -33,12 +33,13 @@ from matplotlib.figure import Figure
 from matplotlib.text import Text
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, draw_legend, pin_panel_axes, set_panel_title
-from alphanovo.utils.figures.layout import POINTS_PER_INCH, add_axes_pt, draw_panel_label
+from experiments.plasma.joint_figure_inputs import assert_matching_generations
 from experiments.plasma.panels import ig_panels, plasma_bcr_panels, plasma_origin_donut, plasma_sample_panels
-from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
-from experiments.plasma.panels.plasma_bcr_panels import DEFAULT_BCR_POOLS_DIR, DEFAULT_BCR_RESULTS_DIR
-from experiments.plasma.panels.plasma_composite import LEGEND_STEMS, OUTPUT_STEM
+from experiments.plasma.panels.figure import create_figure, draw_legend, pin_panel_axes, set_panel_title
+from experiments.plasma.panels.layout import POINTS_PER_INCH, add_axes_pt, draw_panel_label, page_size_pt
+from experiments.plasma.panels.panel_style import DEFAULT_OUT_DIR, FIGURE_STEM, PANEL_SIZES_MM
+from experiments.plasma.panels.plasma_bcr_panels import DEFAULT_BCR_IG_FASTA_DIR, DEFAULT_BCR_RESULTS_DIR
+from experiments.plasma.panels.plasma_composite import BLOCKS, LEGEND_STEMS
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
 
 app = typer.Typer(add_completion=False)
@@ -69,8 +70,10 @@ class Cell:
         Draws the panel into the axes and returns the artists that can only be fitted once the
         layout has settled, which is empty for a panel that has none.
     pin : bool
-        Whether the axes is pinned inside its cell. A panel whose labels sit inside its axes rather
-        than in furniture bands fills its cell instead, so pinning would only shrink its content.
+        Whether the axes is pinned inside its cell.
+    legend_below : bool
+        Whether the cell's declared height is the target for this panel plus the following
+        standalone legend. The panel receives the remainder after the measured legend height.
     """
 
     stem: str
@@ -78,18 +81,23 @@ class Cell:
     height: str
     draw: Callable[[Axes], list[Text]]
     pin: bool = True
+    legend_below: bool = False
 
 
 def cell_size_pt(cell: Cell, legend_height_pt: float) -> tuple[float, float]:
     """Return one cell's width and height in points.
 
-    The key's height is measured from the key rather than declared, so the cell that holds it cannot
-    drift from what it contains.
+    Legend height is measured from the key rather than declared. A cell with ``legend_below`` owns
+    the remainder of its declared stack height, so every column in that row reaches the same edge.
     """
-    width = millimetres_to_points(plot_settings.preset_sizes[cell.width])
+    width = millimetres_to_points(PANEL_SIZES_MM[cell.width])
     if cell.stem in LEGEND_STEMS:
         return width, legend_height_pt
-    return width, millimetres_to_points(plot_settings.preset_sizes[cell.height])
+    height = millimetres_to_points(PANEL_SIZES_MM[cell.height])
+    if cell.legend_below:
+        height -= legend_height_pt
+        assert height > 0, "the legend cannot consume its panel's complete stack"
+    return width, height
 
 
 def page_height_pt(blocks: Sequence[Sequence[Sequence[Cell]]], legend_height_pt: float) -> float:
@@ -133,7 +141,7 @@ def place_cells(
     ValueError
         If a block is wider than the page.
     """
-    page_w_pt, page_h_pt = (side * POINTS_PER_INCH for side in fig.get_size_inches())
+    page_w_pt, page_h_pt = page_size_pt(fig)
     assert page_w_pt > 0, "a page with no width holds no cell"
     assert page_h_pt > 0, "a page with no height holds no cell"
     placed: list[tuple[Cell, Axes, tuple[float, float, float, float]]] = []
@@ -178,7 +186,7 @@ def _no_trailing(draw: Callable[[Axes], None]) -> Callable[[Axes], None]:
 def blocks_for(
     data_root: Path,
     results_dir: Path,
-    pools_dir: Path,
+    ig_fasta_dir: Path,
 ) -> tuple[tuple[tuple[Cell, ...], ...], ...]:
     """Bind every cell to its loaded data, in the composite's reading order.
 
@@ -191,7 +199,7 @@ def blocks_for(
         Matched-search figure-data directory behind the origin, IG and search-yield panels.
     results_dir : pathlib.Path
         DIA-confirmed BCR result directory behind the antibody-domain coverage panel.
-    pools_dir : pathlib.Path
+    ig_fasta_dir : pathlib.Path
         Full-depth AIRR metadata directory that panel reads with it.
 
     Returns
@@ -203,68 +211,54 @@ def blocks_for(
     groups, accepted = plasma_origin_donut.load_grouped_origins(data_root)
     spread = ig_panels.load_ig_donor_spread(data_root)
     by_donor = ig_panels.load_ig_by_donor(data_root)
-    coverage = plasma_bcr_panels._load_imgt_coverage(results_dir, pools_dir)
+    coverage = plasma_bcr_panels._load_imgt_coverage(results_dir, ig_fasta_dir)
 
-    return (
-        (
-            (
-                # 0.4 rather than the 0.33 the standalone panel uses: this panel writes its two
-                # group labels below its tick labels as figure text, which the pinned band does not
-                # reserve, so a shorter cell runs them into the key beneath it.
-                Cell(
-                    "plasma_search_yield",
-                    "0.25",
-                    "0.4",
-                    _no_trailing(lambda ax: plasma_sample_panels.draw_search_yield(ax, counts)),
-                ),
-                Cell(
-                    "plasma_search_yield_legend",
-                    "0.15",
-                    "0.125",
-                    _no_trailing(plasma_sample_panels.draw_search_yield_legend),
-                    pin=False,
-                ),
-            ),
-            (
-                Cell(
-                    "plasma_grouped_origins_pie",
-                    "0.38",
-                    "0.4",
-                    _no_trailing(lambda ax: plasma_origin_donut.draw_grouped_origins_pie(ax, groups, accepted)),
-                    pin=False,
-                ),
-            ),
-            (
-                # 0.2, a step down from the standalone square: the two of them stacked then reach
-                # the height of the column beside them instead of running past it.
-                Cell(
-                    "ig_donor_spread",
-                    "0.25",
-                    "0.2",
-                    _no_trailing(lambda ax: ig_panels.draw_donor_spread(ax, spread)),
-                ),
-                Cell(
-                    "plasma_ig_by_donor",
-                    "0.25",
-                    "0.2",
-                    _no_trailing(lambda ax: ig_panels.draw_ig_by_donor(ax, by_donor)),
-                ),
-            ),
+    cells = {
+        "plasma_search_yield": Cell(
+            "plasma_search_yield",
+            "0.25",
+            # This height is the complete left stack. The panel receives the remainder after the
+            # measured standalone legend, matching the 0.4-high centre and right columns exactly.
+            "0.4",
+            _no_trailing(lambda ax: plasma_sample_panels.draw_search_yield(ax, counts)),
+            legend_below=True,
         ),
-        (
-            (
-                # The page's bottom strip, so it is declared at the full measure rather than at the
-                # half-width its standalone file uses: alone in its block, a half-width cell would
-                # leave the other half of the row empty.
-                Cell(
-                    "plasma_bcr_imgt_coverage",
-                    "1",
-                    "0.25",
-                    _no_trailing(lambda ax: plasma_bcr_panels.draw_imgt_coverage(ax, coverage)),
-                ),
-            ),
+        "plasma_search_yield_legend": Cell(
+            "plasma_search_yield_legend",
+            "0.15",
+            "0.125",
+            _no_trailing(plasma_sample_panels.draw_search_yield_legend),
+            pin=False,
         ),
-    )
+        "plasma_grouped_origins_pie": Cell(
+            "plasma_grouped_origins_pie",
+            "0.38",
+            "0.4",
+            _no_trailing(lambda ax: plasma_origin_donut.draw_grouped_origins_pie(ax, groups, accepted)),
+            pin=False,
+        ),
+        "ig_donor_spread": Cell(
+            "ig_donor_spread",
+            "0.25",
+            "0.2",
+            _no_trailing(lambda ax: ig_panels.draw_donor_spread(ax, spread)),
+        ),
+        "plasma_ig_by_donor": Cell(
+            "plasma_ig_by_donor",
+            "0.25",
+            "0.2",
+            _no_trailing(lambda ax: ig_panels.draw_ig_by_donor(ax, by_donor)),
+        ),
+        "plasma_bcr_imgt_coverage": Cell(
+            "plasma_bcr_imgt_coverage",
+            "1",
+            "0.25",
+            _no_trailing(lambda ax: plasma_bcr_panels.draw_imgt_coverage(ax, coverage)),
+        ),
+    }
+    ordered_stems = {stem for block in BLOCKS for column in block for stem in column}
+    assert cells.keys() == ordered_stems, "vector cells and raster layout stems must match"
+    return tuple(tuple(tuple(cells[stem] for stem in column) for column in block) for block in BLOCKS)
 
 
 def measure_legend_height_pt(fig: Figure) -> float:
@@ -314,12 +308,13 @@ def reanchor_title(fig: Figure, ax: Axes, cell_left_pt: float) -> None:
 def render(
     data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Matched-search figure-data directory."),
     results_dir: Path = typer.Option(DEFAULT_BCR_RESULTS_DIR, help="DIA-confirmed BCR result directory."),
-    pools_dir: Path = typer.Option(DEFAULT_BCR_POOLS_DIR, help="Full-depth AIRR metadata directory."),
-    out_dir: Path = typer.Option(GATED_PANEL_DIR, help="Destination directory."),
+    ig_fasta_dir: Path = typer.Option(DEFAULT_BCR_IG_FASTA_DIR, help="Per-donor repertoire record tables."),
+    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Destination directory."),
 ) -> None:
-    """Draw the figure as one vector page and write it as PDF and PNG."""
-    blocks = blocks_for(data_root, results_dir, pools_dir)
-    page_w_pt = millimetres_to_points(plot_settings.preset_sizes["double"])
+    """Draw one generation-consistent figure as a vector page and write it as PDF and PNG."""
+    assert_matching_generations(data_root, results_dir)
+    blocks = blocks_for(data_root, results_dir, ig_fasta_dir)
+    page_w_pt = millimetres_to_points(PANEL_SIZES_MM["double"])
     ceiling_pt = millimetres_to_points(plot_settings.max_figure_height_mm)
 
     # Opened at the ceiling so the key can be measured on a real page, then cut to the height the
@@ -361,7 +356,7 @@ def render(
             )
 
     out_dir.mkdir(parents=True, exist_ok=True)
-    written = [out_dir / f"{OUTPUT_STEM}.{suffix}" for suffix in ("pdf", "png")]
+    written = [out_dir / f"{FIGURE_STEM}.{suffix}" for suffix in ("pdf", "png")]
     try:
         for path in written:
             figure.savefig(path, dpi=plot_settings.resolution["dpi"], bbox_inches=None, pad_inches=0)

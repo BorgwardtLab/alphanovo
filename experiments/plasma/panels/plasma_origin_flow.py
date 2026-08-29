@@ -28,8 +28,8 @@ from loguru import logger
 from matplotlib.axes import Axes
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.panels.figure import create_figure
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
@@ -39,8 +39,8 @@ from experiments.plasma.panels.panel_style import (
     IG_PUBLIC_COLOR,
     MUTED_TEXT_COLOR,
     TEXT_COLOR,
+    UNASSIGNED_COLOR,
     UNCONFIRMED_COLOR,
-    UNEXPLAINED_COLOR,
     VARIANT_COLOR,
 )
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
@@ -65,6 +65,11 @@ class AlphaNovoFlow:
     not_appended_unconfirmed: int
     origins: tuple[tuple[str, int, str], ...]
     omitted_origins: tuple[tuple[str, int, str], ...] = ()
+    # Confirmed peptides carrying an origin. The two gates differ: an origin is assigned to what
+    # the combined search accepted at q <= 0.01, while a peptide is confirmed when a donor's Neat
+    # or SPEC run accepted it at 1% run-level FDR, and the second set is the wider one. The origin
+    # ribbons therefore divide this number, not `confirmed`.
+    assigned: int = 0
 
     @property
     def total(self) -> int:
@@ -103,17 +108,17 @@ class OriginStratum(NamedTuple):
 
 
 ALPHANOVO_ORIGIN_STRATA: tuple[OriginStratum, ...] = (
-    ("Canonical reference", "CDS", ("shared_reference",), CANONICAL_COLOR),
-    ("IG public", "IG", ("public",), IG_PUBLIC_COLOR),
-    ("IG private", "IG", ("private",), IG_PRIVATE_COLOR),
-    ("Unassigned", "unassigned", ("none",), UNEXPLAINED_COLOR),
+    OriginStratum("Canonical reference", "CDS", ("shared_reference",), CANONICAL_COLOR),
+    OriginStratum("IG public", "IG", ("public",), IG_PUBLIC_COLOR),
+    OriginStratum("IG private", "IG", ("private",), IG_PRIVATE_COLOR),
+    OriginStratum("Unassigned", "unassigned", ("none",), UNASSIGNED_COLOR),
 )
 # Coding-variant strata are hairlines among the confirmed peptides (13 of 41,834), so the flow
 # panel counts and discloses them instead of drawing a ribbon that only crowds its label. Public
 # and private are one row: the private half is two peptides cohort-wide, and splitting a
 # disclosure that small only invites the reader to over-read it.
 OMITTED_ORIGIN_STRATA: tuple[OriginStratum, ...] = (
-    ("CDS variant", "CDS_variant", ("public", "private"), VARIANT_COLOR),
+    OriginStratum("CDS variant", "CDS_variant", ("public", "private"), VARIANT_COLOR),
 )
 
 
@@ -172,10 +177,8 @@ def load_alphanovo_flow(data_root: Path) -> AlphaNovoFlow:
     if origins["peptide"].duplicated().any():
         raise ValueError(f"{origin_path} has duplicate I/L-collapsed peptides")
     confirmed_peptides = set(states.index[states["confirmed"]])
-    missing = sorted(confirmed_peptides - set(origins["peptide"]))
-    if missing:
-        raise ValueError(f"{origin_path} lacks {len(missing):,} confirmed AlphaNovo peptides")
-    classified = origins[origins["peptide"].isin(confirmed_peptides)]
+    assigned_peptides = confirmed_peptides & set(origins["peptide"])
+    classified = origins[origins["peptide"].isin(assigned_peptides)]
     recognised_strata = (*ALPHANOVO_ORIGIN_STRATA, *OMITTED_ORIGIN_STRATA)
     recognised_keys = {(origin, sharing) for _, origin, sharings, _ in recognised_strata for sharing in sharings}
     # dropna=False so a blank origin or sharing cell still reaches the check below. With the
@@ -193,9 +196,10 @@ def load_alphanovo_flow(data_root: Path) -> AlphaNovoFlow:
         not_appended_unconfirmed=int((~states["appended"] & ~states["confirmed"]).sum()),
         origins=_origin_counts(count_map, ALPHANOVO_ORIGIN_STRATA),
         omitted_origins=_origin_counts(count_map, OMITTED_ORIGIN_STRATA),
+        assigned=len(assigned_peptides),
     )
-    if sum(count for _, count, _ in flow.origins) + flow.omitted != flow.confirmed:
-        raise ValueError("confirmed AlphaNovo origin counts do not conserve the confirmed peptide total")
+    if sum(count for _, count, _ in flow.origins) + flow.omitted != flow.assigned:
+        raise ValueError("confirmed AlphaNovo origin counts do not conserve the assigned peptide total")
     return flow
 
 
@@ -274,12 +278,11 @@ def _draw_alphanovo_origins(
     target_x: float,
 ) -> None:
     origins = [(label, count, color) for label, count, color in flow.origins if count > 0]
-    raw_heights = [max(MIN_THICKNESS, source.height * count / flow.confirmed) for _, count, _ in origins]
+    raw_heights = [max(MIN_THICKNESS, source.height * count / flow.assigned) for _, count, _ in origins]
     factor = source.height / sum(raw_heights)
     heights = [height * factor for height in raw_heights]
     source_centres = _centres(heights, source.centre + source.height / 2)
-    # The IG-private ribbon is thinner than its bold count, so labels need a gap of their own;
-    # measured clearance at 0.045 is 6 px, and 0.02 leaves under 2 px between 9,191 and 1,586.
+    # The IG-private ribbon is thinner than its bold count, so labels need an explicit gap.
     target_centres = _centres(heights, source.centre + source.height / 2, gap=0.045)
     for (label, count, color), height, source_y, target_y in zip(
         origins, heights, source_centres, target_centres, strict=True

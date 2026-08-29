@@ -4,39 +4,47 @@ from pathlib import Path
 
 from alphanovo.utils.figures.defaults import plot_settings
 
-# Type sizes by the role each one fills. Taken from the benchmark suite's main composite, which is
-# value-identical to this family in its settings object and yet fits far more on a page: nothing on
-# that figure renders at 7 pt. Its titles sit at 6, its tick labels and x axis labels at 5, and its
-# y axis labels stay at 6, so this family takes the same three sizes rather than a different
-# palette of them.
-#
-# The y axis label keeps 6 pt on purpose. It is the one label that is rotated, and rotated 5 pt
-# Arimo is the first thing on the page to stop being readable at print size.
+MAIN_SIZE_RATIOS = {"0.58": 0.58, "0.38": 0.38}
+PANEL_SIZES_MM = {
+    **plot_settings.preset_sizes,
+    **{name: plot_settings.preset_sizes["double"] * ratio for name, ratio in MAIN_SIZE_RATIOS.items()},
+}
+
+
+def panel_size_mm(name: str, *, ratios: dict[str, float] | None = None) -> float:
+    """Resolve one core or experiment-local size, with an optional figure-specific ratio."""
+    sizes = PANEL_SIZES_MM
+    if ratios is not None:
+        assert all(0 < ratio <= 1 for ratio in ratios.values()), "a size ratio must lie in (0, 1]"
+        sizes = {
+            **sizes,
+            **{key: plot_settings.preset_sizes["double"] * ratio for key, ratio in ratios.items()},
+        }
+    try:
+        return sizes[name]
+    except KeyError as error:
+        raise ValueError(f"invalid panel size {name!r}") from error
+
+
+# Shared type sizes. Y-axis labels remain larger than tick and x-axis labels so they stay readable
+# when rotated at print size.
 TITLE_SIZE = plot_settings.axes["label_size"]
 X_LABEL_SIZE = plot_settings.font_sizes["small"]
 Y_LABEL_SIZE = plot_settings.axes["label_size"]
 TICK_LABEL_SIZE = plot_settings.font_sizes["small"]
+# All panel commands and composites use one output directory.
 DEFAULT_OUT_DIR = Path("runs/plasma/panels")
-# The manuscript panel set was re-rendered on the paired-DIA gated results, and lives in its own
-# directory so a gated panel can never be confused with the pre-gate one beside it.
-GATED_PANEL_DIR = Path("runs/plasma/panels_gated")
-# The frozen ladder run the unexplained-pool measurements and the origin donut's outer ring both
-# read. It sits here rather than in one of the two panel modules because a second copy of the path
-# is how a figure comes to draw a ring on one run and its evidence panels on another.
-LADDER_DIR = Path("runs/plasma/unknown/mass_equiv")
+# Shared filename stems for the vector figure and raster preview.
+FIGURE_STEM = "fig4"
+RASTER_PREVIEW_STEM = f"{FIGURE_STEM}_raster"
+# Frozen sequence-match run shared by the unassigned-peptide panels and the origin donut.
+SEQUENCE_MATCH_DIR = Path("runs/personal_proteome/publications/unassigned_peptides/sequence_matches")
 
 TEXT_COLOR = "#3f3f3f"
 MUTED_TEXT_COLOR = "#6a747b"
-# Chrome, not data: gridlines sit behind the marks and appear in no key, so they have to stay off
-# every data neutral. At #d7d7d7 they were dE 10.1 from UNEXPLAINED_COLOR, which put the pool's own
-# pale bars in panels g and h on top of a line the same weight as themselves.
+# Gridlines are not data and remain visually distinct from every data colour.
 GRID_COLOR = "#e6e6e6"
-# The reference proteome, wherever it is counted: the donut's coding-sequence wedge, the canonical
-# stratum of every origin panel, and the proteins an anchored near miss sits on. Moved off #9aa7b1,
-# which sat dE 10.8 from UNEXPLAINED_COLOR in the same donut and dE 2.8 from the antibody track's
-# old FR4 shade two panels away. This figure can only carry three data neutrals -- reference
-# proteome, reference-compatible, unexplained pool -- and at L* 63 / 44 / 76 they are >= dE 19
-# apart, which is the whole reason the neutral axis is not allowed a fourth tenant.
+# Reference-proteome counts in the origin donut and origin panels.
 CANONICAL_COLOR = "#8c98b0"
 DARK_TRUNK_COLOR = "#5a6b78"
 # The variant stratum, supplement panels only. Dark olive rather than #228833, which sat dE 25
@@ -45,26 +53,18 @@ VARIANT_COLOR = "#775522"
 # Blue belongs to AlphaNovo and to nothing else. Anything AlphaNovo-derived uses this; anything
 # else must name its own colour.
 ALPHANOVO_COLOR = "#4477AA"
-# Every concept below is a hue of its own, held at least dE 49 from every other chromatic concept
-# in the figure. That floor is deliberately far above the dE 15 the neutral ladder runs at: a
-# lightness ramp reads at 19, but two fills of the same lightness differing only in hue -- the IGH
-# wine against the null magenta, the IG public teal against the IGK green -- do not, and both of
-# those pairs shipped before anyone measured them apart.
+# Each concept below has a distinct hue, with a minimum pairwise dE of 49. The neutral lightness
+# ramp has a minimum dE of 15.
 #
 # IG public keeps teal so it still cannot be read as an AlphaNovo quantity.
 IG_PUBLIC_COLOR = "#44bbaa"
 # IG private keeps a warm hue, now clear of the IGL third of the locus stack.
 IG_PRIVATE_COLOR = "#ff7755"
-# What the evidence does not support, in both the places the main figure needs it: the bars of the
-# pseudo-reversed pool in the distance ladder, and the residues a de novo call invented in the
-# misread family. Those two look like two meanings and are one -- a fabricated pool and a fabricated
-# residue are the same claim about the same kind of thing -- so they may share the hue, and every
-# caption that names either as such stays true. What they must not do is drift apart into two
-# magentas. Held dE 52 from IGH rather than the 15.6 it sat at when both carried a key two panels
-# apart.
+# Shared colour for the pseudo-reversed pool in the substitution-distance panel and for residues
+# inferred incorrectly by the de novo model in the misread-family panel.
 CHANCE_COLOR = "#bb4477"
-UNEXPLAINED_COLOR = "#BBBBBB"
-# No fourth data neutral: a counted breakdown of the unexplained pool goes to the colour of the
+UNASSIGNED_COLOR = "#BBBBBB"
+# No fourth data neutral: a counted breakdown of the unassigned pool goes to the colour of the
 # thing its categories name, CANONICAL_COLOR for a census of reference proteins.
 CONFIRMED_COLOR = "#009E73"
 # Pinned, not aliased to GRID_COLOR: "unconfirmed" is a data meaning and must not move when the
@@ -79,13 +79,9 @@ PAIRED_PREP_COLOR = IG_PRIVATE_COLOR
 BCR_PEPTIDE_COLOR = "#225aa5"
 BCR_PEPTIDE_FACE_COLOR = "#bbdefb33"
 BCR_OVERLAP_COLOR = "#F0E442"
-# Independent of the meanings above: this ramp only has to separate overlapping peptides from each
-# other within one track, so its members must not be aliased to the concept colours.
+# This ramp only distinguishes overlapping peptides within one track.
 BCR_OVERLAP_PEPTIDE_COLORS = ("#225aa5", "#D55E00", "#009E73", "#CC79A7")
-# The four framework subregions were a four-step grey ramp that encoded nothing: every track that
-# draws them labels each band in place, and the steps cost the figure four neutrals sitting dE 2.8
-# to 9.0 from the data greys and dE 4.6 from a gridline. One backdrop, lighter than every data
-# neutral, leaves the CDR bands as the only marks in the track carrying a colour.
+# Framework subregions use one neutral backdrop because every band is labelled in place.
 BCR_FRAMEWORK_COLOR = "#e9e9e9"
 BCR_REGION_COLORS = {
     "framework": BCR_FRAMEWORK_COLOR,

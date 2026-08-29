@@ -7,7 +7,7 @@ about nine decoy PSMs per donor, too few to fit its own error model, and no deco
 the antibody track - so the division now reports only what the searched databases support.
 
 Every peptide lands in exactly one stratum, and the strata sum to the accepted total. A
-peptide no database explains is *unexplained*, which is a statement about the databases that
+peptide no database explains is *unassigned*, which is a statement about the databases that
 were searched, not a claim that the peptide is absent from the genome.
 """
 
@@ -26,7 +26,7 @@ STRATA: tuple[tuple[tuple[str, str], str], ...] = (
     (("CDS_variant", "private"), "human variant - private"),
     (("IG", "public"), "IG public"),
     (("IG", "private"), "IG private"),
-    (("unassigned", "none"), "unexplained (no searched database)"),
+    (("unassigned", "none"), "unassigned (no searched database)"),
 )
 
 
@@ -54,7 +54,7 @@ def cohort_division(origins: pd.DataFrame) -> pd.DataFrame:
     ...     }
     ... )
     >>> [row["stratum"] for row in cohort_division(origins).to_dict(orient="records")]
-    ['human canonical (SwissProt reference)', 'IG public', 'IG private', 'unexplained (no searched database)']
+    ['human canonical (SwissProt reference)', 'IG public', 'IG private', 'unassigned (no searched database)']
     """
     counts = origins.groupby(["origin", "sharing"]).size()
     unknown = sorted(set(counts.index) - {source for source, _ in STRATA})

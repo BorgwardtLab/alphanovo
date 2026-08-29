@@ -5,16 +5,17 @@ import pytest
 from matplotlib import pyplot as plt
 from matplotlib.figure import Figure
 
+from experiments.plasma.fasta_match import matched_span, unresolved_region_span
 from experiments.plasma.panels import plasma_bcr_panels
 from experiments.plasma.panels.plasma_bcr_panels import (
     AIRR_REGIONS,
     CATEGORIES,
-    DONORS,
     REGIONS,
     TRACK_EXAMPLES,
     _imgt_positions,
     _load_cdr_counts,
     _load_ig_sharing,
+    _load_imgt_coverage,
     _load_overlap_tracks,
     _load_retained_counts,
     _load_tracks,
@@ -22,12 +23,18 @@ from experiments.plasma.panels.plasma_bcr_panels import (
     _residue_ticks,
     _track_from_record,
 )
+from experiments.plasma.plasma_config import DONOR_INDICES
 
 
 def _legend_labels(figure: Figure) -> list[str]:
     legend = figure.axes[0].get_legend()
     assert legend is not None
     return [text.get_text() for text in legend.get_texts()]
+
+
+def _window(region: str) -> tuple[int, int]:
+    """IMGT start and end position of one V-DOMAIN region."""
+    return next((start, end) for name, _label, start, end in plasma_bcr_panels.IMGT_REGION_WINDOWS if name == region)
 
 
 def _airr_row(
@@ -62,7 +69,7 @@ def _airr_row(
 def track_sources(tmp_path: Path) -> tuple[Path, Path]:
     results_dir = tmp_path / "results"
     pools_dir = tmp_path / "pools"
-    matches_dir = results_dir / "05_bcr_matches"
+    matches_dir = results_dir / "04_match_repertoires"
     matches_dir.mkdir(parents=True)
     pools_dir.mkdir()
 
@@ -85,7 +92,7 @@ def track_sources(tmp_path: Path) -> tuple[Path, Path]:
                     target_sequence=example.peptide,
                 )
             ]
-        ).to_parquet(pools_dir / f"pool_S{example.individual:02d}.meta.parquet", index=False)
+        ).to_parquet(pools_dir / f"Ind{example.individual}.ig.records.parquet", index=False)
 
     overlap_peptides = ("AACCC", "CCCDD")
     overlap_records = [
@@ -102,7 +109,7 @@ def track_sources(tmp_path: Path) -> tuple[Path, Path]:
         for sequence_id in ("overlap_short", "overlap_long")
         for peptide in overlap_peptides
     )
-    pd.DataFrame(overlap_records).to_parquet(pools_dir / "pool_S01.meta.parquet", index=False)
+    pd.DataFrame(overlap_records).to_parquet(pools_dir / "Ind1.ig.records.parquet", index=False)
     pd.DataFrame(match_rows).to_csv(matches_dir / "peptide_matches.tsv", sep="\t", index=False)
     return results_dir, pools_dir
 
@@ -132,7 +139,7 @@ def test_overlap_loader_rejects_missing_airr_record(
     track_sources: tuple[Path, Path],
 ) -> None:
     results_dir, pools_dir = track_sources
-    pool_path = pools_dir / "pool_S01.meta.parquet"
+    pool_path = pools_dir / "Ind1.ig.records.parquet"
     records = pd.read_parquet(pool_path)
     records[records["sequence_id"] != "overlap_short"].to_parquet(pool_path, index=False)
 
@@ -153,7 +160,7 @@ def test_overlap_loader_enforces_pattern_limit(
 
 def test_load_cdr_counts_preserves_locus_and_consensus_regions(tmp_path: Path) -> None:
     rows = []
-    for donor, locus in zip(DONORS, ("IGH", "IGK", "IGL") * 6, strict=True):
+    for donor, locus in zip(DONOR_INDICES, ("IGH", "IGK", "IGL") * 6, strict=True):
         rows.append(
             {
                 "individual": donor,
@@ -162,44 +169,89 @@ def test_load_cdr_counts_preserves_locus_and_consensus_regions(tmp_path: Path) -
                 "consensus_region": REGIONS[(donor - 1) % len(REGIONS)],
             }
         )
-    pd.DataFrame(rows).to_csv(tmp_path / "cdr_overlap.tsv", sep="\t", index=False)
+    strata_dir = tmp_path / "06_compare_germline"
+    strata_dir.mkdir()
+    pd.DataFrame(rows).to_csv(strata_dir / "peptide_strata.tsv", sep="\t", index=False)
 
     counts = _load_cdr_counts(tmp_path)
 
     assert counts.index.tolist() == ["IGH", "IGK", "IGL"]
     assert counts.columns.tolist() == list(REGIONS)
-    assert counts.to_numpy().sum() == len(DONORS)
+    assert counts.to_numpy().sum() == len(DONOR_INDICES)
     assert counts.loc["IGH", "framework"] == 2
     assert counts.loc["IGK", "cdr1"] == 2
 
 
+def test_figure4_imgt_loader_uses_stage_06_strata(tmp_path: Path) -> None:
+    results_dir = tmp_path / "results"
+    strata_dir = results_dir / "06_compare_germline"
+    ig_fasta_dir = tmp_path / "ig"
+    strata_dir.mkdir(parents=True)
+    ig_fasta_dir.mkdir()
+    peptide = "PEPTIDEKR"
+    pd.DataFrame([{"individual": 1, "peptide": peptide, "locus": "IGH"}]).to_csv(
+        strata_dir / "peptide_strata.tsv",
+        sep="\t",
+        index=False,
+    )
+    pd.DataFrame(
+        [
+            {
+                "individual": 1,
+                "peptide": peptide,
+                "sequence_id": "read-1",
+                "matched_spelling": peptide,
+                "match_layer": "exact",
+                "spelled_positions": len(peptide),
+            }
+        ]
+    ).to_csv(results_dir / "donor_specific_peptides.tsv", sep="\t", index=False)
+    pd.DataFrame([_airr_row("read-1", target_region="cdr3", target_sequence=peptide)]).to_parquet(
+        ig_fasta_dir / "Ind1.ig.records.parquet",
+        index=False,
+    )
+
+    coverage = _load_imgt_coverage(results_dir, ig_fasta_dir)
+
+    assert coverage.retained == 1
+    assert coverage.mapped == 1
+    assert int(coverage.counts.sum()) > 0
+
+
 def test_load_retained_counts_collapses_il_and_fills_loci(tmp_path: Path) -> None:
-    rows = [{"individual": donor, "peptide": f"PEPTIDEI{donor}", "locus": "IGH"} for donor in DONORS]
+    rows = [{"individual": donor, "peptide": f"PEPTIDEI{donor}", "locus": "IGH"} for donor in DONOR_INDICES]
     rows.extend(
         [
             {"individual": 1, "peptide": "PEPTIDEI", "locus": "IGK"},
             {"individual": 1, "peptide": "PEPTIDEL", "locus": "IGK"},
         ]
     )
-    pd.DataFrame(rows).to_csv(tmp_path / "validated_candidates.tsv", sep="\t", index=False)
+    pd.DataFrame(rows).to_csv(tmp_path / "donor_specific_peptides.tsv", sep="\t", index=False)
 
     counts = _load_retained_counts(tmp_path)
 
-    assert counts.index.tolist() == list(DONORS)
+    assert counts.index.tolist() == list(DONOR_INDICES)
     assert counts.columns.tolist() == ["IGH", "IGK", "IGL", "total"]
     assert counts.loc[1].tolist() == [1, 1, 0, 2]
     assert counts.loc[18].tolist() == [1, 0, 0, 1]
 
 
-def test_load_ig_sharing_preserves_exact_strings_and_fixed_filters(tmp_path: Path) -> None:
+def test_load_ig_sharing_preserves_exact_strings_at_nine_resolved_residues(tmp_path: Path) -> None:
     rows = [
-        {"individual": 1, "peptide": "CONSTANT", "score": 0.90, "pep_len": 8, "category": CATEGORIES[0]},
-        {"individual": 2, "peptide": "CONSTANT", "score": 0.95, "pep_len": 8, "category": CATEGORIES[0]},
-        {"individual": 1, "peptide": "VARIABLE", "score": 0.99, "pep_len": 8, "category": CATEGORIES[1]},
-        {"individual": 1, "peptide": "PEPTIDEI", "score": 0.99, "pep_len": 8, "category": CATEGORIES[1]},
-        {"individual": 1, "peptide": "PEPTIDEL", "score": 0.99, "pep_len": 8, "category": CATEGORIES[1]},
-        {"individual": 1, "peptide": "LOW", "score": 0.89, "pep_len": 8, "category": CATEGORIES[0]},
-        {"individual": 1, "peptide": "SHORT", "score": 0.99, "pep_len": 6, "category": CATEGORIES[1]},
+        {"individual": 1, "peptide": "CONSTANTK", "score": 0.90, "category": CATEGORIES[0], "sequence_with_bags": None},
+        {"individual": 2, "peptide": "CONSTANTK", "score": 0.95, "category": CATEGORIES[0], "sequence_with_bags": None},
+        {"individual": 1, "peptide": "VARIABLEK", "score": 0.99, "category": CATEGORIES[1], "sequence_with_bags": None},
+        {"individual": 1, "peptide": "PEPTIDEIK", "score": 0.99, "category": CATEGORIES[1], "sequence_with_bags": None},
+        {"individual": 1, "peptide": "PEPTIDELK", "score": 0.99, "category": CATEGORIES[1], "sequence_with_bags": None},
+        {"individual": 1, "peptide": "LOWPEPTIK", "score": 0.89, "category": CATEGORIES[0], "sequence_with_bags": None},
+        {"individual": 1, "peptide": "EIGHTPEP", "score": 0.99, "category": CATEGORIES[1], "sequence_with_bags": None},
+        {
+            "individual": 1,
+            "peptide": "VARIABLELONG",
+            "score": 0.99,
+            "category": CATEGORIES[1],
+            "sequence_with_bags": "VARIAB[LELONG]",
+        },
     ]
     pd.DataFrame(rows).to_parquet(tmp_path / "peptides_classified.parquet", index=False)
 
@@ -346,19 +398,19 @@ def test_summary_panels_define_region_locus_and_category_encodings() -> None:
     )
     retained_counts = pd.DataFrame(
         {
-            "IGH": [10] * len(DONORS),
-            "IGK": [5] * len(DONORS),
-            "IGL": [3] * len(DONORS),
-            "total": [18] * len(DONORS),
+            "IGH": [10] * len(DONOR_INDICES),
+            "IGK": [5] * len(DONOR_INDICES),
+            "IGL": [3] * len(DONOR_INDICES),
+            "total": [18] * len(DONOR_INDICES),
         },
-        index=DONORS,
+        index=DONOR_INDICES,
     )
     sharing = pd.DataFrame(
         [
             {
                 "category": category,
                 "n_donors": donor,
-                "n_peptides": len(DONORS) - donor + 1,
+                "n_peptides": len(DONOR_INDICES) - donor + 1,
                 "unique_peptides": unique_peptides,
                 "median_donors": median_donors,
             }
@@ -368,7 +420,7 @@ def test_summary_panels_define_region_locus_and_category_encodings() -> None:
                 (2.0, 1.0),
                 strict=True,
             )
-            for donor in DONORS
+            for donor in DONOR_INDICES
         ]
     )
     figures = [
@@ -388,19 +440,70 @@ def test_summary_panels_define_region_locus_and_category_encodings() -> None:
             plt.close(figure)
 
 
-def test_imgt_positions_cover_whole_windows_and_reject_partial_reads() -> None:
+def test_imgt_positions_cover_whole_windows() -> None:
     record = _airr_row("read-1")
-    cdr2_window = next(window for window in plasma_bcr_panels.IMGT_REGION_WINDOWS if window[0] == "cdr2")
-    _region, _label, cdr2_start, cdr2_end = cdr2_window
+    _fwr3_start, fwr3_end = _window("fwr3")
 
-    # A four-residue CDR2 fills its ten-position IMGT window, so no interior position is empty.
-    assert _imgt_positions(record, "EEEE") == tuple(range(cdr2_start, cdr2_end + 1))
-    # One residue spans its whole share of the window: 10 positions over 4 residues is 2.5 each,
-    # so the first residue occupies positions 56 to 58 inclusive.
-    assert _imgt_positions(record, "E") == (cdr2_start, cdr2_start + 1, cdr2_start + 2)
-    # A peptide crossing FR2 into CDR2 is placed in both region windows.
-    crossing = _imgt_positions(record, "DDEE")
-    assert min(crossing) < cdr2_start <= max(crossing)
-    # An unannotated region or an absent peptide cannot be placed at all.
-    assert _imgt_positions({**record, "cdr3_aa": ""}, "EEEE") == ()
-    assert _imgt_positions(record, "WWWW") == ()
+    # Four residues fill FR3's thirty-nine-position window, so no interior position is empty.
+    placed = _imgt_positions(record, "DDDDEEEEFFFF", "exact", 12)
+    assert placed[-4:] == tuple(range(fwr3_end - 3, fwr3_end + 1))
+    assert set(range(_fwr3_start, fwr3_end + 1)) <= set(placed)
+
+
+def test_a_peptide_is_placed_on_the_spelling_the_repertoire_held() -> None:
+    """A mass-equivalent match is placed on the reference spelling."""
+    record = _airr_row("read-1")
+
+    assert _imgt_positions(record, "EEEEFFFFW", "exact", 9) == ()
+    assert _imgt_positions(record, "EEEEFFFFG", "mass_equivalent", 9) != ()
+
+
+def test_a_match_below_nine_resolved_residues_is_not_placed() -> None:
+    record = _airr_row("read-1")
+
+    assert _imgt_positions(record, "EEEFFFFGG", "mass_equivalent", 8) == ()
+    assert _imgt_positions(record, "EEEFFFFGG", "mass_equivalent", 9) != ()
+
+
+def test_a_bag_pattern_is_placed_on_the_window_it_fills() -> None:
+    """A bag matches any window holding its residues, so the span covers pattern width."""
+    record = _airr_row("read-1")
+
+    assert _imgt_positions(record, "EEEE[FF]FF", "anchor_bag", 6) == ()
+    assert _imgt_positions(record, "EEEEFF[FF]GGGG", "anchor_bag", 10) != ()
+
+
+def test_a_read_annotated_as_one_region_carries_no_frame() -> None:
+    """A read starting past the V gene may carry one region, which pins neither of its ends."""
+    record = _airr_row("read-1")
+    unframed = {**record, **{f"{region}_aa": None for region in AIRR_REGIONS if region != "fwr3"}}
+    unframed["fwr3_aa"] = unframed["sequence_alignment_aa"]
+
+    assert _imgt_positions(unframed, "EEEEFFFFG", "exact", 9) == ()
+
+
+def test_a_peptide_running_past_the_annotation_is_not_placed() -> None:
+    """FR4 followed by a constant domain: the V-DOMAIN frame does not reach the second half."""
+    record = _airr_row("read-1")
+    extended = {**record, "sequence_alignment_aa": str(record["sequence_alignment_aa"]) + "KKKK"}
+
+    assert _imgt_positions(extended, "HHHHKKKK", "exact", 8) == ()
+
+
+def test_an_unannotated_region_and_an_absent_peptide_cannot_be_placed() -> None:
+    record = _airr_row("read-1")
+
+    assert _imgt_positions({**record, "cdr3_aa": ""}, "EEEEFFFFG", "exact", 9) == ()
+    assert _imgt_positions(record, "WWWWWWWWW", "exact", 9) == ()
+
+
+def test_a_spelling_occurring_twice_on_a_read_is_not_placed() -> None:
+    """The matching stage records the record, never the offset, so there is no tie-break."""
+    assert matched_span("AAAAEEEEFFFFEEEE", "EEEE", "exact") is None
+    assert matched_span("AAAAEEEEFFFFGGGG", "EEEE", "exact") == (4, 8)
+
+
+def test_a_bag_pattern_fitting_two_offsets_is_not_placed() -> None:
+    """A bag matches any window holding its residues, which makes a second fit easy to reach."""
+    assert unresolved_region_span("EEEEFFEEEEFF", "EEEE[FF]") is None
+    assert unresolved_region_span("EEEEFFGGGG", "EEEE[FF]") == (0, 6)

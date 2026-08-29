@@ -2,7 +2,7 @@
 
 The scientific tables come from the canonical DIA-confirmed, mass-equivalent Plasma BCR
 run. ``plasma_bcr_panels`` renders five unlettered data panels with inline encoding keys.
-The score >= 0.90 and peptide length >= 7 definitions of that run are preserved; no
+The score >= 0.90 and minimum nine-resolved-residue definition of that run are preserved; no
 peptide is reclassified here.
 """
 
@@ -20,8 +20,10 @@ from matplotlib.figure import Figure
 from matplotlib.patches import Patch, Rectangle
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, set_panel_title, stylize
+from alphanovo.utils.figures.figure import stylize
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.fasta_match import MATCH_LAYERS, anchored_positions, matched_span
+from experiments.plasma.panels.figure import create_figure, set_panel_title
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     BCR_CATEGORY_COLORS as CATEGORY_COLORS,
@@ -52,21 +54,22 @@ from experiments.plasma.panels.panel_style import (
 from experiments.plasma.panels.panel_style import (
     BCR_REGION_COLORS as REGION_COLORS,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_BCR_POOLS_DIR, DEFAULT_BCR_RESULTS_DIR
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_BCR_IG_FASTA_DIR, DEFAULT_BCR_RESULTS_DIR
+from experiments.plasma.plasma_config import DONOR_INDICES, MIN_RESOLVED_RESIDUES
 
 mpl.use("Agg")
 
 app = typer.Typer(add_completion=False)
 
-DONORS = tuple(range(1, 19))
 LOCI = ("IGH", "IGK", "IGL")
 REGIONS = ("framework", "cdr1", "cdr2", "cdr3", "uncertain")
 AIRR_REGIONS = ("fwr1", "cdr1", "fwr2", "cdr2", "fwr3", "cdr3", "fwr4")
 CATEGORIES = ("canonical_ig_constant", "canonical_ig_variable")
 MIN_SCORE = 0.90
-MIN_PEPTIDE_LENGTH = 7
 TRACK_MATCHES_MAX = 1_024
 OVERLAP_PATTERNS_MAX = 4
+# Placement uses the same minimum resolved residues as admission. A peptide is not placed when
+# the prediction or matching rules leave fewer positions resolved.
 PANEL_FORMATS = ("pdf", "png", "svg")
 
 # IMGT unique numbering for the V-DOMAIN gives every antibody chain one shared 128-position
@@ -87,9 +90,9 @@ IMGT_REGION_WINDOWS: tuple[tuple[str, str, int, int], ...] = (
 # CDR3 together with the V and J ends. Light chains recombine V to J and contribute no D at all,
 # which is why the bracket names the junction first.
 #
-# The span is the IMGT window, not a measurement. Measuring where D actually falls needs the
-# IgBLAST AIRR the pools were built from, and the file at the documented path holds 41,913 records
-# against the 3,555,124 in pool_S01 -- a remnant, from which any D count would be a 1% sample.
+# The span is the IMGT window, not a measurement. The AIRR record parquets carry the complete
+# full-depth annotation used here; a smaller source table would make any D count a sample rather
+# than a repertoire census.
 IMGT_SEGMENT_BRACKETS: tuple[tuple[str, int, int], ...] = (
     ("V", 1, 104),
     ("junction (D)", 105, 117),
@@ -153,15 +156,14 @@ class _OverlapTrack:
     supporting_reads: int = 1
 
 
-# Verified against the canonical DIA-confirmed mass-equivalent tree
-# (results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv), the only population these panels render.
-# Ind6/NYINFYQQK is absent from that tree and is replaced by Ind14/NYYFAWYQQK; the Ind8 CDR2 example
-# keeps its identity but takes the tree's own I/L spelling, AGQSPVLVIHR, because tracks are selected by
-# exact peptide string. Each is a clean, unambiguous single-region call (consensus fraction 1.0) from a
-# distinct donor, matching the original one-example-per-donor spirit; Ind5/cdr3 is unchanged.
+# One example per donor, each an unambiguous single-region call (consensus fraction 1.0) in the
+# population these panels render. Tracks are selected by exact peptide string, so an example does
+# not survive a change of population: Ind8/AGQSPVLVIHR was the CDR2 example until the
+# joint-bidirectional population stopped retaining it, and Ind11/GDATEYADSVEGR replaces it as the
+# CDR2 call with the most scored records behind it.
 TRACK_EXAMPLES = (
     _TrackExample(14, "NYYFAWYQQK", "cdr1"),
-    _TrackExample(8, "AGQSPVLVIHR", "cdr2"),
+    _TrackExample(11, "GDATEYADSVEGR", "cdr2"),
     _TrackExample(5, "DRPGTEVVPAAK", "cdr3"),
 )
 AIRR_COLUMNS = (
@@ -177,21 +179,21 @@ def _validate_donors(table: pd.DataFrame, source: Path, *, require_all: bool) ->
     """Reject donors the cohort does not have, and optionally demand every donor be present.
 
     Absence is only an error where a table is a per-donor census. In a retained-peptide table it is
-    a measurement: a donor whose peptides all fall below the resolved-residue floor, or whose only
-    matches are shared, contributes no row and the panels draw that donor as zero.
+    a measurement: a donor whose peptides fall below the minimum resolved residues, or whose only
+    matches are shared, contributes no row and is drawn as zero.
     """
     donors = set(table["individual"].astype(int))
-    unexpected = donors - set(DONORS)
+    unexpected = donors - set(DONOR_INDICES)
     if unexpected:
         raise ValueError(f"{source} contains unexpected donors: {sorted(unexpected)}")
-    if require_all and donors != set(DONORS):
-        missing = sorted(set(DONORS) - donors)
+    if require_all and donors != set(DONOR_INDICES):
+        missing = sorted(set(DONOR_INDICES) - donors)
         raise ValueError(f"{source} lacks donors: {missing}")
 
 
 def _load_cdr_counts(results_dir: Path) -> pd.DataFrame:
     """Load consensus FR/CDR counts by antibody locus."""
-    path = results_dir / "cdr_overlap.tsv"
+    path = results_dir / "06_compare_germline" / "peptide_strata.tsv"
     table = pd.read_csv(path, sep="\t", usecols=["individual", "peptide", "locus", "consensus_region"])
     if table.empty:
         raise ValueError(f"{path} is empty")
@@ -213,7 +215,7 @@ def _load_cdr_counts(results_dir: Path) -> pd.DataFrame:
 
 def _load_retained_counts(results_dir: Path) -> pd.DataFrame:
     """Load I/L-collapsed retained peptide counts by donor and locus."""
-    path = results_dir / "validated_candidates.tsv"
+    path = results_dir / "donor_specific_peptides.tsv"
     table = pd.read_csv(path, sep="\t", usecols=["individual", "peptide", "locus"])
     if table.empty:
         raise ValueError(f"{path} is empty")
@@ -229,16 +231,16 @@ def _load_retained_counts(results_dir: Path) -> pd.DataFrame:
         aggfunc="nunique",
         fill_value=0,
     )
-    counts = counts.reindex(index=DONORS, columns=LOCI, fill_value=0)
+    counts = counts.reindex(index=DONOR_INDICES, columns=LOCI, fill_value=0)
     counts["total"] = counts.loc[:, LOCI].sum(axis=1)
-    # A donor with no retained peptide is a result, not a broken table: the resolved-residue floor
-    # can leave a donor with nothing donor-specific, and the panel draws that as the zero it is.
+    # A donor with no retained peptide is a result. The minimum resolved residues can leave a donor
+    # with no donor-specific peptide.
     return counts
 
 
 def _sharing_rows(category: str, pairs: pd.DataFrame) -> list[dict[str, float | int | str]]:
     donor_counts = pairs.groupby("peptide")["individual"].nunique()
-    histogram = donor_counts.value_counts().reindex(DONORS, fill_value=0).astype(int)
+    histogram = donor_counts.value_counts().reindex(DONOR_INDICES, fill_value=0).astype(int)
     unique_peptides = len(donor_counts)
     median_donors = float(donor_counts.median())
     if int(histogram.sum()) != unique_peptides:
@@ -251,25 +253,26 @@ def _sharing_rows(category: str, pairs: pd.DataFrame) -> list[dict[str, float | 
             "unique_peptides": unique_peptides,
             "median_donors": median_donors,
         }
-        for n_donors in DONORS
+        for n_donors in DONOR_INDICES
     ]
 
 
 def _load_ig_sharing(results_dir: Path) -> pd.DataFrame:
-    """Reproduce the original cross-donor Ig sharing distributions.
-
-    Exact peptide strings are retained here because the archived overlap analysis
-    used exact strings; changing to I/L collapse would redefine the plotted result.
-    """
+    """Load cross-donor Ig sharing after the shared scientific filters."""
     path = results_dir / "peptides_classified.parquet"
-    filters = [("score", ">=", MIN_SCORE), ("pep_len", ">=", MIN_PEPTIDE_LENGTH), ("category", "in", CATEGORIES)]
+    filters = [("score", ">=", MIN_SCORE), ("category", "in", CATEGORIES)]
     table = pd.read_parquet(
         path,
-        columns=["individual", "peptide", "score", "pep_len", "category"],
+        columns=["individual", "peptide", "score", "category", "sequence_with_bags"],
         filters=filters,
     )
+    resolved = [
+        anchored_positions(peptide, None if pd.isna(pattern) else str(pattern))
+        for peptide, pattern in zip(table["peptide"], table["sequence_with_bags"], strict=True)
+    ]
+    table = table.loc[np.asarray(resolved) >= MIN_RESOLVED_RESIDUES]
     if table.empty:
-        raise ValueError(f"{path} has no Ig rows at the frozen score and length filters")
+        raise ValueError(f"{path} has no Ig rows at the score and minimum resolved residues")
     _validate_donors(table, path, require_all=False)
     missing_categories = set(CATEGORIES) - set(table["category"])
     if missing_categories:
@@ -298,33 +301,61 @@ def _region_spans(record: Mapping[str, object], collapsed_sequence: str) -> tupl
     return tuple(spans)
 
 
-def _imgt_positions(record: Mapping[str, object], peptide: str) -> tuple[int, ...]:
+def _framed_regions(record: Mapping[str, object], read: str) -> tuple[tuple[int, int, str], ...]:
+    """Return the read's annotated regions when they carry a frame, and nothing when they do not.
+
+    Placement stretches each region onto its IMGT window, which only says where a residue sits if
+    the region's extent was observed. Three conditions make it observed: the annotated regions run
+    consecutively in V-DOMAIN order, they tile the stretch of read they cover, and there are at
+    least two of them. The last matters in practice because a read annotated as one region and
+    nothing else is unbounded at both ends. Stretching it onto that region's window would invent a
+    frame for a read that starts past the V gene.
+    """
+    spans = _region_spans(record, read)
+    if len(spans) < 2:
+        return ()
+    first = AIRR_REGIONS.index(spans[0][2])
+    named = tuple(region for _start, _end, region in spans)
+    if named != AIRR_REGIONS[first : first + len(spans)]:
+        return ()
+    tiled = all(spans[index][1] == spans[index + 1][0] for index in range(len(spans) - 1))
+    if not tiled:
+        return ()
+    return spans
+
+
+def _imgt_positions(record: Mapping[str, object], spelling: str, layer: str, spelled: int) -> tuple[int, ...]:
     """Place one peptide on the IMGT V-DOMAIN frame through its representative read.
 
-    IgBLAST reports ungapped region sequences, so a residue cannot be assigned an IMGT
-    position directly. Each region is therefore stretched onto its IMGT window, which is
-    what IMGT numbering itself does with gaps and insertions, and is exact at the region
-    boundaries that carry the biological meaning here.
+    AIRR stores ungapped region sequences, so a residue cannot be assigned an IMGT position
+    directly. Each region is stretched onto its IMGT window, which is what IMGT numbering itself
+    does with gaps and insertions, and is exact at the region boundaries that carry the biological
+    meaning here.
     """
     sequence = record.get("sequence_alignment_aa")
     if not isinstance(sequence, str) or not sequence:
         return ()
-    collapsed_sequence = normalize_peptide_sequence(sequence)
-    normalized_peptide = normalize_peptide_sequence(peptide)
-    peptide_start = collapsed_sequence.find(normalized_peptide)
-    if peptide_start < 0:
+    if spelled < MIN_RESOLVED_RESIDUES:
         return ()
-    peptide_end = peptide_start + len(normalized_peptide)
-    spans = {region: (start, end) for start, end, region in _region_spans(record, collapsed_sequence)}
-    if tuple(spans) != AIRR_REGIONS:
+    read = normalize_peptide_sequence(sequence)
+    located = matched_span(read, normalize_peptide_sequence(spelling), layer)
+    if located is None:
         return ()
+    peptide_start, peptide_end = located
+    spans = {region: (start, end) for start, end, region in _framed_regions(record, read)}
+    if not spans:
+        return ()
+    covered = 0
     positions: set[int] = set()
     for region, _label, imgt_start, imgt_end in IMGT_REGION_WINDOWS:
+        if region not in spans:
+            continue
         span_start, span_end = spans[region]
         overlap_start = max(span_start, peptide_start)
         overlap_end = min(span_end, peptide_end)
         if overlap_start >= overlap_end:
             continue
+        covered += overlap_end - overlap_start
         span_length = span_end - span_start
         window_length = imgt_end - imgt_start + 1
         # A residue spans a whole IMGT interval when its region is shorter than the window,
@@ -332,6 +363,11 @@ def _imgt_positions(record: Mapping[str, object], peptide: str) -> tuple[int, ..
         first = imgt_start + (overlap_start - span_start) * window_length // span_length
         last = imgt_start + ((overlap_end - span_start) * window_length - 1) // span_length
         positions.update(range(first, min(last, imgt_end) + 1))
+    # A peptide reaching past the annotation runs off the frame, so part of it would be drawn at a
+    # position nothing measured. VAVSSASPTSPK is the shape of it: FR4 followed by a constant domain
+    # the V-DOMAIN frame does not reach.
+    if covered != peptide_end - peptide_start:
+        return ()
     return tuple(sorted(positions))
 
 
@@ -344,31 +380,54 @@ class _ImgtCoverage:
     retained: int
 
 
-def _load_imgt_coverage(results_dir: Path, pools_dir: Path) -> _ImgtCoverage:
-    """Count retained peptides covering each IMGT V-DOMAIN position, by locus."""
-    retained = pd.read_csv(
-        results_dir / "06_blast" / "retained.tsv",
+def _load_imgt_rows(results_dir: Path) -> tuple[pd.DataFrame, Path]:
+    """Join stage 06 strata to the repertoire-match evidence needed for placement."""
+    strata_path = results_dir / "06_compare_germline" / "peptide_strata.tsv"
+    strata = pd.read_csv(strata_path, sep="\t", usecols=["individual", "peptide", "locus"])
+    if strata.empty:
+        raise ValueError(f"{strata_path} is empty")
+    if strata.duplicated(["individual", "peptide"]).any():
+        raise ValueError(f"{strata_path} repeats donor-peptide rows")
+    evidence_path = results_dir / "donor_specific_peptides.tsv"
+    evidence = pd.read_csv(
+        evidence_path,
         sep="\t",
-        usecols=["individual", "peptide", "sequence_id", "locus"],
+        usecols=["individual", "peptide", "sequence_id", "matched_spelling", "match_layer", "spelled_positions"],
     )
+    retained = strata.merge(evidence, on=["individual", "peptide"], how="left", validate="one_to_one")
+    missing_evidence = retained["sequence_id"].isna()
+    if missing_evidence.any():
+        missing = retained.loc[missing_evidence, ["individual", "peptide"]].to_dict("records")
+        raise ValueError(f"{evidence_path} lacks stage 06 peptides: {missing}")
     unexpected_loci = sorted(set(retained["locus"]) - set(LOCI))
     if unexpected_loci:
-        raise ValueError(f"{results_dir} retains unplotted loci: {unexpected_loci}")
+        raise ValueError(f"{strata_path} contains unplotted loci: {unexpected_loci}")
+    unexpected_layers = sorted(set(retained["match_layer"]) - set(MATCH_LAYERS))
+    if unexpected_layers:
+        raise ValueError(f"{evidence_path} contains unknown match types: {unexpected_layers}")
+    return retained, strata_path
+
+
+def _load_imgt_coverage(results_dir: Path, ig_fasta_dir: Path) -> _ImgtCoverage:
+    """Count stage 06 peptides covering each IMGT V-DOMAIN position, by locus."""
+    retained, strata_path = _load_imgt_rows(results_dir)
     counts = np.zeros((len(LOCI), IMGT_POSITIONS), dtype=np.int64)
     mapped = 0
     for individual, rows in retained.groupby("individual", sort=True):
-        pool_path = pools_dir / f"pool_S{int(individual):02d}.meta.parquet"
-        records = _load_airr_records(pool_path, rows["sequence_id"].drop_duplicates().tolist())
+        records_path = ig_fasta_dir / f"Ind{int(individual)}.ig.records.parquet"
+        records = _load_airr_records(records_path, rows["sequence_id"].drop_duplicates().tolist())
         for row in rows.itertuples(index=False):
             record = records.get(row.sequence_id)
-            positions = _imgt_positions(record, row.peptide) if record is not None else ()
+            if record is None:
+                continue
+            positions = _imgt_positions(record, row.matched_spelling, row.match_layer, row.spelled_positions)
             if not positions:
                 continue
             mapped += 1
             locus_index = LOCI.index(row.locus)
             counts[locus_index, [position - 1 for position in positions]] += 1
     if mapped == 0:
-        raise ValueError(f"{results_dir} has no retained peptide with a fully annotated read")
+        raise ValueError(f"{strata_path} has no peptide this frame can place")
     return _ImgtCoverage(counts=counts, mapped=mapped, retained=len(retained))
 
 
@@ -446,8 +505,8 @@ def draw_imgt_coverage(ax: Axes, coverage: _ImgtCoverage) -> None:
     ax.set_ylabel("Retained peptides", fontsize=Y_LABEL_SIZE)
     _add_panel_header(
         ax,
-        "Antibody-domain coverage\nthe junction bracket's D marks IGH only; IGK/IGL join V straight to J",
-        note=f"{coverage.mapped}/{coverage.retained} peptides placed",
+        "Antibody V-domain coverage",
+        note=f"{coverage.mapped}/{coverage.retained} placed",
     )
     locus_handles = [Patch(color=LOCUS_COLORS[locus], label=locus) for locus in LOCI]
     ax.legend(
@@ -555,17 +614,17 @@ def _overlap_track_from_record(
     )
 
 
-def _load_airr_records(pool_path: Path, sequence_ids: list[str]) -> dict[str, dict[str, object]]:
+def _load_airr_records(records_path: Path, sequence_ids: list[str]) -> dict[str, dict[str, object]]:
     if len(sequence_ids) > TRACK_MATCHES_MAX:
-        raise ValueError(f"{pool_path} request has {len(sequence_ids):,} records; limit is {TRACK_MATCHES_MAX:,}")
-    records = pd.read_parquet(pool_path, columns=list(AIRR_COLUMNS), filters=[("sequence_id", "in", sequence_ids)])
+        raise ValueError(f"{records_path} request has {len(sequence_ids):,} records; limit is {TRACK_MATCHES_MAX:,}")
+    records = pd.read_parquet(records_path, columns=list(AIRR_COLUMNS), filters=[("sequence_id", "in", sequence_ids)])
     if records["sequence_id"].duplicated().any():
-        raise ValueError(f"{pool_path} repeats requested sequence IDs")
+        raise ValueError(f"{records_path} repeats requested sequence IDs")
     return records.set_index("sequence_id").to_dict("index")
 
 
-def _load_tracks(results_dir: Path, pools_dir: Path) -> list[_Track]:
-    match_path = results_dir / "05_bcr_matches" / "peptide_matches.tsv"
+def _load_tracks(results_dir: Path, ig_fasta_dir: Path) -> list[_Track]:
+    match_path = results_dir / "04_match_repertoires" / "peptide_matches.tsv"
     matches = pd.read_csv(match_path, sep="\t", usecols=["individual", "peptide", "sequence_id"])
     tracks: list[_Track] = []
     for example in TRACK_EXAMPLES:
@@ -573,8 +632,8 @@ def _load_tracks(results_dir: Path, pools_dir: Path) -> list[_Track]:
         sequence_ids = selected["sequence_id"].dropna().drop_duplicates().tolist()
         if not sequence_ids:
             raise ValueError(f"{match_path} has no records for Ind{example.individual:02d} {example.peptide}")
-        pool_path = pools_dir / f"pool_S{example.individual:02d}.meta.parquet"
-        records = _load_airr_records(pool_path, sequence_ids)
+        records_path = ig_fasta_dir / f"Ind{example.individual}.ig.records.parquet"
+        records = _load_airr_records(records_path, sequence_ids)
         track: _Track | None = None
         for sequence_id in sequence_ids:
             record = records.get(sequence_id)
@@ -591,9 +650,9 @@ def _load_tracks(results_dir: Path, pools_dir: Path) -> list[_Track]:
     return tracks
 
 
-def _load_overlap_tracks(results_dir: Path, pools_dir: Path) -> list[_OverlapTrack]:
+def _load_overlap_tracks(results_dir: Path, ig_fasta_dir: Path) -> list[_OverlapTrack]:
     """Load every distinct same-donor overlap pattern on a fully annotated IG read."""
-    match_path = results_dir / "05_bcr_matches" / "peptide_matches.tsv"
+    match_path = results_dir / "04_match_repertoires" / "peptide_matches.tsv"
     matches = pd.read_csv(match_path, sep="\t", usecols=["individual", "peptide_il", "sequence_id"])
     matches = matches.dropna().drop_duplicates()
     if matches.empty:
@@ -609,11 +668,11 @@ def _load_overlap_tracks(results_dir: Path, pools_dir: Path) -> list[_OverlapTra
     for individual in individuals:
         donor_candidates = peptides_by_sequence.xs(individual, level="individual")
         sequence_ids = donor_candidates.index.tolist()
-        pool_path = pools_dir / f"pool_S{int(individual):02d}.meta.parquet"
-        records = _load_airr_records(pool_path, sequence_ids)
+        records_path = ig_fasta_dir / f"Ind{int(individual)}.ig.records.parquet"
+        records = _load_airr_records(records_path, sequence_ids)
         missing_records = set(sequence_ids) - set(records)
         if missing_records:
-            raise ValueError(f"{pool_path} lacks {len(missing_records)} requested AIRR records")
+            raise ValueError(f"{records_path} lacks {len(missing_records)} requested AIRR records")
         for sequence_id, peptides in donor_candidates.items():
             track = _overlap_track_from_record(
                 records[sequence_id],
@@ -936,12 +995,12 @@ def _draw_cdr_counts(counts: pd.DataFrame) -> Figure:
 
 
 def _draw_retained_counts(counts: pd.DataFrame) -> Figure:
-    # 0.5 (91.5 mm): row 2's second half cell, beside the antibody-domain coverage panel. 18
-    # donors across 91.5 mm still leaves every stacked bar room for its total label.
+    # This half-width cell sits beside the antibody-domain coverage panel and leaves each donor bar
+    # enough room for its total label.
     fig, axm = create_figure(figsize=("0.5", "0.25"))
     ax = axm.next()
-    x_positions = np.arange(len(DONORS))
-    bottom = np.zeros(len(DONORS), dtype=float)
+    x_positions = np.arange(len(DONOR_INDICES))
+    bottom = np.zeros(len(DONOR_INDICES), dtype=float)
     for locus in LOCI:
         values = counts[locus].to_numpy()
         ax.bar(
@@ -956,7 +1015,7 @@ def _draw_retained_counts(counts: pd.DataFrame) -> Figure:
         bottom += values
     for x_position, total in zip(x_positions, counts["total"], strict=True):
         ax.text(x_position, total + 0.6, f"{int(total)}", ha="center", va="bottom", fontsize=FONT_MEDIUM)
-    ax.set_xticks(x_positions, DONORS)
+    ax.set_xticks(x_positions, DONOR_INDICES)
     ax.set_xlabel("Donor", fontsize=X_LABEL_SIZE)
     ax.set_ylabel("Retained peptides", fontsize=Y_LABEL_SIZE)
     _add_panel_header(
@@ -976,10 +1035,10 @@ def _draw_retained_counts(counts: pd.DataFrame) -> Figure:
 def _draw_ig_sharing(sharing: pd.DataFrame) -> Figure:
     fig, axm = create_figure(figsize=("single", "0.25"))
     ax = axm.next()
-    x_positions = np.arange(1, len(DONORS) + 1)
+    x_positions = np.arange(1, len(DONOR_INDICES) + 1)
     width = 0.38
     for offset, category in zip((-width / 2, width / 2), CATEGORIES, strict=True):
-        subset = sharing[sharing["category"] == category].set_index("n_donors").reindex(DONORS)
+        subset = sharing[sharing["category"] == category].set_index("n_donors").reindex(DONOR_INDICES)
         ax.bar(
             x_positions + offset,
             subset["n_peptides"],
@@ -1001,9 +1060,9 @@ def _draw_ig_sharing(sharing: pd.DataFrame) -> Figure:
                 ),
             )
         )
-    tick_positions = [*range(1, len(DONORS) + 1, 2), len(DONORS)]
+    tick_positions = [*range(1, len(DONOR_INDICES) + 1, 2), len(DONOR_INDICES)]
     ax.set_xticks(tick_positions)
-    ax.set_xlim(0.4, len(DONORS) + 0.6)
+    ax.set_xlim(0.4, len(DONOR_INDICES) + 0.6)
     ax.set_xlabel("Donors containing peptide", fontsize=X_LABEL_SIZE)
     ax.set_ylabel("Unique peptides", fontsize=Y_LABEL_SIZE)
     _add_panel_header(ax, "Cross-donor sharing of germline Ig peptides")
@@ -1023,7 +1082,7 @@ def _draw_ig_sharing(sharing: pd.DataFrame) -> Figure:
 @app.command()
 def run(
     results_dir: Path = typer.Option(DEFAULT_BCR_RESULTS_DIR, help="Canonical DIA-confirmed BCR result directory."),
-    pools_dir: Path = typer.Option(DEFAULT_BCR_POOLS_DIR, help="Full-depth AIRR metadata parquet directory."),
+    ig_fasta_dir: Path = typer.Option(DEFAULT_BCR_IG_FASTA_DIR, help="Per-donor repertoire record tables."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Standalone panel output directory."),
 ) -> None:
     """Render six self-explanatory data panels.
@@ -1032,26 +1091,25 @@ def run(
     ----------
     results_dir : Path
         DIA-confirmed, mass-equivalent Plasma BCR result directory.
-    pools_dir : Path
-        AIRR metadata parquet directory used for the representative and overlap tracks.
+    ig_fasta_dir : Path
+        Record tables used for the representative and overlap tracks.
     out_dir : Path
         Destination for PDF, PNG, SVG, and self-contained HTML panels.
     """
     cdr_counts = _load_cdr_counts(results_dir)
     retained_counts = _load_retained_counts(results_dir)
     sharing = _load_ig_sharing(results_dir)
-    tracks = _load_tracks(results_dir, pools_dir)
-    overlap_tracks = _load_overlap_tracks(results_dir, pools_dir)
-    imgt_coverage = _load_imgt_coverage(results_dir, pools_dir)
+    tracks = _load_tracks(results_dir, ig_fasta_dir)
+    overlap_tracks = _load_overlap_tracks(results_dir, ig_fasta_dir)
+    imgt_coverage = _load_imgt_coverage(results_dir, ig_fasta_dir)
 
     save_panel(_draw_tracks(tracks), out_dir, "plasma_bcr_cdr_tracks", formats=PANEL_FORMATS)
     save_panel(_draw_overlap_tracks(overlap_tracks), out_dir, "plasma_bcr_overlapping_peptides", formats=PANEL_FORMATS)
     save_panel(_draw_cdr_counts(cdr_counts), out_dir, "plasma_bcr_cdr_localization", formats=PANEL_FORMATS)
     save_panel(_draw_retained_counts(retained_counts), out_dir, "plasma_bcr_retained_by_donor", formats=PANEL_FORMATS)
     save_panel(_draw_ig_sharing(sharing), out_dir, "plasma_bcr_ig_germline_sharing", formats=PANEL_FORMATS)
-    # 0.5 (91.5 mm): row 3 of the composite is two half cells, tiling the 183 mm double column
-    # exactly. The 128-position x axis and its region strip need the width to label FR1 through
-    # FR4 inside the artwork's type band.
+    # Two half-width cells tile this composite row. The coverage panel needs its half to label the
+    # IMGT regions inside the shared type band.
     coverage_figure, coverage_axm = create_figure(figsize=("0.5", "0.25"))
     draw_imgt_coverage(coverage_axm.next(), imgt_coverage)
     save_panel(coverage_figure, out_dir, "plasma_bcr_imgt_coverage", formats=PANEL_FORMATS)

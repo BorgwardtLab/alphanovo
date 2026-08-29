@@ -9,27 +9,22 @@ from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
-    UNEXPLAINED_COLOR,
+    UNASSIGNED_COLOR,
     VARIANT_COLOR,
 )
+from experiments.plasma.plasma_config import DIA_COHORT_DIR, DONORS
 
-# Same root as experiments/plasma/bcr/plasma_bcr_data.DEFAULT_DIA_CONFIRMED_ROOT, which gates
-# the BCR candidate population: the flat bcr scripts cannot import this package and it cannot
-# import them, so the two literals must be moved together.
-DEFAULT_DATA_ROOT = Path(
-    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dia_search/lab_cohort_holdout_per_run_mass_equiv"
-)
+# The finalized DIA cohort is shared with every analysis command that consumes its identifications.
+DEFAULT_DATA_ROOT = DIA_COHORT_DIR
 DEFAULT_BCR_RESULTS_DIR = Path(
-    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_no_pxd006939_ptm_holdout_mass_equiv"
+    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_jbd_epoch08"
 )
-DEFAULT_BCR_POOLS_DIR = DEFAULT_BCR_RESULTS_DIR.parent / "pools_fulldepth"
-DONORS = tuple(f"Ind{index}" for index in range(1, 19))
-N_DONORS = len(DONORS)
+# Per-donor repertoire FASTAs and the record tables written beside them, which replaced the
+# pool artifacts. The sub-directory names the AIRR protein column the sequences came from.
+DEFAULT_BCR_IG_FASTA_DIR = DEFAULT_BCR_RESULTS_DIR.parent / "ig_fasta_fulldepth" / "sequence_aa" / "current"
 
-# Each child names the ``origin/sharing`` keys summed into it. The two coding-variant keys are one
-# child: they are 18 and 2 peptides, and a two-peptide stratum drawn as its own wedge with its own
-# colour spends a hue on the smallest quantity in the figure and invites the reader to over-read
-# it. The exact split stays in the pie command's log line.
+# Each child names the ``origin/sharing`` keys summed into it. The two sparse coding-variant keys
+# share one displayed stratum; the pie command logs their exact split.
 OriginGroup = tuple[str, str, list[tuple[str, int, str]]]
 OriginGroupSpec = tuple[str, str, tuple[tuple[str, tuple[str, ...], str], ...]]
 ORIGIN_GROUPS: tuple[OriginGroupSpec, ...] = (
@@ -46,7 +41,7 @@ ORIGIN_GROUPS: tuple[OriginGroupSpec, ...] = (
         IG_PUBLIC_COLOR,
         (("public", ("IG/public",), IG_PUBLIC_COLOR), ("private", ("IG/private",), IG_PRIVATE_COLOR)),
     ),
-    ("Unknown", UNEXPLAINED_COLOR, ()),
+    ("Unassigned", UNASSIGNED_COLOR, ()),
 )
 
 
@@ -57,10 +52,10 @@ def load_grouped_origins(data_root: Path) -> tuple[list[OriginGroup], int]:
     at 1% identification FDR, rather than from the prediction set: a prediction is a claim,
     an accepted peptide is a measurement.
 
-    ``Unknown`` is every peptide no searched database explains. It is not subdivided: a
-    genome search could in principle place some of these, but the one run available for this
-    cohort produced about nine decoy PSMs per donor, too few to fit its own error model, so
-    its categories are not reported here.
+    ``Unassigned`` is every peptide no searched database explains. It is not subdivided: a genome
+    search could in principle place some of these, but the one run available for this cohort
+    produced about nine decoy PSMs per donor, too few to fit its own error model, so its categories
+    are not reported here.
 
     Parameters
     ----------
@@ -82,12 +77,12 @@ def load_grouped_origins(data_root: Path) -> tuple[list[OriginGroup], int]:
         f"{origin}/{sharing}": int(count)
         for (origin, sharing), count in origins.groupby(["origin", "sharing"]).size().items()
     }
-    counts["unexplained"] = counts.get("unassigned/none", 0)
+    counts["unassigned"] = counts.get("unassigned/none", 0)
 
     groups: list[OriginGroup] = []
     for label, colour, children in ORIGIN_GROUPS:
         if not children:
-            groups.append((label, colour, [(label, counts["unexplained"], colour)]))
+            groups.append((label, colour, [(label, counts["unassigned"], colour)]))
             continue
         resolved = [
             (name, sum(counts.get(key, 0) for key in keys), child_colour) for name, keys, child_colour in children
@@ -141,7 +136,7 @@ def load_private_ig(data_root: Path) -> pd.DataFrame:
     return private
 
 
-UNEXPLAINED_STRATUM = "unexplained (no searched database)"
+UNASSIGNED_STRATUM = "unassigned (no searched database)"
 
 
 class Stratum(NamedTuple):
@@ -156,11 +151,9 @@ class Stratum(NamedTuple):
 # palette is extended with shared neutrals so canonical strata retain one colour identity across
 # the plasma panels.
 #
-# The two germline-variant strata are 18 and 2 peptides, together under 0.05% of the cohort, so
-# they are one node rather than two. Two peptides cannot carry a node of their own: at that share
-# the ribbon is a hairline whose callout costs more panel width than the number is worth, and
-# giving the smaller half its own colour spent a hue on the smallest quantity in the figure. The
-# split stays in the pie command's log line and in the narrative's panel note.
+# The two sparse germline-variant strata share one node. Separate ribbons would be hairlines whose
+# callouts cost more width than the quantities warrant, and separate colours would spend a hue on
+# the smallest stratum. The pie command and narrative keep the exact split.
 CANONICAL_STRATUM = "human canonical (SwissProt reference)"
 # Named once because three places need exactly these two keys: the node that sums them, the donut
 # merge that swallows them, and the pie command's log line that still has to report the split.
@@ -191,7 +184,7 @@ def stratum_counts(tsv: Path) -> dict[str, int]:
     Returns
     -------
     dict of str to int
-        Peptides per stratum, including :data:`UNEXPLAINED_STRATUM`.
+        Peptides per stratum, including :data:`UNASSIGNED_STRATUM`.
 
     Raises
     ------
@@ -212,7 +205,7 @@ def stratum_counts(tsv: Path) -> dict[str, int]:
     if (df["peptides"] < 0).any():
         raise ValueError(f"{tsv} contains negative peptide counts")
     counts = {key: int(value) for key, value in zip(normalized_strata, df["peptides"], strict=True)}
-    expected = [key for stratum in STRATA for key in stratum.keys] + [UNEXPLAINED_STRATUM]
+    expected = [key for stratum in STRATA for key in stratum.keys] + [UNASSIGNED_STRATUM]
     unexpected = sorted(set(counts) - set(expected))
     if unexpected:
         raise ValueError(f"{tsv} contains unexpected strata: {unexpected}")
@@ -223,7 +216,7 @@ def stratum_counts(tsv: Path) -> dict[str, int]:
 
 
 def load_division(tsv: Path) -> tuple[list[tuple[str, int, str]], int]:
-    """Read ``cohort_division.tsv`` into the drawn strata and the unexplained count.
+    """Read ``cohort_division.tsv`` into the drawn strata and the unassigned count.
 
     Parameters
     ----------
@@ -234,12 +227,12 @@ def load_division(tsv: Path) -> tuple[list[tuple[str, int, str]], int]:
     -------
     strata : list of (str, int, str)
         ``(display label, peptides, hex colour)`` per drawn node, in assignment-priority order.
-    unexplained : int
+    unassigned : int
         Peptides no searched database explains.
     """
     counts = stratum_counts(tsv)
     strata = [(stratum.label, sum(counts[key] for key in stratum.keys), stratum.color) for stratum in STRATA]
-    return strata, counts[UNEXPLAINED_STRATUM]
+    return strata, counts[UNASSIGNED_STRATUM]
 
 
 def load_coding_merged_division(tsv: Path) -> tuple[list[tuple[str, int, str]], int]:
@@ -254,14 +247,14 @@ def load_coding_merged_division(tsv: Path) -> tuple[list[tuple[str, int, str]], 
     -------
     strata : list of (str, int, str)
         ``(display label, peptides, hex colour)``, coding sequence first, then the IG strata.
-    unexplained : int
+    unassigned : int
         Peptides no searched database explains.
     """
-    strata, unexplained = load_division(tsv)
+    strata, unassigned = load_division(tsv)
     coding = {stratum.label for stratum in STRATA if CODING_SEQUENCE_STRATA.issuperset(stratum.keys)}
     coding_total = sum(count for label, count, _ in strata if label in coding)
-    assert coding_total > 0, "the coding-sequence wedge cannot be empty"
+    assert coding_total > 0, "the coding-sequence stratum cannot be empty"
     merged = [("Coding\nsequence", coding_total, CANONICAL_COLOR)]
     merged += [entry for entry in strata if entry[0] not in coding]
     assert len(merged) == len(STRATA) - len(coding) + 1, "merge must collapse exactly the named strata"
-    return merged, unexplained
+    return merged, unassigned

@@ -194,10 +194,8 @@ https://www.nature.com/nature/for-authors/final-submission
   writing a number into a `fontsize=` argument; a magic `8.5` in one script is how a figure family drifts
   out of the band one panel at a time.
 - **Compact by default: no dead margin, no padded-up widths.** Author each panel at the *smallest*
-  `plot_settings.preset_sizes` width that still holds its content at 5–7 pt, so a sparse tile is never
-  rounded up to a column. Add a finer ratio to the fractional ladder if a panel needs one; never add one
-  below `0.125` — see the docstring in `alphanovo/utils/figures/defaults.py` for why that is the
-  measured floor.
+  `plot_settings.preset_sizes` width that still holds its content at 5–7 pt; do not round sparse panels
+  up to a wider preset.
   - Target: the ink bounding box fills **≥92% of both axes**.
   - `bbox_inches="tight"` does **not** guarantee that. It trims to the artists' extents, so padding that
     lives *inside* an artist is invisible to it — matplotlib's default `legend(borderpad=0.4)` costs a
@@ -212,33 +210,21 @@ https://www.nature.com/nature/for-authors/final-submission
     band to fit it. A 24 pt band under a three-line column title runs the title 3 pt off the top.
   - A row gap holds the next row's title, so it cannot be smaller than one; a column gap between cells
     that share their y axis holds nothing and only has to read as a gap. Do not spend the same number on
-    both. Grids whose inner rows are untitled say so and close to the floor.
+  both. Grids whose inner rows are untitled say so and use only the gap they need.
   - Wrap an axis label only when the axis is short of room in that direction. A label wrapped onto two
     lines to save height costs width once the bars turn vertical and it becomes the y label.
   - Size the page and place the content from **one** call. Sizing a five-row stack for a 74 pt cell and
     then pinning an 80 pt one puts 30 pt through the bottom of the page, and both numbers look right in
     isolation.
-- Any background histogram (pale count bars behind a metric panel) must label every bar with its sample
-  size. There is no opt-out: an unlabelled bar forces the reader to guess whether a swing sits on 300
-  spectra or 300,000. Panels that share a bin population repeat the labels rather than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panel scripts emit unlettered panels; the composite stamps the letters.** A panel script writes one
-  panel per file with no `a`/`b`/`c`/`d` label of its own, so panels stay re-orderable. Lettering is a
-  code step, not a manual one: `experiments/plasma/panels/plasma_composite.py::stamp_letters` draws the
-  letter at each placed panel's top-left corner (8 pt bold, 1 mm inset) and is the only place that knows
-  the reading order; `joint_composite.py` and `unknown_composite.py` call it. Legend strips are placed by
-  the composite but never lettered — a key is not a panel, and numbering it renumbers everything after it.
+- Regenerate the final composite whenever one of its input panels changes.
 - **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.
-- **One style for a figure family.** Create every Matplotlib manuscript panel with
-  `alphanovo.utils.figures.figure.create_figure()` so the shared rcParams and Arimo font validation are
-  applied. Non-Matplotlib backends cannot use that factory; they are allowed only when needed for an
-  output Matplotlib cannot produce, such as interactive HTML. In that case, document the reason in the
-  module, derive canvas dimensions, font, stroke, resolution, and colours from the shared settings and
-  palette, assert the manuscript font before rendering, and test those shared values. Never hard-code a
-  second per-script palette. Arimo must be installed system-wide (not vendored);
-  `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather than falling back.
+- Use the same figure style throughout the repository and experiments; figure-specific layout belongs
+  with that figure.
+- Synchronize shared figure and style changes across concurrent branches or worktrees before rendering
+  so branches do not publish conflicting styles.
 - **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
   labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
   unless a specific figure needs font-independent embedding, and say why in a comment when it does.

@@ -168,7 +168,7 @@ space.
                               *.somatic.fasta, sNN_search_db.fasta, cohort_search_db.fasta
 ```
 
-### 4.1 Stage 1 — VEP annotation → MAF  (`run_vep_maf.slurm`)
+### 4.1 Stage 1 — VEP annotation → MAF (`01_vep_maf.sh`)
 
 Per sample, re‑run exactly MoCaSeq's own VEP/vcf2maf command (extracted from its
 `SNV_RunVEP.sh`) using the **patched** vcf2maf:
@@ -252,13 +252,11 @@ script. We run the FASTA stage in a throwaway **uv** environment
 (`uv run --no-project --with biopython --with pandas`), which materialises
 Python 3.13 + Biopython on the fly without touching the project's dependencies.
 
-Cluster: this stage *can* run on a login node, but since **compute nodes here
-have internet**, we run it as a SLURM job on `p.hpcl94c`
-(`run_fasta_stage.slurm`). It is **serial** over the 18 samples on purpose — the
-shared cache must be filled race‑free, and the fetch is fast, so parallelism
-would add cache‑corruption risk for no real speedup.
+Cluster: Submitit runs this stage on `p.hpcl94c`. It is **serial** over the 18
+samples on purpose: the shared cache must be filled race-free, and the fetch is
+fast, so parallelism would add cache-corruption risk for no real speedup.
 
-### 4.3 Stage 3 — somatic subset + search databases  (`run_postprocess.slurm`)
+### 4.3 Stage 3 — somatic subset + search databases (`03_postprocess.sh`)
 
 Two post‑processing products:
 
@@ -352,26 +350,21 @@ Merging deduplicates identical (header, sequence) pairs and annotates each with
 All scripts: `experiments/plasma/personal_proteome_panel/`.
 
 ```bash
-OUT=/fs/pool/pool-hartout/alphanovo/wgs   # working location during a run
-# manifest of the 18 completed samples lives at $OUT/samples.txt
-
-# Stage 1 — VEP → MAF (18-task array, offline, compute nodes)
-sbatch run_vep_maf.slurm
-
-# Stage 2 — MAF → FASTA + merged cohort (needs internet for NCBI)
-sbatch --dependency=afterany:<stage1_jobid> run_fasta_stage.slurm
-
-# Stage 3 — somatic filter + concatenated search DBs (offline)
-sbatch --dependency=afterany:<stage2_jobid> run_postprocess.slurm
+export OUT_ROOT=/fs/pool/pool-hartout/alphanovo/wgs
+# The manifest of 18 required samples lives at $OUT_ROOT/samples.txt.
+uv run --frozen python -m experiments.plasma.personal_proteome_pipeline wgs \
+  --output-root "$OUT_ROOT"
 ```
 
+Submitit runs `01_vep_maf.sh` as an 18-task array, then runs
+`02_build_fasta.sh` and `03_postprocess.sh` after their prerequisites succeed.
 The pipeline writes to `pool-hartout/alphanovo/wgs`; the **final deliverables
-were then relocated** to `pool-mann-borgwardt/alphanovo/wgs` and access‑restricted
-(see §9). Re‑running regenerates everything from the read‑only inputs.
+were then relocated** to `pool-mann-borgwardt/alphanovo/wgs` and access-restricted
+(see §9). Re-running regenerates everything from the read-only inputs.
 
-Key knobs: germline cutoff `AF=0.001` and the canonical proteome `CANON=…` in
-`run_postprocess.slurm`; NCBI email / optional API key via `--email` /
-`NCBI_API_KEY` in `vcf_to_fasta.py`.
+Key knobs: germline cutoff `MAX_POP_AF=0.001`, the `--canonical-fasta` launcher
+option, and the NCBI `--email` option or `NCBI_API_KEY` environment variable
+consumed by `vcf_to_fasta.py`.
 
 ---
 

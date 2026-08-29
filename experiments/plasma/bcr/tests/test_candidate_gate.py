@@ -1,102 +1,113 @@
+import importlib
 from pathlib import Path
 
 import pandas as pd
-import plasma_bcr_data as pbd
 import pytest
 
-# (individual, peptide, score, category, pep_len, sequence_with_bags)
-# The bag column is what the floor reads: a peptide is admitted on the residues its prediction
-# resolved, not on its length, so LONGBAGGEDPEP is longer than the floor and still fails it, and
-# SHORTPEP clears the length the floor names but not the floor itself.
+stage03 = importlib.import_module("03_select_candidates")
+
+COLUMNS = ["individual", "peptide", "score", "category", "pep_len", "sequence_with_bags"]
 CANDIDATE_ROWS = (
     (1, "PEPTLDEKR", 0.99, "non_canonical", 9, "nan"),
     (2, "PEPTLDEKR", 0.98, "non_canonical", 9, "nan"),
-    (1, "SHORTPEP", 0.97, "non_canonical", 8, "nan"),
+    (1, "EIGHTPEP", 0.97, "non_canonical", 8, "nan"),
     (1, "LONGBAGGEDPEP", 0.99, "non_canonical", 13, "LONGBA[GGEDPEP]"),
     (2, "PARTLYBAGGEDPEP", 0.99, "non_canonical", 15, "PARTLYBAGG[EDPEP]"),
     (1, "CANONICALPEP", 0.99, "canonical_other", 12, "nan"),
     (1, "LOWSCOREPEP", 0.50, "non_canonical", 11, "nan"),
-    (3, "UNCONFIRMEDPEP", 0.99, "non_canonical", 14, "nan"),
 )
 
-COLUMNS = ["individual", "peptide", "score", "category", "pep_len", "sequence_with_bags"]
+
+def classified() -> pd.DataFrame:
+    return pd.DataFrame(CANDIDATE_ROWS, columns=COLUMNS)
 
 
-@pytest.fixture
-def results_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    pd.DataFrame(CANDIDATE_ROWS, columns=COLUMNS).to_parquet(tmp_path / "peptides_classified.parquet", index=False)
-    monkeypatch.setattr(pbd, "RESULTS_DIR", tmp_path)
-    return tmp_path
+def test_resolved_position_count_excludes_unresolved_regions() -> None:
+    counts = stage03.resolved_position_counts(
+        pd.Series(["PEPTIDEKR", "LONGBAGGEDPEP"]),
+        pd.Series(["nan", "LONGBA[GGEDPEP]"]),
+    )
+
+    assert counts.tolist() == [9, 6]
 
 
-@pytest.fixture
-def dia_root(tmp_path: Path) -> Path:
-    root = tmp_path / "dia"
-    root.mkdir()
-    pd.DataFrame(
-        [
-            # Ind1 confirms the peptide; Ind2 sees the same sequence but DIA never confirmed it.
-            {"donor": "Ind1", "peptide": "PEPTLDEKR", "confirmed": True},
-            {"donor": "Ind2", "peptide": "PEPTLDEKR", "confirmed": False},
-            {"donor": "Ind1", "peptide": "SHORTPEP", "confirmed": True},
-            {"donor": "Ind3", "peptide": "UNCONFIRMEDPEP", "confirmed": False},
-        ]
-    ).to_csv(root / "peptide_confirmations.tsv", sep="\t", index=False)
-    return root
+def test_candidate_gate_requires_score_non_reference_length_and_donor_dia_confirmation() -> None:
+    confirmed = {(1, "PEPTIDEKR"), (2, "PARTIYBAGGEDPEP")}
 
+    candidates = stage03.select_candidates(classified(), confirmed, score_cutoff=0.9)
 
-def test_a_resolved_peptide_is_measured_by_its_own_length() -> None:
-    assert pbd.resolved_lengths(pd.Series(["PEPTIDEKR"]), pd.Series(["nan"])).tolist() == [9]
-
-
-def test_bagged_residues_do_not_count_towards_the_floor() -> None:
-    resolved = pbd.resolved_lengths(pd.Series(["LONGBAGGEDPEP"]), pd.Series(["LONGBA[GGEDPEP]"]))
-
-    assert resolved.tolist() == [6]
-
-
-def test_candidates_below_the_resolved_floor_leave_the_analysis(results_dir: Path) -> None:
-    """A peptide whose prediction left its middle in a bag carries no sequence evidence."""
-    candidates = pbd.load_candidates()
-
-    assert sorted(zip(candidates["individual"], candidates["peptide"], strict=True)) == [
+    assert list(zip(candidates["individual"], candidates["peptide"], strict=True)) == [
         (1, "PEPTLDEKR"),
         (2, "PARTLYBAGGEDPEP"),
-        (2, "PEPTLDEKR"),
-        (3, "UNCONFIRMEDPEP"),
     ]
+    assert candidates["peptide_il"].tolist() == ["PEPTIDEKR", "PARTIYBAGGEDPEP"]
 
 
-def test_the_gate_is_keyed_on_the_donor_that_confirmed_the_peptide(results_dir: Path, dia_root: Path) -> None:
-    """A sequence confirmed in one donor is evidence about that donor only."""
-    candidates = pbd.load_candidates(dia_confirmed_root=dia_root)
-
-    assert sorted(zip(candidates["individual"], candidates["peptide"], strict=True)) == [(1, "PEPTLDEKR")]
+def test_candidate_gate_rejects_an_empty_population() -> None:
+    with pytest.raises(ValueError, match="no non-reference peptide survives"):
+        stage03.select_candidates(classified(), {(5, "OTHERPEPTIDE")}, score_cutoff=0.9)
 
 
-def test_candidates_carry_the_il_collapsed_peptide(results_dir: Path) -> None:
-    candidates = pbd.load_candidates()
+def test_confirmation_table_is_keyed_by_donor_and_collapses_il(tmp_path: Path) -> None:
+    pd.DataFrame(
+        [
+            {"donor": "Ind1", "peptide": "PEPTLDEKR", "confirmed": True},
+            {"donor": "Ind2", "peptide": "PEPTLDEKR", "confirmed": False},
+        ]
+    ).to_csv(tmp_path / "peptide_confirmations.tsv", sep="\t", index=False)
 
-    assert set(candidates["peptide_il"]) == {"PEPTIDEKR", "PARTIYBAGGEDPEP", "UNCONFIRMEDPEP"}
-
-
-def test_an_empty_gated_population_fails_loudly(results_dir: Path, tmp_path: Path) -> None:
-    root = tmp_path / "none"
-    root.mkdir()
-    pd.DataFrame([{"donor": "Ind5", "peptide": "OTHERPEPTIDE", "confirmed": True}]).to_csv(
-        root / "peptide_confirmations.tsv", sep="\t", index=False
-    )
-
-    with pytest.raises(ValueError, match="no candidate survives DIA confirmation"):
-        pbd.load_candidates(dia_confirmed_root=root)
+    assert stage03.load_dia_confirmed(tmp_path) == {(1, "PEPTIDEKR")}
 
 
-def test_a_confirmation_table_without_a_confirmed_peptide_fails_loudly(tmp_path: Path) -> None:
-    root = tmp_path / "unconfirmed"
-    root.mkdir()
+def test_confirmation_table_without_a_confirmed_peptide_fails(tmp_path: Path) -> None:
     pd.DataFrame([{"donor": "Ind1", "peptide": "PEPTLDEKR", "confirmed": False}]).to_csv(
-        root / "peptide_confirmations.tsv", sep="\t", index=False
+        tmp_path / "peptide_confirmations.tsv",
+        sep="\t",
+        index=False,
     )
 
-    with pytest.raises(ValueError, match="no confirmed peptide"):
-        pbd.load_dia_confirmed(root)
+    with pytest.raises(ValueError, match="contains no confirmed peptide"):
+        stage03.load_dia_confirmed(tmp_path)
+
+
+def test_stage_03_publishes_confirmations_before_selecting_candidates(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    results_dir = tmp_path / "results"
+    cohort = tmp_path / "cohort"
+    results_dir.mkdir()
+    cohort.mkdir()
+    pd.DataFrame(
+        [
+            {
+                "individual": 1,
+                "peptide": "PEPTLDEKR",
+                "score": 0.99,
+                "sequence_with_bags": "nan",
+                "peptide_mod": "PEPTLDEKR",
+            }
+        ]
+    ).to_parquet(results_dir / "peptides_all.parquet", index=False)
+    pd.DataFrame([{"peptide": "PEPTLDEKR", "category": "non_canonical", "n_hits": 0, "example_hit": ""}]).to_parquet(
+        results_dir / "peptide_categories.parquet", index=False
+    )
+    calls: list[Path] = []
+
+    def publish(*, cohort_root: Path, out_root: Path | None, q_max: float) -> None:
+        assert out_root is None
+        assert q_max == stage03.Q_VALUE_MAX
+        calls.append(cohort_root)
+        pd.DataFrame([{"donor": "Ind1", "peptide": "PEPTLDEKR", "confirmed": True}]).to_csv(
+            cohort_root / "peptide_confirmations.tsv",
+            sep="\t",
+            index=False,
+        )
+
+    monkeypatch.setattr(stage03, "publish_peptide_confirmations", publish)
+
+    stage03.main(results_dir=results_dir, dia_confirmed_root=cohort, score_cutoff=0.9)
+
+    assert calls == [cohort]
+    selected = pd.read_parquet(results_dir / stage03.CANDIDATE_TABLE)
+    assert selected[["individual", "peptide"]].to_dict("records") == [{"individual": 1, "peptide": "PEPTLDEKR"}]

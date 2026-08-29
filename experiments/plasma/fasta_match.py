@@ -1,22 +1,17 @@
-"""The one matching relation the plasma analyses ask a reference for.
+"""Apply the FASTA extension's matching procedure throughout the plasma analyses.
 
-Every stage that asks "does this reference explain this de novo peptide?" has to ask it the same
-way, or a peptide counted as explained in one panel is unexplained in the next. The relation is
-`alphanovo.cli.extend_fasta`'s, because that is what decided which peptides entered the search
-FASTA in the first place: an exact substring hit, then an anchor-bag hit for a prediction whose
-sequence carries an unresolved region, then a mass-equivalent hit for a reference that spells the
-same mass with different residues.
+Every stage must use the same exact, mass-equivalent, carbamidomethyl-expanded, and
+unresolved-region matches. Otherwise one panel can count a peptide as explained while another
+calls it unassigned. These are the same operations that decided which peptides entered the search
+FASTA.
 
-The three layers are the FASTA extension's own functions, called in its order and on peptides
-normalized the way it normalizes them. Nothing here reimplements matching; this module only names
-the relation and the inputs it needs, so a caller cannot accidentally run two of the three layers.
-
-A caller that needs *where* a hit landed -- the residue a variant peptide spans, the run length a
-near miss shares -- cannot use this module for that part: the anchor-bag layer answers presence
-only. Those callers keep their own positional scan and use this relation for the presence question.
+The match types call the FASTA extension's functions in the same order. This module also
+locates a :class:`Witness` on its matched sequence so every coordinate analysis uses the matched
+sequence or unresolved-region witness rather than the original query.
 """
 
 import re
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -33,93 +28,156 @@ from alphanovo.cli.extend_fasta import (
 from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern, parse_pattern
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.mass_equivalent import build_swap_table, build_variant_index
+from experiments.plasma.plasma_config import MIN_RESOLVED_RESIDUES
 
 DONOR_PATTERN = re.compile(r"_(Ind\d+)_")
 
-# A bag stands for residues the spectrum did not order, so they carry mass and nothing else: they
-# cannot seed a match and they cannot say which protein the peptide came from. Nine resolved
-# residues is the floor every plasma stage applies, so a peptide whose prediction resolved fewer
-# leaves the analysis rather than entering it with a weaker claim than its neighbours. Nine, not
-# eight: `ig_promiscuity_null.py` measures how often a scrambled peptide of the same length and
-# composition still lands in some donor's repertoire, and that promiscuity rate is what sets the
-# floor.
-MIN_RESOLVED_LENGTH = 9
+
+# Match-type identifiers in descending evidence strength. Consumers report the identifier rather
+# than assuming the strongest match, so the order is named once here.
+MATCH_LAYERS = ("exact", "mass_equivalent", "anchor_bag")
 
 
-def resolved_length(peptide: str, bag: str | None) -> int:
-    """Return how many of a peptide's residues its prediction resolved.
+@dataclass(frozen=True)
+class Witness:
+    """One reference entry that explains a peptide, and the spelling it holds.
+
+    Attributes
+    ----------
+    layer : str
+        Match-type identifier, one of :data:`MATCH_LAYERS`.
+    entry : str
+        The reference identifier that holds the spelling.
+    spelling : str
+        What the entry actually spells: the peptide for an exact match, the reference spelling for
+        a mass-equivalent match, and the pattern for an unresolved-region match.
+    """
+
+    layer: str
+    entry: str
+    spelling: str
+
+
+def unresolved_region_span(read: str, pattern: str) -> tuple[int, int] | None:
+    """Locate one unresolved-region witness uniquely on a matched sequence."""
+    elements = parse_pattern(pattern)
+    assert elements, f"{pattern} parses to no element"
+    width = sum(len(element) if isinstance(element, str) else sum(element.values()) for element in elements)
+    assert width > 0, "a pattern spanning nothing matches everywhere"
+    found: list[int] = []
+    for start in range(len(read) - width + 1):
+        cursor = start
+        for element in elements:
+            if isinstance(element, str):
+                if read[cursor : cursor + len(element)] != element:
+                    break
+                cursor += len(element)
+            else:
+                size = sum(element.values())
+                if Counter(read[cursor : cursor + size]) != element:
+                    break
+                cursor += size
+        else:
+            found.append(start)
+    if len(found) != 1:
+        return None
+    return found[0], found[0] + width
+
+
+def matched_span(read: str, spelling: str, layer: str) -> tuple[int, int] | None:
+    """Locate a matched sequence or unresolved-region witness uniquely on its reference entry."""
+    assert layer in MATCH_LAYERS, f"{layer} is not one of the configured match types"
+    if layer == "anchor_bag":
+        return unresolved_region_span(read, spelling)
+    start = read.find(spelling)
+    if start < 0:
+        return None
+    if read.find(spelling, start + 1) >= 0:
+        return None
+    return start, start + len(spelling)
+
+
+# An unresolved-region pattern marks residues the spectrum did not order. Those positions carry
+# mass but cannot identify a protein. Every plasma analysis applies one minimum to resolved residues.
+
+
+def anchored_positions(peptide: str, bag: str | None) -> int:
+    """Return how many of a peptide's positions its prediction anchored.
 
     Parameters
     ----------
     peptide : str
         The peptide as the search reports it, every residue spelled out.
     bag : str | None
-        Its ``sequence_with_bags`` pattern, or ``None`` when the prediction resolved the whole
+        Its ``sequence_with_bags`` pattern, or ``None`` when the prediction ordered the whole
         sequence and there is nothing bracketed to discount.
 
     Returns
     -------
     int
-        Residues outside every bag: the anchor part of the pattern, or the whole peptide when the
+        Positions outside every bag: the anchor part of the pattern, or the whole peptide when the
         prediction carries no pattern.
 
     Example
     -------
-    >>> from experiments.plasma.fasta_match import resolved_length
-    >>> resolved_length("PEPTIDEKR", None)
+    >>> from experiments.plasma.fasta_match import anchored_positions
+    >>> anchored_positions("PEPTIDEKR", None)
     9
-    >>> resolved_length("PEPTIDEKR", "PEPT[IDE]KR")
+    >>> anchored_positions("PEPTIDEKR", "PEPT[IDE]KR")
     6
     """
-    assert peptide, "a peptide with no residues has no resolved length"
+    assert peptide, "a peptide with no residues anchors nothing"
     if not bag or "[" not in bag:
         return len(peptide)
-    resolved = sum(len(element) for element in parse_pattern(bag) if isinstance(element, str))
-    assert resolved <= len(bag), "a pattern cannot resolve more residues than it spells"
-    return resolved
+    anchored = sum(len(element) for element in parse_pattern(bag) if isinstance(element, str))
+    assert anchored <= len(bag), "a pattern cannot anchor more positions than it spells"
+    return anchored
 
 
 def long_enough(
     peptides: Iterable[str],
     bags: Mapping[str, str],
-    min_resolved: int = MIN_RESOLVED_LENGTH,
+    minimum_resolved_residues: int = MIN_RESOLVED_RESIDUES,
 ) -> set[str]:
-    """Keep the peptides whose prediction resolved at least ``min_resolved`` residues.
+    """Keep peptides with at least ``minimum_resolved_residues`` resolved residues.
 
     Parameters
     ----------
     peptides : Iterable[str]
         Candidate peptides.
     bags : Mapping[str, str]
-        Peptide to its bag pattern. A peptide absent from it is fully resolved.
-    min_resolved : int
-        Resolved-residue floor, defaulting to the analysis floor.
+        Peptide to its ``sequence_with_bags`` pattern. A peptide absent from it is fully resolved.
+    minimum_resolved_residues : int
+        Resolved-residue minimum.
 
     Returns
     -------
     set[str]
-        The peptides that clear the floor.
+        Peptides that meet the minimum.
     """
-    assert min_resolved > 0, "a floor of zero residues admits a peptide with no sequence evidence"
-    kept = {peptide for peptide in peptides if resolved_length(peptide, bags.get(peptide)) >= min_resolved}
-    assert kept <= set(peptides), "the floor selects from the queried peptides, it cannot invent one"
+    assert minimum_resolved_residues > 0, "the minimum must require sequence evidence"
+    kept = {
+        peptide for peptide in peptides if anchored_positions(peptide, bags.get(peptide)) >= minimum_resolved_residues
+    }
+    assert kept <= set(peptides), "the minimum selects from the queried peptides"
     return kept
 
 
 @dataclass(frozen=True)
 class QuerySet:
-    """Peptides to look for, with the two side inputs the bag and mass layers need.
+    """Peptides to look for, with unresolved-region and modified-sequence evidence.
 
     Attributes
     ----------
     peptides : set[str]
         Normalized query peptides.
     bags : dict[str, str]
-        Peptide to its ``sequence_with_bags`` pattern. A peptide absent from this mapping simply
-        never reaches the anchor-bag layer.
+        Peptide to its ``sequence_with_bags`` pattern. A peptide absent from this mapping has no
+        unresolved-region match to ask.
     modified : dict[str, set[str]]
-        Peptide to the modified prediction strings carrying a carbamidomethyl site, which the
-        mass-equivalent layer expands into its CG/GC spellings.
+        Peptide to the modified prediction strings carrying a carbamidomethyl site, which is
+        expanded into its equal-mass CG/GC spellings.
     """
 
     peptides: set[str]
@@ -131,9 +189,47 @@ class QuerySet:
         return QuerySet(peptides=set(peptides), bags=self.bags, modified=self.modified)
 
 
+def combine_owner_queries(queries: Mapping[str, QuerySet]) -> tuple[QuerySet, dict[str, set[str]]]:
+    """Combine query sets for one reference scan while retaining every peptide owner.
+
+    Parameters
+    ----------
+    queries : collections.abc.Mapping[str, QuerySet]
+        Owner label to its peptide relation queries.
+
+    Returns
+    -------
+    tuple[QuerySet, dict[str, set[str]]]
+        The union query and each peptide's owner labels.
+
+    Raises
+    ------
+    ValueError
+        If no owner contributes a peptide.
+    """
+    owners: dict[str, set[str]] = defaultdict(set)
+    patterns: dict[str, set[str]] = defaultdict(set)
+    modified: dict[str, set[str]] = defaultdict(set)
+    for owner, entry in queries.items():
+        for peptide in entry.peptides:
+            owners[peptide].add(owner)
+            if peptide in entry.bags:
+                patterns[peptide].add(entry.bags[peptide])
+            modified[peptide].update(entry.modified.get(peptide, ()))
+    if not owners:
+        raise ValueError("owner query union contains no peptide")
+    bags = {
+        peptide: max(options, key=lambda pattern: (anchored_positions(peptide, pattern), pattern))
+        for peptide, options in patterns.items()
+    }
+    combined = QuerySet(peptides=set(owners), bags=bags, modified=dict(modified))
+    assert combined.peptides == set(owners), "every union query must retain its owners"
+    return combined, dict(owners)
+
+
 @dataclass(frozen=True)
 class MatchResult:
-    """Which peptides each layer explained, kept apart so a caller can report the evidence.
+    """Which peptides each match type explained, kept apart so a caller can report the evidence.
 
     Attributes
     ----------
@@ -142,10 +238,9 @@ class MatchResult:
     bags : set[str]
         Peptides whose unresolved region the reference can fill.
     mass_equiv : set[str]
-        Peptides the reference spells with an equal-mass substitution.
+        Peptides with a mass-equivalent match.
     unsearchable : set[str]
-        Peptides whose bag pattern has no anchor long enough to search, which are excluded from
-        the bag layer rather than silently counted as absent.
+        Peptides whose unresolved-region pattern has no anchor long enough to search.
     """
 
     exact: set[str]
@@ -155,12 +250,16 @@ class MatchResult:
 
     @property
     def found(self) -> set[str]:
-        """Peptides explained by any layer."""
+        """Peptides explained by any configured match."""
         return self.exact | self.bags | self.mass_equiv
 
 
 def match(queries: QuerySet, reference: dict[str, str]) -> MatchResult:
     """Ask one reference which query peptides it explains.
+
+    The experiment uses the unchanged FASTA extension's single-rewrite, one-or-two-residue
+    mass-equivalent relation. There is no per-call override, so every panel classifies the same
+    peptides as explained.
 
     Parameters
     ----------
@@ -174,7 +273,7 @@ def match(queries: QuerySet, reference: dict[str, str]) -> MatchResult:
     Returns
     -------
     MatchResult
-        The peptides each layer explained.
+        The peptides each match type explained.
     """
     not_found, _, _ = peptide_search(queries.peptides, reference, normalizer=normalize_peptide_sequence)
     exact = queries.peptides - not_found
@@ -195,13 +294,13 @@ def load_queries(prediction_csv: Path, min_score: float) -> QuerySet:
     prediction_csv : pathlib.Path
         A ``*_predictions.csv`` written by ``scripts/inference.py``.
     min_score : float
-        Prediction score floor.
+        Minimum prediction score.
 
     Returns
     -------
     QuerySet
-        Peptides above the score floor that resolved at least :data:`MIN_RESOLVED_LENGTH`
-        residues, with their bag patterns and modified strings.
+        Peptides at or above the score minimum that resolve at least :data:`MIN_RESOLVED_RESIDUES`
+        residues, with their unresolved-region patterns and modified strings.
     """
     data = _aggregate_predictions([prediction_csv], min_score, FilterOptions(use_anchor_bags=True, mass_equiv=True))
     bags = _build_peptide_bag_map(data.peptides, data.bags)
@@ -216,7 +315,7 @@ def load_donor_queries(predictions_dir: Path, min_score: float) -> dict[str, Que
     predictions_dir : pathlib.Path
         Directory holding one ``*_predictions.csv`` per donor.
     min_score : float
-        Prediction score floor.
+        Minimum prediction score.
 
     Returns
     -------
@@ -259,8 +358,8 @@ def private_queries(queries: dict[str, QuerySet]) -> dict[str, QuerySet]:
     Raises
     ------
     ValueError
-        If a donor is left with no private peptide, which means the caller's floors dropped its
-        whole contribution rather than selecting from it.
+        If a donor is left with no private peptide, which means the caller's filters dropped the
+        donor's entire contribution rather than selecting from it.
     """
     detections: dict[str, int] = {}
     for entry in queries.values():
@@ -284,39 +383,38 @@ def queries_for(
     peptides: set[str],
     predictions_dir: Path,
     min_score: float,
-    min_resolved: int = MIN_RESOLVED_LENGTH,
+    minimum_resolved_residues: int = MIN_RESOLVED_RESIDUES,
 ) -> QuerySet:
-    """Recover the bag and modified side inputs for peptides a search already identified.
+    """Recover prediction evidence for observed peptides.
 
-    A DIA report names a stripped sequence and nothing else, so a stage reading one cannot see the
-    unresolved region or the carbamidomethyl site that the prediction it came from carried. Without
-    those two inputs such a stage can only ask the swap layer, which is a narrower relation than the
-    one that decided these peptides were novel in the first place -- so it reports peptides as
-    unexplained that the FASTA extension had already explained. This joins them back.
+    A DIA report names a stripped sequence and nothing else. This joins an observed peptide back
+    to the unresolved-region pattern and modified spelling carried by the de novo prediction.
+    Peptides absent from the predictions are not de novo observations and cannot enter the origin
+    denominator.
 
     Parameters
     ----------
     peptides : set[str]
-        Normalized peptides to describe, typically the identifications of one search.
+        Normalized observed peptides from one search.
     predictions_dir : pathlib.Path
-        Directory of the ``*_predictions.csv`` files the search FASTA was built from.
+        Directory of the ``*_predictions.csv`` files used to build the search FASTA.
     min_score : float
-        Prediction score floor, matching the floor the FASTA extension ran at.
-    min_resolved : int
-        Resolved-residue floor. Defaults to the analysis floor; the promiscuity null lowers it
-        because the curve the floor is chosen from has to include the lengths the floor excludes.
+        Minimum prediction score used to build the FASTA.
+    minimum_resolved_residues : int
+        Resolved-residue minimum. The randomized-peptide analysis reads lower lengths to
+        characterize the boundary, then reports the configured minimum.
 
     Returns
     -------
     QuerySet
-        The queried peptides that resolved at least ``min_resolved`` residues, carrying whatever
-        bags and modified strings the predictions hold for them.
+        Observed peptides shared with the de novo predictions that meet the resolved-residue
+        minimum, with their unresolved-region and modified-sequence evidence.
 
     Raises
     ------
     ValueError
-        If no prediction file is found, or if no queried peptide appears in the predictions at all,
-        which means the directory or the normalization does not correspond to these peptides.
+        If no prediction file is found, no observed peptide is shared with the predictions, or no
+        shared peptide meets the resolved-residue minimum.
     """
     paths = sorted(predictions_dir.glob("*_predictions.csv"))
     if not paths:
@@ -327,28 +425,28 @@ def queries_for(
     shared = peptides & predicted
     if not shared:
         raise ValueError(
-            f"none of the {len(peptides):,} queried peptides appear among the {len(predicted):,} "
-            f"predicted in {predictions_dir}"
+            f"none of the {len(peptides):,} observed peptides appear among the {len(predicted):,} "
+            f"de novo predictions in {predictions_dir}"
         )
 
     bags = {
-        peptide: bag for peptide, bag in _build_peptide_bag_map(data.peptides, data.bags).items() if peptide in peptides
+        peptide: bag for peptide, bag in _build_peptide_bag_map(data.peptides, data.bags).items() if peptide in shared
     }
-    modified = {peptide: strings for peptide, strings in data.peptide_to_modified.items() if peptide in peptides}
-    kept = long_enough(peptides, bags, min_resolved=min_resolved)
+    modified = {peptide: strings for peptide, strings in data.peptide_to_modified.items() if peptide in shared}
+    kept = long_enough(shared, bags, minimum_resolved_residues=minimum_resolved_residues)
     logger.info(
-        "{:,} of {:,} queried peptides are predicted here; {:,} carry a bag, {:,} a carbamidomethyl site; "
-        "{:,} resolve at least {} residues and {:,} are dropped below that floor",
+        "{:,} of {:,} observed peptides are shared with the de novo predictions; {:,} carry an unresolved region, "
+        "{:,} carry a carbamidomethyl site; {:,} meet the {}-resolved-residue minimum and {:,} are below it",
         len(shared),
         len(peptides),
         len(bags),
         len(modified),
         len(kept),
-        min_resolved,
-        len(peptides) - len(kept),
+        minimum_resolved_residues,
+        len(shared) - len(kept),
     )
     if not kept:
-        raise ValueError(f"no queried peptide resolves {min_resolved} residues")
+        raise ValueError(f"no shared peptide resolves {minimum_resolved_residues} residues")
     return QuerySet(
         peptides=kept,
         bags={peptide: bag for peptide, bag in bags.items() if peptide in kept},
@@ -361,15 +459,15 @@ def bag_entries(queries: QuerySet, reference: dict[str, str]) -> dict[str, set[s
 
     :func:`match` answers presence only, which is all the FASTA extension needed. A stage that has
     to say *where* a peptide landed -- which donor's repertoire, which record, which protein --
-    needs the entry back, so this returns the bag layer's own attribution rather than discarding it.
+    needs each unresolved-region match's reference entry.
 
-    Only the first entry found per pattern is reported, because that is what the extension resolves:
-    the layer establishes that the reference can spell the peptide, not how many ways it can.
+    Only the first entry found per pattern is reported, because the extension establishes that the
+    reference can spell the peptide rather than counting every spelling.
 
     Parameters
     ----------
     queries : QuerySet
-        Peptides and their bag patterns. Peptides with no pattern never reach the layer.
+        Peptides and their unresolved-region patterns. Peptides with no pattern are skipped.
     reference : dict[str, str]
         Reference as ``{identifier: sequence}``.
 
@@ -392,3 +490,65 @@ def bag_entries(queries: QuerySet, reference: dict[str, str]) -> dict[str, set[s
         for peptide in patterns[pattern]:
             entries.setdefault(peptide, set()).update(proteins)
     return entries
+
+
+def match_entries(queries: QuerySet, reference: dict[str, str]) -> dict[str, list[Witness]]:
+    """Which reference entries explain each peptide, and what each of them spells.
+
+    :func:`match` answers presence, which is all the FASTA extension needed to decide novelty. A
+    stage that has to name the matched repertoire record, V gene, or CDR3 needs the entry and
+    spelling. This function applies the same three match types with the same settings and keeps
+    their attribution.
+
+    Exact, mass-equivalent, and unresolved-region matching are each applied to every queried
+    peptide. One record can provide an exact match and another a mass-equivalent match; both are
+    retained as evidence.
+
+    Parameters
+    ----------
+    queries : QuerySet
+        Peptides and their bag and modified-string side inputs.
+    reference : dict[str, str]
+        Reference as ``{identifier: sequence}``, one entry per sequence a hit may be attributed to.
+        A single joined entry answers presence but names nothing, so it is the wrong shape here.
+
+    Returns
+    -------
+    dict[str, list[Witness]]
+        Peptide to the witnesses that explain it, ordered by evidence strength: exact,
+        mass-equivalent, then unresolved-region matches.
+    """
+    assert reference, "no reference entry to attribute a match to"
+    witnesses: dict[str, list[Witness]] = {}
+
+    _, exact_entries, _ = peptide_search(queries.peptides, reference, normalizer=normalize_peptide_sequence)
+    for peptide, entries in exact_entries.items():
+        witnesses.setdefault(peptide, []).extend(Witness("exact", entry, peptide) for entry in sorted(entries))
+
+    variants = build_variant_index(
+        queries.peptides,
+        build_swap_table(),
+        modified=queries.modified,
+    )
+    for peptide in queries.peptides:
+        variants[peptide].discard(peptide)
+        if not variants[peptide]:
+            del variants[peptide]
+    if variants:
+        _, variant_entries, _ = peptide_search(list(variants), reference, normalizer=normalize_peptide_sequence)
+        for variant, entries in variant_entries.items():
+            for peptide in variants[variant]:
+                witnesses.setdefault(peptide, []).extend(
+                    Witness("mass_equivalent", entry, variant) for entry in sorted(entries)
+                )
+
+    for peptide, entries in bag_entries(queries, reference).items():
+        pattern = queries.bags[peptide]
+        witnesses.setdefault(peptide, []).extend(Witness("anchor_bag", entry, pattern) for entry in sorted(entries))
+
+    return {peptide: sorted(found, key=_witness_rank) for peptide, found in witnesses.items()}
+
+
+def _witness_rank(witness: Witness) -> tuple[int, str, str]:
+    """Sort key putting the strongest evidence for a peptide first."""
+    return (MATCH_LAYERS.index(witness.layer), witness.entry, witness.spelling)

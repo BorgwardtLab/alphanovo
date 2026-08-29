@@ -1,8 +1,11 @@
 """The two rates the promiscuity null reports, and the decoy draw behind them."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
-from ig_promiscuity_null import arm_rates, donors_per_string, draw_decoys, scramble
+
+from experiments.plasma.ig_promiscuity_null import arm_rates, donors_per_string, draw_decoys, scramble
 
 
 def test_a_scramble_keeps_the_residues_and_changes_the_order() -> None:
@@ -26,12 +29,17 @@ def test_a_decoy_that_spells_a_queried_peptide_is_dropped() -> None:
     assert decoys == {}
 
 
-def test_donors_are_counted_once_per_repertoire_that_contains_the_string() -> None:
-    repertoires = {
-        "Ind1": "XXPEPTIDEKRXX*YYPEPTIDEKRYY",
-        "Ind2": "ZZPEPTIDEKRZZ",
-        "Ind3": "QQNOTHINGQQ",
+def test_donors_are_counted_once_per_repertoire_that_contains_the_string(tmp_path: Path) -> None:
+    repertoire_sequences = {
+        "Ind1": ("XXPEPTIDEKRXX", "YYPEPTIDEKRYY"),
+        "Ind2": ("ZZPEPTIDEKRZZ",),
+        "Ind3": ("QQNOTHINGQQ",),
     }
+    repertoires = {}
+    for donor, sequences in repertoire_sequences.items():
+        path = tmp_path / f"{donor}.fasta"
+        path.write_text("".join(f">{index}\n{sequence}\n" for index, sequence in enumerate(sequences)))
+        repertoires[donor] = path
 
     counts = donors_per_string(["PEPTIDEKR", "MISSINGPEP"], repertoires)
 
@@ -43,7 +51,7 @@ def test_rates_are_reported_per_length_bucket_over_matched_strings() -> None:
     lengths = {"AAAAAAAAA": 9, "BBBBBBBBB": 9, "CCCCCCCCC": 9, "DDDDDDDDDD": 10}
     counts = {"AAAAAAAAA": 3, "BBBBBBBBB": 1, "DDDDDDDDDD": 2}
 
-    rates = arm_rates(lengths, counts, "observed").set_index("resolved_length")
+    rates = arm_rates(lengths, counts, "observed").set_index("anchored_positions")
 
     assert rates.loc[9, "strings"] == 3
     assert rates.loc[9, "matched"] == 2

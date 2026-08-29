@@ -7,7 +7,7 @@ and none at all for the antibody track, so it is not part of this assignment.
 
 Each donor has two personal databases the rest of the cohort does not share:
 
-- their **antibody repertoire**, from IgBLAST, and
+- their **antibody repertoire**, from published AIRR-derived FASTAs, and
 - their **personalized proteome**, one entry per germline missense variant.
 
 A peptide is assigned to the first origin that explains it, canonical first:
@@ -27,13 +27,12 @@ claim, because a peptide in everybody's repertoire is shared germline framework 
 variant carried by half the cohort is a common polymorphism.
 
 Whether a database *explains* a peptide is the same question the search FASTA answered
-when it decided that peptide was novel enough to look for, so it is asked with the same
-relation (:mod:`experiments.plasma.fasta_match`): the verbatim spelling, an unresolved
-region the entry can fill, and a respelling of equal mass -- a substitution, or a
-carbamidomethylated cysteine, which weighs what an extra glycine weighs. Asking a
-narrower relation here would report peptides as unexplained that the FASTA extension had
-already explained, which is a bookkeeping difference between panels rather than a
-finding. A DIA report carries a stripped sequence only, so the unresolved region and the
+when it decided that peptide was novel enough to look for, so the same matching operations
+(:mod:`experiments.plasma.fasta_match`) are applied here: verbatim sequence, an unresolved
+region the entry can fill, an equal-mass substitution, or carbamidomethylated cysteine respelled
+as an extra glycine. Applying stricter matching here would report peptides as unassigned that the
+FASTA extension had already explained, which is a bookkeeping difference between panels rather
+than a finding. A DIA report carries a stripped sequence only, so the unresolved region and the
 modified spelling are recovered by joining the accepted peptides back to the predictions
 the searched FASTA was built from. ``--exact`` keeps the verbatim spelling alone and is
 the control.
@@ -49,16 +48,16 @@ import re
 from collections import defaultdict
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Annotated
 
 import ahocorasick
 import pandas as pd
 import typer
-from fasta_match import MIN_RESOLVED_LENGTH, QuerySet, bag_entries, queries_for
 from loguru import logger
 
-from alphanovo.utils.mass_equivalent import build_variant_index
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.fasta_match import QuerySet, bag_entries, queries_for
+from experiments.plasma.mass_equivalent import build_variant_index
+from experiments.plasma.plasma_config import DONORS, MIN_RESOLVED_RESIDUES
 
 app = typer.Typer(add_completion=False)
 
@@ -93,9 +92,9 @@ class Variant:
     sequence: str
 
 
-def _label_runs(table: pd.DataFrame, q_max: float, run_names: pd.Series) -> pd.DataFrame:
-    """Return accepted rows labelled with the donor and preparation of their run."""
-    accepted = table.loc[table["Q.Value"] <= q_max].copy()
+def _label_runs(table: pd.DataFrame, run_names: pd.Series) -> pd.DataFrame:
+    """Return q-value-filtered rows labelled with the donor and preparation of their run."""
+    accepted = table.copy()
     labels = run_names.loc[accepted.index].str.extract(RUN_PATTERN)
     accepted = accepted.loc[labels["donor"].notna()]
     return pd.DataFrame(
@@ -138,15 +137,15 @@ def read_identifications(search_dir: Path, q_max: float = Q_VALUE_MAX) -> pd.Dat
     columns = ["Stripped.Sequence", "Q.Value"]
     consolidated = search_dir / "report.parquet"
     if consolidated.is_file():
-        table = pd.read_parquet(consolidated, columns=[*columns, "Run"])
-        identifications = _label_runs(table, q_max, table["Run"].astype(str))
+        table = pd.read_parquet(consolidated, columns=[*columns, "Run"], filters=[("Q.Value", "<=", q_max)])
+        identifications = _label_runs(table, table["Run"].astype(str))
     else:
         frames = []
         for parquet in sorted(search_dir.glob("*.raw.parquet")):
             if RUN_PATTERN.search(parquet.name) is None:
                 continue
-            table = pd.read_parquet(parquet, columns=columns)
-            frames.append(_label_runs(table, q_max, pd.Series(parquet.name, index=table.index)))
+            table = pd.read_parquet(parquet, columns=columns, filters=[("Q.Value", "<=", q_max)])
+            frames.append(_label_runs(table, pd.Series(parquet.name, index=table.index)))
         if not frames:
             raise FileNotFoundError(f"no DIA report matching {RUN_PATTERN.pattern} under {search_dir}")
         identifications = pd.concat(frames, ignore_index=True)
@@ -242,16 +241,14 @@ def build_search_index(
     peptides: list[str],
     *,
     modified: dict[str, set[str]],
-    mass_equiv: bool,
 ) -> tuple[ahocorasick.Automaton, dict[str, set[str]]]:
     """Return the automaton to scan databases with and the map from hit to peptides.
 
-    Under exact matching each peptide searches for itself and ``modified`` is left unread, because
-    the control has to answer one question only. Under mass equivalence each peptide also searches
-    for every string one mass-equivalent substitution away, and for the CG and GC spellings of a
-    carbamidomethylated cysteine the prediction it came from carried, since a database entry
-    spelling the same mass differently explains the observation just as well. Both expansions
-    together are the relation the FASTA extension applied; the first alone is narrower than it.
+    Each peptide searches for itself, for every string one mass-equivalent substitution away, and
+    for the CG and GC spellings of a carbamidomethylated cysteine the prediction it came from
+    carried, since a database entry spelling the same mass differently explains the observation
+    just as well. Together those expansions reproduce the FASTA extension's matching, and omitting
+    either would report peptides as unassigned that the extension had already explained.
 
     The returned map carries each hit back to the peptides that generated it. Expansion is on the
     query side, so the databases stay untouched and one automaton serves all three of them.
@@ -262,8 +259,6 @@ def build_search_index(
         Accepted peptides, distinct and I/L-collapsed.
     modified : dict[str, set[str]]
         Peptide to the modified prediction strings carrying a carbamidomethyl site.
-    mass_equiv : bool
-        Expand each peptide rather than search for it alone.
 
     Returns
     -------
@@ -272,11 +267,7 @@ def build_search_index(
     """
     assert peptides, "an index over no peptide would leave every origin empty"
     assert len(set(peptides)) == len(peptides), "peptides must be distinct before they are expanded"
-    index = (
-        build_variant_index(peptides, normalize=normalize_peptide_sequence, modified=modified)
-        if mass_equiv
-        else {peptide: {peptide} for peptide in peptides}
-    )
+    index = build_variant_index(peptides, normalize=normalize_peptide_sequence, modified=modified)
     assert len(index) >= len(peptides), "every peptide searches at least for itself"
     logger.info("searching {} strings for {} peptides", len(index), len(peptides))
     return build_automaton(sorted(index)), index
@@ -287,14 +278,11 @@ def reference_presence(
     automaton: ahocorasick.Automaton,
     hit_index: dict[str, set[str]],
     queries: QuerySet,
-    *,
-    use_bags: bool,
 ) -> set[str]:
     """Return the accepted peptides the canonical reference proteome explains.
 
-    The proteome is read once into a single separator-joined text that both layers scan. ``*`` is
-    not a residue, so neither the automaton nor an anchor-bag pattern can match across a record
-    boundary, and the alternative -- one pass per protein -- buys nothing.
+    The proteome is read once into a separator-joined text used by exact and mass-equivalent
+    matching. The separator is not a residue, so no match crosses a record boundary.
 
     Parameters
     ----------
@@ -306,9 +294,6 @@ def reference_presence(
         Search string to the peptides it explains.
     queries : QuerySet
         Accepted peptides with their bag patterns.
-    use_bags : bool
-        Also ask the anchor-bag layer, which explains a peptide whose unresolved region the
-        reference can fill. Off under exact matching.
 
     Returns
     -------
@@ -319,15 +304,14 @@ def reference_presence(
     assert queries.peptides, "no accepted peptide to look for"
     text = SEPARATOR.join(read_protein_fasta(reference_fasta))
     present = {peptide for _, hit in automaton.iter(text) for peptide in hit_index[hit]}
-    if use_bags:
-        unexplained = queries.restricted_to(queries.peptides - present)
-        present |= set(bag_entries(unexplained, {reference_fasta.name: text}))
+    unassigned = queries.restricted_to(queries.peptides - present)
+    present |= set(bag_entries(unassigned, {reference_fasta.name: text}))
     assert present <= queries.peptides, "the reference cannot explain a peptide that was never queried"
     return present
 
 
 def bag_span_max(queries: QuerySet) -> int:
-    """Return the widest residue span a queried anchor-bag pattern can occupy.
+    """Return the widest residue span an unresolved-region pattern can occupy.
 
     Measured on the pattern string, whose brackets and residue names make it longer than the
     stretch it matches, so the answer errs wide. That is the safe direction: a window cut from it
@@ -352,19 +336,17 @@ def bag_span_max(queries: QuerySet) -> int:
 def variant_windows(variants: list[Variant], span: int) -> dict[str, str]:
     """Return the neighbourhood of each variant residue, keyed by the variant it surrounds.
 
-    The anchor-bag layer reports which entry can spell a peptide, not where in it, so the test the
-    exact layer applies to an offset -- a match is evidence only if it covers the variant residue
-    -- cannot be applied to its answer. Cutting each entry down to the residues within one pattern
-    span of the variant makes that test structural instead: a match covering the variant lies
-    wholly inside the window, so no evidence is lost, while a match elsewhere in the protein is out
-    of reach. What stays reachable is a match inside the window that stops short of the variant
-    residue, and that stretch is reference sequence, which the reference layer claims first.
+    The unresolved-region match reports which entry explains a peptide, not the offset. Cutting
+    each entry to the residues near the variant makes the span requirement structural. A match
+    covering the variant lies inside the window, while a match elsewhere is out of reach. A match
+    inside the window that stops short of the variant is reference sequence, which the exact match
+    claims first.
 
-    Cutting also shrinks what the layer searches from whole proteins to their variant sites, which
-    is what keeps one bag search per donor affordable.
+    Cutting also restricts the search from whole proteins to their variant sites, which keeps one
+    unresolved-region search per donor affordable.
 
     A variant positioned past the end of its own entry, an isoform mismatch upstream, yields no
-    window: no match can cover a residue the entry does not carry. The exact layer drops it too.
+    window: no match can cover a residue the entry does not carry. Exact matching also drops it.
 
     Parameters
     ----------
@@ -398,8 +380,6 @@ def variant_carriers(
     automaton: ahocorasick.Automaton,
     hit_index: dict[str, set[str]],
     queries: QuerySet,
-    *,
-    use_bags: bool,
 ) -> dict[str, set[str]]:
     """Return, per peptide, the donors whose personal proteome explains it.
 
@@ -408,8 +388,8 @@ def variant_carriers(
     reference sequence and would match everyone. The span is measured on the matched
     string, not on the peptide, because a single-to-double substitution shifts length.
 
-    The anchor-bag layer is asked per donor against that donor's own variant windows, so it
-    attributes at the same granularity as the automaton scan and private stays private.
+    The unresolved-region match is asked per donor against that donor's variant windows, so its
+    attribution preserves donor isolation.
 
     Parameters
     ----------
@@ -421,8 +401,6 @@ def variant_carriers(
         Search string to the peptides it explains.
     queries : QuerySet
         The peptides no higher-precedence origin explains, with their bag patterns.
-    use_bags : bool
-        Also ask the anchor-bag layer. Off under exact matching.
 
     Returns
     -------
@@ -431,7 +409,7 @@ def variant_carriers(
     """
     assert hit_index, "the proteomes are scanned for search strings and none were built"
     assert all(proteomes.values()), "a donor listed with no variant protein cannot be searched"
-    span = bag_span_max(queries) if use_bags and queries.bags else 0
+    span = bag_span_max(queries) if queries.bags else 0
     carriers: dict[str, set[str]] = defaultdict(set)
     for donor, variants in proteomes.items():
         for variant in variants:
@@ -454,14 +432,12 @@ def ig_presence_by_donor(
     automaton: ahocorasick.Automaton,
     hit_index: dict[str, set[str]],
     queries: QuerySet,
-    *,
-    use_bags: bool,
 ) -> dict[str, set[str]]:
     """Return, per donor, the accepted peptides their antibody repertoire explains.
 
-    Each repertoire is packed into one separator-joined buffer, so both layers read the same text
-    and the file is decoded once instead of once per layer. The bag layer is asked against one
-    donor's repertoire at a time, so a bag hit is that donor's evidence exactly as an exact hit is.
+    Each repertoire is packed into one separator-joined buffer, so exact and unresolved-region
+    matching read the same text and the file is decoded once. Unresolved-region matching is run
+    one donor at a time, so every hit is evidence from that donor.
 
     Parameters
     ----------
@@ -473,8 +449,6 @@ def ig_presence_by_donor(
         Search string to the peptides it explains.
     queries : QuerySet
         The peptides no higher-precedence origin explains, with their bag patterns.
-    use_bags : bool
-        Also ask the anchor-bag layer. Off under exact matching.
 
     Returns
     -------
@@ -489,9 +463,8 @@ def ig_presence_by_donor(
     for row in manifest.itertuples():
         text = SEPARATOR.join(read_protein_fasta(Path(row.ig_fasta)))
         present = {peptide for _, hit in automaton.iter(text) for peptide in hit_index[hit]}
-        if use_bags:
-            unexplained = queries.restricted_to(queries.peptides - present)
-            present |= set(bag_entries(unexplained, {row.donor: text}))
+        unassigned = queries.restricted_to(queries.peptides - present)
+        present |= set(bag_entries(unassigned, {row.donor: text}))
         presence[row.donor] = present
     return presence
 
@@ -562,6 +535,20 @@ def donor_sample(donor: str) -> str:
     return f"s{int(donor.removeprefix('Ind')):02d}"
 
 
+def load_personal_proteomes(wgs_fasta_dir: Path) -> dict[str, list[Variant]]:
+    """Load the complete expected WGS donor roster or fail before analysis publication."""
+    paths = {donor: wgs_fasta_dir / f"{donor_sample(donor)}_mutated_peptide_sequences.fasta" for donor in DONORS}
+    missing = [str(path) for path in paths.values() if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            f"{wgs_fasta_dir} is missing {len(missing)} personalized proteomes from the "
+            f"{len(DONORS)}-donor WGS roster: {missing}"
+        )
+    proteomes = {donor: read_personal_proteome(path) for donor, path in paths.items()}
+    assert tuple(proteomes) == DONORS, "personal proteomes must retain canonical donor order"
+    return proteomes
+
+
 @app.command("run")
 def run_cmd(  # noqa: PLR0913
     search_dir: Path = typer.Option(..., help="DIA-NN output directory with per-run Parquet."),
@@ -573,51 +560,35 @@ def run_cmd(  # noqa: PLR0913
     ),
     out_dir: Path = typer.Option(..., help="Destination directory."),
     q_max: float = typer.Option(Q_VALUE_MAX, help="Run-level q-value cutoff."),
-    min_score: float = typer.Option(MIN_SCORE, help="Prediction score floor, as the FASTA extension ran it."),
-    mass_equiv: Annotated[  # noqa: FBT002
-        bool,
-        typer.Option(
-            "--mass-equiv/--exact",
-            help="Ask the relation the searched FASTA was built with -- unresolved regions and "
-            "equal-mass respellings as well as the verbatim spelling -- instead of exact identity.",
-        ),
-    ] = False,
+    min_score: float = typer.Option(MIN_SCORE, help="Minimum prediction score used by the FASTA extension."),
 ) -> None:
     """Split accepted identifications into shared and donor-private origins."""
+    proteomes = load_personal_proteomes(wgs_fasta_dir)
     identifications = read_identifications(search_dir, q_max)
     accepted = sorted(set(identifications["peptide"]))
     donors = sorted(set(identifications["donor"]), key=lambda d: int(d.removeprefix("Ind")))
     logger.info("{} accepted peptides across {} donors", len(accepted), len(donors))
-    # The floor is applied once, here, on the accepted set: every table this command writes and
-    # every panel that reads one then describes the same peptides.
+    # Apply the minimum resolved residues once to the observed set. Every output then describes the
+    # same peptide population.
     queries = queries_for(set(accepted), predictions_dir, min_score)
     peptides = sorted(queries.peptides)
     identifications = identifications.loc[identifications["peptide"].isin(queries.peptides)]
     logger.info(
-        "{} peptides resolve at least {} residues; {} are dropped below the floor",
+        "{} observed peptides meet the minimum of {} resolved residues; {} are below it",
         len(peptides),
-        MIN_RESOLVED_LENGTH,
+        MIN_RESOLVED_RESIDUES,
         len(accepted) - len(peptides),
     )
-    automaton, hit_index = build_search_index(peptides, modified=queries.modified, mass_equiv=mass_equiv)
+    automaton, hit_index = build_search_index(peptides, modified=queries.modified)
 
-    canonical = reference_presence(reference_fasta, automaton, hit_index, queries, use_bags=mass_equiv)
+    canonical = reference_presence(reference_fasta, automaton, hit_index, queries)
     logger.info("{} peptides are in the reference proteome", len(canonical))
-
-    proteomes = {}
-    for donor in donors:
-        path = wgs_fasta_dir / f"{donor_sample(donor)}_mutated_peptide_sequences.fasta"
-        if not path.is_file():
-            logger.warning("{}: no personalized proteome at {}; variant origins unavailable", donor, path)
-            continue
-        proteomes[donor] = read_personal_proteome(path)
-    logger.info("personalized proteomes for {}/{} donors", len(proteomes), len(donors))
+    logger.info("personalized proteomes for all {} expected donors", len(proteomes))
     carriers = variant_carriers(
         proteomes,
         automaton,
         hit_index,
         queries.restricted_to(queries.peptides - canonical),
-        use_bags=mass_equiv,
     )
 
     ig_presence = ig_presence_by_donor(
@@ -625,7 +596,6 @@ def run_cmd(  # noqa: PLR0913
         automaton,
         hit_index,
         queries.restricted_to(queries.peptides - canonical - set(carriers)),
-        use_bags=mass_equiv,
     )
 
     origins = assign_origins(peptides, canonical, carriers, ig_presence)
@@ -645,9 +615,9 @@ def run_cmd(  # noqa: PLR0913
         "predictions_dir": str(predictions_dir),
         "q_max": q_max,
         "min_score": min_score,
-        "min_resolved_length": MIN_RESOLVED_LENGTH,
-        "matching": "mass_equivalent" if mass_equiv else "exact",
-        "layers": list(MATCHING_LAYERS) if mass_equiv else [MATCHING_LAYERS[0]],
+        "minimum_resolved_residues": MIN_RESOLVED_RESIDUES,
+        "matching": "mass_equivalent",
+        "layers": list(MATCHING_LAYERS),
         "queried_bag_patterns": len(queries.bags),
         "queried_carbamidomethyl": len(queries.modified),
         "search_strings": len(hit_index),

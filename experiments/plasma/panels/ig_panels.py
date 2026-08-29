@@ -31,7 +31,7 @@ from matplotlib.ticker import FuncFormatter, MultipleLocator
 from scipy.stats import binomtest
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import PANEL_TITLE_PAD_PT, create_figure, pin_panel_axes, set_panel_title
+from experiments.plasma.panels.figure import PANEL_TITLE_PAD_PT, create_figure, pin_panel_axes, set_panel_title
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
@@ -51,8 +51,9 @@ from experiments.plasma.panels.plasma_literature_panels import (
     ORIGIN_STRATA,
     ORIGIN_STRATUM_BY_SOURCE,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS, load_private_ig
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, load_private_ig
 from experiments.plasma.panels.plasma_sample_panels import load_prep_replication
+from experiments.plasma.plasma_config import DONORS, N_DONORS
 
 mpl.use("Agg")
 
@@ -66,7 +67,7 @@ LINE_MEDIUM = plot_settings.linewidths["medium"]
 LINE_LARGE = plot_settings.linewidths["large"]
 
 
-# Explained strata of cohort_division.tsv, in left-to-right bar order. The unexplained
+# Explained strata of cohort_division.tsv, in left-to-right bar order. The unassigned
 # stratum is deliberately absent: this panel divides only what an origin explains.
 EXPLAINED_STRATA: list[tuple[str, list[str], str]] = [
     ("Canonical CDS", ["human canonical (SwissProt reference)"], CANONICAL_COLOR),
@@ -633,31 +634,7 @@ def draw_donor_spread(ax: Axes, spread: pd.Series) -> None:
     colors = [IG_PRIVATE_COLOR if n == 1 else IG_PUBLIC_COLOR for n in spread.index]
     ax.bar(spread.index, counts, width=0.78, color=colors, linewidth=0)
 
-    private, public = int(counts[0]), int(counts[1:].sum())
     top = int(counts.max())
-    ax.annotate(
-        f"private\n{private:,}",
-        xy=(1.42, private * 0.98),
-        xytext=(2.5, top * 0.99),
-        ha="left",
-        va="top",
-        fontsize=FONT_SMALL,
-        color=IG_PRIVATE_COLOR,
-        fontweight="bold",
-        linespacing=1.4,
-        arrowprops={"arrowstyle": "-", "color": IG_PRIVATE_COLOR, "lw": LINE_MEDIUM, "shrinkA": 1, "shrinkB": 1},
-    )
-    ax.annotate(
-        f"public {public:,}\nall {N_DONORS}: {int(counts[-1]):,}",
-        xy=(N_DONORS - 0.5, counts[-1] * 0.96),
-        xytext=(16.4, top * 0.99),
-        ha="right",
-        va="top",
-        fontsize=FONT_SMALL,
-        color=IG_PUBLIC_COLOR,
-        linespacing=1.4,
-        arrowprops={"arrowstyle": "-", "color": IG_PUBLIC_COLOR, "lw": LINE_MEDIUM, "shrinkA": 1, "shrinkB": 1},
-    )
 
     ax.set_xlim(0.4, N_DONORS + 0.6)
     ax.set_ylim(0, top * 1.06)

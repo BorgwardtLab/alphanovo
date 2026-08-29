@@ -21,15 +21,15 @@ from matplotlib.patches import Rectangle
 from matplotlib.ticker import FuncFormatter, MaxNLocator, PercentFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import (
+from alphanovo.utils.figures.figure import stylize
+from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.plasma.panels.figure import (
     PANEL_TITLE_PAD_PT,
     create_figure,
     create_legend_figure,
     draw_legend,
     set_panel_title,
-    stylize,
 )
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     ALPHANOVO_COLOR,
@@ -41,7 +41,8 @@ from experiments.plasma.panels.panel_style import (
     TEXT_COLOR,
     TITLE_SIZE,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
+from experiments.plasma.plasma_config import DONORS, MIN_RESOLVED_RESIDUES, N_DONORS
 
 mpl.use("Agg")
 
@@ -54,8 +55,8 @@ NOVEL_FASTA_ENTRIES_FIELD = "Novel FASTA entries"
 CONFIRMED_ALPHANOVO_PEPTIDES_FIELD = "Confirmed AlphaNovo peptides"
 DONOR_TICK_LABELS = tuple(donor.removeprefix("Ind") for donor in DONORS)
 PREP_REPLICATION_TITLE = "Within-donor preparation replication"
-# Two lines: the single-line form measured 141.5 pt against this cell's 129.7 pt canvas.
-SEARCH_YIELD_TITLE = "Search-confirmed\nplasma peptides"
+# Short enough to stay on one line in the quarter-width Figure 4 column.
+SEARCH_YIELD_TITLE = "Search yield"
 
 
 FONT_SMALL = plot_settings.font_sizes["small"]
@@ -112,6 +113,7 @@ def _sample_peptide_sets(data_root: Path) -> dict[tuple[str, str], frozenset[str
 
     peptides = report["Stripped.Sequence"].astype(str).map(normalize_peptide_sequence)
     identified = pd.DataFrame({"sample": sample_keys, "peptide": peptides})
+    identified = identified[identified["peptide"].str.len() >= MIN_RESOLVED_RESIDUES]
     sample_sets = _group_sample_peptides(identified, report_path)
     expected = {(donor, prep) for donor in DONORS for prep in PREPARATIONS}
     if set(sample_sets) != expected or any(not peptides for peptides in sample_sets.values()):
@@ -192,17 +194,13 @@ def _draw_prep_distance_matrix(matrix: pd.DataFrame) -> Figure:
     if matrix.shape != (N_SAMPLES, N_SAMPLES):
         raise ValueError(f"distance matrix has shape {matrix.shape}; expected {(N_SAMPLES, N_SAMPLES)}")
     within_donor, between_donor = _distance_groups(matrix)
-    # Every observed distance in this cohort falls in roughly [0.25, 0.70]; a fixed 0-1
-    # scale would spend most of its contrast on values that never occur and flatten the
-    # one comparison this panel exists to show. Stretching to the observed range is what
-    # makes the paired-preparation cells visibly lighter than the rest of their row.
+    # Stretch the colour scale to the observed range. A fixed full-range scale would spend most of
+    # its contrast on absent values and flatten the paired-preparation comparison.
     vmin = float(min(within_donor.min(), between_donor.min()))
     vmax = float(max(within_donor.max(), between_donor.max()))
     gap_boundary = (float(within_donor.max()) + float(between_donor.min())) / 2
-    # 0.25 preset (45.7 mm square): this panel is a main-figure cell now, replacing the
-    # private-IG owner heatmap in plasma_composite's row 2, so it has to tile at that cell's
-    # width. 36 samples in 45.7 mm is 1.27 mm per cell -- the paired-preparation pattern is
-    # what has to read at this size, not an individual sample lookup.
+    # This panel replaces the private-IG owner heatmap and must tile at the same composite width.
+    # The paired-preparation pattern, not an individual sample lookup, is the readable signal.
     fig, axm = create_figure(figsize=("0.25", "0.25"))
     ax = axm.next()
     image = ax.imshow(matrix.to_numpy(), cmap="Blues", interpolation="nearest", aspect="equal", vmin=vmin, vmax=vmax)
@@ -228,11 +226,8 @@ def _draw_prep_distance_matrix(matrix: pd.DataFrame) -> Figure:
                 )
             )
 
-    # No per-sample tick labels: 36 samples across a 45.7 mm cell is 1.27 mm each, far under
-    # what the 5-7 pt band can label. The white minor grid still separates each donor's
-    # Neat/SPEC pair, so the block structure and the pink paired cells read without naming
-    # individual samples; the per-donor replication detail lives in this command's log line
-    # and in the narrative's panel note.
+    # Omit per-sample tick labels because the cells cannot carry them at this width. The minor grid
+    # still separates each donor's Neat/SPEC pair, so the block structure remains visible.
     ax.set_xticks([])
     ax.set_yticks([])
     separators = np.arange(1.5, N_SAMPLES - 0.5, 2)
@@ -404,9 +399,13 @@ def _accepted_search_hits(path: Path) -> pd.DataFrame:
 
     hits = pd.read_parquet(path, columns=list(required))
     hits = hits[hits[q_value_column] <= Q_VALUE_MAX].copy()
-    if hits.empty:
-        raise ValueError(f"DIA-NN report has no rows accepted at {Q_VALUE_MAX:.0%} FDR: {path}")
     hits["peptide"] = hits["Stripped.Sequence"].astype(str).map(normalize_peptide_sequence)
+    hits = hits[hits["peptide"].str.len() >= MIN_RESOLVED_RESIDUES]
+    if hits.empty:
+        raise ValueError(
+            f"DIA-NN report has no peptide of at least {MIN_RESOLVED_RESIDUES} residues "
+            f"accepted at {Q_VALUE_MAX:.0%} FDR: {path}"
+        )
     hits["is_alphanovo_only"] = _alphanovo_only(hits["Protein.Ids"])
     return hits[["peptide", "is_alphanovo_only"]]
 
@@ -516,18 +515,6 @@ def _draw_search_yield_bar(ax: Axes, x: float, canonical: int, alphanovo: int) -
         ax.bar(x, alphanovo, bottom=canonical, width=0.52, color=ALPHANOVO_COLOR)
 
 
-def _label_search_yield_total(ax: Axes, x: float, total: int, y_max: float) -> None:
-    ax.text(
-        x,
-        total + 0.015 * y_max,
-        _compact_count(total),
-        ha="center",
-        va="bottom",
-        fontsize=FONT_MEDIUM,
-        color=TEXT_COLOR,
-    )
-
-
 def draw_search_yield(ax: Axes, counts: SearchYieldCounts) -> None:
     """Draw search yield; blue requires AlphaNovo-only groups, unlike FASTA conversion.
 
@@ -559,44 +546,22 @@ def draw_search_yield(ax: Axes, counts: SearchYieldCounts) -> None:
     ):
         for x, (canonical, alphanovo) in zip(positions, values, strict=True):
             _draw_search_yield_bar(axis, x, canonical, alphanovo)
-            _label_search_yield_total(axis, x, canonical + alphanovo, y_max)
         axis.set_ylim(0, y_max)
         axis.yaxis.set_major_locator(MaxNLocator(nbins=3, integer=True))
         axis.yaxis.set_major_formatter(FuncFormatter(_compact_count))
-
-    # Four tick labels across a 45.75 mm cell: the bar centres are 0.8 apart, which "No AN" and
-    # "With AN" overrun at 6 pt -- they rendered overlapping. The sign carries the same contrast
-    # and the axis is named by the group labels below it.
     ax.set_xticks(
         (*identification_positions, *peptide_positions),
-        ("\u2212AN", "+AN", "\u2212AN", "+AN"),
+        ("Ref.", "Extended", "Ref.", "Extended"),
+        rotation=45,
+        ha="right",
+        fontsize=FONT_SMALL,
     )
     ax.set_xlim(-0.38, 3.18)
     peptide_axis.set_xlim(ax.get_xlim())
     ax.set_ylabel("Precursor-run IDs")
     peptide_axis.set_ylabel("Unique peptides")
-    # An axes-level title so the composite reserves and moves it with this cell; the standalone
-    # command re-places it at the figure-wide inset afterwards.
     ax.set_title(SEARCH_YIELD_TITLE, loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=TITLE_SIZE)
-    # The conversion range and the colour key both used to sit inside the axes. At 45.75 mm they
-    # overlap the bars, and neither is lost by moving out: the conversion numbers are in this
-    # command's log line and in the panel's narrative note, and the key is emitted as its own
-    # legend panel, which is where AGENTS.md puts a legend for a figure family anyway.
-    #
-    # The two group names stay inside the axes, in the headroom above the bars. Below the tick
-    # labels they are free text that no band reserves -- `pin_panel_axes` measures the axis, not
-    # loose artists -- so on a composite page they escaped this panel's cell and landed on the one
-    # beneath it.
-    for x, label in ((0.4, "Spectra"), (2.4, "Sequences")):
-        ax.text(
-            x,
-            0.97,
-            label,
-            transform=ax.get_xaxis_transform(),
-            ha="center",
-            va="top",
-            fontsize=FONT_MEDIUM,
-        )
+
     ax.grid(axis="y", color=GRID_COLOR)
     ax.set_axisbelow(True)
     stylize(ax)
@@ -643,21 +608,16 @@ def search_yield(
         Destination directory.
     """
     counts = load_search_yield(data_root)
-    # 0.25 x 0.33 (45.75 x 60.4 mm): the composite's left column of the hinge block, whose height is
-    # set by the origin donut beside it. Held at a quarter cell this panel left 22 mm of white under
-    # its colour key that nothing else in that column could absorb; the extra depth goes to the bars
-    # rather than to the margins, because the panel carries twin axes and both margins are already
-    # paying for tick labels and a rotated axis label. The key and the conversion note are what give
-    # here, not the bars.
+    # This panel occupies the left column of the composite's middle block. Its height matches the
+    # origin donut beside it. The extra depth belongs to the bars because the margins already hold
+    # twin axes, tick labels, and a rotated axis label.
     fig, axm = create_figure(figsize=("0.25", "0.33"))
     ax = axm.next()
     draw_search_yield(ax, counts)
     set_panel_title(fig, ax, SEARCH_YIELD_TITLE, fontsize=TITLE_SIZE)
     save_panel(fig, out_dir, "plasma_search_yield")
-    # The colour key lives in its own file: the panel is a 45.75 mm quarter cell and an inline
-    # legend overlaps its bars there. One shared key per figure family, placed during assembly.
-    # create_legend_figure crops its canvas to the key's ink, which a plain create_figure cell
-    # cannot do, so this panel is built from the handles rather than through the draw function.
+    # The colour key lives in its own file because an inline legend overlaps the quarter-width
+    # panel. Build it from the handles so its canvas can crop to the key's ink.
     save_panel(
         create_legend_figure(_search_yield_legend_handles(), ncols=1),
         out_dir,

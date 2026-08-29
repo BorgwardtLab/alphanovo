@@ -23,11 +23,11 @@ def test_percentage_pie_calls_out_every_positive_wedge_in_separate_lanes() -> No
         draw_percentage_pie(axis, segments, "peptides")
         callouts = [text for text in axis.texts if isinstance(text, Annotation)]
         assert {callout.get_text() for callout in callouts} == {
-            "Large\n99,970 · 100.0%",
-            "Rare A\n10 · 0.01%",
-            "Rare B\n9 · 0.009%",
-            "Rare C\n6 · 0.006%",
-            "Rare D\n5 · 0.005%",
+            "Large\n100.0%",
+            "Rare A\n0.01%",
+            "Rare B\n0.009%",
+            "Rare C\n0.006%",
+            "Rare D\n0.005%",
         }
         assert all(callout.arrow_patch is not None for callout in callouts)
         assert len(axis.patches) == len(callouts)

@@ -10,7 +10,7 @@ test
 cache
 multirun/
 .submitit/
-.snakemake/
+.pixi/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
@@ -430,8 +430,3 @@ pyrightconfig.json
 # Ignore only PDF and PNG files in the figures folder
 figures/*.pdf
 figures/*.png
-
-### Nested repositories ###
-# The manuscript is its own git repository, with its own history. Committing it here would either
-# swallow that history or leave a gitlink nothing in this repo knows how to update.
-paper/

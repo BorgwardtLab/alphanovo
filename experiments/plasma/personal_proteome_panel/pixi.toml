@@ -1,0 +1,9 @@
+[workspace]
+name = "personal-proteome-vep"
+description = "Pinned VEP and Perl environment for the personal proteome MAF stage."
+channels = ["bioconda", "conda-forge"]
+platforms = ["linux-64"]
+
+[dependencies]
+ensembl-vep = "==96.3"
+perl = "==5.26.2"

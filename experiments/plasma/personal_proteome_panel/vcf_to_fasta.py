@@ -23,16 +23,20 @@ otherwise unchanged from the lab script.
 Requires internet (NCBI Entrez) -> run on a login node.
 """
 
-import argparse
 import os
 import re
 import time
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import typer
 from Bio import Entrez, SeqIO
 from Bio.Seq import Seq
 from Bio.SeqRecord import SeqRecord
+from loguru import logger
+
+app = typer.Typer(add_completion=False)
 
 # Consequence terms that cannot be turned into a coding change (verbatim from
 # the lab script). Everything NOT matching these is kept: missense, frameshift,
@@ -96,60 +100,84 @@ def max_population_af(df: pd.DataFrame) -> tuple[np.ndarray, list[str]]:
     return out, present
 
 
-def create_mutation(gene: Seq | str, mutation: str) -> tuple[Seq, int]:  # noqa: C901, PLR0912
-    """Apply an HGVS_C nucleotide change to a coding sequence.
+def _coding_change(mutation: str) -> str:
+    """Return the coding-DNA portion of an HGVS expression."""
+    change = mutation.rsplit(":", 1)[-1]
+    if not change.startswith("c."):
+        raise ValueError(f"unsupported HGVS coding change: {mutation}")
+    return change
 
-    Algorithmically identical to the lab script (same 1-based indexing, same
-    del/ins/dup/inv branch order); implemented on ``str`` for Biopython-version
-    robustness. Returns ``(Seq, position)``.
-    """
-    g = str(gene)
 
-    if ">" in mutation:  # simple substitution, e.g. c.123A>G
-        match = re.search(r"c.(\d+)([A-Z])>([A-Z])", mutation)
-        pos = int(match.group(1))
-        ref = match.group(2)
-        alt = match.group(3)
-        if g[pos - 1] == ref:
-            g = g[: pos - 1] + alt + g[pos:]
-        return Seq(g), pos
+def _reference_span(sequence: str, start: int, stop: int, mutation: str) -> str:
+    """Return and validate a one-based inclusive HGVS reference span."""
+    if start < 1 or stop < start:
+        raise ValueError(f"invalid HGVS coordinates in {mutation}")
+    if stop > len(sequence):
+        raise ValueError(f"HGVS coordinates exceed {len(sequence)} nt in {mutation}")
+    return sequence[start - 1 : stop]
 
-    del_seq = ins_seq = dup_seq = inv_seq = None
 
-    if "_" in mutation:  # spans multiple positions
-        match = re.search(r"c.(\d+)_(\d+)", mutation)
-        start, stop = int(match.group(1)), int(match.group(2))
-    else:  # single position
-        match = re.search(r"c.(\d+)", mutation)
-        start = stop = int(match.group(1))
+def _validate_reference(actual: str, stated: str, mutation: str) -> None:
+    """Reject an HGVS expression whose stated reference disagrees with the transcript."""
+    if stated and actual != stated:
+        raise ValueError(f"HGVS/reference mismatch in {mutation}: expected {stated}, found {actual}")
 
-    new_sequence = g[:start]
 
-    if "del" in mutation:
-        m = re.search(r"del([A-Z]+)", mutation)
-        del_seq = m.group(1) if m else ""
-    if "ins" in mutation:
-        m = re.search(r"ins([A-Z]+)", mutation)
-        ins_seq = m.group(1) if m else ""
-    if "dup" in mutation:
-        m = re.search(r"dup([A-Z]+)", mutation)
-        dup_seq = m.group(1) if m else g[start - 1 : stop]
-    if "inv" in mutation:
-        m = re.search(r"inv([A-Z]+)", mutation)
-        inv_seq = m.group(1) if m else ""
+def create_mutation(gene: Seq | str, mutation: str) -> tuple[Seq, int]:
+    """Apply one supported HGVS coding-DNA change and return its one-based start."""
+    sequence = str(gene).upper()
+    change = _coding_change(mutation)
 
-    if del_seq is not None and ins_seq is not None:
-        new_sequence = new_sequence[: start - 1] + ins_seq + g[stop:]
-    elif del_seq is not None:
-        new_sequence = new_sequence[: start - 1] + g[stop:]
-    elif ins_seq is not None:
-        new_sequence = new_sequence + ins_seq + g[start:]
-    elif dup_seq is not None:
-        new_sequence = new_sequence[: start - 1] + dup_seq + g[start - 1 :]
-    elif inv_seq is not None:
-        new_sequence = new_sequence[: start - 1] + inv_seq + g[start - 1 :]
+    substitution = re.fullmatch(r"c\.(\d+)([ACGT])>([ACGT])", change)
+    if substitution:
+        position = int(substitution.group(1))
+        reference = _reference_span(sequence, position, position, mutation)
+        _validate_reference(reference, substitution.group(2), mutation)
+        return Seq(sequence[: position - 1] + substitution.group(3) + sequence[position:]), position
 
-    return Seq(new_sequence), start
+    match = re.fullmatch(r"c\.(\d+)(?:_(\d+))?del([ACGT]*)ins([ACGT]+)", change)
+    if match:
+        start = int(match.group(1))
+        stop = int(match.group(2) or start)
+        reference = _reference_span(sequence, start, stop, mutation)
+        _validate_reference(reference, match.group(3), mutation)
+        return Seq(sequence[: start - 1] + match.group(4) + sequence[stop:]), start
+
+    match = re.fullmatch(r"c\.(\d+)(?:_(\d+))?del([ACGT]*)", change)
+    if match:
+        start = int(match.group(1))
+        stop = int(match.group(2) or start)
+        reference = _reference_span(sequence, start, stop, mutation)
+        _validate_reference(reference, match.group(3), mutation)
+        return Seq(sequence[: start - 1] + sequence[stop:]), start
+
+    match = re.fullmatch(r"c\.(\d+)_(\d+)ins([ACGT]+)", change)
+    if match:
+        start = int(match.group(1))
+        stop = int(match.group(2))
+        _reference_span(sequence, start, stop, mutation)
+        if stop != start + 1:
+            raise ValueError(f"HGVS insertion coordinates are not adjacent in {mutation}")
+        return Seq(sequence[:start] + match.group(3) + sequence[start:]), start
+
+    match = re.fullmatch(r"c\.(\d+)(?:_(\d+))?dup([ACGT]*)", change)
+    if match:
+        start = int(match.group(1))
+        stop = int(match.group(2) or start)
+        reference = _reference_span(sequence, start, stop, mutation)
+        _validate_reference(reference, match.group(3), mutation)
+        return Seq(sequence[:stop] + reference + sequence[stop:]), start
+
+    match = re.fullmatch(r"c\.(\d+)(?:_(\d+))?inv([ACGT]*)", change)
+    if match:
+        start = int(match.group(1))
+        stop = int(match.group(2) or start)
+        reference = _reference_span(sequence, start, stop, mutation)
+        _validate_reference(reference, match.group(3), mutation)
+        inverse = str(Seq(reference).reverse_complement())
+        return Seq(sequence[: start - 1] + inverse + sequence[stop:]), start
+
+    raise ValueError(f"unsupported HGVS coding change: {mutation}")
 
 
 def load_maf(path: str) -> pd.DataFrame:
@@ -246,14 +274,14 @@ def fetch_records(
 
     for start in range(0, len(todo), batch_size):
         batch = todo[start : start + batch_size]
-        print(f"  fetching {start + 1}-{start + len(batch)} of {len(todo)} new transcripts", flush=True)
+        logger.info("fetching {}-{} of {} new transcripts", start + 1, start + len(batch), len(todo))
         try:
             stream = Entrez.efetch(db="nucleotide", id=",".join(batch), rettype="gb", retmode="text")
             for rec in SeqIO.parse(stream, "gb"):
                 SeqIO.write(rec, os.path.join(rec_dir, rec.id + ".gb"), "gb")
             stream.close()
-        except Exception as e:  # noqa: BLE001 - log and continue, ids recorded as attempted
-            print(f"  fetch error on batch starting {batch[0]}: {e}", flush=True)
+        except (OSError, RuntimeError, ValueError) as error:
+            logger.exception("fetch error on batch starting {}: {}", batch[0], error)
             time.sleep(3)
         with open(attempted_path, "a") as fh:
             fh.write("\n".join(batch) + "\n")
@@ -278,10 +306,12 @@ def prepare_variant_table(maf_path: str, max_pop_af: float | None) -> pd.DataFra
         n0 = len(vcf)
         maxaf, used = max_population_af(vcf)
         vcf = vcf[maxaf <= max_pop_af]
-        print(
-            f"germline filter: kept {len(vcf)}/{n0} variants with pop AF <= {max_pop_af} "
-            f"(using {len(used)} AF columns)\n",
-            flush=True,
+        logger.info(
+            "germline filter: kept {}/{} variants with population AF <= {} (using {} AF columns)",
+            len(vcf),
+            n0,
+            max_pop_af,
+            len(used),
         )
 
     pattern = "|".join(PATTERNS_TO_FILTER)
@@ -340,7 +370,7 @@ def build_mutated_records(
             elif feature.type == "gene":
                 gene_seq = feature.extract(record).seq
         if coding_start is None or gene_seq is None:
-            print(f"  no CDS/gene feature for {gene_id} ({record.id}), skipping", flush=True)
+            logger.warning("no CDS/gene feature for {} ({}), skipping", gene_id, record.id)
             continue
         gene_seq = gene_seq[coding_start:]
         gene_seq = gene_seq[: len(gene_seq) // 3 * 3]
@@ -349,7 +379,7 @@ def build_mutated_records(
         protein_id = current["Swissprot ID"].iloc[0] or current["Trembl ID"].iloc[0]
         header = pick_header(protein_id, gene_name, by_acc, sp_by_gene, tr_by_gene)
         if header is None:
-            print(f"  {gene_name} could not be matched to a UniProt header, skipping", flush=True)
+            logger.warning("{} could not be matched to a UniProt header, skipping", gene_name)
             continue
 
         # Parse the chosen UniProt header; drop the leading '>' so SeqIO writes a single '>'.
@@ -364,56 +394,48 @@ def build_mutated_records(
             current["Mut Type"].iloc[0],
             strict=False,
         ):
-            try:
-                mutated_sequence, _pos = create_mutation(gene_seq, mut_g)
-                custom_id = f"{name_parts[0]}|{name_parts[1]}_{mut_ps}|{name_parts[2]}"
-                custom_description = f"{desc_parts[0]}{mut_p} OS={desc_parts[1]}"
-                fasta_records.append(
-                    SeqRecord(
-                        Seq(str(mutated_sequence.translate(to_stop=True))),
-                        id=custom_id,
-                        description=custom_description,
-                    )
+            mutated_sequence, _position = create_mutation(gene_seq, mut_g)
+            custom_id = f"{name_parts[0]}|{name_parts[1]}_{mut_ps}|{name_parts[2]}"
+            custom_description = f"{desc_parts[0]}{mut_p} OS={desc_parts[1]}"
+            fasta_records.append(
+                SeqRecord(
+                    Seq(str(mutated_sequence.translate(to_stop=True))),
+                    id=custom_id,
+                    description=custom_description,
                 )
-            except Exception as e:  # noqa: BLE001 - mirror lab script: log + skip bad variant
-                print(f"  exception on {gene_name} {mut_g}: {e}", flush=True)
+            )
     return fasta_records
 
 
-def main() -> None:
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("-i", "--inputFile", required=True, help="vcf2maf VEP MAF")
-    ap.add_argument("-o", "--outputFile", default="mutated_peptide_sequences.fasta", help="output FASTA")
-    ap.add_argument(
-        "--headers",
-        default="/fs/pool/pool-mann-projects/MaxZ/MoCaSeq/data/fasta_headers.txt",
-        help="UniProt fasta header list used by the lab pipeline",
-    )
-    ap.add_argument("--cache-dir", required=True, help="GenBank cache dir (shared across samples)")
-    ap.add_argument("--email", default="philip.hartout@protonmail.com", help="NCBI Entrez email")
-    ap.add_argument("--api-key", default=os.environ.get("NCBI_API_KEY"), help="NCBI Entrez API key (optional)")
-    ap.add_argument(
-        "--max-pop-af",
-        type=float,
-        default=None,
-        help="tumor-only germline filter: drop variants with population AF above this "
-        "(e.g. 0.001). Off by default (keep all variants).",
-    )
-    args = ap.parse_args()
-
-    vcf = prepare_variant_table(args.inputFile, args.max_pop_af)
+@app.command()
+def main(  # noqa: PLR0913
+    input_file: Path = typer.Option(..., help="vcf2maf VEP MAF."),
+    output_file: Path = typer.Option(Path("mutated_peptide_sequences.fasta"), help="Output FASTA."),
+    headers: Path = typer.Option(
+        Path("/fs/pool/pool-mann-projects/MaxZ/MoCaSeq/data/fasta_headers.txt"),
+        help="UniProt FASTA header list used by the lab pipeline.",
+    ),
+    cache_dir: Path = typer.Option(..., help="GenBank cache directory shared across samples."),
+    email: str = typer.Option("philip.hartout@protonmail.com", help="NCBI Entrez email."),
+    api_key: str | None = typer.Option(os.environ.get("NCBI_API_KEY"), help="Optional NCBI Entrez API key."),
+    max_pop_af: float | None = typer.Option(
+        None,
+        help="Drop variants with population allele frequency above this threshold.",
+    ),
+) -> None:
+    """Build a mutated-protein FASTA from a vcf2maf VEP MAF."""
+    vcf = prepare_variant_table(str(input_file), max_pop_af)
     gene_ids = vcf["Gene ID"].to_list()
-    print(f"\n{len(gene_ids)} relevant entries found in {os.path.basename(args.inputFile)}.\n", flush=True)
+    logger.info("{} relevant entries found in {}", len(gene_ids), input_file.name)
 
-    records = fetch_records(gene_ids, args.cache_dir, args.email, args.api_key)
-    print(f"\n{len(records)}/{len(set(gene_ids))} transcripts available from cache/NCBI.\n", flush=True)
+    records = fetch_records(gene_ids, str(cache_dir), email, api_key)
+    logger.info("{}/{} transcripts available from cache/NCBI", len(records), len(set(gene_ids)))
 
-    by_acc, sp_by_gene, tr_by_gene = index_fasta_headers(args.headers)
+    by_acc, sp_by_gene, tr_by_gene = index_fasta_headers(str(headers))
     fasta_records = build_mutated_records(records, vcf, by_acc, sp_by_gene, tr_by_gene)
-
-    SeqIO.write(fasta_records, args.outputFile, "fasta")
-    print(f"\nWrote {len(fasta_records)} mutated sequences to {args.outputFile}\n", flush=True)
+    SeqIO.write(fasta_records, output_file, "fasta")
+    logger.info("wrote {} mutated sequences to {}", len(fasta_records), output_file)
 
 
 if __name__ == "__main__":
-    main()
+    app()

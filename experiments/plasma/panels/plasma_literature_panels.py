@@ -19,7 +19,8 @@ from matplotlib.figure import Figure
 from matplotlib.ticker import PercentFormatter
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, set_panel_title, stylize
+from alphanovo.utils.figures.figure import stylize
+from experiments.plasma.panels.figure import create_figure, set_panel_title
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
@@ -37,8 +38,9 @@ from experiments.plasma.panels.panel_style import (
     X_LABEL_SIZE,
     Y_LABEL_SIZE,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
 from experiments.plasma.panels.plasma_sample_panels import PREPARATIONS, _sample_peptide_sets
+from experiments.plasma.plasma_config import DONORS, N_DONORS
 
 mpl.use("Agg")
 

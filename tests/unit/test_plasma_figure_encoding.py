@@ -6,13 +6,15 @@ split at print size, and that a colour key is placed without consuming a panel l
 """
 
 from itertools import combinations
+from pathlib import Path
 
 import numpy as np
 import pytest
+from matplotlib import pyplot as plt
 from matplotlib.colors import to_rgb
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.plasma.panels import panel_style
+from experiments.plasma.panels import figure4, panel_style
 from experiments.plasma.panels.panel_style import (
     ALPHANOVO_COLOR,
     BCR_FRAMEWORK_COLOR,
@@ -23,14 +25,16 @@ from experiments.plasma.panels.panel_style import (
     GRID_COLOR,
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
-    UNEXPLAINED_COLOR,
+    UNASSIGNED_COLOR,
 )
 from experiments.plasma.panels.plasma_composite import (
     BLOCKS,
     LEGEND_STEMS,
     PANEL_LETTERS,
+    Placement,
     _millimetres_to_pixels,
     compose,
+    lettered_figure,
 )
 
 # Every distinct meaning the composite encodes with colour, and the constant carrying it. Written
@@ -39,15 +43,15 @@ COMPOSITE_ENCODINGS: dict[str, str] = {
     "AlphaNovo-only": ALPHANOVO_COLOR,
     "reference-compatible": DARK_TRUNK_COLOR,
     "coding sequence": CANONICAL_COLOR,
-    "unassigned by the search": UNEXPLAINED_COLOR,
+    "unassigned by the search": UNASSIGNED_COLOR,
     "IG public": IG_PUBLIC_COLOR,
     "IG private": IG_PRIVATE_COLOR,
     "IGH": BCR_LOCUS_COLORS["IGH"],
     "IGK": BCR_LOCUS_COLORS["IGK"],
     "IGL": BCR_LOCUS_COLORS["IGL"],
-    # One meaning, two places: the pseudo-reversed pool's bars in the distance ladder and the
-    # invented residues in the misread family. Both are what the evidence does not support, which is
-    # why they may share a hue; see the constant's own comment.
+    # One meaning, two places: the pseudo-reversed pool's bars in the substitution-distance plot
+    # and the invented residues in the misread family. Both are what the evidence does not support,
+    # which is why they may share a hue; see the constant's own comment.
     "unsupported by the evidence": CHANCE_COLOR,
 }
 
@@ -119,19 +123,19 @@ def _chroma(colour: str) -> float:
 def test_every_pair_of_composite_meanings_is_separable_by_eye() -> None:
     """Distinct hex is not enough: two fills a few dE apart are one colour on paper.
 
-    A pair is held to the chromatic floor as soon as either side is a hue, because that is the pair
-    a reader has to tell apart without a lightness cue. Only a neutral-against-neutral pair may sit
-    at the ramp floor.
+    A pair must meet the chromatic minimum as soon as either side is a hue, because that is the pair
+    a reader has to distinguish without a lightness cue. Only a neutral-against-neutral pair may
+    use the lower neutral minimum.
     """
     too_close = []
     for first, second in combinations(sorted(COMPOSITE_ENCODINGS), 2):
         one, two = COMPOSITE_ENCODINGS[first], COMPOSITE_ENCODINGS[second]
         hues = (_chroma(one) >= CHROMATIC_MIN_C) + (_chroma(two) >= CHROMATIC_MIN_C)
-        floor = (NEUTRAL_SEPARATION_MIN_DE, MIXED_SEPARATION_MIN_DE, CHROMATIC_SEPARATION_MIN_DE)[hues]
+        minimum = (NEUTRAL_SEPARATION_MIN_DE, MIXED_SEPARATION_MIN_DE, CHROMATIC_SEPARATION_MIN_DE)[hues]
         gap = _delta_e(one, two)
-        if gap < floor:
-            too_close.append((first, second, round(gap, 1), floor))
-    assert not too_close, f"pairs under their floor (meaning, meaning, dE, floor): {too_close}"
+        if gap < minimum:
+            too_close.append((first, second, round(gap, 1), minimum))
+    assert not too_close, f"pairs below their minimum (meaning, meaning, dE, minimum): {too_close}"
 
 
 def test_chrome_never_reads_as_a_data_colour() -> None:
@@ -165,7 +169,7 @@ def test_blue_is_reserved_for_alphanovo() -> None:
 
 
 # The three loci stack inside one bar, where two fills touch along an edge rather than sitting in
-# separate panels, so they are held to a higher floor than the figure-wide one.
+# separate panels, so they use a higher minimum than figure-wide comparisons.
 STACKED_SEPARATION_MIN_DE = 40.0
 
 
@@ -205,7 +209,7 @@ def test_legend_strip_hangs_off_the_left_edge_of_the_block_above() -> None:
 
 
 def test_a_column_stacks_its_panels_and_letters_them_downward() -> None:
-    """The hinge block is three columns, so the reading order has to run down one before the next."""
+    """The three-column block reads down one column before advancing to the next."""
     # Tiling the page exactly leaves no gutter, so this test sees stacking and nothing else. The
     # double column is an odd pixel count, hence the asymmetric split.
     page = _millimetres_to_pixels(plot_settings.preset_sizes["double"])
@@ -218,6 +222,52 @@ def test_a_column_stacks_its_panels_and_letters_them_downward() -> None:
     assert by_stem["side"].x == short.shape[1]
     assert by_stem["side"].y == by_stem["top"].y
     assert [by_stem[stem].letter for stem in ("top", "bottom", "side")] == ["a", "b", "c"]
+
+
+def test_vector_cells_follow_the_raster_block_order(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(figure4.plasma_sample_panels, "load_search_yield", lambda _path: object())
+    monkeypatch.setattr(figure4.plasma_origin_donut, "load_grouped_origins", lambda _path: (object(), 1))
+    monkeypatch.setattr(figure4.ig_panels, "load_ig_donor_spread", lambda _path: object())
+    monkeypatch.setattr(figure4.ig_panels, "load_ig_by_donor", lambda _path: object())
+    monkeypatch.setattr(figure4.plasma_bcr_panels, "_load_imgt_coverage", lambda _results, _fasta: object())
+
+    blocks = figure4.blocks_for(Path("data"), Path("results"), Path("fasta"))
+    stems = tuple(tuple(tuple(cell.stem for cell in column) for column in block) for block in blocks)
+
+    assert stems == BLOCKS
+
+
+def test_figure4_top_columns_have_equal_height_and_balanced_outer_widths(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(figure4.plasma_sample_panels, "load_search_yield", lambda _path: object())
+    monkeypatch.setattr(figure4.plasma_origin_donut, "load_grouped_origins", lambda _path: (object(), 1))
+    monkeypatch.setattr(figure4.ig_panels, "load_ig_donor_spread", lambda _path: object())
+    monkeypatch.setattr(figure4.ig_panels, "load_ig_by_donor", lambda _path: object())
+    monkeypatch.setattr(figure4.plasma_bcr_panels, "_load_imgt_coverage", lambda _results, _fasta: object())
+
+    top = figure4.blocks_for(Path("data"), Path("results"), Path("fasta"))[0]
+    legend_height_pt = figure4.millimetres_to_points(6.0)
+    heights = [sum(figure4.cell_size_pt(cell, legend_height_pt)[1] for cell in column) for column in top]
+    widths = [max(figure4.cell_size_pt(cell, legend_height_pt)[0] for cell in column) for column in top]
+    row_height_pt = figure4.millimetres_to_points(plot_settings.preset_sizes["0.4"])
+
+    assert heights == pytest.approx([row_height_pt] * len(top))
+    assert widths[0] == pytest.approx(widths[-1])
+
+
+def test_composite_letters_use_the_shared_panel_label_style() -> None:
+    figure = lettered_figure(
+        np.zeros((10, 10, 3), dtype=np.float32),
+        [Placement(stem="panel", letter="a", x=0, y=0)],
+    )
+    try:
+        label = figure.texts[0]
+        assert label.get_fontsize() == plot_settings.panel_label["size"]
+        assert label.get_fontweight() == plot_settings.panel_label["weight"]
+        assert label.get_fontstyle() == plot_settings.panel_label["style"]
+    finally:
+        plt.close(figure)
 
 
 def test_a_blocks_slack_becomes_gutters_not_a_ragged_right_edge() -> None:

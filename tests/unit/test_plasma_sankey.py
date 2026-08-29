@@ -10,19 +10,19 @@ from experiments.plasma.panels import plasma_panel_data, plasma_sankey
 
 def test_load_division_preserves_priority_and_rejects_duplicate_strata(tmp_path: Path) -> None:
     counts = {key: index + 1 for index, key in enumerate(key for s in plasma_panel_data.STRATA for key in s.keys)}
-    counts[plasma_panel_data.UNEXPLAINED_STRATUM] = 99
+    counts[plasma_panel_data.UNASSIGNED_STRATUM] = 99
     path = tmp_path / "cohort_division.tsv"
     pd.DataFrame(reversed(counts.items()), columns=["stratum", "peptides"]).to_csv(path, sep="\t", index=False)
 
-    strata, unexplained = plasma_panel_data.load_division(path)
+    strata, unassigned = plasma_panel_data.load_division(path)
 
     assert strata == [
         (stratum.label, sum(counts[key] for key in stratum.keys), stratum.color) for stratum in plasma_panel_data.STRATA
     ]
-    assert unexplained == 99
+    assert unassigned == 99
     figure, axis = plt.subplots()
     try:
-        plasma_sankey.draw_sankey(axis, strata, unexplained)
+        plasma_sankey.draw_sankey(axis, strata, unassigned)
         labels = {text.get_text() for text in axis.texts}
         # The node's own total, not the TSV rows behind it: the coding-variant node sums two.
         assert {f"{count:,}" for _, count, _ in strata} | {"99"} <= labels
@@ -61,7 +61,7 @@ def test_grouped_source_ribbons_are_disjoint_and_inside_source_node(
     groups = [
         ("Coding", "#4477AA", [("reference", 100, "#4477AA"), ("variant", 10, "#228833")]),
         ("IG", "#EE6677", [("public", 60, "#4477AA"), ("private", 40, "#EE6677")]),
-        ("Unknown", "#BBBBBB", [("Unknown", 30, "#BBBBBB")]),
+        ("Unassigned", "#BBBBBB", [("Unassigned", 30, "#BBBBBB")]),
     ]
     figure, axis = plt.subplots()
     try:

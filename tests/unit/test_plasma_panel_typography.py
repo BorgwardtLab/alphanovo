@@ -18,16 +18,10 @@ from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
 
-from alphanovo.utils.figures.figure import create_figure, pin_panel_axes
-from experiments.plasma.panels import (
-    ig_panels,
-    plasma_bcr_panels,
-    plasma_bcr_validation_panels,
-    plasma_literature_panels,
-    plasma_private_ig_panels,
-)
+from experiments.plasma.panels import ig_panels, plasma_bcr_panels, plasma_literature_panels, plasma_private_ig_panels
+from experiments.plasma.panels.figure import create_figure, pin_panel_axes
 from experiments.plasma.panels.panel_style import TICK_LABEL_SIZE, TITLE_SIZE, X_LABEL_SIZE, Y_LABEL_SIZE
-from experiments.plasma.panels.plasma_panel_data import DONORS, N_DONORS
+from experiments.plasma.plasma_config import DONORS, N_DONORS
 
 MAX_PANEL_SIZE_PT = TITLE_SIZE
 
@@ -71,16 +65,6 @@ def _imgt_coverage_panel() -> Figure:
     return fig
 
 
-def _validation_funnel_panel() -> Figure:
-    stages = plasma_bcr_validation_panels._ValidationStages(
-        candidates=44_128,
-        own_repertoire=17_785,
-        own_only=194,
-        retained=194,
-    )
-    return plasma_bcr_validation_panels._draw_validation_funnel(stages)
-
-
 def _confirmation_curve_panel() -> Figure:
     coverage = np.linspace(0.01, 1.0, plasma_literature_panels.N_COVERAGE_POINTS)
     confirmed = 0.9 - 0.4 * coverage
@@ -108,7 +92,6 @@ PANELS = {
     "ig_donor_spread": _donor_spread_panel,
     "plasma_ig_by_donor": _ig_by_donor_panel,
     "plasma_bcr_imgt_coverage": _imgt_coverage_panel,
-    "plasma_bcr_validation_funnel": _validation_funnel_panel,
     "plasma_alphanovo_confirmation_curve": _confirmation_curve_panel,
     "plasma_private_ig_detection_multiplicity": _detection_multiplicity_panel,
 }

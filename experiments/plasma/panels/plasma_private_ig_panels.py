@@ -18,7 +18,8 @@ from matplotlib.patches import Rectangle
 from scipy.optimize import linear_sum_assignment
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import create_figure, set_panel_title, stylize
+from alphanovo.utils.figures.figure import stylize
+from experiments.plasma.panels.figure import create_figure, set_panel_title
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CHANCE_COLOR,
@@ -32,7 +33,8 @@ from experiments.plasma.panels.panel_style import (
     X_LABEL_SIZE,
     Y_LABEL_SIZE,
 )
-from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, DONORS, N_DONORS, load_private_ig
+from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, load_private_ig
+from experiments.plasma.plasma_config import DONORS, N_DONORS
 
 mpl.use("Agg")
 
@@ -94,7 +96,7 @@ def _draw_owner_heatmap(matrix: pd.DataFrame) -> Figure:
     image = ax.imshow(values, cmap="Blues", interpolation="nearest", aspect="equal", vmin=0)
 
     for index, count in enumerate(np.diag(values)):
-        # At this width a 2 mm cell cannot hold its own number; the colour scale carries magnitude.
+        # The cells cannot hold readable numbers at this width, so the colour scale carries magnitude.
         _outline_count_cell(ax, column=index, row=index, count=int(count), text_threshold=None)
 
     sparse_ticks = range(0, N_DONORS, 3)

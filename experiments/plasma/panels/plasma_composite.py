@@ -24,11 +24,14 @@ from matplotlib.figure import Figure
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
-from experiments.plasma.panels.panel_style import GATED_PANEL_DIR
+from experiments.plasma.panels.panel_style import DEFAULT_OUT_DIR, PANEL_SIZES_MM, RASTER_PREVIEW_STEM
 
 app = typer.Typer(add_completion=False)
 
-OUTPUT_STEM = "fig4"
+# This module pastes rendered PNGs, so its PDF is one flattened image. `figure4` draws the same
+# layout through each panel's own draw function and owns `FIGURE_STEM`; this is the preview that
+# checks the layout without waiting for a full vector re-render.
+OUTPUT_STEM = RASTER_PREVIEW_STEM
 
 # One tuple per composite block, in reading order; inside a block, one tuple per column, top to
 # bottom. A block's columns are authored to reach the same height and its widths to tile the double
@@ -50,7 +53,7 @@ BLOCKS: tuple[tuple[tuple[str, ...], ...], ...] = (
 # not a panel and numbering it would renumber everything after it -- and they align to the left
 # edge of the block above instead of to the page centre, because a key belongs under the column it
 # explains rather than floating in the middle of the figure.
-LEGEND_STEMS: frozenset[str] = frozenset({"plasma_search_yield_legend", "unknown_pool_legend"})
+LEGEND_STEMS: frozenset[str] = frozenset({"plasma_search_yield_legend", "unassigned_peptide_legend"})
 
 PANEL_LETTERS: dict[str, str] = {
     stem: chr(ord("a") + index)
@@ -59,7 +62,7 @@ PANEL_LETTERS: dict[str, str] = {
     )
 }
 
-LETTER_POINT_SIZE = 8.0
+LETTER_POINT_SIZE = plot_settings.panel_label["size"]
 LETTER_INSET_MM = 1.0
 
 
@@ -105,8 +108,8 @@ def check_cell_size(stem: str, image: np.ndarray, width: str, height: str) -> No
         If either side is off by more than :data:`CELL_PIXEL_TOLERANCE`.
     """
     expected = (
-        _millimetres_to_pixels(plot_settings.preset_sizes[height]),
-        _millimetres_to_pixels(plot_settings.preset_sizes[width]),
+        _millimetres_to_pixels(PANEL_SIZES_MM[height]),
+        _millimetres_to_pixels(PANEL_SIZES_MM[width]),
     )
     drift = [abs(actual - want) for actual, want in zip(image.shape[:2], expected, strict=True)]
     if max(drift) > CELL_PIXEL_TOLERANCE:
@@ -193,7 +196,7 @@ def compose(
     ValueError
         If the stack is taller than the ceiling, or a block wider than the canvas.
     """
-    canvas_width = _millimetres_to_pixels(plot_settings.preset_sizes["double"])
+    canvas_width = _millimetres_to_pixels(PANEL_SIZES_MM["double"])
     block_heights = [max(sum(image.shape[0] for _, image in column) for column in block) for block in blocks]
     canvas_height = sum(block_heights)
     height_ceiling = _millimetres_to_pixels(height_ceiling_mm)
@@ -267,8 +270,9 @@ def lettered_figure(canvas: np.ndarray, placements: Sequence[Placement]) -> Figu
             (placement.x + inset) / width,
             1 - (placement.y + inset) / height,
             placement.letter,
-            fontsize=LETTER_POINT_SIZE,
-            fontweight="bold",
+            fontsize=plot_settings.panel_label["size"],
+            fontweight=plot_settings.panel_label["weight"],
+            fontstyle=plot_settings.panel_label["style"],
             ha="left",
             va="top",
             color="black",
@@ -304,7 +308,7 @@ def stamp_letters(canvas: np.ndarray, placements: Sequence[Placement]) -> np.nda
 
 @app.command()
 def render(
-    panel_dir: Path = typer.Option(GATED_PANEL_DIR, help="Directory holding the rendered panel PNGs."),
+    panel_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Directory holding the rendered panel PNGs."),
     output: Path | None = typer.Option(None, help=f"Composite path. Defaults to PANEL_DIR/{OUTPUT_STEM}.png."),
 ) -> None:
     """Compose the plasma personal-proteome panels into a PNG and a PDF.
