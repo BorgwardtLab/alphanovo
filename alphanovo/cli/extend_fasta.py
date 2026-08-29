@@ -22,6 +22,7 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import (
+    AnchorBagSearchOptions,
     anchor_bag_search,
     is_searchable_pattern,
 )
@@ -261,7 +262,9 @@ def _perform_anchor_bag_search(
     if not patterns_to_search:
         return set(), unsearchable, 0
 
-    _, pattern_to_proteins, _ = anchor_bag_search(patterns_to_search, fasta, find_any=True)
+    _, pattern_to_proteins, _ = anchor_bag_search(
+        patterns_to_search, fasta, options=AnchorBagSearchOptions(find_any=True)
+    )
     found_by_bags: set[str] = set()
     for pattern in pattern_to_proteins:
         found_by_bags.update(pattern_to_peptides.get(pattern, set()))

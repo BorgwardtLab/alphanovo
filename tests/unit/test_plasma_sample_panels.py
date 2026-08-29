@@ -33,7 +33,7 @@ from experiments.plasma.panels.plasma_sample_panels import (
     draw_search_yield,
     load_search_yield,
 )
-from experiments.plasma.plasma_config import DONORS
+from experiments.plasma.plasma_config import DONORS, PERSONAL_ORIGINS_DIRECTORY
 
 
 @pytest.fixture
@@ -112,7 +112,7 @@ def test_owner_rank_enrichment_ranks_and_enrichment_on_a_small_matrix() -> None:
 
 def test_private_ig_rejects_inconsistent_detector_counts(tmp_path: Path) -> None:
     data_root = tmp_path / "cohort"
-    personal_origins = data_root / "personal_origins"
+    personal_origins = data_root / PERSONAL_ORIGINS_DIRECTORY
     personal_origins.mkdir(parents=True)
     table = pd.DataFrame(
         [
@@ -137,7 +137,7 @@ def test_private_ig_rejects_inconsistent_detector_counts(tmp_path: Path) -> None
 
 def test_ig_panel_loaders_reconstruct_frozen_table_contracts(tmp_path: Path) -> None:
     data_root = tmp_path / "cohort"
-    personal_origins = data_root / "personal_origins"
+    personal_origins = data_root / PERSONAL_ORIGINS_DIRECTORY
     personal_origins.mkdir(parents=True)
     pd.DataFrame(
         [

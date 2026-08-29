@@ -40,7 +40,7 @@ from experiments.plasma.panels.panel_style import (
 )
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
 from experiments.plasma.panels.plasma_sample_panels import PREPARATIONS, _sample_peptide_sets
-from experiments.plasma.plasma_config import DONORS, N_DONORS
+from experiments.plasma.plasma_config import DONORS, N_DONORS, PERSONAL_ORIGINS_DIRECTORY
 
 mpl.use("Agg")
 
@@ -258,7 +258,7 @@ def _load_origin_inputs(
 ) -> tuple[dict[tuple[str, str], frozenset[str]], pd.DataFrame]:
     """Load accepted sample peptide sets and their one-to-one origin labels."""
     sample_sets = _sample_peptide_sets(data_root)
-    path = data_root / "personal_origins" / "peptide_origins.tsv"
+    path = data_root / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv"
     origins = pd.read_csv(path, sep="\t", usecols=["peptide", "origin", "sharing"])
     if origins.empty or origins["peptide"].duplicated().any():
         raise ValueError(f"{path} must contain one unique row per accepted peptide")

@@ -1,4 +1,5 @@
 from itertools import pairwise
+from pathlib import Path
 
 import pytest
 from matplotlib import pyplot as plt
@@ -57,3 +58,23 @@ def test_percentage_pie_rejects_negative_segment_counts() -> None:
             )
     finally:
         plt.close(figure)
+
+
+def test_partial_origin_strata_subdivide_only_strict_unassigned(tmp_path: Path) -> None:
+    assignments = [
+        ("STRICTCDS", "CDS", 9, "strict", "CDS"),
+        ("STRICTIGP", "IG", 9, "strict", "IG"),
+        ("PARTCDSXX", "unassigned", 9, "partial", "CDS"),
+        ("PARTIGXXX", "unassigned", 9, "partial", "IG"),
+        ("NOHITPEPT", "unassigned", 9, "unassigned", "unassigned"),
+    ]
+    path = tmp_path / "partial_origin_assignments.tsv"
+    path.write_text(
+        "peptide\tstrict_origin\tresolved_positions\tmapping\trelaxed_origin\n"
+        + "".join("\t".join(map(str, row)) + "\n" for row in assignments)
+    )
+
+    strata = plasma_origin_donut.load_partial_origin_strata(tmp_path)
+
+    assert [count for _, count, _ in strata.strict] == [3, 1, 1]
+    assert [count for _, count, _, _ in strata.partial] == [1, 1, 1]

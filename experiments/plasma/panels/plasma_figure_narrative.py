@@ -27,14 +27,14 @@ from pathlib import Path
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.plasma.panels.full_composite import OUTPUT_STEM as CONTACT_SHEET_STEM
-from experiments.plasma.panels.panel_style import FIGURE_STEM, RASTER_PREVIEW_STEM
+from experiments.plasma.panels.panel_style import FIGURE_STEM
 from experiments.plasma.panels.plasma_composite import LEGEND_STEMS, PANEL_LETTERS
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# Rendered PNGs that are not data panels and therefore need no note: the vector page, its raster
-# preview, the contact sheet, and the colour keys. Everything else in the directory is a panel and
-# the document refuses to build without a note for it.
-NON_DATA_STEMS: frozenset[str] = frozenset({FIGURE_STEM, RASTER_PREVIEW_STEM, CONTACT_SHEET_STEM, *LEGEND_STEMS})
+# Rendered PNGs that are not data panels and therefore need no note: the Figure 4 composite, the
+# contact sheet, and the colour keys. Everything else in the directory is a panel and the document
+# refuses to build without a note for it.
+NON_DATA_STEMS: frozenset[str] = frozenset({FIGURE_STEM, CONTACT_SHEET_STEM, *LEGEND_STEMS})
 
 CLAIM = (
     "Plasma carries a person-specific proteome that a reference database cannot see. The "
@@ -64,8 +64,16 @@ DATA_PROVENANCE: tuple[tuple[str, str], ...] = (
     ),
     (
         "Origin and IG panels",
-        "dia_search/lab_cohort_jbd_epoch08_per_run/personal_origins_resolved9 — the same "
-        "joint-bidirectional population, resolved into four origin strata at the same minimum.",
+        "dia_search/lab_cohort_jbd_epoch08_per_run/personal_origins_resolved9 supplies the strict "
+        "47,438-peptide population. runs/plasma/partial_origins_resolved9 remaps only its "
+        "strict-unassigned rows against canonical plus cohort-variant CDS and all 18 complete "
+        "repertoire FASTAs, preserving offsets and treating bag contents as wildcards.",
+    ),
+    (
+        "V-C mirror spectra",
+        "plasma_bcr/results_dia_confirmed_jbd_epoch08/23_vc_junction supplies the boundary calls. "
+        "The observed peaks come from the same-donor DDA HDF at the recorded spectrum index; "
+        "AlphaPeptDeep predicts bare-peptide b/y intensities with the Lumos key at NCE 30.",
     ),
     (
         "Repertoire background",
@@ -141,26 +149,30 @@ PANELS: tuple[PanelNote, ...] = (
     ),
     PanelNote(
         stem="plasma_grouped_origins_pie",
-        title="Peptide origins — what the search could name",
+        title="Peptide origins — strict assignments and resolved-position partial matches",
         encoding=(
-            "One ring over every peptide a paired DIA run confirmed at 1% FDR and that resolved at "
-            "least nine residues, the total in the centre. Wedges are the origin the assignment "
-            "reached first, canonical before personal: coding sequence, then a germline variant "
-            "some donor carries, then a donor's own antibody repertoire, then the block no searched "
-            "database explains. Wedge area is the share of that same total."
+            "Two rings over the 47,438 peptides that enter the resolved-nine analysis. The inner "
+            "ring is the strict source assignment: coding sequence, pooled immunoglobulin "
+            "repertoires, or unassigned. The outer ring subdivides only the strict-unassigned "
+            "wedge. A partial match preserves every residue offset and requires every resolved "
+            "position to agree within one FASTA record, while each bag span accepts any contents. "
+            "CDS takes precedence when the same resolved pattern reaches both source classes."
         ),
         numbers=(
-            "Origins are read from `personal_origins/peptide_origins.tsv` of the run being drawn",
-            "The unassigned wedge is a statement about the databases searched, not about the genome",
+            "Strict: CDS 5,848 (12.3%); IG 8,854 (18.7%); unassigned 32,736 (69.0%)",
+            "Partial evidence in the strict-unassigned block: CDS 185; IG 299; both 18",
+            "After CDS-first assignment: CDS 6,033 (12.7%); IG 9,135 (19.3%); unassigned 32,270 (68.0%)",
+            "The relaxed relation reassigns 466 peptides, 1.42% of the strict-unassigned block",
         ),
         support=(
-            "Precedence is what makes the personal wedges mean anything: a peptide that the "
-            "reference proteome already spells is not evidence about a donor, so it is taken by "
-            "coding sequence before the repertoire is ever asked."
+            "Ignoring only what the prediction left unresolved moves less than one percentage point "
+            "of the cohort out of the unassigned wedge. The strict provenance result is therefore "
+            "not hiding a large CDS or antibody population behind bag ordering."
         ),
         caveat=(
-            "The unassigned wedge is not a discovery claim. It is analysed separately, and the "
-            "measured promiscuity of the repertoire layer is what bounds the IG wedge beside it."
+            "The hatched outer wedges are sequence compatibility, not new identifications. The "
+            "relation ignores bag composition and has no source-specific null here; the 18 patterns "
+            "that match both CDS and IG are assigned to CDS by the stated precedence."
         ),
     ),
     PanelNote(
@@ -308,58 +320,50 @@ PANELS: tuple[PanelNote, ...] = (
         title="IG donor spread — the antibody signal has two populations",
         encoding=(
             "Histogram. X is the number of donor repertoires carrying the peptide, 1 to 18. Y "
-            "counts IG-origin peptides. The pink bar at x = 1 is the private component."
+            "counts strict IG-origin peptides in the resolved-nine population. The pink bar at "
+            "x = 1 is the private component."
         ),
         numbers=(
-            "13,476 IG-origin peptides",
-            "1,642 occur in exactly one donor repertoire",
-            "3,603 occur in all 18; 11,834 are public",
+            "8,854 strict IG-origin peptides",
+            "1,316 occur in exactly one donor repertoire",
+            "1,860 occur in all 18; 7,538 are public",
         ),
         support=(
-            "The distribution is bimodal, not a gradient: a large germline-shared mass at 18 "
-            "donors and a private tail at one. Only the tail can carry personal identity."
+            "The distribution has a germline-shared mass at 18 donors and a private tail at one. "
+            "Only the tail can carry personal identity."
         ),
         caveat=(
             "'Private' means absent from the other 17 sequenced repertoires, not absent from the "
-            "population. The count is a property of this 18-donor panel. The denominator is what "
-            "the search assigned to a repertoire; the 4,245 peptides the donut's outer ring "
-            "reassigns to the repertoires are not in this histogram, because the search never "
-            "matched them and they have no donor spread to plot."
+            "population. The count is a property of this 18-donor panel. The 281 strict-unassigned "
+            "peptides assigned to IG by wildcard matching are excluded: that pooled relation asks "
+            "only whether any repertoire maps, so it does not preserve a donor-spread claim."
         ),
     ),
     PanelNote(
         stem="plasma_ig_by_donor",
         title="IG per donor — every donor contributes, and every donor has private hits",
         encoding=(
-            "Pink bars on the left axis count the private IG peptides that donor's repertoire "
-            "alone carries; the teal line on the right axis counts the public ones it shares "
-            "with at least one other donor. Two axes because public outnumbers private by "
-            "roughly fifty to one per donor -- stacked or grouped on one scale, every private "
-            "bar would be a hairline. Donor ticks are every third donor; the bars are all 18. A "
-            "public peptide is counted once per donor carrying it, so the teal series sums to "
-            "donor incidences rather than to the 11,834 distinct public peptides."
+            "Pink bars on the left axis count private strict-IG peptides that donor's repertoire "
+            "alone carries; the teal line on the right axis counts public ones shared with at least "
+            "one other donor. Two axes keep the private bars visible. Donor ticks are every third "
+            "donor; the bars cover all 18. A public peptide is counted once per donor carrying it, "
+            "so the teal series sums to donor incidences rather than distinct peptides."
         ),
         numbers=(
-            "Private per donor: 32 (Ind8) to 190 (Ind2), median 76 -- no donor at zero",
-            "Public per donor: 6,128 to 8,885",
-            "Private is 0.5% to 2.1% of a donor's own IG total",
-            "1,642 private and 11,834 distinct public peptides cohort-wide",
+            "Private per donor: 26 (Ind8) to 149 (Ind2), median 60.5; no donor at zero",
+            "Public per donor: 3,533 to 5,369",
+            "Private is 0.73% to 2.75% of a donor's own IG total",
+            "1,316 private and 7,538 distinct public peptides cohort-wide",
         ),
         support=(
-            "Every one of the 18 donors carries at least one private IG peptide that a DIA run "
-            "confirmed — 32 to 190 per donor, median 76, against 6,128 to 8,885 public — so the "
-            "personal antibody signal is a property of the whole cohort rather than of a few "
-            "unusually well-sequenced people. This is the panel that says the private tail the "
-            "donor-spread histogram draws is not carried by two or three donors, which is a claim "
-            "a cohort-wide histogram cannot make."
+            "Every donor carries a private repertoire peptide independently confirmed by DIA, so "
+            "the personal antibody signal is distributed across the cohort rather than carried by "
+            "a few unusually well-sequenced donors."
         ),
         caveat=(
-            "The near-flat public line is the germline framework everyone shares; it carries no "
-            "personal information. Per-donor private counts track repertoire sequencing depth, "
-            "so their ranking is not a biological ordering of donors. The panel says a private "
-            "peptide exists in each donor's repertoire, not that it was detected in that donor's "
-            "own plasma: owner concordance is a separate measurement, drawn by the private-IG "
-            "owner-detector matrix."
+            "The public line is dominated by shared germline framework and carries no personal "
+            "identity. Per-donor private counts track repertoire sequencing depth, so their ranking "
+            "is not a biological ordering of donors. Owner specificity is tested separately."
         ),
     ),
     PanelNote(
@@ -427,6 +431,33 @@ PANELS: tuple[PanelNote, ...] = (
             "records the repertoires were built from carry no D-region coordinates even for IGH. "
             "No single D bracket could be correct for IGH and for IGK or IGL, which recombine V to J "
             "and have no D at all."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_vc_junction_mirrors",
+        title="Variable-to-constant junction spectra — observed fragments support both sides",
+        encoding=(
+            "Two observed-versus-AlphaPeptDeep mirror spectra. Experimental peaks point up and the "
+            "predicted b/y series points down; matched b ions are blue and matched y ions red. The "
+            "vertical bar in each peptide title is the IMGT variable-to-constant boundary, not a "
+            "fragment peak. The heavy-chain example spans IGHA and the light-chain example spans "
+            "the shared IGLC N terminus."
+        ),
+        numbers=(
+            "GTPVTVSS|ASPTSPK: 8 variable + 7 constant residues; IGHA1/IGHA2; spectral angle 0.901",
+            "KLTVL|GQPK: 5 variable + 4 constant residues; IGLC1/2/3/6/7; spectral angle 0.788",
+            "Both examples are DIA-confirmed and contain at least nine residues",
+        ),
+        support=(
+            "The examples make the boundary claim inspectable residue by residue: the observed DDA "
+            "spectra carry matched fragments on peptides whose variable prefix and constant suffix "
+            "occur in one repertoire-derived sequence."
+        ),
+        caveat=(
+            "These are selected examples, not a population score. AlphaPeptDeep predictions use the "
+            "Lumos key at NCE 30 and 20-ppm fragment matching; DIA confirmation is independent of "
+            "the DDA spectrum drawn here. Constant-gene labels fan out where the compatible N "
+            "termini are identical, so the spectra identify a boundary sequence, not an isotype."
         ),
     ),
     PanelNote(

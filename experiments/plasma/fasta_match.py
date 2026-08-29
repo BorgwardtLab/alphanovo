@@ -25,7 +25,12 @@ from alphanovo.cli.extend_fasta import (
     _find_mass_equivalent_matches,
     _perform_anchor_bag_search,
 )
-from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern, parse_pattern
+from alphanovo.utils.anchor_bag_matcher import (
+    AnchorBagSearchOptions,
+    anchor_bag_search,
+    is_searchable_pattern,
+    parse_pattern,
+)
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.plasma.mass_equivalent import build_swap_table, build_variant_index
@@ -484,7 +489,9 @@ def bag_entries(queries: QuerySet, reference: dict[str, str]) -> dict[str, set[s
     if not patterns:
         return {}
 
-    _, pattern_to_proteins, _ = anchor_bag_search(list(patterns), reference, find_any=True)
+    _, pattern_to_proteins, _ = anchor_bag_search(
+        list(patterns), reference, options=AnchorBagSearchOptions(find_any=True)
+    )
     entries: dict[str, set[str]] = {}
     for pattern, proteins in pattern_to_proteins.items():
         for peptide in patterns[pattern]:

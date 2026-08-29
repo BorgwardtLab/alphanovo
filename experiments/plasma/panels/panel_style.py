@@ -34,11 +34,13 @@ Y_LABEL_SIZE = plot_settings.axes["label_size"]
 TICK_LABEL_SIZE = plot_settings.font_sizes["small"]
 # All panel commands and composites use one output directory.
 DEFAULT_OUT_DIR = Path("runs/plasma/panels")
-# Shared filename stems for the vector figure and raster preview.
+# Shared filename stem for the Figure 4 composite.
 FIGURE_STEM = "fig4"
-RASTER_PREVIEW_STEM = f"{FIGURE_STEM}_raster"
 # Frozen sequence-match run shared by the unassigned-peptide panels and the origin donut.
 SEQUENCE_MATCH_DIR = Path("runs/personal_proteome/publications/unassigned_peptides/sequence_matches")
+ANALYSIS_DIR = Path("runs/plasma")
+PARTIAL_ORIGIN_DIR = ANALYSIS_DIR / "partial_origins_resolved9"
+VC_JUNCTION_MIRROR_DIR = ANALYSIS_DIR / "vc_junction_mirrors"
 
 TEXT_COLOR = "#3f3f3f"
 MUTED_TEXT_COLOR = "#6a747b"

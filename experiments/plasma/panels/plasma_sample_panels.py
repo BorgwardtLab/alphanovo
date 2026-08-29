@@ -42,7 +42,7 @@ from experiments.plasma.panels.panel_style import (
     TITLE_SIZE,
 )
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
-from experiments.plasma.plasma_config import DONORS, MIN_RESOLVED_RESIDUES, N_DONORS
+from experiments.plasma.plasma_config import DONORS, MIN_RESOLVED_RESIDUES, N_DONORS, PERSONAL_ORIGINS_DIRECTORY
 
 mpl.use("Agg")
 
@@ -291,7 +291,7 @@ def load_prep_replication(data_root: Path) -> pd.DataFrame:
     pandas.DataFrame
         Columns ``neat``, ``spec``, ``both`` and ``jaccard``, indexed by donor in cohort order.
     """
-    path = data_root / "personal_origins" / "prep_replication.tsv"
+    path = data_root / PERSONAL_ORIGINS_DIRECTORY / "prep_replication.tsv"
     table = pd.read_csv(path, sep="\t", usecols=["donor", "neat", "spec", "both", "jaccard"])
     table = table.set_index("donor").reindex(DONORS)
     if table.isna().any().any():

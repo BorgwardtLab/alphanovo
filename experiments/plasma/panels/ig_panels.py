@@ -53,7 +53,7 @@ from experiments.plasma.panels.plasma_literature_panels import (
 )
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT, load_private_ig
 from experiments.plasma.panels.plasma_sample_panels import load_prep_replication
-from experiments.plasma.plasma_config import DONORS, N_DONORS
+from experiments.plasma.plasma_config import DONORS, N_DONORS, PERSONAL_ORIGINS_DIRECTORY
 
 mpl.use("Agg")
 
@@ -248,7 +248,7 @@ def load_dia_confirmed_origins(data_root: Path) -> pd.Series:
     pandas.Series
         Peptide count per origin stratum, indexed in :data:`ORIGIN_STRATA` order.
     """
-    path = data_root / "personal_origins" / "peptide_origins.tsv"
+    path = data_root / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv"
     table = pd.read_csv(path, sep="\t", usecols=["origin", "sharing"])
     pairs = list(zip(table["origin"], table["sharing"], strict=True))
     unexpected = set(pairs) - set(ORIGIN_STRATUM_BY_SOURCE)
@@ -332,7 +332,7 @@ def load_ig_by_donor(data_root: Path) -> pd.DataFrame:
     pandas.DataFrame
         Indexed by donor, columns ``private`` and ``public``.
     """
-    path = data_root / "personal_origins" / "peptide_origins.tsv"
+    path = data_root / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv"
     table = pd.read_csv(path, sep="\t", usecols=["origin", "sharing", "origin_donors"])
     ig = table[table["origin"] == "IG"]
     if ig.empty:
@@ -612,7 +612,7 @@ def load_ig_donor_spread(data_root: Path) -> pd.Series:
         Peptide counts indexed by ``n_donors_origin`` over the full 1..18 range.
     """
     table = pd.read_csv(
-        data_root / "personal_origins" / "peptide_origins.tsv",
+        data_root / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv",
         sep="\t",
         usecols=["origin", "n_donors_origin"],
     )

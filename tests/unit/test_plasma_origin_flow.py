@@ -15,6 +15,7 @@ from experiments.plasma.panels.plasma_origin_flow import (
     draw_alphanovo_flow,
     load_alphanovo_flow,
 )
+from experiments.plasma.plasma_config import PERSONAL_ORIGINS_DIRECTORY
 
 
 def _write_flow_tables(data_root: Path) -> None:
@@ -27,7 +28,7 @@ def _write_flow_tables(data_root: Path) -> None:
             {"peptide": "NOVEL", "appended_to_extended_fasta": True, "confirmed": False},
         ]
     ).to_csv(data_root / "peptide_confirmations.tsv", sep="\t", index=False)
-    origin_dir = data_root / "personal_origins"
+    origin_dir = data_root / PERSONAL_ORIGINS_DIRECTORY
     origin_dir.mkdir()
     pd.DataFrame(
         [
@@ -64,7 +65,7 @@ def test_load_alphanovo_flow_collapses_il_and_conserves_each_stage(tmp_path: Pat
 
 def test_load_alphanovo_flow_rejects_stratum_that_is_neither_drawn_nor_omitted(tmp_path: Path) -> None:
     _write_flow_tables(tmp_path)
-    origin_path = tmp_path / "personal_origins" / "peptide_origins.tsv"
+    origin_path = tmp_path / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv"
     origins = pd.read_csv(origin_path, sep="\t")
     origins.loc[origins["peptide"] == "VARIANT", "origin"] = "dark_proteome"
     origins.to_csv(origin_path, sep="\t", index=False)
@@ -80,7 +81,7 @@ def test_a_confirmed_peptide_with_no_origin_narrows_the_ribbons_not_the_confirma
     the origin split, which is what `assigned` is for.
     """
     _write_flow_tables(tmp_path)
-    origin_path = tmp_path / "personal_origins" / "peptide_origins.tsv"
+    origin_path = tmp_path / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv"
     origins = pd.read_csv(origin_path, sep="\t")
     origins[origins["peptide"] != "CANONICAL"].to_csv(origin_path, sep="\t", index=False)
 

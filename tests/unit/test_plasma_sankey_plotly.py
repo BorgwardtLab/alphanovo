@@ -7,6 +7,7 @@ import pytest
 
 from experiments.plasma.panels import plasma_panel_data, plasma_sankey_plotly
 from experiments.plasma.panels.plasma_sankey_plotly import _layout_nodes
+from experiments.plasma.plasma_config import PERSONAL_ORIGINS_DIRECTORY
 
 
 def test_group_ribbons_follow_group_totals_and_conserve_flow() -> None:
@@ -56,7 +57,7 @@ def test_build_discloses_transformed_width_and_omitted_assignments(
 
 
 def test_grouped_origin_loader_conserves_counts_and_omits_zero_children(tmp_path: Path) -> None:
-    personal_origins = tmp_path / "personal_origins"
+    personal_origins = tmp_path / PERSONAL_ORIGINS_DIRECTORY
     personal_origins.mkdir()
     pd.DataFrame(
         [

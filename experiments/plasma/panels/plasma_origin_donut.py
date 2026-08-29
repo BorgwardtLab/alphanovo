@@ -26,13 +26,14 @@ from matplotlib.patches import Wedge
 from matplotlib.transforms import ScaledTranslation
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.plasma.panels.figure import PANEL_TITLE_INSET_PT, PANEL_TITLE_PAD_PT, create_figure
+from experiments.plasma.panels.figure import PANEL_TITLE_INSET_PT, PANEL_TITLE_PAD_PT, create_figure, pin_panel_axes
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
     DEFAULT_OUT_DIR,
     IG_PUBLIC_COLOR,
     MUTED_TEXT_COLOR,
+    PARTIAL_ORIGIN_DIR,
     SEQUENCE_MATCH_DIR,
     TEXT_COLOR,
     UNASSIGNED_COLOR,
@@ -46,6 +47,7 @@ from experiments.plasma.panels.plasma_panel_data import (
     load_grouped_origins,
     stratum_counts,
 )
+from experiments.plasma.plasma_config import MIN_RESOLVED_RESIDUES
 from experiments.plasma.unassigned_peptides import CLAIM_UNRESOLVED, reassignment_counts
 
 mpl.use("Agg")
@@ -370,6 +372,15 @@ class OriginStrata:
     claimed_null: int
 
 
+@dataclass(frozen=True)
+class PartialOriginStrata:
+    """Strict origins and the wildcard-bag subdivision of their unassigned segment."""
+
+    strict: list[tuple[str, int, str]]
+    partial: list[tuple[str, int, str, bool]]
+    bracket_label: str
+
+
 def load_origin_strata(data_root: Path, sequence_match_dir: Path) -> OriginStrata:
     """Read the search assignments and the substitution-distance results for unassigned peptides.
 
@@ -416,6 +427,56 @@ def load_origin_strata(data_root: Path, sequence_match_dir: Path) -> OriginStrat
         variants={key: counts[key] for key in CDS_VARIANT_STRATA},
         claimed=int(unassigned - ring[CLAIM_UNRESOLVED]),
         claimed_null=int(unassigned - ring_null[CLAIM_UNRESOLVED]),
+    )
+
+
+def load_partial_origin_strata(mapping_dir: Path) -> PartialOriginStrata:
+    """Load strict origins and wildcard-bag assignments for the provenance donut.
+
+    Parameters
+    ----------
+    mapping_dir : pathlib.Path
+        Directory containing ``partial_origin_assignments.tsv``.
+
+    Returns
+    -------
+    PartialOriginStrata
+        Inner strict-origin ring and outer subdivision of its unassigned segment.
+    """
+    path = mapping_dir / "partial_origin_assignments.tsv"
+    columns = ["peptide", "strict_origin", "resolved_positions", "mapping", "relaxed_origin"]
+    assignments = pd.read_csv(path, sep="\t", usecols=columns)
+    if assignments.empty or assignments["peptide"].duplicated().any():
+        raise ValueError(f"{path} must contain one unique row per analysed peptide")
+    if assignments["resolved_positions"].min() < MIN_RESOLVED_RESIDUES:
+        raise ValueError(f"{path} includes a peptide below the resolved-position floor")
+
+    strict_cds = int(assignments["strict_origin"].isin({"CDS", "CDS_variant"}).sum())
+    strict_ig = int((assignments["strict_origin"] == "IG").sum())
+    strict_unassigned = assignments[assignments["strict_origin"] == "unassigned"]
+    partial_rows = strict_unassigned[strict_unassigned["mapping"] == "partial"]
+    cds_partial = int((partial_rows["relaxed_origin"] == "CDS").sum())
+    ig_partial = int((partial_rows["relaxed_origin"] == "IG").sum())
+    unresolved = int((strict_unassigned["mapping"] == "unassigned").sum())
+    if cds_partial + ig_partial + unresolved != len(strict_unassigned):
+        raise ValueError(f"{path} has inconsistent strict-unassigned mapping states")
+    strict = [
+        ("Unassigned\nby strict mapping", len(strict_unassigned), UNASSIGNED_COLOR),
+        ("IG\nstrict", strict_ig, IG_PUBLIC_COLOR),
+        ("CDS\nstrict", strict_cds, CANONICAL_COLOR),
+    ]
+    partial = [
+        ("CDS\npartial", cds_partial, CANONICAL_COLOR, True),
+        ("IG\npartial", ig_partial, IG_PUBLIC_COLOR, True),
+        ("Still\nunassigned", unresolved, UNASSIGNED_COLOR, False),
+    ]
+    return PartialOriginStrata(
+        strict=strict,
+        partial=partial,
+        bracket_label=(
+            f"Outer ring: the {len(strict_unassigned):,} strict-unassigned peptides,\n"
+            "remapped from every resolved position; bag contents ignored"
+        ),
     )
 
 
@@ -501,6 +562,12 @@ def draw_reassigned_origin_donut(
     ax.set_ylim(-DONUT_LIMIT + DONUT_VIEW_SHIFT, DONUT_LIMIT + DONUT_VIEW_SHIFT)
     ax.set_aspect("equal")
     ax.axis("off")
+
+
+def draw_partial_origin_donut(ax: Axes, strata: PartialOriginStrata) -> None:
+    """Draw strict provenance with wildcard-bag partial assignments outside it."""
+    draw_reassigned_origin_donut(ax, strata.strict, strata.partial, strata.bracket_label)
+    ax.set_title("Peptide origins", loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=FONT_MEDIUM)
 
 
 def draw_percentage_pie(ax: Axes, segments: list[tuple[str, int, str]], centre_label: str) -> None:
@@ -632,6 +699,21 @@ def render_origin_strata_pie(
         strata.claimed_null,
         strata.claimed / strata.claimed_null,
     )
+
+
+@app.command("partial-origins-pie")
+def render_partial_origins_pie(
+    mapping_dir: Path = typer.Option(PARTIAL_ORIGIN_DIR, help="Wildcard-bag partial-origin result directory."),
+    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
+) -> None:
+    """Render strict provenance with partial CDS and IG assignments."""
+    strata = load_partial_origin_strata(mapping_dir)
+    fig, axm = create_figure(figsize=("0.38", "0.4"), subplots_kwargs={"constrained_layout": False})
+    ax = axm.next()
+    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    draw_partial_origin_donut(ax, strata)
+    pin_panel_axes(fig, ax)
+    save_panel(fig, out_dir, "plasma_grouped_origins_pie")
 
 
 @app.command("grouped-origins-pie")

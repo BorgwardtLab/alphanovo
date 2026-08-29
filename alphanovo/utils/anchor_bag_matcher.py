@@ -46,6 +46,18 @@ VERIFY_CHUNK_SIZE = 1 << 16
 type ExpansionType = Literal["original", "bag_collapsed", "anchor_expanded"]
 
 
+@dataclass(frozen=True, slots=True)
+class AnchorBagSearchOptions:
+    """Explicit matching relation and stopping behavior for a FASTA search."""
+
+    expand_mass_equivalents: bool = False
+    find_any: bool = False
+    wildcard_bags: bool = False
+
+
+DEFAULT_SEARCH_OPTIONS = AnchorBagSearchOptions()
+
+
 @dataclass(frozen=True)
 class PatternVariant:
     """A pattern variant with expansion tracking.
@@ -557,6 +569,7 @@ class PreparedPattern:
     seed_offset: int
     residue_steps: list[tuple[int, int]]
     bag_steps: list[tuple[int, int, np.ndarray]]
+    wildcard_steps: list[tuple[int, int]]
 
 
 def select_seed(elements: list[str | Counter], lengths: list[int]) -> tuple[int, str, int] | None:
@@ -590,16 +603,24 @@ def select_seed(elements: list[str | Counter], lengths: list[int]) -> tuple[int,
     return index, anchor, offset
 
 
-def prepare_pattern(elements: list[str | Counter], residue_counts: np.ndarray) -> PreparedPattern | None:
+def prepare_pattern(
+    elements: list[str | Counter],
+    residue_counts: np.ndarray,
+    *,
+    wildcard_bags: bool = False,
+) -> PreparedPattern | None:
     """Choose a seed anchor and reduce the remaining elements to numpy steps.
 
     Parameters
     ----------
-    elements : list[str | Counter]
+    elements : list[str | collections.Counter]
         Parsed pattern from :func:`parse_pattern`.
     residue_counts : numpy.ndarray
         Occurrence count per byte value, from :attr:`FlatProteome.residue_counts`,
         used to check the rarest residue first.
+    wildcard_bags : bool, optional
+        Preserve each bag's span but do not verify its residue composition. Every
+        resolved residue still has to match at its original offset.
 
     Returns
     -------
@@ -615,19 +636,22 @@ def prepare_pattern(elements: list[str | Counter], residue_counts: np.ndarray) -
 
     residue_steps: list[tuple[int, int]] = []
     bag_steps: list[tuple[int, int, np.ndarray]] = []
+    wildcard_steps: list[tuple[int, int]] = []
     offset = 0
     for index, (element, length) in enumerate(zip(elements, lengths, strict=True)):
         if index == seed_index:
             pass
         elif isinstance(element, str):
             residue_steps.extend((offset + position, ord(residue)) for position, residue in enumerate(element))
+        elif wildcard_bags:
+            wildcard_steps.append((offset, length))
         else:
             bag = "".join(sorted(element.elements()))
             bag_steps.append((offset, length, np.frombuffer(bag.encode("ascii"), dtype=np.uint8)))
         offset += length
 
     residue_steps.sort(key=lambda step: residue_counts[step[1]])
-    return PreparedPattern(sum(lengths), seed_anchor, seed_offset, residue_steps, bag_steps)
+    return PreparedPattern(sum(lengths), seed_anchor, seed_offset, residue_steps, bag_steps, wildcard_steps)
 
 
 def _candidate_starts(prepared: PreparedPattern, positions: dict[str, np.ndarray]) -> np.ndarray:
@@ -650,6 +674,11 @@ def _verify(prepared: PreparedPattern, starts: np.ndarray, buffer: np.ndarray) -
         if starts.size == 0:
             return starts
         starts = starts[buffer[starts + offset] == residue]
+    for offset, length in prepared.wildcard_steps:
+        if starts.size == 0:
+            return starts
+        window = buffer[starts[:, None] + (offset + np.arange(length))]
+        starts = starts[(window != ord(SEPARATOR)).all(axis=1)]
 
     for offset, length, bag in prepared.bag_steps:
         if starts.size == 0:
@@ -667,12 +696,13 @@ def match_pattern(
     flat: FlatProteome,
     *,
     find_any: bool = False,
+    wildcard_bags: bool = False,
 ) -> list[PatternMatch]:
     """Match an anchor-bag pattern against a flattened proteome.
 
     Parameters
     ----------
-    elements : list[str | Counter]
+    elements : list[str | collections.Counter]
         Parsed pattern from :func:`parse_pattern`.
     positions : dict[str, numpy.ndarray]
         Anchor positions from :func:`find_anchor_positions`.
@@ -681,13 +711,15 @@ def match_pattern(
     find_any : bool, optional
         Stop at the first match. Candidates are consumed in ascending order, so
         the match returned is the first one in FASTA order.
+    wildcard_bags : bool, optional
+        Preserve each bag's span but accept any residues inside it.
 
     Returns
     -------
     list[PatternMatch]
         One entry per match, ordered by protein then position.
     """
-    prepared = prepare_pattern(elements, flat.residue_counts) if elements else None
+    prepared = prepare_pattern(elements, flat.residue_counts, wildcard_bags=wildcard_bags) if elements else None
     if prepared is None:
         return []
     assert prepared.total_length <= flat.pad, f"pad {flat.pad} < pattern length {prepared.total_length}"
@@ -754,8 +786,7 @@ def anchor_bag_search(
     fasta: dict[str, str],
     normalizer: Callable[[str], str] = normalize_peptide_sequence,
     *,
-    expand_mass_equivalents: bool = False,
-    find_any: bool = False,
+    options: AnchorBagSearchOptions = DEFAULT_SEARCH_OPTIONS,
 ) -> tuple[set[str], dict[str, set[str]], dict[str, set[str]]]:
     """Search anchor-bag patterns in a FASTA.
 
@@ -767,9 +798,7 @@ def anchor_bag_search(
         normalizer: Function to normalize sequences (default: I/L collapsing).
                     Applied to both patterns and FASTA sequences.
                     Pass str for no normalization.
-        expand_mass_equivalents: If True, expand patterns to include mass-equivalent
-                    variants (GG<->N, AG<->Q). Default False.
-        find_any: If True, stop after first match per pattern (faster for presence check).
+        options: Explicit mass expansion, early-stop, and wildcard-bag behavior.
 
     Returns:
         Tuple of:
@@ -782,7 +811,7 @@ def anchor_bag_search(
         return set(), {}, {}
 
     parsed = {p: parse_pattern(p, normalizer) for p in patterns_list}
-    patterns_to_match = _build_patterns_to_match(parsed, expand=expand_mass_equivalents)
+    patterns_to_match = _build_patterns_to_match(parsed, expand=options.expand_mass_equivalents)
     pattern_length_max = max(sum(_compute_element_lengths(elements)) for _pattern, elements in patterns_to_match)
 
     flat = build_flat_proteome(fasta, normalizer, pad=pattern_length_max)
@@ -792,7 +821,13 @@ def anchor_bag_search(
     protein_to_patterns: dict[str, set[str]] = {}
 
     for original_pattern, elements in patterns_to_match:
-        matches = match_pattern(elements, positions, flat, find_any=find_any)
+        matches = match_pattern(
+            elements,
+            positions,
+            flat,
+            find_any=options.find_any,
+            wildcard_bags=options.wildcard_bags,
+        )
         if matches:
             matched_proteins = {m.protein_id for m in matches}
             pattern_to_proteins.setdefault(original_pattern, set()).update(matched_proteins)

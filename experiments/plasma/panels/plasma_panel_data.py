@@ -12,7 +12,7 @@ from experiments.plasma.panels.panel_style import (
     UNASSIGNED_COLOR,
     VARIANT_COLOR,
 )
-from experiments.plasma.plasma_config import DIA_COHORT_DIR, DONORS
+from experiments.plasma.plasma_config import DIA_COHORT_DIR, DONORS, PERSONAL_ORIGINS_DIRECTORY
 
 # The finalized DIA cohort is shared with every analysis command that consumes its identifications.
 DEFAULT_DATA_ROOT = DIA_COHORT_DIR
@@ -70,7 +70,7 @@ def load_grouped_origins(data_root: Path) -> tuple[list[OriginGroup], int]:
     # Only the two grouping columns: the peptide sequences are the wide part of this file and
     # nothing here reads them. Matches load_alphanovo_flow, which already narrows its read.
     origins = pd.read_csv(
-        data_root / "personal_origins" / "peptide_origins.tsv", sep="\t", usecols=["origin", "sharing"]
+        data_root / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv", sep="\t", usecols=["origin", "sharing"]
     )
     total = len(origins)
     counts = {
@@ -107,7 +107,7 @@ def load_private_ig(data_root: Path) -> pd.DataFrame:
     pandas.DataFrame
         Private IG rows with validated repertoire owners and detector counts.
     """
-    directory = data_root / "personal_origins"
+    directory = data_root / PERSONAL_ORIGINS_DIRECTORY
     if not directory.is_dir():
         raise FileNotFoundError(f"personal-origins directory not found: {directory}")
     path = directory / "private_concordance.tsv"

@@ -12,6 +12,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     MIN_ANCHOR_LENGTH,
     MIN_SPACED_ANCHOR_LENGTH,
     SINGLE_TO_BAG,
+    AnchorBagSearchOptions,
     _compute_element_lengths,
     _select_seed_anchors_spaced,
     anchor_bag_search,
@@ -478,6 +479,33 @@ class TestAnchorBagSearch:
         assert "[FL]ELIQQ[AM]" in p2prot
         assert p2prot["[FL]ELIQQ[AM]"] == {"P1"}
 
+    def test_wildcard_bags_preserve_span_and_require_every_resolved_residue(self, tmp_path):
+        """Wildcard matching ignores bag contents without collapsing their positions."""
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">match\nXXMASTERQQQFGHXX\n>wrong_offset\nXXMASTERQQFGHXX\n")
+        fasta = parse_fasta(fasta_path)
+        pattern = "MASTER[KDE]FGH"
+
+        strict_not_found, _, _ = anchor_bag_search([pattern], fasta)
+        wildcard_not_found, wildcard_matches, _ = anchor_bag_search(
+            [pattern], fasta, options=AnchorBagSearchOptions(wildcard_bags=True)
+        )
+
+        assert strict_not_found == {pattern}
+        assert wildcard_not_found == set()
+        assert wildcard_matches[pattern] == {"match"}
+
+    def test_wildcard_bag_cannot_span_two_fasta_records(self, tmp_path):
+        fasta_path = tmp_path / "test.fasta"
+        fasta_path.write_text(">left\nMASTER\n>right\nQQQFGH\n")
+        fasta = parse_fasta(fasta_path)
+        pattern = "MASTER[KDEQ]FGH"
+
+        not_found, matches, _ = anchor_bag_search([pattern], fasta, options=AnchorBagSearchOptions(wildcard_bags=True))
+
+        assert not_found == {pattern}
+        assert matches == {}
+
     def test_anchor_bag_search_empty_patterns(self, tmp_path):
         """Empty pattern list."""
         fasta_path = tmp_path / "test.fasta"
@@ -708,7 +736,9 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(
+            patterns, fasta, options=AnchorBagSearchOptions(expand_mass_equivalents=True)
+        )
 
         assert "PENTIDE" in p2prot
         assert p2prot["PENTIDE"] == {"P1"}
@@ -720,7 +750,9 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PE[GG]TIDE"]
-        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(
+            patterns, fasta, options=AnchorBagSearchOptions(expand_mass_equivalents=True)
+        )
 
         assert "PE[GG]TIDE" in p2prot
         assert p2prot["PE[GG]TIDE"] == {"P1"}
@@ -732,7 +764,9 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PEQTIDE"]
-        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(
+            patterns, fasta, options=AnchorBagSearchOptions(expand_mass_equivalents=True)
+        )
 
         assert "PEQTIDE" in p2prot
 
@@ -743,7 +777,9 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PE[AG]TIDE"]
-        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(
+            patterns, fasta, options=AnchorBagSearchOptions(expand_mass_equivalents=True)
+        )
 
         assert "PE[AG]TIDE" in p2prot
 
@@ -766,7 +802,9 @@ class TestMassEquivalenceExpansion:
         fasta = parse_fasta(fasta_path)
 
         patterns = ["PENTIDE"]
-        _not_found, p2prot, _ = anchor_bag_search(patterns, fasta, expand_mass_equivalents=True)
+        _not_found, p2prot, _ = anchor_bag_search(
+            patterns, fasta, options=AnchorBagSearchOptions(expand_mass_equivalents=True)
+        )
 
         assert "PENTIDE" in p2prot
         assert p2prot["PENTIDE"] == {"P1", "P2"}
@@ -784,7 +822,7 @@ class TestMassEquivalenceExpansion:
             patterns,
             fasta,
             normalizer=normalize_peptide_sequence,
-            expand_mass_equivalents=True,
+            options=AnchorBagSearchOptions(expand_mass_equivalents=True),
         )
 
         assert "PENTLDE" in p2prot

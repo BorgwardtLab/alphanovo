@@ -24,29 +24,29 @@ from matplotlib.figure import Figure
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
-from experiments.plasma.panels.panel_style import DEFAULT_OUT_DIR, PANEL_SIZES_MM, RASTER_PREVIEW_STEM
+from experiments.plasma.panels.panel_style import DEFAULT_OUT_DIR, FIGURE_STEM, PANEL_SIZES_MM
 
 app = typer.Typer(add_completion=False)
 
-# This module pastes rendered PNGs, so its PDF is one flattened image. `figure4` draws the same
-# layout through each panel's own draw function and owns `FIGURE_STEM`; this is the preview that
-# checks the layout without waiting for a full vector re-render.
-OUTPUT_STEM = RASTER_PREVIEW_STEM
+OUTPUT_STEM = FIGURE_STEM
 
 # One tuple per composite block, in reading order; inside a block, one tuple per column, top to
 # bottom. A block's columns are authored to reach the same height and its widths to tile the double
 # column, give or take the gutter `compose` distributes.
 #
 # The figure reads left to right: what the search bought, the origins the assignment could name, and
-# how the antibody signal splits across donors, with the antibody-domain coverage of the retained
-# peptides as the bottom strip.
+# how the antibody signal splits across donors. The bottom strips place the retained peptides on
+# antibody domains, then show spectra spanning the variable-to-constant boundary.
 BLOCKS: tuple[tuple[tuple[str, ...], ...], ...] = (
     (
         ("plasma_search_yield", "plasma_search_yield_legend"),
         ("plasma_grouped_origins_pie",),
         ("ig_donor_spread", "plasma_ig_by_donor"),
     ),
-    (("plasma_bcr_imgt_coverage",),),
+    (
+        ("plasma_bcr_imgt_coverage",),
+        ("plasma_vc_junction_mirrors",),
+    ),
 )
 
 # Stems that carry a colour key rather than data. They are placed but never lettered -- a key is

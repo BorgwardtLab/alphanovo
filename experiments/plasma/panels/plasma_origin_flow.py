@@ -45,6 +45,7 @@ from experiments.plasma.panels.panel_style import (
 )
 from experiments.plasma.panels.plasma_panel_data import DEFAULT_DATA_ROOT
 from experiments.plasma.panels.plasma_sankey import MIN_THICKNESS, _centres, node, ribbon
+from experiments.plasma.plasma_config import PERSONAL_ORIGINS_DIRECTORY
 
 mpl.use("Agg")
 
@@ -171,7 +172,7 @@ def load_alphanovo_flow(data_root: Path) -> AlphaNovoFlow:
         confirmed=("is_confirmed", "any"),
     )
 
-    origin_path = data_root / "personal_origins" / "peptide_origins.tsv"
+    origin_path = data_root / PERSONAL_ORIGINS_DIRECTORY / "peptide_origins.tsv"
     origins = pd.read_csv(origin_path, sep="\t", usecols=["peptide", "origin", "sharing"])
     origins["peptide"] = origins["peptide"].astype(str).map(normalize_peptide_sequence)
     if origins["peptide"].duplicated().any():

@@ -226,10 +226,11 @@ def test_a_column_stacks_its_panels_and_letters_them_downward() -> None:
 
 def test_vector_cells_follow_the_raster_block_order(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(figure4.plasma_sample_panels, "load_search_yield", lambda _path: object())
-    monkeypatch.setattr(figure4.plasma_origin_donut, "load_grouped_origins", lambda _path: (object(), 1))
+    monkeypatch.setattr(figure4.plasma_origin_donut, "load_partial_origin_strata", lambda _path: object())
     monkeypatch.setattr(figure4.ig_panels, "load_ig_donor_spread", lambda _path: object())
     monkeypatch.setattr(figure4.ig_panels, "load_ig_by_donor", lambda _path: object())
     monkeypatch.setattr(figure4.plasma_bcr_panels, "_load_imgt_coverage", lambda _results, _fasta: object())
+    monkeypatch.setattr(figure4.vc_junction_mirror_panel, "load_junction_mirrors", lambda _path: object())
 
     blocks = figure4.blocks_for(Path("data"), Path("results"), Path("fasta"))
     stems = tuple(tuple(tuple(cell.stem for cell in column) for column in block) for block in blocks)
@@ -241,10 +242,11 @@ def test_figure4_top_columns_have_equal_height_and_balanced_outer_widths(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(figure4.plasma_sample_panels, "load_search_yield", lambda _path: object())
-    monkeypatch.setattr(figure4.plasma_origin_donut, "load_grouped_origins", lambda _path: (object(), 1))
+    monkeypatch.setattr(figure4.plasma_origin_donut, "load_partial_origin_strata", lambda _path: object())
     monkeypatch.setattr(figure4.ig_panels, "load_ig_donor_spread", lambda _path: object())
     monkeypatch.setattr(figure4.ig_panels, "load_ig_by_donor", lambda _path: object())
     monkeypatch.setattr(figure4.plasma_bcr_panels, "_load_imgt_coverage", lambda _results, _fasta: object())
+    monkeypatch.setattr(figure4.vc_junction_mirror_panel, "load_junction_mirrors", lambda _path: object())
 
     top = figure4.blocks_for(Path("data"), Path("results"), Path("fasta"))[0]
     legend_height_pt = figure4.millimetres_to_points(6.0)
