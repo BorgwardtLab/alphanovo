@@ -41,8 +41,9 @@ def _load_pattern_table(output_root: Path) -> pd.DataFrame:
     path = _bag_dir(output_root) / "pattern_manifest.csv"
     table = pd.read_csv(path)
     required = {
-        "normalized_peptide",
         "pattern",
+        "normalized_peptides",
+        "normalized_peptide_count",
         "resolved_position_count",
         "run_occurrence_count",
         "bag_count",
