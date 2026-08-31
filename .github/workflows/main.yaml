@@ -1,10 +1,5 @@
 name: Main workflow
 
-# Action versions are pinned to releases that run on the Node 24 runtime. GitHub
-# deprecated the Node 20 runtime used by the older majors (checkout@v4, setup-python@v5,
-# setup-uv@v6, cache@v4, upload-artifact@v4), which were being force-migrated to Node 24:
-# https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
-
 on:
   pull_request:
   push:
@@ -27,7 +22,6 @@ jobs:
         version: "latest"
         enable-cache: true
 
-    # Cache pre-commit hooks
     - name: Cache pre-commit hooks
       uses: actions/cache@v6
       with:
@@ -60,7 +54,6 @@ jobs:
         enable-cache: true
         cache-dependency-glob: "uv.lock"
 
-    # Cache the virtual environment
     - name: Cache virtual environment
       uses: actions/cache@v6
       with:
@@ -80,7 +73,6 @@ jobs:
         uv sync --extra dev --no-extra flash
         uv pip install -e ".[dev]"
 
-    # `loadfile` keeps a module on one worker so its session-scoped fixtures build once.
     - name: Run tests with coverage
       run: |
         uv run python -m pytest ./tests/ \
