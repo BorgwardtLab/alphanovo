@@ -59,7 +59,7 @@ def _ig_by_donor_panel() -> Figure:
 def _imgt_coverage_panel() -> Figure:
     positions = np.arange(plasma_bcr_panels.IMGT_POSITIONS)
     counts = np.vstack([(index + 1) * (positions % 7 + 1) for index in range(len(plasma_bcr_panels.LOCI))])
-    coverage = plasma_bcr_panels._ImgtCoverage(counts=counts, mapped=152, retained=194)
+    coverage = plasma_bcr_panels._ImgtCoverage(counts=counts)
     fig, axm = create_figure(figsize=("0.5", "0.25"))
     plasma_bcr_panels.draw_imgt_coverage(axm.next(), coverage)
     return fig

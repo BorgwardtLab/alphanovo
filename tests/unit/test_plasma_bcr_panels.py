@@ -1,5 +1,6 @@
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 from matplotlib import pyplot as plt
@@ -10,8 +11,11 @@ from experiments.plasma.panels import plasma_bcr_panels
 from experiments.plasma.panels.plasma_bcr_panels import (
     AIRR_REGIONS,
     CATEGORIES,
+    IMGT_STRATA_PATH,
     REGIONS,
+    REPERTOIRE_MATCHES_PATH,
     TRACK_EXAMPLES,
+    VC_JUNCTION_PATH,
     _imgt_positions,
     _load_cdr_counts,
     _load_ig_sharing,
@@ -69,7 +73,7 @@ def _airr_row(
 def track_sources(tmp_path: Path) -> tuple[Path, Path]:
     results_dir = tmp_path / "results"
     pools_dir = tmp_path / "pools"
-    matches_dir = results_dir / "04_match_repertoires"
+    matches_dir = (results_dir / REPERTOIRE_MATCHES_PATH).parent
     matches_dir.mkdir(parents=True)
     pools_dir.mkdir()
 
@@ -169,7 +173,7 @@ def test_load_cdr_counts_preserves_locus_and_consensus_regions(tmp_path: Path) -
                 "consensus_region": REGIONS[(donor - 1) % len(REGIONS)],
             }
         )
-    strata_dir = tmp_path / "06_compare_germline"
+    strata_dir = (tmp_path / IMGT_STRATA_PATH).parent
     strata_dir.mkdir()
     pd.DataFrame(rows).to_csv(strata_dir / "peptide_strata.tsv", sep="\t", index=False)
 
@@ -182,13 +186,16 @@ def test_load_cdr_counts_preserves_locus_and_consensus_regions(tmp_path: Path) -
     assert counts.loc["IGK", "cdr1"] == 2
 
 
-def test_figure4_imgt_loader_uses_stage_06_strata(tmp_path: Path) -> None:
+def test_figure4_imgt_loader_places_each_donor_peptide_from_any_matching_record(tmp_path: Path) -> None:
     results_dir = tmp_path / "results"
-    strata_dir = results_dir / "06_compare_germline"
+    strata_dir = (results_dir / IMGT_STRATA_PATH).parent
+    matches_dir = (results_dir / REPERTOIRE_MATCHES_PATH).parent
     ig_fasta_dir = tmp_path / "ig"
     strata_dir.mkdir(parents=True)
+    matches_dir.mkdir()
     ig_fasta_dir.mkdir()
-    peptide = "PEPTIDEKR"
+    peptide = "PEPTIDENK"
+    matched_spelling = "PEPTIDEGGK"
     pd.DataFrame([{"individual": 1, "peptide": peptide, "locus": "IGH"}]).to_csv(
         strata_dir / "peptide_strata.tsv",
         sep="\t",
@@ -199,23 +206,72 @@ def test_figure4_imgt_loader_uses_stage_06_strata(tmp_path: Path) -> None:
             {
                 "individual": 1,
                 "peptide": peptide,
-                "sequence_id": "read-1",
-                "matched_spelling": peptide,
-                "match_layer": "exact",
-                "spelled_positions": len(peptide),
-            }
+                "sequence_id": "unframed",
+                "matched_spelling": matched_spelling,
+                "match_layer": "mass_equivalent",
+            },
+            {
+                "individual": 1,
+                "peptide": peptide,
+                "sequence_id": "placed",
+                "matched_spelling": matched_spelling,
+                "match_layer": "mass_equivalent",
+            },
         ]
-    ).to_csv(results_dir / "donor_specific_peptides.tsv", sep="\t", index=False)
-    pd.DataFrame([_airr_row("read-1", target_region="cdr3", target_sequence=peptide)]).to_parquet(
-        ig_fasta_dir / "Ind1.ig.records.parquet",
-        index=False,
-    )
+    ).to_csv(matches_dir / "peptide_matches.tsv", sep="\t", index=False)
+    placed = _airr_row("placed", target_region="cdr3", target_sequence=matched_spelling)
+    unframed = {**placed, "sequence_id": "unframed"}
+    unframed.update({f"{region}_aa": None for region in AIRR_REGIONS if region != "cdr3"})
+    pd.DataFrame([unframed, placed]).to_parquet(ig_fasta_dir / "Ind1.ig.records.parquet", index=False)
 
     coverage = _load_imgt_coverage(results_dir, ig_fasta_dir)
 
-    assert coverage.retained == 1
-    assert coverage.mapped == 1
     assert int(coverage.counts.sum()) > 0
+
+
+def test_figure4_imgt_loader_places_vc_prefix_when_airr_read_has_no_frame(tmp_path: Path) -> None:
+    results_dir = tmp_path / "results"
+    strata_dir = (results_dir / IMGT_STRATA_PATH).parent
+    matches_dir = (results_dir / REPERTOIRE_MATCHES_PATH).parent
+    junction_dir = (results_dir / VC_JUNCTION_PATH).parent
+    ig_fasta_dir = tmp_path / "ig"
+    strata_dir.mkdir(parents=True)
+    matches_dir.mkdir()
+    junction_dir.mkdir()
+    ig_fasta_dir.mkdir()
+    peptide = "VAVSSASPTSPK"
+    pd.DataFrame([{"individual": 1, "peptide": peptide, "locus": "IGH"}]).to_csv(
+        strata_dir / "peptide_strata.tsv", sep="\t", index=False
+    )
+    pd.DataFrame(
+        [
+            {
+                "individual": 1,
+                "peptide": peptide,
+                "sequence_id": "unframed",
+                "matched_spelling": peptide,
+                "match_layer": "exact",
+            }
+        ]
+    ).to_csv(matches_dir / "peptide_matches.tsv", sep="\t", index=False)
+    unframed = _airr_row("unframed", target_region="fwr3", target_sequence=peptide)
+    unframed.update({f"{region}_aa": None for region in AIRR_REGIONS if region != "fwr3"})
+    pd.DataFrame([unframed]).to_parquet(ig_fasta_dir / "Ind1.ig.records.parquet", index=False)
+    pd.DataFrame(
+        [
+            {
+                "individual": 1,
+                "peptide": peptide,
+                "locus": "IGH",
+                "v_residues": 5,
+                "dia_confirmed": True,
+            }
+        ]
+    ).to_csv(junction_dir / "junction_peptides.tsv", sep="\t", index=False)
+
+    coverage = _load_imgt_coverage(results_dir, ig_fasta_dir)
+
+    assert coverage.counts[0, -5:].tolist() == [1, 1, 1, 1, 1]
 
 
 def test_load_retained_counts_collapses_il_and_fills_loci(tmp_path: Path) -> None:
@@ -440,12 +496,27 @@ def test_summary_panels_define_region_locus_and_category_encodings() -> None:
             plt.close(figure)
 
 
+def test_imgt_schematic_names_cdr3_as_the_rearrangement_region() -> None:
+    figure, axis = plt.subplots()
+    coverage = plasma_bcr_panels._ImgtCoverage(
+        counts=np.ones((len(plasma_bcr_panels.LOCI), plasma_bcr_panels.IMGT_POSITIONS), dtype=np.int64)
+    )
+    try:
+        plasma_bcr_panels.draw_imgt_coverage(axis, coverage)
+        labels = {text.get_text() for text in [*figure.texts, *axis.texts]}
+        assert "CDR3" in labels
+        assert axis.get_title(loc="right") == "CDR3 rearrangement: IGH V-D-J; IGK/IGL V-J"
+        assert not {"junction", "junction*", "junction (D)"} & labels
+    finally:
+        plt.close(figure)
+
+
 def test_imgt_positions_cover_whole_windows() -> None:
     record = _airr_row("read-1")
     _fwr3_start, fwr3_end = _window("fwr3")
 
     # Four residues fill FR3's thirty-nine-position window, so no interior position is empty.
-    placed = _imgt_positions(record, "DDDDEEEEFFFF", "exact", 12)
+    placed = _imgt_positions(record, "DDDDEEEEFFFF", "exact")
     assert placed[-4:] == tuple(range(fwr3_end - 3, fwr3_end + 1))
     assert set(range(_fwr3_start, fwr3_end + 1)) <= set(placed)
 
@@ -454,23 +525,22 @@ def test_a_peptide_is_placed_on_the_spelling_the_repertoire_held() -> None:
     """A mass-equivalent match is placed on the reference spelling."""
     record = _airr_row("read-1")
 
-    assert _imgt_positions(record, "EEEEFFFFW", "exact", 9) == ()
-    assert _imgt_positions(record, "EEEEFFFFG", "mass_equivalent", 9) != ()
+    assert _imgt_positions(record, "EEEEFFFFW", "exact") == ()
+    assert _imgt_positions(record, "EEEEFFFFG", "mass_equivalent") != ()
 
 
-def test_a_match_below_nine_resolved_residues_is_not_placed() -> None:
+def test_mass_equivalent_placement_does_not_reapply_the_admission_floor() -> None:
     record = _airr_row("read-1")
 
-    assert _imgt_positions(record, "EEEFFFFGG", "mass_equivalent", 8) == ()
-    assert _imgt_positions(record, "EEEFFFFGG", "mass_equivalent", 9) != ()
+    assert _imgt_positions(record, "EEEFFFFGG", "mass_equivalent") != ()
 
 
 def test_a_bag_pattern_is_placed_on_the_window_it_fills() -> None:
     """A bag matches any window holding its residues, so the span covers pattern width."""
     record = _airr_row("read-1")
 
-    assert _imgt_positions(record, "EEEE[FF]FF", "anchor_bag", 6) == ()
-    assert _imgt_positions(record, "EEEEFF[FF]GGGG", "anchor_bag", 10) != ()
+    assert _imgt_positions(record, "EEEE[FF]FF", "anchor_bag") != ()
+    assert _imgt_positions(record, "EEEEFF[FF]GGGG", "anchor_bag") != ()
 
 
 def test_a_read_annotated_as_one_region_carries_no_frame() -> None:
@@ -479,22 +549,25 @@ def test_a_read_annotated_as_one_region_carries_no_frame() -> None:
     unframed = {**record, **{f"{region}_aa": None for region in AIRR_REGIONS if region != "fwr3"}}
     unframed["fwr3_aa"] = unframed["sequence_alignment_aa"]
 
-    assert _imgt_positions(unframed, "EEEEFFFFG", "exact", 9) == ()
+    assert _imgt_positions(unframed, "EEEEFFFFG", "exact") == ()
 
 
-def test_a_peptide_running_past_the_annotation_is_not_placed() -> None:
-    """FR4 followed by a constant domain: the V-DOMAIN frame does not reach the second half."""
+def test_a_peptide_running_past_the_annotation_places_its_v_domain_residues() -> None:
     record = _airr_row("read-1")
     extended = {**record, "sequence_alignment_aa": str(record["sequence_alignment_aa"]) + "KKKK"}
+    fwr4_start, fwr4_end = _window("fwr4")
 
-    assert _imgt_positions(extended, "HHHHKKKK", "exact", 8) == ()
+    positions = _imgt_positions(extended, "HHHHKKKK", "exact")
+
+    assert positions
+    assert set(positions) <= set(range(fwr4_start, fwr4_end + 1))
 
 
 def test_an_unannotated_region_and_an_absent_peptide_cannot_be_placed() -> None:
     record = _airr_row("read-1")
 
-    assert _imgt_positions({**record, "cdr3_aa": ""}, "EEEEFFFFG", "exact", 9) == ()
-    assert _imgt_positions(record, "WWWWWWWWW", "exact", 9) == ()
+    assert _imgt_positions({**record, "cdr3_aa": ""}, "EEEEFFFFG", "exact") == ()
+    assert _imgt_positions(record, "WWWWWWWWW", "exact") == ()
 
 
 def test_a_spelling_occurring_twice_on_a_read_is_not_placed() -> None:

@@ -58,7 +58,7 @@ EVIDENCE_CHAIN: tuple[tuple[str, str], ...] = (
 DATA_PROVENANCE: tuple[tuple[str, str], ...] = (
     (
         "BCR panels",
-        "plasma_bcr/results_dia_confirmed_jbd_epoch08 — AlphaNovo candidates observed by paired DIA "
+        "plasma_bcr/results_dia_confirmed_jbd_epoch08_resolved9 — AlphaNovo candidates observed by paired DIA "
         "at 1% FDR in the same donor, matched to the repertoire by exact match, unresolved-region "
         "match, or mass-equivalent match, with a minimum of nine resolved residues.",
     ),
@@ -400,37 +400,32 @@ PANELS: tuple[PanelNote, ...] = (
     ),
     PanelNote(
         stem="plasma_bcr_imgt_coverage",
-        title="Antibody-domain coverage — the peptides sit in the hypervariable regions",
+        title="Antibody-domain coverage — every retained donor-peptide pair on the IMGT frame",
         encoding=(
-            "Stacked coverage over IMGT V-DOMAIN positions 1 to 128, coloured by antibody locus. "
-            "The strip above marks the framework and CDR boundaries and the V, junction and J "
-            "segments. D is drawn nested inside the junction: it is a gene rather than a domain "
-            "region, so it has no coordinates in this frame, and its span here is measured from "
-            "the reads instead of defined."
+            "Stacked donor-peptide-pair coverage over IMGT V-DOMAIN positions 1 to 128, coloured "
+            "by antibody locus. Each pair is counted once even when several AIRR records carry it. "
+            "The strip above marks framework and CDR boundaries. Its CDR3 band is the rearrangement "
+            "region: V-D-J in IGH and V-J in IGK/IGL. The upper brackets therefore label only V "
+            "and J, avoiding any implication that light chains contain D."
         ),
         numbers=(
-            "68 of 76 retained peptides place on the frame",
-            "Coverage peaks across CDR2 and the CDR3 junction, not framework",
-            "Consensus region assignment: 33 CDR, 7 framework, 36 uncertain",
+            "All 74 resolved-nine donor-peptide pairs contribute to the frame",
+            "Match layers: 37 exact, 33 mass-equivalent and 4 unresolved-region",
+            "Consensus region assignment: 33 CDR, 7 framework, 34 uncertain",
         ),
         support=(
             "Personal sequence has to come from somatic mutation and junctional diversity. The "
-            "retained peptides concentrate exactly there, which is what separates them from a "
-            "germline artefact."
+            "donor-pair coverage concentrates in CDR2, CDR3 and their flanking framework rather "
+            "than distributing uniformly across the V-DOMAIN."
         ),
         caveat=(
-            "A peptide is placed on the spelling its donor's repertoire actually held. An exact "
-            "match uses the peptide spelling, a mass-equivalent match uses the reference spelling, "
-            "and an unresolved-region match uses the region resolved by the repertoire read. "
-            "Placement applies the same minimum of nine resolved residues to positions supported by "
-            "both the prediction and the read. A match that resolves fewer positions is not placed. "
-            "A peptide can also run beyond the V-DOMAIN frame, as Ind2 VAVSSASPTSPK does when it "
-            "crosses FR4 into an IGHA constant domain. `plasma_vc_junction_coverage` measures that "
-            "class across the candidate population. The junction bracket is the IMGT window 105-117 "
-            "rather than a measurement: D is a gene with no coordinates in this frame, and the AIRR "
-            "records the repertoires were built from carry no D-region coordinates even for IGH. "
-            "No single D bracket could be correct for IGH and for IGK or IGL, which recombine V to J "
-            "and have no D at all."
+            "Placement consumes every matching repertoire record and uses the spelling that record "
+            "actually held, so an equal-mass rewrite is positioned through its matched spelling, "
+            "not through the de novo query. If a peptide crosses into a constant domain and its AIRR "
+            "record carries no usable V-DOMAIN frame, the DIA-confirmed V-C junction table places "
+            "its variable prefix against the end of the frame; constant-domain residues are outside "
+            "this panel. CDR3 is the conventional IMGT window 105-117, not a measurement of D "
+            "coordinates."
         ),
     ),
     PanelNote(

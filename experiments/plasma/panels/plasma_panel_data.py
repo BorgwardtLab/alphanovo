@@ -12,16 +12,19 @@ from experiments.plasma.panels.panel_style import (
     UNASSIGNED_COLOR,
     VARIANT_COLOR,
 )
-from experiments.plasma.plasma_config import DIA_COHORT_DIR, DONORS, PERSONAL_ORIGINS_DIRECTORY
+from experiments.plasma.plasma_config import (
+    BCR_IG_DIRECTORY,
+    BCR_RESULTS_DIRECTORY,
+    DIA_COHORT_DIR,
+    DONORS,
+    PERSONAL_ORIGINS_DIRECTORY,
+)
 
 # The finalized DIA cohort is shared with every analysis command that consumes its identifications.
 DEFAULT_DATA_ROOT = DIA_COHORT_DIR
-DEFAULT_BCR_RESULTS_DIR = Path(
-    "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr/results_dia_confirmed_jbd_epoch08"
-)
-# Per-donor repertoire FASTAs and the record tables written beside them, which replaced the
-# pool artifacts. The sub-directory names the AIRR protein column the sequences came from.
-DEFAULT_BCR_IG_FASTA_DIR = DEFAULT_BCR_RESULTS_DIR.parent / "ig_fasta_fulldepth" / "sequence_aa" / "current"
+DEFAULT_BCR_RESULTS_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr") / BCR_RESULTS_DIRECTORY
+# Per-donor repertoire FASTAs and record tables. The sub-directory names the AIRR protein column.
+DEFAULT_BCR_IG_FASTA_DIR = DEFAULT_BCR_RESULTS_DIR.parent / BCR_IG_DIRECTORY
 
 # Each child names the ``origin/sharing`` keys summed into it. The two sparse coding-variant keys
 # share one displayed stratum; the pie command logs their exact split.

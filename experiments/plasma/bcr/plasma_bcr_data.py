@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pandas as pd
 
-from experiments.plasma.plasma_config import DIA_COHORT_DIR
+from experiments.plasma.plasma_config import BCR_IG_DIRECTORY, BCR_RESULTS_DIRECTORY, DIA_COHORT_DIR
 
 SOURCE_DIR = Path(os.environ.get("PLASMA_BCR_SOURCE", "/fs/pool/pool-mann-projects/Johannes/Plasma_BCR"))
 REFS_DIR = SOURCE_DIR / "analysis" / "refs"
@@ -24,7 +24,7 @@ UNIPROT_FASTAS = (REFS_DIR / "UP000005640_9606.fasta", REFS_DIR / "UP000005640_9
 OUTPUT_DIR = Path(os.environ.get("PLASMA_BCR_OUTPUT", "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/plasma_bcr"))
 # Full-depth repertoires, 1% DIA-observed candidates, mass-equivalent matching, and at least nine
 # resolved residues define the default BCR results.
-RESULTS_DIR = Path(os.environ.get("PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / "results_dia_confirmed_jbd_epoch08")))
+RESULTS_DIR = Path(os.environ.get("PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / BCR_RESULTS_DIRECTORY)))
 # Per-donor repertoire FASTA and record table written by experiments/plasma/airr_to_fasta.py, which
 # replaced the pool artifacts: `Ind<N>.ig.fasta` holds one entry per distinct protein sequence and
 # is what peptides are searched against, `Ind<N>.ig.records.parquet` one row per kept AIRR record in
@@ -32,7 +32,7 @@ RESULTS_DIR = Path(os.environ.get("PLASMA_BCR_RESULTS_DIR", str(OUTPUT_DIR / "re
 IG_FASTA_DIR = Path(
     os.environ.get(
         "PLASMA_BCR_IG_FASTA_DIR",
-        str(OUTPUT_DIR / "ig_fasta_fulldepth" / "sequence_aa" / "current"),
+        str(OUTPUT_DIR / BCR_IG_DIRECTORY),
     )
 )
 
