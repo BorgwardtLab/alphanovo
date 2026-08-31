@@ -17,7 +17,6 @@ from dataclasses import dataclass, field
 from glob import glob
 from pathlib import Path
 
-import pandas as pd
 import typer
 from loguru import logger
 
@@ -34,9 +33,7 @@ from alphanovo.utils.mass_equivalent import (
     generate_variants,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
-
-PREDICTION_COLUMNS = ["peptide_prediction_detokenized_unmodified", "score"]
-PREDICTION_COLUMNS_WITH_BAGS = [*PREDICTION_COLUMNS, "sequence_with_bags"]
+from alphanovo.utils.predictions import PredictionFilter, read_predictions
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
 
@@ -113,13 +110,15 @@ class FilterOptions:
         Exclude peptides with a mass-equivalent reference sequence.
     require_full_coverage : bool
         Require predictions without unresolved anchor bags.
-    remove_precursor_penalty : bool
-        Remove the negative precursor-mass penalty before score filtering.
+    min_resolved : int
+        Minimum count of spectrum-resolved residue positions (pattern letters outside bag
+        brackets); ``0`` keeps everything.
     """
 
     use_anchor_bags: bool = True
     mass_equiv: bool = True
     require_full_coverage: bool = False
+    min_resolved: int = 0
     remove_precursor_penalty: bool = False
 
 
@@ -128,34 +127,31 @@ def _load_filtered_peptides(
     min_score: float,
     options: FilterOptions,
 ) -> tuple[list[str], list[str], list[str], int, int, int]:
-    """Load a prediction CSV and return peptides passing the score cutoff."""
+    """Load a prediction CSV and return peptides passing the score cutoff.
+
+    Beam selection, the score cut and normalization come from
+    :func:`alphanovo.utils.predictions.read_predictions`, which is also what the taxonomy
+    and composition panels read through, so a peptide that reaches a search space and the
+    same peptide reaching a figure passed identical cuts.
+    """
     load_bags = options.use_anchor_bags or options.require_full_coverage
-    columns = PREDICTION_COLUMNS_WITH_BAGS if load_bags else PREDICTION_COLUMNS
-    available_columns = set(pd.read_csv(path, nrows=0).columns)
-    load_modified = options.mass_equiv and "peptide_prediction_detokenized" in available_columns
-    if load_modified:
-        columns = [*columns, "peptide_prediction_detokenized"]
+    frame, counts, schema = read_predictions(
+        path,
+        PredictionFilter(
+            min_score=min_score,
+            min_resolved=options.min_resolved,
+            require_bags=load_bags,
+            require_full_coverage=options.require_full_coverage,
+            remove_precursor_penalty=options.remove_precursor_penalty,
+        ),
+    )
+    load_modified = options.mass_equiv and schema.has_modified
 
-    df = pd.read_csv(path, usecols=columns)
-    df = df.dropna(subset=PREDICTION_COLUMNS)
+    peptides = frame["peptide_norm"].tolist()
+    bags = frame["pattern"].astype(str).str.strip().tolist() if load_bags else []
+    modified = frame["modified"].astype(str).str.strip().tolist() if load_modified else []
 
-    total = len(df)
-    if options.remove_precursor_penalty:
-        df["score"] = df["score"].where(df["score"] >= 0, df["score"] + 1)
-    df = df[df["score"] >= min_score]
-    passed_score = len(df)
-
-    if options.require_full_coverage:
-        df = df[~df["sequence_with_bags"].astype(str).str.contains(r"\[", regex=True, na=False)]
-    passed_coverage = len(df)
-
-    peptides = [
-        normalize_peptide_sequence(peptide) for peptide in df["peptide_prediction_detokenized_unmodified"].astype(str)
-    ]
-    bags = df["sequence_with_bags"].astype(str).str.strip().tolist() if load_bags else []
-    modified = df["peptide_prediction_detokenized"].astype(str).str.strip().tolist() if load_modified else []
-
-    return peptides, bags, modified, total, passed_score, passed_coverage
+    return peptides, bags, modified, counts.total, counts.passed_score, counts.kept
 
 
 def _format_samples(samples: set[str] | None) -> str:
@@ -378,7 +374,7 @@ def _build_representative_to_originals(
     return dict(rep_to_originals)
 
 
-def _find_mass_equivalent_matches(
+def find_mass_equivalent_matches(
     peptides: set[str],
     fasta: dict[str, str],
     peptide_to_modified: dict[str, set[str]] | None = None,
@@ -505,7 +501,7 @@ def filter_novel_peptides(
 
     mass_equiv_candidates = not_found_exact - found_by_bags - unsearchable
     found_by_mass_equiv = (
-        _find_mass_equivalent_matches(
+        find_mass_equivalent_matches(
             mass_equiv_candidates,
             fasta,
             peptide_to_modified=data.peptide_to_modified,
