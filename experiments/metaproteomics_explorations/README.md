@@ -2,31 +2,38 @@
 
 Match high-confidence AlphaNovo de novo peptides from Peter's stool
 metaproteomics samples against MGnify UHGP-90 v2.0.2, human UniProt
-UP000005640, and cRAP. The shuffled catalogue is a descriptive coincidence
-control, not a formal FDR.
+UP000005640, and cRAP. Target and shuffled-catalogue counts are descriptive
+coincidence controls. None of the layer ratios is a formal FDR estimate.
 
-Matching runs in two layers:
+Matching runs in three ordered layers. A later layer sees only rows still unmatched by
+every earlier layer, so the precedence is **exact > bag > mass**.
 
-1. **Exact (Rust).** Peter's `fasta_extractor` (FastaLake) does memory-mapped,
-   Rayon-parallel aho-corasick peptide→protein matching per source — I/L
-   normalized, `score ≥ 0.9`, length `≥ 9`. ~13.8M proteins in minutes.
+1. **Exact (Rust).** Peter's `fasta_extractor` does memory-mapped,
+   Rayon-parallel Aho-Corasick peptide-to-protein matching per source after I/L
+   normalization. Its microbial sampled-shuffle diagnostic describes coincidence at
+   the exact layer's own score and length eligibility; it is not mixed into the final
+   filtered cohort and is not a formal FDR.
 2. **Anchor-bag rescue (Python, streaming).** `anchor_bag_map.py search` streams the
-   microbial shards past the pattern automaton in `alphanovo/utils/anchor_bag_matcher.py`,
-   and `fold-bags` folds a hit in only where the exact pass missed the peptide. A pattern
-   comes from `sequence_with_bags`: the bags are the regions the spectrum did not resolve,
-   so a hit means the catalogue holds a sequence consistent with the spectrum's own
-   ambiguity. Bags admit the isobaric swaps `N↔GG` and `Q↔AG` (`MASS_EQUIVALENCES`) and a
-   pattern is searched only when it carries an anchor the automaton can seed on.
+   microbial target and composition-preserving shuffled shards past the pattern automaton
+   in `alphanovo/utils/anchor_bag_matcher.py`. A pattern comes from `sequence_with_bags`;
+   its bags are regions the spectrum did not resolve. The sweep runs with **no extra
+   anchor floor** beyond what the automaton needs to search. `fold-bags --min-anchor`
+   applies the reporting cut afterwards, leaving the full descriptive target/control
+   curve across min-anchor thresholds in `rescue_fdr.json`. The target count says how many
+   exact-residual rows a model-stated ambiguity can explain. The shuffled count describes
+   how often the same patterns match a size-matched catalogue by coincidence.
+3. **Generalized mass-equivalent rescue.** `mass-sweep` expands every filtered peptide
+   under the same mass-equivalence relation used by `extend_fasta`, separately for
+   microbial, human, and contaminant target FASTAs and their size-matched shuffled arms.
+   `fold-mass` admits only rows left after exact and bags. Per-source target and control
+   counts remain separate and descriptive. This layer tests what a reference can explain
+   under mass equivalence; it does not establish an identification.
 
-The rescue layer is scoped by what the model left ambiguous, which is the whole reason it
-is defensible: expanding a bag-free peptide asserts an ambiguity the spectrum contradicts.
-Both sweep arms consume the same manifest-bound pattern file and complete every
-manifest-declared shard. `matches/anchor_bag/rescue_fdr.json` records the selected
-anchor cut and the descriptive shuffled-to-target ratio. A rescued count is an
-upper bound on what the reference can explain, not an added identification.
-
-`fold-bags` fails loudly when either sweep arm is absent or incomplete. A
-prepared-but-never-run sweep must not look like a measured null in downstream summaries.
+Both rescue folds fail when either target or shuffled arm is absent or stale. Each mass
+arm publishes `COMPLETE.json` last, after the TSV lands atomically. The manifest binds
+prediction CSV identities, filters, source FASTA identities, arm, producer digest, output
+digest, and row count. A prepared or interrupted sweep therefore cannot read as a measured
+zero.
 
 ## Artifacts (not committed)
 
@@ -39,10 +46,12 @@ matches/rust/       exact hit tables and their input-bound MANIFEST.json
 matches/MERGE_MANIFEST.json       prediction, reference, exact-hit, filter, code, row, and parquet identities
 matches/peptide_matches_exact.parquet       preserved merge output validated before every summary
 matches/peptide_matches.parquet             current exact or provenance-bound folded table
-matches/anchor_bag/FOLD_MANIFEST.json       validated pattern and shard-completion identities plus selected anchor cut
+matches/anchor_bag/FOLD_MANIFEST.json       pattern, completed-shard, anchor-cut, and output identities
+matches/mass/<source>/<arm>/COMPLETE.json  one atomic generalized-mass arm completion
+matches/mass/FOLD_MANIFEST.json            all six arms, prior layer, report, and folded-table identities
 summary/analysis_runs.csv         every run in the filtered match table, written before DDA
 summary/per_sample_summary.csv, per_sample_breakdown.png
-PROVENANCE.json       validated merge/fold lineage, current operating point, cohort, and summary-output digests
+PROVENANCE.json       validated merge/fold lineage, layer order, cohort, and summary-output digests
 ```
 
 A root may reuse a release-specific `reference/` by symlink. Every manifest records
@@ -73,9 +82,10 @@ searches as-is. It computes no difference or inferential statistic.
 
 CLI summaries and Figure 5 use one source partition: `microbial`, `human`,
 `contaminant`, `shared`, `unmatched`, and `unsearchable`. A row matching two or more
-reference partitions is `shared`. Exact and anchor-bag matches are routes into the same
-source categories, not source categories themselves. Taxonomy uses only exact and
-anchor-bag microbial rows; no mass-only route enters its denominator.
+reference partitions is `shared`. Match routes are not source categories. Taxonomy uses
+exact and bag genome evidence. A microbial row rescued only by mass remains in the
+distinct-peptide denominator as unresolved because a peptide-only mass hit supplies no
+genome assignment.
 
 ```
 summary/fig5.pdf                    full-width unlettered composite: design, AN-/AN+ accepted spectra and sequences, descriptive Jaccards, source attribution, taxonomic resolution, taxonomy tree
@@ -116,32 +126,43 @@ This workflow consumes an existing directory of `*_predictions.csv` files. It do
 produce predictions. `merge` records the resolved path, size, modification time, and
 SHA-256 digest of every CSV. The retained filter uses the top beam, score at least 0.9,
 peptide length at least 9, and at least 9 spectrum-resolved residue positions. A changed
-CSV, reference manifest, exact hit table, bag manifest, producer file, or output digest
-invalidates the lineage before folding or summarizing.
+CSV, reference manifest, exact hit table, bag manifest, mass completion manifest,
+producer file, or output digest invalidates the lineage before folding or summarizing.
 
 ## Run on the cluster
 
 ```bash
 cd experiments/metaproteomics_explorations/slurm
+export REPO=/path/to/stable/alphanovo
+export OUTPUT_ROOT=/path/to/stable/output_root
 export PREDICTIONS_DIR=/path/to/prediction_csvs
-./00_submit_chain.sh              # exact match -> target/decoy bag arrays -> bag fold
-./00_submit_chain.sh match-rust   # resume from an already-built reference/ + shards/
+./00_submit_chain.sh              # exact -> bag and six mass sweeps -> one finalize(both)
+./00_submit_chain.sh match-rust   # rebuild exact, then run both rescue layers
+./00_submit_chain.sh bags         # resume bag patterns/arms, then finalize(bags)
+./00_submit_chain.sh mass         # resume six mass arms, then finalize(mass)
+./00_submit_chain.sh both         # resume both sweep families, then finalize(both)
+./00_submit_chain.sh finalize     # completed sweeps -> finalize(both), no new sweeps
 ```
 
-Stages (`sbatch`, partition `p.hpcl94c`, chained with `afterok`):
+Stages use `sbatch` on `p.hpcl94c` with `afterok` dependencies:
 
 | Stage | Script | What |
 |---|---|---|
 | download | `01_download.sbatch` | fetch and extract UHGP-90, human, and cRAP; write MANIFEST |
 | prepare | `02_prepare.sbatch` | shard partitions and build shuffled decoys |
 | match-rust | `03_match_rust.sbatch` | exact match per source into `matches/rust/*_hits.tsv` |
-| bags | `07_anchor_bag_fanout.sbatch` | target and decoy anchor-bag arrays, one task per shard |
-| finalize | `05_finalize.sbatch` | merge exact matches, fold completed bag sweeps, write analysis_runs.csv, summarize, and atomically publish PROVENANCE.json |
+| bags | `06_bag_patterns.sbatch`, `07_anchor_bag_fanout.sbatch` | create residual patterns, then target and decoy arrays without an extra sweep-time anchor floor |
+| mass | `04_submit_mass.sh`, `04_mass.sbatch` | run all six source/arm sweeps after exact matching |
+| finalize | `05_finalize.sbatch` | merge once, fold bags before mass when `RESCUE=both`, summarize, and publish root provenance |
 
-Override `REPO`, `OUTPUT_ROOT`, `PREDICTIONS_DIR`, `N_SHARDS`, and
-`BAG_ARRAY_CONCURRENCY` through the environment. `02_prepare.sbatch` builds `N_SHARDS`
-shards. `00_submit_chain.sh` submits each bag arm as
-`0-(N_SHARDS-1)%BAG_ARRAY_CONCURRENCY`; the worker script has no fixed array range.
+The measured mass profiles request one CPU each. UHGP-90 uses 18 GB and 2 hours;
+human and cRAP use 10 GB and 30 minutes. Hyde exposes two hardware threads for that
+requested core, and `04_mass.sbatch` caps native thread pools at two. These replace the
+old 8 CPU, 96 GB, 12 hour microbial request.
+
+Override `N_SHARDS` and `BAG_ARRAY_CONCURRENCY` through the environment.
+`02_prepare.sbatch` builds `N_SHARDS` shards. `00_submit_chain.sh` submits each bag
+arm as `0-(N_SHARDS-1)%BAG_ARRAY_CONCURRENCY`; the worker has no fixed array range.
 
 ## Per-run DDA verification
 

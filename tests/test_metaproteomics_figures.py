@@ -329,6 +329,39 @@ def test_peptide_lca_widens_a_rescued_peptide_by_its_bag_genomes(tmp_path: Path)
     assert with_bags.loc["PEPTIDEB", "species"] == "Blautia_A", "a bag-only peptide still resolves"
 
 
+def test_mass_only_microbial_peptide_stays_in_taxonomy_denominator_as_unresolved(tmp_path: Path) -> None:
+    exact_hits = tmp_path / "microbial_hits.tsv"
+    pd.DataFrame({"peptide": ["EXACTPEPK"], "protein_id": ["G1_001"]}).to_csv(
+        exact_hits,
+        sep="\t",
+        index=False,
+    )
+    lineages = pd.DataFrame(
+        {
+            "Genome": ["G1"],
+            "domain": ["Bacteria"],
+            "phylum": ["Bacillota"],
+            "class": ["Clostridia"],
+            "order": ["Lachnospirales"],
+            "family": ["Lachnospiraceae"],
+            "genus": ["Blautia"],
+            "species": ["Blautia_A"],
+        }
+    )
+
+    lca = figures._peptide_lca(
+        exact_hits,
+        None,
+        lineages,
+        peptide_universe={"EXACTPEPK", "MASSONLYK"},
+    ).set_index("norm")
+
+    assert set(lca.index) == {"EXACTPEPK", "MASSONLYK"}
+    assert lca.loc["MASSONLYK", figures.RANKS].isna().all()
+    specificity = figures._taxonomy_specificity_summary(lca.reset_index()).set_index("deepest_lca_rank")
+    assert specificity.loc["unresolved", "n_peptides"] == 1
+
+
 def test_peptide_lca_pools_genomes_across_spellings_of_one_normalized_peptide(tmp_path: Path) -> None:
     """Two raw spellings of one I/L-normalized peptide are one peptide, with one genome set.
 

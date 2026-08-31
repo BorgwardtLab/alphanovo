@@ -112,6 +112,182 @@ def _write_merge_fixture(root: Path, frame: pd.DataFrame | None = None) -> dict[
     return paths
 
 
+def _write_mass_sweep(root: Path, source: str, arm: str, peptides: list[str]) -> Path:
+    """Write one manifest-complete synthetic mass arm."""
+    if not (root / "matches" / "MERGE_MANIFEST.json").exists():
+        _write_merge_fixture(root, _match_table())
+    if arm == "target":
+        fasta_paths = [root / "reference" / f"{source}.faa"]
+    else:
+        fasta_paths = [root / "reference" / "shards" / f"{source}_decoy" / f"{source}_decoy_0000.faa"]
+    for path in fasta_paths:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not path.exists():
+            path.write_text(f">{source}_{arm}_001\nPEPTIDEK\n")
+    out_dir = cli._mass_sweep_dir(root, source, arm)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    output = out_dir / "rescued_sample_0000.tsv"
+    pd.DataFrame({"query_sequence": peptides}).to_csv(output, sep="\t", index=False)
+    merge_manifest = json.loads((root / "matches" / "MERGE_MANIFEST.json").read_text())
+    completion = {
+        "schema": "metaproteomics_mass_sweep_completion/v1",
+        "source": source,
+        "arm": arm,
+        "prediction_csvs": merge_manifest["prediction_csvs"],
+        "filters": merge_manifest["filters"],
+        "reference_manifest": merge_manifest["reference_manifest"],
+        "source_fastas": [cli._file_identity(path) for path in fasta_paths],
+        "producer_digest": _digest(Path(cli.__file__)),
+        "output": cli._file_identity(output),
+        "output_digest": _digest(output),
+        "row_count": len(peptides),
+    }
+    completion_path = cli._mass_completion_path(root, source, arm)
+    cli._write_json_atomic(completion_path, completion)
+    return completion_path
+
+
+def _write_all_mass_arms(root: Path, targets: dict[str, list[str]], decoys: dict[str, list[str]] | None = None) -> None:
+    decoys = decoys or {}
+    for source in cli.TARGET_SOURCES:
+        _write_mass_sweep(root, source, "target", targets.get(source, []))
+        _write_mass_sweep(root, source, "decoy", decoys.get(source, []))
+
+
+@pytest.mark.parametrize("missing_arm", ["target", "decoy"])
+def test_fold_mass_raises_when_an_arm_never_ran(tmp_path: Path, missing_arm: str) -> None:
+    _write_merge_fixture(tmp_path, _match_table())
+    for source in cli.TARGET_SOURCES:
+        for arm in ("target", "decoy"):
+            if source != "microbial" or arm != missing_arm:
+                _write_mass_sweep(tmp_path, source, arm, [])
+
+    with pytest.raises(FileNotFoundError, match="An absent sweep is not an empty one"):
+        cli.fold_mass(output_root=tmp_path)
+
+
+def test_fold_mass_uses_all_sources_without_relabeling_exact_rows(tmp_path: Path) -> None:
+    table = pd.concat(
+        [
+            _match_table(),
+            pd.DataFrame(
+                {
+                    "sample": ["run_a", "run_a"],
+                    "peptide": ["HUMANPEPK", "CRAPPEPTK"],
+                    "pattern": ["HUMANPEPK", "CRAPPEPTK"],
+                    "norm": ["HUMANPEPK", "CRAPPEPTK"],
+                    "searchable": [True, True],
+                    "exact_microbial": [False, False],
+                    "exact_human": [False, False],
+                    "exact_contaminant": [False, False],
+                    "microbial": [False, False],
+                    "human": [False, False],
+                    "contaminant": [False, False],
+                    "rescue_microbial": [False, False],
+                    "rescue_human": [False, False],
+                    "rescue_contaminant": [False, False],
+                    "exact_any": [False, False],
+                    "rescue_any": [False, False],
+                    "matched_any": [False, False],
+                    "decoy_hit": [False, False],
+                    "matched_by": ["none", "none"],
+                }
+            ),
+        ],
+        ignore_index=True,
+    )
+    _write_merge_fixture(tmp_path, table)
+    _write_all_mass_arms(
+        tmp_path,
+        {
+            "microbial": ["AIAIAIAIK", "PEPTIDEK"],
+            "human": ["HUMANPEPK"],
+            "contaminant": ["CRAPPEPTK"],
+        },
+    )
+
+    cli.fold_mass(output_root=tmp_path)
+
+    folded = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet").set_index("norm")
+    assert folded.loc["PEPTIDEK", "matched_by"] == "exact"
+    assert not folded.loc["PEPTIDEK", "rescue_microbial"]
+    assert folded.loc["AIAIAIAIK", "rescue_microbial"]
+    assert folded.loc["HUMANPEPK", "rescue_human"]
+    assert folded.loc["CRAPPEPTK", "rescue_contaminant"]
+    assert set(folded.loc[folded["matched_by"] == "mass"].index) == {"AIAIAIAIK", "HUMANPEPK", "CRAPPEPTK"}
+
+    report = json.loads((tmp_path / "matches" / "mass" / "rescue_fdr.json").read_text())
+    assert {source: report["per_source"][source]["rescued_rows"] for source in cli.TARGET_SOURCES} == {
+        "microbial": 1,
+        "human": 1,
+        "contaminant": 1,
+    }
+
+
+def test_fold_mass_preserves_bag_before_mass_precedence(tmp_path: Path) -> None:
+    table = pd.concat(
+        [
+            _match_table(),
+            _match_table()
+            .iloc[[1]]
+            .assign(
+                peptide="MASSABLEK",
+                pattern="MASSABLEK",
+                norm="MASSABIEK",
+            ),
+        ],
+        ignore_index=True,
+    )
+    _write_merge_fixture(tmp_path, table)
+    _write_bag_shard(tmp_path, "bag", [("A[LA]ALALALK", "MGYG001")])
+    _write_bag_shard(tmp_path, "bag_decoy", [])
+    cli.fold_bags(output_root=tmp_path, min_anchor=0)
+    _write_all_mass_arms(tmp_path, {"microbial": ["AIAIAIAIK", "MASSABIEK"]})
+
+    cli.fold_mass(output_root=tmp_path)
+
+    folded = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet").set_index("norm")
+    assert folded.loc["PEPTIDEK", "matched_by"] == "exact"
+    assert folded.loc["AIAIAIAIK", "matched_by"] == "bag"
+    assert folded.loc["MASSABIEK", "matched_by"] == "mass"
+
+
+def test_fold_mass_is_idempotent(tmp_path: Path) -> None:
+    _write_merge_fixture(tmp_path, _match_table())
+    _write_all_mass_arms(tmp_path, {"microbial": ["AIAIAIAIK"]})
+    cli.fold_mass(output_root=tmp_path)
+    once = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet")
+
+    cli.fold_mass(output_root=tmp_path)
+
+    twice = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet")
+    pd.testing.assert_frame_equal(once, twice)
+
+
+def test_summarize_publishes_mass_fold_provenance(tmp_path: Path) -> None:
+    _write_merge_fixture(tmp_path, _match_table())
+    _write_all_mass_arms(tmp_path, {"microbial": ["AIAIAIAIK"]})
+    cli.fold_mass(output_root=tmp_path)
+
+    cli.summarize(output_root=tmp_path)
+
+    provenance = cli.validate_root_provenance(tmp_path)
+    assert provenance["mass_fold_manifest"]["selected_operating_point"]["layer"] == "mass"
+    assert provenance["bag_fold_manifest"] is None
+
+
+def test_fold_mass_rejects_a_completion_manifest_mismatch(tmp_path: Path) -> None:
+    _write_merge_fixture(tmp_path, _match_table())
+    _write_all_mass_arms(tmp_path, {"microbial": ["AIAIAIAIK"]})
+    completion_path = cli._mass_completion_path(tmp_path, "microbial", "target")
+    completion = json.loads(completion_path.read_text())
+    completion["row_count"] += 1
+    cli._write_json_atomic(completion_path, completion)
+
+    with pytest.raises(ValueError, match="row count changed"):
+        cli.fold_mass(output_root=tmp_path)
+
+
 def _write_bag_shard(root: Path, tag: str, rows: list[tuple[str, str]]) -> None:
     """Write one valid atomic shard result and its manifest-backed completion proof."""
     if not (root / "matches" / "MERGE_MANIFEST.json").exists():

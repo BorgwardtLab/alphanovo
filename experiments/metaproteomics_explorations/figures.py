@@ -1,9 +1,9 @@
 """Taxonomy figures for the matched microbial peptides.
 
-Maps every matched microbial peptide to its UHGP genome (the ``MGYG...`` prefix of the
-protein id, or the genome the anchor-bag rescue recorded), then to the MGnify GTDB lineage,
-and assigns each unique peptide to the lowest common ancestor (LCA) of all genomes it hits --
-so a peptide shared across genera is only placed as deep as those genomes agree.
+Maps exact and anchor-bag microbial peptides to UHGP genomes, then to MGnify GTDB
+lineages, and assigns each unique peptide to the lowest common ancestor (LCA) of all
+genomes it hits. Mass-only microbial rescues remain in the distinct-peptide denominator
+as unresolved because their peptide-only matches carry no genome evidence.
 
 Produces:
   summary/fig5.pdf / .svg / .png     the composite: design, descriptive reproducibility,
@@ -398,18 +398,25 @@ def _bag_peptide_genomes(hits: Path) -> pd.DataFrame:
     return df.rename(columns={"genome": "Genome"})
 
 
-def _peptide_lca(exact_hits: Path, bag_hits: Path | None, lineages: pd.DataFrame) -> pd.DataFrame:
-    """Assign each normalized peptide to the LCA lineage of the genomes it hits.
+def _peptide_lca(
+    exact_hits: Path,
+    bag_hits: Path | None,
+    lineages: pd.DataFrame,
+    *,
+    peptide_universe: set[str] | None = None,
+) -> pd.DataFrame:
+    """Assign each normalized microbial peptide to an LCA or an unresolved row.
 
-    A rescued peptide enters on the same footing as an exact one, so its genome set has to be
-    complete: a truncated set agrees at ranks the full set would not, and that reads as
-    better taxonomic resolution rather than as missing data.
+    A bag-rescued peptide carries genome hits and enters on the same footing as an exact
+    peptide. Its genome set must be complete: a truncated set agrees at ranks the full set
+    would not, which reads as better resolution instead of missing data.
 
     Grouping happens on the NORMALIZED peptide, the key every downstream join uses. The hit
     tables carry raw spellings, so two spellings of one normalized peptide would otherwise
     each get an LCA over half the genome set -- both over-resolved -- and the joins on
-    ``norm`` would then duplicate every prediction row that matched both spellings. One row
-    per ``norm``, over the union of the spellings' genomes, is the correct reading.
+    ``norm`` would then duplicate every prediction row that matched both spellings.
+    ``peptide_universe`` also retains mass-only microbial peptides as unresolved: a
+    peptide-only mass match carries no genome evidence and must not invent a lineage.
     """
     frames = [_exact_peptide_genomes(exact_hits)]
     if bag_hits is not None:
@@ -429,7 +436,13 @@ def _peptide_lca(exact_hits: Path, bag_hits: Path | None, lineages: pd.DataFrame
     first = grp[RANKS].first()
     # Missing metadata for any matched genome prevents resolution at that rank.
     resolved = ((nun == 1) & complete).cummin(axis=1)
-    return first.where(resolved).reset_index()
+    lca = first.where(resolved).reset_index()
+    if peptide_universe is None:
+        return lca
+    lca = lca[lca["norm"].isin(peptide_universe)]
+    missing = sorted(peptide_universe - set(lca["norm"]))
+    unresolved = pd.DataFrame({"norm": missing}, columns=["norm", *RANKS])
+    return pd.concat([lca, unresolved], ignore_index=True).sort_values("norm").reset_index(drop=True)
 
 
 # The source ring is a partition. Rows matching more than one biological partition enter
@@ -3196,7 +3209,7 @@ def taxonomy(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
     if actual_runs != recorded_runs:
         raise ValueError("figure match table does not equal the provenance-bound run manifest")
     microbial_methods = set(pm_all.loc[pm_all["microbial"], "matched_by"].dropna())
-    if not microbial_methods.issubset({"exact", "bag"}):
+    if not microbial_methods.issubset({"exact", "bag", "mass"}):
         raise ValueError(f"microbial taxonomy contains unsupported match paths: {sorted(microbial_methods)}")
 
     analysed = set(analysis_runs["sample"].astype(str))
@@ -3230,8 +3243,8 @@ def taxonomy(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
         output_root / "matches" / "rust" / "microbial_hits.tsv",
         _required_bag_hits(output_root, pm_all),
         lineages,
+        peptide_universe=microbial_norms,
     )
-    lca = lca[lca["norm"].isin(microbial_norms)].reset_index(drop=True)
     resolved = {rank: int(lca[rank].notna().sum()) for rank in TREE_RANKS}
     logger.info("peptides resolved per rank: " + ", ".join(f"{rank}={n:,}" for rank, n in resolved.items()))
 
