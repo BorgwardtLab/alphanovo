@@ -15,10 +15,25 @@ set -euo pipefail
 # workspace is shared, and each database is a few MB, so slicing is off and FragPipe's broken
 # Java-side splitter is never reached (no --config-python needed for that reason).
 #
-# Figure 5 uses the augmented search only: each accepted assignment is classified as either
-# an appended AlphaNovo entry or the original basis. There is no separate "gain" arm.
+# Set SPACE=human and AUGMENTED=0 or 1 to build the completion-bound AN- or AN+
+# cohort. The per-run command owns database construction, FragPipe execution, validation,
+# and atomic completion publication for either selection.
 SPACE="${SPACE:-preds}"
-ARM="$SPACE"
+AUGMENTED="${AUGMENTED:-1}"
+case "$AUGMENTED" in
+  0)
+    ARM="${SPACE}_standard"
+    AUGMENTED_FLAG="--no-augmented"
+    ;;
+  1)
+    ARM="$SPACE"
+    AUGMENTED_FLAG="--augmented"
+    ;;
+  *)
+    echo "AUGMENTED must be 0 or 1, got $AUGMENTED" >&2
+    exit 2
+    ;;
+esac
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout, not a feature worktree}"
 # Overridable so another prediction set can be verified into its own root. The arm
@@ -41,10 +56,10 @@ cd "$REPO"
 # codepoint sort.
 RUN=$(awk -F, 'NR>1 {print $1}' "$OUTPUT_ROOT/summary/analysis_runs.csv" | LC_ALL=C sort | sed -n "$((SLURM_ARRAY_TASK_ID + 1))p")
 test -n "$RUN" || { echo "no run at index $SLURM_ARRAY_TASK_ID in analysis_runs.csv" >&2; exit 1; }
-echo "task $SLURM_ARRAY_TASK_ID -> run $RUN"
+echo "task $SLURM_ARRAY_TASK_ID -> run $RUN ($ARM)"
 
 uv run --no-sync python -m experiments.metaproteomics_explorations.dda_verification per-run \
-  --run "$RUN" --space "$SPACE" --augmented \
+  --run "$RUN" --space "$SPACE" "$AUGMENTED_FLAG" \
   --output-root "$OUTPUT_ROOT" --predictions-dir "$PREDICTIONS_DIR" \
   --threads "$((SLURM_CPUS_PER_TASK * 2))" --ram-gb 8
 

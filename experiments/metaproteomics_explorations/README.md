@@ -60,13 +60,16 @@ If FragPipe accepts a normalized peptide in that run, the filter retains every p
 row with that normalized peptide in the run. The `preds` search has no competing proteome,
 so the retained count is not a precision estimate.
 
-Panel b uses only the augmented `human` search, whose database contains the original
-human+cRAP basis and that run's appended AlphaNovo entries. It partitions accepted PSM rows
-by the protein FragPipe assigned: appended AlphaNovo entry or original basis entry. The
-denominator is accepted augmented-search assignments. It is not a gain estimate, does not
-use the standard-search arm, and does not compare peptide classes. When `psm.tsv` provides
-`Spectrum`, `Spectrum ID`, `Scan`, or `Scan Number`, the reader combines it with
-`Spectrum File` and rejects duplicate accepted assignments.
+Panel b compares two provenance-bound human+cRAP searches over the same run cohort. `AN-`
+reads `human_standard`, which searches the basis alone. `AN+` reads `human`, which searches
+the same basis with that run's AlphaNovo sequences appended. The panel reports accepted
+spectra and cohort-distinct I/L-normalized sequences for each search. AN+ stacks assignments
+to the original basis and appended entries; AN- rejects any appended assignment.
+
+For spectra, the reader uses `Spectrum`, `Spectrum ID`, `Scan`, or `Scan Number` together
+with `Spectrum File` when one is present, and rejects duplicate accepted identifiers. If
+none is present, it explicitly counts accepted rows. The comparison reports the two observed
+searches as-is. It computes no difference or inferential statistic.
 
 CLI summaries and Figure 5 use one source partition: `microbial`, `human`,
 `contaminant`, `shared`, `unmatched`, and `unsearchable`. A row matching two or more
@@ -75,17 +78,17 @@ source categories, not source categories themselves. Taxonomy uses only exact an
 anchor-bag microbial rows; no mass-only route enters its denominator.
 
 ```
-summary/fig5.pdf                    full-width unlettered composite: design, augmented-search assignments, descriptive Jaccards, source attribution, taxonomic resolution, taxonomy tree
+summary/fig5.pdf                    full-width unlettered composite: design, AN-/AN+ accepted spectra and sequences, descriptive Jaccards, source attribution, taxonomic resolution, taxonomy tree
 summary/fig5.svg                    editable vector artwork
 summary/fig5.png                    600 dpi raster
 summary/fig5_preview.png            screen preview at 200 dpi
-summary/fig5_legend.*               standalone augmented-search assignment and phylum legend
+summary/fig5_legend.*               standalone AN+ basis/appended and phylum legend
 summary/species_by_sample_nbt.*     supplement: distinct peptides per species per run, as a heatmap
 summary/species_by_sample_dots_nbt.*  the same matrix as dots: dot radius is log count, colour is phylum
 summary/species_by_sample.csv       the matrix behind both, drawn species plus the pooled tail
 summary/prediction_conversion_nbt.*  supplement: share of appended search-space entries with run-level peptide support; prediction_conversion.csv has per-run counts
 summary/analysis_runs.csv           complete filtered cohort, produced upstream and bound by PROVENANCE.json
-summary/fig5_search_assignments.csv  panel b's pooled assignment partition; fig5_search_assignments_by_run.csv has per-run counts and the spectrum identifier used
+summary/fig5_search_assignments.csv  panel b's pooled AN-/AN+ spectra and distinct normalized sequences; fig5_search_assignments_by_run.csv has per-run counts and the spectrum counting unit
 summary/resolved_floor_evidence.*   descriptive entrapment sweep by resolved-position count, as csv, chart and report
 ```
 
@@ -143,27 +146,30 @@ shards. `00_submit_chain.sh` submits each bag arm as
 ## Per-run DDA verification
 
 Run upstream `summarize` first. It publishes the complete cohort and root provenance.
-Then schedule exactly one `per-run` command for every row of the provenance-bound
-`analysis_runs.csv` for the `preds` and augmented `human` arms:
+Then submit one array for each required search. Panel b requires `SPACE=human` with both
+`AUGMENTED=0` for `human_standard` and `AUGMENTED=1` for `human`:
 
 ```bash
-uv run --no-sync python -m experiments.metaproteomics_explorations.dda_verification per-run \
-  --run "$RUN" --space preds --augmented \
-  --output-root "$OUTPUT_ROOT" --predictions-dir "$PREDICTIONS_DIR" \
-  --threads "$THREADS" --ram-gb 8
+cd experiments/metaproteomics_explorations
+export REPO=/path/to/stable/alphanovo
+export OUTPUT_ROOT=/path/to/output_root
+export PREDICTIONS_DIR=/path/to/prediction_csvs
+for AUGMENTED in 0 1; do
+  sbatch --export=ALL,SPACE=human,AUGMENTED="$AUGMENTED" slurm/23_dda_verify_perrun.sbatch
+done
 ```
 
-`per-run` now owns the whole transaction: it rebuilds stale directories, creates the
-database and configs, runs FragPipe, validates `psm.tsv` and `filter.log`, then atomically
-publishes `COMPLETE.json`. An array launcher must not run FragPipe a second time after this
-command. The completion identity binds the prediction CSV, mzML, background FASTA,
-workflow, generated configs, available tool identities and versions, arm, filters, cohort,
-producer code, and accepted outputs.
+The launcher accepts only `AUGMENTED=0|1`. It passes `--no-augmented` or `--augmented` to
+the same `per-run` transaction and checks the corresponding `human_standard` or `human`
+completion directory. `per-run` rebuilds stale directories, creates the database and
+configs, runs FragPipe once, validates `psm.tsv` and `filter.log`, then atomically publishes
+`COMPLETE.json`. The completion identity binds the prediction CSV, mzML, background FASTA,
+workflow, generated configs, available tool identities and versions, search arm, filters,
+cohort, producer code, and accepted outputs.
 
-After every task finishes, run `dda_verification summarize --per-run`. Every figure reader
-validates root provenance, the recorded run manifest, the exact run cohort, and each run's
-`COMPLETE.json`, including source, generated-input, and output identities. Missing, extra,
-partial, or stale runs stop rendering.
+Every figure reader validates root provenance, the recorded run manifest, both complete run
+cohorts, and each run's `COMPLETE.json`, including source, generated-input, and output
+identities. Missing, extra, partial, or stale runs stop rendering.
 
 ## Local subcommands
 

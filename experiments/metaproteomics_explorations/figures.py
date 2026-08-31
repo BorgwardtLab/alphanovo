@@ -77,6 +77,7 @@ RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
 # normalized peptide retains all prediction rows carrying that peptide in its run.
 PREDS_SEARCH_ARM = "preds"
 HUMAN_SEARCH_ARM = "human"
+HUMAN_STANDARD_SEARCH_ARM = "human_standard"
 SPECTRUM_IDENTIFIER_COLUMNS = ("Spectrum", "Spectrum ID", "Scan", "Scan Number")
 TREE_RANKS = ["phylum", "genus", "species"]
 TAXONOMY_SPECIFICITY_RANKS = ["species", "genus", "family", "order", "class", "phylum", "domain"]
@@ -1136,7 +1137,7 @@ def _figure5_legend_figure(root: TaxonNode) -> mpl.figure.Figure:
             frameon=False,
             fontsize=label_pt,
             ncol=2,
-            title="Augmented-search assignment",
+            title="AN+ assignment source",
             title_fontsize=label_pt,
         )
         fig.legend(
@@ -1431,18 +1432,19 @@ def _draw_source_similarity(ax: mpl.axes.Axes, similarity: pd.DataFrame) -> None
     ax.set_axisbelow(True)
 
 
-# Augmented-search assignment panel: one accepted PSM row contributes once, according to
-# whether FragPipe assigned it to an appended AlphaNovo entry or the original host/cRAP basis.
+# Descriptive AN- versus AN+ panel. Each accepted spectrum contributes once to its search
+# arm, and each I/L-normalized peptide contributes once to that arm's sequence count.
 ASSIGNMENT_ALPHANOVO_FILL = to_hex(BASELINE_COLORS["AlphaNovo"])
 ASSIGNMENT_BASIS_FILL = to_hex(BaseColors.get("grey", lighten=-0.9))
-ASSIGNMENT_BAR_WIDTH = 0.56
+ASSIGNMENT_BAR_WIDTH = 0.64
 ASSIGNMENT_HEADROOM = 0.82
 ASSIGNMENT_LEGEND_LABELS = ("Original human+cRAP basis", "Appended AlphaNovo entry")
+AN_LABEL_GAP = -0.15
 
 
 @dataclass(frozen=True)
-class SearchAssignments:
-    """Accepted augmented-search assignments partitioned by assigned protein source."""
+class AssignmentPartition:
+    """Counts from one search arm partitioned by assigned protein source."""
 
     basis: int
     appended: int
@@ -1452,75 +1454,164 @@ class SearchAssignments:
         return self.basis + self.appended
 
 
+@dataclass(frozen=True)
+class SearchArmAssignments:
+    """Accepted spectra and distinct normalized sequences from one search arm."""
+
+    spectra: AssignmentPartition
+    sequences: AssignmentPartition
+
+
+@dataclass(frozen=True)
+class SearchAssignments:
+    """Provenance-bound descriptive counts for the AN- and AN+ searches."""
+
+    an_minus: SearchArmAssignments
+    an_plus: SearchArmAssignments
+
+
 def _spectrum_identifier_column(psm_path: Path) -> str | None:
     """Choose the first stable spectrum identifier FragPipe published, if one exists."""
     columns = set(pd.read_csv(psm_path, sep="\t", nrows=0).columns)
     return next((column for column in SPECTRUM_IDENTIFIER_COLUMNS if column in columns), None)
 
 
-def _run_assignment_counts(run: str, psm_path: Path) -> dict[str, object]:
-    """Count one run's accepted assignments and reject repeated stable spectrum keys."""
+def _record_spectrum_keys(
+    accepted: pd.DataFrame,
+    identifier: str | None,
+    psm_path: Path,
+    seen: set[tuple[str, str]],
+) -> None:
+    if identifier is None:
+        return
+    if accepted[identifier].isna().any() or accepted[identifier].eq("").any():
+        raise ValueError(f"{psm_path}: stable spectrum identifier {identifier!r} is missing")
+    keys = list(zip(accepted["Spectrum File"], accepted[identifier], strict=True))
+    run_keys = {(str(spectrum_file), str(spectrum_id)) for spectrum_file, spectrum_id in keys}
+    if len(run_keys) != len(keys) or seen.intersection(run_keys):
+        raise ValueError(f"{psm_path}: duplicate accepted assignment for stable spectrum identifier {identifier!r}")
+    seen.update(run_keys)
+
+
+def _run_assignment_counts(
+    run: str,
+    arm: str,
+    psm_path: Path,
+) -> tuple[dict[str, object], dict[str, set[str]]]:
+    """Count one run's accepted spectra and normalized sequences."""
     identifier = _spectrum_identifier_column(psm_path)
     if identifier is None:
-        logger.warning(f"{psm_path}: no stable spectrum identifier column; duplicate assignment detection unavailable")
+        logger.warning(f"{psm_path}: no stable spectrum identifier column; counting accepted rows as spectra")
     usecols = [*PSM_COLUMNS, *([identifier] if identifier is not None else [])]
-    basis = appended = decoy = 0
+    spectra = {"basis": 0, "appended": 0}
+    sequences: dict[str, set[str]] = {"basis": set(), "appended": set()}
+    decoy = 0
     seen: set[tuple[str, str]] = set()
     for chunk in pd.read_csv(psm_path, sep="\t", usecols=usecols, chunksize=500_000, dtype=str):
-        protein = chunk["Protein"]
-        if protein.isna().any():
+        if chunk["Protein"].isna().any():
             raise ValueError(f"{psm_path}: accepted assignment has no assigned protein")
-        is_decoy = protein.str.startswith(DECOY_PREFIX)
+        is_decoy = chunk["Protein"].str.startswith(DECOY_PREFIX)
         accepted = chunk.loc[~is_decoy]
+        if accepted["Peptide"].isna().any() or accepted["Peptide"].eq("").any():
+            raise ValueError(f"{psm_path}: accepted assignment has no peptide sequence")
         is_appended = accepted["Protein"].str.startswith(PREDICTION_TAG)
-        basis += int((~is_appended).sum())
-        appended += int(is_appended.sum())
+        if arm == HUMAN_STANDARD_SEARCH_ARM and bool(is_appended.any()):
+            raise ValueError(f"{psm_path}: AN- contains an appended AlphaNovo assignment")
         decoy += int(is_decoy.sum())
-        if identifier is not None:
-            if accepted[identifier].isna().any() or accepted[identifier].eq("").any():
-                raise ValueError(f"{psm_path}: stable spectrum identifier {identifier!r} is missing")
-            keys = list(zip(accepted["Spectrum File"], accepted[identifier], strict=True))
-            run_keys = {(str(spectrum_file), str(spectrum_id)) for spectrum_file, spectrum_id in keys}
-            if len(run_keys) != len(keys) or seen.intersection(run_keys):
-                raise ValueError(
-                    f"{psm_path}: duplicate accepted assignment for stable spectrum identifier {identifier!r}"
-                )
-            seen.update(run_keys)
-    return {
+        for appended, source in ((False, "basis"), (True, "appended")):
+            rows = accepted.loc[is_appended.eq(appended)]
+            spectra[source] += len(rows)
+            sequences[source].update(rows["Peptide"].map(normalize_peptide_sequence))
+        _record_spectrum_keys(accepted, identifier, psm_path, seen)
+    accepted_spectra = len(seen) if identifier is not None else sum(spectra.values())
+    assert accepted_spectra == sum(spectra.values())
+    overlap = sequences["basis"].intersection(sequences["appended"])
+    if overlap:
+        raise ValueError(f"{psm_path}: normalized sequences occur in both basis and appended assignments")
+    row = {
         "sample": run,
-        "basis_assignments": basis,
-        "appended_assignments": appended,
-        "accepted_augmented_search_assignments": basis + appended,
+        "search_arm": arm,
+        "arm": "AN-" if arm == HUMAN_STANDARD_SEARCH_ARM else "AN+",
+        "basis_spectra": spectra["basis"],
+        "appended_spectra": spectra["appended"],
+        "accepted_spectra": accepted_spectra,
+        "basis_sequences": len(sequences["basis"]),
+        "appended_sequences": len(sequences["appended"]),
+        "distinct_normalized_sequences": len(sequences["basis"] | sequences["appended"]),
         "decoy_rows_excluded": decoy,
         "spectrum_identifier": identifier or "unavailable",
+        "spectrum_counting_unit": f"stable {identifier}" if identifier is not None else "accepted rows",
     }
+    return row, sequences
 
 
-def _augmented_search_assignments(
+def _arm_assignment_counts(
+    per_run: pd.DataFrame,
+    arm: str,
+    sequences: dict[str, set[str]],
+) -> SearchArmAssignments:
+    """Pool accepted spectra and cohort-distinct normalized sequences for one arm."""
+    rows = per_run.loc[per_run["search_arm"].eq(arm)]
+    return SearchArmAssignments(
+        spectra=AssignmentPartition(
+            basis=int(rows["basis_spectra"].sum()),
+            appended=int(rows["appended_spectra"].sum()),
+        ),
+        sequences=AssignmentPartition(
+            basis=len(sequences["basis"]),
+            appended=len(sequences["appended"]),
+        ),
+    )
+
+
+def _search_assignment_comparison(
     output_root: Path,
     analysed: set[str],
 ) -> tuple[SearchAssignments, pd.DataFrame]:
-    """Count the provenance-bound augmented arm without requiring a standard-search arm."""
-    searches = validated_run_searches(output_root, HUMAN_SEARCH_ARM)
-    searched = set(searches)
-    if searched != analysed:
-        raise ValueError(
-            f"augmented-search cohort differs from analysed runs: "
-            f"missing={sorted(analysed - searched)}, extra={sorted(searched - analysed)}"
-        )
-    rows = [_run_assignment_counts(run, search.psm_path) for run, search in searches.items()]
-    per_run = pd.DataFrame(rows).sort_values("sample").reset_index(drop=True)
-    pooled = SearchAssignments(
-        basis=int(per_run["basis_assignments"].sum()),
-        appended=int(per_run["appended_assignments"].sum()),
+    """Load the complete provenance-bound AN- and AN+ cohorts and count both."""
+    rows: list[dict[str, object]] = []
+    cohort_sequences: dict[str, dict[str, set[str]]] = {
+        arm: {"basis": set(), "appended": set()} for arm in (HUMAN_STANDARD_SEARCH_ARM, HUMAN_SEARCH_ARM)
+    }
+    for arm in (HUMAN_STANDARD_SEARCH_ARM, HUMAN_SEARCH_ARM):
+        searches = validated_run_searches(output_root, arm)
+        searched = set(searches)
+        if searched != analysed:
+            raise ValueError(
+                f"{arm} search cohort differs from analysed runs: "
+                f"missing={sorted(analysed - searched)}, extra={sorted(searched - analysed)}"
+            )
+        for run, search in searches.items():
+            row, sequences = _run_assignment_counts(run, arm, search.psm_path)
+            rows.append(row)
+            for source in ("basis", "appended"):
+                cohort_sequences[arm][source].update(sequences[source])
+        overlap = cohort_sequences[arm]["basis"].intersection(cohort_sequences[arm]["appended"])
+        if overlap:
+            raise ValueError(f"{arm}: normalized sequences occur in both basis and appended assignments")
+    per_run = pd.DataFrame(rows).sort_values(["search_arm", "sample"]).reset_index(drop=True)
+    comparison = SearchAssignments(
+        an_minus=_arm_assignment_counts(
+            per_run,
+            HUMAN_STANDARD_SEARCH_ARM,
+            cohort_sequences[HUMAN_STANDARD_SEARCH_ARM],
+        ),
+        an_plus=_arm_assignment_counts(
+            per_run,
+            HUMAN_SEARCH_ARM,
+            cohort_sequences[HUMAN_SEARCH_ARM],
+        ),
     )
-    if pooled.total == 0:
-        raise ValueError("augmented search contains no accepted assignments")
+    if comparison.an_minus.spectra.appended or comparison.an_minus.sequences.appended:
+        raise ValueError("AN- must contain zero appended AlphaNovo assignments")
+    if comparison.an_plus.spectra.total == 0:
+        raise ValueError("AN+ search contains no accepted spectra")
     logger.info(
-        f"accepted augmented-search assignments over {len(analysed)} runs: "
-        f"basis={pooled.basis:,}, appended={pooled.appended:,}, total={pooled.total:,}"
+        f"accepted descriptive search counts over {len(analysed)} runs: "
+        f"AN- spectra={comparison.an_minus.spectra.total:,}, sequences={comparison.an_minus.sequences.total:,}; "
+        f"AN+ spectra={comparison.an_plus.spectra.total:,}, sequences={comparison.an_plus.sequences.total:,}"
     )
-    return pooled, per_run
+    return comparison, per_run
 
 
 def _compact_count(value: float, _position: float | None = None) -> str:
@@ -1533,40 +1624,56 @@ def _compact_count(value: float, _position: float | None = None) -> str:
 
 
 def _draw_search_assignments(ax: mpl.axes.Axes, assignments: SearchAssignments) -> None:
-    """Draw one augmented-search denominator partitioned by assigned protein source."""
-    ax.bar(0, assignments.basis, width=ASSIGNMENT_BAR_WIDTH, color=ASSIGNMENT_BASIS_FILL, zorder=2)
-    ax.bar(
-        0,
-        assignments.appended,
-        bottom=assignments.basis,
-        width=ASSIGNMENT_BAR_WIDTH,
-        color=ASSIGNMENT_ALPHANOVO_FILL,
-        zorder=2,
-    )
-    if assignments.basis:
-        ax.text(0, assignments.basis / 2, _compact_count(assignments.basis), ha="center", va="center")
-    if assignments.appended:
+    """Draw descriptive AN- and AN+ spectra and normalized-sequence counts."""
+    arms = (("AN-", assignments.an_minus), ("AN+", assignments.an_plus))
+    groups = (("Spectra", "spectra", (0.0, 0.9)), ("Sequences", "sequences", (2.5, 3.4)))
+    positions: list[float] = []
+    tick_labels: list[str] = []
+    totals: list[int] = []
+    for caption, field_name, group_positions in groups:
+        for (arm_label, arm), position in zip(arms, group_positions, strict=True):
+            partition = getattr(arm, field_name)
+            ax.bar(
+                position,
+                partition.basis,
+                width=ASSIGNMENT_BAR_WIDTH,
+                color=ASSIGNMENT_BASIS_FILL,
+                zorder=2,
+            )
+            ax.bar(
+                position,
+                partition.appended,
+                bottom=partition.basis,
+                width=ASSIGNMENT_BAR_WIDTH,
+                color=ASSIGNMENT_ALPHANOVO_FILL,
+                zorder=2,
+            )
+            ax.text(
+                position,
+                partition.total,
+                _compact_count(partition.total),
+                ha="center",
+                va="bottom",
+                fontsize=plot_settings.font_sizes["small"],
+            )
+            positions.append(position)
+            tick_labels.append(arm_label)
+            totals.append(partition.total)
         ax.text(
-            0,
-            assignments.basis + assignments.appended / 2,
-            _compact_count(assignments.appended),
+            sum(group_positions) / len(group_positions),
+            AN_LABEL_GAP,
+            caption,
+            transform=ax.get_xaxis_transform(),
             ha="center",
-            va="center",
+            va="top",
+            clip_on=False,
         )
-    ax.text(
-        0,
-        assignments.total,
-        _compact_count(assignments.total),
-        ha="center",
-        va="bottom",
-        fontsize=plot_settings.font_sizes["small"],
-    )
-    ax.set_xlim(-0.65, 0.65)
-    ax.set_ylim(0, assignments.total / ASSIGNMENT_HEADROOM)
-    ax.set_xticks([0], ["Accepted augmented-search\nassignments"])
+    ax.set_xlim(-0.55, 3.95)
+    ax.set_ylim(0, max(totals) / ASSIGNMENT_HEADROOM)
+    ax.set_xticks(positions, tick_labels)
     ax.yaxis.set_major_locator(mticker.MaxNLocator(nbins=3, integer=True))
     ax.yaxis.set_major_formatter(mticker.FuncFormatter(_compact_count))
-    label_axes(ax, xlabel="", ylabel="Accepted assignments")
+    label_axes(ax, xlabel="", ylabel="Accepted count")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.tick_params(length=2.5, pad=2)
@@ -3093,18 +3200,27 @@ def taxonomy(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
         raise ValueError(f"microbial taxonomy contains unsupported match paths: {sorted(microbial_methods)}")
 
     analysed = set(analysis_runs["sample"].astype(str))
-    assignments, assignments_by_run = _augmented_search_assignments(output_root, analysed)
+    assignments, assignments_by_run = _search_assignment_comparison(output_root, analysed)
     summary = output_root / "summary"
     assignments_by_run.to_csv(summary / "fig5_search_assignments_by_run.csv", index=False)
-    pd.DataFrame(
-        [
+    pooled_rows = []
+    for label, search_arm, arm_counts in (
+        ("AN-", HUMAN_STANDARD_SEARCH_ARM, assignments.an_minus),
+        ("AN+", HUMAN_SEARCH_ARM, assignments.an_plus),
+    ):
+        pooled_rows.append(
             {
-                "basis_assignments": assignments.basis,
-                "appended_assignments": assignments.appended,
-                "accepted_augmented_search_assignments": assignments.total,
+                "arm": label,
+                "search_arm": search_arm,
+                "basis_spectra": arm_counts.spectra.basis,
+                "appended_spectra": arm_counts.spectra.appended,
+                "accepted_spectra": arm_counts.spectra.total,
+                "basis_sequences": arm_counts.sequences.basis,
+                "appended_sequences": arm_counts.sequences.appended,
+                "distinct_normalized_sequences": arm_counts.sequences.total,
             }
-        ]
-    ).to_csv(summary / "fig5_search_assignments.csv", index=False)
+        )
+    pd.DataFrame(pooled_rows).to_csv(summary / "fig5_search_assignments.csv", index=False)
     logger.info(f"Wrote {summary / 'fig5_search_assignments.csv'}")
 
     pm = _restrict_to_run_level_supported(_drop_excluded_arms(pm_all), output_root)
