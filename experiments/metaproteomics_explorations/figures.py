@@ -1538,9 +1538,6 @@ def _run_assignment_counts(
         _record_spectrum_keys(accepted, identifier, psm_path, seen)
     accepted_spectra = len(seen) if identifier is not None else sum(spectra.values())
     assert accepted_spectra == sum(spectra.values())
-    overlap = sequences["basis"].intersection(sequences["appended"])
-    if overlap:
-        raise ValueError(f"{psm_path}: normalized sequences occur in both basis and appended assignments")
     row = {
         "sample": run,
         "search_arm": arm,
@@ -1571,7 +1568,7 @@ def _arm_assignment_counts(
             appended=int(rows["appended_spectra"].sum()),
         ),
         sequences=AssignmentPartition(
-            basis=len(sequences["basis"]),
+            basis=len(sequences["basis"] - sequences["appended"]),
             appended=len(sequences["appended"]),
         ),
     )
@@ -1599,9 +1596,6 @@ def _search_assignment_comparison(
             rows.append(row)
             for source in ("basis", "appended"):
                 cohort_sequences[arm][source].update(sequences[source])
-        overlap = cohort_sequences[arm]["basis"].intersection(cohort_sequences[arm]["appended"])
-        if overlap:
-            raise ValueError(f"{arm}: normalized sequences occur in both basis and appended assignments")
     per_run = pd.DataFrame(rows).sort_values(["search_arm", "sample"]).reset_index(drop=True)
     comparison = SearchAssignments(
         an_minus=_arm_assignment_counts(

@@ -111,7 +111,7 @@ def test_search_assignment_comparison_counts_both_arms_and_distinct_normalized_s
             tmp_path / "augmented" / "run_b" / "psm.tsv",
             "run_b",
             appended=["NOVELLLK"],
-            basis=["HOSTPEPK"],
+            basis=["HOSTPEPK", "NOVELLLK"],
         ),
     }
     augmented_run_a = pd.read_csv(augmented["run_a"], sep="\t")
@@ -134,7 +134,7 @@ def test_search_assignment_comparison_counts_both_arms_and_distinct_normalized_s
 
     assert pooled.an_minus.spectra == figures.AssignmentPartition(basis=3, appended=0)
     assert pooled.an_minus.sequences == figures.AssignmentPartition(basis=2, appended=0)
-    assert pooled.an_plus.spectra == figures.AssignmentPartition(basis=2, appended=2)
+    assert pooled.an_plus.spectra == figures.AssignmentPartition(basis=3, appended=2)
     assert pooled.an_plus.sequences == figures.AssignmentPartition(basis=1, appended=1)
     assert set(per_run["arm"]) == {"AN-", "AN+"}
     assert per_run.loc[per_run["arm"].eq("AN-"), "appended_spectra"].eq(0).all()
