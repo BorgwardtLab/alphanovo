@@ -1,12 +1,12 @@
 """Metaproteomics exploration pipeline.
 
-Match high-confidence alphanovo de novo peptides from stool metaproteomics
+Match high-confidence AlphaNovo de novo peptides from stool metaproteomics
 samples against a broad gut protein reference (MGnify UHGP-90) plus human and
 contaminant partitions. A fast Rust pass (Peter's fasta_extractor) does exact
-I/L peptide-to-protein matching. The streaming anchor-bag matcher then searches only
-residual peptides whose model output carries a bag. Per-sample summaries partition rows
-as microbial, human, contaminant, shared, unmatched, or unsearchable and report the
-descriptive target-to-shuffled catalogue control.
+I/L peptide-to-protein matching. Two descriptive rescue layers then search the
+residual: anchor bags preserve ambiguity stated by the model, while generalized
+mass equivalence tests every remaining peptide. Per-sample summaries partition
+rows as microbial, human, contaminant, shared, unmatched, or unsearchable.
 
 All heavy artifacts (downloaded FASTAs, shards, match tables, plots) live under
 ``--output-root`` (default the shared pool location) and are never committed.
@@ -15,10 +15,12 @@ Subcommands form the pipeline, wired together by the SLURM scripts in ``slurm/``
 
     download        fetch + extract UHGP-90, human, cRAP into ``reference/``
     prepare-shards  split each partition into record-aligned shards for the bag sweep
-    make-decoy      shuffled shards, size-matched, for the descriptive rescue control
+    make-decoy      shuffled shards, size-matched, for the descriptive controls
     match-rust      exact/I-L peptide->protein via fasta_extractor, per source
     merge           join rust exact hits onto predictions (exact layer)
-    fold-bags       fold the anchor-bag sweep in, above a minimum anchor length
+    mass-sweep      match one source/arm under generalized mass equivalence
+    fold-bags       fold anchor-bag matches above a minimum anchor length
+    fold-mass       fold mass matches into rows left after exact and bags
     summarize       per-sample stats, source breakdown, descriptive controls, plots
 
 """
@@ -43,8 +45,9 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.cli.extend_fasta import find_mass_equivalent_matches
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
-from alphanovo.utils.fasta_mapping import iter_fasta
+from alphanovo.utils.fasta_mapping import iter_fasta, parse_fasta
 from alphanovo.utils.figures.figure import create_figure, save_figure
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.predictions import PredictionFilter, read_prediction_dir
@@ -394,6 +397,10 @@ def _merge_manifest_path(output_root: Path) -> Path:
     return output_root / "matches" / "MERGE_MANIFEST.json"
 
 
+def _match_table_path(output_root: Path) -> Path:
+    return output_root / "matches" / "peptide_matches.parquet"
+
+
 def _validate_merge_declarations(path: Path, manifest: dict) -> None:
     """Reject a merge manifest whose own declarations are unusable or incomplete."""
     if manifest.get("schema") != "metaproteomics_exact_merge/v1":
@@ -533,6 +540,122 @@ def match_rust(  # noqa: PLR0913
     logger.info(f"Rust hits written under {rust}")
 
 
+def _mass_dir(output_root: Path) -> Path:
+    return output_root / "matches" / "mass"
+
+
+def _mass_sweep_dir(output_root: Path, source: str, arm: str) -> Path:
+    return _mass_dir(output_root) / source / arm
+
+
+def _mass_completion_path(output_root: Path, source: str, arm: str) -> Path:
+    return _mass_sweep_dir(output_root, source, arm) / "COMPLETE.json"
+
+
+def _mass_source_fastas(output_root: Path, source: str, arm: str) -> list[Path]:
+    if source not in TARGET_SOURCES:
+        raise typer.BadParameter(f"source must be one of {sorted(TARGET_SOURCES)}, got {source!r}")
+    if arm not in ("target", "decoy"):
+        raise typer.BadParameter(f"arm must be 'target' or 'decoy', got {arm!r}")
+    if arm == "target":
+        paths = [_reference_dir(output_root) / f"{source}.faa"]
+    else:
+        paths = sorted((_shards_dir(output_root) / f"{source}_decoy").glob("*.faa"))
+    if not paths:
+        raise FileNotFoundError(f"no {arm} FASTA files for {source}; run download and make-decoy first")
+    for path in paths:
+        if not path.is_file():
+            raise FileNotFoundError(f"missing {source}/{arm} FASTA: {path}")
+    return paths
+
+
+def _mass_input_provenance(
+    output_root: Path,
+    predictions_dir: Path,
+    source: str,
+    arm: str,
+    filters: dict[str, float | int],
+) -> dict:
+    return {
+        "prediction_csvs": _prediction_identities(predictions_dir),
+        "filters": filters,
+        "reference_manifest": _reference_manifest_identity(output_root),
+        "source_fastas": [_file_identity(path) for path in _mass_source_fastas(output_root, source, arm)],
+        "producer_digest": _sha256(Path(__file__)),
+    }
+
+
+@app.command("mass-sweep")
+def mass_sweep(  # noqa: PLR0913
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+    predictions_dir: Path = DEFAULT_PREDICTIONS_DIR,
+    source: str = typer.Option(..., help=f"One of {sorted(TARGET_SOURCES)}."),
+    arm: str = typer.Option(..., help="'target' uses the real partition; 'decoy' uses its shuffled twin."),
+    min_score: float = MIN_SCORE,
+    min_length: int = MIN_LENGTH,
+    min_resolved: int = MIN_RESOLVED,
+    chunk_peptides: int = 200_000,
+) -> None:
+    """Sweep generalized mass-equivalent variants against one source and control arm."""
+    if chunk_peptides < 1:
+        raise typer.BadParameter("chunk_peptides must be a positive integer")
+    filters: dict[str, float | int] = {
+        "min_score": min_score,
+        "min_length": min_length,
+        "min_resolved": min_resolved,
+    }
+    _mass_source_fastas(output_root, source, arm)
+    out_dir = _mass_sweep_dir(output_root, source, arm)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    completion_path = _mass_completion_path(output_root, source, arm)
+    completion_path.unlink(missing_ok=True)
+    inputs = _mass_input_provenance(output_root, predictions_dir, source, arm, filters)
+    frame = read_prediction_dir(
+        predictions_dir,
+        PredictionFilter(
+            min_score=min_score,
+            min_length=min_length,
+            min_resolved=min_resolved,
+            require_bags=True,
+        ),
+    )
+    peptides = sorted(set(frame["peptide"].astype(str)))
+    peptide_to_modified: dict[str, set[str]] = {}
+    if "modified" in frame.columns:
+        modified = frame.dropna(subset=["modified"])
+        peptide_to_modified = modified.groupby("peptide")["modified"].agg(set).to_dict()
+    del frame
+
+    fasta: dict[str, str] = {}
+    source_fastas = _mass_source_fastas(output_root, source, arm)
+    for path in source_fastas:
+        fasta.update(parse_fasta(path))
+    logger.info(f"{source}/{arm}: {len(fasta):,} proteins, {len(peptides):,} peptides")
+
+    matched: set[str] = set()
+    for start in range(0, len(peptides), chunk_peptides):
+        chunk = set(peptides[start : start + chunk_peptides])
+        modified_chunk = {peptide: peptide_to_modified[peptide] for peptide in chunk if peptide in peptide_to_modified}
+        matched |= find_mass_equivalent_matches(chunk, fasta, peptide_to_modified=modified_chunk)
+        logger.info(f"chunk {start // chunk_peptides + 1}: {len(matched):,} matched so far")
+
+    if _mass_input_provenance(output_root, predictions_dir, source, arm, filters) != inputs:
+        raise ValueError(f"{source}/{arm} mass-sweep inputs changed while the sweep was running")
+    out = out_dir / "rescued_sample_0000.tsv"
+    _write_csv_atomic(pd.DataFrame({"query_sequence": sorted(matched)}), out, sep="\t")
+    completion = {
+        "schema": "metaproteomics_mass_sweep_completion/v1",
+        "source": source,
+        "arm": arm,
+        **inputs,
+        "output": _file_identity(out),
+        "output_digest": _sha256(out),
+        "row_count": len(matched),
+    }
+    _write_json_atomic(completion_path, completion)
+    logger.info(f"Wrote {out} and {completion_path} ({len(matched):,} mass-equivalent peptides)")
+
+
 @app.command()
 def merge(
     output_root: Path = DEFAULT_OUTPUT_ROOT,
@@ -599,6 +722,7 @@ def merge(
     }
     _write_json_atomic(_merge_manifest_path(output_root), manifest)
     (_bag_dir(output_root) / "FOLD_MANIFEST.json").unlink(missing_ok=True)
+    (_mass_dir(output_root) / "FOLD_MANIFEST.json").unlink(missing_ok=True)
     (output_root / "PROVENANCE.json").unlink(missing_ok=True)
     logger.info(f"Wrote {output_path}: {int(preds['exact_any'].sum()):,} exact")
 
@@ -618,6 +742,279 @@ def _write_csv_atomic(frame: pd.DataFrame, path: Path, *, sep: str = ",") -> Non
     temporary = path.with_name(f".{path.name}.tmp")
     frame.to_csv(temporary, sep=sep, index=False)
     temporary.replace(path)
+
+
+def _mass_fold_manifest_path(output_root: Path) -> Path:
+    return _mass_dir(output_root) / "FOLD_MANIFEST.json"
+
+
+def _mass_rescue_report_path(output_root: Path) -> Path:
+    return _mass_dir(output_root) / "rescue_fdr.json"
+
+
+def _validated_mass_arm(
+    output_root: Path,
+    source: str,
+    arm: str,
+    merge_manifest: dict,
+) -> tuple[dict, set[str]]:
+    path = _mass_completion_path(output_root, source, arm)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"missing mass sweep completion {path}; run both target and decoy arms. "
+            "An absent sweep is not an empty one."
+        )
+    completion = json.loads(path.read_text())
+    expected = {
+        "schema": "metaproteomics_mass_sweep_completion/v1",
+        "source": source,
+        "arm": arm,
+        "producer_digest": _sha256(Path(__file__)),
+        "prediction_csvs": merge_manifest["prediction_csvs"],
+        "filters": merge_manifest["filters"],
+        "reference_manifest": merge_manifest["reference_manifest"],
+    }
+    for field, value in expected.items():
+        if completion.get(field) != value:
+            raise ValueError(f"{path}: stale or mixed mass sweep {field}")
+    expected_fastas = [_file_identity(item) for item in _mass_source_fastas(output_root, source, arm)]
+    if completion.get("source_fastas") != expected_fastas:
+        raise ValueError(f"{path}: source FASTA identities changed")
+    output = completion.get("output", {})
+    _validate_file_identity(output, f"{source}/{arm} mass sweep output")
+    if completion.get("output_digest") != output.get("sha256"):
+        raise ValueError(f"{path}: mass sweep output digest disagrees with its identity")
+    rows = pd.read_csv(output["path"], sep="\t", usecols=["query_sequence"])
+    if completion.get("row_count") != len(rows):
+        raise ValueError(f"{path}: mass sweep row count changed")
+    if rows["query_sequence"].isna().any() or rows["query_sequence"].duplicated().any():
+        raise ValueError(f"{path}: mass sweep output must contain unique, non-null query sequences")
+    provenance = {"manifest": _file_identity(path), "completion": completion}
+    return provenance, set(rows["query_sequence"].map(normalize_peptide_sequence))
+
+
+def _mass_arms_provenance(
+    output_root: Path,
+    merge_manifest: dict,
+) -> tuple[dict[str, dict[str, dict]], dict[str, dict[str, set[str]]]]:
+    provenance: dict[str, dict[str, dict]] = {}
+    peptides: dict[str, dict[str, set[str]]] = {}
+    for source in TARGET_SOURCES:
+        provenance[source] = {}
+        peptides[source] = {}
+        for arm in ("target", "decoy"):
+            arm_provenance, arm_peptides = _validated_mass_arm(output_root, source, arm, merge_manifest)
+            provenance[source][arm] = arm_provenance
+            peptides[source][arm] = arm_peptides
+    return provenance, peptides
+
+
+def _validate_mass_fold_declarations(path: Path, manifest: dict) -> None:
+    """Reject a mass-fold manifest written by a different schema or producer."""
+    if manifest.get("schema") != "metaproteomics_mass_fold/v1":
+        raise ValueError(f"unsupported mass-fold manifest schema in {path}")
+    if manifest.get("producer_digest") != _sha256(Path(__file__)):
+        raise ValueError(f"{path}: producer code changed")
+
+
+def _mass_fold_input_digest(bag_manifest: dict | None, merge_manifest: dict) -> str:
+    """Digest of the table the mass fold consumes: the bag output when bags folded, else exact."""
+    if bag_manifest is None:
+        return merge_manifest["output"]["sha256"]
+    return bag_manifest["outputs"]["match_table"]["sha256"]
+
+
+def _validate_mass_fold_inputs(output_root: Path, path: Path, manifest: dict) -> None:
+    """Bind the fold to the exact merge, the bag layer it followed, and both sweep arms."""
+    _validate_file_identity(manifest["merge_manifest_identity"], "merge manifest")
+    merge_manifest = _validate_merge_manifest(output_root, validate_output=False)
+    if manifest.get("merge_manifest_digest") != _json_digest(merge_manifest):
+        raise ValueError(f"{path}: merge manifest changed after mass folding")
+    bag_manifest = manifest.get("bag_fold_manifest")
+    if bag_manifest is not None:
+        _validate_file_identity(manifest["bag_fold_manifest_identity"], "bag-fold manifest")
+        if bag_manifest != _validate_fold_manifest(output_root, validate_match_table=False):
+            raise ValueError(f"{path}: embedded bag-fold manifest is stale or mixed")
+    if manifest.get("input_match_digest") != _mass_fold_input_digest(bag_manifest, merge_manifest):
+        raise ValueError(f"{path}: mass-fold input does not follow exact then bag precedence")
+    current_arms, _peptides = _mass_arms_provenance(output_root, merge_manifest)
+    if manifest.get("mass_arms") != current_arms:
+        raise ValueError(f"{path}: stale or mixed mass sweep completions")
+
+
+def _validate_mass_fold_outputs(path: Path, manifest: dict) -> None:
+    """Bind the fold's published outputs to their current content and row count."""
+    for label, identity in manifest.get("outputs", {}).items():
+        _validate_file_identity(identity, f"mass-fold {label}")
+    output_rows = len(pd.read_parquet(manifest["outputs"]["match_table"]["path"], columns=["sample"]))
+    if output_rows != manifest.get("row_counts", {}).get("match_table"):
+        raise ValueError(f"{path}: mass-fold match-table row count changed")
+
+
+def _validate_mass_fold_manifest(output_root: Path) -> dict:
+    path = _mass_fold_manifest_path(output_root)
+    if not path.is_file():
+        raise FileNotFoundError(f"missing mass-fold provenance: {path}")
+    manifest = json.loads(path.read_text())
+    _validate_mass_fold_declarations(path, manifest)
+    _validate_mass_fold_inputs(output_root, path, manifest)
+    _validate_mass_fold_outputs(path, manifest)
+    return manifest
+
+
+def _mass_fold_predecessor(output_root: Path) -> tuple[dict | None, dict]:
+    """Validate the layer the mass fold follows: the bag fold when it ran, else the exact merge."""
+    if _fold_manifest_path(output_root).is_file():
+        return _validate_fold_manifest(output_root), _validate_merge_manifest(output_root, validate_output=False)
+    return None, _validate_merge_manifest(output_root, validate_output=True)
+
+
+def _revalidate_mass_fold_predecessor(output_root: Path, bag_manifest: dict | None, merge_manifest: dict) -> None:
+    """Refuse to publish when the layer the fold consumed changed while it was running."""
+    if bag_manifest is not None:
+        if _validate_fold_manifest(output_root) != bag_manifest:
+            raise ValueError("bag fold changed while mass folding was running")
+    elif _validate_merge_manifest(output_root, validate_output=True) != merge_manifest:
+        raise ValueError("exact merge changed while mass folding was running")
+
+
+def _mass_fold_eligible_rows(output_root: Path) -> tuple[pd.DataFrame, pd.Series]:
+    """Read the match table to fold and mark the rows no earlier layer claimed."""
+    peptide = pd.read_parquet(_match_table_path(output_root))
+    if bool((peptide["matched_by"] == "mass").any()):
+        raise ValueError("match table contains mass rescues but FOLD_MANIFEST.json is missing")
+    return peptide, ~peptide["exact_any"] & ~peptide["rescue_any"]
+
+
+def _fold_mass_source(
+    peptide: pd.DataFrame,
+    eligible: pd.Series,
+    source: str,
+    arm_peptides: dict[str, set[str]],
+) -> tuple[pd.Series, pd.Series, dict[str, int | float | None]]:
+    """Fold one source's target and control arms into the eligible rows of ``peptide``."""
+    mass_rescue = peptide["norm"].isin(arm_peptides["target"]) & eligible
+    mass_decoy = peptide["norm"].isin(arm_peptides["decoy"]) & eligible
+    peptide[f"rescue_{source}"] |= mass_rescue
+    peptide[source] = peptide[f"exact_{source}"] | peptide[f"rescue_{source}"]
+    rescued_rows = int(mass_rescue.sum())
+    decoy_rows = int(mass_decoy.sum())
+    source_statistics: dict[str, int | float | None] = {
+        "rescued_rows": rescued_rows,
+        "decoy_rows": decoy_rows,
+        "descriptive_decoy_to_target_ratio": decoy_rows / rescued_rows if rescued_rows else None,
+    }
+    return mass_rescue, mass_decoy, source_statistics
+
+
+def _apply_mass_fold_columns(
+    peptide: pd.DataFrame,
+    eligible: pd.Series,
+    mass_rescue_any: pd.Series,
+    mass_decoy_any: pd.Series,
+) -> None:
+    """Recompute the cross-source columns and refuse to relabel a row an earlier layer claimed."""
+    peptide["decoy_hit"] |= mass_decoy_any
+    peptide["rescue_any"] = peptide[[f"rescue_{source}" for source in TARGET_SOURCES]].any(axis=1)
+    peptide["matched_any"] = peptide[list(TARGET_SOURCES)].any(axis=1)
+    peptide.loc[mass_rescue_any, "matched_by"] = "mass"
+    if bool((mass_rescue_any & peptide["exact_any"]).any()):
+        raise RuntimeError("mass folding attempted to relabel an exact match")
+    if bool((mass_rescue_any & ~eligible).any()):
+        raise RuntimeError("mass folding attempted to relabel an earlier rescue")
+
+
+def _write_mass_rescue_report(
+    output_root: Path,
+    per_source: dict[str, dict[str, int | float | None]],
+    n_rescue: int,
+    n_decoy: int,
+) -> None:
+    """Write the descriptive target-to-control report for the folded mass layer."""
+    report = {
+        "interpretation": "descriptive same-population shuffled-catalogue control; not a formal FDR",
+        "precedence": ["exact", "bag", "mass"],
+        "rescued_rows": n_rescue,
+        "decoy_rescued_rows": n_decoy,
+        "descriptive_decoy_to_target_ratio": n_decoy / n_rescue if n_rescue else None,
+        "per_source": per_source,
+    }
+    _write_json_atomic(_mass_rescue_report_path(output_root), report)
+
+
+def _publish_mass_fold_manifest(
+    output_root: Path,
+    bag_manifest: dict | None,
+    merge_manifest: dict,
+    mass_arms: dict[str, dict[str, dict]],
+    row_counts: dict[str, int],
+) -> None:
+    """Record which layers the mass fold followed and which outputs it published."""
+    manifest = {
+        "schema": "metaproteomics_mass_fold/v1",
+        "merge_manifest_identity": _file_identity(_merge_manifest_path(output_root)),
+        "merge_manifest_digest": _json_digest(merge_manifest),
+        "bag_fold_manifest_identity": (
+            _file_identity(_fold_manifest_path(output_root)) if bag_manifest is not None else None
+        ),
+        "bag_fold_manifest": bag_manifest,
+        "input_match_digest": _mass_fold_input_digest(bag_manifest, merge_manifest),
+        "mass_arms": mass_arms,
+        "selected_operating_point": {
+            "layer": "both" if bag_manifest is not None else "mass",
+            "precedence": ["exact", "anchor_bag", "mass"],
+            "min_anchor": bag_manifest["selected_operating_point"]["min_anchor"] if bag_manifest is not None else None,
+        },
+        "row_counts": row_counts,
+        "outputs": {
+            "match_table": _file_identity(_match_table_path(output_root)),
+            "rescue_report": _file_identity(_mass_rescue_report_path(output_root)),
+        },
+        "producer_digest": _sha256(Path(__file__)),
+    }
+    _write_json_atomic(_mass_fold_manifest_path(output_root), manifest)
+
+
+@app.command("fold-mass")
+def fold_mass(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
+    """Fold target/control mass sweeps only into rows left after exact and anchor bags."""
+    if _mass_fold_manifest_path(output_root).is_file():
+        _validate_mass_fold_manifest(output_root)
+        logger.info("Mass fold is already complete and current")
+        return
+
+    bag_manifest, merge_manifest = _mass_fold_predecessor(output_root)
+    mass_arms, arm_peptides = _mass_arms_provenance(output_root, merge_manifest)
+    peptide, eligible = _mass_fold_eligible_rows(output_root)
+    mass_rescue_any = pd.Series(data=False, index=peptide.index, dtype=bool)
+    mass_decoy_any = pd.Series(data=False, index=peptide.index, dtype=bool)
+    per_source: dict[str, dict[str, int | float | None]] = {}
+
+    for source in TARGET_SOURCES:
+        mass_rescue, mass_decoy, source_statistics = _fold_mass_source(peptide, eligible, source, arm_peptides[source])
+        per_source[source] = source_statistics
+        mass_rescue_any |= mass_rescue
+        mass_decoy_any |= mass_decoy
+    _apply_mass_fold_columns(peptide, eligible, mass_rescue_any, mass_decoy_any)
+
+    current_arms, _peptides = _mass_arms_provenance(output_root, merge_manifest)
+    if current_arms != mass_arms:
+        raise ValueError("mass sweep completions changed while folding was running")
+    _revalidate_mass_fold_predecessor(output_root, bag_manifest, merge_manifest)
+
+    n_rescue = int(mass_rescue_any.sum())
+    n_decoy = int(mass_decoy_any.sum())
+    _write_mass_rescue_report(output_root, per_source, n_rescue, n_decoy)
+    _write_parquet(peptide, _match_table_path(output_root))
+    _publish_mass_fold_manifest(
+        output_root,
+        bag_manifest,
+        merge_manifest,
+        mass_arms,
+        {"match_table": len(peptide), "rescued_rows": n_rescue, "decoy_rows": n_decoy},
+    )
+    (output_root / "PROVENANCE.json").unlink(missing_ok=True)
+    logger.info(f"Folded mass rescue: {n_rescue:,} rows, descriptive control {n_decoy:,}")
 
 
 def _bag_dir(output_root: Path) -> Path:
@@ -888,16 +1285,23 @@ def _validate_fold_bag_arms(output_root: Path, path: Path, manifest: dict) -> No
         _bag_pattern_genomes(output_root, tag)
 
 
-def _validate_fold_outputs(output_root: Path, path: Path, manifest: dict) -> None:
-    """Bind the fold's published outputs and its reported operating point."""
+def _validate_fold_outputs(
+    output_root: Path,
+    path: Path,
+    manifest: dict,
+    *,
+    validate_match_table: bool,
+) -> None:
+    """Bind the bag fold's stable outputs and, unless superseded by mass, its match table."""
     for label, identity in manifest.get("outputs", {}).items():
-        _validate_file_identity(identity, f"bag-fold {label}")
+        if label != "match_table" or validate_match_table:
+            _validate_file_identity(identity, f"bag-fold {label}")
     report = json.loads((_bag_dir(output_root) / "rescue_fdr.json").read_text())
     if report.get("min_anchor") != manifest.get("selected_operating_point", {}).get("min_anchor"):
         raise ValueError(f"{path}: selected bag operating point disagrees with rescue report")
 
 
-def _validate_fold_manifest(output_root: Path) -> dict:
+def _validate_fold_manifest(output_root: Path, *, validate_match_table: bool = True) -> dict:
     path = _fold_manifest_path(output_root)
     if not path.is_file():
         raise FileNotFoundError(f"missing bag-fold provenance: {path}")
@@ -905,7 +1309,7 @@ def _validate_fold_manifest(output_root: Path) -> dict:
     _validate_fold_declarations(path, manifest)
     _validate_fold_exact_inputs(output_root, path, manifest)
     _validate_fold_bag_arms(output_root, path, manifest)
-    _validate_fold_outputs(output_root, path, manifest)
+    _validate_fold_outputs(output_root, path, manifest, validate_match_table=validate_match_table)
     return manifest
 
 
@@ -935,6 +1339,9 @@ def fold_bags(
     taxonomy LCA) and ``matches/anchor_bag/rescue_fdr.json``, and rewrites
     ``peptide_matches.parquet`` with the rescue columns populated.
     """
+    if _mass_fold_manifest_path(output_root).is_file():
+        _validate_mass_fold_manifest(output_root)
+        raise ValueError("bag rescue must fold before mass rescue; rerun merge before fold-bags")
     merge_manifest = _validate_merge_manifest(output_root, validate_output=True)
     matches_dir = output_root / "matches"
     peptide = pd.read_parquet(matches_dir / "peptide_matches.parquet")
@@ -1044,29 +1451,58 @@ def fold_bags(
     )
 
 
+def _validate_root_declarations(path: Path, provenance: dict) -> None:
+    """Reject a root record written by a different schema or producer."""
+    if provenance.get("schema") != "metaproteomics_root_provenance/v1":
+        raise ValueError(f"unsupported root provenance schema in {path}")
+    if provenance.get("producer_digest") != _sha256(Path(__file__)):
+        raise ValueError(f"{path}: producer code changed")
+
+
+def _validate_root_mass_layer(output_root: Path, path: Path, provenance: dict) -> None:
+    """Bind the root record to the mass fold and to the layer order that fold declared."""
+    _validate_file_identity(provenance["mass_fold_manifest_identity"], "mass-fold manifest")
+    current_mass = _validate_mass_fold_manifest(output_root)
+    if provenance.get("mass_fold_manifest") != current_mass:
+        raise ValueError(f"{path}: embedded mass-fold manifest is stale or mixed")
+    if provenance.get("bag_fold_manifest") != current_mass.get("bag_fold_manifest"):
+        raise ValueError(f"{path}: root layer order disagrees with mass-fold provenance")
+
+
+def _validate_root_layers(output_root: Path, path: Path, provenance: dict) -> None:
+    """Bind the root record to every match layer it embeds, in pipeline order."""
+    _validate_file_identity(provenance["merge_manifest_identity"], "merge manifest")
+    bag_folded = provenance.get("bag_fold_manifest") is not None
+    mass_folded = provenance.get("mass_fold_manifest") is not None
+    merge_manifest = _validate_merge_manifest(output_root, validate_output=not (bag_folded or mass_folded))
+    if provenance.get("validated_merge_manifest") != merge_manifest:
+        raise ValueError(f"{path}: embedded merge manifest is stale or mixed")
+    if bag_folded:
+        _validate_file_identity(provenance["bag_fold_manifest_identity"], "bag-fold manifest")
+        current_bag = _validate_fold_manifest(output_root, validate_match_table=not mass_folded)
+        if provenance.get("bag_fold_manifest") != current_bag:
+            raise ValueError(f"{path}: embedded bag-fold manifest is stale or mixed")
+    if mass_folded:
+        _validate_root_mass_layer(output_root, path, provenance)
+
+
+def _validate_root_summary_outputs(path: Path, provenance: dict) -> None:
+    """Bind the published summary outputs and the operating point they were written at."""
+    for label, identity in provenance.get("summary_outputs", {}).items():
+        _validate_file_identity(identity, f"summary output {label}")
+    if provenance.get("selected_operating_point") != provenance.get("current_operating_point"):
+        raise ValueError(f"{path}: selected and current operating points differ")
+
+
 def validate_root_provenance(output_root: Path) -> dict:
     """Validate the root record and every current artifact identity it binds."""
     path = output_root / "PROVENANCE.json"
     if not path.is_file():
         raise FileNotFoundError(f"missing root provenance: {path}; rerun summarize")
     provenance = json.loads(path.read_text())
-    if provenance.get("schema") != "metaproteomics_root_provenance/v1":
-        raise ValueError(f"unsupported root provenance schema in {path}")
-    if provenance.get("producer_digest") != _sha256(Path(__file__)):
-        raise ValueError(f"{path}: producer code changed")
-    _validate_file_identity(provenance["merge_manifest_identity"], "merge manifest")
-    folded = provenance.get("bag_fold_manifest") is not None
-    merge_manifest = _validate_merge_manifest(output_root, validate_output=not folded)
-    if provenance.get("validated_merge_manifest") != merge_manifest:
-        raise ValueError(f"{path}: embedded merge manifest is stale or mixed")
-    if folded:
-        _validate_file_identity(provenance["bag_fold_manifest_identity"], "bag-fold manifest")
-        if provenance.get("bag_fold_manifest") != _validate_fold_manifest(output_root):
-            raise ValueError(f"{path}: embedded bag-fold manifest is stale or mixed")
-    for label, identity in provenance.get("summary_outputs", {}).items():
-        _validate_file_identity(identity, f"summary output {label}")
-    if provenance.get("selected_operating_point") != provenance.get("current_operating_point"):
-        raise ValueError(f"{path}: selected and current operating points differ")
+    _validate_root_declarations(path, provenance)
+    _validate_root_layers(output_root, path, provenance)
+    _validate_root_summary_outputs(path, provenance)
     return provenance
 
 
@@ -1081,70 +1517,125 @@ def _plot_summary(by_sample: pd.DataFrame, summary_dir: Path) -> Path:
         color=[SHARED_SOURCE_COLOR if column == "shared" else CLASS_COLORS[column] for column in classes],
     )
     ax.set_ylabel("kept de novo peptides")
-    ax.set_title("Peptide source breakdown per sample (exact + anchor-bag rescue)")
+    ax.set_title("Peptide source breakdown per sample (exact + descriptive rescue layers)")
     figure_path = summary_dir / "per_sample_breakdown.png"
     save_figure(fig, figure_path.name, summary_dir, dpi=120)
     plt.close(fig)
     return figure_path
 
 
-@app.command()
-def summarize(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
-    """Write the complete filtered cohort, summaries, plots, and root provenance."""
-    matches_dir = output_root / "matches"
-    summary_dir = output_root / "summary"
-    summary_dir.mkdir(parents=True, exist_ok=True)
-
-    fold_path = _fold_manifest_path(output_root)
-    if fold_path.is_file():
+def _summary_layers(output_root: Path) -> tuple[dict | None, dict | None, dict, dict]:
+    """Validate the deepest match layer present and report the operating point it fixes."""
+    if _mass_fold_manifest_path(output_root).is_file():
+        mass_manifest = _validate_mass_fold_manifest(output_root)
+        merge_manifest = _validate_merge_manifest(output_root, validate_output=False)
+        bag_manifest = mass_manifest.get("bag_fold_manifest")
+        return mass_manifest, bag_manifest, merge_manifest, mass_manifest["selected_operating_point"]
+    if _fold_manifest_path(output_root).is_file():
         fold_manifest = _validate_fold_manifest(output_root)
         merge_manifest = _validate_merge_manifest(output_root, validate_output=False)
-        operating_point = fold_manifest["selected_operating_point"]
-    else:
-        fold_manifest = None
-        merge_manifest = _validate_merge_manifest(output_root, validate_output=True)
-        operating_point = {"layer": "exact", "min_anchor": None}
+        return None, fold_manifest, merge_manifest, fold_manifest["selected_operating_point"]
+    merge_manifest = _validate_merge_manifest(output_root, validate_output=True)
+    return None, None, merge_manifest, {"layer": "exact", "min_anchor": None}
 
-    peptide = pd.read_parquet(matches_dir / "peptide_matches.parquet")
+
+def _summary_match_table(output_root: Path, fold_manifest: dict | None, mass_manifest: dict | None) -> pd.DataFrame:
+    """Read the filtered match table and refuse to summarize a cohort that cannot be published."""
+    peptide = pd.read_parquet(_match_table_path(output_root))
     if peptide.empty:
         raise ValueError("filtered match table is empty; refusing to publish an empty cohort")
-    if fold_manifest is None and bool(peptide["rescue_any"].any()):
-        raise ValueError("match table contains bag rescues but FOLD_MANIFEST.json is missing")
+    if fold_manifest is None and mass_manifest is None and bool(peptide["rescue_any"].any()):
+        raise ValueError("match table contains rescues but no fold provenance is present")
     if peptide["sample"].isna().any():
         raise ValueError("filtered match table contains rows without a sample")
+    return peptide
 
-    peptide["class"] = source_attribution(peptide)
+
+def _per_sample_breakdown(peptide: pd.DataFrame) -> pd.DataFrame:
+    """Count each sample's source classes alongside its rescued and total rows."""
     by_sample = (
         peptide.assign(n=1)
         .pivot_table(index="sample", columns="class", values="n", aggfunc="sum", fill_value=0)
         .reset_index()
     )
-    rescued = peptide[peptide["matched_by"] == "bag"].groupby("sample").size().rename("rescued").reset_index()
+    rescued = (
+        peptide[peptide["matched_by"].isin(["bag", "mass"])].groupby("sample").size().rename("rescued").reset_index()
+    )
     by_sample = by_sample.merge(rescued, on="sample", how="left")
     by_sample["rescued"] = by_sample["rescued"].fillna(0).astype(int)
-    by_sample["total"] = by_sample[[c for c in by_sample.columns if c not in {"sample", "rescued"}]].sum(axis=1)
+    count_columns = [column for column in by_sample.columns if column not in {"sample", "rescued"}]
+    by_sample["total"] = by_sample[count_columns].sum(axis=1)
+    return by_sample
 
-    per_sample_path = summary_dir / "per_sample_summary.csv"
-    analysis_runs_path = summary_dir / "analysis_runs.csv"
+
+def _analysis_run_table(peptide: pd.DataFrame) -> pd.DataFrame:
+    """One row per analysis run, covering the complete filtered match table."""
     analysis_runs = peptide.groupby("sample", sort=True).size().rename("total").reset_index()
     if int(analysis_runs["total"].sum()) != len(peptide):
         raise RuntimeError("analysis_runs.csv would not cover the complete filtered match table")
-    _write_csv_atomic(by_sample, per_sample_path)
-    _write_csv_atomic(analysis_runs, analysis_runs_path)
+    return analysis_runs
 
-    figure_path = _plot_summary(by_sample, summary_dir)
-    if fold_manifest is not None:
+
+def _revalidate_summary_layers(
+    output_root: Path,
+    mass_manifest: dict | None,
+    fold_manifest: dict | None,
+    merge_manifest: dict,
+) -> None:
+    """Refuse to publish a root record when a match layer changed while summaries were written."""
+    if mass_manifest is not None:
+        if _validate_mass_fold_manifest(output_root) != mass_manifest:
+            raise ValueError("mass fold changed while summary outputs were being written")
+    elif fold_manifest is not None:
         if _validate_fold_manifest(output_root) != fold_manifest:
             raise ValueError("bag fold changed while summary outputs were being written")
     elif _validate_merge_manifest(output_root, validate_output=True) != merge_manifest:
         raise ValueError("exact merge changed while summary outputs were being written")
 
-    provenance = {
-        "schema": "metaproteomics_root_provenance/v1",
+
+def _root_layer_provenance(
+    output_root: Path,
+    merge_manifest: dict,
+    fold_manifest: dict | None,
+    mass_manifest: dict | None,
+) -> dict:
+    """The identities and embedded manifests of every layer the root record binds."""
+    return {
         "merge_manifest_identity": _file_identity(_merge_manifest_path(output_root)),
         "validated_merge_manifest": merge_manifest,
-        "bag_fold_manifest_identity": _file_identity(fold_path) if fold_manifest is not None else None,
+        "bag_fold_manifest_identity": (
+            _file_identity(_fold_manifest_path(output_root)) if fold_manifest is not None else None
+        ),
         "bag_fold_manifest": fold_manifest,
+        "mass_fold_manifest_identity": (
+            _file_identity(_mass_fold_manifest_path(output_root)) if mass_manifest is not None else None
+        ),
+        "mass_fold_manifest": mass_manifest,
+    }
+
+
+@app.command()
+def summarize(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
+    """Write the complete filtered cohort, summaries, plots, and root provenance."""
+    summary_dir = output_root / "summary"
+    summary_dir.mkdir(parents=True, exist_ok=True)
+    mass_manifest, fold_manifest, merge_manifest, operating_point = _summary_layers(output_root)
+
+    peptide = _summary_match_table(output_root, fold_manifest, mass_manifest)
+    peptide["class"] = source_attribution(peptide)
+    by_sample = _per_sample_breakdown(peptide)
+    analysis_runs = _analysis_run_table(peptide)
+
+    per_sample_path = summary_dir / "per_sample_summary.csv"
+    analysis_runs_path = summary_dir / "analysis_runs.csv"
+    _write_csv_atomic(by_sample, per_sample_path)
+    _write_csv_atomic(analysis_runs, analysis_runs_path)
+    figure_path = _plot_summary(by_sample, summary_dir)
+    _revalidate_summary_layers(output_root, mass_manifest, fold_manifest, merge_manifest)
+
+    provenance = {
+        "schema": "metaproteomics_root_provenance/v1",
+        **_root_layer_provenance(output_root, merge_manifest, fold_manifest, mass_manifest),
         "selected_operating_point": operating_point,
         "current_operating_point": operating_point,
         "cohort": {

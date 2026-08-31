@@ -8,11 +8,11 @@
 set -euo pipefail
 
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout}"
-OUTPUT_ROOT="${OUTPUT_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations}"
+OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
-# Select exact-only output or fold the completed anchor-bag target and decoy sweeps.
+# Select the exact-only table or one/both completed descriptive rescue layers.
 # The submitter always exports this value so a resume cannot silently choose a mode.
-RESCUE="${RESCUE:?set RESCUE to bags or none}"
+RESCUE="${RESCUE:?set RESCUE to none, bags, mass, or both}"
 # Shortest contiguous anchor a bag pattern must hold to count as a rescue rather than a
 # coincidence. It decides what the figures count, so it is stated at submission and recorded
 # in matches/anchor_bag/rescue_fdr.json beside the yield and entrapment of every other rung.
@@ -22,9 +22,18 @@ cd "$REPO"
 CLI="uv run --no-sync python -m experiments.metaproteomics_explorations.cli"
 $CLI merge     --output-root "$OUTPUT_ROOT" --predictions-dir "$PREDICTIONS_DIR" --min-score 0.9 --min-length 9 --min-resolved 9
 case "$RESCUE" in
-    # 07_anchor_bag_fanout.sbatch must have run both arms; fold-bags fails on a missing one.
-    bags) $CLI fold-bags --output-root "$OUTPUT_ROOT" --min-anchor "$MIN_ANCHOR" ;;
     none) echo "exact-only: no rescue layer folded" ;;
-    *) echo "unknown RESCUE: $RESCUE (bags|none)" >&2; exit 1 ;;
+    bags)
+        $CLI fold-bags --output-root "$OUTPUT_ROOT" --min-anchor "$MIN_ANCHOR"
+        ;;
+    mass)
+        $CLI fold-mass --output-root "$OUTPUT_ROOT"
+        ;;
+    both)
+        # Bags consume the exact residual first. Mass then consumes only what remains.
+        $CLI fold-bags --output-root "$OUTPUT_ROOT" --min-anchor "$MIN_ANCHOR"
+        $CLI fold-mass --output-root "$OUTPUT_ROOT"
+        ;;
+    *) echo "unknown RESCUE: $RESCUE (none|bags|mass|both)" >&2; exit 1 ;;
 esac
 $CLI summarize --output-root "$OUTPUT_ROOT"
