@@ -13,4 +13,6 @@ Six stages run in order from the repository root.
 
 Matching uses exact, unresolved-region, and mass-equivalent relations with I/L collapse. Stage 04 records `matched_spelling` and `spelled_positions`; stages 05 and 06 consume those fields.
 
-The pipeline output contract ends at `06_compare_germline/peptide_strata.tsv`. Figure 4 reads that table.
+The pipeline output contract ends at `06_compare_germline/peptide_strata.tsv`. Figure 4 reads stage 05
+placements and stage 04 match evidence for its CDR and IMGT panels; stage 06 remains the terminal
+germline-comparison output rather than a plotting dependency.

@@ -686,7 +686,7 @@ def canonical(
 @app.command()
 def airr(
     output_root: Path = typer.Option(REPOSITORY_ROOT / "runs/personal_proteome", envvar="OUT_ROOT"),
-    airr_dir: Path = typer.Option(FIGURE_DATA / "plasma_bcr/airr_fulldepth", envvar="AIRR_DIR"),
+    airr_dir: Path = typer.Option(FIGURE_DATA / "plasma_bcr/igblast_fulldepth", envvar="AIRR_DIR"),
     out_dir: Path | None = typer.Option(None, envvar="IG_FASTA_OUT"),
     sequence_field: str = typer.Option("sequence_aa", envvar="FIELD"),
 ) -> None:

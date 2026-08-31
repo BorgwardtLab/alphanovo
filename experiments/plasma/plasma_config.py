@@ -8,7 +8,7 @@ MIN_RESOLVED_RESIDUES = 9
 DONORS = tuple(f"Ind{index}" for index in range(1, 19))
 PERSONAL_ORIGINS_DIRECTORY = "personal_origins_resolved9"
 BCR_RESULTS_DIRECTORY = "results_dia_confirmed_jbd_epoch08_resolved9"
-BCR_IG_DIRECTORY = "ig_fasta_fulldepth/sequence_aa"
+BCR_IG_DIRECTORY = "ig_fasta_fulldepth/sequence_aa/current"
 VC_JUNCTION_MIRROR_PEPTIDES = (
     "GTPVTVSSASPTSPK",
     "WGQGTLVAVSSASTK",

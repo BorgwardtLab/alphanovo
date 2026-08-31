@@ -70,8 +70,8 @@ MIN_SCORE = 0.90
 TRACK_MATCHES_MAX = 1_024
 OVERLAP_PATTERNS_MAX = 4
 PANEL_FORMATS = ("pdf", "png", "svg")
-IMGT_STRATA_PATH = Path("16_imgt_partition/peptide_strata.tsv")
-REPERTOIRE_MATCHES_PATH = Path("05_bcr_matches/peptide_matches.tsv")
+IMGT_STRATA_PATH = Path("05_place_regions/peptide_regions.tsv")
+REPERTOIRE_MATCHES_PATH = Path("04_match_repertoires/peptide_matches.tsv")
 VC_JUNCTION_PATH = Path("23_vc_junction/junction_peptides.tsv")
 
 # IMGT unique numbering for the V-DOMAIN gives every antibody chain one shared 128-position
@@ -363,10 +363,13 @@ class _ImgtCoverage:
     """Donor-peptide-pair counts per locus and IMGT position."""
 
     counts: np.ndarray
+    total_pairs: int
+    placed_pairs: int
+    unplaced_pairs: int
 
 
 def _load_imgt_rows(results_dir: Path) -> tuple[pd.DataFrame, Path, int]:
-    """Join stage 06 donor-peptide pairs to every repertoire record that explains them."""
+    """Join stage 05 donor-peptide pairs to every repertoire record that explains them."""
     strata_path = results_dir / IMGT_STRATA_PATH
     strata = pd.read_csv(strata_path, sep="\t", usecols=["individual", "peptide", "locus"])
     if strata.empty:
@@ -383,7 +386,7 @@ def _load_imgt_rows(results_dir: Path) -> tuple[pd.DataFrame, Path, int]:
     missing_evidence = retained["sequence_id"].isna()
     if missing_evidence.any():
         missing = retained.loc[missing_evidence, ["individual", "peptide"]].to_dict("records")
-        raise ValueError(f"{evidence_path} lacks stage 06 donor-peptide pairs: {missing}")
+        raise ValueError(f"{evidence_path} lacks stage 05 donor-peptide pairs: {missing}")
     unexpected_loci = sorted(set(retained["locus"]) - set(LOCI))
     if unexpected_loci:
         raise ValueError(f"{strata_path} contains unplotted loci: {unexpected_loci}")
@@ -396,6 +399,8 @@ def _load_imgt_rows(results_dir: Path) -> tuple[pd.DataFrame, Path, int]:
 def _load_vc_junction_positions(results_dir: Path) -> dict[tuple[int, str], tuple[str, tuple[int, ...]]]:
     """Place the V-DOMAIN prefix of DIA-confirmed variable-to-constant junction peptides."""
     path = results_dir / VC_JUNCTION_PATH
+    if not path.is_file():
+        return {}
     table = pd.read_csv(
         path,
         sep="\t",
@@ -419,7 +424,7 @@ def _load_vc_junction_positions(results_dir: Path) -> dict[tuple[int, str], tupl
 
 
 def _pair_imgt_positions(
-    pair: tuple[object, object],
+    _pair: tuple[object, object],
     rows: pd.DataFrame,
     records: Mapping[str, Mapping[str, object]],
 ) -> tuple[int, ...]:
@@ -432,9 +437,13 @@ def _pair_imgt_positions(
         positions = _imgt_positions(record, row.matched_spelling, row.match_layer)
         if positions:
             placements.add(positions)
-    if len(placements) > 1:
-        raise ValueError(f"{pair} has conflicting IMGT placements across matching repertoire records")
-    return placements.pop() if placements else ()
+    if not placements:
+        return ()
+    placement_iter = iter(placements)
+    shared = set(next(placement_iter))
+    for positions in placement_iter:
+        shared.intersection_update(positions)
+    return tuple(sorted(shared))
 
 
 def _place_vc_junction_pairs(
@@ -459,7 +468,7 @@ def _place_vc_junction_pairs(
 
 def _load_imgt_coverage(results_dir: Path, ig_fasta_dir: Path) -> _ImgtCoverage:
     """Count every retained donor-peptide pair once on the IMGT V-DOMAIN frame."""
-    retained, strata_path, pair_count = _load_imgt_rows(results_dir)
+    retained, _strata_path, pair_count = _load_imgt_rows(results_dir)
     counts = np.zeros((len(LOCI), IMGT_POSITIONS), dtype=np.int64)
     placed_pairs = 0
     unplaced: list[tuple[int, str]] = []
@@ -476,14 +485,18 @@ def _load_imgt_coverage(results_dir: Path, ig_fasta_dir: Path) -> _ImgtCoverage:
             locus = str(pair_rows["locus"].iloc[0])
             counts[LOCI.index(locus), [position - 1 for position in positions]] += 1
             placed_pairs += 1
-    if unplaced:
+    remaining = unplaced
+    if unplaced and (results_dir / VC_JUNCTION_PATH).is_file():
         fallback_count, remaining = _place_vc_junction_pairs(counts, unplaced, results_dir)
         placed_pairs += fallback_count
-        if remaining:
-            raise ValueError(f"{strata_path} has donor-peptide pairs this frame cannot place: {remaining}")
-    if placed_pairs != pair_count:
-        raise RuntimeError(f"placed {placed_pairs} donor-peptide pairs against {pair_count} input pairs")
-    return _ImgtCoverage(counts=counts)
+    if placed_pairs + len(remaining) != pair_count:
+        raise RuntimeError(f"placed {placed_pairs} and left {len(remaining)} unplaced against {pair_count} input pairs")
+    return _ImgtCoverage(
+        counts=counts,
+        total_pairs=pair_count,
+        placed_pairs=placed_pairs,
+        unplaced_pairs=len(remaining),
+    )
 
 
 def _draw_domain_schematic(ax: Axes, height: float) -> None:
@@ -572,6 +585,16 @@ def draw_imgt_coverage(ax: Axes, coverage: _ImgtCoverage) -> None:
         handleheight=1.0,
         columnspacing=0.8,
         fontsize=FONT_MEDIUM,
+    )
+    ax.text(
+        0.99,
+        0.73,
+        f"{coverage.placed_pairs:,}/{coverage.total_pairs:,} pairs placed",
+        transform=ax.transAxes,
+        ha="right",
+        va="top",
+        fontsize=FONT_SMALL,
+        color=MUTED_TEXT_COLOR,
     )
     ax.grid(axis="y", color=GRID_COLOR)
     ax.set_axisbelow(True)
@@ -747,7 +770,7 @@ def _load_overlap_tracks(results_dir: Path, ig_fasta_dir: Path) -> list[_Overlap
         key = (track.individual, tuple(span.peptide for span in track.peptides))
         patterns.setdefault(key, []).append(track)
     if not patterns:
-        raise ValueError(f"{match_path} has no overlapping peptides on fully annotated IG reads")
+        return []
     if len(patterns) > OVERLAP_PATTERNS_MAX:
         raise ValueError(
             f"{match_path} has {len(patterns)} distinct overlap patterns; panel limit is {OVERLAP_PATTERNS_MAX}"
@@ -979,10 +1002,22 @@ def _draw_one_overlap_track(ax: Axes, track: _OverlapTrack, y_base: float) -> fl
 
 def _draw_overlap_tracks(tracks: list[_OverlapTrack]) -> Figure:
     """Draw all fully annotated AIRR patterns with overlapping peptides."""
-    if not tracks:
-        raise ValueError("at least one overlap track is required")
     fig, axm = create_figure(figsize=("double", "0.33"))
     ax = axm.next()
+    if not tracks:
+        ax.set_axis_off()
+        _add_panel_header(ax, "Overlapping peptides on the same donor IG sequence")
+        ax.text(
+            0.5,
+            0.45,
+            "No overlapping retained peptides in the current population",
+            transform=ax.transAxes,
+            ha="center",
+            va="center",
+            fontsize=FONT_MEDIUM,
+            color=MUTED_TEXT_COLOR,
+        )
+        return fig
     reversed_bases: list[float] = []
     next_base = 0.0
     for track in reversed(tracks):

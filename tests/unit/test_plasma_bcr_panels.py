@@ -24,6 +24,7 @@ from experiments.plasma.panels.plasma_bcr_panels import (
     _load_retained_counts,
     _load_tracks,
     _overlapping_peptide_spans,
+    _pair_imgt_positions,
     _residue_ticks,
     _track_from_record,
 )
@@ -39,6 +40,11 @@ def _legend_labels(figure: Figure) -> list[str]:
 def _window(region: str) -> tuple[int, int]:
     """IMGT start and end position of one V-DOMAIN region."""
     return next((start, end) for name, _label, start, end in plasma_bcr_panels.IMGT_REGION_WINDOWS if name == region)
+
+
+def test_panel_paths_follow_current_bcr_stage_contract() -> None:
+    assert Path("05_place_regions/peptide_regions.tsv") == IMGT_STRATA_PATH
+    assert Path("04_match_repertoires/peptide_matches.tsv") == REPERTOIRE_MATCHES_PATH
 
 
 def _airr_row(
@@ -162,6 +168,15 @@ def test_overlap_loader_enforces_pattern_limit(
         _load_overlap_tracks(results_dir, pools_dir)
 
 
+def test_overlap_panel_renders_empty_current_population() -> None:
+    figure = plasma_bcr_panels._draw_overlap_tracks([])
+    try:
+        labels = [text.get_text() for text in figure.axes[0].texts]
+        assert any("No overlapping retained peptides" in label for label in labels)
+    finally:
+        plt.close(figure)
+
+
 def test_load_cdr_counts_preserves_locus_and_consensus_regions(tmp_path: Path) -> None:
     rows = []
     for donor, locus in zip(DONOR_INDICES, ("IGH", "IGK", "IGL") * 6, strict=True):
@@ -175,7 +190,7 @@ def test_load_cdr_counts_preserves_locus_and_consensus_regions(tmp_path: Path) -
         )
     strata_dir = (tmp_path / IMGT_STRATA_PATH).parent
     strata_dir.mkdir()
-    pd.DataFrame(rows).to_csv(strata_dir / "peptide_strata.tsv", sep="\t", index=False)
+    pd.DataFrame(rows).to_csv(tmp_path / IMGT_STRATA_PATH, sep="\t", index=False)
 
     counts = _load_cdr_counts(tmp_path)
 
@@ -197,7 +212,7 @@ def test_figure4_imgt_loader_places_each_donor_peptide_from_any_matching_record(
     peptide = "PEPTIDENK"
     matched_spelling = "PEPTIDEGGK"
     pd.DataFrame([{"individual": 1, "peptide": peptide, "locus": "IGH"}]).to_csv(
-        strata_dir / "peptide_strata.tsv",
+        results_dir / IMGT_STRATA_PATH,
         sep="\t",
         index=False,
     )
@@ -223,10 +238,30 @@ def test_figure4_imgt_loader_places_each_donor_peptide_from_any_matching_record(
     unframed = {**placed, "sequence_id": "unframed"}
     unframed.update({f"{region}_aa": None for region in AIRR_REGIONS if region != "cdr3"})
     pd.DataFrame([unframed, placed]).to_parquet(ig_fasta_dir / "Ind1.ig.records.parquet", index=False)
-
     coverage = _load_imgt_coverage(results_dir, ig_fasta_dir)
 
     assert int(coverage.counts.sum()) > 0
+
+
+def test_imgt_pair_uses_positions_shared_across_matching_records() -> None:
+    peptide = "PEPTIDE"
+    rows = pd.DataFrame(
+        [
+            {"sequence_id": "left", "matched_spelling": peptide, "match_layer": "exact"},
+            {"sequence_id": "right", "matched_spelling": peptide, "match_layer": "exact"},
+        ]
+    )
+    left = _airr_row("left", target_region="cdr2", target_sequence=f"AA{peptide}A")
+    right = _airr_row("right", target_region="cdr2", target_sequence=f"A{peptide}AA")
+    left_positions = set(_imgt_positions(left, peptide, "exact"))
+    right_positions = set(_imgt_positions(right, peptide, "exact"))
+    expected = tuple(sorted(left_positions & right_positions))
+    assert expected
+    assert left_positions != right_positions
+
+    observed = _pair_imgt_positions((1, peptide), rows, {"left": left, "right": right})
+
+    assert observed == expected
 
 
 def test_figure4_imgt_loader_places_vc_prefix_when_airr_read_has_no_frame(tmp_path: Path) -> None:
@@ -241,7 +276,7 @@ def test_figure4_imgt_loader_places_vc_prefix_when_airr_read_has_no_frame(tmp_pa
     ig_fasta_dir.mkdir()
     peptide = "VAVSSASPTSPK"
     pd.DataFrame([{"individual": 1, "peptide": peptide, "locus": "IGH"}]).to_csv(
-        strata_dir / "peptide_strata.tsv", sep="\t", index=False
+        results_dir / IMGT_STRATA_PATH, sep="\t", index=False
     )
     pd.DataFrame(
         [
@@ -272,6 +307,39 @@ def test_figure4_imgt_loader_places_vc_prefix_when_airr_read_has_no_frame(tmp_pa
     coverage = _load_imgt_coverage(results_dir, ig_fasta_dir)
 
     assert coverage.counts[0, -5:].tolist() == [1, 1, 1, 1, 1]
+
+
+def test_imgt_loader_reports_unplaced_pairs_when_vc_stage_is_absent(tmp_path: Path) -> None:
+    results_dir = tmp_path / "results"
+    ig_fasta_dir = tmp_path / "ig"
+    (results_dir / IMGT_STRATA_PATH).parent.mkdir(parents=True)
+    (results_dir / REPERTOIRE_MATCHES_PATH).parent.mkdir(parents=True)
+    ig_fasta_dir.mkdir()
+    peptide = "VAVSSASPTSPK"
+    pd.DataFrame([{"individual": 1, "peptide": peptide, "locus": "IGH"}]).to_csv(
+        results_dir / IMGT_STRATA_PATH, sep="\t", index=False
+    )
+    pd.DataFrame(
+        [
+            {
+                "individual": 1,
+                "peptide": peptide,
+                "sequence_id": "unframed",
+                "matched_spelling": peptide,
+                "match_layer": "exact",
+            }
+        ]
+    ).to_csv(results_dir / REPERTOIRE_MATCHES_PATH, sep="\t", index=False)
+    unframed = _airr_row("unframed", target_region="fwr3", target_sequence=peptide)
+    unframed.update({f"{region}_aa": None for region in AIRR_REGIONS if region != "fwr3"})
+    pd.DataFrame([unframed]).to_parquet(ig_fasta_dir / "Ind1.ig.records.parquet", index=False)
+
+    coverage = _load_imgt_coverage(results_dir, ig_fasta_dir)
+
+    assert coverage.total_pairs == 1
+    assert coverage.placed_pairs == 0
+    assert coverage.unplaced_pairs == 1
+    assert int(coverage.counts.sum()) == 0
 
 
 def test_load_retained_counts_collapses_il_and_fills_loci(tmp_path: Path) -> None:
@@ -499,7 +567,10 @@ def test_summary_panels_define_region_locus_and_category_encodings() -> None:
 def test_imgt_schematic_names_cdr3_as_the_rearrangement_region() -> None:
     figure, axis = plt.subplots()
     coverage = plasma_bcr_panels._ImgtCoverage(
-        counts=np.ones((len(plasma_bcr_panels.LOCI), plasma_bcr_panels.IMGT_POSITIONS), dtype=np.int64)
+        counts=np.ones((len(plasma_bcr_panels.LOCI), plasma_bcr_panels.IMGT_POSITIONS), dtype=np.int64),
+        total_pairs=1,
+        placed_pairs=1,
+        unplaced_pairs=0,
     )
     try:
         plasma_bcr_panels.draw_imgt_coverage(axis, coverage)

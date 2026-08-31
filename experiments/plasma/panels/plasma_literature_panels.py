@@ -253,6 +253,23 @@ def _draw_confirmation_curve(curve: ConfirmationCurve) -> Figure:
     return fig
 
 
+def _restrict_sample_sets_to_origins(
+    sample_sets: dict[tuple[str, str], frozenset[str]],
+    origins: pd.DataFrame,
+    path: Path,
+) -> dict[tuple[str, str], frozenset[str]]:
+    """Restrict accepted sample sets to the origin analysis population."""
+    origin_peptides = frozenset(origins["peptide"])
+    accepted = frozenset().union(*sample_sets.values())
+    missing = origin_peptides - accepted
+    if missing:
+        raise ValueError(f"{path}: {len(missing):,} origin peptides are absent from the accepted DIA union")
+    restricted = {sample: frozenset(peptides & origin_peptides) for sample, peptides in sample_sets.items()}
+    if frozenset().union(*restricted.values()) != origin_peptides:
+        raise RuntimeError("restricting DIA sample sets did not reproduce the origin population")
+    return restricted
+
+
 def _load_origin_inputs(
     data_root: Path,
 ) -> tuple[dict[tuple[str, str], frozenset[str]], pd.DataFrame]:
@@ -270,8 +287,9 @@ def _load_origin_inputs(
     if set(origins["stratum"]) != set(ORIGIN_STRATA):
         raise ValueError(f"{path} does not contain all required origin strata")
     accepted = set().union(*sample_sets.values())
-    if accepted != set(origins["peptide"]):
-        raise ValueError(f"{path} peptide population does not equal the accepted DIA union")
+    extra = len(accepted - set(origins["peptide"]))
+    sample_sets = _restrict_sample_sets_to_origins(sample_sets, origins, path)
+    logger.info("Origin panels exclude {:,} accepted peptides outside the resolved-position population", extra)
     return sample_sets, origins
 
 

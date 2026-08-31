@@ -19,6 +19,7 @@ from experiments.plasma.panels.plasma_literature_panels import (
     _load_confirmation_candidates,
     _origin_rarefaction,
     _preparation_complementarity,
+    _restrict_sample_sets_to_origins,
 )
 
 
@@ -82,6 +83,26 @@ def _origin_inputs() -> tuple[dict[tuple[str, str], frozenset[str]], pd.DataFram
             )
             sample_sets[(donor, preparation)] = frozenset(peptides)
     return sample_sets, origins
+
+
+def test_origin_population_excludes_accepted_peptides_below_the_analysis_floor() -> None:
+    sample_sets, origins = _origin_inputs()
+    first = next(iter(sample_sets))
+    sample_sets[first] = frozenset({*sample_sets[first], "outside_origin_population"})
+
+    restricted = _restrict_sample_sets_to_origins(sample_sets, origins, Path("origins.tsv"))
+
+    assert "outside_origin_population" not in set().union(*restricted.values())
+    assert set().union(*restricted.values()) == set(origins["peptide"])
+
+
+def test_origin_population_rejects_origin_peptides_absent_from_dia() -> None:
+    sample_sets, origins = _origin_inputs()
+    missing = "shared_0"
+    sample_sets = {key: frozenset(peptides - {missing}) for key, peptides in sample_sets.items()}
+
+    with pytest.raises(ValueError, match="origin peptides are absent from the accepted DIA union"):
+        _restrict_sample_sets_to_origins(sample_sets, origins, Path("origins.tsv"))
 
 
 def test_confirmation_loader_keeps_only_appended_candidates(tmp_path: Path) -> None:
