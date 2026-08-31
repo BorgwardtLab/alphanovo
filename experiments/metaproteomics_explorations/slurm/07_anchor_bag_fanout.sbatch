@@ -33,7 +33,7 @@ case "$ARM" in
     *) echo "unknown ARM: $ARM (target|decoy)" >&2; exit 1 ;;
 esac
 
-uv run --no-sync python experiments/metaproteomics_explorations/anchor_bag_map.py search \
+uv run --no-sync python -m experiments.metaproteomics_explorations.anchor_bag_map search \
     "$OUTPUT_ROOT/reference/shards/$SHARD_DIR/${SHARD_DIR}_${SHARD_ID}.faa" \
     "$PATTERNS" \
     "$AB/hits/${TAG}_shard_${SHARD_ID}.tsv"
