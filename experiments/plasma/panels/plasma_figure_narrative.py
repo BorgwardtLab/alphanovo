@@ -26,15 +26,14 @@ from html import escape
 from pathlib import Path
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.plasma.panels.full_composite import OUTPUT_STEM as CONTACT_SHEET_STEM
 from experiments.plasma.panels.panel_style import FIGURE_STEM
 from experiments.plasma.panels.plasma_composite import LEGEND_STEMS, PANEL_LETTERS
 
 PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
-# Rendered PNGs that are not data panels and therefore need no note: the Figure 4 composite, the
-# contact sheet, and the colour keys. Everything else in the directory is a panel and the document
-# refuses to build without a note for it.
-NON_DATA_STEMS: frozenset[str] = frozenset({FIGURE_STEM, CONTACT_SHEET_STEM, *LEGEND_STEMS})
+# Rendered PNGs that are not data panels and therefore need no note: the Figure 4 composite and
+# the colour keys. Everything else in the directory is a panel and the document refuses to build
+# without a note for it.
+NON_DATA_STEMS: frozenset[str] = frozenset({FIGURE_STEM, *LEGEND_STEMS})
 
 CLAIM = (
     "Plasma carries a person-specific proteome that a reference database cannot see. The "
@@ -364,6 +363,57 @@ PANELS: tuple[PanelNote, ...] = (
             "The public line is dominated by shared germline framework and carries no personal "
             "identity. Per-donor private counts track repertoire sequencing depth, so their ranking "
             "is not a biological ordering of donors. Owner specificity is tested separately."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_private_pair_counts",
+        title="Private peptide-repertoire pairs by donor",
+        encoding=(
+            "One stacked bar per repertoire donor. Every row in the denominator is one private "
+            "peptide paired to the sole donor repertoire that contains it. Pink means DIA detected "
+            "the peptide only in that owner, teal means in the owner and at least one other donor, "
+            "and grey means only outside the repertoire owner."
+        ),
+        numbers=(
+            "1,316 private peptide-repertoire pairs across all 18 donors",
+            "155 detected only in the repertoire owner",
+            "172 detected in the owner and at least one other donor",
+            "989 detected only outside the repertoire owner",
+        ),
+        support=(
+            "This binds the private claim to an actual repertoire owner instead of showing peptide "
+            "sharing without an owner. Every bar asks how the private pairs assigned to one donor's "
+            "repertoire behave in the independent paired-DIA cohort."
+        ),
+        caveat=(
+            "Private means absent from the other 17 sequenced repertoires, not absent from the "
+            "population. A detection outside the owner can reflect a shared sequence missing from "
+            "shallower repertoires, and owner detection supports the pair without proving that the "
+            "de novo sequence itself is correct."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_private_pair_fractions",
+        title="Owner detection of private peptide-repertoire pairs",
+        encoding=(
+            "The same private pair counts as the panel above, normalized to 100% within each "
+            "repertoire donor. The colours retain the same detection partition, so donor depth no "
+            "longer determines the bar height."
+        ),
+        numbers=(
+            "327 of 1,316 private pairs are detected in their repertoire owner (24.8%)",
+            "155 of 1,316 are detected only in the owner (11.8%)",
+            "Per-donor owner detection ranges from 10.0% to 40.5%; median 24.0%",
+        ),
+        support=(
+            "Owner detection is present across the cohort rather than being carried by one deep "
+            "repertoire. Showing fractions beside counts separates evidence of owner concordance "
+            "from the number of private pairs available for each donor."
+        ),
+        caveat=(
+            "The bars are descriptive and have no binomial or repertoire-depth correction. Donors "
+            "with fewer private pairs have noisier fractions, and the 1-in-18 chance model only "
+            "applies to peptides detected in exactly one donor."
         ),
     ),
     PanelNote(
@@ -1328,6 +1378,8 @@ SUPPLEMENT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     (
         "Supplements: the private antibody signal, donor by donor",
         (
+            "ig_donor_spread",
+            "plasma_ig_by_donor",
             "plasma_private_ig_by_donor",
             "plasma_private_ig_owner_heatmap",
             "plasma_private_ig_owner_rank",

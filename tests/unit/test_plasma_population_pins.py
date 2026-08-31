@@ -14,7 +14,6 @@ from omegaconf import OmegaConf
 from experiments.plasma import cohort_dia_search, fasta_match
 from experiments.plasma.panels import (
     figure4,
-    full_composite,
     panel_style,
     plasma_composite,
     plasma_panel_data,
@@ -65,7 +64,6 @@ def test_the_panel_series_writes_where_the_composites_read() -> None:
     """One directory. Two meant a panel command wrote to one and a composite read the other."""
     for module, parameter in (
         (figure4.render, "out_dir"),
-        (full_composite.render, "panel_dir"),
         (plasma_composite.render, "panel_dir"),
     ):
         default = module.__defaults__[list(module.__code__.co_varnames).index(parameter)].default

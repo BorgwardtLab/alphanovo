@@ -227,8 +227,7 @@ def test_a_column_stacks_its_panels_and_letters_them_downward() -> None:
 def test_vector_cells_follow_the_raster_block_order(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(figure4.plasma_sample_panels, "load_search_yield", lambda _path: object())
     monkeypatch.setattr(figure4.plasma_origin_donut, "load_partial_origin_strata", lambda _path: object())
-    monkeypatch.setattr(figure4.ig_panels, "load_ig_donor_spread", lambda _path: object())
-    monkeypatch.setattr(figure4.ig_panels, "load_ig_by_donor", lambda _path: object())
+    monkeypatch.setattr(figure4.ig_panels, "load_private_pair_counts", lambda _path: object())
     monkeypatch.setattr(figure4.plasma_bcr_panels, "_load_imgt_coverage", lambda _results, _fasta: object())
     monkeypatch.setattr(figure4.vc_junction_mirror_panel, "load_junction_mirrors", lambda _path: object())
 
@@ -243,8 +242,7 @@ def test_figure4_top_columns_have_equal_height_and_balanced_outer_widths(
 ) -> None:
     monkeypatch.setattr(figure4.plasma_sample_panels, "load_search_yield", lambda _path: object())
     monkeypatch.setattr(figure4.plasma_origin_donut, "load_partial_origin_strata", lambda _path: object())
-    monkeypatch.setattr(figure4.ig_panels, "load_ig_donor_spread", lambda _path: object())
-    monkeypatch.setattr(figure4.ig_panels, "load_ig_by_donor", lambda _path: object())
+    monkeypatch.setattr(figure4.ig_panels, "load_private_pair_counts", lambda _path: object())
     monkeypatch.setattr(figure4.plasma_bcr_panels, "_load_imgt_coverage", lambda _results, _fasta: object())
     monkeypatch.setattr(figure4.vc_junction_mirror_panel, "load_junction_mirrors", lambda _path: object())
 
@@ -256,6 +254,22 @@ def test_figure4_top_columns_have_equal_height_and_balanced_outer_widths(
 
     assert heights == pytest.approx([row_height_pt] * len(top))
     assert widths[0] == pytest.approx(widths[-1])
+
+
+def test_unpinned_titled_cell_reserves_its_title_inside_the_page() -> None:
+    figure, _axes = figure4.create_figure(figsize=(2.0, 2.0))
+    for axis in list(figure.axes):
+        axis.remove()
+    cell = figure4.Cell("panel", "0.25", "0.25", lambda _axis: [], pin=False)
+    try:
+        [(placed_cell, axis, rect)] = figure4.place_cells(figure, (((cell,),),), legend_height_pt=0.0)
+        _page_width_pt, page_height_pt = figure4.page_size_pt(figure)
+        axis_height_pt = axis.get_position().height * page_height_pt
+
+        assert placed_cell is cell
+        assert rect[3] - axis_height_pt == pytest.approx(figure4.PANEL_TOP_FLOOR_PT)
+    finally:
+        plt.close(figure)
 
 
 def test_composite_letters_use_the_shared_panel_label_style() -> None:

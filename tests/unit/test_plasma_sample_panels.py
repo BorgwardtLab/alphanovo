@@ -79,6 +79,16 @@ def private_ig() -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
+def test_private_pair_counts_partition_each_repertoire_owner(private_ig: pd.DataFrame) -> None:
+    counts = ig_panels._private_pair_counts(private_ig)
+
+    assert counts.columns.tolist() == ["owner_only", "owner_and_others", "other_only", "total"]
+    assert counts.loc["Ind1"].tolist() == [1, 1, 1, 3]
+    assert counts.loc["Ind2"].tolist() == [0, 0, 2, 2]
+    assert counts.loc["Ind3"].tolist() == [1, 0, 0, 1]
+    assert (counts[["owner_only", "owner_and_others", "other_only"]].sum(axis=1) == counts["total"]).all()
+
+
 def test_owner_detection_matrix_preserves_orientation_and_counts(private_ig: pd.DataFrame) -> None:
     matrix = _owner_detection_matrix(private_ig)
 

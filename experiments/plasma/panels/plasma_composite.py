@@ -41,7 +41,7 @@ BLOCKS: tuple[tuple[tuple[str, ...], ...], ...] = (
     (
         ("plasma_search_yield", "plasma_search_yield_legend"),
         ("plasma_grouped_origins_pie",),
-        ("ig_donor_spread", "plasma_ig_by_donor"),
+        ("plasma_private_pair_counts", "plasma_private_pair_fractions"),
     ),
     (
         ("plasma_bcr_imgt_coverage",),

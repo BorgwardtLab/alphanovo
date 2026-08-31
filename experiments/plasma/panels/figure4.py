@@ -41,7 +41,13 @@ from experiments.plasma.panels import (
     plasma_sample_panels,
     vc_junction_mirror_panel,
 )
-from experiments.plasma.panels.figure import create_figure, draw_legend, pin_panel_axes, set_panel_title
+from experiments.plasma.panels.figure import (
+    PANEL_TOP_FLOOR_PT,
+    create_figure,
+    draw_legend,
+    pin_panel_axes,
+    set_panel_title,
+)
 from experiments.plasma.panels.layout import POINTS_PER_INCH, add_axes_pt, draw_panel_label, page_size_pt
 from experiments.plasma.panels.panel_style import (
     ANALYSIS_DIR,
@@ -178,7 +184,12 @@ def place_cells(
             for cell in column:
                 width_pt, height_pt = cell_size_pt(cell, legend_height_pt)
                 rect = (left_pt, page_h_pt - offset_pt - height_pt, width_pt, height_pt)
-                placed.append((cell, add_axes_pt(fig, *rect), rect))
+                axes_rect = rect
+                if not cell.pin and cell.stem not in LEGEND_STEMS:
+                    if height_pt <= PANEL_TOP_FLOOR_PT:
+                        raise ValueError(f"cell {cell.stem} is too short to reserve its title band")
+                    axes_rect = (rect[0], rect[1], rect[2], rect[3] - PANEL_TOP_FLOOR_PT)
+                placed.append((cell, add_axes_pt(fig, *axes_rect), rect))
                 offset_pt += height_pt
             stacked.append(offset_pt - top_pt)
             left_pt += column_w + gutter
@@ -226,8 +237,7 @@ def blocks_for(
     """
     counts = plasma_sample_panels.load_search_yield(data_root)
     origin_strata = plasma_origin_donut.load_partial_origin_strata(partial_origin_dir)
-    spread = ig_panels.load_ig_donor_spread(data_root)
-    by_donor = ig_panels.load_ig_by_donor(data_root)
+    private_pairs = ig_panels.load_private_pair_counts(data_root)
     coverage = plasma_bcr_panels._load_imgt_coverage(results_dir, ig_fasta_dir)
     mirrors = vc_junction_mirror_panel.load_junction_mirrors(mirror_dir)
 
@@ -255,17 +265,17 @@ def blocks_for(
             _no_trailing(lambda ax: plasma_origin_donut.draw_partial_origin_donut(ax, origin_strata)),
             pin=False,
         ),
-        "ig_donor_spread": Cell(
-            "ig_donor_spread",
+        "plasma_private_pair_counts": Cell(
+            "plasma_private_pair_counts",
             "0.25",
             "0.2",
-            _no_trailing(lambda ax: ig_panels.draw_donor_spread(ax, spread)),
+            _no_trailing(lambda ax: ig_panels.draw_private_pair_counts(ax, private_pairs)),
         ),
-        "plasma_ig_by_donor": Cell(
-            "plasma_ig_by_donor",
+        "plasma_private_pair_fractions": Cell(
+            "plasma_private_pair_fractions",
             "0.25",
             "0.2",
-            _no_trailing(lambda ax: ig_panels.draw_ig_by_donor(ax, by_donor)),
+            _no_trailing(lambda ax: ig_panels.draw_private_pair_fractions(ax, private_pairs)),
         ),
         "plasma_bcr_imgt_coverage": Cell(
             "plasma_bcr_imgt_coverage",

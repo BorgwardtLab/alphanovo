@@ -37,11 +37,14 @@ from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
     CHANCE_COLOR,
     DEFAULT_OUT_DIR,
+    GRID_COLOR,
     IG_PRIVATE_COLOR,
     IG_PUBLIC_COLOR,
+    MUTED_TEXT_COLOR,
     TEXT_COLOR,
     TICK_LABEL_SIZE,
     TITLE_SIZE,
+    UNCONFIRMED_COLOR,
     VARIANT_COLOR,
     X_LABEL_SIZE,
     Y_LABEL_SIZE,
@@ -77,9 +80,20 @@ EXPLAINED_STRATA: list[tuple[str, list[str], str]] = [
 ]
 IG_LABELS = ("IG public", "IG private")
 IG_BY_DONOR_TITLE = "IG peptides per donor"
-# The two callouts already name private and public, so the header only has to say what the
-# axis counts over; it sits left like every other panel header in the composite.
 IG_DONOR_SPREAD_TITLE = "IG sharing across donors"
+PRIVATE_PAIR_COUNTS_TITLE = "Private pairs by repertoire donor"
+PRIVATE_PAIR_FRACTIONS_TITLE = "Owner detection of private pairs"
+PRIVATE_PAIR_CLASSES = ("owner_only", "owner_and_others", "other_only")
+PRIVATE_PAIR_LABELS = {
+    "owner_only": "owner only",
+    "owner_and_others": "owner + others",
+    "other_only": "other donors only",
+}
+PRIVATE_PAIR_COLORS = {
+    "owner_only": IG_PRIVATE_COLOR,
+    "owner_and_others": IG_PUBLIC_COLOR,
+    "other_only": UNCONFIRMED_COLOR,
+}
 
 
 def _despine(ax: Axes, *, left: bool = False) -> None:
@@ -347,6 +361,95 @@ def load_ig_by_donor(data_root: Path) -> pd.DataFrame:
     return counts
 
 
+def _private_pair_counts(private: pd.DataFrame) -> pd.DataFrame:
+    """Partition private peptide-repertoire pairs by where DIA detected the peptide."""
+    required = {"origin_donors", "n_donors_detected", "owner_detected"}
+    missing = required - set(private)
+    if missing:
+        raise ValueError(f"private IG table lacks columns: {sorted(missing)}")
+    if private["origin_donors"].astype(str).str.contains(";").any():
+        raise ValueError("a private peptide-repertoire pair must name exactly one repertoire donor")
+    owner_detected = private["owner_detected"].astype(bool)
+    single_detection = private["n_donors_detected"].eq(1)
+    pair_class = np.select(
+        [owner_detected & single_detection, owner_detected],
+        ["owner_only", "owner_and_others"],
+        default="other_only",
+    )
+    pairs = private.assign(pair_class=pair_class)
+    counts = pd.crosstab(pairs["origin_donors"], pairs["pair_class"])
+    counts = counts.reindex(index=list(DONORS), columns=list(PRIVATE_PAIR_CLASSES), fill_value=0).astype(int)
+    counts["total"] = counts.loc[:, PRIVATE_PAIR_CLASSES].sum(axis=1)
+    if int(counts["total"].sum()) != len(private):
+        raise RuntimeError("private pair classes do not partition the input rows")
+    if (counts["total"] <= 0).any():
+        missing_donors = counts.index[counts["total"] <= 0].tolist()
+        raise ValueError(f"private pair table has no rows for donors: {missing_donors}")
+    return counts
+
+
+def load_private_pair_counts(data_root: Path) -> pd.DataFrame:
+    """Load and partition private peptide-repertoire pairs for every donor."""
+    return _private_pair_counts(load_private_ig(data_root))
+
+
+def _draw_private_pair_key(ax: Axes) -> None:
+    for index, pair_class in enumerate(PRIVATE_PAIR_CLASSES):
+        ax.text(
+            0.98,
+            0.97 - index * 0.085,
+            f"■ {PRIVATE_PAIR_LABELS[pair_class]}",
+            transform=ax.transAxes,
+            ha="right",
+            va="top",
+            fontsize=FONT_SMALL,
+            color=PRIVATE_PAIR_COLORS[pair_class] if pair_class != "other_only" else MUTED_TEXT_COLOR,
+        )
+
+
+def draw_private_pair_counts(ax: Axes, counts: pd.DataFrame) -> None:
+    """Draw private peptide-repertoire pair counts for each repertoire donor."""
+    x = np.arange(N_DONORS)
+    bottom = np.zeros(N_DONORS, dtype=float)
+    for pair_class in PRIVATE_PAIR_CLASSES:
+        values = counts[pair_class].to_numpy(dtype=float)
+        ax.bar(x, values, bottom=bottom, color=PRIVATE_PAIR_COLORS[pair_class], width=0.72, linewidth=0)
+        bottom += values
+    ax.set_xlim(-0.7, N_DONORS - 0.3)
+    ax.set_ylim(0, float(bottom.max()) * 1.28)
+    ax.set_xticks(range(0, N_DONORS, 3), [DONOR_TICK_LABELS[index] for index in range(0, N_DONORS, 3)])
+    ax.set_xlabel("Repertoire donor", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("Private pairs", fontsize=Y_LABEL_SIZE)
+    ax.set_title(PRIVATE_PAIR_COUNTS_TITLE, loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=TITLE_SIZE)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
+    ax.grid(axis="y", color=GRID_COLOR)
+    ax.set_axisbelow(True)
+    _draw_private_pair_key(ax)
+    _despine(ax)
+
+
+def draw_private_pair_fractions(ax: Axes, counts: pd.DataFrame) -> None:
+    """Draw where each repertoire donor's private pairs were detected by DIA."""
+    fractions = counts.loc[:, PRIVATE_PAIR_CLASSES].div(counts["total"], axis=0) * 100.0
+    x = np.arange(N_DONORS)
+    bottom = np.zeros(N_DONORS, dtype=float)
+    for pair_class in PRIVATE_PAIR_CLASSES:
+        values = fractions[pair_class].to_numpy()
+        ax.bar(x, values, bottom=bottom, color=PRIVATE_PAIR_COLORS[pair_class], width=0.72, linewidth=0)
+        bottom += values
+    ax.set_xlim(-0.7, N_DONORS - 0.3)
+    ax.set_ylim(0, 112)
+    ax.set_xticks(range(0, N_DONORS, 3), [DONOR_TICK_LABELS[index] for index in range(0, N_DONORS, 3)])
+    ax.set_xlabel("Repertoire donor", fontsize=X_LABEL_SIZE)
+    ax.set_ylabel("Private pairs (%)", fontsize=Y_LABEL_SIZE)
+    ax.set_title(PRIVATE_PAIR_FRACTIONS_TITLE, loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=TITLE_SIZE)
+    ax.tick_params(axis="both", labelsize=TICK_LABEL_SIZE)
+    ax.grid(axis="y", color=GRID_COLOR)
+    ax.set_axisbelow(True)
+    _draw_private_pair_key(ax)
+    _despine(ax)
+
+
 def draw_ig_by_donor(ax: Axes, counts: pd.DataFrame) -> None:
     """Draw private IG per donor as bars against public IG on a twin axis.
 
@@ -380,6 +483,43 @@ def draw_ig_by_donor(ax: Axes, counts: pd.DataFrame) -> None:
     # An axes-level title so the composite reserves and moves it with this cell; the standalone
     # command re-places it at the figure-wide inset afterwards.
     ax.set_title(IG_BY_DONOR_TITLE, loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=TITLE_SIZE)
+
+
+@app.command("private-pair-counts")
+def private_pair_counts(
+    data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Cohort figure-data directory."),
+    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
+) -> None:
+    """Render private peptide-repertoire pair counts by repertoire donor."""
+    counts = load_private_pair_counts(data_root)
+    fig, axm = create_figure(figsize=("0.25", "0.2"))
+    ax = axm.next()
+    draw_private_pair_counts(ax, counts)
+    set_panel_title(fig, ax, PRIVATE_PAIR_COUNTS_TITLE, fontsize=TITLE_SIZE)
+    pin_panel_axes(fig, ax)
+    save_panel(fig, out_dir, "plasma_private_pair_counts")
+    logger.info(
+        "Private pairs {:,}; owner-only {:,}; owner-and-others {:,}; other-only {:,}",
+        int(counts["total"].sum()),
+        int(counts["owner_only"].sum()),
+        int(counts["owner_and_others"].sum()),
+        int(counts["other_only"].sum()),
+    )
+
+
+@app.command("private-pair-fractions")
+def private_pair_fractions(
+    data_root: Path = typer.Option(DEFAULT_DATA_ROOT, help="Cohort figure-data directory."),
+    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
+) -> None:
+    """Render the detection partition of every donor's private peptide-repertoire pairs."""
+    counts = load_private_pair_counts(data_root)
+    fig, axm = create_figure(figsize=("0.25", "0.2"))
+    ax = axm.next()
+    draw_private_pair_fractions(ax, counts)
+    set_panel_title(fig, ax, PRIVATE_PAIR_FRACTIONS_TITLE, fontsize=TITLE_SIZE)
+    pin_panel_axes(fig, ax)
+    save_panel(fig, out_dir, "plasma_private_pair_fractions")
 
 
 @app.command("ig-by-donor")
