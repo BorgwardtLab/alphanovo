@@ -61,11 +61,12 @@ def test_floor_table_keeps_lower_bins_and_uses_distinct_pattern_denominators() -
         }
     )
 
-    table = resolved_floor_evidence._evidence_table(
+    evidence = resolved_floor_evidence._evidence_table(
         patterns,
         target={"LOW[AA]", "NINE[AA]"},
         decoy={"SECOND[AA]"},
-    ).set_index("resolved_position_count")
+    )
+    table = evidence.set_index("resolved_position_count")
 
     assert table.loc[4, "offered_patterns"] == 2
     assert table.loc[4, "real_catalogue_hit_patterns"] == 1
@@ -73,6 +74,13 @@ def test_floor_table_keeps_lower_bins_and_uses_distinct_pattern_denominators() -
     assert table.loc[4, "shuffled_catalogue_hit_rate"] == pytest.approx(0.5)
     assert table.loc[9, "offered_patterns"] == 1
     assert set(table["denominator"]) == {"distinct patterns"}
+    thresholds = resolved_floor_evidence._threshold_table(evidence).set_index("minimum_resolved_positions")
+    assert thresholds.loc[4, "offered_patterns"] == 3
+    assert thresholds.loc[4, "real_catalogue_hit_patterns"] == 2
+    assert thresholds.loc[4, "shuffled_catalogue_hit_patterns"] == 1
+    assert thresholds.loc[9, "offered_patterns"] == 1
+    assert thresholds.loc[9, "real_catalogue_hit_rate"] == 1.0
+    assert thresholds.loc[9, "shuffled_catalogue_hit_rate"] == 0.0
 
 
 def test_bag_distribution_uses_bag_occurrences_not_peptides() -> None:
