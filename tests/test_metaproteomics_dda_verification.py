@@ -120,6 +120,49 @@ def _run_successful_search(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple
     return predictions_dir, mzml_dir, calls
 
 
+def test_per_run_completes_standard_and_augmented_human_arms(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = "RUN_A"
+    predictions_dir = tmp_path / "predictions"
+    mzml_dir = tmp_path / "mzml"
+    _write_analysis_provenance(tmp_path, [run])
+    _write_run_inputs(tmp_path, predictions_dir, mzml_dir, run)
+    human_basis = tmp_path / "verification" / "reference_human.faa"
+    human_basis.parent.mkdir(parents=True, exist_ok=True)
+    human_basis.write_text(">sp|HUMAN\nHOSTPEPK\n")
+    fragpipe_bin, _ = _install_fake_tools(monkeypatch, tmp_path)
+    calls, runner = _fake_search_runner(fragpipe_bin)
+    extend_calls = 0
+
+    def counted_extend(*args, **kwargs):
+        nonlocal extend_calls
+        extend_calls += 1
+        return _fake_extend(*args, **kwargs)
+
+    monkeypatch.setattr(dda, "extend_fasta", counted_extend)
+    monkeypatch.setattr(dda.subprocess, "run", runner)
+    for augmented in (False, True):
+        dda.per_run(
+            run=run,
+            space="human",
+            output_root=tmp_path,
+            predictions_dir=predictions_dir,
+            mzml_dir=mzml_dir,
+            augmented=augmented,
+            threads=2,
+            ram_gb=1,
+        )
+
+    standard = tmp_path / "verification" / "perrun" / "human_standard" / run / "COMPLETE.json"
+    augmented_completion = tmp_path / "verification" / "perrun" / "human" / run / "COMPLETE.json"
+    assert json.loads(standard.read_text())["arm"] == "human_standard"
+    assert json.loads(augmented_completion.read_text())["arm"] == "human"
+    assert calls["fragpipe"] == 2
+    assert extend_calls == 1
+
+
 def test_summarize_rejects_an_incomplete_run_cohort(tmp_path: Path) -> None:
     _write_analysis_provenance(tmp_path, ["RUN_A", "RUN_B"])
     (tmp_path / "verification" / "perrun" / "preds" / "RUN_A").mkdir(parents=True)
