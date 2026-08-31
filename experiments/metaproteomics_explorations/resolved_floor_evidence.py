@@ -157,7 +157,7 @@ def _bag_position_table(patterns: pd.DataFrame) -> pd.DataFrame:
 
 def _draw_floor_panel(table: pd.DataFrame, floor: int, path: Path) -> None:
     """Draw cumulative distinct-pattern hit rates for each candidate minimum."""
-    drawn = table.loc[table["offered_patterns"].gt(0)]
+    drawn = table.loc[table["offered_patterns"].gt(0) & table["minimum_resolved_positions"].le(floor + 6)]
     x = drawn["minimum_resolved_positions"].to_numpy(dtype=float)
     target_rate = 100.0 * drawn["real_catalogue_hit_rate"].to_numpy()
     decoy_rate = 100.0 * drawn["shuffled_catalogue_hit_rate"].to_numpy()
@@ -171,7 +171,7 @@ def _draw_floor_panel(table: pd.DataFrame, floor: int, path: Path) -> None:
     axis.axvline(floor, color="#222222", linewidth=1, linestyle="--")
     axis.text(
         floor + 0.2,
-        float(row["real_catalogue_hit_rate"]) * 100.0,
+        max(target_rate.max(), decoy_rate.max()) * 0.92,
         (
             f"current minimum {floor}\n"
             f"real {row['real_catalogue_hit_rate']:.2%}\n"
