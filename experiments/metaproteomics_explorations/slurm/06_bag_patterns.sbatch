@@ -14,5 +14,5 @@ OUTPUT_ROOT="${OUTPUT_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomic
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 cd "$REPO"
 
-uv run --no-sync python experiments/metaproteomics_explorations/anchor_bag_map.py patterns \
+uv run --no-sync python -m experiments.metaproteomics_explorations.anchor_bag_map patterns \
     --output-root "$OUTPUT_ROOT" --predictions-dir "$PREDICTIONS_DIR"
