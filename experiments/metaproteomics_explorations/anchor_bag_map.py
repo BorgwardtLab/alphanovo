@@ -89,13 +89,10 @@ def _pattern_table(
     residual = residual[residual["pattern"].map(searchable)]
 
     grouped = residual.groupby("pattern", sort=True, as_index=False).agg(
-        normalized_peptide=("norm", "first"),
+        normalized_peptides=("norm", lambda values: json.dumps(sorted(set(values)), separators=(",", ":"))),
         normalized_peptide_count=("norm", "nunique"),
         run_occurrence_count=("sample", "nunique"),
     )
-    ambiguous = grouped.loc[grouped["normalized_peptide_count"].gt(1), "pattern"]
-    if not ambiguous.empty:
-        raise ValueError(f"pattern maps to multiple normalized peptides: {ambiguous.iloc[0]}")
     grouped["resolved_position_count"] = grouped["pattern"].map(count_resolved_positions)
     locations = {pattern: ambiguity_bag_locations(pattern) for pattern in grouped["pattern"]}
     grouped["bag_location_categories"] = grouped["pattern"].map(
@@ -103,14 +100,15 @@ def _pattern_table(
     )
     grouped["bag_count"] = grouped["pattern"].map(lambda pattern: len(locations[pattern]))
     columns = [
-        "normalized_peptide",
         "pattern",
+        "normalized_peptides",
+        "normalized_peptide_count",
         "resolved_position_count",
         "run_occurrence_count",
         "bag_count",
         "bag_location_categories",
     ]
-    return grouped[columns].sort_values(["pattern", "normalized_peptide"], kind="stable").reset_index(drop=True)
+    return grouped[columns].sort_values("pattern", kind="stable").reset_index(drop=True)
 
 
 @app.command()

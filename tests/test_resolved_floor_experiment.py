@@ -15,9 +15,9 @@ def test_pattern_population_comes_from_no_floor_predictions_not_production_match
 ) -> None:
     predictions = pd.DataFrame(
         {
-            "sample": ["run_a", "run_b", "run_a"],
-            "pattern": ["ACDE[FGHIK]", "ACDE[FGHIK]", "ACDEFGHIK[LM]"],
-            "norm": ["ACDEFGHIK", "ACDEFGHIK", "ACDEFGHIKIM"],
+            "sample": ["run_a", "run_b", "run_c", "run_a"],
+            "pattern": ["ACDE[FGHIK]", "ACDE[FGHIK]", "ACDE[FGHIK]", "ACDEFGHIK[LM]"],
+            "norm": ["ACDEFGHIK", "ACDEFGHIK", "ACDEYGHIK", "ACDEFGHIKIM"],
         }
     )
     calls: list[tuple[float, int, int]] = []
@@ -38,7 +38,9 @@ def test_pattern_population_comes_from_no_floor_predictions_not_production_match
     assert calls == [(0.9, 9, 0)]
     assert table["pattern"].tolist() == ["ACDE[FGHIK]"]
     assert table.loc[0, "resolved_position_count"] == 4
-    assert table.loc[0, "run_occurrence_count"] == 2
+    assert table.loc[0, "run_occurrence_count"] == 3
+    assert table.loc[0, "normalized_peptide_count"] == 2
+    assert json.loads(table.loc[0, "normalized_peptides"]) == ["ACDEFGHIK", "ACDEYGHIK"]
     assert not (tmp_path / "matches" / "peptide_matches.parquet").exists()
 
 
