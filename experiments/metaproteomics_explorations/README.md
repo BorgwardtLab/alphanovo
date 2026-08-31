@@ -1,10 +1,9 @@
 # Metaproteomics explorations
 
-Match high-confidence alphanovo de novo peptides from Peter's stool
-metaproteomics samples against a broad gut protein reference (MGnify **UHGP-90**,
-v2.0.2) plus **human** (UniProt UP000005640) and **contaminant** (cRAP)
-partitions, and report per sample how many confident peptides each source
-explains — with a shuffled-decoy entrapment FDR.
+Match high-confidence AlphaNovo de novo peptides from Peter's stool
+metaproteomics samples against MGnify UHGP-90 v2.0.2, human UniProt
+UP000005640, and cRAP. The shuffled catalogue is a descriptive coincidence
+control, not a formal FDR.
 
 Matching runs in two layers:
 
@@ -21,23 +20,13 @@ Matching runs in two layers:
 
 The rescue layer is scoped by what the model left ambiguous, which is the whole reason it
 is defensible: expanding a bag-free peptide asserts an ambiguity the spectrum contradicts.
-Both arms of the sweep run over the same shards and the same pattern file — the target arm
-over the real catalogue, the decoy arm over the composition-preserving shuffled one, which
-is size-matched by construction — and their ratio is the entrapment rate in
-`matches/anchor_bag/rescue_fdr.json`. Read a rescued count as an upper bound on what the
-reference can explain, not as added identifications.
+Both sweep arms consume the same manifest-bound pattern file and complete every
+manifest-declared shard. `matches/anchor_bag/rescue_fdr.json` records the selected
+anchor cut and the descriptive shuffled-to-target ratio. A rescued count is an
+upper bound on what the reference can explain, not an added identification.
 
-`fold-bags` and `fold-mass` both fail loudly when an arm's output is absent. A
-prepared-but-never-run sweep previously read as zero rescues, which is indistinguishable
-from a measured null in every downstream summary.
-
-**The mass sweep (`mass-sweep`, `04_mass.sbatch`, `fold-mass`) is the generalized
-mass-equivalence layer.** It runs the same `extend_fasta` matcher the verification side uses
-to deny novelty — the swap table at its mass tolerance, single↔di and di↔di pairs, plus
-carbamidomethyl variants — so matching and denial share one equivalence relation. It applies
-to every peptide whether or not the model was uncertain, its decoy arm prices that expansion
-per source, and `fold-mass` composes on top of the bag layer: `matched_by` ranks
-`exact > bag > mass` because the three do not carry the same weight.
+`fold-bags` fails loudly when either sweep arm is absent or incomplete. A
+prepared-but-never-run sweep must not look like a measured null in downstream summaries.
 
 ## Artifacts (not committed)
 
@@ -45,61 +34,59 @@ Everything lives under `--output-root`
 (default `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations`):
 
 ```
-reference/   raw downloads, microbial.faa / human.faa / contaminant.faa, MANIFEST.json
-reference/shards/   record-aligned shards + shards.json / decoy_shards.json
-matches/     peptide_matches.parquet, one row per confident prediction; matched_by names its layer
-matches/rust/       {source}_hits.tsv exact peptide->protein, {source}_proteins.stats.json
-matches/anchor_bag/ patterns.txt, hits/{bag,bag_decoy}_shard_*.tsv,
-                    microbial_bag_genome_hits.tsv (rescued peptide->genome, read by the LCA),
-                    rescue_fdr.json (chosen min_anchor plus yield and entrapment at every rung)
-summary/     per_sample_summary.csv, entrapment_fdr.json, per_sample_breakdown.png
+reference/   FASTA partitions and MANIFEST.json
+matches/rust/       exact hit tables and their input-bound MANIFEST.json
+matches/MERGE_MANIFEST.json       prediction, reference, exact-hit, filter, code, row, and parquet identities
+matches/peptide_matches_exact.parquet       preserved merge output validated before every summary
+matches/peptide_matches.parquet             current exact or provenance-bound folded table
+matches/anchor_bag/FOLD_MANIFEST.json       validated pattern and shard-completion identities plus selected anchor cut
+summary/analysis_runs.csv         every run in the filtered match table, written before DDA
+summary/per_sample_summary.csv, per_sample_breakdown.png
+PROVENANCE.json       validated merge/fold lineage, current operating point, cohort, and summary-output digests
 ```
 
-A root reuses another's `reference/` by symlink: the catalogue depends on the release, not on
-the predictions, so a rerun against a new checkpoint only needs its own `matches/` and
-`summary/`. `figures.py` reads the per-run searches from `<root>/verification/perrun/preds`,
-so symlink that too when the searches live under their own verification root.
+A root may reuse a release-specific `reference/` by symlink. Every manifest records
+the resolved file identities, so changing the symlink target invalidates downstream
+artifacts. Do not reuse `matches/`, `summary/`, or `verification/perrun/` across
+prediction sets.
 
-The publication composite is generated under `summary/`. It covers **48 runs**: the
-four replicate arms, after two acquisition series are dropped everywhere. The
-differential-centrifugation series is a fractionation experiment rather than a stool
-sample in its own right, and the one-piece "finest cut" series subsamples a single
-stool specimen, so it measures within-specimen heterogeneity while the retained arms
-form a hierarchy of between-sample variance. **It is built from the prediction rows a
-search engine recovered, not from the raw confident predictions:**
-`dda_verification.py per-run` searches each run's spectra against that run's own de
-novo peptides over a cRAP background (MSFragger/FragPipe, 1% FDR), and `figures.py`
-keeps only the rows that search confirmed, roughly three quarters of them. That
-search has no competing proteome and confirms a peptide from the same spectrum that
-predicted it, so it drops predictions no search recovers at all rather than
-corroborating the rest independently; the retained count is not a precision estimate.
-Run the per-run searches before regenerating the figure.
+The upstream `summarize` command writes `summary/analysis_runs.csv` directly from
+the complete filtered match table. DDA searches cannot start from an unbound run
+list: the root `PROVENANCE.json` records its digest and row coverage.
 
-Panel b is the additions comparison: the same spectra searched twice against the
-`human` basis (human.faa + contaminant.faa), once bare (`--no-augmented`, under
-`verification/perrun/human_standard`) and once with each run's own predictions
-appended (`verification/perrun/human`). The stacked segment is what AlphaNovo adds
-over the conventional host+contaminant search; peptide counts are pooled
-mass-equivalence classes, and the AlphaNovo class count is the prediction-only set
-difference, so an isobaric re-spelling of a basis peptide is never sold as a gain.
-Both arms must cover every analysed run or `figures.py` refuses to draw. Read the
-additions as "beyond the host proteome", not "absent from any reference": most of a
-stool sample is bacterial, so a peptide can be new to this basis and still sit in
-UHGP-90.
+The publication analysis uses run-level peptide support. `dda_verification.py per-run`
+searches one run's spectra against that run's prediction CSV over the selected background.
+If FragPipe accepts a normalized peptide in that run, the filter retains every prediction
+row with that normalized peptide in the run. The `preds` search has no competing proteome,
+so the retained count is not a precision estimate.
+
+Panel b uses only the augmented `human` search, whose database contains the original
+human+cRAP basis and that run's appended AlphaNovo entries. It partitions accepted PSM rows
+by the protein FragPipe assigned: appended AlphaNovo entry or original basis entry. The
+denominator is accepted augmented-search assignments. It is not a gain estimate, does not
+use the standard-search arm, and does not compare peptide classes. When `psm.tsv` provides
+`Spectrum`, `Spectrum ID`, `Scan`, or `Scan Number`, the reader combines it with
+`Spectrum File` and rejects duplicate accepted assignments.
+
+CLI summaries and Figure 5 use one source partition: `microbial`, `human`,
+`contaminant`, `shared`, `unmatched`, and `unsearchable`. A row matching two or more
+reference partitions is `shared`. Exact and anchor-bag matches are routes into the same
+source categories, not source categories themselves. Taxonomy uses only exact and
+anchor-bag microbial rows; no mass-only route enters its denominator.
 
 ```
-summary/fig5.pdf                    full-width composite: design, AlphaNovo search gain, reproducibility, hit provenance, taxonomic resolution, taxonomy tree
+summary/fig5.pdf                    full-width unlettered composite: design, augmented-search assignments, descriptive Jaccards, source attribution, taxonomic resolution, taxonomy tree
 summary/fig5.svg                    editable vector artwork
 summary/fig5.png                    600 dpi raster
 summary/fig5_preview.png            screen preview at 200 dpi
+summary/fig5_legend.*               standalone augmented-search assignment and phylum legend
 summary/species_by_sample_nbt.*     supplement: distinct peptides per species per run, as a heatmap
 summary/species_by_sample_dots_nbt.*  the same matrix as dots: dot radius is log count, colour is phylum
 summary/species_by_sample.csv       the matrix behind both, drawn species plus the pooled tail
-summary/taxonomy_sankey_nbt.*       microbial supplement: the GTDB tree as conserved linear flows; grey sinks carry rows whose resolution stops
-summary/prediction_conversion_nbt.*  supplement: share of appended search-space entries each run's search confirmed, per arm; prediction_conversion.csv has the per-run counts
-summary/analysis_runs.csv           runs the composite covers; dda_verification.py reads this
-summary/fig5_search_yield.csv       panel b's pooled counts; fig5_search_yield_by_run.csv has the per-run splits
-summary/resolved_floor_evidence.*   why the resolved-positions floor: sweep entrapment per resolved count, as csv, chart and report (resolved_floor_evidence.py)
+summary/prediction_conversion_nbt.*  supplement: share of appended search-space entries with run-level peptide support; prediction_conversion.csv has per-run counts
+summary/analysis_runs.csv           complete filtered cohort, produced upstream and bound by PROVENANCE.json
+summary/fig5_search_assignments.csv  panel b's pooled assignment partition; fig5_search_assignments_by_run.csv has per-run counts and the spectrum identifier used
+summary/resolved_floor_evidence.*   descriptive entrapment sweep by resolved-position count, as csv, chart and report
 ```
 
 The supplement is the per-run check the composite cannot make: Figure 1 pools all
@@ -112,30 +99,29 @@ rather than across columns. The drawn species, the pooled count and each run's d
 root-specific and land in `summary/species_by_sample.csv`; the retained-row and per-rank
 resolution shares are logged by the `figures.py` run that produced them.
 
-The publication files contain no in-figure titles and use 5–7 pt final-size
-type. The composite is intended for two-column placement in the Springer Nature
-Overleaf template:
+The composite has no scripted panel letters and embeds neither the assignment nor phylum
+legend. Use `fig5_legend.*` beside the Figure 5 family. Artwork uses 5 to 7 pt final-size
+type and is intended for two-column placement in the Springer Nature Overleaf template:
 
 ```latex
 \includegraphics[width=\textwidth]{fig5.pdf}
 ```
 
-## Predictions
+## Prediction input
 
-Latest alphanovo inference: 48 CSVs in
-`/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/inference_jbd_epoch08`, decoded from
-the `joint_bidirectional_epoch08` checkpoint. Filter: top beam (`beam_rank == 0`),
-`score >= 0.9`, peptide length `>= 9`, and at least 9 spectrum-resolved residue positions
-(pattern letters outside bag brackets); predictions below that floor leave the analysis
-entirely. Earlier prediction sets live beside it under their own
-directory; each root's `PROVENANCE.json` records which one built it, because the inference
-script does not write the checkpoint into the CSVs.
+This workflow consumes an existing directory of `*_predictions.csv` files. It does not
+produce predictions. `merge` records the resolved path, size, modification time, and
+SHA-256 digest of every CSV. The retained filter uses the top beam, score at least 0.9,
+peptide length at least 9, and at least 9 spectrum-resolved residue positions. A changed
+CSV, reference manifest, exact hit table, bag manifest, producer file, or output digest
+invalidates the lineage before folding or summarizing.
 
 ## Run on the cluster
 
 ```bash
 cd experiments/metaproteomics_explorations/slurm
-./00_submit_chain.sh              # full: download -> prepare -> match-rust -> mass -> finalize
+export PREDICTIONS_DIR=/path/to/prediction_csvs
+./00_submit_chain.sh              # exact match -> target/decoy bag arrays -> bag fold
 ./00_submit_chain.sh match-rust   # resume from an already-built reference/ + shards/
 ```
 
@@ -143,16 +129,41 @@ Stages (`sbatch`, partition `p.hpcl94c`, chained with `afterok`):
 
 | Stage | Script | What |
 |---|---|---|
-| download | `01_download.sbatch` | fetch + extract UHGP-90, human, cRAP; write MANIFEST |
-| prepare | `02_prepare.sbatch` | shard partitions + build shuffled decoys |
-| match-rust | `03_match_rust.sbatch` | Rust exact match per source → `matches/rust/*_hits.tsv` |
-| mass | `04_mass.sbatch` | mass-equivalent rescue via the extend_fasta matcher, one job per source and arm (`04_submit_mass.sh`) |
-| bags | `07_anchor_bag_fanout.sbatch` | anchor-bag rescue of the residual, one task per shard, `ARM=target\|decoy` |
-| finalize | `05_finalize.sbatch` | merge exact hits onto predictions, fold `RESCUE=bags\|mass\|both\|none`, summarize |
+| download | `01_download.sbatch` | fetch and extract UHGP-90, human, and cRAP; write MANIFEST |
+| prepare | `02_prepare.sbatch` | shard partitions and build shuffled decoys |
+| match-rust | `03_match_rust.sbatch` | exact match per source into `matches/rust/*_hits.tsv` |
+| bags | `07_anchor_bag_fanout.sbatch` | target and decoy anchor-bag arrays, one task per shard |
+| finalize | `05_finalize.sbatch` | merge exact matches, fold completed bag sweeps, write analysis_runs.csv, summarize, and atomically publish PROVENANCE.json |
 
-Override `OUTPUT_ROOT`, `PREDICTIONS_DIR`, `N_SHARDS` via the environment.
-`N_SHARDS` sets the shard count `02_prepare.sbatch` builds, so it must match the
-`--array` range in `07_anchor_bag_fanout.sbatch`, which runs one task per shard.
+Override `REPO`, `OUTPUT_ROOT`, `PREDICTIONS_DIR`, `N_SHARDS`, and
+`BAG_ARRAY_CONCURRENCY` through the environment. `02_prepare.sbatch` builds `N_SHARDS`
+shards. `00_submit_chain.sh` submits each bag arm as
+`0-(N_SHARDS-1)%BAG_ARRAY_CONCURRENCY`; the worker script has no fixed array range.
+
+## Per-run DDA verification
+
+Run upstream `summarize` first. It publishes the complete cohort and root provenance.
+Then schedule exactly one `per-run` command for every row of the provenance-bound
+`analysis_runs.csv` for the `preds` and augmented `human` arms:
+
+```bash
+uv run --no-sync python -m experiments.metaproteomics_explorations.dda_verification per-run \
+  --run "$RUN" --space preds --augmented \
+  --output-root "$OUTPUT_ROOT" --predictions-dir "$PREDICTIONS_DIR" \
+  --threads "$THREADS" --ram-gb 8
+```
+
+`per-run` now owns the whole transaction: it rebuilds stale directories, creates the
+database and configs, runs FragPipe, validates `psm.tsv` and `filter.log`, then atomically
+publishes `COMPLETE.json`. An array launcher must not run FragPipe a second time after this
+command. The completion identity binds the prediction CSV, mzML, background FASTA,
+workflow, generated configs, available tool identities and versions, arm, filters, cohort,
+producer code, and accepted outputs.
+
+After every task finishes, run `dda_verification summarize --per-run`. Every figure reader
+validates root provenance, the recorded run manifest, the exact run cohort, and each run's
+`COMPLETE.json`, including source, generated-input, and output identities. Missing, extra,
+partial, or stale runs stop rendering.
 
 ## Local subcommands
 
@@ -166,39 +177,6 @@ Regenerate the composite from the materialized outputs:
 uv run python -m experiments.metaproteomics_explorations.figures
 ```
 
-Against UHGP-100 the taxonomy LCA loads a 190M-row hits table, which needs far
-more memory than a login node should carry. Use `slurm/27_figures.sbatch` instead.
-
-```bash
-cd experiments/metaproteomics_explorations/slurm
-sbatch --export=ALL,OUTPUT_ROOT=/path/to/root 27_figures.sbatch
-```
-
-## UHGP-100 rerun
-
-`explorations_uhgp100/` holds an exact-only rerun with MGnify **UHGP-100**
-(95.3M proteins) replacing UHGP-90 as the microbial partition, over the same 97
-runs and predictions. Its `reference/` symlinks the existing verified
-UHGP-100 FASTA plus the shared human/contaminant/GTDB-metadata files, so no
-partition is downloaded twice; `reference/MANIFEST.json` records the provenance.
-
-Reproduce with the chain stages, overriding the root (the shards and decoys are
-only inputs to the rescue sweep, so `02_prepare` is skipped):
-
-```bash
-cd experiments/metaproteomics_explorations/slurm
-ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_uhgp100
-sbatch --cpus-per-task=32 --mem=128G --time=04:00:00 \
-    --export=ALL,OUTPUT_ROOT=$ROOT,THREADS=64 03_match_rust.sbatch
-sbatch --mem=96G --export=ALL,OUTPUT_ROOT=$ROOT 05_finalize.sbatch   # afterok
-sbatch --export=ALL,OUTPUT_ROOT=$ROOT 27_figures.sbatch              # afterok
-```
-
-UHGP-100 matches 21.5M of 95.3M proteins and moves ~2.7% of prediction rows from
-unmatched to microbial (55.1% → 57.8%). It also makes taxonomy markedly less
-specific: the deepest-LCA species share falls from 34.1% to 12.6%, because 90%
-clustering hides the other genomes carrying a peptide and inflates apparent
-species-level resolution.
 
 ## Notes
 
@@ -207,6 +185,3 @@ species-level resolution.
   representative. A pattern is reported as `unsearchable` rather than unmatched when the
   automaton can seed on nothing in it: no contiguous anchor of 4 residues, and no spaced
   set of anchors totalling 4 with a longest run of 3 (`is_searchable_pattern`).
-- The existing exact-match run searched 20,000 composition-preserving shuffled
-  proteins as a sampled entrapment control. Its shuffled/target match ratio is
-  descriptive entrapment evidence, not a formal FDR and not a same-size decoy

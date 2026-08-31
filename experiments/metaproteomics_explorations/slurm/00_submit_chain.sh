@@ -1,25 +1,30 @@
 #!/bin/bash
-# Submit the metaproteomics exploration pipeline as a SLURM dependency chain. Each stage
-# starts only after the previous succeeds. Override REPO/OUTPUT_ROOT/PREDICTIONS_DIR/
-# N_SHARDS via the environment.
+# Submit the exact plus anchor-bag pipeline as a SLURM dependency chain. Each stage starts
+# only after the previous succeeds. Override REPO, OUTPUT_ROOT, PREDICTIONS_DIR, N_SHARDS,
+# or BAG_ARRAY_CONCURRENCY through the environment.
 #
-#   download -> prepare -> match-rust -> finalize(none) -> bag-patterns
+#   download -> prepare -> match-rust -> bag-patterns
 #            -> bag sweep (target + decoy, in parallel) -> finalize(bags)
 #
-# The rescue layer is the anchor-bag sweep. The pattern file it reads is the residual the
-# exact pass left, so the exact merge has to land first, which is why finalize runs twice:
-# once to write the parquet the patterns come out of, once to fold the sweep back in. The
-# second merge re-derives the exact columns from the same inputs, so the fold is idempotent.
-#
-# The generalized mass sweep is reachable as `./00_submit_chain.sh mass`, which fans the six
-# (source, arm) sweeps out through 04_submit_mass.sh and chains a fold-mass finalize on them.
+# The pattern file contains the residual left by the exact pass, which bag-patterns reads
+# straight from the prediction CSVs and the Rust exact hits. The single finalize writes the
+# exact match table, folds in the completed bag sweeps, and summarizes the result.
 #
 # To resume from an already-built reference (reference/ + shards/ present), pass a start
-# stage: ./00_submit_chain.sh match-rust (or: bags, finalize, mass).
+# stage: ./00_submit_chain.sh match-rust (or: bags, finalize).
 set -euo pipefail
 cd "$(dirname "$0")"
 mkdir -p logs
 START="${1:-download}"
+N_SHARDS="${N_SHARDS:-24}"
+BAG_ARRAY_CONCURRENCY="${BAG_ARRAY_CONCURRENCY:-24}"
+REPO="${REPO:?set REPO to a stable AlphaNovo checkout}"
+PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
+[[ "$N_SHARDS" =~ ^[1-9][0-9]*$ ]] || { echo "N_SHARDS must be a positive integer" >&2; exit 1; }
+[[ "$BAG_ARRAY_CONCURRENCY" =~ ^[1-9][0-9]*$ ]] || {
+    echo "BAG_ARRAY_CONCURRENCY must be a positive integer" >&2
+    exit 1
+}
 
 dep=""
 submit() {  # submit <script> [extra sbatch args...], chaining afterok on the previous job
@@ -37,12 +42,13 @@ submit() {  # submit <script> [extra sbatch args...], chaining afterok on the pr
 
 submit_bag_arms() {  # both sweep arms from the same dependency, then join on both
     local previous="$dep" target decoy
+    local array_spec="0-$((N_SHARDS - 1))%${BAG_ARRAY_CONCURRENCY}"
     target=$(sbatch --parsable --dependency=afterok:"$previous" \
-        --export=ALL,ARM=target 07_anchor_bag_fanout.sbatch)
-    echo "07_anchor_bag_fanout.sbatch (target) -> $target"
+        --array="$array_spec" --export=ALL,ARM=target 07_anchor_bag_fanout.sbatch)
+    echo "07_anchor_bag_fanout.sbatch (target, array $array_spec) -> $target"
     decoy=$(sbatch --parsable --dependency=afterok:"$previous" \
-        --export=ALL,ARM=decoy 07_anchor_bag_fanout.sbatch)
-    echo "07_anchor_bag_fanout.sbatch (decoy) -> $decoy"
+        --array="$array_spec" --export=ALL,ARM=decoy 07_anchor_bag_fanout.sbatch)
+    echo "07_anchor_bag_fanout.sbatch (decoy, array $array_spec) -> $decoy"
     dep="$target:$decoy"
 }
 
@@ -57,18 +63,15 @@ case "$START" in
         submit 01_download.sbatch
         submit 02_prepare.sbatch
         submit 03_match_rust.sbatch
-        submit 05_finalize.sbatch --export=ALL,RESCUE=none
         submit_bags
         ;;
     prepare)
         submit 02_prepare.sbatch
         submit 03_match_rust.sbatch
-        submit 05_finalize.sbatch --export=ALL,RESCUE=none
         submit_bags
         ;;
     match-rust)
         submit 03_match_rust.sbatch
-        submit 05_finalize.sbatch --export=ALL,RESCUE=none
         submit_bags
         ;;
     bags)
@@ -77,16 +80,8 @@ case "$START" in
     finalize)
         submit 05_finalize.sbatch --export=ALL,RESCUE=bags
         ;;
-    mass)
-        # 04_submit_mass.sh owns the fan-out (six sweeps, sized per source) and prints the
-        # colon-separated job list last; 04_mass.sbatch needs SOURCE/ARM and cannot be
-        # submitted bare.
-        PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR for the mass sweeps}"
-        dep=$(./04_submit_mass.sh | tee /dev/stderr | tail -1)
-        submit 05_finalize.sbatch --export=ALL,RESCUE=mass
-        ;;
     *)
-        echo "unknown start stage: $START (download|prepare|match-rust|bags|finalize|mass)" >&2
+        echo "unknown start stage: $START (download|prepare|match-rust|bags|finalize)" >&2
         exit 1
         ;;
 esac

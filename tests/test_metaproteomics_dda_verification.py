@@ -1,0 +1,225 @@
+"""Fail-closed provenance tests for per-run DDA searches."""
+
+import json
+import subprocess
+from pathlib import Path
+from types import SimpleNamespace
+
+import pandas as pd
+import pytest
+
+from experiments.metaproteomics_explorations import cli
+from experiments.metaproteomics_explorations import dda_verification as dda
+
+
+def _write_analysis_provenance(root: Path, samples: list[str]) -> None:
+    summary = root / "summary"
+    summary.mkdir(parents=True)
+    analysis_path = summary / "analysis_runs.csv"
+    pd.DataFrame({"sample": samples, "total": [1] * len(samples)}).to_csv(analysis_path, index=False)
+    operating_point = {"layer": "exact", "min_anchor": None}
+    provenance = {
+        "schema": "metaproteomics_root_provenance/v1",
+        "producer_digest": cli._sha256(Path(cli.__file__)),
+        "selected_operating_point": operating_point,
+        "current_operating_point": operating_point,
+        "summary_outputs": {"analysis_runs": cli._file_identity(analysis_path)},
+        "cohort": {
+            "run_count": len(samples),
+            "filtered_prediction_rows": len(samples),
+            "samples": samples,
+        },
+    }
+    (root / "PROVENANCE.json").write_text(json.dumps(provenance))
+
+
+def _install_fake_tools(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Path, Path]:
+    fragpipe_root = root / "tools" / "FragPipe-22.0"
+    fragpipe_bin = fragpipe_root / "bin" / "fragpipe"
+    philosopher = fragpipe_root / "tools" / "Philosopher" / "philosopher-v5.1.1"
+    workflow = fragpipe_root / "workflows" / "Default.workflow"
+    for path in (fragpipe_bin, philosopher, workflow):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("tool\n")
+    monkeypatch.setattr(dda, "FRAGPIPE_ROOT", fragpipe_root)
+    monkeypatch.setattr(dda, "FRAGPIPE_BIN", fragpipe_bin)
+    monkeypatch.setattr(dda, "PHILOSOPHER_BIN", philosopher)
+    monkeypatch.setattr(dda, "WORKFLOW_TEMPLATE", workflow)
+    return fragpipe_bin, philosopher
+
+
+def _write_run_inputs(root: Path, predictions_dir: Path, mzml_dir: Path, run: str) -> None:
+    background = root / "reference" / "contaminant.faa"
+    background.parent.mkdir(parents=True, exist_ok=True)
+    background.write_text(">sp|CRAP\nPEPTIDEK\n")
+    predictions_dir.mkdir(parents=True, exist_ok=True)
+    (predictions_dir / f"{run}_predictions.csv").write_text(
+        "beam_rank,score,peptide,sequence_with_bags\n0,0.99,PEPTIDEK,PEPTIDEK\n"
+    )
+    mzml_dir.mkdir(parents=True, exist_ok=True)
+    (mzml_dir / f"{run}.mzML").write_text("<mzML/>\n")
+
+
+def _fake_search_runner(fragpipe_bin: Path, *, fail_fragpipe: bool = False):
+    calls = {"fragpipe": 0}
+
+    def run(command: list[str], *, cwd: Path, check: bool, env: dict | None = None):
+        del check, env
+        cwd = Path(cwd)
+        if Path(command[0]) == fragpipe_bin:
+            calls["fragpipe"] += 1
+            if fail_fragpipe:
+                raise subprocess.CalledProcessError(1, command)
+            result = cwd / dda.EXPERIMENT_NAME
+            result.mkdir()
+            pd.DataFrame(
+                {
+                    "Spectrum File": ["interact-RUN_A.pep.xml"],
+                    "Peptide": ["PEPTIDEK"],
+                    "Protein": ["a|alphanovo_1"],
+                }
+            ).to_csv(result / "psm.tsv", sep="\t", index=False)
+            (result / "filter.log").write_text(
+                'msg="Database search results" psms=10\nmsg="2+ Charge profile" decoy=1 target=9\n'
+            )
+        elif len(command) > 1 and command[1] == "database":
+            arm = Path(command[3]).stem
+            (cwd / f"generated_decoys_{arm}.fas").write_text(">rev_x\nKEDITPEP\n")
+        return SimpleNamespace(returncode=0)
+
+    return calls, run
+
+
+def _fake_extend(predictions, background, output, min_score, options, prefix):
+    del predictions, min_score, options, prefix
+    output.write_bytes(Path(background).read_bytes())
+    stats = SimpleNamespace(total_rows=1, total_passed_score=1, unique_count=1, appended=1)
+    return SimpleNamespace(stats=stats)
+
+
+def _run_successful_search(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Path, Path, dict]:
+    run = "RUN_A"
+    predictions_dir = root / "predictions"
+    mzml_dir = root / "mzml"
+    _write_analysis_provenance(root, [run])
+    _write_run_inputs(root, predictions_dir, mzml_dir, run)
+    fragpipe_bin, _ = _install_fake_tools(monkeypatch, root)
+    calls, runner = _fake_search_runner(fragpipe_bin)
+    monkeypatch.setattr(dda, "extend_fasta", _fake_extend)
+    monkeypatch.setattr(dda.subprocess, "run", runner)
+    dda.per_run(
+        run=run,
+        space="preds",
+        output_root=root,
+        predictions_dir=predictions_dir,
+        mzml_dir=mzml_dir,
+        augmented=True,
+        threads=2,
+        ram_gb=1,
+    )
+    return predictions_dir, mzml_dir, calls
+
+
+def test_summarize_rejects_an_incomplete_run_cohort(tmp_path: Path) -> None:
+    _write_analysis_provenance(tmp_path, ["RUN_A", "RUN_B"])
+    (tmp_path / "verification" / "perrun" / "preds" / "RUN_A").mkdir(parents=True)
+
+    with pytest.raises(ValueError, match=r"missing=.*RUN_B"):
+        dda.summarize(space="preds", output_root=tmp_path, per_run=True)
+
+
+def test_per_run_does_not_publish_completion_after_subprocess_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    run = "RUN_A"
+    predictions_dir = tmp_path / "predictions"
+    mzml_dir = tmp_path / "mzml"
+    _write_analysis_provenance(tmp_path, [run])
+    _write_run_inputs(tmp_path, predictions_dir, mzml_dir, run)
+    fragpipe_bin, _ = _install_fake_tools(monkeypatch, tmp_path)
+    _, runner = _fake_search_runner(fragpipe_bin, fail_fragpipe=True)
+    monkeypatch.setattr(dda, "extend_fasta", _fake_extend)
+    monkeypatch.setattr(dda.subprocess, "run", runner)
+
+    with pytest.raises(subprocess.CalledProcessError):
+        dda.per_run(
+            run=run,
+            space="preds",
+            output_root=tmp_path,
+            predictions_dir=predictions_dir,
+            mzml_dir=mzml_dir,
+            augmented=True,
+            threads=2,
+            ram_gb=1,
+        )
+
+    assert not (tmp_path / "verification" / "perrun" / "preds" / run / "COMPLETE.json").exists()
+
+
+def test_summarize_requires_an_atomic_completion_manifest(tmp_path: Path) -> None:
+    _write_analysis_provenance(tmp_path, ["RUN_A"])
+    (tmp_path / "verification" / "perrun" / "preds" / "RUN_A").mkdir(parents=True)
+
+    with pytest.raises(FileNotFoundError, match="atomic DDA completion"):
+        dda.summarize(space="preds", output_root=tmp_path, per_run=True)
+
+
+def test_per_run_rebuilds_a_stale_output_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    predictions_dir, mzml_dir, calls = _run_successful_search(monkeypatch, tmp_path)
+    completion_path = tmp_path / "verification" / "perrun" / "preds" / "RUN_A" / "COMPLETE.json"
+    first_digest = json.loads(completion_path.read_text())["input_digest"]
+    (predictions_dir / "RUN_A_predictions.csv").write_text(
+        "beam_rank,score,peptide,sequence_with_bags\n0,0.99,DIFFERENTK,DIFFERENTK\n"
+    )
+
+    dda.per_run(
+        run="RUN_A",
+        space="preds",
+        output_root=tmp_path,
+        predictions_dir=predictions_dir,
+        mzml_dir=mzml_dir,
+        augmented=True,
+        threads=2,
+        ram_gb=1,
+    )
+
+    assert calls["fragpipe"] == 2
+    assert json.loads(completion_path.read_text())["input_digest"] != first_digest
+
+
+def test_reader_rejects_a_changed_dda_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _, mzml_dir, _ = _run_successful_search(monkeypatch, tmp_path)
+    (mzml_dir / "RUN_A.mzML").write_text("<changed/>\n")
+
+    with pytest.raises(ValueError, match="mzml identity changed"):
+        dda.summarize(space="preds", output_root=tmp_path, per_run=True)
+
+
+def test_summary_labels_run_level_peptide_support_and_all_search_diagnostic(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _run_successful_search(monkeypatch, tmp_path)
+
+    dda.summarize(space="preds", output_root=tmp_path, per_run=True)
+
+    table = pd.read_csv(tmp_path / "verification" / "summary_preds_perrun.csv")
+    assert table.loc[0, "support_unit"] == "run-level normalized-peptide support"
+    assert table.loc[0, "retained_rows"] == "all same normalized-peptide prediction rows in run"
+    assert "all_search_decoy_fraction" in table
+    assert not any("fdr" in column.lower() or "false" in column.lower() for column in table.columns)
+
+
+def test_public_reader_exposes_only_validated_complete_run_artifacts(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run_successful_search(monkeypatch, tmp_path)
+
+    searches = dda.validated_run_searches(tmp_path, "preds")
+
+    assert set(searches) == {"RUN_A"}
+    assert searches["RUN_A"].psm_path.name == "psm.tsv"
+    assert searches["RUN_A"].search_fasta_path.name == "preds.faa"
+    searches["RUN_A"].psm_path.write_text("changed\n")
+    with pytest.raises(ValueError, match="DDA output psm identity changed"):
+        dda.validated_run_searches(tmp_path, "preds")

@@ -1,213 +1,253 @@
-"""Evidence that the resolved-position floor separates signal from chance.
+"""Describe no-floor bag-search outcomes by spectrum-resolved peptide positions.
 
-The analysis discards predictions with fewer spectrum-resolved residue positions than the
-floor (pattern letters outside bag brackets; ``PredictionFilter.min_resolved``). This
-script measures why the floor sits where it does, from primary artifacts rather than the
-match table, so it can be re-run
-after the floor is applied: it reloads the predictions WITHOUT the floor, removes the
-exact layer, and asks how often the anchor-bag sweep matched the remaining patterns in
-the real catalogue versus the size-matched shuffled decoy catalogue, per resolved count.
-
-A decoy/target ratio near 1 means a match at that evidence level is chance; the floor
-belongs at the smallest count where the ratio collapses.
-
-Inputs (all written by the pipeline before ``fold-bags``):
-  <predictions_dir>/*_predictions.csv                    the unfiltered predictions
-  <output_root>/matches/rust/*_hits.tsv                  the exact layer to subtract
-  <output_root>/matches/anchor_bag/hits/bag_shard_*.tsv        target-arm sweep hits
-  <output_root>/matches/anchor_bag/hits/bag_decoy_shard_*.tsv  decoy-arm sweep hits
-
-Outputs, under <output_root>/summary/:
-  resolved_floor_evidence.csv   per-bin and cumulative-threshold rows
-  resolved_floor_evidence.png   the per-bin bar chart
-  resolved_floor_evidence.md    this explanation with the measured table filled in
-
-Run:
-  uv run python -m experiments.metaproteomics_explorations.resolved_floor_evidence \
-      --output-root /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_jbd_epoch08 \
-      --predictions-dir /fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/inference_jbd_epoch08
+This experiment consumes the deterministic no-floor pattern table and the completed real and
+shuffled microbial catalogue searches. It reports distinct-pattern hit rates. It is not an
+FDR estimate, threshold optimization, or held-out validation.
 """
 
-from datetime import UTC, datetime
+import json
 from pathlib import Path
 
 import matplotlib as mpl
-
-mpl.use("Agg")
 import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.predictions import count_resolved_positions
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
-    DEFAULT_PREDICTIONS_DIR,
-    _matched_norm_peptides,
-    expected_bag_shards,
-    load_predictions,
+    _bag_dir,
+    _bag_pattern_genomes,
+    _pattern_digest,
 )
+
+plt.switch_backend("Agg")
+mpl.rcParams["pdf.fonttype"] = 42
+mpl.rcParams["svg.fonttype"] = "none"
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
-# The reporting ladder. The sweep only holds searchable patterns (anchor >= 4), so no
-# residual pattern resolves fewer than 4 positions; past 14 every decoy bin is empty.
-RESOLVED_LADDER = range(4, 15)
-BELOW_FLOOR = "#d62728"
-AT_OR_ABOVE_FLOOR = "#2ca02c"
+OPERATING_POINT = "#4c78a8"
+OTHER_BIN = "#b9c2cc"
+REAL_CATALOGUE = "#4c78a8"
+SHUFFLED_CATALOGUE = "#e45756"
+BAG_LOCATIONS = ("n_terminal", "c_terminal", "internal", "whole_peptide")
+BAG_LABELS = ("N-terminal", "C-terminal", "Internal", "Whole peptide")
 
 
-def _resolved(pattern: str) -> int:
-    """Spectrum-resolved residue positions, exactly as the loader's floor counts them."""
-    return count_resolved_positions(pattern)
+def _load_pattern_table(output_root: Path) -> pd.DataFrame:
+    """Load the manifest-backed no-floor population, rejecting stale table metadata."""
+    _pattern_digest(output_root)
+    path = _bag_dir(output_root) / "pattern_manifest.csv"
+    table = pd.read_csv(path)
+    required = {
+        "normalized_peptide",
+        "pattern",
+        "resolved_position_count",
+        "run_occurrence_count",
+        "bag_count",
+        "bag_location_categories",
+    }
+    missing = required - set(table.columns)
+    if missing:
+        raise ValueError(f"{path}: missing columns {sorted(missing)}")
+    if table["pattern"].duplicated().any():
+        raise ValueError(f"{path}: pattern rows must be unique")
+    return table
 
 
-def _hit_patterns(output_root: Path, tag: str) -> set[str]:
-    """Every pattern the sweep matched in one arm's catalogue."""
-    shards = sorted((output_root / "matches" / "anchor_bag" / "hits").glob(f"{tag}_shard_*.tsv"))
-    assert shards, f"no {tag!r} sweep hits under {output_root}; run the anchor-bag fanout first"
-    expected = expected_bag_shards(output_root, tag)
-    assert len(shards) == expected, (
-        f"{tag!r} sweep holds {len(shards)} shard hit tables but the catalogue has {expected} "
-        f"shards; a partial array is a silent undercount, rerun the fanout"
+def _evidence_table(
+    patterns: pd.DataFrame,
+    target: set[str],
+    decoy: set[str],
+    report_through: int = 0,
+) -> pd.DataFrame:
+    """Count distinct offered and hit patterns in every resolved-position bin."""
+    pattern = patterns["pattern"].astype(str)
+    offered = set(pattern)
+    unknown_target = target - offered
+    unknown_decoy = decoy - offered
+    if unknown_target or unknown_decoy:
+        raise ValueError(
+            "catalogue hit outputs contain patterns absent from the no-floor manifest: "
+            f"target={sorted(unknown_target)[:3]}, decoy={sorted(unknown_decoy)[:3]}"
+        )
+    maximum_observed = int(patterns["resolved_position_count"].max()) if len(patterns) else 0
+    bins = pd.RangeIndex(max(maximum_observed, report_through) + 1)
+    # Every count below is over distinct patterns, so a pattern repeated inside its bin must
+    # not inflate that bin: one row per (bin, pattern) pair, then one sum per bin.
+    distinct = pd.DataFrame(
+        {
+            "resolved_position_count": patterns["resolved_position_count"].astype(int),
+            "pattern": pattern,
+        }
+    ).drop_duplicates()
+    distinct["offered_patterns"] = 1
+    distinct["real_catalogue_hit_patterns"] = distinct["pattern"].isin(target).astype(int)
+    distinct["shuffled_catalogue_hit_patterns"] = distinct["pattern"].isin(decoy).astype(int)
+    counts = (
+        distinct.drop(columns="pattern").groupby("resolved_position_count", sort=True).sum().reindex(bins, fill_value=0)
     )
-    return {p for shard in shards for p in pd.read_csv(shard, sep="\t", usecols=["pattern"])["pattern"].astype(str)}
+    denominator = counts["offered_patterns"]
+    real_hits = counts["real_catalogue_hit_patterns"]
+    shuffled_hits = counts["shuffled_catalogue_hit_patterns"]
+    return pd.DataFrame(
+        {
+            "resolved_position_count": bins,
+            "offered_patterns": denominator.to_numpy(),
+            "real_catalogue_hit_patterns": real_hits.to_numpy(),
+            "real_catalogue_hit_rate": (real_hits / denominator).where(denominator.gt(0)).to_numpy(),
+            "shuffled_catalogue_hit_patterns": shuffled_hits.to_numpy(),
+            "shuffled_catalogue_hit_rate": (shuffled_hits / denominator).where(denominator.gt(0)).to_numpy(),
+            "descriptive_decoy_to_target_ratio": (shuffled_hits / real_hits).where(real_hits.gt(0)).to_numpy(),
+            "denominator": "distinct patterns",
+        }
+    )
 
 
-def _residual_rows(output_root: Path, predictions_dir: Path, min_score: float, min_length: int) -> pd.DataFrame:
-    """Non-exact PSM rows per pattern, loaded WITHOUT the resolved floor.
+def _bag_position_table(patterns: pd.DataFrame) -> pd.DataFrame:
+    """Count bag occurrences; a pattern can contribute more than one observation."""
+    counts = dict.fromkeys(BAG_LOCATIONS, 0)
+    for row in patterns.itertuples(index=False):
+        locations = json.loads(row.bag_location_categories)
+        if len(locations) != int(row.bag_count):
+            raise ValueError(f"bag_count disagrees with bag_location_categories for {row.pattern}")
+        for location in locations:
+            if location not in counts:
+                raise ValueError(f"unknown bag location {location!r} for {row.pattern}")
+            counts[location] += 1
+    total = sum(counts.values())
+    return pd.DataFrame(
+        {
+            "location": BAG_LOCATIONS,
+            "bag_occurrences": [counts[location] for location in BAG_LOCATIONS],
+            "share": [counts[location] / total if total else float("nan") for location in BAG_LOCATIONS],
+            "denominator_bag_occurrences": total,
+            "counting_unit": ("ambiguity bag occurrences across distinct offered patterns"),
+            "note": "one peptide can contribute multiple bags",
+        }
+    )
 
-    The floor cannot be measured from a table it has already been applied to, so this
-    reloads the predictions the way ``merge`` did before the floor existed and subtracts
-    the exact layer the same way ``merge`` does.
-    """
-    preds = load_predictions(predictions_dir, min_score, min_length, min_resolved=0)
-    exact = _matched_norm_peptides(output_root)
-    exact_any = preds["norm"].isin(set.union(*exact.values()))
-    residual = preds.loc[~exact_any, "pattern"].astype(str).value_counts()
-    frame = pd.DataFrame({"rows": residual})
-    frame["resolved"] = [_resolved(p) for p in frame.index]
-    return frame
 
-
-def _evidence_table(rows: pd.DataFrame, target: set[str], decoy: set[str]) -> pd.DataFrame:
-    """Target and decoy row counts per resolved bin, and cumulatively per threshold."""
-    rows = rows.assign(target=rows.index.isin(target), decoy=rows.index.isin(decoy))
-    records = []
-    for view, admit in (("per_bin", rows["resolved"].eq), ("threshold", rows["resolved"].ge)):
-        for r in RESOLVED_LADDER:
-            kept = admit(r)
-            t = int(rows.loc[kept & rows["target"], "rows"].sum())
-            d = int(rows.loc[kept & rows["decoy"], "rows"].sum())
-            records.append(
-                {
-                    "view": view,
-                    "resolved": r,
-                    "target_rows": t,
-                    "decoy_rows": d,
-                    "entrapment": d / t if t else float("nan"),
-                }
+def _draw_floor_panel(table: pd.DataFrame, floor: int, path: Path) -> None:
+    """Draw distinct-pattern target and shuffled hit rates with the operating point marked."""
+    figure, axis = plt.subplots(figsize=(6.5, 3.6))
+    x = table["resolved_position_count"].to_numpy(dtype=float)
+    width = 0.36
+    target_rate = 100.0 * table["real_catalogue_hit_rate"].fillna(0).to_numpy()
+    decoy_rate = 100.0 * table["shuffled_catalogue_hit_rate"].fillna(0).to_numpy()
+    axis.bar(
+        x - width / 2,
+        target_rate,
+        width=width,
+        color=REAL_CATALOGUE,
+        label="Real catalogue",
+    )
+    axis.bar(
+        x + width / 2,
+        decoy_rate,
+        width=width,
+        color=SHUFFLED_CATALOGUE,
+        label="Shuffled catalogue",
+    )
+    for xi, target, decoy, offered, ratio in zip(
+        x,
+        target_rate,
+        decoy_rate,
+        table["offered_patterns"],
+        table["descriptive_decoy_to_target_ratio"],
+        strict=True,
+    ):
+        if offered:
+            ratio_label = f"{ratio:.2f}" if pd.notna(ratio) else "n/a"
+            axis.text(
+                xi,
+                max(target, decoy),
+                f"n={offered:,}\ndecoy/real={ratio_label}",
+                ha="center",
+                va="bottom",
+                fontsize=6,
             )
-    return pd.DataFrame(records)
-
-
-def _draw_chart(per_bin: pd.DataFrame, floor: int, out_png: Path) -> None:
-    """Per-bin decoy/target rate with the floor marked; a diagnostic, not manuscript artwork."""
-    fig, ax = plt.subplots(figsize=(8, 4.5))
-    rates = 100.0 * per_bin["decoy_rows"] / per_bin["target_rows"]
-    colors = [BELOW_FLOOR if r < floor else AT_OR_ABOVE_FLOOR for r in per_bin["resolved"]]
-    ax.bar(per_bin["resolved"], rates, color=colors)
-    for x, y, n in zip(per_bin["resolved"], rates, per_bin["target_rows"], strict=True):
-        label = f"{y:.1f}%" if y else "0 decoy"
-        ax.annotate(f"{label}\nn={n:,}", xy=(x, y), xytext=(0, 3), textcoords="offset points", ha="center", fontsize=8)
-    ax.axvline(floor - 0.5, color="black", linestyle="--", linewidth=1)
-    ax.text(floor - 0.4, 0.8 * rates.max(), f"cut: keep >= {floor} resolved", fontsize=9)
-    ax.set_xlabel("Spectrum-resolved residue positions in the peptide")
-    ax.set_ylabel("Shuffled-catalogue match rate\n(decoy rows / target rows, %)")
-    ax.set_title("Bag-pattern matches are chance below the resolved floor\n(non-exact residual PSM rows)")
-    ax.set_xticks(list(per_bin["resolved"]))
-    ax.spines[["top", "right"]].set_visible(False)
-    fig.tight_layout()
-    fig.savefig(out_png, dpi=150)
-    plt.close(fig)
-
-
-def _write_report(table: pd.DataFrame, floor: int, output_root: Path, out_md: Path) -> None:
-    """One self-contained page: what was measured, the numbers, and how to re-measure."""
-    per_bin = table[table["view"] == "per_bin"]
-    threshold = table[table["view"] == "threshold"]
-    at = threshold.set_index("resolved")
-
-    def fmt(frame: pd.DataFrame) -> str:
-        lines = ["| resolved | target rows | decoy rows | decoy/target |", "|---:|---:|---:|---:|"]
-        lines += [
-            f"| {r.resolved} | {r.target_rows:,} | {r.decoy_rows:,} | "
-            + (f"{100 * r.entrapment:.1f}% |" if r.target_rows else "n/a |")
-            for r in frame.itertuples(index=False)
-        ]
-        return "\n".join(lines)
-
-    out_md.write_text(
-        f"""# Why the analysis floor is {floor} resolved positions
-
-Measured {datetime.now(UTC).strftime("%Y-%m-%d")} on `{output_root}`.
-
-The analysis discards predictions whose spectrum resolved fewer than {floor} residue
-positions (pattern letters outside bag brackets). This page is the measurement behind
-that number.
-
-Every non-exact residual pattern was swept against the real catalogue (target arm) and a
-composition-preserving shuffled catalogue of the same size (decoy arm). The decoy arm
-bounds how often a pattern with that much evidence matches by coincidence: a
-decoy/target ratio near 1 means a "match" at that evidence level says nothing.
-
-## Per resolved-position bin
-
-{fmt(per_bin)}
-
-## Cumulative: admit everything at or above a threshold
-
-{fmt(threshold)}
-
-## Reading
-
-Matches below the floor are close to chance. At the floor the per-bin rate is
-{100 * per_bin.set_index("resolved").loc[floor, "entrapment"]:.1f}%, and the whole admitted set at
->= {floor} sits at {100 * at.loc[floor, "entrapment"]:.1f}%, versus
-{100 * at.loc[floor - 1, "entrapment"]:.1f}% one step lower.
-
-Zero decoy rows bound entrapment rather than measure it.
-
-## Reproduce
-
-```bash
-uv run python -m experiments.metaproteomics_explorations.resolved_floor_evidence \\
-    --output-root {output_root} --predictions-dir <predictions_dir>
-```
-"""
+    axis.axvline(floor, color="#222222", linewidth=1, linestyle="--")
+    axis.text(
+        floor + 0.12,
+        axis.get_ylim()[1] * 0.92,
+        f"{floor}: current operating point",
+        ha="left",
+        va="top",
+        fontsize=8,
     )
+    axis.set_xlabel("Spectrum-resolved positions")
+    axis.set_ylabel("Hit patterns / offered patterns (%)")
+    axis.set_title("No-floor residual bag-pattern search")
+    axis.set_xticks(x)
+    axis.legend(frameon=False)
+    axis.spines[["top", "right"]].set_visible(False)
+    figure.tight_layout()
+    figure.savefig(path, dpi=300)
+    plt.close(figure)
+
+
+def _draw_bag_panel(table: pd.DataFrame, path: Path) -> None:
+    """Draw shares over bag occurrences, including zero-count location categories."""
+    figure, axis = plt.subplots(figsize=(4.6, 3.4))
+    shares = 100.0 * table["share"].fillna(0).to_numpy()
+    bars = axis.bar(
+        BAG_LABELS,
+        shares,
+        color=[OPERATING_POINT, "#72b7b2", "#f2cf5b", OTHER_BIN],
+    )
+    for bar, count in zip(bars, table["bag_occurrences"], strict=True):
+        axis.text(
+            bar.get_x() + bar.get_width() / 2,
+            bar.get_height(),
+            f"{count:,}",
+            ha="center",
+            va="bottom",
+            fontsize=8,
+        )
+    axis.set_ylabel("Share of ambiguity bags (%)")
+    axis.set_title("Ambiguity-bag positions\nOne peptide can contribute multiple bags")
+    axis.tick_params(axis="x", rotation=20)
+    axis.spines[["top", "right"]].set_visible(False)
+    figure.tight_layout()
+    figure.savefig(path, dpi=300)
+    plt.close(figure)
 
 
 @app.command()
 def main(
     output_root: Path = DEFAULT_OUTPUT_ROOT,
-    predictions_dir: Path = DEFAULT_PREDICTIONS_DIR,
-    min_score: float = 0.9,
-    min_length: int = 9,
     floor: int = 9,
+    tag: str = "bag",
+    decoy_tag: str = "bag_decoy",
 ) -> None:
-    """Measure sweep entrapment per resolved count and write the table, chart and report."""
-    rows = _residual_rows(output_root, predictions_dir, min_score, min_length)
-    table = _evidence_table(rows, _hit_patterns(output_root, "bag"), _hit_patterns(output_root, "bag_decoy"))
+    """Write descriptive distinct-pattern and bag-occurrence tables and panels."""
+    patterns = _load_pattern_table(output_root)
+    target = _bag_pattern_genomes(output_root, tag)
+    decoy = _bag_pattern_genomes(output_root, decoy_tag)
+    if target.attrs["input_pattern_digest"] != decoy.attrs["input_pattern_digest"]:
+        raise ValueError("target and decoy arms consumed different no-floor pattern digests")
 
+    evidence = _evidence_table(
+        patterns,
+        set(target["pattern"]),
+        set(decoy["pattern"]),
+        report_through=floor,
+    )
+    bag_positions = _bag_position_table(patterns)
     summary = output_root / "summary"
     summary.mkdir(parents=True, exist_ok=True)
-    table.to_csv(summary / "resolved_floor_evidence.csv", index=False)
-    _draw_chart(
-        table[table["view"] == "per_bin"].reset_index(drop=True), floor, summary / "resolved_floor_evidence.png"
-    )
-    _write_report(table, floor, output_root, summary / "resolved_floor_evidence.md")
-    for name in ("resolved_floor_evidence.csv", "resolved_floor_evidence.png", "resolved_floor_evidence.md"):
+    evidence.to_csv(summary / "resolved_floor_evidence.csv", index=False)
+    bag_positions.to_csv(summary / "bag_position_distribution.csv", index=False)
+    _draw_floor_panel(evidence, floor, summary / "resolved_floor_evidence.png")
+    _draw_bag_panel(bag_positions, summary / "bag_position_distribution.png")
+    for name in (
+        "resolved_floor_evidence.csv",
+        "resolved_floor_evidence.png",
+        "bag_position_distribution.csv",
+        "bag_position_distribution.png",
+    ):
         logger.info(f"Wrote {summary / name}")
 
 
