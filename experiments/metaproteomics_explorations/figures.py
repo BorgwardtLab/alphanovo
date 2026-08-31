@@ -6,17 +6,15 @@ and assigns each unique peptide to the lowest common ancestor (LCA) of all genom
 so a peptide shared across genera is only placed as deep as those genomes agree.
 
 Produces:
-  summary/fig5.pdf / .svg / .png     the composite: design, reproducibility, provenance,
-                                     LCA depth and the radial taxonomy tree
+  summary/fig5.pdf / .svg / .png     the composite: design, descriptive reproducibility,
+                                     source attribution, LCA depth and taxonomy tree
+  summary/fig5_legend.*              standalone assignment and phylum legend
   summary/fig5_preview.png           the same drawing at screen resolution
   summary/species_by_sample_nbt.*    supplement: distinct peptides per species per run
   summary/species_by_sample_dots_nbt.*  the same matrix drawn as dots
-  summary/taxonomy_sankey_nbt.*      supplement: the tree as conserved linear flows, with
-                                     a grey sink per rank carrying the resolution loss
   summary/prediction_conversion_nbt.*  supplement: share of appended search-space entries
-                                     confirmed per arm, with the per-run spread
+                                     with run-level peptide support
   summary/species_by_sample.csv      the matrix behind both supplements
-  summary/analysis_runs.csv          the runs analysed; dda_verification.py reads this
 """
 
 import functools
@@ -40,14 +38,19 @@ from loguru import logger
 from matplotlib.collections import LineCollection
 from matplotlib.colors import to_hex
 from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon
-from scipy.stats import mannwhitneyu
 
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import BaseColormaps, BaseColors, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import label_axes
-from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations.cli import source_attribution, validate_root_provenance
+from experiments.metaproteomics_explorations.dda_verification import (
+    DECOY_PREFIX,
+    PREDICTION_TAG,
+    PSM_COLUMNS,
+    validated_run_searches,
+)
 from experiments.metaproteomics_explorations.manuscript import (
     BODY_PT,
     DOUBLE_COLUMN_MM,
@@ -70,29 +73,11 @@ COMPOSITE_STEM = "fig5"
 
 
 RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
-# Every figure is built from the prediction rows a search engine independently confirmed,
-# not from the raw confident predictions. The confirming search is ``preds``: each run's own
-# de novo peptides over a cRAP background, searched against that run's spectra by
-# MSFragger/FragPipe at 1% FDR (``dda_verification.py per-run``).
-#
-# Read the retained fraction with the search's construction in mind. The database holds the
-# predictions and 116 contaminants, so nothing from a real proteome competes for a spectrum,
-# and a peptide predicted from a given spectrum is confirmed by that same spectrum. The
-# filter therefore removes predictions no search would recover at all; it is not independent
-# corroboration, and the surviving count is not a precision estimate. The reversed-decoy
-# rate (recorded per run in verification/summary_preds_perrun.csv) is what bounds chance
-# matching.
-PREDS_SEARCH_DIR = ("verification", "perrun", "preds")
-PREDS_PSM_COLUMNS = ["Spectrum File", "Peptide", "Protein"]
-# extend_fasta writes appended entries as ">a|{prefix}_{n}|{prefix}_{n}"; a PSM on anything
-# else is a contaminant hit and confirms no prediction.
-PREDS_PREDICTION_TAG = "a|alphanovo"
-# The additions comparison's two arms, both searched per run by the same engine at the same
-# FDR: the basis alone (human.faa + contaminant.faa, dda_verification --no-augmented), and the
-# same basis with that run's de novo predictions appended. Their difference is what AlphaNovo
-# adds over the conventional search a metaproteomics lab would run first.
-HUMAN_SEARCH_DIR = ("verification", "perrun", "human")
-HUMAN_STANDARD_SEARCH_DIR = ("verification", "perrun", "human_standard")
+# Every figure uses run-level peptide support from the ``preds`` search. An accepted
+# normalized peptide retains all prediction rows carrying that peptide in its run.
+PREDS_SEARCH_ARM = "preds"
+HUMAN_SEARCH_ARM = "human"
+SPECTRUM_IDENTIFIER_COLUMNS = ("Spectrum", "Spectrum ID", "Scan", "Scan Number")
 TREE_RANKS = ["phylum", "genus", "species"]
 TAXONOMY_SPECIFICITY_RANKS = ["species", "genus", "family", "order", "class", "phylum", "domain"]
 TAXONOMY_SPECIFICITY_LABELS = {rank: f"{rank.capitalize()}-level LCA" for rank in TAXONOMY_SPECIFICITY_RANKS}
@@ -166,16 +151,10 @@ TREE_PHYLUM_COLOR_INDICES = [0, 1, 7, 3, 6]
 TREE_POOLED_FILL = to_hex(BaseColors.get("grey", lighten=-0.55))
 TREE_POOLED_TEXT = to_hex(BaseColors.get("grey", lighten=-1.9))
 TREE_INK = to_hex(BaseColors.get("black"))
-# Composite overview: two columns of the same height over one key strip. The left column stacks
-# the design schematic, the reproducibility violin and the LCA donut; the tree takes the right
-# column; the strip beneath both carries the tree's two keys and the source funnel.
-#
-# The keys are at the foot of the tree because that is where they belong, and the strip is what
-# buys the room. A disc inscribed in its own column has no corner big enough for them: solving
-# the corner geometry against rim labels that start at 0.685 of the radius, the bottom-right
-# corner clears a block of about 33 by 6 mm, which fits the funnel and nothing else. The other
-# three corners are worse.
-#
+# Composite overview: the left column stacks the design, assignment, descriptive Jaccards,
+# source attribution and LCA ladder; the taxonomy tree takes the right column. The strip
+# beneath the tree carries only its bar-length key, while the source count occupies the
+# tree's clear top-left corner.
 # The canvas height is SOLVED, not chosen. A disc inscribed in a column takes the smaller of
 # that column's two dimensions, so a canvas shorter than the column is wide leaves the unused
 # millimetres as blank page beside the circle -- 113 mm left 11 mm of the tree column dead and
@@ -188,12 +167,8 @@ TREE_INK = to_hex(BaseColors.get("black"))
 OVERVIEW_TITLE_MM = 3.6
 OVERVIEW_TREE_X = 0.405
 OVERVIEW_TREE_W = 0.585
-# Once the disc is width-bound the strip is FREE: a taller strip grows the canvas instead of
-# shrinking the circle, and hands the left column the same millimetres. This is the opposite
-# of the first full-width strip, which grew the canvas AND squeezed the panels; the difference
-# is that the disc no longer has height to lose. So the strip is sized to its job rather than
-# shaved: it has to clear the 11.5 mm two-column legend AND the rim labels, which overrun the
-# axes box by 2.26 mm on the disc's centre line (measured; see the six o'clock note below).
+# Once the disc is width-bound, a taller strip grows the canvas instead of shrinking the
+# circle. The strip clears the six o'clock rim labels and holds the tree bar-length key.
 OVERVIEW_STRIP_MM = 14.5
 # The tree's title band comes out of the canvas too, for the same reason as the strip: taking it
 # out of the tree box instead would make the disc height-bound again and shrink it by the very
@@ -206,27 +181,9 @@ OVERVIEW_TREE_BOX = (
     OVERVIEW_TREE_W,
     1.0 - OVERVIEW_STRIP_FRACTION - OVERVIEW_TITLE_MM / OVERVIEW_HEIGHT_MM,
 )
-# The strip runs under the TREE column only, and the source funnel takes the disc's top-left
-# corner instead: at 22 by 6 mm it is the one block a corner can hold. The left column
-# therefore keeps the full canvas height and nothing is left dead beneath it.
-#
-# The phylum legend sits at the strip's right, where the reader leaves the circle. The bar key
-# cannot join it there: `_tree_label_scale` sizes the disc so the WIDEST rim label ends inside
-# the axes, and the polar box is square, so a near-vertical label at six o'clock of the same
-# length overruns the radius by a few percent and dips into the strip on the centre line. The
-# key therefore sits in the strip, in the gap row c leaves: right of row c, which now reaches
-# 0.519, and left of the phylum legend at 0.77. Its top stays under 10.7 mm, which is how far
-# down the six o'clock rim labels reach.
-#
-# The disc's top-right corner was tried and is clean on this cohort, but the corner is inside
-# the tree's own box: on the long-name fixture a rim label reaches it. A corner of a circle's
-# bounding box is only empty for the names you happen to have.
-#
-# Two legend columns leave enough room for the bar key between the legend and row c;
-# adding another column widens the legend into the key.
+# The standalone Figure 5 legend carries the phylum colours. The composite strip keeps only
+# the tree bar-length key, placed clear of the six o'clock rim labels.
 OVERVIEW_FUNNEL_ANCHOR = (OVERVIEW_TREE_X + 0.006, 0.966)
-OVERVIEW_LEGEND_ANCHOR = (0.994, 0.006)
-OVERVIEW_LEGEND_NCOL = 2
 OVERVIEW_KEY_BOX = (0.700, 0.974, 0.294, 0.024)
 # The three panels tile the WHOLE canvas height. The tree column spends 11.5 mm of its own on
 # the key strip, so the two columns still start and end on the same lines; the tree's share of
@@ -253,50 +210,31 @@ OVERVIEW_SCHEMATIC_MIN_MM = 28.0
 OVERVIEW_SIMILARITY_MIN_MM = 20.0
 OVERVIEW_TITLES = {
     "schematic": "Replicate design of the four arms",
-    # Row b holds two panels, so each title must end inside its own half: the yield title
-    # before the violin's letter at the split, the violin's before the tree disc's rim.
-    "yield": "AlphaNovo gain over human+cRAP",
-    "similarity": "Identification reproducibility",
-    # The provenance title sits over a narrow ring and must end before the ladder's letter,
-    # which is about 16 characters of body type. Its legend names the four sources underneath.
-    "provenance": "PSM provenance",
-    # Names the cumulative reading, because that is what the bars are: each is the peptides
-    # resolved AT LEAST that deep, so each is a subset of the one above it. Short, because it
-    # sits under the tree's bottom-left rim labels, which on long GTDB names reach further
-    # down-left than the disc does.
+    "assignment": "Search assignments",
+    "similarity": "Replicate similarity",
+    "provenance": "Run-level supported-row sources",
     "specificity": "Taxonomic resolution reached",
     "tree": "Microbial taxonomy of the matched peptides",
 }
-# Millimetres each panel draws outside its own axes, as (below, above). This comes out of that
-# panel's own slot, so the slots still tile and its neighbours stay clear of it. Every panel
-# pays its title out of the band above. Row b's two panels share one band shape so their axes
-# start and end on the same lines: below, one line of tick labels plus the yield panel's group
-# captions; above, the title plus the line each writes over its top spine (the violin's
-# significance key, the yield panel's segment key). Measured at the composite's type size.
+# Millimetres each panel draws outside its own axes, as (below, above). Every panel pays
+# its title from the band above; the two row-b axes start and end on the same lines.
 OVERVIEW_LABEL_BAND_MM = {
     "schematic": (0.0, OVERVIEW_TITLE_MM),
-    "yield": (6.0, 3.4 + OVERVIEW_TITLE_MM),
-    "similarity": (6.0, 3.4 + OVERVIEW_TITLE_MM),
+    "assignment": (6.0, OVERVIEW_TITLE_MM),
+    "similarity": (6.0, OVERVIEW_TITLE_MM),
     "specificity": (0.0, OVERVIEW_TITLE_MM),
 }
 # Renderer rounding allowed when checking a panel against its slot, in millimetres. A quarter
 # of the thinnest stroke the artwork spec permits, so nothing it admits can be seen.
 OVERVIEW_SLOT_TOLERANCE_MM = 0.05
-# (left, width) per left-column panel. The schematic is inset only far enough to clear the
-# panel letter, and each of row b's panels leaves room for its own y-axis furniture inside its
-# half. The rows end on the same line, 0.391, which is the gutter before the tree box. Row c
-# starts at 0 and runs past that line, under the disc: a circle's bounding box is empty in the
-# corners, and that is where the row's width is.
-#
-# Row b's budget is split IN TWO at OVERVIEW_ROW_B_SPLIT: the yield panel owns the left half
-# and the violin the right, equal shares of the same 0.391, so neither panel is the other's
-# margin. Each half then pays its own y-label inset out of its own share.
+# (left, width) per left-column panel. Row b splits into the assignment panel and the
+# descriptive Jaccard panel; each pays its own y-label inset from its half.
 OVERVIEW_ROW_B_SPLIT = 0.1955
-OVERVIEW_YIELD_INSET = 0.052
+OVERVIEW_ASSIGNMENT_INSET = 0.052
 OVERVIEW_SIMILARITY_INSET = 0.055
 OVERVIEW_COLUMN_X = {
     "schematic": (0.014, 0.377),
-    "yield": (OVERVIEW_YIELD_INSET, OVERVIEW_ROW_B_SPLIT - OVERVIEW_YIELD_INSET),
+    "assignment": (OVERVIEW_ASSIGNMENT_INSET, OVERVIEW_ROW_B_SPLIT - OVERVIEW_ASSIGNMENT_INSET),
     "similarity": (
         OVERVIEW_ROW_B_SPLIT + OVERVIEW_SIMILARITY_INSET,
         0.391 - OVERVIEW_ROW_B_SPLIT - OVERVIEW_SIMILARITY_INSET,
@@ -329,24 +267,10 @@ OVERVIEW_ROW_C_GAP_MM = 3.0
 # every angle, so it is conservative. Only ink can collide, and the boxes overlapping the
 # tree column's left edge is fine -- at the donut's own height the circle has curved away.
 OVERVIEW_PROVENANCE_X = 0.000
-# Panel letters sit at the top-left of each panel, outside its content: the left column's
-# letters go in the margin its axis labels leave, and the tree's in the corner the circle
-# cannot reach. Nature sets them bold lowercase, one size up from the body text.
-#
-# The drop is cap-height clearance, not a margin. A letter is anchored by its top and the top
-# slot starts at the canvas edge, so an anchor exactly on the slot top has the renderer shave
-# the ascender against the page; the letters occupy margin the panels do not use, so paying it
-# out of their own position costs the figure nothing.
-OVERVIEW_LETTER_X = 0.004
-OVERVIEW_TREE_LETTER_X = OVERVIEW_TREE_X
-# Distance from a panel letter's anchor to where its title starts. A bold 6 pt letter plus a
-# word space is about 1.8 mm, so a title set any nearer runs into it -- which is exactly what
-# the provenance panel does, since its column starts at the page edge and its letter sits in
-# the margin.
-OVERVIEW_TITLE_INDENT = 0.010
-OVERVIEW_LETTER_DROP_MM = 0.4
-OVERVIEW_PANEL_LETTER_PT = plot_settings.font_sizes["medium"]
-# Design schematic for Figure 1's four arms. Each arm holds every upstream stage fixed and
+OVERVIEW_TITLE_X = 0.004
+OVERVIEW_TREE_TITLE_X = OVERVIEW_TREE_X
+OVERVIEW_TITLE_DROP_MM = 0.4
+# Design schematic for Figure 5's four arms. Each arm holds every upstream stage fixed and
 # replicates from one stage onward, so the branch point walking leftwards down the rows IS
 # the design. A pale AlphaNovo-blue band and stronger blue connectors mark the stages that
 # vary; the shared prefix stays neutral.
@@ -355,7 +279,7 @@ OVERVIEW_PANEL_LETTER_PT = plot_settings.font_sizes["medium"]
 SCHEMATIC_STAGES = ("Donor", "Stool", "Digest", "LC-MS/MS")
 # Index of the first stage that varies within each arm, keyed by the arm label the violin
 # panel uses. The arms and their order come from SIMILARITY_GROUPS at draw time so the two
-# panels can never disagree about which arms Figure 1 shows.
+# panels can never disagree about which arms Figure 5 shows.
 SCHEMATIC_BRANCH = {
     "Technical replicates": 3,
     "Workflow replicates": 2,
@@ -385,7 +309,7 @@ SCHEMATIC_SHARED_LINEWIDTH = 0.4
 SCHEMATIC_BAND_PAD_X = 0.012
 SCHEMATIC_BAND_PAD_Y = 0.012
 
-# Supplementary species-by-sample panel. Figure 1 pools all 58 runs into one tree, so it cannot
+# Supplementary species-by-sample panel. Figure 5 pools all 58 runs into one tree, so it cannot
 # say whether a clade is carried by every run or by one deep one; this panel is that check.
 #
 # 25 rows is where the cap stops buying signal: the top 25 species hold 56% of the
@@ -400,7 +324,7 @@ SPECIES_BY_SAMPLE_CAP = 25
 #
 # The ramp is magma reversed: cream, salmon, magenta, purple, near-black. It spans the widest
 # range of the perceptually uniform maps, which is what a matrix of 1,450 cells needs to be
-# read at all. It sits a millimetre from the phylum track carrying Figure 1's clade hues, and
+# read at all. It sits a millimetre from the phylum track carrying Figure 5's clade hues, and
 # the only place their hues meet is its palest cream against the gold clade -- where lightness
 # separates them completely. Clipped off both ends so the smallest count still reads as a value
 # rather than as an absent cell, and the largest is not flat black.
@@ -426,8 +350,6 @@ SPECIES_LABEL_PAD_PT = 9.0
 SPECIES_DEPTH_BOTTOM = 0.820
 SPECIES_DEPTH_H = 0.160
 SPECIES_COLORBAR_BOX = (0.941, 0.130, 0.011, 0.662)
-SPECIES_LEGEND_ANCHOR = (0.006, 0.004)
-SPECIES_LEGEND_NCOL = 3
 # Dot-plot variant of the same matrix. Area carries the count and colour carries the clade, so
 # the phylum track the heatmap needs becomes redundant and so does the colour bar -- the box
 # runs to the page edge instead, which the heatmap cannot do and which buys wider columns.
@@ -509,42 +431,23 @@ def _peptide_lca(exact_hits: Path, bag_hits: Path | None, lineages: pd.DataFrame
     return first.where(resolved).reset_index()
 
 
-# The source ring's slices, in the order they are drawn. A partition of every confirmed hit,
-# so the labels name what a reader would call them rather than the column names: cRAP is the
-# contaminant database by its own name, and "unmapped" is the third of the data that matched
-# no reference at all -- the quantity the old three-line funnel text never showed. The key
-# names match CLASS_COLORS so cli.py's per-sample bars and this ring name the same things.
+# The source ring is a partition. Rows matching more than one biological partition enter
+# ``shared`` rather than being assigned by precedence.
 SOURCE_BREAKDOWN = (
     ("microbial", "Microbial"),
     ("human", "Human"),
+    ("shared", "Shared"),
     ("unmatched", "Unmatched"),
     ("contaminant", "cRAP"),
 )
-# Alternating large and small slices separates the smallest categories and reduces label
-# displacement. The labels carry the counts, so explicit size order is unnecessary.
-#
-# Microbial stays first because it is the wedge the rest of the figure is about.
-#
-# The rotation places the contaminant sliver where its label needs the least displacement.
-# Rotation alone cannot separate adjacent slivers; the alternating order does that.
 SOURCE_START_ANGLE = 60.0
-# This ring may not borrow SOURCE_COLORS because that map overlaps the clade legend. Nor may
-# it borrow the depth ramp beside it: two panels sharing a colour say their categories match.
-#
-# These are named categories, not an ordered ladder, so they take a discrete palette. The
-# microbial and unmatched classes use distinct palette hues. Human uses the toolkit red
-# because a tint of either palette hue would read as a related category.
-#
-# cRAP takes a dark neutral instead of another hue because contamination is not a biological
-# source. The dark neutral also stays separate from the tree's pooled grey.
-#
-# The colour tests pin both within-ring separation and separation from every other panel.
 SOURCE_RING_IDENTIFIED_INDEX = 4
 SOURCE_RING_UNIDENTIFIED_INDEX = 2
 SOURCE_RING_CONTAMINANT_GREY = 0.40
 SOURCE_RING_COLORS = {
     "microbial": to_hex(BaseColors.get(tuple(BasePalettes.get("qualitative", n=9)[SOURCE_RING_IDENTIFIED_INDEX]))),
     "human": to_hex(BaseColors.get("red")),
+    "shared": to_hex(BaseColors.get("purple", lighten=0.1)),
     "unmatched": to_hex(BaseColors.get(tuple(BasePalettes.get("qualitative", n=9)[SOURCE_RING_UNIDENTIFIED_INDEX]))),
     "contaminant": to_hex(BaseColors.get("black", lighten=SOURCE_RING_CONTAMINANT_GREY)),
 }
@@ -1099,13 +1002,13 @@ def _annotate_tree_hub(
 
     The disc is sized to the text, not the other way round. Its type is already at the
     artwork floor, so a block that does not fit cannot shrink. The header is the widest
-    line and sits where the circle has the least room; the nominal ring alone lets it
+    line and sits where the circle has the least room; the nominal ring alone can let it
     cross the disc outline.
 
     Growing the disc is free: branches stop at the phylum ring, so the annulus between the
     two is blank. The assert is there because that is what the disc must not eat.
     """
-    text = f"{_fmt(n_microbial)} microbial PSMs\n" + "\n".join(
+    text = f"{_fmt(n_microbial)} microbial rows\n" + "\n".join(
         f"{resolution[rank]:.0f}% → {rank}" for rank in TREE_RANKS
     )
     width_mm, height_mm = _text_extent_mm(text, label_pt, TREE_HUB_LINESPACING)
@@ -1205,20 +1108,8 @@ def _tree_ink_headroom(ax: mpl.axes.Axes) -> float:
     return min(usable_x / half_x, usable_y / half_y)
 
 
-def _tree_phylum_legend(  # noqa: PLR0913
-    fig: mpl.figure.Figure,
-    root: TaxonNode,
-    anchor: tuple[float, float],
-    label_pt: float,
-    loc: str = "lower left",
-    ncol: int = 1,
-) -> None:
-    """Name the phylum branches by colour; there is no radial room for inline labels.
-
-    ``ncol`` trades width for height. Once the tree's circle spans the full canvas height its
-    corners are too small to hold this legend, so the composite parks it in the left column
-    where a wide, short block fits and a tall one does not.
-    """
+def _tree_phylum_handles(root: TaxonNode) -> list[Patch]:
+    """Legend entries for the phylum colours shared by the Figure 5 family."""
     colors = _tree_phylum_colors(root)
     handles = [
         Patch(facecolor=colors[node.name], edgecolor="none", label=f"{_display_taxon(node.name)}  {_fmt(node.n_rows)}")
@@ -1226,57 +1117,65 @@ def _tree_phylum_legend(  # noqa: PLR0913
         if not node.pooled
     ]
     handles.append(Patch(facecolor=TREE_POOLED_FILL, edgecolor="none", label="pooled remainder"))
-    fig.legend(
-        handles=handles,
-        loc=loc,
-        bbox_to_anchor=anchor,
-        frameon=False,
-        fontsize=label_pt,
-        handlelength=1.1,
-        handleheight=0.8,
-        labelspacing=0.4,
-        ncol=ncol,
-        columnspacing=1.0,
-        title="Phylum (PSMs)",
-        title_fontsize=label_pt,
-        alignment="left",
-    )
+    return handles
+
+
+def _figure5_legend_figure(root: TaxonNode) -> mpl.figure.Figure:
+    """Build the standalone assignment and phylum legend for the Figure 5 family."""
+    label_pt = plot_settings.font_sizes["small"]
+    with _manuscript_style():
+        fig = plt.figure(figsize=publication_figure_size(DOUBLE_COLUMN_MM, 20.0))
+        assignment = [
+            Patch(facecolor=ASSIGNMENT_BASIS_FILL, edgecolor="none", label=ASSIGNMENT_LEGEND_LABELS[0]),
+            Patch(facecolor=ASSIGNMENT_ALPHANOVO_FILL, edgecolor="none", label=ASSIGNMENT_LEGEND_LABELS[1]),
+        ]
+        fig.legend(
+            handles=assignment,
+            loc="upper left",
+            bbox_to_anchor=(0.0, 1.0),
+            frameon=False,
+            fontsize=label_pt,
+            ncol=2,
+            title="Augmented-search assignment",
+            title_fontsize=label_pt,
+        )
+        fig.legend(
+            handles=_tree_phylum_handles(root),
+            loc="lower left",
+            bbox_to_anchor=(0.0, 0.0),
+            frameon=False,
+            fontsize=label_pt,
+            ncol=3,
+            title="Phylum (run-level supported rows)",
+            title_fontsize=label_pt,
+        )
+    return fig
+
+
+def _figure5_legend(root: TaxonNode, out_stem: Path) -> None:
+    """Export one standalone Figure 5 legend artifact family."""
+    fig = _figure5_legend_figure(root)
+    paths = export_matplotlib_publication_figure(fig, out_stem)
+    plt.close(fig)
+    for path in paths.values():
+        logger.info(f"Wrote {path}")
 
 
 def _source_funnel(pm: pd.DataFrame) -> dict[str, int]:
-    """Count confident prediction hits per source category, plus the mapped subtotal.
-
-    The categories are a PARTITION, assigned by precedence rather than by the overlapping
-    boolean columns: a peptide can match a human protein and a cRAP entry at once, and counting
-    it twice would make the shares sum past the total.
-
-    Order: microbial, then cRAP, then human. Microbial first because it is the claim the figure
-    is about. cRAP before human is the proteomics convention: a contaminant database flags a
-    hit as contamination whatever organism the protein belongs to. Contaminant hits can also
-    match human proteins, so scoring human first would absorb them into the human slice.
-    The precedence preserves that label even when the contaminant share is small.
-
-    There is no virus slice. The reference is UHGP/GTDB plus the human proteome plus cRAP, so
-    the search has nothing viral to match and an empty slice would assert a negative it never
-    tested.
-    """
-    microbial = pm["microbial"]
-    contaminant = pm["contaminant"] & ~microbial
-    human = pm["human"] & ~microbial & ~contaminant
-    counts = {
-        "microbial": int(microbial.sum()),
-        "human": int(human.sum()),
-        "contaminant": int(contaminant.sum()),
-    }
-    counts["unmatched"] = len(pm) - sum(counts.values())
-    return {"rows": len(pm), "mapped": len(pm) - counts["unmatched"], **counts}
+    """Count run-level supported rows in the shared source-attribution partition."""
+    attribution = source_attribution(pm)
+    counts = {category: int(attribution.eq(category).sum()) for category, _ in SOURCE_BREAKDOWN}
+    counts["unmatched"] += int(attribution.eq("unsearchable").sum())
+    mapped = sum(counts[category] for category in ("microbial", "human", "contaminant", "shared"))
+    assert sum(counts.values()) == len(pm), "source attribution must partition every supported row"
+    return {"rows": len(pm), "mapped": mapped, **counts}
 
 
 def _share(count: int, total: int) -> str:
     """Format a share so a slice under 1% still reports a number rather than "0%".
 
-    cRAP is 0.02% of confirmed hits. Rounded to whole percent that prints as 0%, which reads as
-    "none" when the honest statement is "716, which is almost none".
+    A tiny cRAP slice needs fractional-percent precision; rounding it to 0% would imply no
+    supported rows.
 
     Example
     -------
@@ -1308,9 +1207,9 @@ def _tree_source_funnel_text(  # noqa: PLR0913
     fig.text(
         anchor[0],
         anchor[1],
-        f"{_fmt(funnel['rows'])} PSMs\n"
+        f"{_fmt(funnel['rows'])} supported rows\n"
         f"{_fmt(funnel['mapped'])} mapped ({mapped_share:.0f}%)\n"
-        f"{_fmt(funnel['microbial'])} microbial ({microbial_share:.0f}%)",
+        f"{_fmt(funnel['microbial'])} microbial-only ({microbial_share:.0f}%)",
         ha=ha,
         va=va,
         multialignment=ha,
@@ -1338,21 +1237,9 @@ EXPERIMENT_GROUPS = [
     ("OnePiece", "One-piece dilution"),
     ("_DC_", "DC series"),
 ]
-# Arms dropped everywhere: every figure, the run counts, and the taxonomy inputs.
-#
-# The differential-centrifugation series is a fractionation experiment, not a stool sample in
-# its own right.
-#
-# The one-piece "finest cut" series subsamples a single stool specimen rather than taking
-# independent stool samples, so it measures within-specimen heterogeneity while the four
-# retained arms form a hierarchy of between-sample variance. Measured on the 2026-07-03
-# predictions its within-arm Jaccard is statistically indistinguishable from intra-individual
-# (measured on run means; two-sided Mann-Whitney), so pooling it into that arm
-# would silently merge two different variance sources, and reporting it beside them invites the
-# reader to compare a within-specimen spread against between-specimen ones. It is also a
-# different instrument and batch (Qx7, January) from intra-individual (QX4, May).
-#
-# EXPERIMENT_GROUPS order is the figure arm order (inter-individual last).
+# The differential-centrifugation series is a fractionation experiment, not a stool sample.
+# The one-piece series subsamples one stool specimen and uses a different instrument and
+# batch, so neither belongs in the four-arm replicate layout.
 EXCLUDED_ARMS = {"DC series", "One-piece dilution"}
 SIMILARITY_GROUPS = [group for group in EXPERIMENT_GROUPS if group[1] not in EXCLUDED_ARMS]
 
@@ -1374,52 +1261,32 @@ def _drop_excluded_arms(pm: pd.DataFrame) -> pd.DataFrame:
     return pm.loc[keep].copy()
 
 
-def _confirmed_pairs(search_root: Path) -> set[tuple[str, str]]:
-    """Load the ``(sample, peptide)`` pairs the per-run ``preds`` searches confirmed.
+def _restrict_to_run_level_supported(pm: pd.DataFrame, output_root: Path) -> pd.DataFrame:
+    """Retain all rows whose normalized peptide has accepted support in the same run."""
+    searches = validated_run_searches(output_root, PREDS_SEARCH_ARM)
+    analysed = set(pm["sample"].astype(str).unique())
+    missing = sorted(analysed - set(searches))
+    if missing:
+        raise ValueError(f"run-level peptide support is missing analysed runs: {missing}")
 
-    The sample comes from each PSM's own spectrum file rather than from the directory it was
-    found in, so a mis-filed manifest cannot silently credit one run's spectra to another.
-    """
-    tables = sorted(search_root.glob("*/stool/psm.tsv"))
-    assert tables, f"no per-run preds psm.tsv under {search_root}; run dda_verification per-run first"
     pairs: set[tuple[str, str]] = set()
-    for table in tables:
-        for chunk in pd.read_csv(table, sep="\t", usecols=PREDS_PSM_COLUMNS, chunksize=500_000, dtype=str):
-            hits = chunk[chunk["Protein"].fillna("").str.startswith(PREDS_PREDICTION_TAG)]
-            samples = (
-                hits["Spectrum File"]
-                .str.replace(r"^interact-", "", regex=True)
-                .str.replace(r"\.pep\.xml$", "", regex=True)
-            )
-            pairs.update(zip(samples, hits["Peptide"], strict=True))
-    logger.info(f"{len(tables)} per-run searches confirmed {len(pairs):,} (sample, peptide) pairs")
-    return pairs
-
-
-def _restrict_to_confirmed(pm: pd.DataFrame, search_root: Path) -> pd.DataFrame:
-    """Keep only prediction rows whose peptide the run's own search confirmed.
-
-    Peptides shorter than the prediction table's floor are absent here by construction: the
-    search space was built with a score threshold but no length floor, so it contains short
-    peptides this frame never carried. The join is therefore one-directional -- it can only
-    remove rows, never introduce them.
-
-    Every analysed run must have been searched. A run whose search is missing contributes no
-    confirmed pair, so it does not fail here: it silently loses every row and leaves the
-    figures describing a smaller cohort than their run count claims.
-    """
-    pairs = _confirmed_pairs(search_root)
-    analysed = set(pm["sample"].unique())
-    searched = {sample for sample, _ in pairs}
-    unsearched = sorted(analysed - searched)
-    assert not unsearched, f"{len(unsearched)} analysed runs have no confirmed PSM under {search_root}: {unsearched}"
-    keep = pd.Series(list(zip(pm["sample"], pm["norm"], strict=True)), index=pm.index).isin(pairs)
+    for run, search in searches.items():
+        for chunk in pd.read_csv(
+            search.psm_path,
+            sep="\t",
+            usecols=PSM_COLUMNS,
+            chunksize=500_000,
+            dtype=str,
+        ):
+            accepted = chunk.loc[chunk["Protein"].fillna("").str.startswith(PREDICTION_TAG), "Peptide"]
+            pairs.update((run, normalize_peptide_sequence(peptide)) for peptide in accepted.dropna())
+    keep = pd.MultiIndex.from_arrays([pm["sample"].astype(str), pm["norm"]]).isin(pairs)
     kept = pm.loc[keep]
-    assert not kept.empty, f"no prediction row survived confirmation against {search_root}"
+    if kept.empty:
+        raise ValueError("no prediction row has run-level peptide support")
     logger.info(
-        f"search confirmation kept {len(kept):,} of {len(pm):,} prediction rows "
-        f"({len(kept) / len(pm):.1%}) and {kept['norm'].nunique():,} of {pm['norm'].nunique():,} peptides "
-        f"({kept['norm'].nunique() / pm['norm'].nunique():.1%}) over {len(searched & analysed)} searched runs"
+        f"run-level peptide support retained {len(kept):,} of {len(pm):,} prediction rows "
+        f"({len(kept) / len(pm):.1%}); every same normalized-peptide row in its run is retained"
     )
     return kept.copy()
 
@@ -1432,106 +1299,8 @@ def _set_jaccard(left: set[str], right: set[str]) -> float:
     return len(left & right) / len(union)
 
 
-def _run_mean_jaccards(group_similarity: pd.DataFrame) -> np.ndarray:
-    """Return each run's mean pairwise Jaccard to the other runs in its arm.
-
-    Parameters
-    ----------
-    group_similarity : pd.DataFrame
-        Within-arm pairwise Jaccard rows with ``sample_a``, ``sample_b`` and ``jaccard``
-        columns.
-
-    Returns
-    -------
-    np.ndarray
-        One mean pairwise Jaccard per run, ordered by sorted run name.
-
-    Example
-    -------
-    >>> import pandas as pd
-    >>> from experiments.metaproteomics_explorations.figures import _run_mean_jaccards
-    >>> similarity = pd.DataFrame(
-    ...     {"sample_a": ["A", "A", "B"], "sample_b": ["B", "C", "C"], "jaccard": [0.2, 0.4, 0.6]}
-    ... )
-    >>> _run_mean_jaccards(similarity)
-    array([0.3, 0.4, 0.5])
-    """
-    samples = sorted(set(group_similarity["sample_a"]) | set(group_similarity["sample_b"]))
-    matrix = pd.DataFrame(np.nan, index=samples, columns=samples)
-    for row in group_similarity.itertuples(index=False):
-        matrix.loc[row.sample_a, row.sample_b] = row.jaccard
-        matrix.loc[row.sample_b, row.sample_a] = row.jaccard
-    return matrix.mean(axis=1).to_numpy()
-
-
-def _holm_adjust(p_values: np.ndarray) -> np.ndarray:
-    """Return Holm-adjusted p-values in their original order."""
-    order = np.argsort(p_values)
-    adjusted = np.empty_like(p_values, dtype=float)
-    running = 0.0
-    for rank, index in enumerate(order):
-        running = max(running, (len(p_values) - rank) * p_values[index])
-        adjusted[index] = min(1.0, running)
-    return adjusted
-
-
-def _source_similarity_statistics(similarity: pd.DataFrame) -> pd.DataFrame:
-    """Test whether each arm is less self-similar than the technical replicates.
-
-    The run-level unit is each run's mean pairwise Jaccard to the other runs in its arm.
-    Every comparison arm is contrasted with the technical-replicate arm using a one-sided
-    Mann-Whitney U test (the arm is less self-similar), and the raw p-values are
-    Holm-adjusted across arms. The test is deterministic, so no random seed is needed.
-
-    Parameters
-    ----------
-    similarity : pd.DataFrame
-        Within-arm pairwise Jaccard rows with a ``group`` label and ``sample_a``,
-        ``sample_b`` and ``jaccard`` columns.
-
-    Returns
-    -------
-    pd.DataFrame
-        One row per comparison arm with the run counts, mean Jaccards, U-statistic, and
-        raw and Holm-adjusted one-sided p-values.
-    """
-    technical_group = "Technical replicates"
-    comparison_groups = [label for _, label in SIMILARITY_GROUPS if label != technical_group]
-    required_groups = [technical_group, *comparison_groups]
-    missing = [group for group in required_groups if group not in set(similarity["group"])]
-    if missing:
-        raise ValueError(f"similarity table is missing required group(s): {', '.join(missing)}")
-
-    technical_values = _run_mean_jaccards(similarity.loc[similarity["group"] == technical_group])
-    technical_mean = float(technical_values.mean())
-    rows: list[dict[str, object]] = []
-    for group in comparison_groups:
-        group_values = _run_mean_jaccards(similarity.loc[similarity["group"] == group])
-        group_mean = float(group_values.mean())
-        test = mannwhitneyu(group_values, technical_values, alternative="less")
-        rows.append(
-            {
-                "contrast": f"{group} vs technical",
-                "group": group,
-                "technical_group": technical_group,
-                "alternative": "group < technical",
-                "n_group": len(group_values),
-                "n_technical": len(technical_values),
-                "mean_jaccard_group": group_mean,
-                "mean_jaccard_technical": technical_mean,
-                "difference": group_mean - technical_mean,
-                "u_statistic": float(test.statistic),
-                "p_raw": float(test.pvalue),
-            }
-        )
-
-    result = pd.DataFrame(rows)
-    result["p_holm"] = _holm_adjust(result["p_raw"].to_numpy())
-    return result
-
-
 def _source_similarity_rows(pm: pd.DataFrame) -> pd.DataFrame:
-    """Calculate within-arm Jaccard similarity of search-confirmed peptide sets."""
+    """Calculate descriptive within-arm Jaccards of run-level supported peptide sets."""
     all_peptides = pm.groupby("sample")["norm"].agg(set)
 
     rows: list[dict[str, object]] = []
@@ -1543,17 +1312,15 @@ def _source_similarity_rows(pm: pd.DataFrame) -> pd.DataFrame:
                     "group": group,
                     "sample_a": sample_a,
                     "sample_b": sample_b,
-                    "metric": "All search-confirmed peptides",
+                    "metric": "Run-level supported peptides",
                     "jaccard": _set_jaccard(all_peptides[sample_a], all_peptides[sample_b]),
                 }
             )
     return pd.DataFrame(rows)
 
 
-# One short tick per arm, because the violin now shares its row with the search-yield panel
-# and owns a fraction of its axes width: at the drawn tick pitch the wrapped full names
-# collide. The schematic spells the same arms out in the same order, so the ticks only have
-# to index into it.
+# One short tick per arm because the violin shares its row with the assignment panel and
+# full wrapped names collide at this width.
 SIMILARITY_TICK_LABELS = {
     "Technical replicates": "Tech.",
     "Workflow replicates": "Wflow.",
@@ -1566,24 +1333,6 @@ SIMILARITY_TICK_LABELS = {
 # cropped baseline overstates the gap between the arms, which is the one comparison this
 # panel exists for.
 SIMILARITY_Y_MAX = 0.55
-SIMILARITY_STAR_LEVELS = ((0.001, "***"), (0.01, "**"), (0.05, "*"))
-# Axes fraction for the star row: above the highest whisker, below the axes top.
-SIMILARITY_STAR_Y = 0.93
-
-
-def _significance_stars(p_value: float) -> str:
-    """Return the conventional star code for a Holm-adjusted p-value.
-
-    Example
-    -------
-    >>> from experiments.metaproteomics_explorations.figures import _significance_stars
-    >>> _significance_stars(2e-6), _significance_stars(0.03), _significance_stars(0.4)
-    ('***', '*', 'ns')
-    """
-    for threshold, stars in SIMILARITY_STAR_LEVELS:
-        if p_value < threshold:
-            return stars
-    return "ns"
 
 
 def _arm_tick_label(group: str) -> str:
@@ -1613,14 +1362,10 @@ def _wrap_group_label(group: str) -> str:
     return "\n".join(textwrap.wrap(group, width=SIMILARITY_LABEL_WRAP))
 
 
-def _draw_source_similarity(
-    ax: mpl.axes.Axes,
-    similarity: pd.DataFrame,
-    statistics: pd.DataFrame,
-) -> None:
-    """Draw the within-arm confident-peptide Jaccard violins into ``ax``."""
+def _draw_source_similarity(ax: mpl.axes.Axes, similarity: pd.DataFrame) -> None:
+    """Draw the descriptive within-arm Jaccard distributions into ``ax``."""
     group_order = [label for _, label in SIMILARITY_GROUPS]
-    data = similarity.loc[similarity["metric"] == "All search-confirmed peptides"]
+    data = similarity.loc[similarity["metric"] == "Run-level supported peptides"]
     sns.violinplot(
         data=data,
         x="group",
@@ -1673,28 +1418,6 @@ def _draw_source_similarity(
     ax.yaxis.set_major_formatter(mticker.StrMethodFormatter("{x:.1f}"))
     label_axes(ax, xlabel="", ylabel="Jaccard similarity")
     ax.set_xticks(ax.get_xticks(), [_arm_tick_label(group) for group in group_order])
-    stars_by_group = {row["group"]: _significance_stars(float(row["p_holm"])) for _, row in statistics.iterrows()}
-    for index, group in enumerate(group_order):
-        if group not in stars_by_group:
-            continue
-        ax.text(
-            index,
-            SIMILARITY_STAR_Y,
-            stars_by_group[group],
-            transform=ax.get_xaxis_transform(),
-            ha="center",
-            va="center",
-            fontsize=plot_settings.axes["tick_size"],
-        )
-    ax.text(
-        1,
-        1.015,
-        "vs Tech.: * <.05  ** <.01  *** <.001",
-        transform=ax.transAxes,
-        ha="right",
-        va="bottom",
-        fontsize=plot_settings.font_sizes["small"],
-    )
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.tick_params(length=2.5, pad=2)
@@ -1708,184 +1431,100 @@ def _draw_source_similarity(
     ax.set_axisbelow(True)
 
 
-# Search-yield panel (b): what appending AlphaNovo predictions adds to the conventional
-# human+cRAP search. Encoding ported from the benchmarking figure's search-hits panel: the
-# before arm is one flat bar, the after arm stacks the AlphaNovo increment ON TOP of the
-# basis hits, so the increment is readable as a bar segment rather than as a difference the
-# reader has to compute. PSMs and peptide classes differ by an order of magnitude, so the
-# class bars are rescaled into the PSM axis and carry their own printed totals instead of a
-# second axis; a shared scale would flatten one group into unreadability.
-#
-# The AlphaNovo segment takes the model's registry colour so it means AlphaNovo here and in
-# every benchmark figure; the basis segment is a dark grey no other panel uses for a named
-# category -- grey in this figure means "not the thing being measured".
-YIELD_ALPHANOVO_FILL = to_hex(BASELINE_COLORS["AlphaNovo"])
-YIELD_BASIS_FILL = to_hex(BaseColors.get("grey", lighten=-0.9))
-YIELD_BAR_WIDTH = 0.52
-YIELD_PSM_X = (0.0, 1.0)
-YIELD_CLASS_X = (2.05, 3.05)
-YIELD_XLIM = (-0.45, 3.5)
-# Tallest total sits at this share of the axes, leaving headroom for its own label.
-YIELD_HEADROOM = 0.78
-# Axes-fraction y of the group captions, one line under the tick labels.
-YIELD_GROUP_CAPTION_Y = -0.115
-YIELD_TICKS = ("No AN", "With AN")
-YIELD_GROUP_CAPTIONS = ("PSMs", "Peptide classes")
-YIELD_LEGEND_LABELS = ("human+cRAP", "AlphaNovo")
+# Augmented-search assignment panel: one accepted PSM row contributes once, according to
+# whether FragPipe assigned it to an appended AlphaNovo entry or the original host/cRAP basis.
+ASSIGNMENT_ALPHANOVO_FILL = to_hex(BASELINE_COLORS["AlphaNovo"])
+ASSIGNMENT_BASIS_FILL = to_hex(BaseColors.get("grey", lighten=-0.9))
+ASSIGNMENT_BAR_WIDTH = 0.56
+ASSIGNMENT_HEADROOM = 0.82
+ASSIGNMENT_LEGEND_LABELS = ("Original human+cRAP basis", "Appended AlphaNovo entry")
 
 
 @dataclass(frozen=True)
-class SearchYield:
-    """Pooled per-run search yield of the additions comparison.
+class SearchAssignments:
+    """Accepted augmented-search assignments partitioned by assigned protein source."""
 
-    ``standard`` is the basis-only search (human.faa + contaminant.faa, no de novo peptide in
-    the database); ``augmented`` is the same basis with each run's own predictions appended.
-    ``*_psms`` are non-decoy PSM rows summed over runs. ``*_classes`` are mass-equivalence
-    classes of the distinct confirmed peptides pooled over runs, so an AlphaNovo peptide the
-    basis already explains at the same nominal mass is never counted as an addition;
-    ``augmented_prediction_classes`` is the prediction-only set difference against the
-    augmented basis classes.
-    """
+    basis: int
+    appended: int
 
-    standard_psms: int
-    augmented_basis_psms: int
-    augmented_prediction_psms: int
-    standard_classes: int
-    augmented_basis_classes: int
-    augmented_prediction_classes: int
+    @property
+    def total(self) -> int:
+        return self.basis + self.appended
 
 
-def _arm_psm_provenance(search_root: Path, analysed: set[str]) -> tuple[pd.DataFrame, set[str], set[str]]:
-    """Stream one search arm's per-run PSM tables into provenance counts and peptide sets.
+def _spectrum_identifier_column(psm_path: Path) -> str | None:
+    """Choose the first stable spectrum identifier FragPipe published, if one exists."""
+    columns = set(pd.read_csv(psm_path, sep="\t", nrows=0).columns)
+    return next((column for column in SPECTRUM_IDENTIFIER_COLUMNS if column in columns), None)
 
-    The sample comes from each PSM's own spectrum file rather than from the directory it was
-    found in, the same guard the confirmation filter uses. The searched runs must equal the
-    analysed runs exactly: a missing run would silently shrink the comparison's cohort, and an
-    extra one means a stale search directory is leaking into the figure.
-    """
-    tables = sorted(search_root.glob("*/stool/psm.tsv"))
-    assert tables, f"no per-run psm.tsv under {search_root}; run dda_verification per-run first"
-    counts: dict[str, dict[str, int]] = {}
-    basis_peptides: set[str] = set()
-    prediction_peptides: set[str] = set()
-    for table in tables:
-        for chunk in pd.read_csv(table, sep="\t", usecols=PREDS_PSM_COLUMNS, chunksize=500_000, dtype=str):
-            protein = chunk["Protein"].fillna("")
-            is_decoy = protein.str.startswith("rev_")
-            is_prediction = protein.str.startswith(PREDS_PREDICTION_TAG)
-            samples = (
-                chunk["Spectrum File"]
-                .str.replace(r"^interact-", "", regex=True)
-                .str.replace(r"\.pep\.xml$", "", regex=True)
-            )
-            frame = pd.DataFrame({"sample": samples, "decoy": is_decoy, "prediction": is_prediction})
-            for sample, group in frame.groupby("sample"):
-                row = counts.setdefault(str(sample), {"basis_psms": 0, "prediction_psms": 0, "decoy_psms": 0})
-                row["decoy_psms"] += int(group["decoy"].sum())
-                row["prediction_psms"] += int((group["prediction"] & ~group["decoy"]).sum())
-                row["basis_psms"] += int((~group["prediction"] & ~group["decoy"]).sum())
-            kept = chunk.loc[~is_decoy]
-            peptides = kept["Peptide"].dropna().map(normalize_peptide_sequence)
-            prediction_peptides.update(peptides[is_prediction.loc[kept.index]])
-            basis_peptides.update(peptides[~is_prediction.loc[kept.index]])
-    searched = set(counts)
-    assert searched == analysed, (
-        f"{search_root} searches disagree with the analysed cohort: "
-        f"missing {sorted(analysed - searched)}, extra {sorted(searched - analysed)}"
+
+def _run_assignment_counts(run: str, psm_path: Path) -> dict[str, object]:
+    """Count one run's accepted assignments and reject repeated stable spectrum keys."""
+    identifier = _spectrum_identifier_column(psm_path)
+    if identifier is None:
+        logger.warning(f"{psm_path}: no stable spectrum identifier column; duplicate assignment detection unavailable")
+    usecols = [*PSM_COLUMNS, *([identifier] if identifier is not None else [])]
+    basis = appended = decoy = 0
+    seen: set[tuple[str, str]] = set()
+    for chunk in pd.read_csv(psm_path, sep="\t", usecols=usecols, chunksize=500_000, dtype=str):
+        protein = chunk["Protein"]
+        if protein.isna().any():
+            raise ValueError(f"{psm_path}: accepted assignment has no assigned protein")
+        is_decoy = protein.str.startswith(DECOY_PREFIX)
+        accepted = chunk.loc[~is_decoy]
+        is_appended = accepted["Protein"].str.startswith(PREDICTION_TAG)
+        basis += int((~is_appended).sum())
+        appended += int(is_appended.sum())
+        decoy += int(is_decoy.sum())
+        if identifier is not None:
+            if accepted[identifier].isna().any() or accepted[identifier].eq("").any():
+                raise ValueError(f"{psm_path}: stable spectrum identifier {identifier!r} is missing")
+            keys = list(zip(accepted["Spectrum File"], accepted[identifier], strict=True))
+            run_keys = {(str(spectrum_file), str(spectrum_id)) for spectrum_file, spectrum_id in keys}
+            if len(run_keys) != len(keys) or seen.intersection(run_keys):
+                raise ValueError(
+                    f"{psm_path}: duplicate accepted assignment for stable spectrum identifier {identifier!r}"
+                )
+            seen.update(run_keys)
+    return {
+        "sample": run,
+        "basis_assignments": basis,
+        "appended_assignments": appended,
+        "accepted_augmented_search_assignments": basis + appended,
+        "decoy_rows_excluded": decoy,
+        "spectrum_identifier": identifier or "unavailable",
+    }
+
+
+def _augmented_search_assignments(
+    output_root: Path,
+    analysed: set[str],
+) -> tuple[SearchAssignments, pd.DataFrame]:
+    """Count the provenance-bound augmented arm without requiring a standard-search arm."""
+    searches = validated_run_searches(output_root, HUMAN_SEARCH_ARM)
+    searched = set(searches)
+    if searched != analysed:
+        raise ValueError(
+            f"augmented-search cohort differs from analysed runs: "
+            f"missing={sorted(analysed - searched)}, extra={sorted(searched - analysed)}"
+        )
+    rows = [_run_assignment_counts(run, search.psm_path) for run, search in searches.items()]
+    per_run = pd.DataFrame(rows).sort_values("sample").reset_index(drop=True)
+    pooled = SearchAssignments(
+        basis=int(per_run["basis_assignments"].sum()),
+        appended=int(per_run["appended_assignments"].sum()),
     )
-    table_out = pd.DataFrame.from_dict(counts, orient="index").rename_axis("sample").reset_index()
-    return table_out.sort_values("sample").reset_index(drop=True), basis_peptides, prediction_peptides
-
-
-def _mass_equivalence_class_ids(sequences: set[str]) -> dict[str, int]:
-    """Union-find the peptides into mass-equivalence classes over single swaps.
-
-    Two peptides land in one class when one is a single mass-equivalent substitution of the
-    other (N <-> GG and kin, I/L already normalized away), transitively. Counting classes
-    instead of strings keeps an isobaric re-spelling of a basis peptide from being sold as an
-    AlphaNovo addition.
-    """
-    normalized = sorted(sequences)
-    assert normalized, "cannot class an empty peptide set"
-    index_of = {sequence: index for index, sequence in enumerate(normalized)}
-    parents = list(range(len(normalized)))
-    sizes = [1] * len(normalized)
-
-    def root(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
-
-    table = build_swap_table()
-    for index, sequence in enumerate(normalized):
-        for variant in generate_variants(sequence, table):
-            other = index_of.get(variant)
-            if other is None or other <= index:
-                continue
-            left, right = root(index), root(other)
-            if left == right:
-                continue
-            if sizes[left] < sizes[right]:
-                left, right = right, left
-            parents[right] = left
-            sizes[left] += sizes[right]
-    return {sequence: root(index) for sequence, index in index_of.items()}
-
-
-def _search_yield(output_root: Path, analysed: set[str]) -> tuple[SearchYield, pd.DataFrame]:
-    """Load both additions arms and pool them into the yield panel's six counts.
-
-    Returns the pooled counts and the per-run PSM provenance table behind them, one row per
-    run with both arms' splits, which is what the summary CSV records.
-    """
-    standard, standard_basis, standard_predictions = _arm_psm_provenance(
-        output_root.joinpath(*HUMAN_STANDARD_SEARCH_DIR), analysed
-    )
-    assert int(standard["prediction_psms"].sum()) == 0, (
-        "the basis-only search space holds no prediction, so a prediction PSM there is a wiring bug"
-    )
-    assert not standard_predictions
-    augmented, augmented_basis, augmented_predictions = _arm_psm_provenance(
-        output_root.joinpath(*HUMAN_SEARCH_DIR), analysed
-    )
-    assert augmented_predictions, "the augmented search confirmed no prediction at all"
-
-    classes = _mass_equivalence_class_ids(standard_basis | augmented_basis | augmented_predictions)
-    standard_classes = {classes[peptide] for peptide in standard_basis}
-    basis_classes = {classes[peptide] for peptide in augmented_basis}
-    prediction_classes = {classes[peptide] for peptide in augmented_predictions}
-    prediction_only = prediction_classes - basis_classes
-    assert len(basis_classes) + len(prediction_only) == len(basis_classes | prediction_classes), (
-        "augmented class provenance does not reconcile"
-    )
-
-    per_run = standard.merge(augmented, on="sample", suffixes=("_standard", "_augmented"), validate="1:1")
-    pooled = SearchYield(
-        standard_psms=int(standard["basis_psms"].sum()),
-        augmented_basis_psms=int(augmented["basis_psms"].sum()),
-        augmented_prediction_psms=int(augmented["prediction_psms"].sum()),
-        standard_classes=len(standard_classes),
-        augmented_basis_classes=len(basis_classes),
-        augmented_prediction_classes=len(prediction_only),
-    )
+    if pooled.total == 0:
+        raise ValueError("augmented search contains no accepted assignments")
     logger.info(
-        f"search yield over {len(analysed)} runs: PSMs {pooled.standard_psms:,} -> "
-        f"{pooled.augmented_basis_psms:,}+{pooled.augmented_prediction_psms:,}, classes "
-        f"{pooled.standard_classes:,} -> {pooled.augmented_basis_classes:,}+{pooled.augmented_prediction_classes:,}"
+        f"accepted augmented-search assignments over {len(analysed)} runs: "
+        f"basis={pooled.basis:,}, appended={pooled.appended:,}, total={pooled.total:,}"
     )
     return pooled, per_run
 
 
 def _compact_count(value: float, _position: float | None = None) -> str:
-    """Format a count for a tick or bar label: 27519 -> '27.5k', 2500000 -> '2.5M'.
-
-    Example
-    -------
-    >>> from experiments.metaproteomics_explorations.figures import _compact_count
-    >>> _compact_count(27519), _compact_count(2500000), _compact_count(950)
-    ('27.5k', '2.5M', '950')
-    """
+    """Format a count for compact axes and labels."""
     if value >= 1e6:
         return f"{value / 1e6:.3g}M"
     if value >= 1e3:
@@ -1893,103 +1532,44 @@ def _compact_count(value: float, _position: float | None = None) -> str:
     return f"{value:g}"
 
 
-def _draw_yield_bar(  # noqa: PLR0913
-    ax: mpl.axes.Axes,
-    x: float,
-    basis: float,
-    increment: float,
-    scale: float,
-    total: int,
-) -> None:
-    """One yield bar: the basis segment, the AlphaNovo increment on top, and its total."""
-    assert basis > 0, "a search arm with no basis hit at all is a broken input, not a zero bar"
-    assert increment >= 0
-    ax.bar(x, basis * scale, width=YIELD_BAR_WIDTH, color=YIELD_BASIS_FILL, zorder=2)
-    if increment:
-        ax.bar(
-            x,
-            increment * scale,
-            bottom=basis * scale,
-            width=YIELD_BAR_WIDTH,
-            color=YIELD_ALPHANOVO_FILL,
-            zorder=2,
+def _draw_search_assignments(ax: mpl.axes.Axes, assignments: SearchAssignments) -> None:
+    """Draw one augmented-search denominator partitioned by assigned protein source."""
+    ax.bar(0, assignments.basis, width=ASSIGNMENT_BAR_WIDTH, color=ASSIGNMENT_BASIS_FILL, zorder=2)
+    ax.bar(
+        0,
+        assignments.appended,
+        bottom=assignments.basis,
+        width=ASSIGNMENT_BAR_WIDTH,
+        color=ASSIGNMENT_ALPHANOVO_FILL,
+        zorder=2,
+    )
+    if assignments.basis:
+        ax.text(0, assignments.basis / 2, _compact_count(assignments.basis), ha="center", va="center")
+    if assignments.appended:
+        ax.text(
+            0,
+            assignments.basis + assignments.appended / 2,
+            _compact_count(assignments.appended),
+            ha="center",
+            va="center",
         )
     ax.text(
-        x,
-        (basis + increment) * scale,
-        _compact_count(total),
+        0,
+        assignments.total,
+        _compact_count(assignments.total),
         ha="center",
         va="bottom",
         fontsize=plot_settings.font_sizes["small"],
     )
-
-
-def _draw_search_yield(ax: mpl.axes.Axes, yield_counts: SearchYield) -> None:
-    """Draw the additions comparison: basis-only vs prediction-augmented, PSMs and classes."""
-    psm_totals = (
-        yield_counts.standard_psms,
-        yield_counts.augmented_basis_psms + yield_counts.augmented_prediction_psms,
-    )
-    class_totals = (
-        yield_counts.standard_classes,
-        yield_counts.augmented_basis_classes + yield_counts.augmented_prediction_classes,
-    )
-    psm_limit = max(psm_totals) / YIELD_HEADROOM
-    class_scale = psm_limit * YIELD_HEADROOM / max(class_totals)
-    _draw_yield_bar(ax, YIELD_PSM_X[0], yield_counts.standard_psms, 0, 1.0, psm_totals[0])
-    _draw_yield_bar(
-        ax,
-        YIELD_PSM_X[1],
-        yield_counts.augmented_basis_psms,
-        yield_counts.augmented_prediction_psms,
-        1.0,
-        psm_totals[1],
-    )
-    _draw_yield_bar(ax, YIELD_CLASS_X[0], yield_counts.standard_classes, 0, class_scale, class_totals[0])
-    _draw_yield_bar(
-        ax,
-        YIELD_CLASS_X[1],
-        yield_counts.augmented_basis_classes,
-        yield_counts.augmented_prediction_classes,
-        class_scale,
-        class_totals[1],
-    )
-    ax.set_xlim(*YIELD_XLIM)
-    ax.set_ylim(0, psm_limit)
-    ax.set_xticks([*YIELD_PSM_X, *YIELD_CLASS_X], YIELD_TICKS * 2)
+    ax.set_xlim(-0.65, 0.65)
+    ax.set_ylim(0, assignments.total / ASSIGNMENT_HEADROOM)
+    ax.set_xticks([0], ["Accepted augmented-search\nassignments"])
     ax.yaxis.set_major_locator(mticker.MaxNLocator(nbins=3, integer=True))
     ax.yaxis.set_major_formatter(mticker.FuncFormatter(_compact_count))
-    label_axes(ax, xlabel="", ylabel="PSMs")
-    for caption, pair in zip(YIELD_GROUP_CAPTIONS, (YIELD_PSM_X, YIELD_CLASS_X), strict=True):
-        ax.text(
-            sum(pair) / 2.0,
-            YIELD_GROUP_CAPTION_Y,
-            caption,
-            transform=ax.get_xaxis_transform(),
-            ha="center",
-            va="top",
-            fontsize=plot_settings.font_sizes["small"],
-        )
-    ax.legend(
-        handles=[
-            Patch(facecolor=YIELD_BASIS_FILL, label=YIELD_LEGEND_LABELS[0]),
-            Patch(facecolor=YIELD_ALPHANOVO_FILL, label=YIELD_LEGEND_LABELS[1]),
-        ],
-        loc="lower left",
-        bbox_to_anchor=(0.0, 1.005),
-        ncols=2,
-        frameon=False,
-        borderpad=0,
-        borderaxespad=0,
-        handlelength=1.0,
-        handletextpad=0.4,
-        columnspacing=0.8,
-        fontsize=plot_settings.font_sizes["small"],
-    )
+    label_axes(ax, xlabel="", ylabel="Accepted assignments")
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.tick_params(length=2.5, pad=2)
-    ax.grid(axis="x", visible=False)
     ax.grid(
         axis="y",
         color=BaseColors.get("grey", lighten=0.2),
@@ -2643,10 +2223,12 @@ def _row_c_boxes(specificity: pd.DataFrame, provenance: pd.DataFrame) -> dict[st
     ladder's width is its own text and bars, so there is no ring left to match. The ladder is
     still placed after the donut rather than pinned, so the two cannot run into each other.
     """
-    provenance_mm = OVERVIEW_PROVENANCE_MM
+    limit = _row_c_limit()
+    available_mm = (limit - OVERVIEW_PROVENANCE_X) * DOUBLE_COLUMN_MM
+    provenance_mm = min(OVERVIEW_PROVENANCE_MM, available_mm - OVERVIEW_ROW_C_GAP_MM - OVERVIEW_DEPTH_MM)
+    assert provenance_mm > 0, "row c has no room for the provenance panel"
     left = OVERVIEW_PROVENANCE_X + (provenance_mm + OVERVIEW_ROW_C_GAP_MM) / DOUBLE_COLUMN_MM
     right = left + OVERVIEW_DEPTH_MM / DOUBLE_COLUMN_MM
-    limit = _row_c_limit()
     assert right <= limit, (
         f"row c solves to {right:.3f} of the page, past the {limit:.3f} where the disc's rim "
         f"labels reach at this row's top; narrow the provenance donut or the ladder"
@@ -2732,12 +2314,8 @@ def _overview_column_boxes(
 ) -> dict[str, tuple[float, float, float, float]]:
     """Left-column axes rectangles for ``slots``, one per panel.
 
-    Two rows hold pairs. Row b's slot is shared by the yield panel and the violin, side by
-    side with identical bands, so the pair's axes start and end on the same lines. Row c holds
-    two rings and its height is whichever needs more, which is the provenance ring once its
-    key is paid for. Handing the depth donut the whole row would stretch its axes over space
-    its drawing cannot use and print a band of empty page inside it, so the donut gets exactly
-    its solved height, centred on the row it shares.
+    Row b holds the assignment and descriptive Jaccard panels side by side. Row c holds the
+    source ring and resolution ladder.
 
     Returns
     -------
@@ -2750,7 +2328,7 @@ def _overview_column_boxes(
     row_c = _row_c_boxes(specificity, provenance)
     boxes = {}
     for name, (bottom, height) in slots.items():
-        for panel in ("yield", "similarity") if name == "similarity" else (name,):
+        for panel in ("assignment", "similarity") if name == "similarity" else (name,):
             below, above = (band / OVERVIEW_HEIGHT_MM for band in OVERVIEW_LABEL_BAND_MM[panel])
             left, width = row_c[panel] if panel in row_c else OVERVIEW_COLUMN_X[panel]
             box_bottom, box_height = bottom + below, height - below - above
@@ -2761,67 +2339,26 @@ def _overview_column_boxes(
     return boxes
 
 
-def _panel_anchors(
-    slots: dict[str, tuple[float, float]], row_c: dict[str, tuple[float, float]]
-) -> list[tuple[str, float, float]]:
-    """``(key, x, top)`` for every lettered panel, in reading order.
-
-    Six panels in four rows: row b's pair and row c's pair each share a top, side by side, so
-    their letters sit on one line. The second panel of each pair takes its own left edge -- the
-    violin's letter sits at the split, in the margin its y-axis furniture leaves. Built once
-    and consumed by both the letter and the title pass, because a letter that steps
-    independently of its title is worse than either being wrong.
-    """
-    anchors = []
-    for name, (bottom, height) in slots.items():
-        top = bottom + height
-        if name == "similarity":
-            anchors.append(("yield", OVERVIEW_LETTER_X, top))
-            anchors.append(("similarity", OVERVIEW_ROW_B_SPLIT, top))
-            continue
-        if name == "specificity":
-            anchors.append(("provenance", row_c["provenance"][0], top))
-        anchors.append((name, row_c[name][0] if name in row_c else OVERVIEW_LETTER_X, top))
-    anchors.append(("tree", OVERVIEW_TREE_LETTER_X, 1.0))
-    return anchors
-
-
-def _panel_letters(
-    fig: mpl.figure.Figure, slots: dict[str, tuple[float, float]], row_c: dict[str, tuple[float, float]]
+def _panel_titles(
+    fig: mpl.figure.Figure,
+    slots: dict[str, tuple[float, float]],
+    row_c: dict[str, tuple[float, float]],
 ) -> None:
-    """Letter the composite's panels for the caption to reference.
-
-    A letter marks the top of its panel's slot rather than of its axes, so the column's letters
-    step down by the same rows the panels tile and never drift when a height is re-solved.
-    """
-    drop = OVERVIEW_LETTER_DROP_MM / OVERVIEW_HEIGHT_MM
-    for letter, (_, x, top) in zip("abcdef", _panel_anchors(slots, row_c), strict=True):
+    """Title every unlettered panel in the band its slot reserves."""
+    similarity_top = sum(slots["similarity"])
+    specificity_top = sum(slots["specificity"])
+    anchors = [
+        ("schematic", OVERVIEW_TITLE_X, sum(slots["schematic"])),
+        ("assignment", OVERVIEW_TITLE_X, similarity_top),
+        ("similarity", OVERVIEW_ROW_B_SPLIT, similarity_top),
+        ("provenance", row_c["provenance"][0], specificity_top),
+        ("specificity", row_c["specificity"][0], specificity_top),
+        ("tree", OVERVIEW_TREE_TITLE_X, 1.0),
+    ]
+    drop = OVERVIEW_TITLE_DROP_MM / OVERVIEW_HEIGHT_MM
+    for name, x, top in anchors:
         fig.text(
             x,
-            top - drop,
-            letter,
-            fontsize=OVERVIEW_PANEL_LETTER_PT,
-            fontweight="bold",
-            color=TREE_INK,
-            ha="left",
-            va="top",
-        )
-
-
-def _panel_titles(
-    fig: mpl.figure.Figure, slots: dict[str, tuple[float, float]], row_c: dict[str, tuple[float, float]]
-) -> None:
-    """Title every panel on one line, in the band its slot reserves for it.
-
-    A title starts a fixed indent right of its own letter. For the stacked rows that puts all
-    three on one line; for the two rings, which share a row, it puts each over the ring it
-    describes. Letting a title start at its panel's own left edge instead would step them in
-    and out by 14 mm, because the violin reserves a y-label margin and the donut does not.
-    """
-    drop = OVERVIEW_LETTER_DROP_MM / OVERVIEW_HEIGHT_MM
-    for name, x, top in _panel_anchors(slots, row_c):
-        fig.text(
-            x + OVERVIEW_TITLE_INDENT,
             top - drop,
             OVERVIEW_TITLES[name],
             fontsize=BODY_PT,
@@ -3007,23 +2544,13 @@ def _assert_slots_hold(
 
 def _taxonomy_overview_figure(  # noqa: PLR0913
     schematic_runs: dict[str, int],
-    search_yield: SearchYield,
+    assignments: SearchAssignments,
     similarity: pd.DataFrame,
-    statistics: pd.DataFrame,
     specificity: pd.DataFrame,
     micro: pd.DataFrame,
     funnel: dict[str, int],
 ) -> mpl.figure.Figure:
-    """Compose the design, search yield, reproducibility, LCA depth, and taxonomy tree.
-
-    The panels answer the same question at widening scope: what each arm actually varies, what
-    the predictions add over the conventional host search, whether repeat acquisitions of a
-    stool sample recover the same peptides, how deep the reference places those peptides, and
-    which clades they land in. Panel boxes are solved rather than laid out by a gridspec
-    because the tree is a circle inscribed in its box, so its usable size is set by the box
-    height and has to be traded against the left column directly; the left column then tiles
-    exactly the extent the tree ends up with.
-    """
+    """Compose assignment, descriptive replicate, source, resolution and taxonomy panels."""
     root = _build_taxonomy_tree(micro)
     provenance = _provenance_summary(funnel)
     slots = _overview_slots(specificity, provenance)
@@ -3034,8 +2561,8 @@ def _taxonomy_overview_figure(  # noqa: PLR0913
         fig = plt.figure(figsize=publication_figure_size(DOUBLE_COLUMN_MM, OVERVIEW_HEIGHT_MM))
         drawn = {name: fig.add_axes(box) for name, box in boxes.items()}
         _draw_design_schematic(drawn["schematic"], schematic_runs, label_pt)
-        _draw_search_yield(drawn["yield"], search_yield)
-        _draw_source_similarity(drawn["similarity"], similarity, statistics)
+        _draw_search_assignments(drawn["assignment"], assignments)
+        _draw_source_similarity(drawn["similarity"], similarity)
         _draw_resolution_ladder(drawn["specificity"], specificity, label_pt)
         # The provenance donut, centred on the ladder's line so the pair reads as one comparison.
         left, width = row_c["provenance"]
@@ -3050,30 +2577,26 @@ def _taxonomy_overview_figure(  # noqa: PLR0913
         )
         tree_ax = fig.add_axes(OVERVIEW_TREE_BOX, projection="polar")
         max_rows = _draw_taxonomy_tree(tree_ax, root, _resolution_shares(micro), len(micro), label_pt)
-        _tree_phylum_legend(fig, root, OVERVIEW_LEGEND_ANCHOR, label_pt, loc="lower right", ncol=OVERVIEW_LEGEND_NCOL)
         _tree_bar_key(fig, OVERVIEW_KEY_BOX, max_rows, label_pt)
         _tree_source_funnel_text(fig, funnel, OVERVIEW_FUNNEL_ANCHOR, label_pt, ha="left", va="top")
-        _panel_letters(fig, slots, row_c)
         _panel_titles(fig, slots, row_c)
-        # The yield panel shares row b's slot with the violin, so it is policed against it.
-        panel_slots = {**slots, "yield": slots["similarity"]}
+        panel_slots = {**slots, "assignment": slots["similarity"]}
         _assert_slots_hold(fig, drawn, panel_slots)
     return fig
 
 
-def _taxonomy_overview(pm: pd.DataFrame, search_yield: SearchYield, lca: pd.DataFrame, out_stem: Path) -> None:
-    """Export the composite reproducibility, resolution and taxonomy-tree figure.
-
-    ``out_stem`` carries the manuscript's figure number, so the artwork lands under the name
-    the submission references and needs no renaming between regeneration and submission. The
-    screen preview takes a distinct name because the publication PNG is the 600 dpi one.
-    """
+def _taxonomy_overview(
+    pm: pd.DataFrame,
+    assignments: SearchAssignments,
+    lca: pd.DataFrame,
+    out_stem: Path,
+) -> None:
+    """Export the unlettered composite with descriptive replicate distributions."""
     similarity = _source_similarity_rows(pm)
     fig = _taxonomy_overview_figure(
         _arm_run_counts(pm),
-        search_yield,
+        assignments,
         similarity,
-        _source_similarity_statistics(similarity),
         _taxonomy_specificity_summary(lca),
         _microbial_lineages(pm, lca),
         _source_funnel(pm),
@@ -3089,8 +2612,8 @@ def _taxonomy_overview(pm: pd.DataFrame, search_yield: SearchYield, lca: pd.Data
 def _species_by_sample_matrix(micro: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series, pd.Series, int]:
     """Distinct species-resolved peptides per (sample, species), capped and pooled.
 
-    A peptide is counted once per sample it was confirmed in, so the drawn rows plus the pooled
-    tail sum to that run's species-resolved peptide count exactly.
+    A peptide is counted once per sample with run-level support, so the drawn rows plus the
+    pooled tail sum to that run's species-resolved peptide count exactly.
 
     The tail is returned separately rather than as a last heatmap row. It sums 2,399 species,
     so it runs an order of magnitude above any single one and saturates every cell it occupies:
@@ -3206,7 +2729,7 @@ def _draw_species_heatmap(
     edge = 0
     for _, samples in columns[:-1]:
         edge += len(samples)
-        ax.axvline(edge - 0.5, color="white", linewidth=1.2)
+        ax.axvline(edge - 0.5, color="white", linewidth=plot_settings.linewidths["large"])
     for spine in ax.spines.values():
         spine.set_visible(False)
     return image
@@ -3263,7 +2786,7 @@ def _draw_species_phyla(
     phylum_of: pd.Series,
     colors: dict[str, str],
 ) -> None:
-    """Colour each species row by its phylum, using Figure 1's clade colours.
+    """Colour each species row by its phylum, using Figure 5's clade colours.
 
     A categorical track rather than tinted row labels: the cells already carry a sequential
     ramp, and a hue inside the plot area would have to be read against it. Phyla the tree does
@@ -3282,8 +2805,7 @@ def _draw_species_phyla(
 
 def _species_by_sample_figure(micro: pd.DataFrame, root: TaxonNode) -> tuple[mpl.figure.Figure, pd.DataFrame]:
     """Supplementary panel: species-resolved peptides per species per sample.
-
-    Figure 1 pools every run into one tree, which cannot show whether a clade is carried by
+    Figure 5 pools every run into one tree, which cannot show whether a clade is carried by
     every run or by one deep one. This is that check: rows are the species carrying most of
     the signal, columns are runs grouped by arm, and the marginal bar is each run's depth.
     """
@@ -3308,7 +2830,6 @@ def _species_by_sample_figure(micro: pd.DataFrame, root: TaxonNode) -> tuple[mpl
         bar.set_label("Distinct peptides in that run", fontsize=label_pt)
         bar.ax.tick_params(labelsize=label_pt, length=2, pad=1)
         bar.outline.set_visible(False)
-        _tree_phylum_legend(fig, root, SPECIES_LEGEND_ANCHOR, label_pt, loc="lower left", ncol=SPECIES_LEGEND_NCOL)
     table = pd.concat([matrix, pooled.rename(_pooled_name(n_pooled, "species")).to_frame().T])
     return fig, table
 
@@ -3432,7 +2953,6 @@ def _species_dotplot_figure(micro: pd.DataFrame, root: TaxonNode) -> mpl.figure.
         depth = fig.add_axes((SPECIES_DOT_BOX[0], SPECIES_DEPTH_BOTTOM, SPECIES_DOT_BOX[2], SPECIES_DEPTH_H))
         _draw_species_depth(depth, matrix, pooled, order, n_pooled, label_pt)
         _species_dot_size_key(fig, float(matrix[order].to_numpy().max()), label_pt)
-        _tree_phylum_legend(fig, root, SPECIES_LEGEND_ANCHOR, label_pt, loc="lower left", ncol=SPECIES_LEGEND_NCOL)
     return fig
 
 
@@ -3446,261 +2966,12 @@ def _species_dotplot(micro: pd.DataFrame, root: TaxonNode, out_png: Path) -> Non
         logger.info(f"Wrote {path}")
 
 
-# Supplementary sankey: the same phylum -> genus -> species tree the composite draws, as
-# conserved LINEAR flows. The radial tree cannot show attrition -- its bars are log and its
-# hub states the resolution shares only as text -- so here each rank carries a grey sink
-# holding exactly the rows whose lineage stops before it, and the thinning of the coloured
-# river is the resolution loss. Widths are additive where the tree's bars are not.
-SANKEY_COLUMN_TITLES = ("Microbial PSMs", "Phylum", "Genus", "Species")
-SANKEY_COLUMN_X = (0.030, 0.300, 0.570, 0.815)
-SANKEY_BAR_W = 0.011
-SANKEY_LABEL_PAD = 0.006
-# One 5 pt label line per node sets the column's vertical budget, and the species column has
-# the most nodes, so it is what solves the figure height. The node gap only separates bars.
-SANKEY_LABEL_PITCH_MM = 2.4
-SANKEY_NODE_GAP_MM = 0.8
-SANKEY_MARGIN_TOP_MM = 6.0
-SANKEY_MARGIN_BOTTOM_MM = 2.0
-SANKEY_FLOW_ALPHA = 0.35
-SANKEY_STOP_LABELS = ("unresolved", "stops at phylum", "stops at genus")
-SANKEY_ROOT_FILL = TREE_INK
-
-
-def _sankey_node_label(node: TaxonNode) -> str:
-    """A node's label: abbreviated the way the tree's rim labels abbreviate."""
-    name = _species_row_label(node.name) if node.rank == "species" and not node.pooled else _display_taxon(node.name)
-    return f"{name} · {_fmt(node.n_rows)}"
-
-
-def _sankey_columns(micro: pd.DataFrame, root: TaxonNode) -> tuple[list[list[dict]], list[dict]]:
-    """The sankey's nodes per column and its flows, from the tree the composite draws.
-
-    Pure data: nodes are dicts with ``key, label, rows, fill, italic``; flows carry
-    ``src, dst, rows`` in stacking order. Every parent's outflows sum exactly to the
-    parent, because each rank ends in a grey sink holding the rows that resolve no deeper.
-    """
-    colors = _tree_phylum_colors(root)
-    columns: list[list[dict]] = [
-        [
-            {
-                "key": "root",
-                "label": f"Microbial PSMs · {_fmt(len(micro))}",
-                "rows": len(micro),
-                "fill": SANKEY_ROOT_FILL,
-                "italic": False,
-            }
-        ],
-        [],
-        [],
-        [],
-    ]
-    flows: list[dict] = []
-
-    def descend(parent: TaxonNode, parent_key: str, column: int) -> None:
-        for child in parent.children:
-            fill = TREE_POOLED_FILL if child.pooled else colors.get(child.phylum or child.name, TREE_POOLED_FILL)
-            columns[column].append(
-                {
-                    "key": child.key,
-                    "label": _sankey_node_label(child),
-                    "rows": child.n_rows,
-                    "fill": fill,
-                    "italic": child.rank in ("genus", "species") and not child.pooled,
-                }
-            )
-            flows.append({"src": parent_key, "dst": child.key, "rows": child.n_rows, "fill": fill})
-            if child.children:
-                descend(child, child.key, column + 1)
-            stops = child.n_rows - sum(grandchild.n_rows for grandchild in child.children)
-            assert stops >= 0, f"{child.key}: children exceed their parent"
-            if child.children and stops > 0:
-                flows.append({"src": child.key, "dst": f"stops:{column + 1}", "rows": stops, "fill": TREE_POOLED_FILL})
-
-    descend(root, "root", 1)
-    unresolved = len(micro) - root.n_rows
-    if unresolved > 0:
-        flows.append({"src": "root", "dst": "stops:1", "rows": unresolved, "fill": TREE_POOLED_FILL})
-    _append_sankey_sinks(columns, flows)
-    _assert_sankey_conserves(columns, flows)
-    return columns, flows
-
-
-def _append_sankey_sinks(columns: list[list[dict]], flows: list[dict]) -> None:
-    """Give each rank its grey sink, sized to the stop-flows already pointed at it."""
-    for column, label in zip((1, 2, 3), SANKEY_STOP_LABELS, strict=True):
-        stopped = sum(flow["rows"] for flow in flows if flow["dst"] == f"stops:{column}")
-        if stopped > 0:
-            columns[column].append(
-                {
-                    "key": f"stops:{column}",
-                    "label": f"{label} · {_fmt(stopped)}",
-                    "rows": stopped,
-                    "fill": TREE_POOLED_FILL,
-                    "italic": False,
-                }
-            )
-
-
-def _assert_sankey_conserves(columns: list[list[dict]], flows: list[dict]) -> None:
-    """Fail when a non-sink node's outflows do not sum exactly to the node."""
-    outflow: dict[str, int] = {}
-    for flow in flows:
-        outflow[flow["src"]] = outflow.get(flow["src"], 0) + flow["rows"]
-    for column in columns[:-1]:
-        for node in column:
-            if not node["key"].startswith("stops:"):
-                assert outflow.get(node["key"], node["rows"]) == node["rows"], f"{node['key']} leaks rows"
-
-
-def _sankey_layout(columns: list[list[dict]]) -> float:
-    """Assign each node its top edge and bar height in mm; return the content height.
-
-    The species column's labels set the height: one label line per node at the pitch. The
-    flow scale then comes from the root column, which is the tallest stack of rows.
-    """
-    content_mm = max(len(column) for column in columns) * SANKEY_LABEL_PITCH_MM
-    scale = (content_mm - SANKEY_NODE_GAP_MM * (len(columns[0]) - 1)) / float(columns[0][0]["rows"])
-    for column in columns:
-        y = 0.0
-        for node in column:
-            node["y0"] = y
-            node["h"] = scale * node["rows"]
-            y += node["h"] + SANKEY_NODE_GAP_MM
-    return content_mm
-
-
-def _draw_sankey_flows(ax: mpl.axes.Axes, columns: list[list[dict]], flows: list[dict]) -> None:
-    """Draw every flow as a cubic band from its slice of the source bar to the target bar."""
-    node_of = {node["key"]: (index, node) for index, column in enumerate(columns) for node in column}
-    cursor_out = dict.fromkeys(node_of, 0.0)
-    cursor_in = dict.fromkeys(node_of, 0.0)
-    for flow in flows:
-        (src_col, src), (dst_col, dst) = node_of[flow["src"]], node_of[flow["dst"]]
-        assert dst_col == src_col + 1, f"flow {flow['src']} -> {flow['dst']} skips a column"
-        height = src["h"] * flow["rows"] / src["rows"]
-        x0 = SANKEY_COLUMN_X[src_col] + SANKEY_BAR_W
-        x1 = SANKEY_COLUMN_X[dst_col]
-        top0 = src["y0"] + cursor_out[flow["src"]]
-        top1 = dst["y0"] + cursor_in[flow["dst"]]
-        cursor_out[flow["src"]] += height
-        cursor_in[flow["dst"]] += dst["h"] * flow["rows"] / dst["rows"]
-        mid = 0.5 * (x0 + x1)
-        verts = [
-            (x0, top0),
-            (mid, top0),
-            (mid, top1),
-            (x1, top1),
-            (x1, top1 + dst["h"] * flow["rows"] / dst["rows"]),
-            (mid, top1 + dst["h"] * flow["rows"] / dst["rows"]),
-            (mid, top0 + height),
-            (x0, top0 + height),
-            (x0, top0),
-        ]
-        codes = [
-            mpl.path.Path.MOVETO,
-            mpl.path.Path.CURVE4,
-            mpl.path.Path.CURVE4,
-            mpl.path.Path.CURVE4,
-            mpl.path.Path.LINETO,
-            mpl.path.Path.CURVE4,
-            mpl.path.Path.CURVE4,
-            mpl.path.Path.CURVE4,
-            mpl.path.Path.CLOSEPOLY,
-        ]
-        ax.add_patch(
-            mpl.patches.PathPatch(
-                mpl.path.Path(verts, codes), facecolor=flow["fill"], alpha=SANKEY_FLOW_ALPHA, linewidth=0, zorder=1
-            )
-        )
-
-
-def _draw_sankey_labels(ax: mpl.axes.Axes, columns: list[list[dict]], content_mm: float, label_pt: float) -> None:
-    """Label every node beside its bar, spread apart where hairline bars would collide.
-
-    Spreading happens in coordinates centred on the canvas so ``_spread_descending``'s
-    block clamp keeps a full column of labels inside the drawable height instead of
-    re-centring it over the top margin.
-    """
-    half = 0.5 * content_mm
-    for index, column in enumerate(columns):
-        centred = [half - (node["y0"] + 0.5 * node["h"]) for node in column]
-        spread = _spread_descending(centred, SANKEY_LABEL_PITCH_MM, half)
-        for node, y in zip(column, [half - value for value in spread], strict=True):
-            ax.text(
-                SANKEY_COLUMN_X[index] + SANKEY_BAR_W + SANKEY_LABEL_PAD,
-                y,
-                node["label"],
-                ha="left",
-                va="center",
-                fontsize=label_pt,
-                fontstyle="italic" if node["italic"] else "normal",
-                color=TREE_POOLED_TEXT
-                if node["key"].startswith("stops:") or node["fill"] == TREE_POOLED_FILL
-                else TREE_INK,
-                bbox={"facecolor": "white", "edgecolor": "none", "pad": WEDGE_LABEL_HALO_PT},
-                zorder=3,
-            )
-
-
-def _taxonomy_sankey_figure(micro: pd.DataFrame, root: TaxonNode) -> mpl.figure.Figure:
-    """The taxonomy tree as a conserved-width sankey, one column per rank."""
-    columns, flows = _sankey_columns(micro, root)
-    content_mm = _sankey_layout(columns)
-    height_mm = SANKEY_MARGIN_TOP_MM + content_mm + SANKEY_MARGIN_BOTTOM_MM
-    assert height_mm <= MAX_FIGURE_HEIGHT_MM, f"sankey solves to {height_mm:.0f} mm, past the artwork ceiling"
-    label_pt = plot_settings.font_sizes["small"]
-    with _manuscript_style():
-        fig = plt.figure(figsize=publication_figure_size(DOUBLE_COLUMN_MM, height_mm))
-        ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-        ax.set_xlim(0.0, 1.0)
-        ax.set_ylim(content_mm + SANKEY_MARGIN_BOTTOM_MM, -SANKEY_MARGIN_TOP_MM)
-        ax.set_axis_off()
-        _draw_sankey_flows(ax, columns, flows)
-        for index, column in enumerate(columns):
-            for node in column:
-                ax.add_patch(
-                    mpl.patches.Rectangle(
-                        (SANKEY_COLUMN_X[index], node["y0"]),
-                        SANKEY_BAR_W,
-                        node["h"],
-                        facecolor=node["fill"],
-                        linewidth=0,
-                        zorder=2,
-                    )
-                )
-            ax.text(
-                SANKEY_COLUMN_X[index],
-                -0.5 * SANKEY_MARGIN_TOP_MM,
-                SANKEY_COLUMN_TITLES[index],
-                ha="left",
-                va="center",
-                fontsize=label_pt,
-                color=TREE_POOLED_TEXT,
-            )
-        _draw_sankey_labels(ax, columns, content_mm, label_pt)
-    return fig
-
-
-def _taxonomy_sankey(micro: pd.DataFrame, root: TaxonNode, out_png: Path) -> None:
-    """Export the taxonomy sankey supplement."""
-    fig = _taxonomy_sankey_figure(micro, root)
-    stem = out_png.with_suffix("").with_name(f"{out_png.stem}_nbt")
-    paths = export_matplotlib_publication_figure(fig, stem, preview=out_png)
-    plt.close(fig)
-    for path in paths.values():
-        logger.info(f"Wrote {path}")
-
-
-# Supplementary conversion panel: of the prediction entries appended to each per-run search
-# space, the share the search engine confirmed with at least one PSM at 1% FDR. Drawn in the
-# expanded-reference benchmark's idiom -- rate bars with their denominators on the bar --
-# because it answers the same kind of question: how much of what we offered was taken.
+# Supplementary conversion panel: of the prediction entries appended to each per-run search,
+# the share with accepted run-level peptide support. The rate is descriptive, not precision.
 #
-# The two arms deliberately have different denominators. The preds arm appends every
-# score-passing prediction over a cRAP-only background; the human arm appends only the
-# floor-passing predictions the basis could not already explain, exactly or at equal mass.
-# Neither rate is precision: no competing proteome (preds) and a small basis (human) assign
-# a spectrum its best de novo reading even when a real proteome would explain it better.
+# The two arms have different denominators. The preds arm appends every score-passing
+# prediction over cRAP; the human arm appends the floor-passing predictions not explained by
+# the human+cRAP basis.
 CONVERSION_ARMS = (
     ("preds", "All predictions\nover cRAP"),
     ("human", "Novel predictions\nover human+cRAP"),
@@ -3712,25 +2983,19 @@ CONVERSION_DOT_SEED = 20260826
 
 
 def _conversion_rows(output_root: Path, analysed: set[str]) -> pd.DataFrame:
-    """Per (arm, run): prediction entries appended to the search space, and confirmed.
-
-    Appended is counted from the run's own FASTA (headers carrying the prediction tag) and
-    confirmed from its ``psm.tsv`` at 1% FDR, so the rate is per search-space ENTRY -- the
-    collapsed unique peptides ``extend_fasta`` appended -- not per prediction row.
-    """
+    """Per arm and run, count appended entries and entries with run-level support."""
     rows = []
     for arm, _ in CONVERSION_ARMS:
-        arm_root = output_root / "verification" / "perrun" / arm
-        for run in sorted(analysed):
-            fasta = arm_root / run / f"{arm}.faa"
-            psm = arm_root / run / "stool" / "psm.tsv"
-            assert fasta.exists(), f"no {arm} search space for {run}; run dda_verification per-run"
-            assert psm.exists(), f"no {arm} psm.tsv for {run}; the FragPipe search has not finished"
-            appended = sum(1 for line in fasta.open() if line.startswith(f">{PREDS_PREDICTION_TAG}"))
-            proteins = pd.read_csv(psm, sep="\t", usecols=["Protein"])["Protein"].fillna("")
-            confirmed = int(proteins[proteins.str.startswith(PREDS_PREDICTION_TAG)].nunique())
-            assert confirmed <= appended, f"{arm}/{run}: more confirmed entries than appended"
-            rows.append({"arm": arm, "sample": run, "appended": appended, "confirmed": confirmed})
+        searches = validated_run_searches(output_root, arm)
+        if set(searches) != analysed:
+            raise ValueError(f"{arm} conversion cohort differs from the analysed cohort")
+        for run, search in searches.items():
+            appended = sum(1 for line in search.search_fasta_path.open() if line.startswith(f">{PREDICTION_TAG}"))
+            proteins = pd.read_csv(search.psm_path, sep="\t", usecols=["Protein"])["Protein"].fillna("")
+            supported = int(proteins[proteins.str.startswith(PREDICTION_TAG)].nunique())
+            if supported > appended:
+                raise ValueError(f"{arm}/{run}: more supported entries than appended entries")
+            rows.append({"arm": arm, "sample": run, "appended": appended, "supported": supported})
     return pd.DataFrame(rows)
 
 
@@ -3739,13 +3004,13 @@ def _draw_conversion(ax: mpl.axes.Axes, table: pd.DataFrame, label_pt: float) ->
     rng = np.random.default_rng(CONVERSION_DOT_SEED)
     for x, (arm, _label) in enumerate(CONVERSION_ARMS):
         rows = table[table["arm"] == arm]
-        appended, confirmed = int(rows["appended"].sum()), int(rows["confirmed"].sum())
-        pooled = confirmed / appended
-        ax.bar(x, pooled, width=CONVERSION_BAR_WIDTH, color=YIELD_ALPHANOVO_FILL, zorder=2)
+        appended, supported = int(rows["appended"].sum()), int(rows["supported"].sum())
+        pooled = supported / appended
+        ax.bar(x, pooled, width=CONVERSION_BAR_WIDTH, color=ASSIGNMENT_ALPHANOVO_FILL, zorder=2)
         jitter = rng.uniform(-CONVERSION_DOT_JITTER, CONVERSION_DOT_JITTER, len(rows))
-        ax.scatter(x + jitter, rows["confirmed"] / rows["appended"], s=2.5, color=TREE_INK, zorder=3, linewidths=0)
+        ax.scatter(x + jitter, rows["supported"] / rows["appended"], s=2.5, color=TREE_INK, zorder=3, linewidths=0)
         ax.annotate(
-            f"{pooled:.1%}\n{_fmt(confirmed)} of {_fmt(appended)}",
+            f"{pooled:.1%}\n{_fmt(supported)} of {_fmt(appended)}",
             xy=(x, pooled),
             xytext=(0, 3),
             textcoords="offset points",
@@ -3756,11 +3021,11 @@ def _draw_conversion(ax: mpl.axes.Axes, table: pd.DataFrame, label_pt: float) ->
     ax.set_xticks(range(len(CONVERSION_ARMS)), [label for _, label in CONVERSION_ARMS])
     ax.set_ylim(0, 1.0)
     ax.yaxis.set_major_formatter(mticker.PercentFormatter(xmax=1, decimals=0))
-    label_axes(ax, xlabel="", ylabel="Appended entries confirmed")
+    label_axes(ax, xlabel="", ylabel="Appended entries with support")
     ax.tick_params(labelsize=label_pt)
     for spine in ("top", "right"):
         ax.spines[spine].set_visible(False)
-    ax.grid(axis="y", linewidth=0.3, alpha=0.35, zorder=0)
+    ax.grid(axis="y", linewidth=plot_settings.linewidths["small"], alpha=0.35, zorder=0)
     ax.set_axisbelow(True)
 
 
@@ -3796,29 +3061,53 @@ def _required_bag_hits(output_root: Path, pm: pd.DataFrame) -> Path | None:
     return hits
 
 
+def _recorded_analysis_runs(provenance: dict) -> pd.DataFrame:
+    """Read the run manifest already validated through root provenance."""
+    identity = provenance.get("summary_outputs", {}).get("analysis_runs")
+    if identity is None:
+        raise ValueError("root provenance records no analysis run manifest")
+    runs = pd.read_csv(identity["path"], usecols=["sample", "total"], dtype={"sample": str})
+    if runs["sample"].duplicated().any():
+        raise ValueError("recorded analysis run manifest contains duplicate samples")
+    cohort = provenance["cohort"]
+    if sorted(runs["sample"]) != sorted(str(sample) for sample in cohort["samples"]):
+        raise ValueError("recorded analysis runs differ from the root-provenance cohort")
+    if len(runs) != int(cohort["run_count"]) or int(runs["total"].sum()) != int(cohort["filtered_prediction_rows"]):
+        raise ValueError("recorded analysis run totals differ from root provenance")
+    return runs.sort_values("sample").reset_index(drop=True)
+
+
 @app.command()
 def taxonomy(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
-    """Build the taxonomy overview composite and its per-sample supplement."""
-    summary = output_root / "summary"
-    summary.mkdir(parents=True, exist_ok=True)
+    """Build Figure 5 only from provenance-bound upstream and DDA artifacts."""
+    provenance = validate_root_provenance(output_root)
+    analysis_runs = _recorded_analysis_runs(provenance)
     pm_all = pd.read_parquet(output_root / "matches" / "peptide_matches.parquet")
-    pm = _drop_excluded_arms(pm_all)
-    # dda_verification.py reads analysis_runs.csv to choose which runs to search, so it has to
-    # describe the arm-filtered predictions rather than the confirmed subset; otherwise the
-    # searches would depend on their own output. Confirmation follows.
-    analysis_runs = pm.groupby("sample").size().rename("total").reset_index()
-    analysis_runs.to_csv(summary / "analysis_runs.csv", index=False)
-    logger.info(f"Wrote {summary / 'analysis_runs.csv'}")
+    pm_all["sample"] = pm_all["sample"].astype(str)
+    actual_runs = pm_all.groupby("sample", sort=True).size().astype(int).to_dict()
+    recorded_runs = analysis_runs.set_index("sample")["total"].astype(int).to_dict()
+    if actual_runs != recorded_runs:
+        raise ValueError("figure match table does not equal the provenance-bound run manifest")
+    microbial_methods = set(pm_all.loc[pm_all["microbial"], "matched_by"].dropna())
+    if not microbial_methods.issubset({"exact", "bag"}):
+        raise ValueError(f"microbial taxonomy contains unsupported match paths: {sorted(microbial_methods)}")
 
-    # The additions comparison covers the analysed cohort, not the confirmed subset: both of
-    # its arms are their own searches, so gating them on the preds confirmation would filter
-    # one search with another.
-    search_yield, yield_by_run = _search_yield(output_root, set(analysis_runs["sample"].astype(str)))
-    yield_by_run.to_csv(summary / "fig5_search_yield_by_run.csv", index=False)
-    pd.DataFrame([vars(search_yield)]).to_csv(summary / "fig5_search_yield.csv", index=False)
-    logger.info(f"Wrote {summary / 'fig5_search_yield.csv'}")
+    analysed = set(analysis_runs["sample"].astype(str))
+    assignments, assignments_by_run = _augmented_search_assignments(output_root, analysed)
+    summary = output_root / "summary"
+    assignments_by_run.to_csv(summary / "fig5_search_assignments_by_run.csv", index=False)
+    pd.DataFrame(
+        [
+            {
+                "basis_assignments": assignments.basis,
+                "appended_assignments": assignments.appended,
+                "accepted_augmented_search_assignments": assignments.total,
+            }
+        ]
+    ).to_csv(summary / "fig5_search_assignments.csv", index=False)
+    logger.info(f"Wrote {summary / 'fig5_search_assignments.csv'}")
 
-    pm = _restrict_to_confirmed(pm, output_root.joinpath(*PREDS_SEARCH_DIR))
+    pm = _restrict_to_run_level_supported(_drop_excluded_arms(pm_all), output_root)
     microbial_norms = set(pm.loc[pm["microbial"], "norm"])
     lineages = _load_lineages(output_root / "reference" / "genomes-all_metadata.tsv")
     lca = _peptide_lca(
@@ -3826,22 +3115,18 @@ def taxonomy(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
         _required_bag_hits(output_root, pm_all),
         lineages,
     )
-    # microbial_hits.tsv covers every run, so drop peptides only ever seen in excluded runs.
     lca = lca[lca["norm"].isin(microbial_norms)].reset_index(drop=True)
-
     resolved = {rank: int(lca[rank].notna().sum()) for rank in TREE_RANKS}
     logger.info("peptides resolved per rank: " + ", ".join(f"{rank}={n:,}" for rank, n in resolved.items()))
 
-    _taxonomy_overview(pm, search_yield, lca, summary / COMPOSITE_STEM)
-    # The supplement needs the sample each row came from, which the composite's per-peptide
-    # frame has already dropped, so it takes the joined rows rather than that frame.
+    _taxonomy_overview(pm, assignments, lca, summary / COMPOSITE_STEM)
     per_sample = pm.loc[pm["microbial"], ["sample", "norm"]].merge(lca, on="norm", how="left", validate="m:1")
     micro_lineages = _microbial_lineages(pm, lca)
     root = _build_taxonomy_tree(micro_lineages)
+    _figure5_legend(root, summary / "fig5_legend")
     _species_by_sample(per_sample, root, summary / "species_by_sample.png")
     _species_dotplot(per_sample, root, summary / "species_by_sample_dots.png")
-    _taxonomy_sankey(micro_lineages, root, summary / "taxonomy_sankey.png")
-    _prediction_conversion(output_root, set(analysis_runs["sample"].astype(str)), summary / "prediction_conversion.png")
+    _prediction_conversion(output_root, analysed, summary / "prediction_conversion.png")
 
 
 if __name__ == "__main__":

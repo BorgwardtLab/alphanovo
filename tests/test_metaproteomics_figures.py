@@ -1,5 +1,6 @@
 import itertools
 from pathlib import Path
+from types import SimpleNamespace
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -18,184 +19,124 @@ _SCHEMATIC_RUNS = {label: 3 for _, label in figures.SIMILARITY_GROUPS}
 # target at 92%; the floor sits just under it so a panel that drifts is caught before a reader
 # sees the band, without failing on a pixel of renderer rounding.
 SLOT_FILL_FLOOR = 0.90
-# A source partition for the composite builder: the slices sum to `rows`, which is what the
-# provenance ring divides. Cohort-scale, not a small even cut, because the donut's ring is
-# solved from what its labels cost in width and its height from the ring: short synthetic
-# counts buy a wider ring and a taller donut than row c's real budget holds. Shared so a
-# change to SOURCE_BREAKDOWN fails in one place.
+# Cohort-scale source partition for the composite builder.
 _FUNNEL = {
     "rows": 3_141_116,
     "mapped": 2_370_601,
-    "microbial": 2_226_000,
-    "human": 144_000,
+    "microbial": 2_200_000,
+    "human": 140_000,
     "contaminant": 601,
+    "shared": 30_000,
     "unmatched": 770_515,
 }
-# Pooled search-yield counts for the composite builder, shaped like a real cohort: the
-# augmented arm dwarfs the basis arm because a stool sample is mostly bacterial.
-_YIELD = figures.SearchYield(
-    standard_psms=240_000,
-    augmented_basis_psms=250_000,
-    augmented_prediction_psms=900_000,
-    standard_classes=60_000,
-    augmented_basis_classes=62_000,
-    augmented_prediction_classes=180_000,
-)
+_ASSIGNMENTS = figures.SearchAssignments(basis=250_000, appended=900_000)
 
 
-def _write_perrun_psm(search_root: Path, run: str, confirmed: list[str], background: list[str]) -> None:
-    """Write one run's philosopher PSM table with the columns the confirmation filter reads."""
-    rows = [
-        {
-            "Spectrum File": f"interact-{run}.pep.xml",
-            "Peptide": peptide,
-            "Protein": f"a|alphanovo_{index}|alphanovo_{index}",
-        }
-        for index, peptide in enumerate(confirmed, start=1)
-    ]
-    rows += [
-        {"Spectrum File": f"interact-{run}.pep.xml", "Peptide": peptide, "Protein": "sp|ALBU_BOVIN|"}
-        for peptide in background
-    ]
-    table = search_root / run / "stool" / "psm.tsv"
-    table.parent.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame(rows).to_csv(table, sep="\t", index=False)
-
-
-def _write_yield_arms(output_root: Path, runs: dict[str, dict[str, list[str]]]) -> None:
-    """Write both additions arms' per-run PSM tables under an output root.
-
-    ``runs`` maps a run to its ``standard``, ``basis`` and ``prediction`` peptide lists: the
-    standard arm's rows are all background hits, the augmented arm mixes background and
-    prediction-tagged rows.
-    """
-    standard_root = output_root.joinpath(*figures.HUMAN_STANDARD_SEARCH_DIR)
-    augmented_root = output_root.joinpath(*figures.HUMAN_SEARCH_DIR)
-    for run, peptides in runs.items():
-        _write_perrun_psm(standard_root, run, confirmed=[], background=peptides["standard"])
-        _write_perrun_psm(augmented_root, run, confirmed=peptides["prediction"], background=peptides["basis"])
-
-
-def test_search_yield_counts_prediction_only_mass_equivalence_classes(tmp_path: Path) -> None:
-    """An AlphaNovo peptide the basis already explains isobarically is not an addition.
-
-    N and GG have the same nominal mass, so NPEPTIDEK and GGPEPTIDEK are one class: a
-    prediction spelt the second way while the basis found the first must collapse into the
-    basis class instead of being sold as a gain. The unrelated prediction stays one addition.
-    """
-    _write_yield_arms(
-        tmp_path,
-        {
-            "run_a": {
-                "standard": ["NPEPTIDEK", "AAAAKR"],
-                "basis": ["NPEPTIDEK"],
-                "prediction": ["GGPEPTIDEK", "WWWFYPK"],
+def _write_perrun_psm(path: Path, run: str, appended: list[str], basis: list[str]) -> Path:
+    """Write accepted assignments with the stable spectrum identifier used in production."""
+    rows = []
+    for index, peptide in enumerate(appended, start=1):
+        rows.append(
+            {
+                "Spectrum File": f"interact-{run}.pep.xml",
+                "Spectrum": f"{run}.{index}.{index}.2",
+                "Peptide": peptide,
+                "Protein": f"a|alphanovo_{index}|alphanovo_{index}",
             }
-        },
+        )
+    offset = len(rows)
+    for index, peptide in enumerate(basis, start=1):
+        rows.append(
+            {
+                "Spectrum File": f"interact-{run}.pep.xml",
+                "Spectrum": f"{run}.{offset + index}.{offset + index}.2",
+                "Peptide": peptide,
+                "Protein": "sp|ALBU_BOVIN|",
+            }
+        )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
+    return path
+
+
+def _bind_searches(
+    monkeypatch: pytest.MonkeyPatch,
+    paths: dict[str, Path],
+    expected_arm: str,
+) -> None:
+    def reader(_output_root: Path, arm: str) -> dict[str, SimpleNamespace]:
+        assert arm == expected_arm
+        return {
+            run: SimpleNamespace(run=run, arm=arm, psm_path=path, search_fasta_path=path.with_suffix(".faa"))
+            for run, path in paths.items()
+        }
+
+    monkeypatch.setattr(figures, "validated_run_searches", reader)
+
+
+def test_augmented_assignment_counts_only_appended_and_basis_rows(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    psm = _write_perrun_psm(
+        tmp_path / "run_a" / "psm.tsv",
+        "run_a",
+        appended=["PEPTIDEK", "ANOTHERK"],
+        basis=["HOSTPEPK"],
     )
+    _bind_searches(monkeypatch, {"run_a": psm}, figures.HUMAN_SEARCH_ARM)
 
-    pooled, per_run = figures._search_yield(tmp_path, {"run_a"})
+    pooled, per_run = figures._augmented_search_assignments(tmp_path, {"run_a"})
 
-    assert pooled.standard_psms == 2
-    assert pooled.augmented_basis_psms == 1
-    assert pooled.augmented_prediction_psms == 2
-    assert pooled.standard_classes == 2
-    assert pooled.augmented_basis_classes == 1
-    assert pooled.augmented_prediction_classes == 1, "the isobaric respelling collapsed into the basis class"
-    assert per_run.loc[0, "prediction_psms_standard"] == 0
-    assert per_run.loc[0, "prediction_psms_augmented"] == 2
+    assert pooled == figures.SearchAssignments(basis=1, appended=2)
+    assert per_run.loc[0, "accepted_augmented_search_assignments"] == 3
+    assert per_run.loc[0, "spectrum_identifier"] == "Spectrum"
+    assert "standard" not in " ".join(per_run.columns)
 
 
-def test_search_yield_refuses_a_cohort_mismatch(tmp_path: Path) -> None:
-    """A missing or extra searched run silently changes the comparison's denominator."""
-    _write_yield_arms(
-        tmp_path,
-        {"run_a": {"standard": ["NPEPTIDEK"], "basis": ["NPEPTIDEK"], "prediction": ["WWWFYPK"]}},
-    )
+def test_augmented_assignment_rejects_duplicate_accepted_spectra(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    psm = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "run_a", ["PEPTIDEK"], ["HOSTPEPK"])
+    frame = pd.read_csv(psm, sep="\t")
+    frame.loc[1, "Spectrum"] = frame.loc[0, "Spectrum"]
+    frame.to_csv(psm, sep="\t", index=False)
+    _bind_searches(monkeypatch, {"run_a": psm}, figures.HUMAN_SEARCH_ARM)
 
-    with pytest.raises(AssertionError, match=r"missing.*run_b"):
-        figures._search_yield(tmp_path, {"run_a", "run_b"})
-    with pytest.raises(AssertionError, match=r"extra.*run_a"):
-        figures._search_yield(tmp_path, set())
-
-
-def test_search_yield_refuses_a_prediction_psm_in_the_basis_arm(tmp_path: Path) -> None:
-    """The basis-only database holds no prediction, so a tagged PSM there is a wiring bug."""
-    standard_root = tmp_path.joinpath(*figures.HUMAN_STANDARD_SEARCH_DIR)
-    augmented_root = tmp_path.joinpath(*figures.HUMAN_SEARCH_DIR)
-    _write_perrun_psm(standard_root, "run_a", confirmed=["WWWFYPK"], background=["NPEPTIDEK"])
-    _write_perrun_psm(augmented_root, "run_a", confirmed=["WWWFYPK"], background=["NPEPTIDEK"])
-
-    with pytest.raises(AssertionError, match="wiring bug"):
-        figures._search_yield(tmp_path, {"run_a"})
+    with pytest.raises(ValueError, match="duplicate accepted assignment"):
+        figures._augmented_search_assignments(tmp_path, {"run_a"})
 
 
-def test_search_confirmation_keeps_only_same_run_confirmed_rows(tmp_path: Path) -> None:
-    """A peptide confirmed in one run must not license the same peptide in another run.
-
-    The pooled search cannot make that distinction at all for this cohort, which is the whole
-    reason the per-run searches exist, so the join has to be on (sample, peptide) not peptide.
-    """
-    search_root = tmp_path / "perrun" / "preds"
-    _write_perrun_psm(search_root, "RUN_A", confirmed=["PEPTIDEAK", "SHAREDPEPK"], background=["CONTAMPEPK"])
-    _write_perrun_psm(search_root, "RUN_B", confirmed=["SHAREDPEPK"], background=[])
-    pm = pd.DataFrame(
+def test_run_level_support_retains_all_same_peptide_rows_in_that_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_a = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "RUN_A", ["PEPTIDEAK"], ["CONTAMPEPK"])
+    run_b = _write_perrun_psm(tmp_path / "run_b" / "psm.tsv", "RUN_B", ["SHAREDPEPK"], [])
+    _bind_searches(monkeypatch, {"RUN_A": run_a, "RUN_B": run_b}, figures.PREDS_SEARCH_ARM)
+    predictions = pd.DataFrame(
         {
             "sample": ["RUN_A", "RUN_A", "RUN_A", "RUN_B", "RUN_B"],
-            "norm": ["PEPTIDEAK", "SHAREDPEPK", "UNSEENPEPK", "SHAREDPEPK", "PEPTIDEAK"],
-            "microbial": [True, True, True, True, True],
+            "norm": ["PEPTIDEAK", "PEPTIDEAK", "CONTAMPEPK", "SHAREDPEPK", "PEPTIDEAK"],
         }
     )
 
-    kept = figures._restrict_to_confirmed(pm, search_root)
+    kept = figures._restrict_to_run_level_supported(predictions, tmp_path)
 
-    assert sorted(zip(kept["sample"], kept["norm"], strict=True)) == [
-        ("RUN_A", "PEPTIDEAK"),
-        ("RUN_A", "SHAREDPEPK"),
-        ("RUN_B", "SHAREDPEPK"),
-    ]
+    assert list(kept.index) == [0, 1, 3]
 
 
-def test_search_confirmation_ignores_background_only_psms(tmp_path: Path) -> None:
-    """A PSM on a contaminant confirms no prediction, so it must not retain a row."""
-    search_root = tmp_path / "perrun" / "preds"
-    _write_perrun_psm(search_root, "RUN_A", confirmed=["REALPEPTK"], background=["CONTAMPEPK"])
-    pm = pd.DataFrame({"sample": ["RUN_A", "RUN_A"], "norm": ["REALPEPTK", "CONTAMPEPK"], "microbial": [True, True]})
+def test_run_level_support_requires_every_analysed_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_a = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "RUN_A", ["PEPTIDEAK"], [])
+    _bind_searches(monkeypatch, {"RUN_A": run_a}, figures.PREDS_SEARCH_ARM)
+    predictions = pd.DataFrame({"sample": ["RUN_A", "RUN_B"], "norm": ["PEPTIDEAK", "OTHERPEPK"]})
 
-    kept = figures._restrict_to_confirmed(pm, search_root)
-
-    assert list(kept["norm"]) == ["REALPEPTK"]
-
-
-def test_search_confirmation_fails_loudly_without_searches(tmp_path: Path) -> None:
-    """A missing search root must raise rather than silently yielding unfiltered figures."""
-    pm = pd.DataFrame({"sample": ["RUN_A"], "norm": ["PEPTIDEAK"], "microbial": [True]})
-
-    with pytest.raises(AssertionError, match=r"no per-run preds psm\.tsv"):
-        figures._restrict_to_confirmed(pm, tmp_path / "absent")
-
-
-def test_search_confirmation_fails_loudly_when_a_run_was_never_searched(tmp_path: Path) -> None:
-    """An unsearched run confirms nothing, so it would vanish and shrink the cohort in silence."""
-    pm = pd.DataFrame(
-        {
-            "sample": ["RUN_A", "RUN_B"],
-            "norm": ["PEPTIDEAK", "PEPTIDEBK"],
-            "microbial": [True, True],
-        }
-    )
-    searched = tmp_path / "RUN_A" / "stool"
-    searched.mkdir(parents=True)
-    pd.DataFrame(
-        {
-            "Spectrum File": ["interact-RUN_A.pep.xml"],
-            "Peptide": ["PEPTIDEAK"],
-            "Protein": ["a|alphanovo_1|alphanovo_1"],
-        }
-    ).to_csv(searched / "psm.tsv", sep="\t", index=False)
-
-    with pytest.raises(AssertionError, match=r"RUN_B"):
-        figures._restrict_to_confirmed(pm, tmp_path)
+    with pytest.raises(ValueError, match="RUN_B"):
+        figures._restrict_to_run_level_supported(predictions, tmp_path)
 
 
 def test_lineage_loader_canonicalizes_versioned_genome_ids(tmp_path: Path) -> None:
@@ -323,80 +264,6 @@ def test_set_jaccard_matches_peptide_overlap_definition() -> None:
     assert figures._set_jaccard(set(), set()) == 1.0
 
 
-def test_run_mean_jaccards_returns_per_run_means() -> None:
-    similarity = pd.DataFrame(
-        {
-            "sample_a": ["A", "A", "B"],
-            "sample_b": ["B", "C", "C"],
-            "jaccard": [0.2, 0.4, 0.6],
-        }
-    )
-
-    values = figures._run_mean_jaccards(similarity)
-
-    assert values == pytest.approx([0.3, 0.4, 0.5])
-
-
-def test_holm_adjust_preserves_original_order_and_monotonicity() -> None:
-    adjusted = figures._holm_adjust(np.array([0.01, 0.04, 0.03, 0.002]))
-
-    assert adjusted == pytest.approx([0.03, 0.06, 0.06, 0.008])
-
-
-def test_source_similarity_statistics_are_deterministic_and_run_level() -> None:
-    rows = []
-    values_by_group = {
-        "Technical replicates": [0.8, 0.7, 0.9],
-        "Workflow replicates": [0.3, 0.2, 0.4],
-        "Inter-individual": [0.2, 0.1, 0.3],
-        "Intra-individual": [0.28, 0.18, 0.38],
-    }
-    for group, values in values_by_group.items():
-        for (sample_a, sample_b), jaccard in zip(
-            [("A", "B"), ("A", "C"), ("B", "C")],
-            values,
-            strict=True,
-        ):
-            rows.append(
-                {
-                    "group": group,
-                    "sample_a": f"{group}-{sample_a}",
-                    "sample_b": f"{group}-{sample_b}",
-                    "metric": "All search-confirmed peptides",
-                    "jaccard": jaccard,
-                }
-            )
-    similarity = pd.DataFrame(rows)
-
-    first = figures._source_similarity_statistics(similarity)
-    second = figures._source_similarity_statistics(similarity)
-
-    pd.testing.assert_frame_equal(first, second)
-    assert len(first) == 3
-    assert set(first["alternative"]) == {"group < technical"}
-    assert set(first["n_group"]) == {3}
-    assert set(first["n_technical"]) == {3}
-    assert (first["difference"] < 0).all()
-    assert first["p_raw"].between(0, 1).all()
-    assert first["p_holm"].between(0, 1).all()
-    assert "u_statistic" in first.columns
-
-
-def test_source_similarity_statistics_require_technical_replicates() -> None:
-    similarity = pd.DataFrame(
-        {
-            "group": ["Workflow replicates"],
-            "sample_a": ["A"],
-            "sample_b": ["B"],
-            "metric": ["All search-confirmed peptides"],
-            "jaccard": [0.3],
-        }
-    )
-
-    with pytest.raises(ValueError, match="Technical replicates"):
-        figures._source_similarity_statistics(similarity)
-
-
 def test_source_similarity_rows_compare_samples_only_within_arms() -> None:
     rows = [
         ("TechnicalReplicates_1", "AAA", True, False, False, True),
@@ -417,14 +284,14 @@ def test_source_similarity_rows_compare_samples_only_within_arms() -> None:
 
     assert len(similarity) == 3
     assert set(similarity["group"]) == {"Technical replicates"}
-    assert set(similarity["metric"]) == {"All search-confirmed peptides"}
+    assert set(similarity["metric"]) == {"Run-level supported peptides"}
     assert set(zip(similarity["sample_a"], similarity["sample_b"], strict=True)) == {
         ("TechnicalReplicates_1", "TechnicalReplicates_2"),
         ("TechnicalReplicates_1", "TechnicalReplicates_3"),
         ("TechnicalReplicates_2", "TechnicalReplicates_3"),
     }
     all_peptides = similarity[
-        (similarity["metric"] == "All search-confirmed peptides")
+        (similarity["metric"] == "Run-level supported peptides")
         & (similarity["sample_a"] == "TechnicalReplicates_1")
         & (similarity["sample_b"] == "TechnicalReplicates_2")
     ]["jaccard"].item()
@@ -484,17 +351,15 @@ def _wedge_frame(ranks: list[str], counts: list[int]) -> pd.DataFrame:
     )
 
 
-def _synthetic_overview_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
+def _synthetic_overview_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """Frames shaped like the real inputs, with the longest GTDB names the tree has to fit."""
     similarity = pd.DataFrame(
         [
-            {"group": group, "metric": "All search-confirmed peptides", "jaccard": value}
+            {"group": group, "metric": "Run-level supported peptides", "jaccard": value}
             for value in (0.5, 0.4)
             for _, group in figures.SIMILARITY_GROUPS
         ]
     )
-    comparison = [label for _, label in figures.SIMILARITY_GROUPS[1:]]
-    statistics = pd.DataFrame({"group": comparison, "p_holm": [2e-6] * len(comparison)})
     specificity = _wedge_frame(
         [*figures.TAXONOMY_SPECIFICITY_RANKS, "unresolved"],
         [80, 40, 20, 10, 8, 6, 4, 2],
@@ -513,7 +378,7 @@ def _synthetic_overview_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFra
                     }
                 ] * (10 - species_index)
     micro = pd.DataFrame(rows)
-    return similarity, statistics, specificity, micro
+    return similarity, specificity, micro
 
 
 def _drawn_texts(ax: mpl.axes.Axes) -> list[mpl.text.Text]:
@@ -591,13 +456,12 @@ def _colliding_labels(fig: mpl.figure.Figure) -> list[tuple[str, str]]:
 
 def test_taxonomy_overview_keeps_every_authored_label_on_the_canvas() -> None:
     """The measured label scale is the only thing keeping the rim labels off the page edge."""
-    similarity, statistics, specificity, micro = _synthetic_overview_frames()
+    similarity, specificity, micro = _synthetic_overview_frames()
 
     fig = figures._taxonomy_overview_figure(
         _SCHEMATIC_RUNS,
-        _YIELD,
+        _ASSIGNMENTS,
         similarity,
-        statistics,
         specificity,
         micro,
         _FUNNEL,
@@ -619,25 +483,69 @@ def test_taxonomy_overview_keeps_every_authored_label_on_the_canvas() -> None:
     plt.close(fig)
 
 
-def test_composite_letters_every_panel() -> None:
-    """The caption references panels by letter, so all six must be drawn."""
-    similarity, statistics, specificity, micro = _synthetic_overview_frames()
-
+def test_composite_has_no_scripted_letters_or_embedded_legends() -> None:
+    similarity, specificity, micro = _synthetic_overview_frames()
     fig = figures._taxonomy_overview_figure(
         _SCHEMATIC_RUNS,
-        _YIELD,
+        _ASSIGNMENTS,
         similarity,
-        statistics,
         specificity,
         micro,
         _FUNNEL,
     )
 
-    expected = {"a", "b", "c", "d", "e", "f"}
-    letters = [text.get_text() for text in fig.texts if text.get_text() in expected]
-    assert sorted(letters) == sorted(expected)
-    assert all(text.get_fontweight() == "bold" for text in fig.texts if text.get_text() in expected)
+    panel_letters = {"a", "b", "c", "d", "e", "f"}
+    assert panel_letters.isdisjoint(text.get_text() for text in fig.texts)
+    assert fig.legends == []
     plt.close(fig)
+
+
+def test_replicate_panel_is_descriptive_without_p_values_or_stars() -> None:
+    similarity, _, _ = _synthetic_overview_frames()
+    fig, ax = plt.subplots()
+    figures._draw_source_similarity(ax, similarity)
+
+    annotations = {text.get_text() for text in ax.texts}
+    assert annotations.isdisjoint({"*", "**", "***", "ns"})
+    assert not any("p =" in text.lower() or "vs tech" in text.lower() for text in annotations)
+    plt.close(fig)
+
+
+def test_standalone_figure5_legend_contains_assignment_and_phylum_entries(tmp_path: Path) -> None:
+    _, _, micro = _synthetic_overview_frames()
+    root = figures._build_taxonomy_tree(micro)
+    legend = figures._figure5_legend_figure(root)
+    labels = {text.get_text() for item in legend.legends for text in item.get_texts()}
+    assert set(figures.ASSIGNMENT_LEGEND_LABELS).issubset(labels)
+    assert "pooled remainder" in labels
+    plt.close(legend)
+
+    figures._figure5_legend(root, tmp_path / "fig5_legend")
+
+    for suffix in (".pdf", ".svg", ".png"):
+        assert (tmp_path / f"fig5_legend{suffix}").is_file()
+
+
+def test_taxonomy_validates_root_provenance_before_reading_figure_inputs(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    read_attempted = False
+
+    def refuse(_root: Path) -> dict:
+        raise ValueError("stale root provenance")
+
+    def read_parquet(_path: Path) -> pd.DataFrame:
+        nonlocal read_attempted
+        read_attempted = True
+        raise AssertionError("figure input was read before provenance validation")
+
+    monkeypatch.setattr(figures, "validate_root_provenance", refuse)
+    monkeypatch.setattr(figures.pd, "read_parquet", read_parquet)
+
+    with pytest.raises(ValueError, match="stale root provenance"):
+        figures.taxonomy(tmp_path)
+    assert not read_attempted
 
 
 def test_both_columns_span_the_canvas_with_no_dead_strip() -> None:
@@ -648,7 +556,7 @@ def test_both_columns_span_the_canvas_with_no_dead_strip() -> None:
     whole reason the column is solved rather than placed: three hand-tuned boxes leave a dead
     strip under the donut, which is what the composite used to show.
     """
-    _, _, specificity, _ = _synthetic_overview_frames()
+    _, specificity, _ = _synthetic_overview_frames()
 
     slots = figures._overview_slots(specificity, figures._provenance_summary(_FUNNEL))
     strip = figures.OVERVIEW_STRIP_MM / figures.OVERVIEW_HEIGHT_MM
@@ -669,13 +577,12 @@ def test_both_columns_span_the_canvas_with_no_dead_strip() -> None:
 
 def test_every_panel_draws_inside_its_own_slot() -> None:
     """The slots have no gap between them, so an overrun lands on a neighbour's content."""
-    similarity, statistics, specificity, micro = _synthetic_overview_frames()
+    similarity, specificity, micro = _synthetic_overview_frames()
 
     fig = figures._taxonomy_overview_figure(
         _SCHEMATIC_RUNS,
-        _YIELD,
+        _ASSIGNMENTS,
         similarity,
-        statistics,
         specificity,
         micro,
         _FUNNEL,
@@ -686,8 +593,8 @@ def test_every_panel_draws_inside_its_own_slot() -> None:
     # The builder adds the left column first, in slot order with row b's pair side by side;
     # the donut's equal-aspect box is shrunk from the rectangle it was given, so it cannot be
     # found by matching that rectangle.
-    panel_slots = {**slots, "yield": slots["similarity"]}
-    panels = ("schematic", "yield", "similarity", "specificity")
+    panel_slots = {**slots, "assignment": slots["similarity"]}
+    panels = ("schematic", "assignment", "similarity", "specificity")
     for name, ax in zip(panels, fig.axes, strict=False):
         drawn = ax.get_tightbbox(renderer).transformed(fig.transFigure.inverted())
         bottom, height = panel_slots[name]
@@ -708,13 +615,12 @@ def test_left_column_panels_fill_the_slots_they_were_given() -> None:
     holds a second ring whose key makes the row taller than the donut. Charging either to the
     axes would report dead page exactly where the page is busiest.
     """
-    similarity, statistics, specificity, micro = _synthetic_overview_frames()
+    similarity, specificity, micro = _synthetic_overview_frames()
 
     fig = figures._taxonomy_overview_figure(
         _SCHEMATIC_RUNS,
-        _YIELD,
+        _ASSIGNMENTS,
         similarity,
-        statistics,
         specificity,
         micro,
         _FUNNEL,
@@ -743,13 +649,12 @@ def test_composite_draws_no_two_labels_on_top_of_each_other() -> None:
     overlapped by a couple of dozen pixels: too little to see in a thumbnail, enough to make
     a species name unreadable at print size.
     """
-    similarity, statistics, specificity, micro = _synthetic_overview_frames()
+    similarity, specificity, micro = _synthetic_overview_frames()
 
     fig = figures._taxonomy_overview_figure(
         _SCHEMATIC_RUNS,
-        _YIELD,
+        _ASSIGNMENTS,
         similarity,
-        statistics,
         specificity,
         micro,
         _FUNNEL,
@@ -798,7 +703,7 @@ def test_every_rim_label_carries_its_own_count() -> None:
 
 def test_tree_label_scale_shrinks_the_rings_when_the_names_are_long() -> None:
     """A narrower panel spends a larger share of its radius on the same millimetres of text."""
-    _, _, _, micro = _synthetic_overview_frames()
+    _, _, micro = _synthetic_overview_frames()
     root = figures._build_taxonomy_tree(micro)
     leaves = figures._tree_leaves(root)
 
@@ -923,35 +828,28 @@ def test_tree_geometry_scales_every_radius_together() -> None:
     assert scaled.rings["species"] == pytest.approx(figures.TREE_RING_RADII["species"] * 0.5)
 
 
-def test_source_funnel_partitions_hits_across_overlapping_sources() -> None:
-    """The ring's slices must sum to the total, so an overlapping hit is counted once.
-
-    Row 0 matches a microbial genome and a human protein; row 2 matches a human protein and a
-    cRAP entry. Counting either twice would make the ring's shares add past 100%. Precedence
-    gives row 0 to microbial and row 2 to cRAP -- a contaminant database flags a hit whatever
-    organism its protein belongs to, and on the real cohort 714 of 716 cRAP hits are also
-    human, so scoring human first would empty the slice.
-    """
+def test_source_funnel_assigns_multi_partition_rows_to_shared() -> None:
     pm = pd.DataFrame(
         {
-            "microbial": [True, True, False, False],
-            "human": [True, False, True, False],
-            "contaminant": [False, False, True, False],
+            "microbial": [True, True, False, False, False],
+            "human": [True, False, True, False, False],
+            "contaminant": [False, False, True, False, False],
+            "searchable": [True, True, True, True, False],
         }
     )
 
     funnel = figures._source_funnel(pm)
 
     assert funnel == {
-        "rows": 4,
+        "rows": 5,
         "mapped": 3,
-        "microbial": 2,
+        "microbial": 1,
         "human": 0,
-        "contaminant": 1,
-        "unmatched": 1,
+        "contaminant": 0,
+        "shared": 2,
+        "unmatched": 2,
     }
-    slices = [funnel[key] for key, _ in figures.SOURCE_BREAKDOWN]
-    assert sum(slices) == funnel["rows"]
+    assert sum(funnel[key] for key, _ in figures.SOURCE_BREAKDOWN) == funnel["rows"]
 
 
 def test_taxonomy_specificity_assigns_each_distinct_peptide_to_deepest_lca() -> None:
@@ -1109,9 +1007,22 @@ def test_species_columns_refuse_a_sample_that_matches_no_arm() -> None:
         figures._species_by_sample_columns(matrix)
 
 
+def test_species_heatmap_separators_use_shared_stroke_settings() -> None:
+    matrix, _, _, _ = figures._species_by_sample_matrix(_synthetic_species_rows())
+    columns = figures._species_by_sample_columns(matrix)
+    order = [sample for _, samples in columns for sample in samples]
+    fig, ax = plt.subplots()
+
+    figures._draw_species_heatmap(ax, matrix, order, columns, plot_settings.font_sizes["small"])
+
+    assert ax.lines
+    assert {line.get_linewidth() for line in ax.lines} == {plot_settings.linewidths["large"]}
+    plt.close(fig)
+
+
 def test_species_panel_draws_no_two_labels_on_top_of_each_other() -> None:
     """25 rows of binomials beside a phylum track and a colour bar is a tight left margin."""
-    _, _, _, micro = _synthetic_overview_frames()
+    _, _, micro = _synthetic_overview_frames()
     root = figures._build_taxonomy_tree(micro)
 
     fig, table = figures._species_by_sample_figure(_synthetic_species_rows(), root)
@@ -1202,7 +1113,7 @@ def test_row_c_panels_align_and_share_no_colour() -> None:
     A fill shared between any two says the categories are the same when they answer different
     questions.
     """
-    _, _, specificity, _ = _synthetic_overview_frames()
+    _, specificity, _ = _synthetic_overview_frames()
     provenance = figures._provenance_summary(_FUNNEL)
     slots = figures._overview_slots(specificity, provenance)
     row_c = figures._row_c_boxes(specificity, provenance)
@@ -1295,7 +1206,7 @@ def test_resolution_ladder_nests_and_is_drawn_that_way() -> None:
     every peptide the deeper ranks hold, so the bars can only shrink going down, and the step
     between two of them is exactly the count that stops in between.
     """
-    _, _, specificity, _ = _synthetic_overview_frames()
+    _, specificity, _ = _synthetic_overview_frames()
 
     ladder = figures._resolution_ladder(specificity)
 
@@ -1320,7 +1231,7 @@ def test_schematic_height_is_set_not_left_over() -> None:
     on the page. Row c absorbs now, because a ladder's rows do spread. Feeding row c two
     different frames must therefore leave the schematic's slot untouched.
     """
-    _, _, specificity, _ = _synthetic_overview_frames()
+    _, specificity, _ = _synthetic_overview_frames()
     provenance = figures._provenance_summary(_FUNNEL)
     thinner = specificity.iloc[:3].copy()
     slots = figures._overview_slots(specificity, provenance)
@@ -1338,13 +1249,13 @@ def test_hub_text_stays_inside_the_root_disc() -> None:
     file compares text against text, so it reads clean while a header's ends cross the disc's
     own outline -- which is how this shipped once.
     """
-    fig = figures._taxonomy_overview_figure(_SCHEMATIC_RUNS, _YIELD, *_synthetic_overview_frames(), _FUNNEL)
+    fig = figures._taxonomy_overview_figure(_SCHEMATIC_RUNS, _ASSIGNMENTS, *_synthetic_overview_frames(), _FUNNEL)
     fig.canvas.draw()
     tree = next(ax for ax in fig.axes if ax.name == "polar")
     centre = np.asarray(tree.transData.transform((0.0, 0.0)))
     hub_circle = next(line for line in tree.lines if len(line.get_xydata()) == 361)
     radius = np.hypot(*(tree.transData.transform(hub_circle.get_xydata()) - centre).T).mean()
-    text = next(t for t in tree.texts if "microbial PSMs" in t.get_text())
+    text = next(t for t in tree.texts if "microbial rows" in t.get_text())
     box = text.get_window_extent(fig.canvas.get_renderer())
     corners = [(box.x0, box.y0), (box.x1, box.y0), (box.x0, box.y1), (box.x1, box.y1)]
     reach = max(float(np.hypot(*(np.asarray(corner) - centre))) for corner in corners)
@@ -1390,34 +1301,3 @@ def test_ring_colours_are_perceptually_separated() -> None:
         assert distances[nearest] >= 20.0, (
             f"{key} is {distances[nearest]:.1f} CIELAB units from {elsewhere[nearest]} in another panel"
         )
-
-
-def test_sankey_flows_conserve_rows_at_every_node() -> None:
-    """A sankey's one claim is additivity, so every node must equal its inflows.
-
-    The radial tree's bars are log and non-additive; the sankey exists to be the additive
-    view. Each rank's grey sink holds exactly the rows whose lineage stops before it, so
-    the column totals reproduce the resolution shares the composite's hub only states.
-    """
-    micro = pd.DataFrame(
-        {
-            "phylum": ["Bacillota"] * 5 + ["Bacteroidota"] * 2 + [None],
-            "genus": ["Blautia"] * 3 + ["Faecalibacterium", None, "Bacteroides", None, None],
-            "species": ["Blautia wexlerae", None, None, None, None, None, None, None],
-        }
-    )
-    root = figures._build_taxonomy_tree(micro)
-
-    columns, flows = figures._sankey_columns(micro, root)
-
-    assert sum(node["rows"] for node in columns[1]) == len(micro)
-    inflow: dict[str, int] = {}
-    for flow in flows:
-        inflow[flow["dst"]] = inflow.get(flow["dst"], 0) + flow["rows"]
-    for column in columns[1:]:
-        for node in column:
-            assert inflow[node["key"]] == node["rows"], f"{node['key']} is not the sum of its inflows"
-    # The phylum-rank sink is the unresolved rows; the genus-rank sink is what stops at phylum.
-    assert inflow["stops:1"] == int(micro["phylum"].isna().sum())
-    stops_at_phylum = int((micro["phylum"].notna() & micro["genus"].isna()).sum())
-    assert inflow["stops:2"] == stops_at_phylum

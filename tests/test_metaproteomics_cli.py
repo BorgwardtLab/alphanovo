@@ -1,12 +1,13 @@
-"""Tests for the metaproteomics exploration CLI's rescue folds."""
+"""Tests for fail-closed metaproteomics merge, fold, and summary provenance."""
 
+import hashlib
 import json
 from pathlib import Path
 
 import pandas as pd
 import pytest
 
-from experiments.metaproteomics_explorations import cli
+from experiments.metaproteomics_explorations import anchor_bag_map, cli
 
 
 def _match_table() -> pd.DataFrame:
@@ -36,92 +37,149 @@ def _match_table() -> pd.DataFrame:
     )
 
 
-def _write_sweep(root: Path, source: str, arm: str, peptides: list[str]) -> None:
-    out = cli._mass_sweep_dir(root, source, arm)
-    out.mkdir(parents=True, exist_ok=True)
-    pd.DataFrame({"query_sequence": peptides}).to_csv(out / "rescued_sample_0000.tsv", sep="\t", index=False)
+def test_source_attribution_partitions_multi_source_rows_as_shared() -> None:
+    frame = pd.DataFrame(
+        {
+            "microbial": [True, False, False, True, False, False],
+            "human": [False, True, False, True, False, False],
+            "contaminant": [False, False, True, False, False, False],
+            "searchable": [True, True, True, True, True, False],
+        }
+    )
+
+    assert cli.source_attribution(frame).tolist() == [
+        "microbial",
+        "human",
+        "contaminant",
+        "shared",
+        "unmatched",
+        "unsearchable",
+    ]
 
 
-def test_fold_mass_raises_when_a_sweep_never_ran(tmp_path: Path) -> None:
-    """An absent sweep is not an empty one.
-
-    Preparing the sweep without running it used to read as zero rescues, so the step looked
-    like a measured null and was reported as one.
-    """
-    (tmp_path / "matches").mkdir()
-    _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-
-    with pytest.raises(FileNotFoundError, match="An absent sweep is not an empty one"):
-        cli.fold_mass(output_root=tmp_path)
+def _digest(path: Path) -> str:
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def test_fold_mass_rescues_every_source_and_never_double_counts(tmp_path: Path) -> None:
-    """Each source is folded from its own sweep, and an exact hit is never also a rescue."""
-    (tmp_path / "matches").mkdir()
-    _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-
-    # The unmatched peptide is rescued against human; the already-exact one appears in the
-    # microbial sweep too, which must not turn it into a rescue.
-    _write_sweep(tmp_path, "microbial", "target", ["PEPTIDEK"])
-    _write_sweep(tmp_path, "microbial", "decoy", [])
-    _write_sweep(tmp_path, "human", "target", ["AIAIAIAIK"])
-    _write_sweep(tmp_path, "human", "decoy", [])
-    _write_sweep(tmp_path, "contaminant", "target", [])
-    _write_sweep(tmp_path, "contaminant", "decoy", [])
-
-    cli.fold_mass(output_root=tmp_path)
-
-    folded = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet").set_index("norm")
-    assert not folded.loc["PEPTIDEK", "rescue_microbial"], "an exact hit must not also count as rescued"
-    assert folded.loc["PEPTIDEK", "matched_by"] == "exact"
-    assert folded.loc["AIAIAIAIK", "rescue_human"], "human sweep must be folded, not only microbial"
-    assert folded.loc["AIAIAIAIK", "human"]
-    assert folded.loc["AIAIAIAIK", "matched_by"] == "mass"
-    assert bool(folded["matched_any"].all())
-
-
-def test_fold_mass_reports_entrapment_per_source(tmp_path: Path) -> None:
-    """A decoy rescue is attributed to the source whose shuffled partition produced it."""
-    (tmp_path / "matches").mkdir()
-    _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-
-    _write_sweep(tmp_path, "microbial", "target", [])
-    _write_sweep(tmp_path, "microbial", "decoy", ["AIAIAIAIK"])
-    for source in ("human", "contaminant"):
-        _write_sweep(tmp_path, source, "target", [])
-        _write_sweep(tmp_path, source, "decoy", [])
-
-    cli.fold_mass(output_root=tmp_path)
-
-    stats = json.loads((cli._mass_dir(tmp_path) / "rescue_fdr.json").read_text())
-    assert stats["per_source"]["microbial"]["decoy_rows"] == 1
-    assert stats["per_source"]["human"]["decoy_rows"] == 0
-    assert stats["decoy_rescued_rows"] == 1
-
-    folded = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet").set_index("norm")
-    assert folded.loc["AIAIAIAIK", "decoy_hit"]
-    assert not folded.loc["PEPTIDEK", "decoy_hit"], "an exact hit is never a decoy rescue"
+def _write_merge_fixture(root: Path, frame: pd.DataFrame | None = None) -> dict[str, Path]:
+    """Bind a synthetic exact table to the same identities production validates."""
+    matches = root / "matches"
+    matches.mkdir(parents=True, exist_ok=True)
+    match_path = matches / "peptide_matches.parquet"
+    if frame is not None:
+        frame.to_parquet(match_path)
+    exact_snapshot = matches / "peptide_matches_exact.parquet"
+    exact_snapshot.write_bytes(match_path.read_bytes())
+    predictions = root / "inputs" / "run_a_predictions.csv"
+    predictions.parent.mkdir(parents=True, exist_ok=True)
+    predictions.write_text("beam_rank,score,peptide\n0,0.99,PEPTIDEK\n")
+    reference_manifest = root / "reference" / "MANIFEST.json"
+    reference_manifest.parent.mkdir(parents=True, exist_ok=True)
+    reference_manifest.write_text("{}")
+    rust = matches / "rust"
+    rust.mkdir(exist_ok=True)
+    exact_search = rust / "MANIFEST.json"
+    exact_search.write_text("{}")
+    exact_tables = {}
+    paths = {
+        "prediction": predictions,
+        "reference_manifest": reference_manifest,
+        "exact_search_manifest": exact_search,
+    }
+    for source in cli.TARGET_SOURCES:
+        hit_path = rust / f"{source}_hits.tsv"
+        hit_path.write_text("peptide\n")
+        identity = cli._file_identity(hit_path)
+        identity["row_count"] = 0
+        exact_tables[source] = identity
+        paths[f"{source}_hits"] = hit_path
+    manifest = {
+        "schema": "metaproteomics_exact_merge/v1",
+        "prediction_csvs": [cli._file_identity(predictions)],
+        "filters": {"min_score": 0.9, "min_length": 9, "min_resolved": 9},
+        "reference_manifest": cli._file_identity(reference_manifest),
+        "exact_search_manifest": cli._file_identity(exact_search),
+        "exact_hit_tables": exact_tables,
+        "row_counts": {
+            "filtered_predictions": len(pd.read_parquet(match_path)),
+            "output": len(pd.read_parquet(match_path)),
+        },
+        "output": cli._file_identity(match_path),
+        "exact_snapshot": cli._file_identity(exact_snapshot),
+        "producer_digest": _digest(Path(cli.__file__)),
+    }
+    cli._write_json_atomic(matches / "MERGE_MANIFEST.json", manifest)
+    return paths
 
 
 def _write_bag_shard(root: Path, tag: str, rows: list[tuple[str, str]]) -> None:
-    """Write one shard hit table in the layout ``anchor_bag_map.py search`` emits.
-
-    Also writes the shard manifests declaring a one-shard catalogue, because the fold
-    cross-checks the hit-table count against them: a partial sweep array must fail loudly
-    rather than fold as a smaller sweep.
-    """
-    hits = root / "matches" / "anchor_bag" / "hits"
+    """Write one valid atomic shard result and its manifest-backed completion proof."""
+    if not (root / "matches" / "MERGE_MANIFEST.json").exists():
+        _write_merge_fixture(root)
+    prediction = root / "inputs" / "run_a_predictions.csv"
+    rust = root / "matches" / "rust"
+    bag_dir = root / "matches" / "anchor_bag"
+    hits = bag_dir / "hits"
     hits.mkdir(parents=True, exist_ok=True)
+    existing_patterns = set()
+    patterns_path = bag_dir / "patterns.txt"
+    if patterns_path.exists():
+        existing_patterns.update(patterns_path.read_text().splitlines())
+    patterns = sorted(existing_patterns | {pattern for pattern, _genome in rows})
+    patterns_path.write_text("".join(f"{pattern}\n" for pattern in patterns))
+    table_path = bag_dir / "pattern_manifest.csv"
+    pd.DataFrame({"pattern": patterns}).to_csv(table_path, index=False)
+    (bag_dir / "pattern_manifest.json").write_text(
+        json.dumps(
+            {
+                "schema": "anchor_bag_pattern_manifest/v1",
+                "producer_digest": _digest(Path(anchor_bag_map.__file__)),
+                "patterns_path": str(patterns_path),
+                "pattern_count": len(patterns),
+                "pattern_digest": _digest(patterns_path),
+                "table_path": str(table_path),
+                "table_digest": _digest(table_path),
+                "prediction_csvs": [cli._file_identity(prediction)],
+                "exact_source_tables": {
+                    source: cli._file_identity(rust / f"{source}_hits.tsv") for source in cli.TARGET_SOURCES
+                },
+            }
+        )
+    )
+
+    shards = root / "reference" / "shards"
+    target_shard = shards / "microbial" / "microbial_0000.faa"
+    decoy_shard = shards / "microbial_decoy" / "microbial_decoy_0000.faa"
+    target_shard.parent.mkdir(parents=True, exist_ok=True)
+    decoy_shard.parent.mkdir(parents=True, exist_ok=True)
+    if not target_shard.exists():
+        target_shard.write_text(">MGYG001_001\nACDEFGHIK\n")
+    if not decoy_shard.exists():
+        decoy_shard.write_text(">decoy_MGYG001_001\nKIHGFEDCA\n")
+    (shards / "shards.json").write_text(json.dumps({"microbial": [{"shard_index": 0, "path": str(target_shard)}]}))
+    (shards / "decoy_shards.json").write_text(
+        json.dumps({"microbial_decoy": [{"shard_index": 0, "path": str(decoy_shard)}]})
+    )
+
     frame = pd.DataFrame(rows, columns=["pattern", "genome"])
     frame.insert(1, "count", 1)
     frame.insert(2, "protein_id", frame["genome"] + "_001")
-    frame.to_csv(hits / f"{tag}_shard_0000.tsv", sep="\t", index=False)
-    shards = root / "reference" / "shards"
-    shards.mkdir(parents=True, exist_ok=True)
-    (shards / "shards.json").write_text(json.dumps({"microbial": [{"shard_index": 0, "path": "microbial_0000.faa"}]}))
-    (shards / "decoy_shards.json").write_text(
-        json.dumps({"microbial_decoy": [{"shard_index": 0, "path": "microbial_decoy_0000.faa"}]})
-    )
+    output = hits / f"{tag}_shard_0000.tsv"
+    frame.to_csv(output, sep="\t", index=False)
+    source = "microbial_decoy" if tag.endswith("decoy") else "microbial"
+    shard = decoy_shard if tag.endswith("decoy") else target_shard
+    completion = {
+        "schema": "anchor_bag_shard_completion/v1",
+        "input_pattern_digest": _digest(patterns_path),
+        "fasta_shard": anchor_bag_map._file_identity(shard),
+        "source_label": source,
+        "tag": tag,
+        "arm": "decoy" if tag.endswith("decoy") else "target",
+        "producer_digest": _digest(Path(anchor_bag_map.__file__)),
+        "row_count": len(frame),
+        "output_digest": _digest(output),
+    }
+    output.with_suffix(output.suffix + ".complete.json").write_text(json.dumps(completion))
 
 
 def test_fold_bags_refuses_a_partial_shard_set(tmp_path: Path) -> None:
@@ -134,100 +192,28 @@ def test_fold_bags_refuses_a_partial_shard_set(tmp_path: Path) -> None:
     manifest = {"microbial": [{"shard_index": i, "path": f"microbial_{i:04d}.faa"} for i in range(2)]}
     (shards / "shards.json").write_text(json.dumps(manifest))
 
-    with pytest.raises(FileNotFoundError, match="partial array"):
+    with pytest.raises(FileNotFoundError, match="incomplete anchor-bag arm"):
         cli.fold_bags(output_root=tmp_path, min_anchor=0)
 
 
-def test_fold_mass_composes_on_top_of_the_bag_fold(tmp_path: Path) -> None:
-    """RESCUE=both: bag labels survive, and the mass report counts only its own decoys.
-
-    The incoming table is what fold-bags leaves behind: an exact row, a bag-rescued row, a
-    bag decoy row, and two untouched rows the mass sweeps will adjudicate. The bag-rescued
-    peptide also appears in the mass target sweep, which must NOT relabel it.
-    """
-    table = pd.DataFrame(
-        {
-            "sample": ["run_a"] * 5,
-            "peptide": ["PEPTIDEK", "ALALALALK", "BAGDECOYK", "MASSABLEK", "DECOYBAITK"],
-            "pattern": ["PEPTIDEK", "A[LA]ALALALK", "BAG[DE]COYK", "MASSABLEK", "DECOYBAITK"],
-            "norm": ["PEPTIDEK", "AIAIAIAIK", "BAGDECOYK", "MASSABIEK", "DECOYBAITK"],
-            "searchable": [True] * 5,
-            "exact_microbial": [True, False, False, False, False],
-            "exact_human": [False] * 5,
-            "exact_contaminant": [False] * 5,
-            "microbial": [True, True, False, False, False],
-            "human": [False] * 5,
-            "contaminant": [False] * 5,
-            "rescue_microbial": [False, True, False, False, False],
-            "rescue_human": [False] * 5,
-            "rescue_contaminant": [False] * 5,
-            "exact_any": [True, False, False, False, False],
-            "rescue_any": [False, True, False, False, False],
-            "matched_any": [True, True, False, False, False],
-            "decoy_hit": [False, False, True, False, False],
-            "matched_by": ["exact", "bag", "none", "none", "none"],
-        }
-    )
-    (tmp_path / "matches").mkdir()
-    table.to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-    _write_sweep(tmp_path, "microbial", "target", ["MASSABLEK", "ALALALALK"])
-    _write_sweep(tmp_path, "microbial", "decoy", ["DECOYBAITK"])
-    for source in ("human", "contaminant"):
-        _write_sweep(tmp_path, source, "target", [])
-        _write_sweep(tmp_path, source, "decoy", [])
-
-    cli.fold_mass(output_root=tmp_path)
-
-    folded = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet").set_index("norm")
-    assert folded.loc["AIAIAIAIK", "matched_by"] == "bag", "the earlier bag rescue must keep its label"
-    assert folded.loc["MASSABIEK", "matched_by"] == "mass"
-    assert folded.loc["PEPTIDEK", "matched_by"] == "exact"
-    assert folded.loc["BAGDECOYK", "decoy_hit"], "the bag fold's decoy row survives in the parquet"
-    assert folded.loc["DECOYBAITK", "decoy_hit"]
-
-    stats = json.loads((cli._mass_dir(tmp_path) / "rescue_fdr.json").read_text())
-    assert stats["rescued_rows"] == 1, "only the mass layer's own rescue is counted"
-    assert stats["decoy_rescued_rows"] == 1, "the bag fold's decoy rows must not inflate the mass report"
-    assert stats["per_source"]["microbial"]["entrapment"] == 1.0
-
-
-def test_fold_mass_is_idempotent_on_an_already_folded_table(tmp_path: Path) -> None:
-    """Re-running the fold must not relabel, re-add, or double-count anything."""
-    (tmp_path / "matches").mkdir()
-    _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-    _write_sweep(tmp_path, "microbial", "target", ["ALALALALK"])
-    _write_sweep(tmp_path, "microbial", "decoy", [])
-    for source in ("human", "contaminant"):
-        _write_sweep(tmp_path, source, "target", [])
-        _write_sweep(tmp_path, source, "decoy", [])
-
-    cli.fold_mass(output_root=tmp_path)
-    once = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-    cli.fold_mass(output_root=tmp_path)
-    twice = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-
-    pd.testing.assert_frame_equal(once, twice)
-
-
 def test_fold_bags_raises_when_an_arm_never_ran(tmp_path: Path) -> None:
-    """Without the decoy arm there is no entrapment bound, so the fold must not proceed."""
+    """Without the decoy arm there is no descriptive control, so the fold must not proceed."""
     (tmp_path / "matches").mkdir()
     _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
     _write_bag_shard(tmp_path, "bag", [("A[LA]ALALALK", "MGYG001")])
 
-    with pytest.raises(FileNotFoundError, match="An absent sweep is not an empty one"):
+    with pytest.raises(FileNotFoundError, match="incomplete anchor-bag arm"):
         cli.fold_bags(output_root=tmp_path, min_anchor=0)
 
 
 def test_fold_bags_labels_its_own_layer_and_emits_every_rescued_genome(tmp_path: Path) -> None:
-    """A bag rescue is microbial, is named apart from the mass layer, and carries its genomes."""
+    """A bag rescue is microbial, is distinct from the exact layer, and carries its genomes."""
     (tmp_path / "matches").mkdir()
     _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
-    # The exact peptide's own pattern is in the sweep too, which must not turn it into a rescue.
     _write_bag_shard(
         tmp_path,
         "bag",
-        [("A[LA]ALALALK", "MGYG001"), ("A[LA]ALALALK", "MGYG002"), ("PEPTIDEK", "MGYG003")],
+        [("A[LA]ALALALK", "MGYG001"), ("A[LA]ALALALK", "MGYG002")],
     )
     _write_bag_shard(tmp_path, "bag_decoy", [])
 
@@ -244,12 +230,12 @@ def test_fold_bags_labels_its_own_layer_and_emits_every_rescued_genome(tmp_path:
     assert "PEPTIDEK" not in set(pairs["peptide"]), "an exact hit contributes no rescue genomes"
 
 
-def test_fold_bags_reports_the_decoy_arm_as_entrapment(tmp_path: Path) -> None:
-    """A pattern the shuffled catalogue also matches is coincidence, and must be counted."""
+def test_fold_bags_reports_the_decoy_arm_as_a_descriptive_ratio(tmp_path: Path) -> None:
+    """A shuffled-catalogue match contributes to the descriptive control ratio."""
     (tmp_path / "matches").mkdir()
     _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
     _write_bag_shard(tmp_path, "bag", [("A[LA]ALALALK", "MGYG001")])
-    _write_bag_shard(tmp_path, "bag_decoy", [("A[LA]ALALALK", "decoy_MGYG009"), ("PEPTIDEK", "decoy_MGYG008")])
+    _write_bag_shard(tmp_path, "bag_decoy", [("A[LA]ALALALK", "decoy_MGYG009")])
 
     cli.fold_bags(output_root=tmp_path, min_anchor=0)
 
@@ -260,15 +246,11 @@ def test_fold_bags_reports_the_decoy_arm_as_entrapment(tmp_path: Path) -> None:
     report = json.loads((tmp_path / "matches" / "anchor_bag" / "rescue_fdr.json").read_text())
     assert report["rescued_rows"] == 1
     assert report["decoy_rescued_rows"] == 1
-    assert report["rescue_entrapment"] == pytest.approx(1.0)
+    assert report["descriptive_decoy_to_target_ratio"] == pytest.approx(1.0)
 
 
-def test_fold_bags_admits_only_long_enough_anchors_and_reports_the_whole_curve(tmp_path: Path) -> None:
-    """The threshold decides what counts as a rescue, so every rung it was chosen over is recorded.
-
-    A short anchor recurs in a shuffled catalogue, so admitting one buys yield with
-    coincidence. Reporting a single chosen rung hides that trade; the curve is the evidence.
-    """
+def test_fold_bags_reports_anchor_operating_points_without_selection_claims(tmp_path: Path) -> None:
+    """The output keeps every reported operating point from the descriptive sweep."""
     (tmp_path / "matches").mkdir()
     pd.DataFrame(
         {
@@ -311,8 +293,69 @@ def test_fold_bags_admits_only_long_enough_anchors_and_reports_the_whole_curve(t
     assert report["min_anchor"] == 8
     assert report["rescued_rows"] == 1
     assert report["decoy_rescued_rows"] == 0
-    curve = {rung["min_anchor"]: rung for rung in report["entrapment_by_min_anchor"]}
+    curve = {rung["min_anchor"]: rung for rung in report["descriptive_by_min_anchor"]}
     assert curve[0]["rescued_rows"] == 2, "the discarded pattern's yield stays visible"
-    assert curve[0]["entrapment"] == pytest.approx(0.5)
+    assert curve[0]["descriptive_decoy_to_target_ratio"] == pytest.approx(0.5)
     assert curve[8]["rescued_rows"] == 1
     assert curve[8]["decoy_rows"] == 0
+
+
+def test_fold_bags_rejects_a_missing_completion_sidecar(tmp_path: Path) -> None:
+    (tmp_path / "matches").mkdir()
+    _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
+    _write_bag_shard(tmp_path, "bag", [("A[LA]ALALALK", "MGYG001")])
+    _write_bag_shard(tmp_path, "bag_decoy", [])
+    sidecar = tmp_path / "matches" / "anchor_bag" / "hits" / "bag_shard_0000.tsv.complete.json"
+    sidecar.unlink()
+
+    with pytest.raises(FileNotFoundError, match="partial anchor-bag sidecars"):
+        cli.fold_bags(output_root=tmp_path, min_anchor=0)
+
+
+def test_fold_bags_rejects_a_mismatched_pattern_digest(tmp_path: Path) -> None:
+    (tmp_path / "matches").mkdir()
+    _match_table().to_parquet(tmp_path / "matches" / "peptide_matches.parquet")
+    _write_bag_shard(tmp_path, "bag", [("A[LA]ALALALK", "MGYG001")])
+    _write_bag_shard(tmp_path, "bag_decoy", [])
+    sidecar = tmp_path / "matches" / "anchor_bag" / "hits" / "bag_decoy_shard_0000.tsv.complete.json"
+    completion = json.loads(sidecar.read_text())
+    completion["input_pattern_digest"] = "0" * 64
+    sidecar.write_text(json.dumps(completion))
+
+    with pytest.raises(ValueError, match="mismatched input_pattern_digest"):
+        cli.fold_bags(output_root=tmp_path, min_anchor=0)
+
+
+@pytest.mark.parametrize("changed_input", ["prediction", "reference_manifest", "microbial_hits"])
+def test_summarize_rejects_stale_exact_inputs(tmp_path: Path, changed_input: str) -> None:
+    paths = _write_merge_fixture(tmp_path, _match_table())
+    paths[changed_input].write_text(paths[changed_input].read_text() + "\n")
+
+    with pytest.raises(ValueError, match=r"stale|changed"):
+        cli.summarize(output_root=tmp_path)
+
+
+def test_summarize_rejects_a_stale_bag_manifest(tmp_path: Path) -> None:
+    _write_merge_fixture(tmp_path, _match_table())
+    _write_bag_shard(tmp_path, "bag", [("A[LA]ALALALK", "MGYG001")])
+    _write_bag_shard(tmp_path, "bag_decoy", [])
+    cli.fold_bags(output_root=tmp_path, min_anchor=0)
+    pattern_manifest = tmp_path / "matches" / "anchor_bag" / "pattern_manifest.json"
+    pattern_manifest.write_text(pattern_manifest.read_text() + "\n")
+
+    with pytest.raises(ValueError, match="stale bag pattern"):
+        cli.summarize(output_root=tmp_path)
+
+
+def test_summarize_publishes_the_complete_filtered_cohort(tmp_path: Path) -> None:
+    _write_merge_fixture(tmp_path, _match_table())
+
+    cli.summarize(output_root=tmp_path)
+
+    runs = pd.read_csv(tmp_path / "summary" / "analysis_runs.csv")
+    assert runs.to_dict("records") == [{"sample": "run_a", "total": 2}]
+    provenance = cli.validate_root_provenance(tmp_path)
+    assert provenance["cohort"]["filtered_prediction_rows"] == 2
+    assert provenance["summary_outputs"]["analysis_runs"]["sha256"] == _digest(
+        tmp_path / "summary" / "analysis_runs.csv"
+    )

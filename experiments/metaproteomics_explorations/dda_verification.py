@@ -12,28 +12,20 @@ The reference is extended with the cohort's own novel de novo peptides by
 peptide is appended only when neither it nor any mass-equivalent variant is already a
 subsequence of the reference.
 
-One pooled database serves every run at UHGP-90 scale, where per-run FASTAs would cost
-~1 TB and 58 philosopher invocations. Pooling cannot, however, separate same-run evidence
-(the peptide came from that very spectrum, so the match is circular) from cross-run evidence
-(contributed by a different run, genuinely independent). ``extend_fasta`` does write a
-``samples=`` list into every appended header, but it derives each sample id from a plate
-well-position pattern and falls back to the *parent directory name* when none matches. This
-cohort is a flat directory of ``{run}_predictions.csv``, so no well position matches and all
-1,072,871 appended headers carry one constant value -- measured on the built FASTA, not
-assumed. The ``per-run`` command supplies the distinction by construction instead: one
-search per run against only that run's own predictions, so every PSM is same-run, and
-cross-run evidence is a search of one run against another run's predictions.
-Read either against the ``rev_alphanovo_*`` decoy rate, which bounds chance matching.
+Per-run searches bind one prediction CSV and one mzML input to one search directory.
+Run-level peptide support retains every prediction row carrying an accepted normalized
+peptide in that run. Root provenance fixes the complete run cohort; every reader rejects
+missing, extra, partial, or stale run directories.
 
-Two search spaces are supported:
+Three search spaces are supported:
 
 * ``uhgp90`` -- the citable baseline above.
-* ``preds`` -- the de novo peptides alone over a cRAP background, no microbial reference.
-  This is a fast smoke test of the whole toolchain and of how many spectra a search engine
-  will assign to the predictions at all. It cannot estimate precision: with no reference
-  proteins competing, a spectrum is assigned its best de novo peptide even when a reference
-  peptide would explain it better, so the target rate is inflated by construction. Only the
-  reversed-decoy rate is interpretable on its own.
+* ``preds`` -- the de novo peptides over a cRAP background. With no competing proteome,
+  its prediction assignment rate is inflated by construction and is not precision.
+  Philosopher's raw target/decoy fraction pools the whole search. It remains an all-search
+  diagnostic, not an estimate of false appended-prediction support.
+* ``human`` -- the human+cRAP basis, optionally augmented with that run's AlphaNovo
+  entries. Figure 5 uses only the augmented arm for assignment attribution.
 
 Commands:
 
@@ -41,13 +33,17 @@ Commands:
   build-fasta       append the cohort's novel predictions to a chosen background
   add-decoys        philosopher target+decoy formatting
   manifest          FragPipe manifest over every analysed run, plus the workflow
-  per-run           one run's own predictions as its entire search space, for array fan-out
-  summarize         PSMs on predictions vs background, and the decoy rate bounding them
+  per-run           execute one input-bound run search and atomically publish completion
+  summarize         require the complete cohort and report run-level peptide support
 """
 
+import hashlib
+import json
+import os
 import re
 import shutil
 import subprocess
+from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
@@ -56,6 +52,7 @@ from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.manuscript import MIN_RESOLVED, MIN_SCORE
 
 DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
@@ -64,20 +61,19 @@ DEFAULT_PREDICTIONS_DIR = Path(
 )
 DEFAULT_MZML_DIR = Path("/fs/pool/pool-mann-projects/Peter/Masters_Thesis_RAW_files")
 FRAGPIPE_ROOT = Path("/fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe")
+FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"
 PHILOSOPHER_BIN = FRAGPIPE_ROOT / "tools" / "Philosopher" / "philosopher-v5.1.1"
 WORKFLOW_TEMPLATE = FRAGPIPE_ROOT / "workflows" / "Default.workflow"
 DECOY_PREFIX = "rev_"
-# One pooled experiment group across all runs, so FDR is computed once over the cohort.
+# FragPipe experiment directory name inside each isolated per-run workspace.
 EXPERIMENT_NAME = "stool"
 # The UHGP-90 partition, not the subset of proteins our own exact matches happened to hit:
 # selecting reference proteins with the data under test is not a defensible search space.
 REFERENCE_PARTITIONS = ("microbial.faa", "human.faa", "contaminant.faa")
-# The `human` basis is the conventional search a metaproteomics lab would run before trying de
-# novo: the host proteome plus the contaminant list, and no gut catalogue. It exists so the
-# additions panel can measure what AlphaNovo contributes over a database that has real proteins
-# competing for every spectrum, which the cRAP-only `preds` space cannot do. Read its additions
-# as "beyond the host proteome", NOT as "absent from any reference": most of a stool sample is
-# bacterial, so a peptide can be new to this basis and still sit in UHGP-90.
+# The `human` basis is the original host proteome plus contaminants. Figure 5 reads only its
+# augmented arm and partitions accepted assignments by whether the assigned protein is an
+# appended AlphaNovo entry or an original basis entry. This is not a comparison with the
+# standard arm and not a gain estimate.
 HUMAN_BASIS_PARTITIONS = ("human.faa", "contaminant.faa")
 
 PSM_COLUMNS = ["Spectrum File", "Peptide", "Protein"]
@@ -86,6 +82,9 @@ PSM_COLUMNS = ["Spectrum File", "Peptide", "Protein"]
 PREDICTION_TAG = "a|alphanovo"
 _FILTER_PSMS = re.compile(r'msg="Database search results".*?psms=(\d+)')
 _FILTER_CHARGE = re.compile(r'msg="\d\+ Charge profile" decoy=(\d+) target=(\d+)')
+# Written into every completion manifest and re-checked by every reader. One accepted
+# normalized peptide retains all prediction rows carrying it in the same run.
+SUPPORT_SEMANTICS = "run-level peptide support retains all same normalized-peptide prediction rows in that run"
 
 # Per search space: the background FASTA it extends, how many slices MSFragger's own standalone
 # splitter should cut, whether mass-equivalent filtering is worth running, and whether MSFragger
@@ -112,12 +111,9 @@ _FILTER_CHARGE = re.compile(r'msg="\d\+ Charge profile" decoy=(\d+) target=(\d+)
 # small drift. `preds` never hit this: same 58 files, but its database is 189 MB, so its
 # calibration pass finishes cheaply and default calibration (2) stays on.
 #
-# Mass equivalence: the filter exists to drop predictions the *reference* already explains
-# at the same nominal mass. Over a cRAP-only background there is nothing to be equivalent
-# to, and it would build a ~40M-pattern automaton to remove almost nothing, so it is off for
-# ``preds`` and on for ``uhgp90``. ``human`` keeps it on: 20k real proteins are enough to
-# explain a prediction isobarically, and an addition that the host proteome already accounts
-# for at the same nominal mass is not an addition.
+# Mass equivalence filters which predictions enter a search database. It is unnecessary over
+# the cRAP-only ``preds`` background and retained for the larger ``uhgp90`` and ``human``
+# backgrounds. Figure 5 does not turn this filter into a peptide-class or gain calculation.
 SEARCH_SPACES = {
     "uhgp90": {
         "background": "verification/reference_uhgp90.faa",
@@ -137,6 +133,64 @@ SEARCH_SPACES = {
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
+def _sha256(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _file_identity(path: Path) -> dict[str, str | int]:
+    if not path.is_file():
+        raise FileNotFoundError(f"required DDA input is missing: {path}")
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+        "sha256": _sha256(path),
+    }
+
+
+def _validate_file_identity(identity: dict, label: str) -> None:
+    path = Path(str(identity.get("path", "")))
+    if _file_identity(path) != identity:
+        raise ValueError(f"stale per-run artifact: {label} identity changed: {path}")
+
+
+def _json_digest(value: object) -> str:
+    payload = json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+    return hashlib.sha256(payload).hexdigest()
+
+
+def _write_json_atomic(path: Path, value: object) -> None:
+    temporary = path.with_name(f".{path.name}.tmp")
+    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
+    temporary.replace(path)
+
+
+def _analysis_identity(output_root: Path) -> dict:
+    root_path = output_root / "PROVENANCE.json"
+    provenance = json.loads(root_path.read_text())
+    if provenance.get("schema") != "metaproteomics_root_provenance/v1":
+        raise ValueError(f"unsupported root provenance schema in {root_path}")
+    cli_path = Path(__file__).with_name("cli.py")
+    if provenance.get("producer_digest") != _sha256(cli_path):
+        raise ValueError(f"{root_path}: summary producer code changed")
+    if provenance.get("selected_operating_point") != provenance.get("current_operating_point"):
+        raise ValueError(f"{root_path}: selected and current operating points differ")
+    analysis = provenance.get("summary_outputs", {}).get("analysis_runs")
+    if analysis is None:
+        raise ValueError(f"{root_path}: analysis_runs.csv is not bound in root provenance")
+    _validate_file_identity(analysis, "analysis_runs.csv")
+    return {
+        "root_provenance": _file_identity(root_path),
+        "analysis_runs": analysis,
+        "cohort": provenance["cohort"],
+    }
+
+
 def _space(name: str) -> dict:
     """Return a search-space definition, failing loudly on an unknown name."""
     if name not in SEARCH_SPACES:
@@ -145,9 +199,20 @@ def _space(name: str) -> dict:
 
 
 def _analysed_runs(output_root: Path) -> list[str]:
-    """Return the run stems the taxonomy analysis kept, i.e. the DC series already dropped."""
-    runs = pd.read_csv(output_root / "summary" / "analysis_runs.csv", usecols=["sample"])
-    return sorted(runs["sample"].astype(str))
+    """Return the complete filtered cohort bound by root provenance."""
+    analysis = _analysis_identity(output_root)
+    runs = pd.read_csv(analysis["analysis_runs"]["path"], usecols=["sample", "total"], dtype={"sample": str})
+    samples = runs["sample"].astype(str).tolist()
+    if len(samples) != len(set(samples)):
+        raise ValueError("analysis_runs.csv contains duplicate samples")
+    expected = [str(sample) for sample in analysis["cohort"]["samples"]]
+    if sorted(samples) != sorted(expected):
+        raise ValueError("analysis_runs.csv does not equal the root-provenance cohort")
+    if len(samples) != int(analysis["cohort"]["run_count"]):
+        raise ValueError("analysis_runs.csv run count disagrees with root provenance")
+    if int(runs["total"].sum()) != int(analysis["cohort"]["filtered_prediction_rows"]):
+        raise ValueError("analysis_runs.csv does not cover every filtered prediction row")
+    return sorted(samples)
 
 
 def _fasta_for(output_root: Path, space: str) -> Path:
@@ -209,10 +274,10 @@ def build_fasta(
     min_score: float = MIN_SCORE,
     min_resolved: int = MIN_RESOLVED,
 ) -> None:
-    """Append the cohort's novel predictions to the chosen background, pooled over runs.
+    """Append the cohort's novel predictions to a pooled search background.
 
-    Headers carry a ``samples=`` list, which is what lets a later PSM be classified as
-    same-run or cross-run evidence.
+    This legacy pooled builder cannot establish run-level support. The per-run completion
+    pipeline is the required path for summaries.
     """
     definition = _space(space)
     background = output_root / definition["background"]
@@ -252,11 +317,10 @@ def add_decoys(
     space: str = typer.Option("uhgp90", help=f"Search space to format; one of {sorted(SEARCH_SPACES)}."),
     output_root: Path = DEFAULT_OUTPUT_ROOT,
 ) -> None:
-    """Format an extended FASTA as a target+decoy database with philosopher.
+    """Format an extended FASTA as a target+decoy database with Philosopher.
 
-    The reversed twins of the appended de novo entries are the entrapment control: a PSM on
-    a ``rev_alphanovo_*`` entry is a false verification, so their rate bounds how much of
-    the verified fraction the enlarged search space yields by chance.
+    The raw target/decoy counts describe the whole search. They are not an estimator for
+    false support among appended predictions.
     """
     _space(space)
     fasta = _fasta_for(output_root, space)
@@ -324,71 +388,231 @@ def manifest(
     )
 
 
-@app.command("per-run")
-def per_run(  # noqa: PLR0913
-    run: str = typer.Option(..., help="Run stem whose own predictions become the entire search space."),
-    space: str = typer.Option("preds", help=f"Search space to build; one of {sorted(SEARCH_SPACES)}."),
-    output_root: Path = DEFAULT_OUTPUT_ROOT,
-    predictions_dir: Path = DEFAULT_PREDICTIONS_DIR,
-    mzml_dir: Path = DEFAULT_MZML_DIR,
-    augmented: bool = typer.Option(  # noqa: FBT001
-        default=True,
-        help="Append this run's de novo predictions. --no-augmented searches the basis alone.",
-    ),
-) -> None:
-    """Build one run's search space, target+decoy database, manifest and workflow.
+def _tool_record(path: Path, version: str | None) -> dict:
+    return {"identity": _file_identity(path), "version": version}
 
-    Every PSM the resulting search yields is same-run evidence by construction, which is the
-    distinction a pooled search cannot recover for this cohort. Each run owns a directory so
-    that concurrent array tasks never share a philosopher workspace. The score threshold is
-    the module constant rather than an option, so a per-run space cannot silently diverge
-    from the pooled one it is compared against.
 
-    ``--no-augmented`` searches the background alone, which is the before arm of the additions
-    comparison: the same spectra, the same engine and the same FDR against a database holding
-    no de novo peptide at all. Both arms must exist for a difference between them to mean
-    anything, and they land in sibling directories (``<space>`` and ``<space>_standard``) so
-    neither overwrites the other's philosopher workspace.
+def _expected_filters(definition: dict) -> dict:
+    """The filter contract every per-run search declares and every reader re-derives."""
+    return {
+        "min_score": MIN_SCORE,
+        "min_resolved": MIN_RESOLVED,
+        "use_anchor_bags": False,
+        "mass_equiv": definition["mass_equiv"],
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class RunInputs:
+    """Every input binding one per-run DDA search, and the paths derived from them."""
+
+    output_root: Path
+    predictions_dir: Path
+    mzml_dir: Path
+    run: str
+    space: str
+    augmented: bool
+    threads: int
+    ram_gb: int
+
+    @property
+    def definition(self) -> dict:
+        return _space(self.space)
+
+    @property
+    def arm(self) -> str:
+        return self.space if self.augmented else f"{self.space}_standard"
+
+    @property
+    def predictions(self) -> Path:
+        return self.predictions_dir / f"{self.run}_predictions.csv"
+
+    @property
+    def mzml(self) -> Path:
+        return self.mzml_dir / f"{self.run}.mzML"
+
+    @property
+    def background(self) -> Path:
+        return self.output_root / self.definition["background"]
+
+    @property
+    def run_dir(self) -> Path:
+        return _per_run_dir(self.output_root, self.arm, self.run)
+
+
+def _run_source_identity(inputs: RunInputs) -> dict:
+    fragpipe_version = FRAGPIPE_ROOT.parent.name if FRAGPIPE_ROOT.name.lower() == "fragpipe" else FRAGPIPE_ROOT.name
+    tools = {
+        "philosopher": _tool_record(PHILOSOPHER_BIN, PHILOSOPHER_BIN.name),
+        "fragpipe": _tool_record(FRAGPIPE_BIN, fragpipe_version),
+    }
+    msfragger = sorted((FRAGPIPE_ROOT / "tools").glob("MSFragger-*/MSFragger-*.jar"))
+    tools["msfragger"] = _tool_record(msfragger[-1], msfragger[-1].stem) if msfragger else None
+    java = shutil.which("java")
+    tools["java"] = _tool_record(Path(java), os.environ.get("JAVA_VERSION")) if java else None
+    return {
+        "run": inputs.run,
+        "space": inputs.space,
+        "arm": inputs.arm,
+        "augmented": inputs.augmented,
+        "execution": {"threads": inputs.threads, "ram_gb": inputs.ram_gb},
+        "filters": _expected_filters(inputs.definition),
+        "analysis": _analysis_identity(inputs.output_root),
+        "files": {
+            "prediction_csv": _file_identity(inputs.predictions),
+            "mzml": _file_identity(inputs.mzml),
+            "background_fasta": _file_identity(inputs.background),
+            "workflow_template": _file_identity(WORKFLOW_TEMPLATE),
+        },
+        "tools": tools,
+        "tool_metadata_limitations": [
+            "FragPipe and Philosopher versions are inferred from installed paths.",
+            "Java version is recorded only when the launcher exports JAVA_VERSION.",
+            "MSFragger version is inferred from its bundled jar name when present.",
+        ],
+    }
+
+
+def _completion_path(run_dir: Path) -> Path:
+    return run_dir / "COMPLETE.json"
+
+
+def _validate_completion_declarations(path: Path, completion: dict) -> None:
+    """Reject a completion manifest written by a different schema or producer."""
+    if completion.get("schema") != "dda_per_run_completion/v1":
+        raise ValueError(f"unsupported per-run completion schema in {path}")
+    if completion.get("producer_digest") != _sha256(Path(__file__)):
+        raise ValueError(f"{path}: DDA producer code changed")
+
+
+def _validate_completion_binding(path: Path, completion: dict, expected_source: dict | None) -> None:
+    """Bind the published completion to one source identity and the inputs generated from it."""
+    source = completion["source_identity"]
+    if expected_source is not None and source != expected_source:
+        raise ValueError(f"{path}: stale per-run source identity")
+    if completion.get("input_digest") != _json_digest(completion["input_identity"]):
+        raise ValueError(f"{path}: input identity digest mismatch")
+    if completion["input_identity"].get("source") != source:
+        raise ValueError(f"{path}: source identity is not the one used by generated search inputs")
+
+
+def _validate_completion_contract(path: Path, completion: dict) -> None:
+    """Reject a completion whose arm, filters, support semantics or analysed cohort moved."""
+    source = completion["source_identity"]
+    definition = _space(source["space"])
+    expected_arm = source["space"] if source["augmented"] else f"{source['space']}_standard"
+    if source.get("arm") != expected_arm or source.get("filters") != _expected_filters(definition):
+        raise ValueError(f"{path}: arm or filters changed")
+    if completion.get("support_semantics") != SUPPORT_SEMANTICS:
+        raise ValueError(f"{path}: missing run-level peptide-support semantics")
+    if source["analysis"] != _analysis_identity(Path(source["analysis"]["root_provenance"]["path"]).parent):
+        raise ValueError(f"{path}: analysed cohort provenance changed")
+
+
+def _validate_completion_identities(completion: dict) -> None:
+    """Re-derive every recorded input, tool and output identity from the current filesystem."""
+    source = completion["source_identity"]
+    for label, identity in source["files"].items():
+        _validate_file_identity(identity, label)
+    for label, record in source["tools"].items():
+        if record is not None:
+            _validate_file_identity(record["identity"], f"{label} tool")
+    for label, identity in completion["input_identity"]["generated"].items():
+        _validate_file_identity(identity, f"generated {label}")
+    for label, identity in completion["outputs"].items():
+        _validate_file_identity(identity, f"DDA output {label}")
+
+
+def _validate_completion_counts(path: Path, completion: dict) -> None:
+    """Recount the accepted PSMs and the all-search diagnostic the manifest published."""
+    outputs = completion["outputs"]
+    counts = _psm_counts(Path(outputs["psm"]["path"]), expected_run=completion["source_identity"]["run"])
+    diagnostic = _filter_log_counts(Path(outputs["filter_log"]["path"]))
+    if completion.get("validated_counts") != {**counts, **diagnostic}:
+        raise ValueError(f"{path}: validated PSM counts changed")
+
+
+def _validate_run_completion(run_dir: Path, expected_source: dict | None = None) -> dict:
+    path = _completion_path(run_dir)
+    if not path.is_file():
+        raise FileNotFoundError(f"missing atomic DDA completion manifest: {path}")
+    completion = json.loads(path.read_text())
+    _validate_completion_declarations(path, completion)
+    _validate_completion_binding(path, completion, expected_source)
+    _validate_completion_contract(path, completion)
+    _validate_completion_identities(completion)
+    _validate_completion_counts(path, completion)
+    return completion
+
+
+def _reuse_completed_run(inputs: RunInputs, source: dict) -> bool:
+    """Report whether this run's directory already holds a search bound to ``source``.
+
+    A directory that fails validation is stale or partial and is removed so the caller
+    rebuilds it; a symlinked directory is never removed.
     """
-    definition = _space(space)
-    if run not in _analysed_runs(output_root):
-        raise typer.BadParameter(f"run is not in the analysed set: {run}")
+    run_dir = inputs.run_dir
+    if not run_dir.exists():
+        return False
+    if run_dir.is_symlink():
+        raise RuntimeError(f"refusing to replace symlinked per-run directory: {run_dir}")
+    try:
+        _validate_run_completion(run_dir, expected_source=source)
+    except (FileNotFoundError, ValueError, KeyError, RuntimeError, pd.errors.ParserError) as error:
+        logger.warning(f"{inputs.run}: removing stale or partial search directory: {error}")
+        shutil.rmtree(run_dir)
+        return False
+    return True
 
-    background = output_root / definition["background"]
-    predictions = predictions_dir / f"{run}_predictions.csv"
-    mzml = mzml_dir / f"{run}.mzML"
-    required = [("background FASTA", background), ("mzML", mzml)]
-    if augmented:
-        required.append(("predictions", predictions))
-    for label, path in required:
-        if not path.is_file():
-            raise typer.BadParameter(f"{label} missing: {path}")
 
-    arm = space if augmented else f"{space}_standard"
-    run_dir = _per_run_dir(output_root, arm, run)
-    run_dir.mkdir(parents=True, exist_ok=True)
-    configure_logging(run_dir / "per_run.log")
+def _run_fragpipe(inputs: RunInputs, workflow_path: Path, manifest_path: Path) -> None:
+    run_dir = inputs.run_dir
+    fragpipe_home = run_dir / "fragpipe_home"
+    fragpipe_home.mkdir()
+    environment = os.environ.copy()
+    java_options = environment.get("JAVA_OPTS", "")
+    environment["JAVA_OPTS"] = f"{java_options} -Duser.home={fragpipe_home}".strip()
+    command = [
+        str(FRAGPIPE_BIN),
+        "--headless",
+        "--workflow",
+        str(workflow_path),
+        "--manifest",
+        str(manifest_path),
+        "--workdir",
+        str(run_dir),
+        "--config-tools-folder",
+        str(FRAGPIPE_ROOT / "tools"),
+        "--ram",
+        str(inputs.ram_gb),
+        "--threads",
+        str(inputs.threads),
+    ]
+    subprocess.run(command, cwd=run_dir, env=environment, check=True)  # noqa: S603
 
+
+def _generate_search_inputs(inputs: RunInputs) -> tuple[Path, Path, dict]:
+    """Write this run's search FASTA, target+decoy database, manifest and workflow."""
+    run_dir = inputs.run_dir
+    arm = inputs.arm
+    definition = inputs.definition
     out_fasta = run_dir / f"{arm}.faa"
-    if augmented:
+    if inputs.augmented:
         stats = extend_fasta(
-            [str(predictions)],
-            background,
+            [str(inputs.predictions)],
+            inputs.background,
             out_fasta,
             MIN_SCORE,
             FilterOptions(use_anchor_bags=False, mass_equiv=definition["mass_equiv"], min_resolved=MIN_RESOLVED),
             prefix="alphanovo",
         ).stats
         logger.info(
-            f"{run}: rows={stats.total_rows:,} score_pass={stats.total_passed_score:,} "
+            f"{inputs.run}: rows={stats.total_rows:,} score_pass={stats.total_passed_score:,} "
             f"unique={stats.unique_count:,} appended={stats.appended:,}"
         )
     else:
-        shutil.copyfile(background, out_fasta)
-        logger.info(f"{run}: basis-only search, {out_fasta.stat().st_size / 1e6:.1f} MB, no predictions appended")
+        shutil.copyfile(inputs.background, out_fasta)
 
-    # Both argv lists are module constants plus paths this command already validated, so
-    # there is no shell and no untrusted input; S603 does not apply.
     subprocess.run([str(PHILOSOPHER_BIN), "workspace", "--init"], cwd=run_dir, check=True)  # noqa: S603
     subprocess.run(  # noqa: S603
         [str(PHILOSOPHER_BIN), "database", "--custom", str(out_fasta), "--prefix", DECOY_PREFIX],
@@ -397,23 +621,12 @@ def per_run(  # noqa: PLR0913
     )
     decoys = sorted(run_dir.glob(f"*decoys*{arm}*.fas"))
     if not decoys:
-        raise typer.BadParameter(f"philosopher wrote no target+decoy FASTA in {run_dir}")
+        raise RuntimeError(f"philosopher wrote no target+decoy FASTA in {run_dir}")
 
-    # The manifest points at a symlink INSIDE the run directory, not at the shared mzML.
-    # MSFragger writes its pepXML/pin beside whatever input path it was given and FragPipe
-    # then moves them into the workdir with --no-err: two arms searching the same run
-    # concurrently therefore raced on one shared temp path next to the real mzML, one arm
-    # stole the other's search output and the other died in the Percolator conversion with a
-    # missing pepXML. Beside the symlink, every intermediate lands in this run's own
-    # directory -- which also keeps the search from writing into the read-only source pool.
-    mzml_link = run_dir / mzml.name
-    mzml_link.unlink(missing_ok=True)
-    mzml_link.symlink_to(mzml)
+    mzml_link = run_dir / inputs.mzml.name
+    mzml_link.symlink_to(inputs.mzml)
     manifest_path = run_dir / f"{arm}.fp-manifest"
     manifest_path.write_text(f"{mzml_link}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-
-    # A per-run database is a few MB, so it is never sliced: this is the code path that
-    # avoids FragPipe's broken Java-side slicing wrapper entirely, and needs no interpreter.
     overrides = {
         "database.db-path": str(decoys[-1]),
         "msfragger.misc.slice-db": "1",
@@ -424,16 +637,96 @@ def per_run(  # noqa: PLR0913
     lines.extend(f"{key}={value}" for key, value in overrides.items())
     workflow_path = run_dir / f"{arm}.workflow"
     workflow_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    generated = {
+        "search_fasta": _file_identity(out_fasta),
+        "target_decoy_fasta": _file_identity(decoys[-1]),
+        "fragpipe_manifest": _file_identity(manifest_path),
+        "workflow": _file_identity(workflow_path),
+    }
+    return workflow_path, manifest_path, generated
 
-    logger.info(f"Wrote {manifest_path} ({out_fasta.stat().st_size / 1e6:.1f} MB search space)")
-    logger.info(f"Wrote {workflow_path} (slice-db=1, calibrate_mass={definition['calibrate_mass']})")
+
+@app.command("per-run")
+def per_run(  # noqa: PLR0913
+    run: str = typer.Option(..., help="Run stem whose own predictions become the search space."),
+    space: str = typer.Option("preds", help=f"Search space to build; one of {sorted(SEARCH_SPACES)}."),
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+    predictions_dir: Path = DEFAULT_PREDICTIONS_DIR,
+    mzml_dir: Path = DEFAULT_MZML_DIR,
+    augmented: bool = typer.Option(  # noqa: FBT001
+        default=True,
+        help="Append this run's de novo predictions. --no-augmented searches the basis alone.",
+    ),
+    threads: int = 16,
+    ram_gb: int = 8,
+) -> None:
+    """Run one input-bound search and publish completion only after PSM validation.
+
+    Run-level peptide support retains every prediction row with the accepted normalized
+    peptide in this run.
+    """
+    if threads < 1 or ram_gb < 1:
+        raise typer.BadParameter("threads and ram-gb must both be positive")
+    _space(space)
+    if run not in _analysed_runs(output_root):
+        raise typer.BadParameter(f"run is not in the complete filtered cohort: {run}")
+    inputs = RunInputs(
+        output_root=output_root,
+        predictions_dir=predictions_dir,
+        mzml_dir=mzml_dir,
+        run=run,
+        space=space,
+        augmented=augmented,
+        threads=threads,
+        ram_gb=ram_gb,
+    )
+    arm = inputs.arm
+    run_dir = inputs.run_dir
+    source = _run_source_identity(inputs)
+    if _reuse_completed_run(inputs, source):
+        logger.info(f"{run}: current completed search already matches every input")
+        return
+
+    run_dir.mkdir(parents=True)
+    configure_logging(run_dir / "per_run.log")
+    workflow_path, manifest_path, generated = _generate_search_inputs(inputs)
+    input_identity = {"source": source, "generated": generated}
+    _run_fragpipe(inputs, workflow_path, manifest_path)
+
+    psm_path = run_dir / EXPERIMENT_NAME / "psm.tsv"
+    filter_log = psm_path.parent / "filter.log"
+    counts = _psm_counts(psm_path, expected_run=run)
+    diagnostic = _filter_log_counts(filter_log)
+    completion = {
+        "schema": "dda_per_run_completion/v1",
+        "run": run,
+        "arm": arm,
+        "source_identity": source,
+        "input_identity": input_identity,
+        "input_digest": _json_digest(input_identity),
+        "outputs": {"psm": _file_identity(psm_path), "filter_log": _file_identity(filter_log)},
+        "validated_counts": {**counts, **diagnostic},
+        "support_semantics": SUPPORT_SEMANTICS,
+        "producer_digest": _sha256(Path(__file__)),
+    }
+    _write_json_atomic(_completion_path(run_dir), completion)
+    logger.info(f"{run}: atomically completed {arm} with {counts['psms']:,} accepted assignments")
 
 
-def _psm_counts(psm_path: Path) -> dict[str, int]:
-    """Count PSMs per search-space partition, streamed so a multi-GB table stays bounded."""
+def _psm_counts(psm_path: Path, expected_run: str | None = None) -> dict[str, int]:
+    """Count assignments and distinct normalized appended peptides; reject mixed runs."""
     counts = {"psms": 0, "prediction": 0, "background": 0, "decoy": 0}
     peptides: set[str] = set()
     for chunk in pd.read_csv(psm_path, sep="\t", usecols=PSM_COLUMNS, chunksize=500_000, dtype=str):
+        if expected_run is not None:
+            spectrum_runs = (
+                chunk["Spectrum File"]
+                .str.replace(r"^interact-", "", regex=True)
+                .str.replace(r"\.pep\.xml$", "", regex=True)
+            )
+            unexpected = sorted(set(spectrum_runs.dropna()) - {expected_run})
+            if unexpected:
+                raise ValueError(f"{psm_path}: spectra belong to unexpected runs {unexpected}")
         protein = chunk["Protein"].fillna("")
         label = pd.Series("background", index=chunk.index)
         label[protein.str.startswith(PREDICTION_TAG)] = "prediction"
@@ -441,17 +734,16 @@ def _psm_counts(psm_path: Path) -> dict[str, int]:
         counts["psms"] += len(chunk)
         for value, count in label.value_counts().items():
             counts[str(value)] += int(count)
-        peptides.update(chunk.loc[label == "prediction", "Peptide"].dropna())
+        peptides.update(chunk.loc[label == "prediction", "Peptide"].dropna().map(normalize_peptide_sequence))
     counts["prediction_peptides"] = len(peptides)
     return counts
 
 
-def _filter_log_counts(log_path: Path) -> dict[str, float]:
-    """Read the unfiltered target and decoy counts philosopher reports before FDR filtering.
+def _filter_log_counts(log_path: Path) -> dict[str, float | int]:
+    """Read Philosopher's raw all-search target/decoy diagnostic.
 
-    Fails loudly when the log matches neither regex: the decoy rate is the number that
-    bounds chance matching for the whole verification argument, and a scrape miss reported
-    as zero would publish a fabricated bound the moment philosopher rewords its log.
+    These counts pool background and appended entries. Their decoy fraction is not an
+    estimate of false appended-prediction support.
     """
     text = log_path.read_text(encoding="utf-8")
     searched = _FILTER_PSMS.search(text)
@@ -462,67 +754,111 @@ def _filter_log_counts(log_path: Path) -> dict[str, float]:
     total = decoy + target
     if searched is None or total == 0:
         raise RuntimeError(
-            f"{log_path}: philosopher's filter log matched no count pattern; its log format "
-            f"changed, and a scrape miss must not read as a zero decoy rate"
+            f"{log_path}: Philosopher's filter log matched no count pattern; "
+            "a scrape miss must not read as a zero all-search decoy fraction"
         )
     return {
-        "raw_psms": int(searched.group(1)),
-        "raw_target": target,
-        "raw_decoy": decoy,
-        "decoy_rate": decoy / total,
+        "all_search_raw_psms": int(searched.group(1)),
+        "all_search_raw_target": target,
+        "all_search_raw_decoy": decoy,
+        "all_search_decoy_fraction": decoy / total,
     }
+
+
+def _completed_searches(output_root: Path, arm: str) -> dict[str, dict]:
+    expected = set(_analysed_runs(output_root))
+    root = output_root / "verification" / "perrun" / arm
+    actual = {path.name for path in root.iterdir() if path.is_dir()} if root.is_dir() else set()
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise ValueError(f"incomplete DDA cohort for {arm}: missing={missing}, extra={extra}")
+    completions = {}
+    for run in sorted(expected):
+        completion = _validate_run_completion(root / run)
+        if completion.get("run") != run or completion.get("arm") != arm:
+            raise ValueError(f"{root / run}: completion manifest names the wrong run or arm")
+        completions[run] = completion
+    return completions
+
+
+@dataclass(frozen=True, slots=True)
+class ValidatedRunSearch:
+    """Paths from one complete per-run search after every recorded identity validates."""
+
+    run: str
+    arm: str
+    psm_path: Path
+    search_fasta_path: Path
+
+
+def validated_run_searches(output_root: Path, arm: str) -> dict[str, ValidatedRunSearch]:
+    """Return the exact provenance-bound cohort for ``arm``.
+
+    Callers must use this seam instead of discovering ``psm.tsv`` files by pathname. It
+    validates root provenance, the recorded run manifest, every ``COMPLETE.json``, source
+    and generated input identities, output identities, and the accepted-row counts before
+    exposing a path.
+    """
+    completions = _completed_searches(output_root, arm)
+    searches: dict[str, ValidatedRunSearch] = {}
+    for run, completion in completions.items():
+        searches[run] = ValidatedRunSearch(
+            run=run,
+            arm=arm,
+            psm_path=Path(completion["outputs"]["psm"]["path"]),
+            search_fasta_path=Path(completion["input_identity"]["generated"]["search_fasta"]["path"]),
+        )
+    return searches
 
 
 @app.command()
 def summarize(
-    space: str = typer.Option("preds", help=f"Search space to summarise; one of {sorted(SEARCH_SPACES)}."),
+    space: str = typer.Option("preds", help=f"Per-run search arm to summarise; one of {sorted(SEARCH_SPACES)}."),
     output_root: Path = DEFAULT_OUTPUT_ROOT,
     per_run: bool = typer.Option(  # noqa: FBT001
-        default=False,
-        help="Summarise the per-run searches instead of the pooled one.",
+        default=True,
+        help="Required. Pooled DDA summaries are intentionally unsupported.",
+    ),
+    augmented: bool = typer.Option(  # noqa: FBT001
+        default=True,
+        help="Use the augmented arm. --no-augmented summarizes the sibling standard arm.",
     ),
 ) -> None:
-    """Report how many PSMs landed on de novo predictions, and the decoy rate bounding them.
+    """Summarize a complete cohort of input-bound per-run searches.
 
-    ``psm.tsv`` is already FDR-filtered, so it cannot show the decoy rate; that comes from
-    philosopher's ``filter.log``, which records the unfiltered target and decoy counts. The
-    fraction of PSMs on predictions is NOT precision: over a background this small, a spectrum
-    is assigned its best de novo peptide even when a reference peptide would explain it better,
-    so the target rate is inflated by construction and only the decoy rate stands alone.
+    Run-level peptide support retains every prediction row with the accepted normalized
+    peptide in that run. Philosopher's raw decoy fraction remains an all-search diagnostic,
+    not an appended-prediction error estimate.
     """
     _space(space)
-    if per_run:
-        pattern = f"*/{EXPERIMENT_NAME}/psm.tsv"
-        searches = {
-            path.parent.parent.name: path
-            for path in sorted((output_root / "verification" / "perrun" / space).glob(pattern))
-        }
-    else:
-        searches = {"pooled": output_root / "verification" / "search" / space / EXPERIMENT_NAME / "psm.tsv"}
-    if not searches:
-        raise typer.BadParameter(f"no psm.tsv found for space {space!r} (per_run={per_run})")
-
-    rows: list[dict] = []
-    for name, psm_path in searches.items():
-        if not psm_path.is_file():
-            logger.warning(f"{name}: no psm.tsv yet, skipping")
-            continue
-        counts = _psm_counts(psm_path)
-        raw = _filter_log_counts(psm_path.parent / "filter.log")
-        rows.append({"search": name, **counts, **raw})
-        logger.info(
-            f"{name}: psms={counts['psms']:,} on_predictions={counts['prediction']:,} "
-            f"on_background={counts['background']:,} peptides={counts['prediction_peptides']:,} "
-            f"raw_decoy_rate={raw['decoy_rate']:.4f}"
+    if not per_run:
+        raise typer.BadParameter("pooled DDA summaries are retired; use the completed per-run cohort")
+    arm = space if augmented else f"{space}_standard"
+    completions = _completed_searches(output_root, arm)
+    rows = []
+    for run, completion in completions.items():
+        counts = completion["validated_counts"]
+        rows.append(
+            {
+                "search": run,
+                **counts,
+                "support_unit": "run-level normalized-peptide support",
+                "retained_rows": "all same normalized-peptide prediction rows in run",
+                "all_search_diagnostic_scope": "background and appended entries",
+            }
         )
-
-    if not rows:
-        raise typer.BadParameter("no completed search produced a psm.tsv yet")
+        logger.info(
+            f"{run}: accepted_assignments={counts['psms']:,} appended_assignments={counts['prediction']:,} "
+            f"supported_peptides={counts['prediction_peptides']:,} "
+            f"all_search_decoy_fraction={counts['all_search_decoy_fraction']:.4f}"
+        )
     table = pd.DataFrame(rows).set_index("search").sort_index()
-    suffix = "_perrun" if per_run else ""
-    destination = output_root / "verification" / f"summary_{space}{suffix}.csv"
-    table.to_csv(destination)
-    logger.info(f"Wrote {destination} ({len(table)} searches)")
+    destination = output_root / "verification" / f"summary_{arm}_perrun.csv"
+    temporary = destination.with_name(f".{destination.name}.tmp")
+    table.to_csv(temporary)
+    temporary.replace(destination)
+    logger.info(f"Wrote {destination} ({len(table)} complete searches)")
 
 
 if __name__ == "__main__":
