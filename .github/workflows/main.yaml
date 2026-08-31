@@ -75,6 +75,15 @@ jobs:
     - name: Set up Python ${{ matrix.python-version }}
       run: uv python install ${{ matrix.python-version }}
 
+    # Figure tests assert on rendered text extents, and alphanovo.utils.figures.fonts
+    # refuses matplotlib's silent fallback, so the manuscript face has to be on the runner.
+    # fonts-croscore ships Arimo with Arial metrics; matplotlib builds its cache afterwards.
+    - name: Install Arimo
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends fonts-croscore
+        fc-match Arimo
+
     - name: Install dependencies
       run: |
         uv sync --extra dev --no-extra flash
