@@ -26,13 +26,15 @@ The function returns three collections:
 
 import gzip
 from collections import defaultdict
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 
 import ahocorasick
 from loguru import logger
 
 __all__ = [
+    "iter_fasta",
+    "iter_fasta_chunks",
     "parse_fasta",
     "peptide_search",
     "validate_fasta_format",
@@ -223,3 +225,95 @@ def peptide_search(
     not_found: set[str] = original_peptides - set(peptide_to_proteins.keys())
 
     return not_found, peptide_to_proteins, protein_to_peptides
+
+
+def iter_fasta(fasta_path: str | Path) -> Iterator[tuple[str, str]]:
+    """Stream ``(protein_id, sequence)`` records from a FASTA file.
+
+    Reads the file record-by-record instead of loading it into memory, so it
+    scales to protein catalogs (e.g. UHGP-90) that do not fit in RAM.
+    Gzip-compressed files (``*.gz``) are handled transparently. The protein id
+    is the first whitespace-delimited token after the leading ``>``.
+
+    Parameters
+    ----------
+    fasta_path : str | pathlib.Path
+        Path to the FASTA file (optionally gzip-compressed).
+
+    Yields
+    ------
+    tuple[str, str]
+        ``(protein_id, sequence)`` for each record.
+
+    Example
+    -------
+    >>> from pyprojroot import here
+    >>> from alphanovo.utils.fasta_mapping import iter_fasta
+    >>> records = dict(iter_fasta(here() / "tests/test_data/toy_proteome.fasta"))
+    >>> sorted(records)
+    ['TOY_PROT_ALPHA', 'TOY_PROT_BETA', 'TOY_PROT_GAMMA']
+    """
+    open_fn = gzip.open if str(fasta_path).lower().endswith(".gz") else open
+    current_id: str | None = None
+    current_seq: list[str] = []
+    with open_fn(fasta_path, "rt", encoding="utf-8") as handle:
+        for line in handle:
+            line = line.strip()  # noqa: PLW2901
+            if not line:
+                continue
+            if line.startswith(">"):
+                if current_id is not None:
+                    yield current_id, "".join(current_seq)
+                current_id = line[1:].split(maxsplit=1)[0]
+                current_seq = []
+            else:
+                current_seq.append(line)
+    if current_id is not None:
+        yield current_id, "".join(current_seq)
+
+
+STREAM_CHUNK_RESIDUES = 1 << 24
+
+
+def iter_fasta_chunks(fasta_path: str | Path, chunk_residues: int) -> Iterator[dict[str, str]]:
+    """Group streamed FASTA records into proteome chunks of bounded size.
+
+    Each chunk is flattened into its own buffer by
+    :func:`alphanovo.utils.anchor_bag_matcher.anchor_bag_search_streaming`, so
+    ``chunk_residues`` sets the peak memory of a streaming search: the flat
+    buffer costs one byte per residue and the initial candidate array four
+    bytes per residue.
+
+    Parameters
+    ----------
+    fasta_path : str | pathlib.Path
+        Path to the FASTA file (optionally gzip-compressed).
+    chunk_residues : int
+        Residues to accumulate before emitting a chunk. The last chunk is
+        whatever remains, and a single protein is never split.
+
+    Yields
+    ------
+    dict[str, str]
+        Protein id to sequence, in FASTA order. Never empty.
+
+    Example
+    -------
+    >>> from pyprojroot import here
+    >>> from alphanovo.utils.fasta_mapping import iter_fasta_chunks
+    >>> chunks = list(iter_fasta_chunks(here() / "tests/test_data/toy_proteome.fasta", 12))
+    >>> [sorted(chunk) for chunk in chunks]
+    [['TOY_PROT_ALPHA', 'TOY_PROT_BETA'], ['TOY_PROT_GAMMA']]
+    """
+    assert chunk_residues > 0, f"chunk_residues must be positive, got {chunk_residues}"
+    chunk: dict[str, str] = {}
+    residues = 0
+    for prot_id, seq in iter_fasta(fasta_path):
+        chunk[prot_id] = seq
+        residues += len(seq)
+        if residues >= chunk_residues:
+            yield chunk
+            chunk = {}
+            residues = 0
+    if chunk:
+        yield chunk
