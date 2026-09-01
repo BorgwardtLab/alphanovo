@@ -33,7 +33,7 @@ PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
 # Rendered PNGs that are not data panels and therefore need no note: the Figure 4 composite and
 # the colour keys. Everything else in the directory is a panel and the document refuses to build
 # without a note for it.
-NON_DATA_STEMS: frozenset[str] = frozenset({FIGURE_STEM, *LEGEND_STEMS})
+NON_DATA_STEMS: frozenset[str] = frozenset({FIGURE_STEM, *LEGEND_STEMS, "plasma_cross_donor_ig_legend"})
 
 CLAIM = (
     "Plasma carries a person-specific proteome that a reference database cannot see. The "
@@ -434,6 +434,86 @@ PANELS: tuple[PanelNote, ...] = (
             "The bars are descriptive and have no binomial or repertoire-depth correction. Donors "
             "with fewer private pairs have noisier fractions, and the 1-in-18 chance model only "
             "applies to peptides detected in exactly one donor."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_cross_donor_ig_fractional",
+        title="Cross-donor IG sources — each other-only peptide has one vote",
+        encoding=(
+            "Eighteen small multiples, one per plasma detection donor. X is the repertoire donor. "
+            "At the focal donor index, orange counts peptides found only in that donor's repertoire "
+            "and teal counts peptides found there and in at least one other repertoire. Grey "
+            "subdivides peptides absent from the focal repertoire across the other repertoires that "
+            "contain them. Each grey peptide contributes a total weight of one, divided equally "
+            "across all of its source repertoires."
+        ),
+        numbers=(
+            "18,754 confirmed plasma-donor and IG-peptide pairs",
+            "207 map only to the detecting donor's repertoire",
+            "13,450 map to the detecting donor and at least one other repertoire",
+            "5,097 map only to other donors' repertoires; fractional grey allocations sum to 5,097",
+            "Per-plasma other-only totals range from 136 to 620 peptides",
+        ),
+        support=(
+            "The large other-only component is not concentrated in a single foreign repertoire. "
+            "Fractional allocation preserves the distinct detector-peptide denominator while "
+            "showing how its compatible repertoire sources are distributed."
+        ),
+        caveat=(
+            "Equal fractional weights are bookkeeping, not posterior probabilities. A peptide "
+            "compatible with six repertoires receives one-sixth in each even when repertoire depth "
+            "and missing sequences differ across donors."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_cross_donor_ig_incidence",
+        title="Cross-donor IG sources — every compatible repertoire counts",
+        encoding=(
+            "The same detector-centric grid and colour partition as the fractional panel. Grey now "
+            "counts one peptide-repertoire incidence for every other donor repertoire containing "
+            "the peptide. A peptide mapping to six other repertoires therefore contributes six grey "
+            "counts rather than one."
+        ),
+        numbers=(
+            "5,097 other-only detector-peptide pairs expand to 27,550 peptide-repertoire incidences",
+            "Mean compatible repertoire multiplicity among other-only pairs: 5.41",
+            "Per-plasma grey incidence totals range from 680 to 3,785",
+            "Orange and teal retain the same 207 and 13,450 distinct detector-peptide counts",
+        ),
+        support=(
+            "The incidence view exposes broad repertoire compatibility that fractional allocation "
+            "deliberately compresses. The qualitative donor profile can be compared with the "
+            "denominator-preserving and unique-source views."
+        ),
+        caveat=(
+            "Grey totals exceed the number of distinct peptides by design and must not be added to "
+            "orange and teal as a peptide count. Highly shared germline-compatible sequences carry "
+            "more weight in this view."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_cross_donor_ig_unique_source",
+        title="Cross-donor IG sources — unambiguous foreign-repertoire mappings only",
+        encoding=(
+            "The same detector-centric grid and focal orange/teal bar. Grey retains an other-only "
+            "peptide only when exactly one of the 18 donor repertoires contains it; multi-repertoire "
+            "peptides are omitted rather than split or repeated."
+        ),
+        numbers=(
+            "1,149 of 5,097 other-only detector-peptide pairs have exactly one repertoire source",
+            "Unique-source mappings are 22.5% of the other-only component",
+            "Per-plasma unique-source totals range from 23 to 124 peptides",
+            "Orange and teal retain the same 207 and 13,450 distinct detector-peptide counts",
+        ),
+        support=(
+            "The unique-source view asks whether the cross-donor pattern survives after removing "
+            "every ambiguous repertoire assignment. It is the most conservative localization of "
+            "the grey component."
+        ),
+        caveat=(
+            "Unique within these 18 sequenced repertoires is cohort-local, not population-private. "
+            "The filter preferentially removes shared framework peptides and is sensitive to "
+            "unequal repertoire sequencing depth."
         ),
     ),
     PanelNote(
@@ -1405,6 +1485,9 @@ SUPPLEMENT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
         (
             "ig_donor_spread",
             "plasma_ig_by_donor",
+            "plasma_cross_donor_ig_fractional",
+            "plasma_cross_donor_ig_incidence",
+            "plasma_cross_donor_ig_unique_source",
             "plasma_private_ig_by_donor",
             "plasma_private_ig_owner_heatmap",
             "plasma_private_ig_owner_rank",

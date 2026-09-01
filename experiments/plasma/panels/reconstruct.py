@@ -19,6 +19,7 @@ def _cohort_panel_commands(data: Path, panels: Path) -> tuple[tuple[str, ...], .
     sample = "experiments.plasma.panels.plasma_sample_panels"
     ig = "experiments.plasma.panels.ig_panels"
     private = "experiments.plasma.panels.plasma_private_ig_panels"
+    cross_donor = "experiments.plasma.panels.plasma_cross_donor_ig_panels"
     return (
         _python_module(sample, "search-yield", "--data-root", data, "--out-dir", panels),
         _python_module(sample, "prep-replication", "--data-root", data, "--out-dir", panels),
@@ -35,6 +36,7 @@ def _cohort_panel_commands(data: Path, panels: Path) -> tuple[tuple[str, ...], .
         _python_module(private, "private-owner-concordance", "--data-root", data, "--out-dir", panels),
         _python_module(private, "private-detection-multiplicity", "--data-root", data, "--out-dir", panels),
         _python_module(private, "private-ig-by-donor", "--data-root", data, "--out-dir", panels),
+        _python_module(cross_donor, "--data-root", data, "--out-dir", panels),
         _python_module("experiments.plasma.panels.plasma_literature_panels", "--data-root", data, "--out-dir", panels),
     )
 

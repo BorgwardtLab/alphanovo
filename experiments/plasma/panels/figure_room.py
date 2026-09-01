@@ -9,7 +9,10 @@ import typer
 from experiments.plasma.panels.plasma_figure_narrative import PANELS
 
 app = typer.Typer(add_completion=False)
-MANUAL_TITLES = {"plasma_sankey_grouped": "Grouped peptide-origin flow"}
+MANUAL_TITLES = {
+    "plasma_cross_donor_ig_legend": "Cross-donor IG source key",
+    "plasma_sankey_grouped": "Grouped peptide-origin flow",
+}
 
 
 CATEGORY_ORDER = (
@@ -35,6 +38,10 @@ CURATED_STEMS = (
     "plasma_ig_by_donor",
     "plasma_private_pair_counts",
     "plasma_private_pair_fractions",
+    "plasma_cross_donor_ig_fractional",
+    "plasma_cross_donor_ig_incidence",
+    "plasma_cross_donor_ig_unique_source",
+    "plasma_cross_donor_ig_legend",
     "plasma_private_ig_owner_heatmap",
     "plasma_private_ig_owner_rank",
     "plasma_bcr_retained_by_donor",
@@ -66,7 +73,9 @@ def panel_category(path: Path) -> str:
         return "Main figure"
     if "vc_junction" in stem:
         return "Variable-to-constant junctions"
-    if stem.startswith(("plasma_bcr_", "plasma_private_ig", "plasma_private_pair")) or stem in {
+    if stem.startswith(
+        ("plasma_bcr_", "plasma_private_ig", "plasma_private_pair", "plasma_cross_donor_ig")
+    ) or stem in {
         "ig_donor_spread",
         "plasma_ig_by_donor",
     }:
