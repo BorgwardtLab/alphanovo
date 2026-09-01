@@ -980,6 +980,26 @@ def test_tree_parents_sit_at_the_mean_angle_of_their_children() -> None:
     assert hub.radius == geometry.rings["root"]
 
 
+def test_multifurcations_draw_one_elbow_per_child_without_sibling_crossbars() -> None:
+    root = figures.TaxonNode("root", "root", "root", 3, None, radius=0.1)
+    parent = figures.TaxonNode("phylum:p", "p", "phylum", 3, "p", theta=1.0, radius=0.2)
+    parent.children = [
+        figures.TaxonNode(f"genus:{index}", str(index), "genus", 1, "p", theta=theta, radius=0.4)
+        for index, theta in enumerate((0.5, 1.0, 1.5))
+    ]
+    root.children = [parent]
+
+    segments, _ = figures._tree_branch_segments(root, lambda _node: "black")
+
+    arcs = [segment for segment in segments if len(segment) > 2]
+    spokes = [segment for segment in segments if len(segment) == 2]
+    assert len(arcs) == 3
+    assert len(spokes) == 4
+    assert {round(segment[0][0], 6) for segment in arcs} == {parent.theta}
+    assert {round(segment[-1][0], 6) for segment in arcs} == {0.5, 1.0, 1.5}
+    assert not any(segment[0][0] == 0.5 and segment[-1][0] == 1.5 for segment in arcs)
+
+
 def test_tree_geometry_scales_every_radius_together() -> None:
     """The measured label scale has to move the rings, the bar track and the labels as one."""
     scaled = figures._tree_geometry(0.5)

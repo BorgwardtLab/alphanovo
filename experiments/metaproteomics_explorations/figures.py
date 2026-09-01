@@ -820,32 +820,40 @@ def _tree_scale_ticks(max_rows: int) -> list[float]:
     return decades
 
 
-def _draw_tree_branches(ax: mpl.axes.Axes, root: TaxonNode, color_of: Callable[[TaxonNode], str]) -> None:
-    """Stroke every parent-child link as a radial spoke plus an arc across the children.
-
-    The hub gets no arc: a near-complete circle at the innermost ring would read as a
-    ring rather than as the root the branches radiate from.
-    """
+def _tree_branch_segments(
+    root: TaxonNode,
+    color_of: Callable[[TaxonNode], str],
+) -> tuple[list[list[tuple[float, float]]], list[str]]:
+    """Build one elbow per parent-child relation without connecting siblings to each other."""
     segments: list[list[tuple[float, float]]] = []
     colors: list[str] = []
     for node in _walk_tree(root):
-        if not node.children:
-            continue
         for child in node.children:
+            color = color_of(child)
+            if node.rank != "root":
+                thetas = np.linspace(node.theta, child.theta, 32)
+                segments.append(list(zip(thetas, np.full_like(thetas, node.radius), strict=True)))
+                colors.append(color)
             segments.append([(child.theta, node.radius), (child.theta, child.radius)])
-            colors.append(color_of(child))
-        if node.rank != "root":
-            thetas = np.linspace(
-                min(child.theta for child in node.children), max(child.theta for child in node.children), 160
-            )
-            segments.append(list(zip(thetas, np.full_like(thetas, node.radius), strict=True)))
-            colors.append(color_of(node))
+            colors.append(color)
+    return segments, colors
+
+
+def _draw_tree_branches(ax: mpl.axes.Axes, root: TaxonNode, color_of: Callable[[TaxonNode], str]) -> None:
+    """Draw each parent-child relation as its own arc and radial spoke.
+
+    Taxonomic parents may have more than two children. Separate elbows preserve those real
+    multifurcations without the continuous sibling-spanning arc that can look like an
+    inferred trifurcation.
+    """
+    segments, colors = _tree_branch_segments(root, color_of)
     ax.add_collection(
         LineCollection(
             segments,
             colors=colors,
             linewidths=plot_settings.linewidths["large"],
             capstyle="round",
+            joinstyle="round",
             zorder=2,
         )
     )
@@ -857,7 +865,8 @@ def _draw_tree_branches(ax: mpl.axes.Axes, root: TaxonNode, color_of: Callable[[
                 "o",
                 markersize=TREE_NODE_MARKER_PT[node.rank],
                 color=color_of(node),
-                markeredgecolor="none",
+                markeredgecolor="white",
+                markeredgewidth=plot_settings.linewidths["small"],
                 zorder=4,
             )
 
