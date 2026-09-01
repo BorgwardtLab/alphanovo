@@ -72,7 +72,13 @@ def _bind_searches(
     monkeypatch: pytest.MonkeyPatch,
     paths_by_arm: dict[str, dict[str, Path]],
 ) -> None:
-    def reader(_output_root: Path, arm: str) -> dict[str, SimpleNamespace]:
+    def reader(
+        _output_root: Path,
+        arm: str,
+        *,
+        require_current_producer: bool,
+    ) -> dict[str, SimpleNamespace]:
+        assert not require_current_producer
         paths = paths_by_arm[arm]
         return {
             run: SimpleNamespace(run=run, arm=arm, psm_path=path, search_fasta_path=path.with_suffix(".faa"))
@@ -673,13 +679,17 @@ def test_assignment_panel_draws_an_labels_under_both_descriptive_groups() -> Non
     plt.close(fig)
 
 
-def test_standalone_figure5_legend_contains_assignment_and_phylum_entries(tmp_path: Path) -> None:
+def test_standalone_figure5_legend_contains_assignment_phyla_and_interpretation(tmp_path: Path) -> None:
     _, _, micro = _synthetic_overview_frames()
     root = figures._build_taxonomy_tree(micro)
     legend = figures._figure5_legend_figure(root)
     labels = {text.get_text() for item in legend.legends for text in item.get_texts()}
+    note = " ".join(" ".join(text.get_text().split()) for text in legend.texts)
     assert set(figures.ASSIGNMENT_LEGEND_LABELS).issubset(labels)
     assert "pooled remainder" in labels
+    assert figures.FIGURE5_LEGEND_NOTE in note
+    assert legend.get_size_inches()[1] * 25.4 == pytest.approx(figures.FIGURE5_LEGEND_HEIGHT_MM)
+    assert figures.OVERVIEW_TITLES["tree"] == "GTDB taxonomic containment (not phylogeny)"
     plt.close(legend)
 
     figures._figure5_legend(root, tmp_path / "fig5_legend")
@@ -702,12 +712,57 @@ def test_taxonomy_validates_root_provenance_before_reading_figure_inputs(
         read_attempted = True
         raise AssertionError("figure input was read before provenance validation")
 
-    monkeypatch.setattr(figures, "validate_root_provenance", refuse)
+    monkeypatch.setattr(figures, "validate_frozen_root_provenance", refuse)
     monkeypatch.setattr(figures.pd, "read_parquet", read_parquet)
 
     with pytest.raises(ValueError, match="stale root provenance"):
         figures.taxonomy(tmp_path)
     assert not read_attempted
+
+
+def test_figure_provenance_binds_outputs_and_prunes_unbound_summary_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    summary = tmp_path / "summary"
+    summary.mkdir()
+    root_output = summary / "analysis_runs.csv"
+    root_output.write_text("sample,total\nrun_a,1\n")
+    root_path = tmp_path / "PROVENANCE.json"
+    root_path.write_text("{}\n")
+    lineage = tmp_path / "reference" / "genomes-all_metadata.tsv"
+    lineage.parent.mkdir()
+    lineage.write_text("genome\tlineage\n")
+    for name in figures.FIGURE_OUTPUT_NAMES:
+        (summary / name).write_text(f"{name}\n")
+    for arm in figures.FIGURE_SEARCH_ARMS:
+        completion = tmp_path / "verification" / "perrun" / arm / "run_a" / "COMPLETE.json"
+        completion.parent.mkdir(parents=True)
+        completion.write_text("{}\n")
+    monkeypatch.setattr(
+        figures,
+        "validated_run_searches",
+        lambda _root, _arm, *, require_current_producer: (
+            {"run_a": SimpleNamespace()} if not require_current_producer else {}
+        ),
+    )
+    operating_point = {"layer": "both", "min_anchor": 8}
+    root_provenance = {
+        "selected_operating_point": operating_point,
+        "summary_outputs": {"analysis_runs": figures._file_identity(root_output)},
+    }
+
+    manifest = figures._write_figures_provenance(tmp_path, root_provenance, {"run_a"})
+    orphan = summary / "orphan.png"
+    orphan.write_text("stale\n")
+    removed = figures._prune_unprovenanced_summary(tmp_path, root_provenance, manifest)
+
+    assert removed == [orphan]
+    assert not orphan.exists()
+    assert root_output.is_file()
+    assert (summary / figures.FIGURES_PROVENANCE_NAME).is_file()
+    assert set(manifest["outputs"]) == set(figures.FIGURE_OUTPUT_NAMES)
+    assert figures.validate_figures_provenance(tmp_path) == manifest
 
 
 def test_both_columns_span_the_canvas_with_no_dead_strip() -> None:
@@ -961,43 +1016,82 @@ def test_tree_leaves_take_equal_slots_inside_the_ring_gap() -> None:
     assert span <= np.deg2rad(360 - figures.TREE_GAP_DEG)
 
 
-def test_tree_parents_sit_at_the_mean_angle_of_their_children() -> None:
-    micro = pd.DataFrame(
-        {
-            "phylum": ["Bacillota_A"] * 2,
-            "genus": ["Blautia_A"] * 2,
-            "species": ["Blautia_A wexlerae", "Blautia_A faecis"],
-        }
-    )
-    hub = figures._build_taxonomy_tree(micro)
+def test_taxonomy_intervals_exactly_partition_each_parent() -> None:
+    """Every displayed parent is the angular union of its descendant equal leaf slots."""
+    _, _, micro = _synthetic_overview_frames()
+    root = figures._build_taxonomy_tree(micro)
+    figures._place_tree(root, figures._tree_geometry(1.0))
+
+    for parent in figures._walk_tree(root):
+        if not parent.children:
+            continue
+        children = sorted(parent.children, key=lambda child: child.theta_min)
+        assert parent.theta_min == pytest.approx(children[0].theta_min)
+        assert parent.theta_max == pytest.approx(children[-1].theta_max)
+        child_width = sum(child.theta_max - child.theta_min for child in children)
+        assert child_width == pytest.approx(parent.theta_max - parent.theta_min)
+        for child in children:
+            assert child.theta_min >= parent.theta_min
+            assert child.theta_max <= parent.theta_max
+        for left, right in itertools.pairwise(children):
+            assert left.theta_max == pytest.approx(right.theta_min)
+
+
+def test_taxonomy_sectors_use_their_node_intervals_and_nested_rank_bands() -> None:
+    _, _, micro = _synthetic_overview_frames()
+    root = figures._build_taxonomy_tree(micro)
     geometry = figures._tree_geometry(1.0)
+    figures._place_tree(root, geometry)
+    colors = figures._tree_phylum_colors(root)
 
-    figures._place_tree(hub, geometry)
+    def color_of(node: figures.TaxonNode) -> str:
+        return figures.TREE_POOLED_FILL if node.pooled or node.phylum is None else colors[node.phylum]
 
-    genus = hub.children[0].children[0]
-    assert genus.theta == pytest.approx(np.mean([child.theta for child in genus.children]))
-    assert genus.radius == geometry.rings["genus"]
-    assert hub.radius == geometry.rings["root"]
+    fig, ax = plt.subplots(subplot_kw={"projection": "polar"})
+    sectors = figures._draw_taxonomy_sectors(ax, root, geometry, color_of)
+
+    nodes = {node.key: node for node in figures._walk_tree(root) if node.rank != "root"}
+    assert set(sectors) == set(nodes)
+    for key, patch in sectors.items():
+        node = nodes[key]
+        inner, outer = figures._tree_sector_radial_bounds(node, geometry)
+        assert patch.get_x() == pytest.approx(node.theta_min)
+        assert patch.get_width() == pytest.approx(node.theta_max - node.theta_min)
+        assert patch.get_y() == pytest.approx(inner)
+        assert patch.get_height() == pytest.approx(outer - inner)
+        assert patch.get_alpha() == pytest.approx(figures.TREE_SECTOR_ALPHA[node.rank])
+        assert to_hex(patch.get_edgecolor()) == to_hex(figures.BaseColors.get("white"))
+        assert patch.get_linewidth() == pytest.approx(plot_settings.linewidths["small"])
+        if node.pooled:
+            assert to_hex(patch.get_facecolor()) == figures.TREE_POOLED_FILL
+    assert any(node.pooled for node in nodes.values())
+    plt.close(fig)
 
 
-def test_multifurcations_draw_one_elbow_per_child_without_sibling_crossbars() -> None:
-    root = figures.TaxonNode("root", "root", "root", 3, None, radius=0.1)
-    parent = figures.TaxonNode("phylum:p", "p", "phylum", 3, "p", theta=1.0, radius=0.2)
-    parent.children = [
-        figures.TaxonNode(f"genus:{index}", str(index), "genus", 1, "p", theta=theta, radius=0.4)
-        for index, theta in enumerate((0.5, 1.0, 1.5))
-    ]
-    root.children = [parent]
+def test_taxonomy_panel_has_no_node_link_branch_artists() -> None:
+    _, _, micro = _synthetic_overview_frames()
+    root = figures._build_taxonomy_tree(micro)
+    leaves = figures._tree_leaves(root)
+    fig = plt.figure(figsize=figures.publication_figure_size(figures.DOUBLE_COLUMN_MM, figures.OVERVIEW_HEIGHT_MM))
+    ax = fig.add_axes(figures.OVERVIEW_TREE_BOX, projection="polar")
 
-    segments, _ = figures._tree_branch_segments(root, lambda _node: "black")
+    figures._draw_taxonomy_tree(
+        ax,
+        root,
+        {"phylum": 70.0, "genus": 40.0, "species": 30.0},
+        len(micro),
+    )
 
-    arcs = [segment for segment in segments if len(segment) > 2]
-    spokes = [segment for segment in segments if len(segment) == 2]
-    assert len(arcs) == 3
-    assert len(spokes) == 4
-    assert {round(segment[0][0], 6) for segment in arcs} == {parent.theta}
-    assert {round(segment[-1][0], 6) for segment in arcs} == {0.5, 1.0, 1.5}
-    assert not any(segment[0][0] == 0.5 and segment[-1][0] == 1.5 for segment in arcs)
+    assert not ax.collections
+    sectors = [patch for patch in ax.patches if (patch.get_gid() or "").startswith("taxonomy-sector:")]
+    assert len(sectors) == len(list(figures._walk_tree(root))) - 1
+    bar_guides = [line for line in ax.lines if len(line.get_xdata()) == 2]
+    assert len(bar_guides) == len(leaves)
+    assert not [line for line in ax.lines if len(line.get_xdata()) == 1]
+    for line, leaf in zip(bar_guides, leaves, strict=True):
+        assert line.get_xdata() == pytest.approx([leaf.theta, leaf.theta])
+        assert line.get_ydata()[0] == pytest.approx(leaf.radius)
+    plt.close(fig)
 
 
 def test_tree_geometry_scales_every_radius_together() -> None:

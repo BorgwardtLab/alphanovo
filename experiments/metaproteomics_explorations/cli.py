@@ -1520,6 +1520,74 @@ def validate_root_provenance(output_root: Path) -> dict:
     return provenance
 
 
+def _frozen_file_identities(value: object) -> list[dict[str, str | int]]:
+    """Collect unique file identities embedded anywhere in a frozen provenance record."""
+    required = {"path", "size", "mtime_ns", "sha256"}
+    pending = [value]
+    identities: dict[tuple[str, str], dict[str, str | int]] = {}
+    for _ in range(1_000_000):
+        if not pending:
+            break
+        item = pending.pop()
+        if isinstance(item, dict):
+            if required.issubset(item):
+                identity = {key: item[key] for key in required}
+                identities[(str(identity["path"]), str(identity["sha256"]))] = identity
+            else:
+                pending.extend(item.values())
+        elif isinstance(item, list):
+            pending.extend(item)
+    else:
+        raise ValueError("root provenance exceeds the bounded identity traversal")
+    return sorted(identities.values(), key=lambda identity: str(identity["path"]))
+
+
+def _validate_frozen_embedded_identities(path: Path, provenance: dict) -> None:
+    """Require each current file to match one recorded stage identity for its path."""
+    grouped: dict[str, list[dict[str, str | int]]] = {}
+    for identity in _frozen_file_identities(provenance):
+        grouped.setdefault(str(identity["path"]), []).append(identity)
+    for identity_path, candidates in grouped.items():
+        current = _file_identity(Path(identity_path))
+        if current not in candidates:
+            raise ValueError(f"stale or mixed artifact in {path}: identity changed: {identity_path}")
+
+
+def _validate_frozen_published_outputs(path: Path, provenance: dict) -> None:
+    """Bind the materialized match table to the last recorded processing layer."""
+    if provenance.get("mass_fold_manifest") is not None:
+        outputs = provenance["mass_fold_manifest"].get("outputs", {})
+    elif provenance.get("bag_fold_manifest") is not None:
+        outputs = provenance["bag_fold_manifest"].get("outputs", {})
+    else:
+        outputs = provenance.get("validated_merge_manifest", {}).get("output", {})
+        outputs = {"match_table": outputs} if outputs else {}
+    for label, identity in outputs.items():
+        _validate_file_identity(identity, f"published {label}")
+
+
+def validate_frozen_root_provenance(output_root: Path) -> dict:
+    """Validate immutable upstream artifacts without requiring their producer source checkout.
+
+    A root record retains historical identities when each processing layer overwrites the
+    match-table path. Each current file may therefore match any identity recorded for that path,
+    while the final layer's published outputs must match exactly.
+    """
+    path = output_root / "PROVENANCE.json"
+    if not path.is_file():
+        raise FileNotFoundError(f"missing root provenance: {path}; rerun summarize")
+    provenance = json.loads(path.read_text())
+    if provenance.get("schema") != "metaproteomics_root_provenance/v1":
+        raise ValueError(f"unsupported root provenance schema in {path}")
+    producer_digest = provenance.get("producer_digest")
+    if not isinstance(producer_digest, str) or len(producer_digest) != 64:
+        raise ValueError(f"{path}: missing recorded producer digest")
+    _validate_root_summary_outputs(path, provenance)
+    _validate_frozen_embedded_identities(path, provenance)
+    _validate_frozen_published_outputs(path, provenance)
+    return provenance
+
+
 def _plot_summary(by_sample: pd.DataFrame, summary_dir: Path) -> Path:
     classes = [category for category in SOURCE_ATTRIBUTION_CATEGORIES if category in by_sample]
     fig, axm = create_figure(figsize=(16, 6))

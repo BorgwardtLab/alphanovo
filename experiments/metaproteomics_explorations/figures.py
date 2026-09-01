@@ -7,7 +7,7 @@ as unresolved because their peptide-only matches carry no genome evidence.
 
 Produces:
   summary/fig5.pdf / .svg / .png     the composite: design, descriptive reproducibility,
-                                     source attribution, LCA depth and taxonomy tree
+                                     source attribution, LCA depth and taxonomic containment
   summary/fig5_legend.*              standalone assignment and phylum legend
   summary/fig5_preview.png           the same drawing at screen resolution
   summary/species_by_sample_nbt.*    supplement: distinct peptides per species per run
@@ -18,6 +18,7 @@ Produces:
 """
 
 import functools
+import json
 import math
 import textwrap
 from collections.abc import Callable, Iterator
@@ -35,7 +36,6 @@ import pandas as pd
 import seaborn as sns
 import typer
 from loguru import logger
-from matplotlib.collections import LineCollection
 from matplotlib.colors import to_hex
 from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon
 
@@ -44,7 +44,15 @@ from alphanovo.utils.figures.colors import BaseColormaps, BaseColors, BasePalett
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import label_axes
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.cli import source_attribution, validate_root_provenance
+from experiments.metaproteomics_explorations.cli import (
+    _file_identity,
+    _frozen_file_identities,
+    _sha256,
+    _validate_file_identity,
+    _write_json_atomic,
+    source_attribution,
+    validate_frozen_root_provenance,
+)
 from experiments.metaproteomics_explorations.dda_verification import (
     DECOY_PREFIX,
     PREDICTION_TAG,
@@ -90,29 +98,29 @@ TAXONOMY_SPECIFICITY_LABELS["unresolved"] = "Unresolved"
 # is navy, green, gold, blue or teal -- because a reader who has learnt that dark blue means
 # Firmicutes A must not meet the same dark blue meaning "resolved to species" one panel away.
 # Grey belongs to neither scheme and means the same thing in both: the category with no name
-# (an unresolved lineage here, a pooled tail in the tree).
+# (an unresolved lineage here, a pooled tail in the containment hierarchy).
 #
 # RdPu is reversed so the deepest rank is darkest, and clipped off both ends: its palest tint
 # is indistinguishable from the white wedge edges and its darkest is near-black at print size.
 TAXONOMY_SPECIFICITY_CMAP = "RdPu_r"
 TAXONOMY_SPECIFICITY_CLIP = (0.05, 0.82)
-# Radial taxonomy tree: the microbial LCA tree drawn outward from a central hub, one ring
-# per rank. Each parent keeps its top-N children and pools the rest into one sibling, so a
-# parent's drawn children sum to the parent.
+# Radial taxonomic containment: concentric phylum, genus and species bands extend
+# outward from a central hub. Each parent keeps its top-N children and pools the rest
+# into one sibling, so the displayed children remain a partition of the parent span.
 TREE_CAPS = {"phylum": 5, "genus": 4, "species": 3}
 # Below the phylum ring a named child must also hold this share of its parent. Without a
 # floor, taxa carrying a handful of rows claim a full angular slot and a rim label.
 TREE_MIN_PARENT_SHARE = 0.02
-# Ring radius per rank, in axis units with rmax = 1. ``root`` is also the hub disc radius:
-# branches start at the disc edge so the disc reads as the root and can hold the LCA-depth
-# text. The remaining radius is split between the leaf bar track and the rim labels, whose
-# longest binomial needs roughly a quarter of the radius.
+# Outer radius per rank, in axis units with rmax = 1. ``root`` is also the hub disc
+# radius. Each rank's band begins at its parent's radius. The remaining radius is split
+# between the leaf bar track and the rim labels, whose longest binomial needs roughly a
+# quarter of the radius.
 TREE_RING_RADII = {"root": 0.175, "phylum": 0.255, "genus": 0.46, "species": 0.615}
 TREE_BAR_BASE = 0.635
 TREE_BAR_SPAN = 0.115
 TREE_BAR_WIDTH_FRACTION = 0.68
 TREE_LABEL_RADIUS = 0.765
-TREE_NODE_MARKER_PT = {"phylum": 2.4, "genus": 1.3}
+TREE_SECTOR_ALPHA = {"phylum": 0.34, "genus": 0.58, "species": 0.86}
 # No rim label may reach past this radius, which is what the measured geometry scale solves
 # for; leaving the last 1.5% of the radius clear keeps the labels off the axes edge.
 TREE_LABEL_LIMIT = 0.985
@@ -130,7 +138,7 @@ TREE_FIT_TOLERANCE = 0.002
 # on the page edge above and on the key strip below, with nothing left for print trim; 1.5%
 # of a 112.5 mm disc is 1.7 mm of clearance, and matches TREE_LABEL_LIMIT's reasoning.
 TREE_FIT_FILL = 0.985
-# Wedge left empty at 12 o'clock, carrying the rank names instead of branches.
+# Wedge left empty at 12 o'clock, carrying the rank names instead of sectors.
 TREE_GAP_DEG = 22.0
 TREE_RANK_LABEL_DEG = 90.0
 TREE_KEY_TITLE = "bar length (log10)"
@@ -145,17 +153,17 @@ TREE_KEY_LABEL_GAP = 0.012
 # until the string ends inside the canvas. This is the clearance kept at the right edge; a box
 # placed by eye here ran the title off the page.
 TREE_KEY_MARGIN = 0.006
-# Qualitative-palette indices chosen for separation at the branch line weight; the light
-# olive and pink entries of that palette wash out at fractions of a point. The hue family is
-# constrained by TAXONOMY_SPECIFICITY_CMAP; see the note there.
+# Qualitative-palette indices chosen for separation at the outer bars and translucent
+# containment bands. The hue family is constrained by TAXONOMY_SPECIFICITY_CMAP; see
+# the note there.
 TREE_PHYLUM_COLOR_INDICES = [0, 1, 7, 3, 6]
 TREE_POOLED_FILL = to_hex(BaseColors.get("grey", lighten=-0.55))
 TREE_POOLED_TEXT = to_hex(BaseColors.get("grey", lighten=-1.9))
 TREE_INK = to_hex(BaseColors.get("black"))
 # Composite overview: the left column stacks the design, assignment, descriptive Jaccards,
-# source attribution and LCA ladder; the taxonomy tree takes the right column. The strip
-# beneath the tree carries only its bar-length key, while the source count occupies the
-# tree's clear top-left corner.
+# source attribution and LCA ladder; the taxonomic containment hierarchy takes the right
+# column. The strip beneath it carries only the bar-length key, while the source count
+# occupies the hierarchy's clear top-left corner.
 # The canvas height is SOLVED, not chosen. A disc inscribed in a column takes the smaller of
 # that column's two dimensions, so a canvas shorter than the column is wide leaves the unused
 # millimetres as blank page beside the circle -- 113 mm left 11 mm of the tree column dead and
@@ -182,8 +190,41 @@ OVERVIEW_TREE_BOX = (
     OVERVIEW_TREE_W,
     1.0 - OVERVIEW_STRIP_FRACTION - OVERVIEW_TITLE_MM / OVERVIEW_HEIGHT_MM,
 )
-# The standalone Figure 5 legend carries the phylum colours. The composite strip keeps only
-# the tree bar-length key, placed clear of the six o'clock rim labels.
+# The standalone Figure 5 legend carries the phylum colours and the non-phylogenetic
+# interpretation. The composite strip keeps only the outer bar-length key, clear of the
+# six o'clock rim labels.
+FIGURE5_LEGEND_HEIGHT_MM = 27.0
+FIGURE5_LEGEND_NOTE = (
+    "Species share a sector because they share the same displayed GTDB parent. "
+    "Sector order, width, and radial distance have no evolutionary meaning."
+)
+FIGURES_PROVENANCE_NAME = "FIGURES_PROVENANCE.json"
+FIGURE_SEARCH_ARMS = (PREDS_SEARCH_ARM, HUMAN_SEARCH_ARM, HUMAN_STANDARD_SEARCH_ARM)
+FIGURE_OUTPUT_NAMES = (
+    "fig5.pdf",
+    "fig5.svg",
+    "fig5.png",
+    "fig5_preview.png",
+    "fig5_legend.pdf",
+    "fig5_legend.svg",
+    "fig5_legend.png",
+    "fig5_search_assignments.csv",
+    "fig5_search_assignments_by_run.csv",
+    "species_by_sample.csv",
+    "species_by_sample.png",
+    "species_by_sample_nbt.pdf",
+    "species_by_sample_nbt.svg",
+    "species_by_sample_nbt.png",
+    "species_by_sample_dots.png",
+    "species_by_sample_dots_nbt.pdf",
+    "species_by_sample_dots_nbt.svg",
+    "species_by_sample_dots_nbt.png",
+    "prediction_conversion.csv",
+    "prediction_conversion.png",
+    "prediction_conversion_nbt.pdf",
+    "prediction_conversion_nbt.svg",
+    "prediction_conversion_nbt.png",
+)
 OVERVIEW_FUNNEL_ANCHOR = (OVERVIEW_TREE_X + 0.006, 0.966)
 OVERVIEW_KEY_BOX = (0.700, 0.974, 0.294, 0.024)
 # The three panels tile the WHOLE canvas height. The tree column spends 11.5 mm of its own on
@@ -215,7 +256,7 @@ OVERVIEW_TITLES = {
     "similarity": "Replicate similarity",
     "provenance": "Run-level supported-row sources",
     "specificity": "Taxonomic resolution reached",
-    "tree": "Microbial taxonomy of the matched peptides",
+    "tree": "GTDB taxonomic containment (not phylogeny)",
 }
 # Millimetres each panel draws outside its own axes, as (below, above). Every panel pays
 # its title from the band above; the two row-b axes start and end on the same lines.
@@ -310,8 +351,8 @@ SCHEMATIC_SHARED_LINEWIDTH = 0.4
 SCHEMATIC_BAND_PAD_X = 0.012
 SCHEMATIC_BAND_PAD_Y = 0.012
 
-# Supplementary species-by-sample panel. Figure 5 pools all 58 runs into one tree, so it cannot
-# say whether a clade is carried by every run or by one deep one; this panel is that check.
+# Supplementary species-by-sample panel. Figure 5 pools all 58 runs into one containment
+# hierarchy, so it cannot say whether a clade is carried by every run or by one deep run.
 #
 # 25 rows is where the cap stops buying signal: the top 25 species hold 56% of the
 # species-resolved peptide observations and every one of them appears in at least 53 of the 58
@@ -482,11 +523,10 @@ def _display_taxon(name: object) -> str:
 
 @dataclass
 class TaxonNode:
-    """One drawn node of the radial taxonomy tree.
+    """One displayed taxon in the radial containment hierarchy.
 
-    ``theta`` and ``radius`` are filled in by :func:`_place_tree`; until then they are
-    zero and the node carries only its identity, its prediction-row count and its
-    children.
+    :func:`_place_tree` fills ``theta``, ``theta_min``, ``theta_max`` and ``radius``.
+    Until then the node carries only its identity, prediction-row count and children.
     """
 
     key: str
@@ -497,6 +537,8 @@ class TaxonNode:
     pooled: bool = False
     children: list["TaxonNode"] = field(default_factory=list)
     theta: float = 0.0
+    theta_min: float = 0.0
+    theta_max: float = 0.0
     radius: float = 0.0
 
 
@@ -576,15 +618,15 @@ def _pooled_name(count: int, rank: str) -> str:
 
 
 def _build_taxonomy_tree(micro: pd.DataFrame) -> TaxonNode:
-    """Build the phylum -> genus -> species tree drawn by the radial taxonomy figure.
+    """Build the phylum -> genus -> species containment hierarchy for the radial panel.
 
     Every node's count is prediction rows whose LCA reaches that taxon. Each rank keeps its
     top :data:`TREE_CAPS` children and folds the rest into one pooled sibling, so a parent's
-    drawn children sum to the rows that reach the next rank -- not to the parent, because
-    lineages that stop at the parent's rank have no child to sit under. That shortfall is
-    the resolution the hub text reports. Bar lengths are log10 of prediction rows: counts span
-    five orders of magnitude here, so a proportional bar leaves most leaves below the visible
-    floor while the pooled sibling takes the whole span. Lengths are therefore not additive.
+    drawn children sum to the rows that reach the next rank, not to the parent. Lineages that
+    stop at the parent's rank have no child to sit under. That shortfall is the resolution the
+    hub text reports. Bar lengths are log10 of prediction rows: counts span five orders of
+    magnitude here, so a proportional bar leaves most leaves below the visible floor while
+    the pooled sibling takes the whole span. Lengths are therefore not additive.
 
     Parameters
     ----------
@@ -617,7 +659,7 @@ def _build_taxonomy_tree(micro: pd.DataFrame) -> TaxonNode:
     resolved = micro[micro["phylum"].notna()]
     hub = TaxonNode("hub", "Microbial", "root", len(resolved), None)
     phyla = resolved["phylum"].value_counts()
-    # No share floor at the phylum ring: the cap already holds it to a handful of branches,
+    # No share floor at the phylum band: the cap already holds it to a handful of sectors,
     # and the smallest named phyla are exactly the ones a share floor would silence.
     named_phyla, pooled_phyla_rows, pooled_phyla = _split_children(phyla, TREE_CAPS["phylum"], 0)
     for phylum, phylum_rows in named_phyla:
@@ -671,7 +713,7 @@ def _build_taxonomy_tree(micro: pd.DataFrame) -> TaxonNode:
 
 @dataclass(frozen=True)
 class TreeGeometry:
-    """Ring radii, bar track and label radius, all in axis units with rmax = 1."""
+    """Containment-band radii, bar track and label radius, all with rmax = 1."""
 
     rings: dict[str, float]
     bar_base: float
@@ -713,13 +755,12 @@ def _tree_leaf_label(leaf: TaxonNode) -> str:
 
 
 def _place_tree(root: TaxonNode, geometry: TreeGeometry) -> float:
-    """Assign every node an angle and a ring radius, and return the leaf slot width.
+    """Assign equal leaf slots, descendant angular bounds and rank radii.
 
-    Leaves take equal angular slots rather than slots proportional to their counts: two
-    sectors hold most of the signal, so proportional slots would crush every deep branch
-    into an unlabellable sliver. Magnitude is carried by the leaf bars instead. Internal
-    nodes sit at the mean angle of their children, which is what makes the branches read
-    as a tree.
+    Leaves take equal angular slots rather than slots proportional to their counts. Two
+    sectors hold most of the signal, so proportional slots would crush every deep group
+    into an unlabelled sliver. Magnitude is carried by the outer leaf bars instead. Each
+    internal interval is the exact union of its descendant leaf slots.
 
     Returns
     -------
@@ -727,10 +768,13 @@ def _place_tree(root: TaxonNode, geometry: TreeGeometry) -> float:
         The angular width of one leaf slot, in radians.
     """
     leaves = _tree_leaves(root)
-    slot = (360.0 - TREE_GAP_DEG) / len(leaves)
+    slot_deg = (360.0 - TREE_GAP_DEG) / len(leaves)
+    slot = np.deg2rad(slot_deg)
     first = 90.0 - TREE_GAP_DEG / 2.0
     for index, leaf in enumerate(leaves):
-        leaf.theta = np.deg2rad(first - (index + 0.5) * slot)
+        leaf.theta = np.deg2rad(first - (index + 0.5) * slot_deg)
+        leaf.theta_min = leaf.theta - slot / 2.0
+        leaf.theta_max = leaf.theta + slot / 2.0
 
     def place(node: TaxonNode) -> None:
         node.radius = geometry.rings[node.rank]
@@ -738,9 +782,11 @@ def _place_tree(root: TaxonNode, geometry: TreeGeometry) -> float:
             for child in node.children:
                 place(child)
             node.theta = float(np.mean([child.theta for child in node.children]))
+            node.theta_min = min(child.theta_min for child in node.children)
+            node.theta_max = max(child.theta_max for child in node.children)
 
     place(root)
-    return np.deg2rad(slot)
+    return slot
 
 
 def _tree_label_scale(ax: mpl.axes.Axes, leaves: list[TaxonNode], label_pt: float) -> float:
@@ -788,7 +834,7 @@ def _tree_label_scale(ax: mpl.axes.Axes, leaves: list[TaxonNode], label_pt: floa
 
 
 def _tree_phylum_colors(root: TaxonNode) -> dict[str, str]:
-    """Map each named phylum to its branch colour, in descending-count order."""
+    """Map each named phylum to its containment hue, in descending-count order."""
     palette = BasePalettes.get("qualitative", n=max(TREE_PHYLUM_COLOR_INDICES) + 1)
     named = [node.name for node in root.children if not node.pooled]
     return {
@@ -820,55 +866,46 @@ def _tree_scale_ticks(max_rows: int) -> list[float]:
     return decades
 
 
-def _tree_branch_segments(
+TREE_PARENT_RANK = {"phylum": "root", "genus": "phylum", "species": "genus"}
+
+
+def _tree_sector_radial_bounds(node: TaxonNode, geometry: TreeGeometry) -> tuple[float, float]:
+    """Return the inner and outer radii of ``node``'s rank band."""
+    assert node.rank in TREE_PARENT_RANK, f"the root has no containment band: {node.key}"
+    inner = geometry.rings[TREE_PARENT_RANK[node.rank]]
+    outer = geometry.rings[node.rank]
+    assert inner < outer, f"{node.rank} containment band must have positive radial width"
+    return inner, outer
+
+
+def _draw_taxonomy_sectors(
+    ax: mpl.axes.Axes,
     root: TaxonNode,
+    geometry: TreeGeometry,
     color_of: Callable[[TaxonNode], str],
-) -> tuple[list[list[tuple[float, float]]], list[str]]:
-    """Build one elbow per parent-child relation without connecting siblings to each other."""
-    segments: list[list[tuple[float, float]]] = []
-    colors: list[str] = []
+) -> dict[str, Patch]:
+    """Draw one annular sector per displayed taxon, using descendant leaf-slot bounds."""
+    patches: dict[str, Patch] = {}
     for node in _walk_tree(root):
-        for child in node.children:
-            color = color_of(child)
-            if node.rank != "root":
-                thetas = np.linspace(node.theta, child.theta, 32)
-                segments.append(list(zip(thetas, np.full_like(thetas, node.radius), strict=True)))
-                colors.append(color)
-            segments.append([(child.theta, node.radius), (child.theta, child.radius)])
-            colors.append(color)
-    return segments, colors
-
-
-def _draw_tree_branches(ax: mpl.axes.Axes, root: TaxonNode, color_of: Callable[[TaxonNode], str]) -> None:
-    """Draw each parent-child relation as its own arc and radial spoke.
-
-    Taxonomic parents may have more than two children. Separate elbows preserve those real
-    multifurcations without the continuous sibling-spanning arc that can look like an
-    inferred trifurcation.
-    """
-    segments, colors = _tree_branch_segments(root, color_of)
-    ax.add_collection(
-        LineCollection(
-            segments,
-            colors=colors,
-            linewidths=plot_settings.linewidths["large"],
-            capstyle="round",
-            joinstyle="round",
-            zorder=2,
-        )
-    )
-    for node in _walk_tree(root):
-        if node.rank in ("phylum", "genus"):
-            ax.plot(
-                [node.theta],
-                [node.radius],
-                "o",
-                markersize=TREE_NODE_MARKER_PT[node.rank],
-                color=color_of(node),
-                markeredgecolor="white",
-                markeredgewidth=plot_settings.linewidths["small"],
-                zorder=4,
-            )
+        if node.rank == "root":
+            continue
+        assert node.theta_min < node.theta_max, f"{node.key} has no descendant angular span"
+        inner, outer = _tree_sector_radial_bounds(node, geometry)
+        patch = ax.bar(
+            0.5 * (node.theta_min + node.theta_max),
+            outer - inner,
+            width=node.theta_max - node.theta_min,
+            bottom=inner,
+            align="center",
+            color=color_of(node),
+            alpha=TREE_SECTOR_ALPHA[node.rank],
+            edgecolor=BaseColors.get("white"),
+            linewidth=plot_settings.linewidths["small"],
+            zorder=1,
+        )[0]
+        patch.set_gid(f"taxonomy-sector:{node.key}")
+        patches[node.key] = patch
+    return patches
 
 
 def _draw_tree_bars(  # noqa: PLR0913
@@ -926,7 +963,7 @@ def _label_tree_leaves(
 
 
 def _annotate_tree_ranks(ax: mpl.axes.Axes, geometry: TreeGeometry, label_pt: float) -> None:
-    """Name each ring in the 12 o'clock wedge, which carries no branches."""
+    """Name each rank boundary in the 12 o'clock wedge, which carries no sectors."""
     for rank in TREE_RANKS:
         ax.text(
             np.deg2rad(TREE_RANK_LABEL_DEG),
@@ -1021,15 +1058,15 @@ def _annotate_tree_hub(
     n_microbial: int,
     label_pt: float,
 ) -> None:
-    """Mask the branch convergence with the root disc and report the LCA depth inside it.
+    """Cover the band centre with the root disc and report LCA depth inside it.
 
     The disc is sized to the text, not the other way round. Its type is already at the
     artwork floor, so a block that does not fit cannot shrink. The header is the widest
-    line and sits where the circle has the least room; the nominal ring alone can let it
-    cross the disc outline.
+    line and sits where the circle has the least room; the nominal root radius alone can
+    let it cross the disc outline.
 
-    Growing the disc is free: branches stop at the phylum ring, so the annulus between the
-    two is blank. The assert is there because that is what the disc must not eat.
+    A larger disc covers only the innermost part of the phylum band. The assert keeps it
+    inside the phylum radius so every phylum sector remains visible.
     """
     text = f"{_fmt(n_microbial)} microbial rows\n" + "\n".join(
         f"{resolution[rank]:.0f}% → {rank}" for rank in TREE_RANKS
@@ -1066,7 +1103,7 @@ def _draw_taxonomy_tree(
     n_microbial: int,
     label_pt: float | None = None,
 ) -> int:
-    """Draw the radial taxonomy tree into a polar axes, sized to fill it.
+    """Draw radial taxonomic containment bands in a polar axes, sized to fill it.
 
     `_tree_label_scale` gives a scale that is guaranteed to fit but not guaranteed to be tight:
     it constrains the binding label to `TREE_LABEL_LIMIT` of the radius, and a disc only touches
@@ -1101,7 +1138,7 @@ def _draw_taxonomy_tree(
         ax.set_axis_off()
         geometry = _tree_geometry(scale)
         slot = _place_tree(root, geometry)
-        _draw_tree_branches(ax, root, color_of)
+        _draw_taxonomy_sectors(ax, root, geometry, color_of)
         _draw_tree_bars(ax, leaves, geometry, slot, color_of, max_rows)
         _label_tree_leaves(ax, leaves, geometry, label_pt)
         _annotate_tree_ranks(ax, geometry, label_pt)
@@ -1144,10 +1181,10 @@ def _tree_phylum_handles(root: TaxonNode) -> list[Patch]:
 
 
 def _figure5_legend_figure(root: TaxonNode) -> mpl.figure.Figure:
-    """Build the standalone assignment and phylum legend for the Figure 5 family."""
+    """Build the standalone assignment, phylum and interpretation legend for Figure 5."""
     label_pt = plot_settings.font_sizes["small"]
     with _manuscript_style():
-        fig = plt.figure(figsize=publication_figure_size(DOUBLE_COLUMN_MM, 20.0))
+        fig = plt.figure(figsize=publication_figure_size(DOUBLE_COLUMN_MM, FIGURE5_LEGEND_HEIGHT_MM))
         assignment = [
             Patch(facecolor=ASSIGNMENT_BASIS_FILL, edgecolor="none", label=ASSIGNMENT_LEGEND_LABELS[0]),
             Patch(facecolor=ASSIGNMENT_ALPHANOVO_FILL, edgecolor="none", label=ASSIGNMENT_LEGEND_LABELS[1]),
@@ -1165,12 +1202,22 @@ def _figure5_legend_figure(root: TaxonNode) -> mpl.figure.Figure:
         fig.legend(
             handles=_tree_phylum_handles(root),
             loc="lower left",
-            bbox_to_anchor=(0.0, 0.0),
+            bbox_to_anchor=(0.0, 0.24),
             frameon=False,
             fontsize=label_pt,
             ncol=3,
             title="Phylum (run-level supported rows)",
             title_fontsize=label_pt,
+        )
+        fig.text(
+            0.0,
+            0.02,
+            textwrap.fill(FIGURE5_LEGEND_NOTE, width=112),
+            ha="left",
+            va="bottom",
+            fontsize=label_pt,
+            color=TREE_INK,
+            linespacing=1.25,
         )
     return fig
 
@@ -1286,7 +1333,11 @@ def _drop_excluded_arms(pm: pd.DataFrame) -> pd.DataFrame:
 
 def _restrict_to_run_level_supported(pm: pd.DataFrame, output_root: Path) -> pd.DataFrame:
     """Retain all rows whose normalized peptide has accepted support in the same run."""
-    searches = validated_run_searches(output_root, PREDS_SEARCH_ARM)
+    searches = validated_run_searches(
+        output_root,
+        PREDS_SEARCH_ARM,
+        require_current_producer=False,
+    )
     analysed = set(pm["sample"].astype(str).unique())
     missing = sorted(analysed - set(searches))
     if missing:
@@ -1593,7 +1644,11 @@ def _search_assignment_comparison(
         arm: {"basis": set(), "appended": set()} for arm in (HUMAN_STANDARD_SEARCH_ARM, HUMAN_SEARCH_ARM)
     }
     for arm in (HUMAN_STANDARD_SEARCH_ARM, HUMAN_SEARCH_ARM):
-        searches = validated_run_searches(output_root, arm)
+        searches = validated_run_searches(
+            output_root,
+            arm,
+            require_current_producer=False,
+        )
         searched = set(searches)
         if searched != analysed:
             raise ValueError(
@@ -2887,7 +2942,7 @@ def _is_pooled_row(name: str) -> bool:
 
 
 def _species_row_label(name: str) -> str:
-    """Abbreviate a binomial to its genus initial, as the tree's rim labels do.
+    """Abbreviate a binomial to its genus initial, as the containment panel's rim labels do.
 
     Example
     -------
@@ -2912,9 +2967,9 @@ def _draw_species_phyla(
     """Colour each species row by its phylum, using Figure 5's clade colours.
 
     A categorical track rather than tinted row labels: the cells already carry a sequential
-    ramp, and a hue inside the plot area would have to be read against it. Phyla the tree does
-    not name take the same grey as its pooled sibling, so the two figures agree on what grey
-    means.
+    ramp, and a hue inside the plot area would have to be read against it. Phyla the
+    containment hierarchy does not name take the same grey as its pooled sibling, so the
+    two figures agree on what grey means.
     """
     strip = [[0.0] if name in phylum_of.index else [1.0] for name in matrix.index]
     fills = [colors.get(phylum_of.get(name), TREE_POOLED_FILL) for name in matrix.index]
@@ -2928,9 +2983,10 @@ def _draw_species_phyla(
 
 def _species_by_sample_figure(micro: pd.DataFrame, root: TaxonNode) -> tuple[mpl.figure.Figure, pd.DataFrame]:
     """Supplementary panel: species-resolved peptides per species per sample.
-    Figure 5 pools every run into one tree, which cannot show whether a clade is carried by
-    every run or by one deep one. This is that check: rows are the species carrying most of
-    the signal, columns are runs grouped by arm, and the marginal bar is each run's depth.
+    Figure 5 pools every run into one containment hierarchy, which cannot show whether a
+    clade is carried by every run or by one deep run. This is that check: rows are the
+    species carrying most of the signal, columns are runs grouped by arm, and the marginal
+    bar is each run's depth.
     """
     matrix, pooled, phylum_of, n_pooled = _species_by_sample_matrix(micro)
     columns = _species_by_sample_columns(matrix)
@@ -3109,7 +3165,11 @@ def _conversion_rows(output_root: Path, analysed: set[str]) -> pd.DataFrame:
     """Per arm and run, count appended entries and entries with run-level support."""
     rows = []
     for arm, _ in CONVERSION_ARMS:
-        searches = validated_run_searches(output_root, arm)
+        searches = validated_run_searches(
+            output_root,
+            arm,
+            require_current_producer=False,
+        )
         if set(searches) != analysed:
             raise ValueError(f"{arm} conversion cohort differs from the analysed cohort")
         for run, search in searches.items():
@@ -3200,10 +3260,102 @@ def _recorded_analysis_runs(provenance: dict) -> pd.DataFrame:
     return runs.sort_values("sample").reset_index(drop=True)
 
 
+def _figure_search_inputs(output_root: Path, analysed: set[str]) -> dict[str, dict[str, dict[str, str | int]]]:
+    """Validate and identify every completed DDA search consumed by the figure family."""
+    inputs = {}
+    for arm in FIGURE_SEARCH_ARMS:
+        searches = validated_run_searches(
+            output_root,
+            arm,
+            require_current_producer=False,
+        )
+        if set(searches) != analysed:
+            raise ValueError(f"{arm} figure inputs differ from the analysed cohort")
+        inputs[arm] = {
+            sample: _file_identity(output_root / "verification" / "perrun" / arm / sample / "COMPLETE.json")
+            for sample in sorted(searches)
+        }
+    return inputs
+
+
+def _write_figures_provenance(output_root: Path, root_provenance: dict, analysed: set[str]) -> dict:
+    """Bind every figure artifact to its code, root analysis, taxonomy and DDA inputs."""
+    summary = output_root / "summary"
+    outputs = {name: _file_identity(summary / name) for name in FIGURE_OUTPUT_NAMES}
+    manifest = {
+        "schema": "metaproteomics_figures/v1",
+        "producer_digest": _sha256(Path(__file__)),
+        "root_provenance": _file_identity(output_root / "PROVENANCE.json"),
+        "operating_point": root_provenance["selected_operating_point"],
+        "lineage_metadata": _file_identity(output_root / "reference" / "genomes-all_metadata.tsv"),
+        "dda_searches": _figure_search_inputs(output_root, analysed),
+        "outputs": outputs,
+    }
+    _write_json_atomic(summary / FIGURES_PROVENANCE_NAME, manifest)
+    return manifest
+
+
+def validate_figures_provenance(output_root: Path) -> dict:
+    """Validate the Figure 5 manifest and every input and output identity it binds."""
+    path = output_root / "summary" / FIGURES_PROVENANCE_NAME
+    if not path.is_file():
+        raise FileNotFoundError(f"missing figure provenance: {path}; rerun figures")
+    manifest = json.loads(path.read_text())
+    if manifest.get("schema") != "metaproteomics_figures/v1":
+        raise ValueError(f"unsupported figure provenance schema in {path}")
+    if manifest.get("producer_digest") != _sha256(Path(__file__)):
+        raise ValueError(f"{path}: figure producer code changed")
+    for identity in _frozen_file_identities(manifest):
+        _validate_file_identity(identity, str(identity["path"]))
+    return manifest
+
+
+def _prune_unprovenanced_summary(output_root: Path, root_provenance: dict, figure_provenance: dict) -> list[Path]:
+    """Delete summary files not bound by root or figure provenance."""
+    summary = (output_root / "summary").resolve()
+    allowed = {summary / FIGURES_PROVENANCE_NAME}
+    for manifest in (root_provenance.get("summary_outputs", {}), figure_provenance["outputs"]):
+        allowed.update(Path(str(identity["path"])).resolve() for identity in manifest.values())
+    entries = list(summary.iterdir())
+    if len(entries) > 1_000:
+        raise ValueError(f"refusing to prune unexpectedly large summary directory: {summary}")
+    directories = [path for path in entries if path.is_dir()]
+    if directories:
+        raise ValueError(f"summary provenance expects a flat directory; found {directories}")
+    removed = []
+    for path in entries:
+        if path.resolve() not in allowed:
+            path.unlink()
+            removed.append(path)
+            logger.info(f"Removed unprovenanced summary file {path}")
+    return removed
+
+
+def _publish_figures_provenance(
+    output_root: Path,
+    root_provenance: dict,
+    analysed: set[str],
+    *,
+    prune_unprovenanced: bool,
+) -> None:
+    """Write and validate figure provenance, then optionally remove unbound summary files."""
+    manifest = _write_figures_provenance(output_root, root_provenance, analysed)
+    validate_figures_provenance(output_root)
+    if prune_unprovenanced:
+        _prune_unprovenanced_summary(output_root, root_provenance, manifest)
+    logger.info(f"Wrote {output_root / 'summary' / FIGURES_PROVENANCE_NAME}")
+
+
 @app.command()
-def taxonomy(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
-    """Build Figure 5 only from provenance-bound upstream and DDA artifacts."""
-    provenance = validate_root_provenance(output_root)
+def taxonomy(
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+    prune_unprovenanced: bool = typer.Option(  # noqa: FBT001
+        default=False,
+        help="Delete summary files not bound by root or figure provenance.",
+    ),
+) -> None:
+    """Build Figure 5 from provenance-bound upstream and DDA artifacts."""
+    provenance = validate_frozen_root_provenance(output_root)
     analysis_runs = _recorded_analysis_runs(provenance)
     pm_all = pd.read_parquet(output_root / "matches" / "peptide_matches.parquet")
     pm_all["sample"] = pm_all["sample"].astype(str)
@@ -3259,6 +3411,12 @@ def taxonomy(output_root: Path = DEFAULT_OUTPUT_ROOT) -> None:
     _species_by_sample(per_sample, root, summary / "species_by_sample.png")
     _species_dotplot(per_sample, root, summary / "species_by_sample_dots.png")
     _prediction_conversion(output_root, analysed, summary / "prediction_conversion.png")
+    _publish_figures_provenance(
+        output_root,
+        provenance,
+        analysed,
+        prune_unprovenanced=prune_unprovenanced,
+    )
 
 
 if __name__ == "__main__":

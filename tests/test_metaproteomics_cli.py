@@ -577,3 +577,31 @@ def test_summarize_publishes_the_complete_filtered_cohort(tmp_path: Path) -> Non
     assert provenance["summary_outputs"]["analysis_runs"]["sha256"] == _digest(
         tmp_path / "summary" / "analysis_runs.csv"
     )
+
+
+def test_frozen_root_provenance_validates_artifacts_without_current_producer_source(tmp_path: Path) -> None:
+    summary = tmp_path / "summary"
+    summary.mkdir()
+    output = summary / "analysis_runs.csv"
+    output.write_text("sample,total\nrun_a,1\n")
+    operating_point = {"layer": "exact", "min_anchor": None}
+    current_identity = cli._file_identity(output)
+    historical_identity = {**current_identity, "sha256": "1" * 64}
+    provenance = {
+        "schema": "metaproteomics_root_provenance/v1",
+        "producer_digest": "0" * 64,
+        "selected_operating_point": operating_point,
+        "current_operating_point": operating_point,
+        "summary_outputs": {"analysis_runs": current_identity},
+        "validated_merge_manifest": {"output": current_identity},
+        "historical_layer": {"output": historical_identity},
+    }
+    (tmp_path / "PROVENANCE.json").write_text(json.dumps(provenance))
+
+    assert cli.validate_frozen_root_provenance(tmp_path) == provenance
+    with pytest.raises(ValueError, match="producer code changed"):
+        cli.validate_root_provenance(tmp_path)
+
+    output.write_text("sample,total\nrun_a,2\n")
+    with pytest.raises(ValueError, match="identity changed"):
+        cli.validate_frozen_root_provenance(tmp_path)

@@ -266,3 +266,19 @@ def test_public_reader_exposes_only_validated_complete_run_artifacts(
     searches["RUN_A"].psm_path.write_text("changed\n")
     with pytest.raises(ValueError, match="DDA output psm identity changed"):
         dda.validated_run_searches(tmp_path, "preds")
+
+
+def test_public_reader_accepts_a_frozen_producer_only_when_explicit(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run_successful_search(monkeypatch, tmp_path)
+    completion_path = tmp_path / "verification" / "perrun" / "preds" / "RUN_A" / "COMPLETE.json"
+    completion = json.loads(completion_path.read_text())
+    completion["producer_digest"] = "0" * 64
+    completion_path.write_text(json.dumps(completion))
+
+    with pytest.raises(ValueError, match="DDA producer code changed"):
+        dda.validated_run_searches(tmp_path, "preds")
+    searches = dda.validated_run_searches(tmp_path, "preds", require_current_producer=False)
+    assert set(searches) == {"RUN_A"}

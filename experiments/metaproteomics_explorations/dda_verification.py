@@ -53,6 +53,7 @@ from loguru import logger
 from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations.cli import validate_frozen_root_provenance
 from experiments.metaproteomics_explorations.manuscript import MIN_RESOLVED, MIN_SCORE
 
 DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
@@ -170,16 +171,17 @@ def _write_json_atomic(path: Path, value: object) -> None:
     temporary.replace(path)
 
 
-def _analysis_identity(output_root: Path) -> dict:
+def _analysis_identity(output_root: Path, *, require_current_producer: bool = True) -> dict:
     root_path = output_root / "PROVENANCE.json"
-    provenance = json.loads(root_path.read_text())
-    if provenance.get("schema") != "metaproteomics_root_provenance/v1":
-        raise ValueError(f"unsupported root provenance schema in {root_path}")
-    cli_path = Path(__file__).with_name("cli.py")
-    if provenance.get("producer_digest") != _sha256(cli_path):
-        raise ValueError(f"{root_path}: summary producer code changed")
-    if provenance.get("selected_operating_point") != provenance.get("current_operating_point"):
-        raise ValueError(f"{root_path}: selected and current operating points differ")
+    if require_current_producer:
+        provenance = json.loads(root_path.read_text())
+        if provenance.get("schema") != "metaproteomics_root_provenance/v1":
+            raise ValueError(f"unsupported root provenance schema in {root_path}")
+        cli_path = Path(__file__).with_name("cli.py")
+        if provenance.get("producer_digest") != _sha256(cli_path):
+            raise ValueError(f"{root_path}: summary producer code changed")
+    else:
+        provenance = validate_frozen_root_provenance(output_root)
     analysis = provenance.get("summary_outputs", {}).get("analysis_runs")
     if analysis is None:
         raise ValueError(f"{root_path}: analysis_runs.csv is not bound in root provenance")
@@ -198,9 +200,9 @@ def _space(name: str) -> dict:
     return SEARCH_SPACES[name]
 
 
-def _analysed_runs(output_root: Path) -> list[str]:
+def _analysed_runs(output_root: Path, *, require_current_producer: bool = True) -> list[str]:
     """Return the complete filtered cohort bound by root provenance."""
-    analysis = _analysis_identity(output_root)
+    analysis = _analysis_identity(output_root, require_current_producer=require_current_producer)
     runs = pd.read_csv(analysis["analysis_runs"]["path"], usecols=["sample", "total"], dtype={"sample": str})
     samples = runs["sample"].astype(str).tolist()
     if len(samples) != len(set(samples)):
@@ -477,11 +479,19 @@ def _completion_path(run_dir: Path) -> Path:
     return run_dir / "COMPLETE.json"
 
 
-def _validate_completion_declarations(path: Path, completion: dict) -> None:
-    """Reject a completion manifest written by a different schema or producer."""
+def _validate_completion_declarations(
+    path: Path,
+    completion: dict,
+    *,
+    require_current_producer: bool,
+) -> None:
+    """Reject a completion manifest written by a different schema or invalid producer."""
     if completion.get("schema") != "dda_per_run_completion/v1":
         raise ValueError(f"unsupported per-run completion schema in {path}")
-    if completion.get("producer_digest") != _sha256(Path(__file__)):
+    producer_digest = completion.get("producer_digest")
+    if not isinstance(producer_digest, str) or len(producer_digest) != 64:
+        raise ValueError(f"{path}: missing DDA producer digest")
+    if require_current_producer and producer_digest != _sha256(Path(__file__)):
         raise ValueError(f"{path}: DDA producer code changed")
 
 
@@ -496,7 +506,12 @@ def _validate_completion_binding(path: Path, completion: dict, expected_source: 
         raise ValueError(f"{path}: source identity is not the one used by generated search inputs")
 
 
-def _validate_completion_contract(path: Path, completion: dict) -> None:
+def _validate_completion_contract(
+    path: Path,
+    completion: dict,
+    *,
+    require_current_producer: bool,
+) -> None:
     """Reject a completion whose arm, filters, support semantics or analysed cohort moved."""
     source = completion["source_identity"]
     definition = _space(source["space"])
@@ -505,7 +520,9 @@ def _validate_completion_contract(path: Path, completion: dict) -> None:
         raise ValueError(f"{path}: arm or filters changed")
     if completion.get("support_semantics") != SUPPORT_SEMANTICS:
         raise ValueError(f"{path}: missing run-level peptide-support semantics")
-    if source["analysis"] != _analysis_identity(Path(source["analysis"]["root_provenance"]["path"]).parent):
+    root = Path(source["analysis"]["root_provenance"]["path"]).parent
+    analysis = _analysis_identity(root, require_current_producer=require_current_producer)
+    if source["analysis"] != analysis:
         raise ValueError(f"{path}: analysed cohort provenance changed")
 
 
@@ -532,14 +549,27 @@ def _validate_completion_counts(path: Path, completion: dict) -> None:
         raise ValueError(f"{path}: validated PSM counts changed")
 
 
-def _validate_run_completion(run_dir: Path, expected_source: dict | None = None) -> dict:
+def _validate_run_completion(
+    run_dir: Path,
+    expected_source: dict | None = None,
+    *,
+    require_current_producer: bool = True,
+) -> dict:
     path = _completion_path(run_dir)
     if not path.is_file():
         raise FileNotFoundError(f"missing atomic DDA completion manifest: {path}")
     completion = json.loads(path.read_text())
-    _validate_completion_declarations(path, completion)
+    _validate_completion_declarations(
+        path,
+        completion,
+        require_current_producer=require_current_producer,
+    )
     _validate_completion_binding(path, completion, expected_source)
-    _validate_completion_contract(path, completion)
+    _validate_completion_contract(
+        path,
+        completion,
+        require_current_producer=require_current_producer,
+    )
     _validate_completion_identities(completion)
     _validate_completion_counts(path, completion)
     return completion
@@ -765,8 +795,13 @@ def _filter_log_counts(log_path: Path) -> dict[str, float | int]:
     }
 
 
-def _completed_searches(output_root: Path, arm: str) -> dict[str, dict]:
-    expected = set(_analysed_runs(output_root))
+def _completed_searches(
+    output_root: Path,
+    arm: str,
+    *,
+    require_current_producer: bool = True,
+) -> dict[str, dict]:
+    expected = set(_analysed_runs(output_root, require_current_producer=require_current_producer))
     root = output_root / "verification" / "perrun" / arm
     actual = {path.name for path in root.iterdir() if path.is_dir()} if root.is_dir() else set()
     if actual != expected:
@@ -775,7 +810,10 @@ def _completed_searches(output_root: Path, arm: str) -> dict[str, dict]:
         raise ValueError(f"incomplete DDA cohort for {arm}: missing={missing}, extra={extra}")
     completions = {}
     for run in sorted(expected):
-        completion = _validate_run_completion(root / run)
+        completion = _validate_run_completion(
+            root / run,
+            require_current_producer=require_current_producer,
+        )
         if completion.get("run") != run or completion.get("arm") != arm:
             raise ValueError(f"{root / run}: completion manifest names the wrong run or arm")
         completions[run] = completion
@@ -792,15 +830,22 @@ class ValidatedRunSearch:
     search_fasta_path: Path
 
 
-def validated_run_searches(output_root: Path, arm: str) -> dict[str, ValidatedRunSearch]:
+def validated_run_searches(
+    output_root: Path,
+    arm: str,
+    *,
+    require_current_producer: bool = True,
+) -> dict[str, ValidatedRunSearch]:
     """Return the exact provenance-bound cohort for ``arm``.
 
-    Callers must use this seam instead of discovering ``psm.tsv`` files by pathname. It
-    validates root provenance, the recorded run manifest, every ``COMPLETE.json``, source
-    and generated input identities, output identities, and the accepted-row counts before
-    exposing a path.
+    Current pipeline stages require the producer source to match. Downstream figures may
+    explicitly consume frozen completions after every recorded artifact identity validates.
     """
-    completions = _completed_searches(output_root, arm)
+    completions = _completed_searches(
+        output_root,
+        arm,
+        require_current_producer=require_current_producer,
+    )
     searches: dict[str, ValidatedRunSearch] = {}
     for run, completion in completions.items():
         searches[run] = ValidatedRunSearch(

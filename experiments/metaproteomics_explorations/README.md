@@ -83,35 +83,39 @@ searches as-is. It computes no difference or inferential statistic.
 
 CLI summaries and Figure 5 use one source partition: `microbial`, `human`,
 `contaminant`, `shared`, `unmatched`, and `unsearchable`. A row matching two or more
-reference partitions is `shared`. Match routes are not source categories. Taxonomy uses
-exact and bag genome evidence. A microbial row rescued only by mass remains in the
-distinct-peptide denominator as unresolved because a peptide-only mass hit supplies no
-genome assignment.
+reference partitions is `shared`. Match routes are not source categories. The taxonomic
+containment hierarchy uses exact and bag genome evidence. Displayed species share a
+sector when their displayed GTDB lineages share the same displayed genus; genus sectors
+are nested within their displayed phylum. Sector order, width, and radial distance are
+layout only. They do not encode abundance and have no evolutionary meaning. The outer
+log-count bars carry the quantitative encoding. A microbial row rescued only by mass
+remains in the distinct-peptide denominator as unresolved because a peptide-only mass hit
+supplies no genome assignment.
 
 ```
-summary/fig5.pdf                    full-width unlettered composite: design, AN-/AN+ accepted spectra and sequences, descriptive Jaccards, source attribution, taxonomic resolution, taxonomy tree
+summary/FIGURES_PROVENANCE.json      producer, root-analysis, lineage, DDA-completion and output identities
+summary/fig5.pdf                    full-width unlettered composite: design, AN-/AN+ accepted spectra and sequences, descriptive Jaccards, source attribution, taxonomic resolution, taxonomic containment hierarchy
 summary/fig5.svg                    editable vector artwork
 summary/fig5.png                    600 dpi raster
 summary/fig5_preview.png            screen preview at 200 dpi
-summary/fig5_legend.*               standalone AN+ basis/appended and phylum legend
+summary/fig5_legend.*               standalone AN+ basis/appended and phylum legend with the non-phylogenetic sector interpretation
 summary/species_by_sample_nbt.*     supplement: distinct peptides per species per run, as a heatmap
 summary/species_by_sample_dots_nbt.*  the same matrix as dots: dot radius is log count, colour is phylum
 summary/species_by_sample.csv       the matrix behind both, drawn species plus the pooled tail
 summary/prediction_conversion_nbt.*  supplement: share of appended search-space entries with run-level peptide support; prediction_conversion.csv has per-run counts
 summary/analysis_runs.csv           complete filtered cohort, produced upstream and bound by PROVENANCE.json
 summary/fig5_search_assignments.csv  panel b's pooled AN-/AN+ spectra and distinct normalized sequences; fig5_search_assignments_by_run.csv has per-run counts and the spectrum counting unit
-summary/resolved_floor_evidence.*   descriptive entrapment sweep by resolved-position count, as csv, chart and report
 ```
 
-The supplement is the per-run check the composite cannot make: Figure 1 pools all
-runs into one tree, so it cannot say whether a clade is carried by every run or by
-one deep one. Rows are the species holding most of the species-resolved signal, each
-present in nearly every run, columns are runs grouped by arm, cells are distinct peptides on
-a log scale, and the stacked marginal bar is each run's depth split into the drawn species
-and the pooled tail. Run depth varies by roughly threefold, so read a cell against that bar
-rather than across columns. The drawn species, the pooled count and each run's depth are
-root-specific and land in `summary/species_by_sample.csv`; the retained-row and per-rank
-resolution shares are logged by the `figures.py` run that produced them.
+The supplement is the per-run check the composite cannot make. Figure 5 pools all
+runs into one taxonomic containment hierarchy, so it cannot say whether a clade is
+carried by every run or by one deep run. Rows are the species holding most of the
+species-resolved signal; nearly all are present in every run. Columns are runs grouped
+by arm. Cells are distinct peptides on a log scale, and the stacked marginal bar splits
+each run's depth into the drawn species and pooled tail. Run depth varies by roughly
+threefold, so read a cell against that bar rather than across columns. The drawn species,
+pooled count, and each run's depth are root-specific and land in
+`summary/species_by_sample.csv`; `figures.py` logs the retained-row and per-rank resolution shares.
 
 The composite has no scripted panel letters and embeds neither the assignment nor phylum
 legend. Use `fig5_legend.*` beside the Figure 5 family. Artwork uses 5 to 7 pt final-size
@@ -189,9 +193,9 @@ configs, runs FragPipe once, validates `psm.tsv` and `filter.log`, then atomical
 workflow, generated configs, available tool identities and versions, search arm, filters,
 cohort, producer code, and accepted outputs.
 
-Every figure reader validates root provenance, the recorded run manifest, both complete run
-cohorts, and each run's `COMPLETE.json`, including source, generated-input, and output
-identities. Missing, extra, partial, or stale runs stop rendering.
+Every figure reader validates the frozen root provenance, the recorded run manifest, all
+complete run cohorts, and each run's `COMPLETE.json`, including source, generated-input,
+and output identities. Missing, extra, partial, or stale runs stop rendering.
 
 ## Local subcommands
 
@@ -199,10 +203,12 @@ identities. Missing, extra, partial, or stale runs stop rendering.
 uv run python experiments/metaproteomics_explorations/cli.py --help
 ```
 
-Regenerate the composite from the materialized outputs:
+Regenerate the composite from the materialized outputs and remove summary files that
+neither `PROVENANCE.json` nor `FIGURES_PROVENANCE.json` binds:
 
 ```bash
-uv run python -m experiments.metaproteomics_explorations.figures
+uv run python -m experiments.metaproteomics_explorations.figures \
+  --output-root /path/to/output-root --prune-unprovenanced
 ```
 
 
