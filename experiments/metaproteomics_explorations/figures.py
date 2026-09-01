@@ -12,6 +12,7 @@ Produces:
   summary/fig5_preview.png           the same drawing at screen resolution
   summary/species_by_sample_nbt.*    supplement: distinct peptides per species per run
   summary/species_by_sample_dots_nbt.*  the same matrix drawn as dots
+  summary/species_by_sample_legend.*  standalone depth-fill and dot-size legend
   summary/prediction_conversion_nbt.*  supplement: share of appended search-space entries
                                      with run-level peptide support
   summary/species_by_sample.csv      the matrix behind both supplements
@@ -27,8 +28,14 @@ from itertools import combinations
 from pathlib import Path
 
 import matplotlib as mpl
+from alphapepttools.pl.colors import BaseColormaps
 
 mpl.use("Agg")
+import matplotlib.axes
+import matplotlib.figure
+import matplotlib.image
+import matplotlib.lines
+import matplotlib.patches
 import matplotlib.pyplot as plt
 import matplotlib.ticker as mticker
 import numpy as np
@@ -40,11 +47,12 @@ from matplotlib.colors import to_hex
 from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon
 
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
-from alphanovo.utils.figures.colors import BaseColormaps, BaseColors, BasePalettes
+from alphanovo.utils.figures.colors import BaseColors, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import label_axes
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.cli import (
+    DEFAULT_OUTPUT_ROOT,
     _file_identity,
     _frozen_file_identities,
     _sha256,
@@ -57,6 +65,7 @@ from experiments.metaproteomics_explorations.dda_verification import (
     DECOY_PREFIX,
     PREDICTION_TAG,
     PSM_COLUMNS,
+    validated_analysis_identity,
     validated_run_searches,
 )
 from experiments.metaproteomics_explorations.manuscript import (
@@ -72,7 +81,6 @@ from experiments.metaproteomics_explorations.manuscript import (
     manuscript_style as _manuscript_style,
 )
 
-DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
 # Filename stem of the composite, which is the manuscript's figure number rather than a
 # description of the contents: the artwork ships under the name the submission cites, so
 # nothing is renamed between regeneration and submission. The supplements keep descriptive
@@ -208,6 +216,9 @@ FIGURE_OUTPUT_NAMES = (
     "fig5_legend.pdf",
     "fig5_legend.svg",
     "fig5_legend.png",
+    "species_by_sample_legend.pdf",
+    "species_by_sample_legend.svg",
+    "species_by_sample_legend.png",
     "fig5_search_assignments.csv",
     "fig5_search_assignments_by_run.csv",
     "species_by_sample.csv",
@@ -376,7 +387,7 @@ SPECIES_ABSENT_FILL = "#FFFFFF"
 SPECIES_DEPTH_FILL = to_hex(BaseColors.get("grey", lighten=-0.9))
 SPECIES_TAIL_FILL = to_hex(BaseColors.get("grey", lighten=0.35))
 # The panel's height is content-driven: a row has to hold one line of 5 pt type, and the margin
-# is the depth bar, the arm labels and the key. Widening the cap grows the canvas rather than
+# is the depth bar, arm labels and colour bar. Widening the cap grows the canvas rather than
 # squeezing the rows, and the figure refuses itself if that crosses the artwork ceiling.
 #
 # 2.9 mm is the row floor, not a preference: 5 pt type is 1.76 mm of cap height and its
@@ -404,7 +415,8 @@ SPECIES_DOT_RADIUS_MIN = 0.55
 SPECIES_DOT_RADIUS_MAX = 3.4
 SPECIES_DOT_GUIDE = to_hex(BaseColors.get("grey", lighten=0.55))
 SPECIES_DOT_KEY_TICKS = (1, 10, 100, 1000)
-SPECIES_DOT_KEY_ANCHOR = (0.560, 0.004)
+SPECIES_LEGEND_WIDTH_MM = plot_settings.preset_sizes["0.5"]
+SPECIES_LEGEND_HEIGHT_MM = 4.5
 
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -1331,12 +1343,17 @@ def _drop_excluded_arms(pm: pd.DataFrame) -> pd.DataFrame:
     return pm.loc[keep].copy()
 
 
-def _restrict_to_run_level_supported(pm: pd.DataFrame, output_root: Path) -> pd.DataFrame:
+def _restrict_to_run_level_supported(
+    pm: pd.DataFrame,
+    output_root: Path,
+    analysis_identity: dict,
+) -> pd.DataFrame:
     """Retain all rows whose normalized peptide has accepted support in the same run."""
     searches = validated_run_searches(
         output_root,
         PREDS_SEARCH_ARM,
         require_current_producer=False,
+        analysis_identity=analysis_identity,
     )
     analysed = set(pm["sample"].astype(str).unique())
     missing = sorted(analysed - set(searches))
@@ -1570,7 +1587,7 @@ def _run_assignment_counts(
     run: str,
     arm: str,
     psm_path: Path,
-) -> tuple[dict[str, object], dict[str, set[str]]]:
+) -> tuple[dict[str, str | int], dict[str, set[str]]]:
     """Count one run's accepted spectra and normalized sequences."""
     identifier = _spectrum_identifier_column(psm_path)
     if identifier is None:
@@ -1637,6 +1654,7 @@ def _arm_assignment_counts(
 def _search_assignment_comparison(
     output_root: Path,
     analysed: set[str],
+    analysis_identity: dict,
 ) -> tuple[SearchAssignments, pd.DataFrame]:
     """Load the complete provenance-bound AN- and AN+ cohorts and count both."""
     rows: list[dict[str, object]] = []
@@ -1648,6 +1666,7 @@ def _search_assignment_comparison(
             output_root,
             arm,
             require_current_producer=False,
+            analysis_identity=analysis_identity,
         )
         searched = set(searches)
         if searched != analysed:
@@ -2787,6 +2806,9 @@ def _taxonomy_overview(
         logger.info(f"Wrote {path}")
 
 
+type SpeciesMatrix = tuple[pd.DataFrame, pd.Series, pd.Series, int]
+
+
 def _species_by_sample_matrix(micro: pd.DataFrame) -> tuple[pd.DataFrame, pd.Series, pd.Series, int]:
     """Distinct species-resolved peptides per (sample, species), capped and pooled.
 
@@ -2827,12 +2849,11 @@ def _species_by_sample_columns(matrix: pd.DataFrame) -> list[tuple[str, list[str
     return placed
 
 
-def _draw_species_depth(  # noqa: PLR0913
+def _draw_species_depth(
     ax: mpl.axes.Axes,
     matrix: pd.DataFrame,
     pooled: pd.Series,
     order: list[str],
-    n_pooled: int,
     label_pt: float,
 ) -> None:
     """Per-sample species-resolved peptide totals, split into the drawn rows and the tail.
@@ -2845,7 +2866,7 @@ def _draw_species_depth(  # noqa: PLR0913
     drawn = matrix[order].sum(axis=0).to_numpy() / 1000.0
     tail = pooled[order].to_numpy() / 1000.0
     positions = range(len(order))
-    ax.bar(positions, drawn, width=0.8, color=SPECIES_DEPTH_FILL, linewidth=0, label=f"{len(matrix)} drawn species")
+    ax.bar(positions, drawn, width=0.8, color=SPECIES_DEPTH_FILL, linewidth=0)
     ax.bar(
         positions,
         tail,
@@ -2853,15 +2874,11 @@ def _draw_species_depth(  # noqa: PLR0913
         bottom=drawn,
         color=SPECIES_TAIL_FILL,
         linewidth=0,
-        label=_pooled_name(n_pooled, "species"),
     )
     ax.set_xlim(-0.5, len(order) - 0.5)
     ax.set_xticks([])
     ax.set_ylabel("Species-resolved\npeptides (thousands)", fontsize=label_pt)
     ax.tick_params(labelsize=label_pt, length=2, pad=1)
-    ax.legend(
-        loc="upper left", fontsize=label_pt, frameon=False, ncol=2, handlelength=1.1, borderpad=0, labelspacing=0.2
-    )
     ax.spines["top"].set_visible(False)
     ax.spines["right"].set_visible(False)
     ax.margins(y=0)
@@ -2981,14 +2998,19 @@ def _draw_species_phyla(
     ax.set_axis_off()
 
 
-def _species_by_sample_figure(micro: pd.DataFrame, root: TaxonNode) -> tuple[mpl.figure.Figure, pd.DataFrame]:
+def _species_by_sample_figure(
+    micro: pd.DataFrame,
+    root: TaxonNode,
+    *,
+    species_data: SpeciesMatrix | None = None,
+) -> tuple[mpl.figure.Figure, pd.DataFrame]:
     """Supplementary panel: species-resolved peptides per species per sample.
     Figure 5 pools every run into one containment hierarchy, which cannot show whether a
     clade is carried by every run or by one deep run. This is that check: rows are the
     species carrying most of the signal, columns are runs grouped by arm, and the marginal
     bar is each run's depth.
     """
-    matrix, pooled, phylum_of, n_pooled = _species_by_sample_matrix(micro)
+    matrix, pooled, phylum_of, n_pooled = species_data or _species_by_sample_matrix(micro)
     columns = _species_by_sample_columns(matrix)
     order = [sample for _, samples in columns for sample in samples]
     label_pt = plot_settings.font_sizes["small"]
@@ -3004,7 +3026,7 @@ def _species_by_sample_figure(micro: pd.DataFrame, root: TaxonNode) -> tuple[mpl
         _annotate_species_arms(heat, columns, label_pt)
         _draw_species_phyla(fig.add_axes(SPECIES_PHYLUM_BOX), matrix, phylum_of, _tree_phylum_colors(root))
         depth = fig.add_axes((SPECIES_HEATMAP_BOX[0], SPECIES_DEPTH_BOTTOM, SPECIES_HEATMAP_BOX[2], SPECIES_DEPTH_H))
-        _draw_species_depth(depth, matrix, pooled, order, n_pooled, label_pt)
+        _draw_species_depth(depth, matrix, pooled, order, label_pt)
         bar = fig.colorbar(image, cax=fig.add_axes(SPECIES_COLORBAR_BOX), extend="max")
         bar.set_label("Distinct peptides in that run", fontsize=label_pt)
         bar.ax.tick_params(labelsize=label_pt, length=2, pad=1)
@@ -3013,9 +3035,15 @@ def _species_by_sample_figure(micro: pd.DataFrame, root: TaxonNode) -> tuple[mpl
     return fig, table
 
 
-def _species_by_sample(micro: pd.DataFrame, root: TaxonNode, out_png: Path) -> None:
+def _species_by_sample(
+    micro: pd.DataFrame,
+    root: TaxonNode,
+    out_png: Path,
+    *,
+    species_data: SpeciesMatrix | None = None,
+) -> None:
     """Export the supplementary species-by-sample panel and the matrix behind it."""
-    fig, table = _species_by_sample_figure(micro, root)
+    fig, table = _species_by_sample_figure(micro, root, species_data=species_data)
     table_path = out_png.with_suffix(".csv")
     table.to_csv(table_path)
     stem = out_png.with_suffix("").with_name(f"{out_png.stem}_nbt")
@@ -3085,10 +3113,10 @@ def _draw_species_dots(  # noqa: PLR0913
         spine.set_visible(False)
 
 
-def _species_dot_size_key(fig: mpl.figure.Figure, max_count: float, label_pt: float) -> None:
+def _species_dot_size_handles(max_count: float) -> list[mpl.lines.Line2D]:
     """Reference dots for the area scale; a log area scale is unreadable without one."""
     ticks = [tick for tick in SPECIES_DOT_KEY_TICKS if tick <= max_count]
-    handles = [
+    return [
         mpl.lines.Line2D(
             [],
             [],
@@ -3100,26 +3128,16 @@ def _species_dot_size_key(fig: mpl.figure.Figure, max_count: float, label_pt: fl
         )
         for tick in ticks
     ]
-    fig.legend(
-        handles=handles,
-        loc="lower left",
-        bbox_to_anchor=SPECIES_DOT_KEY_ANCHOR,
-        frameon=False,
-        fontsize=label_pt,
-        title="Distinct peptides in that run",
-        title_fontsize=label_pt,
-        alignment="left",
-        ncol=len(handles),
-        handletextpad=0.2,
-        columnspacing=0.9,
-        borderpad=0,
-        labelspacing=0.3,
-    )
 
 
-def _species_dotplot_figure(micro: pd.DataFrame, root: TaxonNode) -> mpl.figure.Figure:
+def _species_dotplot_figure(
+    micro: pd.DataFrame,
+    root: TaxonNode,
+    *,
+    species_data: SpeciesMatrix | None = None,
+) -> mpl.figure.Figure:
     """The species-by-sample supplement drawn as dots: area is count, colour is clade."""
-    matrix, pooled, phylum_of, n_pooled = _species_by_sample_matrix(micro)
+    matrix, pooled, phylum_of, _ = species_data or _species_by_sample_matrix(micro)
     columns = _species_by_sample_columns(matrix)
     order = [sample for _, samples in columns for sample in samples]
     label_pt = plot_settings.font_sizes["small"]
@@ -3130,16 +3148,80 @@ def _species_dotplot_figure(micro: pd.DataFrame, root: TaxonNode) -> mpl.figure.
         _draw_species_dots(dots, matrix, order, columns, phylum_of, _tree_phylum_colors(root), label_pt)
         _annotate_species_arms(dots, columns, label_pt)
         depth = fig.add_axes((SPECIES_DOT_BOX[0], SPECIES_DEPTH_BOTTOM, SPECIES_DOT_BOX[2], SPECIES_DEPTH_H))
-        _draw_species_depth(depth, matrix, pooled, order, n_pooled, label_pt)
-        _species_dot_size_key(fig, float(matrix[order].to_numpy().max()), label_pt)
+        _draw_species_depth(depth, matrix, pooled, order, label_pt)
     return fig
 
 
-def _species_dotplot(micro: pd.DataFrame, root: TaxonNode, out_png: Path) -> None:
+def _species_dotplot(
+    micro: pd.DataFrame,
+    root: TaxonNode,
+    out_png: Path,
+    *,
+    species_data: SpeciesMatrix | None = None,
+) -> None:
     """Export the dot-plot variant of the species-by-sample supplement."""
-    fig = _species_dotplot_figure(micro, root)
+    fig = _species_dotplot_figure(micro, root, species_data=species_data)
     stem = out_png.with_suffix("").with_name(f"{out_png.stem}_nbt")
     paths = export_matplotlib_publication_figure(fig, stem, preview=out_png)
+    plt.close(fig)
+    for path in paths.values():
+        logger.info(f"Wrote {path}")
+
+
+def _species_by_sample_legend_figure(
+    micro: pd.DataFrame,
+    *,
+    species_data: SpeciesMatrix | None = None,
+) -> mpl.figure.Figure:
+    """Build the standalone depth-fill and dot-size legend for both species panels."""
+    matrix, _, _, n_pooled = species_data or _species_by_sample_matrix(micro)
+    max_count = float(matrix.to_numpy().max())
+    label_pt = plot_settings.font_sizes["small"]
+    with _manuscript_style():
+        fig = plt.figure(figsize=publication_figure_size(SPECIES_LEGEND_WIDTH_MM, SPECIES_LEGEND_HEIGHT_MM))
+        depth_handles = [
+            Patch(facecolor=SPECIES_DEPTH_FILL, edgecolor="none", label=f"{len(matrix)} drawn species"),
+            Patch(
+                facecolor=SPECIES_TAIL_FILL,
+                edgecolor="none",
+                label=f"Sparse tail ({_pooled_name(n_pooled, 'species')})",
+            ),
+        ]
+        fig.legend(
+            handles=depth_handles,
+            loc="upper left",
+            bbox_to_anchor=(0.0, 1.3),
+            frameon=False,
+            fontsize=label_pt,
+            title="Per-run species-resolved depth",
+            title_fontsize=label_pt,
+            ncol=2,
+        )
+        dot_handles = _species_dot_size_handles(max_count)
+        fig.legend(
+            handles=dot_handles,
+            loc="upper left",
+            bbox_to_anchor=(0.60, 1.3),
+            frameon=False,
+            fontsize=label_pt,
+            title="Dot area: distinct peptides in that run",
+            title_fontsize=label_pt,
+            ncol=len(dot_handles),
+            handletextpad=0.2,
+            columnspacing=0.9,
+        )
+    return fig
+
+
+def _species_by_sample_legend(
+    micro: pd.DataFrame,
+    out_stem: Path,
+    *,
+    species_data: SpeciesMatrix | None = None,
+) -> None:
+    """Export one standalone legend artifact family shared by both species panels."""
+    fig = _species_by_sample_legend_figure(micro, species_data=species_data)
+    paths = export_matplotlib_publication_figure(fig, out_stem)
     plt.close(fig)
     for path in paths.values():
         logger.info(f"Wrote {path}")
@@ -3161,7 +3243,20 @@ CONVERSION_DOT_JITTER = 0.10
 CONVERSION_DOT_SEED = 20260826
 
 
-def _conversion_rows(output_root: Path, analysed: set[str]) -> pd.DataFrame:
+def _appended_entry_count(path: Path) -> int:
+    with path.open() as handle:
+        return sum(1 for line in handle if line.startswith(f">{PREDICTION_TAG}"))
+
+
+def _supported_entry_count(path: Path) -> int:
+    proteins: set[str] = set()
+    for chunk in pd.read_csv(path, sep="\t", usecols=["Protein"], chunksize=500_000, dtype=str):
+        tagged = chunk["Protein"].fillna("")
+        proteins.update(tagged[tagged.str.startswith(PREDICTION_TAG)])
+    return len(proteins)
+
+
+def _conversion_rows(output_root: Path, analysed: set[str], analysis_identity: dict) -> pd.DataFrame:
     """Per arm and run, count appended entries and entries with run-level support."""
     rows = []
     for arm, _ in CONVERSION_ARMS:
@@ -3169,13 +3264,13 @@ def _conversion_rows(output_root: Path, analysed: set[str]) -> pd.DataFrame:
             output_root,
             arm,
             require_current_producer=False,
+            analysis_identity=analysis_identity,
         )
         if set(searches) != analysed:
             raise ValueError(f"{arm} conversion cohort differs from the analysed cohort")
         for run, search in searches.items():
-            appended = sum(1 for line in search.search_fasta_path.open() if line.startswith(f">{PREDICTION_TAG}"))
-            proteins = pd.read_csv(search.psm_path, sep="\t", usecols=["Protein"])["Protein"].fillna("")
-            supported = int(proteins[proteins.str.startswith(PREDICTION_TAG)].nunique())
+            appended = _appended_entry_count(search.search_fasta_path)
+            supported = _supported_entry_count(search.psm_path)
             if supported > appended:
                 raise ValueError(f"{arm}/{run}: more supported entries than appended entries")
             rows.append({"arm": arm, "sample": run, "appended": appended, "supported": supported})
@@ -3212,9 +3307,14 @@ def _draw_conversion(ax: mpl.axes.Axes, table: pd.DataFrame, label_pt: float) ->
     ax.set_axisbelow(True)
 
 
-def _prediction_conversion(output_root: Path, analysed: set[str], out_png: Path) -> None:
+def _prediction_conversion(
+    output_root: Path,
+    analysed: set[str],
+    out_png: Path,
+    analysis_identity: dict,
+) -> None:
     """Export the conversion supplement and the per-run table behind it."""
-    table = _conversion_rows(output_root, analysed)
+    table = _conversion_rows(output_root, analysed, analysis_identity)
     table.to_csv(out_png.with_suffix(".csv"), index=False)
     label_pt = plot_settings.font_sizes["small"]
     with _manuscript_style():
@@ -3260,25 +3360,32 @@ def _recorded_analysis_runs(provenance: dict) -> pd.DataFrame:
     return runs.sort_values("sample").reset_index(drop=True)
 
 
-def _figure_search_inputs(output_root: Path, analysed: set[str]) -> dict[str, dict[str, dict[str, str | int]]]:
-    """Validate and identify every completed DDA search consumed by the figure family."""
-    inputs = {}
+def _figure_search_inputs(
+    output_root: Path,
+    analysed: set[str],
+    analysis_identity: dict,
+) -> dict[str, dict[str, dict]]:
+    """Validate and retain every completed DDA search payload consumed by the figures."""
+    inputs: dict[str, dict[str, dict]] = {}
     for arm in FIGURE_SEARCH_ARMS:
         searches = validated_run_searches(
             output_root,
             arm,
             require_current_producer=False,
+            analysis_identity=analysis_identity,
         )
         if set(searches) != analysed:
             raise ValueError(f"{arm} figure inputs differ from the analysed cohort")
-        inputs[arm] = {
-            sample: _file_identity(output_root / "verification" / "perrun" / arm / sample / "COMPLETE.json")
-            for sample in sorted(searches)
-        }
+        inputs[arm] = {sample: searches[sample].completion for sample in sorted(searches)}
     return inputs
 
 
-def _write_figures_provenance(output_root: Path, root_provenance: dict, analysed: set[str]) -> dict:
+def _write_figures_provenance(
+    output_root: Path,
+    root_provenance: dict,
+    analysed: set[str],
+    analysis_identity: dict,
+) -> dict:
     """Bind every figure artifact to its code, root analysis, taxonomy and DDA inputs."""
     summary = output_root / "summary"
     outputs = {name: _file_identity(summary / name) for name in FIGURE_OUTPUT_NAMES}
@@ -3288,14 +3395,19 @@ def _write_figures_provenance(output_root: Path, root_provenance: dict, analysed
         "root_provenance": _file_identity(output_root / "PROVENANCE.json"),
         "operating_point": root_provenance["selected_operating_point"],
         "lineage_metadata": _file_identity(output_root / "reference" / "genomes-all_metadata.tsv"),
-        "dda_searches": _figure_search_inputs(output_root, analysed),
+        "dda_searches": _figure_search_inputs(output_root, analysed, analysis_identity),
         "outputs": outputs,
     }
     _write_json_atomic(summary / FIGURES_PROVENANCE_NAME, manifest)
     return manifest
 
 
-def validate_figures_provenance(output_root: Path) -> dict:
+def validate_figures_provenance(
+    output_root: Path,
+    *,
+    analysis_identity: dict | None = None,
+    dda_searches: dict[str, dict[str, dict]] | None = None,
+) -> dict:
     """Validate the Figure 5 manifest and every input and output identity it binds."""
     path = output_root / "summary" / FIGURES_PROVENANCE_NAME
     if not path.is_file():
@@ -3305,6 +3417,16 @@ def validate_figures_provenance(output_root: Path) -> dict:
         raise ValueError(f"unsupported figure provenance schema in {path}")
     if manifest.get("producer_digest") != _sha256(Path(__file__)):
         raise ValueError(f"{path}: figure producer code changed")
+    if analysis_identity is None:
+        analysis_identity = validated_analysis_identity(output_root, require_current_producer=False)
+    recorded = manifest.get("dda_searches")
+    if not isinstance(recorded, dict) or set(recorded) != set(FIGURE_SEARCH_ARMS):
+        raise ValueError(f"{path}: figure DDA search arms changed")
+    analysed = set(recorded[PREDS_SEARCH_ARM])
+    if dda_searches is None:
+        dda_searches = _figure_search_inputs(output_root, analysed, analysis_identity)
+    if dda_searches != recorded:
+        raise ValueError(f"{path}: figure DDA completion payloads changed")
     for identity in _frozen_file_identities(manifest):
         _validate_file_identity(identity, str(identity["path"]))
     return manifest
@@ -3335,12 +3457,17 @@ def _publish_figures_provenance(
     output_root: Path,
     root_provenance: dict,
     analysed: set[str],
+    analysis_identity: dict,
     *,
     prune_unprovenanced: bool,
 ) -> None:
     """Write and validate figure provenance, then optionally remove unbound summary files."""
-    manifest = _write_figures_provenance(output_root, root_provenance, analysed)
-    validate_figures_provenance(output_root)
+    manifest = _write_figures_provenance(output_root, root_provenance, analysed, analysis_identity)
+    validate_figures_provenance(
+        output_root,
+        analysis_identity=analysis_identity,
+        dda_searches=manifest["dda_searches"],
+    )
     if prune_unprovenanced:
         _prune_unprovenanced_summary(output_root, root_provenance, manifest)
     logger.info(f"Wrote {output_root / 'summary' / FIGURES_PROVENANCE_NAME}")
@@ -3356,6 +3483,11 @@ def taxonomy(
 ) -> None:
     """Build Figure 5 from provenance-bound upstream and DDA artifacts."""
     provenance = validate_frozen_root_provenance(output_root)
+    analysis_identity = validated_analysis_identity(
+        output_root,
+        require_current_producer=False,
+        frozen_provenance=provenance,
+    )
     analysis_runs = _recorded_analysis_runs(provenance)
     pm_all = pd.read_parquet(output_root / "matches" / "peptide_matches.parquet")
     pm_all["sample"] = pm_all["sample"].astype(str)
@@ -3368,7 +3500,7 @@ def taxonomy(
         raise ValueError(f"microbial taxonomy contains unsupported match paths: {sorted(microbial_methods)}")
 
     analysed = set(analysis_runs["sample"].astype(str))
-    assignments, assignments_by_run = _search_assignment_comparison(output_root, analysed)
+    assignments, assignments_by_run = _search_assignment_comparison(output_root, analysed, analysis_identity)
     summary = output_root / "summary"
     assignments_by_run.to_csv(summary / "fig5_search_assignments_by_run.csv", index=False)
     pooled_rows = []
@@ -3391,7 +3523,7 @@ def taxonomy(
     pd.DataFrame(pooled_rows).to_csv(summary / "fig5_search_assignments.csv", index=False)
     logger.info(f"Wrote {summary / 'fig5_search_assignments.csv'}")
 
-    pm = _restrict_to_run_level_supported(_drop_excluded_arms(pm_all), output_root)
+    pm = _restrict_to_run_level_supported(_drop_excluded_arms(pm_all), output_root, analysis_identity)
     microbial_norms = set(pm.loc[pm["microbial"], "norm"])
     lineages = _load_lineages(output_root / "reference" / "genomes-all_metadata.tsv")
     lca = _peptide_lca(
@@ -3408,13 +3540,16 @@ def taxonomy(
     micro_lineages = _microbial_lineages(pm, lca)
     root = _build_taxonomy_tree(micro_lineages)
     _figure5_legend(root, summary / "fig5_legend")
-    _species_by_sample(per_sample, root, summary / "species_by_sample.png")
-    _species_dotplot(per_sample, root, summary / "species_by_sample_dots.png")
-    _prediction_conversion(output_root, analysed, summary / "prediction_conversion.png")
+    species_data = _species_by_sample_matrix(per_sample)
+    _species_by_sample(per_sample, root, summary / "species_by_sample.png", species_data=species_data)
+    _species_dotplot(per_sample, root, summary / "species_by_sample_dots.png", species_data=species_data)
+    _species_by_sample_legend(per_sample, summary / "species_by_sample_legend", species_data=species_data)
+    _prediction_conversion(output_root, analysed, summary / "prediction_conversion.png", analysis_identity)
     _publish_figures_provenance(
         output_root,
         provenance,
         analysed,
+        analysis_identity,
         prune_unprovenanced=prune_unprovenanced,
     )
 

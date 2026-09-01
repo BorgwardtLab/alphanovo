@@ -10,6 +10,7 @@ import pytest
 from matplotlib.backends.backend_agg import RendererAgg
 from matplotlib.colors import to_hex, to_rgb
 
+from alphanovo.utils.figures import colors as figure_colors
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.metaproteomics_explorations import figures
 
@@ -39,6 +40,12 @@ _ASSIGNMENTS = figures.SearchAssignments(
         sequences=figures.AssignmentPartition(basis=22_000, appended=90_000),
     ),
 )
+_ANALYSIS_IDENTITY = {"analysis": "frozen"}
+
+
+def test_package_colors_keep_shared_palette_exports() -> None:
+    assert figure_colors.__all__ == ["BaseColors", "BasePalettes"]
+    assert not hasattr(figure_colors, "BaseColormaps")
 
 
 def _write_perrun_psm(path: Path, run: str, appended: list[str], basis: list[str]) -> Path:
@@ -77,11 +84,19 @@ def _bind_searches(
         arm: str,
         *,
         require_current_producer: bool,
+        analysis_identity: dict,
     ) -> dict[str, SimpleNamespace]:
         assert not require_current_producer
+        assert analysis_identity is _ANALYSIS_IDENTITY
         paths = paths_by_arm[arm]
         return {
-            run: SimpleNamespace(run=run, arm=arm, psm_path=path, search_fasta_path=path.with_suffix(".faa"))
+            run: SimpleNamespace(
+                run=run,
+                arm=arm,
+                psm_path=path,
+                search_fasta_path=path.with_suffix(".faa"),
+                completion={},
+            )
             for run, path in paths.items()
         }
 
@@ -136,7 +151,11 @@ def test_search_assignment_comparison_counts_both_arms_and_distinct_normalized_s
         },
     )
 
-    pooled, per_run = figures._search_assignment_comparison(tmp_path, {"run_a", "run_b"})
+    pooled, per_run = figures._search_assignment_comparison(
+        tmp_path,
+        {"run_a", "run_b"},
+        _ANALYSIS_IDENTITY,
+    )
 
     assert pooled.an_minus.spectra == figures.AssignmentPartition(basis=3, appended=0)
     assert pooled.an_minus.sequences == figures.AssignmentPartition(basis=2, appended=0)
@@ -166,7 +185,7 @@ def test_search_assignment_comparison_rejects_duplicate_accepted_spectra(
     )
 
     with pytest.raises(ValueError, match="duplicate accepted assignment"):
-        figures._search_assignment_comparison(tmp_path, {"run_a"})
+        figures._search_assignment_comparison(tmp_path, {"run_a"}, _ANALYSIS_IDENTITY)
 
 
 def test_search_assignment_comparison_falls_back_to_accepted_rows_without_identifiers(
@@ -184,7 +203,7 @@ def test_search_assignment_comparison_falls_back_to_accepted_rows_without_identi
         paths[arm] = {"run_a": psm}
     _bind_searches(monkeypatch, paths)
 
-    pooled, per_run = figures._search_assignment_comparison(tmp_path, {"run_a"})
+    pooled, per_run = figures._search_assignment_comparison(tmp_path, {"run_a"}, _ANALYSIS_IDENTITY)
 
     assert pooled.an_minus.spectra.total == 1
     assert pooled.an_plus.spectra.total == 2
@@ -207,7 +226,7 @@ def test_search_assignment_comparison_rejects_appended_assignment_in_an_minus(
     )
 
     with pytest.raises(ValueError, match="AN- contains an appended AlphaNovo assignment"):
-        figures._search_assignment_comparison(tmp_path, {"run_a"})
+        figures._search_assignment_comparison(tmp_path, {"run_a"}, _ANALYSIS_IDENTITY)
 
 
 @pytest.mark.parametrize("bad_arm", [figures.HUMAN_STANDARD_SEARCH_ARM, figures.HUMAN_SEARCH_ARM])
@@ -224,7 +243,7 @@ def test_search_assignment_comparison_validates_each_complete_cohort(
     _bind_searches(monkeypatch, paths_by_arm)
 
     with pytest.raises(ValueError, match=bad_arm):
-        figures._search_assignment_comparison(tmp_path, {"run_a"})
+        figures._search_assignment_comparison(tmp_path, {"run_a"}, _ANALYSIS_IDENTITY)
 
 
 def test_run_level_support_retains_all_same_peptide_rows_in_that_run(
@@ -241,7 +260,7 @@ def test_run_level_support_retains_all_same_peptide_rows_in_that_run(
         }
     )
 
-    kept = figures._restrict_to_run_level_supported(predictions, tmp_path)
+    kept = figures._restrict_to_run_level_supported(predictions, tmp_path, _ANALYSIS_IDENTITY)
 
     assert list(kept.index) == [0, 1, 3]
 
@@ -255,7 +274,7 @@ def test_run_level_support_requires_every_analysed_run(
     predictions = pd.DataFrame({"sample": ["RUN_A", "RUN_B"], "norm": ["PEPTIDEAK", "OTHERPEPK"]})
 
     with pytest.raises(ValueError, match="RUN_B"):
-        figures._restrict_to_run_level_supported(predictions, tmp_path)
+        figures._restrict_to_run_level_supported(predictions, tmp_path, _ANALYSIS_IDENTITY)
 
 
 def test_lineage_loader_canonicalizes_versioned_genome_ids(tmp_path: Path) -> None:
@@ -720,49 +739,139 @@ def test_taxonomy_validates_root_provenance_before_reading_figure_inputs(
     assert not read_attempted
 
 
-def test_figure_provenance_binds_outputs_and_prunes_unbound_summary_files(
+def _figure_provenance_fixture(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-) -> None:
+) -> SimpleNamespace:
     summary = tmp_path / "summary"
     summary.mkdir()
     root_output = summary / "analysis_runs.csv"
     root_output.write_text("sample,total\nrun_a,1\n")
-    root_path = tmp_path / "PROVENANCE.json"
-    root_path.write_text("{}\n")
+    (tmp_path / "PROVENANCE.json").write_text("{}\n")
     lineage = tmp_path / "reference" / "genomes-all_metadata.tsv"
     lineage.parent.mkdir()
     lineage.write_text("genome\tlineage\n")
     for name in figures.FIGURE_OUTPUT_NAMES:
         (summary / name).write_text(f"{name}\n")
-    for arm in figures.FIGURE_SEARCH_ARMS:
-        completion = tmp_path / "verification" / "perrun" / arm / "run_a" / "COMPLETE.json"
-        completion.parent.mkdir(parents=True)
-        completion.write_text("{}\n")
-    monkeypatch.setattr(
-        figures,
-        "validated_run_searches",
-        lambda _root, _arm, *, require_current_producer: (
-            {"run_a": SimpleNamespace()} if not require_current_producer else {}
-        ),
-    )
-    operating_point = {"layer": "both", "min_anchor": 8}
-    root_provenance = {
-        "selected_operating_point": operating_point,
-        "summary_outputs": {"analysis_runs": figures._file_identity(root_output)},
-    }
 
-    manifest = figures._write_figures_provenance(tmp_path, root_provenance, {"run_a"})
+    completions = {}
+    artifacts = {}
+    complete_files = {}
+    for arm in figures.FIGURE_SEARCH_ARMS:
+        run_dir = tmp_path / "verification" / "perrun" / arm / "run_a"
+        run_dir.mkdir(parents=True)
+        psm = run_dir / "psm.tsv"
+        search_fasta = run_dir / "search.fasta"
+        psm.write_text("Peptide\tProtein\nPEPTIDEK\tsp|P1|\n")
+        search_fasta.write_text(">sp|P1|\nPEPTIDEK\n")
+        complete = run_dir / "COMPLETE.json"
+        complete.write_text('{"sentinel": "unchanged"}\n')
+        completion = {
+            "schema": "dda_per_run_completion/v1",
+            "run": "run_a",
+            "arm": arm,
+            "source_identity": {"analysis": _ANALYSIS_IDENTITY},
+            "input_identity": {"generated": {"search_fasta": figures._file_identity(search_fasta)}},
+            "outputs": {"psm": figures._file_identity(psm)},
+            "validated_counts": {"psms": 1},
+        }
+        completions[arm] = completion
+        artifacts[(arm, "psm")] = psm
+        artifacts[(arm, "search_fasta")] = search_fasta
+        complete_files[arm] = complete
+
+    search_identities = []
+
+    def reader(
+        _root: Path,
+        arm: str,
+        *,
+        require_current_producer: bool,
+        analysis_identity: dict,
+    ) -> dict[str, SimpleNamespace]:
+        assert not require_current_producer
+        search_identities.append(analysis_identity)
+        return {"run_a": SimpleNamespace(completion=completions[arm])}
+
+    identity_calls = []
+
+    def analysis_identity(_root: Path, *, require_current_producer: bool = True) -> dict:
+        assert not require_current_producer
+        identity_calls.append(_root)
+        return _ANALYSIS_IDENTITY
+
+    monkeypatch.setattr(figures, "validated_run_searches", reader)
+    monkeypatch.setattr(figures, "validated_analysis_identity", analysis_identity)
+    return SimpleNamespace(
+        summary=summary,
+        root_output=root_output,
+        root_provenance={
+            "selected_operating_point": {"layer": "both", "min_anchor": 8},
+            "summary_outputs": {"analysis_runs": figures._file_identity(root_output)},
+        },
+        completions=completions,
+        artifacts=artifacts,
+        complete_files=complete_files,
+        search_identities=search_identities,
+        identity_calls=identity_calls,
+    )
+
+
+def test_figure_provenance_binds_outputs_and_prunes_unbound_summary_files(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = _figure_provenance_fixture(tmp_path, monkeypatch)
+    summary = fixture.summary
+    root_provenance = fixture.root_provenance
+    figures._publish_figures_provenance(
+        tmp_path,
+        root_provenance,
+        {"run_a"},
+        _ANALYSIS_IDENTITY,
+        prune_unprovenanced=False,
+    )
+    assert len(fixture.search_identities) == 3
+    assert all(identity is _ANALYSIS_IDENTITY for identity in fixture.search_identities)
+    assert fixture.identity_calls == []
+    manifest = figures.validate_figures_provenance(tmp_path, analysis_identity=_ANALYSIS_IDENTITY)
     orphan = summary / "orphan.png"
     orphan.write_text("stale\n")
     removed = figures._prune_unprovenanced_summary(tmp_path, root_provenance, manifest)
 
     assert removed == [orphan]
     assert not orphan.exists()
-    assert root_output.is_file()
+    assert fixture.root_output.is_file()
     assert (summary / figures.FIGURES_PROVENANCE_NAME).is_file()
     assert set(manifest["outputs"]) == set(figures.FIGURE_OUTPUT_NAMES)
+    assert manifest["dda_searches"] == {arm: {"run_a": fixture.completions[arm]} for arm in figures.FIGURE_SEARCH_ARMS}
     assert figures.validate_figures_provenance(tmp_path) == manifest
+    assert fixture.identity_calls == [tmp_path]
+    assert len(fixture.search_identities) == 9
+    assert all(identity is _ANALYSIS_IDENTITY for identity in fixture.search_identities)
+
+
+@pytest.mark.parametrize("artifact_name", ["psm", "search_fasta"])
+def test_figure_provenance_rejects_nested_dda_artifact_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_name: str,
+) -> None:
+    fixture = _figure_provenance_fixture(tmp_path, monkeypatch)
+    figures._write_figures_provenance(
+        tmp_path,
+        fixture.root_provenance,
+        {"run_a"},
+        _ANALYSIS_IDENTITY,
+    )
+    complete = fixture.complete_files[figures.PREDS_SEARCH_ARM]
+    complete_before = complete.read_bytes()
+    artifact = fixture.artifacts[(figures.PREDS_SEARCH_ARM, artifact_name)]
+    artifact.write_text(artifact.read_text() + "mutation\n")
+
+    with pytest.raises(ValueError):
+        figures.validate_figures_provenance(tmp_path)
+    assert complete.read_bytes() == complete_before
 
 
 def test_both_columns_span_the_canvas_with_no_dead_strip() -> None:
@@ -1306,6 +1415,40 @@ def test_species_panel_draws_no_two_labels_on_top_of_each_other() -> None:
     assert _colliding_labels(fig) == []
     assert len(table) == figures.SPECIES_BY_SAMPLE_CAP + 1
     plt.close(fig)
+
+
+def test_species_data_panels_have_no_embedded_legends() -> None:
+    _, _, overview_micro = _synthetic_overview_frames()
+    root = figures._build_taxonomy_tree(overview_micro)
+    rows = _synthetic_species_rows()
+    heatmap, _ = figures._species_by_sample_figure(rows, root)
+    dots = figures._species_dotplot_figure(rows, root)
+
+    for fig in (heatmap, dots):
+        assert fig.legends == []
+        assert all(ax.get_legend() is None for ax in fig.axes)
+        plt.close(fig)
+
+
+def test_species_standalone_legend_binds_depth_fills_and_dot_sizes(tmp_path: Path) -> None:
+    rows = _synthetic_species_rows()
+    legend = figures._species_by_sample_legend_figure(rows)
+    labels = {text.get_text() for item in legend.legends for text in item.get_texts()}
+    titles = {item.get_title().get_text() for item in legend.legends}
+
+    assert f"{figures.SPECIES_BY_SAMPLE_CAP} drawn species" in labels
+    assert "Sparse tail (4 more species)" in labels
+    assert {"1", "10"} <= labels
+    assert titles == {"Per-run species-resolved depth", "Dot area: distinct peptides in that run"}
+    plt.close(legend)
+
+    figures._species_by_sample_legend(rows, tmp_path / "species_by_sample_legend")
+    for suffix in (".pdf", ".svg", ".png"):
+        assert (tmp_path / f"species_by_sample_legend{suffix}").is_file()
+        assert f"species_by_sample_legend{suffix}" in figures.FIGURE_OUTPUT_NAMES
+    left, top, right, bottom = _ink_extent(tmp_path / "species_by_sample_legend.png")
+    assert right - left >= SLOT_FILL_FLOOR
+    assert bottom - top >= SLOT_FILL_FLOOR
 
 
 def test_excluded_arms_are_dropped_from_every_figure() -> None:
