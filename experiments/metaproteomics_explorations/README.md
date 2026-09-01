@@ -5,8 +5,9 @@ metaproteomics samples against MGnify UHGP-90 v2.0.2, human UniProt
 UP000005640, and cRAP. Target and shuffled-catalogue counts are descriptive
 coincidence controls. None of the layer ratios is a formal FDR estimate.
 
-Matching runs in three ordered layers. A later layer sees only rows still unmatched by
-every earlier layer, so the precedence is **exact > bag > mass**.
+Any exact, accepted anchor-bag, or mass-equivalent hit maps the row. `matched_any` is
+their union. The stages run exact, then bags, then mass only to avoid counting the same
+row twice; `matched_by` records the first matching route for diagnostics.
 
 1. **Exact (Rust).** Peter's `fasta_extractor` does memory-mapped,
    Rayon-parallel Aho-Corasick peptide-to-protein matching per source after I/L

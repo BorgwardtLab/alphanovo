@@ -215,8 +215,10 @@ def test_fold_mass_uses_all_sources_without_relabeling_exact_rows(tmp_path: Path
     assert folded.loc["HUMANPEPK", "rescue_human"]
     assert folded.loc["CRAPPEPTK", "rescue_contaminant"]
     assert set(folded.loc[folded["matched_by"] == "mass"].index) == {"AIAIAIAIK", "HUMANPEPK", "CRAPPEPTK"}
+    assert bool(folded.loc[["PEPTIDEK", "AIAIAIAIK", "HUMANPEPK", "CRAPPEPTK"], "matched_any"].all())
 
     report = json.loads((tmp_path / "matches" / "mass" / "rescue_fdr.json").read_text())
+    assert report["processing_order"] == ["exact", "bag", "mass"]
     assert {source: report["per_source"][source]["rescued_rows"] for source in cli.TARGET_SOURCES} == {
         "microbial": 1,
         "human": 1,
@@ -224,7 +226,7 @@ def test_fold_mass_uses_all_sources_without_relabeling_exact_rows(tmp_path: Path
     }
 
 
-def test_fold_mass_preserves_bag_before_mass_precedence(tmp_path: Path) -> None:
+def test_fold_mass_maps_only_rows_left_after_bag_processing(tmp_path: Path) -> None:
     table = pd.concat(
         [
             _match_table(),
@@ -398,6 +400,7 @@ def test_fold_bags_labels_its_own_layer_and_emits_every_rescued_genome(tmp_path:
     folded = pd.read_parquet(tmp_path / "matches" / "peptide_matches.parquet").set_index("norm")
     assert folded.loc["AIAIAIAIK", "matched_by"] == "bag"
     assert folded.loc["AIAIAIAIK", "microbial"]
+    assert folded.loc["AIAIAIAIK", "matched_any"]
     assert not folded.loc["PEPTIDEK", "rescue_microbial"], "an exact hit must not also count as rescued"
     assert folded.loc["PEPTIDEK", "matched_by"] == "exact"
 
