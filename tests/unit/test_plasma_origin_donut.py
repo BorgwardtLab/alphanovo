@@ -78,6 +78,7 @@ def test_partial_origin_strata_subdivide_only_strict_unassigned(tmp_path: Path) 
 
     assert [count for _, count, _ in strata.strict] == [3, 1, 1]
     assert [count for _, count, _, _ in strata.partial] == [1, 1, 1]
+    assert [label for label, _, _ in strata.strict] == ["Unassigned", "IG", "CDS"]
     out_dir = tmp_path / "panels"
     plasma_origin_donut.render_partial_origins_pie(tmp_path, out_dir)
     assert (out_dir / "plasma_partial_origins_pie.png").is_file()

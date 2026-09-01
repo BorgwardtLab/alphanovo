@@ -467,9 +467,9 @@ def load_partial_origin_strata(mapping_dir: Path) -> PartialOriginStrata:
     if cds_partial + ig_partial + unresolved != len(strict_unassigned):
         raise ValueError(f"{path} has inconsistent strict-unassigned mapping states")
     strict = [
-        ("Unassigned\nby strict mapping", len(strict_unassigned), UNASSIGNED_COLOR),
-        ("IG\nstrict", strict_ig, IG_PUBLIC_COLOR),
-        ("CDS\nstrict", strict_cds, CANONICAL_COLOR),
+        ("Unassigned", len(strict_unassigned), UNASSIGNED_COLOR),
+        ("IG", strict_ig, IG_PUBLIC_COLOR),
+        ("CDS", strict_cds, CANONICAL_COLOR),
     ]
     partial = [
         ("CDS\npartial", cds_partial, CANONICAL_COLOR, True),
@@ -480,7 +480,7 @@ def load_partial_origin_strata(mapping_dir: Path) -> PartialOriginStrata:
         strict=strict,
         partial=partial,
         bracket_label=(
-            f"Outer ring: the {len(strict_unassigned):,} strict-unassigned peptides,\n"
+            f"Outer ring: the {len(strict_unassigned):,} peptides unassigned by the inner ring,\n"
             "exact + fixed-offset bags + full mass equivalents"
         ),
     )
