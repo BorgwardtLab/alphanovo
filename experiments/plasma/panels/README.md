@@ -19,11 +19,13 @@ Only peptides with at least nine resolved residues enter the analysis.
 
 ## Regenerate
 
-Current figure inputs and outputs are generation-bound outside the worktree:
+Current figure inputs and outputs are generation-bound outside the worktree. Rebuild them with the
+tracked reconstruction entry point:
 
 ```bash
-BUNDLE=/fs/pool/pool-mann-borgwardt/alphanovo/personal_proteome/plasma_jbd_epoch08_resolved9_1a263c84
-"$BUNDLE/reconstruct_figures.sh" /tmp/plasma-figure-rebuild
+uv run --frozen python -m experiments.plasma.panels.reconstruct \
+  --bundle-root /fs/pool/pool-mann-borgwardt/alphanovo/personal_proteome/plasma_jbd_epoch08_resolved9_1a263c84 \
+  --output-root /tmp/plasma-figure-rebuild
 ```
 
 The worktree intentionally retains no `runs/` data.
