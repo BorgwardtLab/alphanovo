@@ -4,7 +4,6 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
 #SBATCH --time=4:00:00
-#SBATCH --array=0-47%24
 #SBATCH --output=logs/%x_%A_%a.log
 set -euo pipefail
 
@@ -36,10 +35,11 @@ case "$AUGMENTED" in
 esac
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout, not a feature worktree}"
-# Overridable so another prediction set can be verified into its own root. The arm
-# directories under verification/perrun/ are keyed by run, not by prediction set, so
-# sharing a root would overwrite the searches the current figure rests on.
-OUTPUT_ROOT="${OUTPUT_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations}"
+# Choose a distinct root for each prediction set. The arm directories under
+# verification/perrun/ are keyed by run, not by prediction set, so sharing a root
+# would overwrite the searches the current figure rests on.
+OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
+: "${SLURM_ARRAY_TASK_ID:?submit with --array derived from analysis_runs.csv}"
 
 # Compute nodes carry no java at all (no /usr/lib/jvm, none on PATH); the MPCDF module tree
 # provides it, and the login shell above is what makes `module` available.

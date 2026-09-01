@@ -85,7 +85,7 @@ def _fake_search_runner(fragpipe_bin: Path, *, fail_fragpipe: bool = False):
             result.mkdir()
             pd.DataFrame(
                 {
-                    "Spectrum File": ["interact-RUN_A.pep.xml"],
+                    "Spectrum File": [f"interact-{cwd.name}.pep.xml"],
                     "Peptide": ["PEPTIDEK"],
                     "Protein": ["a|alphanovo_1"],
                 }
@@ -146,27 +146,68 @@ def test_extend_analysis_predictions_filters_before_fasta_extension(tmp_path: Pa
     assert result.stats.appended == 2
 
 
-def _run_successful_search(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Path, Path, dict]:
-    run = "RUN_A"
+def test_build_reference_failure_leaves_no_partial_destination(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    (reference / "human.faa").write_text(">human\nPEPTIDEK\n")
+    (reference / "contaminant.faa").write_text(">contaminant\nCONTAMK\n")
+    for arm in ("human", "human_standard"):
+        completion = tmp_path / "verification" / "perrun" / arm / "RUN_A" / "COMPLETE.json"
+        completion.parent.mkdir(parents=True)
+        completion.write_text("{}")
+    pooled_manifest = tmp_path / "verification" / "search" / "human" / "human.fp-manifest"
+    pooled_manifest.parent.mkdir(parents=True)
+    pooled_manifest.write_text("stale\n")
+
+    def fail_after_partial_copy(source, destination) -> None:
+        destination.write(source.read(4))
+        raise OSError("injected copy failure")
+
+    monkeypatch.setattr(dda.shutil, "copyfileobj", fail_after_partial_copy)
+    with pytest.raises(OSError, match="injected copy failure"):
+        dda.build_reference(basis="human", output_root=tmp_path)
+
+    verification = tmp_path / "verification"
+    assert not (verification / "reference_human.faa").exists()
+    assert not any(verification.glob(".reference_human.faa.*.tmp"))
+    assert not pooled_manifest.exists()
+    for arm in ("human", "human_standard"):
+        assert not (verification / "perrun" / arm / "RUN_A" / "COMPLETE.json").exists()
+
+
+def _run_successful_cohort(
+    monkeypatch: pytest.MonkeyPatch,
+    root: Path,
+    runs: list[str],
+) -> tuple[Path, Path, dict]:
     predictions_dir = root / "predictions"
     mzml_dir = root / "mzml"
-    _write_analysis_provenance(root, [run])
-    _write_run_inputs(root, predictions_dir, mzml_dir, run)
+    _write_analysis_provenance(root, runs)
+    for run in runs:
+        _write_run_inputs(root, predictions_dir, mzml_dir, run)
     fragpipe_bin, _ = _install_fake_tools(monkeypatch, root)
     calls, runner = _fake_search_runner(fragpipe_bin)
     monkeypatch.setattr(dda, "extend_fasta", _fake_extend)
     monkeypatch.setattr(dda.subprocess, "run", runner)
-    dda.per_run(
-        run=run,
-        space="preds",
-        output_root=root,
-        predictions_dir=predictions_dir,
-        mzml_dir=mzml_dir,
-        augmented=True,
-        threads=2,
-        ram_gb=1,
-    )
+    for run in runs:
+        dda.per_run(
+            run=run,
+            space="preds",
+            output_root=root,
+            predictions_dir=predictions_dir,
+            mzml_dir=mzml_dir,
+            augmented=True,
+            threads=2,
+            ram_gb=1,
+        )
     return predictions_dir, mzml_dir, calls
+
+
+def _run_successful_search(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Path, Path, dict]:
+    return _run_successful_cohort(monkeypatch, root, ["RUN_A"])
 
 
 def test_per_run_completes_standard_and_augmented_human_arms(
@@ -245,7 +286,9 @@ def test_per_run_does_not_publish_completion_after_subprocess_failure(
             ram_gb=1,
         )
 
-    assert not (tmp_path / "verification" / "perrun" / "preds" / run / "COMPLETE.json").exists()
+    run_dir = tmp_path / "verification" / "perrun" / "preds" / run
+    assert not (run_dir / "COMPLETE.json").exists()
+    assert not dda._run_lock_path(run_dir).exists()
 
 
 def test_summarize_requires_an_atomic_completion_manifest(tmp_path: Path) -> None:
@@ -275,6 +318,40 @@ def test_per_run_rebuilds_a_stale_output_directory(tmp_path: Path, monkeypatch: 
 
     assert calls["fragpipe"] == 2
     assert json.loads(completion_path.read_text())["input_digest"] != first_digest
+
+
+def test_per_run_lock_contention_preserves_active_workspace(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = "RUN_A"
+    predictions_dir = tmp_path / "predictions"
+    mzml_dir = tmp_path / "mzml"
+    _write_analysis_provenance(tmp_path, [run])
+    _write_run_inputs(tmp_path, predictions_dir, mzml_dir, run)
+    _install_fake_tools(monkeypatch, tmp_path)
+    run_dir = tmp_path / "verification" / "perrun" / "preds" / run
+    run_dir.mkdir(parents=True)
+    sentinel = run_dir / "active-workspace"
+    sentinel.write_text("owned by first invocation\n")
+    lock_dir = dda._run_lock_path(run_dir)
+    lock_dir.parent.mkdir(parents=True)
+    lock_dir.mkdir()
+
+    with pytest.raises(RuntimeError, match="workspace lock is already held"):
+        dda.per_run(
+            run=run,
+            space="preds",
+            output_root=tmp_path,
+            predictions_dir=predictions_dir,
+            mzml_dir=mzml_dir,
+            augmented=True,
+            threads=2,
+            ram_gb=1,
+        )
+
+    assert sentinel.read_text() == "owned by first invocation\n"
+    assert lock_dir.is_dir()
 
 
 def test_reader_rejects_a_changed_dda_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -313,6 +390,50 @@ def test_public_reader_exposes_only_validated_complete_run_artifacts(
     searches["RUN_A"].psm_path.write_text("changed\n")
     with pytest.raises(ValueError, match="DDA output psm identity changed"):
         dda.validated_run_searches(tmp_path, "preds")
+
+
+def test_multi_run_reader_validates_root_identity_once(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run_successful_cohort(monkeypatch, tmp_path, ["RUN_A", "RUN_B"])
+    validate_identity = dda.validated_analysis_identity
+    validation_calls = 0
+
+    def counted_validation(output_root: Path, *, require_current_producer: bool = True) -> dict:
+        nonlocal validation_calls
+        validation_calls += 1
+        return validate_identity(output_root, require_current_producer=require_current_producer)
+
+    monkeypatch.setattr(dda, "validated_analysis_identity", counted_validation)
+    searches = dda.validated_run_searches(tmp_path, "preds")
+
+    assert set(searches) == {"RUN_A", "RUN_B"}
+    assert validation_calls == 1
+
+
+def test_supplied_analysis_identity_keeps_nested_completion_validation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _run_successful_search(monkeypatch, tmp_path)
+    analysis_identity = dda.validated_analysis_identity(tmp_path)
+    completion_path = tmp_path / "verification" / "perrun" / "preds" / "RUN_A" / "COMPLETE.json"
+    completion_text = completion_path.read_text()
+    completion = json.loads(completion_text)
+
+    searches = dda.validated_run_searches(tmp_path, "preds", analysis_identity=analysis_identity)
+    assert searches["RUN_A"].completion == completion
+
+    completion["validated_counts"]["psms"] += 1
+    completion_path.write_text(json.dumps(completion))
+    with pytest.raises(ValueError, match="validated PSM counts changed"):
+        dda.validated_run_searches(tmp_path, "preds", analysis_identity=analysis_identity)
+
+    completion_path.write_text(completion_text)
+    searches["RUN_A"].search_fasta_path.write_text("changed\n")
+    with pytest.raises(ValueError, match="generated search_fasta identity changed"):
+        dda.validated_run_searches(tmp_path, "preds", analysis_identity=analysis_identity)
 
 
 def test_public_reader_accepts_a_frozen_producer_only_when_explicit(

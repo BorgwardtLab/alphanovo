@@ -38,8 +38,10 @@ zero.
 
 ## Artifacts (not committed)
 
-Everything lives under `--output-root`
-(default `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations`):
+Everything lives under `--output-root`. Local Python commands default to
+`outputs/metaproteomics_explorations`, resolved from the process working directory
+and normally run from the repository root. SLURM scripts have no output-root default:
+set `OUTPUT_ROOT` explicitly for every submission.
 
 ```
 reference/   FASTA partitions and MANIFEST.json
@@ -93,21 +95,24 @@ remains in the distinct-peptide denominator as unresolved because a peptide-only
 supplies no genome assignment.
 
 ```
-summary/FIGURES_PROVENANCE.json      producer, root-analysis, lineage, DDA-completion and output identities
+summary/FIGURES_PROVENANCE.json      producer, root analysis, lineage, full validated DDA completion payloads, and output identities
 summary/fig5.pdf                    full-width unlettered composite: design, AN-/AN+ accepted spectra and sequences, descriptive Jaccards, source attribution, taxonomic resolution, taxonomic containment hierarchy
 summary/fig5.svg                    editable vector artwork
 summary/fig5.png                    600 dpi raster
 summary/fig5_preview.png            screen preview at 200 dpi
 summary/fig5_legend.*               standalone AN+ basis/appended and phylum legend with the non-phylogenetic sector interpretation
+summary/species_by_sample_legend.*  standalone depth-fill and dot-size legend for both species-by-sample supplements
 summary/species_by_sample_nbt.*     supplement: distinct peptides per species per run, as a heatmap
 summary/species_by_sample_dots_nbt.*  the same matrix as dots: dot radius is log count, colour is phylum
 summary/species_by_sample.csv       the matrix behind both, drawn species plus the pooled tail
 summary/prediction_conversion_nbt.*  supplement: share of appended search-space entries with run-level peptide support; prediction_conversion.csv has per-run counts
 summary/analysis_runs.csv           complete filtered cohort, produced upstream and bound by PROVENANCE.json
 summary/fig5_search_assignments.csv  panel b's pooled AN-/AN+ spectra and distinct normalized sequences; fig5_search_assignments_by_run.csv has per-run counts and the spectrum counting unit
+summary/resolved_floor_legend.*     standalone legend for the resolved-position-floor data panel
+summary/RESOLVED_FLOOR_PROVENANCE.json  resolved_floor_provenance/v1 producer, input graph, and exact output-family identities
 ```
 
-The supplement is the per-run check the composite cannot make. Figure 5 pools all
+The species supplement is the per-run check the composite cannot make. Figure 5 pools all
 runs into one taxonomic containment hierarchy, so it cannot say whether a clade is
 carried by every run or by one deep run. Rows are the species holding most of the
 species-resolved signal; nearly all are present in every run. Columns are runs grouped
@@ -115,7 +120,11 @@ by arm. Cells are distinct peptides on a log scale, and the stacked marginal bar
 each run's depth into the drawn species and pooled tail. Run depth varies by roughly
 threefold, so read a cell against that bar rather than across columns. The drawn species,
 pooled count, and each run's depth are root-specific and land in
-`summary/species_by_sample.csv`; `figures.py` logs the retained-row and per-rank resolution shares.
+`summary/species_by_sample.csv`; `figures.py` logs the retained-row and per-rank resolution
+shares. Neither species panel embeds its depth or dot-size key. Use
+`species_by_sample_legend.{pdf,svg,png}` with either panel; the phylum key remains in
+`fig5_legend.*`. Figure provenance binds all three species legend files, so a missing
+or changed legend invalidates the figure family.
 
 The composite has no scripted panel letters and embeds neither the assignment nor phylum
 legend. Use `fig5_legend.*` beside the Figure 5 family. Artwork uses 5 to 7 pt final-size
@@ -137,7 +146,20 @@ construction reuse the unchanged `alphanovo.cli.extend_fasta` implementation. A 
 reference manifest, exact hit table, bag manifest, mass completion manifest, producer file, or
 output digest invalidates the lineage before folding or summarizing.
 
+The resolved-position-floor data panel embeds no legend. Use
+`resolved_floor_legend.{pdf,svg,png}` beside it.
+`summary/RESOLVED_FLOOR_PROVENANCE.json`, with schema
+`resolved_floor_provenance/v1`, recursively binds the producer, pattern source, both bag-arm
+completion graphs, and the exact output family. The command invalidates the old provenance
+before generation and publishes the replacement atomically only after every bound output,
+including all three legend files, exists. Validation therefore rejects stale nested inputs
+and any missing or changed table, panel, or legend instead of accepting a partially
+regenerated family.
+
 ## Run on the cluster
+
+Every SLURM entry point requires an explicit `OUTPUT_ROOT`; none falls back to the local
+Python default. Reuse one exported value for the chain and every direct `sbatch` call.
 
 ```bash
 cd experiments/metaproteomics_explorations/slurm
@@ -174,33 +196,68 @@ arm as `0-(N_SHARDS-1)%BAG_ARRAY_CONCURRENCY`; the worker has no fixed array ran
 
 ## Per-run DDA verification
 
-Run upstream `summarize` first. It publishes the complete cohort and root provenance.
-Then submit one array for each required search. Panel b requires `SPACE=human` with both
-`AUGMENTED=0` for `human_standard` and `AUGMENTED=1` for `human`:
+Run upstream `summarize` first and wait for it to publish `PROVENANCE.json` and the
+provenance-bound `summary/analysis_runs.csv`. At submission time, read that exact cohort,
+sort it the same way as the array worker, and derive the array range from the resulting
+run list. A fresh figure root requires three searches: predictions-only, the human+cRAP
+basis alone, and the same basis augmented with that run's AlphaNovo sequences.
 
 ```bash
 cd experiments/metaproteomics_explorations
 export REPO=/path/to/stable/alphanovo
 export OUTPUT_ROOT=/path/to/output_root
 export PREDICTIONS_DIR=/path/to/prediction_csvs
-for AUGMENTED in 0 1; do
-  sbatch --export=ALL,SPACE=human,AUGMENTED="$AUGMENTED" slurm/23_dda_verify_perrun.sbatch
-done
+
+mapfile -t RUNS < <(
+  awk -F, 'NR > 1 { print $1 }' "$OUTPUT_ROOT/summary/analysis_runs.csv" |
+    LC_ALL=C sort
+)
+((${#RUNS[@]} > 0)) || {
+  echo "analysis_runs.csv has no runs" >&2
+  exit 1
+}
+ARRAY_LAST=$((${#RUNS[@]} - 1))
+ARRAY_SPEC="0-${ARRAY_LAST}%24"
+
+PREDS_JOB=$(
+  sbatch --parsable --array="$ARRAY_SPEC" \
+    --export="ALL,OUTPUT_ROOT=${OUTPUT_ROOT},SPACE=preds,AUGMENTED=1" \
+    slurm/23_dda_verify_perrun.sbatch
+)
+HUMAN_STANDARD_JOB=$(
+  sbatch --parsable --array="$ARRAY_SPEC" \
+    --export="ALL,OUTPUT_ROOT=${OUTPUT_ROOT},SPACE=human,AUGMENTED=0" \
+    slurm/23_dda_verify_perrun.sbatch
+)
+HUMAN_JOB=$(
+  sbatch --parsable --array="$ARRAY_SPEC" \
+    --export="ALL,OUTPUT_ROOT=${OUTPUT_ROOT},SPACE=human,AUGMENTED=1" \
+    slurm/23_dda_verify_perrun.sbatch
+)
+printf 'DDA arrays: preds=%s human_standard=%s human=%s\n' \
+  "$PREDS_JOB" "$HUMAN_STANDARD_JOB" "$HUMAN_JOB"
 ```
 
-The launcher accepts only `AUGMENTED=0|1`. It passes `--no-augmented` or `--augmented` to
-the same `per-run` transaction and checks the corresponding `human_standard` or `human`
-completion directory. `per-run` rebuilds stale directories, creates the database and
-configs, runs FragPipe once, validates `psm.tsv` and `filter.log`, then atomically publishes
-`COMPLETE.json`. The completion identity binds the prediction CSV, mzML, background FASTA,
-workflow, generated configs, available tool identities and versions, search arm, filters,
-cohort, producer code, and accepted outputs.
+Wait for all three arrays to finish before running `figures.py`. The launcher accepts only
+`AUGMENTED=0|1`. It passes `--no-augmented` or `--augmented` to the same `per-run`
+transaction and checks the corresponding completion directory. `per-run` rebuilds stale
+directories, creates the database and configs, runs FragPipe once, validates `psm.tsv` and
+`filter.log`, then atomically publishes `COMPLETE.json`. The completion payload binds the
+prediction CSV, mzML, background FASTA, workflow, generated configs, available tool
+identities and versions, search arm, filters, cohort, producer code, and accepted outputs.
 
-Every figure reader validates the frozen root provenance, the recorded run manifest, all
-complete run cohorts, and each run's `COMPLETE.json`, including source, generated-input,
-and output identities. Missing, extra, partial, or stale runs stop rendering.
+Figure generation freezes one validated root-analysis identity and uses it for all three
+arm reads. Each read still validates every run identity, accepted row count, and cohort
+count. `FIGURES_PROVENANCE.json` then embeds each validated
+`ValidatedRunSearch.completion` payload verbatim by arm and run, rather than binding only
+the corresponding `COMPLETE.json` file. Recursive identity validation therefore catches
+changes to nested generated inputs or DDA outputs even when `COMPLETE.json` itself is
+unchanged. Missing, extra, partial, or stale runs stop rendering.
 
 ## Local subcommands
+
+These commands default to `outputs/metaproteomics_explorations`, resolved from the
+process working directory. Pass `--output-root` to read or write another root.
 
 ```bash
 uv run python experiments/metaproteomics_explorations/cli.py --help

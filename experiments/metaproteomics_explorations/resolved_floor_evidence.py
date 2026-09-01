@@ -6,6 +6,9 @@ FDR estimate, threshold optimization, or held-out validation.
 """
 
 import json
+import os
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import matplotlib as mpl
@@ -13,13 +16,23 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 from loguru import logger
+from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
+    _bag_arm_provenance,
     _bag_dir,
     _bag_pattern_genomes,
+    _file_identity,
+    _frozen_file_identities,
+    _manifest_file,
     _pattern_digest,
+    _sha256,
+    _validate_file_identity,
+    _write_json_atomic,
 )
+from experiments.metaproteomics_explorations.manuscript import BODY_PT, EXPERIMENT_RCPARAMS
 
 plt.switch_backend("Agg")
 mpl.rcParams["pdf.fonttype"] = 42
@@ -34,11 +47,140 @@ SHUFFLED_CATALOGUE = "#e45756"
 BAG_LOCATIONS = ("n_terminal", "c_terminal", "internal", "whole_peptide")
 BAG_LABELS = ("N-terminal", "C-terminal", "Internal", "Whole peptide")
 
+PROVENANCE_NAME = "RESOLVED_FLOOR_PROVENANCE.json"
+PROVENANCE_SCHEMA = "resolved_floor_provenance/v1"
+TABLE_OUTPUT_NAMES = (
+    "resolved_floor_evidence.csv",
+    "resolved_floor_thresholds.csv",
+    "bag_position_distribution.csv",
+)
+FIGURE_OUTPUT_NAMES = (
+    "resolved_floor_evidence.png",
+    "bag_position_distribution.png",
+)
+LEGEND_OUTPUT_NAMES = (
+    "resolved_floor_legend.pdf",
+    "resolved_floor_legend.svg",
+    "resolved_floor_legend.png",
+)
+OUTPUT_NAMES = TABLE_OUTPUT_NAMES + FIGURE_OUTPUT_NAMES + LEGEND_OUTPUT_NAMES
+IDENTITY_FIELDS = frozenset({"path", "size", "mtime_ns", "sha256"})
 
-def _load_pattern_table(output_root: Path) -> pd.DataFrame:
-    """Load the manifest-backed no-floor population, rejecting stale table metadata."""
+
+def _producer_digest() -> str:
+    """Identify the code that defines and validates this retained evidence."""
+    return _sha256(Path(__file__))
+
+
+def _pattern_source_provenance(output_root: Path) -> dict:
+    """Capture the validated no-floor manifest, its nested inputs, and its tables."""
     _pattern_digest(output_root)
-    path = _bag_dir(output_root) / "pattern_manifest.csv"
+    manifest_path = _bag_dir(output_root) / "pattern_manifest.json"
+    manifest = json.loads(manifest_path.read_text())
+    return {
+        "manifest_identity": _file_identity(manifest_path),
+        "manifest": manifest,
+        "patterns_identity": _file_identity(_manifest_file(output_root, manifest["patterns_path"])),
+        "table_identity": _file_identity(_manifest_file(output_root, manifest["table_path"])),
+    }
+
+
+def _bag_completion_graph_from_validated(output_root: Path, tag: str) -> dict:
+    """Capture completion payloads after the arm's outputs have been validated."""
+    graph = _bag_arm_provenance(output_root, tag)
+    for shard in graph["shards"]:
+        completion_path = Path(str(shard["completion"]["path"]))
+        shard["validated_completion"] = json.loads(completion_path.read_text())
+    return graph
+
+
+def _bag_completion_graph(output_root: Path, tag: str) -> dict:
+    """Validate and capture one complete bag-search arm."""
+    _bag_pattern_genomes(output_root, tag)
+    return _bag_completion_graph_from_validated(output_root, tag)
+
+
+@contextmanager
+def _staged_replacement(path: Path) -> Iterator[Path]:
+    """Replace one output only after its sibling temporary file closes successfully."""
+    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        yield temporary
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_csv_atomic(table: pd.DataFrame, path: Path) -> None:
+    with _staged_replacement(path) as temporary:
+        table.to_csv(temporary, index=False)
+
+
+def _save_figure_atomic(
+    figure: Figure,
+    path: Path,
+    *,
+    dpi: int,
+    bbox_inches: str | None = None,
+    pad_inches: float | None = None,
+) -> None:
+    with _staged_replacement(path) as temporary:
+        figure.savefig(
+            temporary,
+            format=path.suffix.lstrip("."),
+            dpi=dpi,
+            bbox_inches=bbox_inches,
+            pad_inches=pad_inches,
+        )
+
+
+def _validate_provenance_declarations(path: Path, provenance: dict) -> None:
+    if provenance.get("schema") != PROVENANCE_SCHEMA:
+        raise ValueError(f"unsupported resolved-floor provenance schema in {path}")
+    if provenance.get("producer_digest") != _producer_digest():
+        raise ValueError(f"{path}: producer code changed")
+    parameters = provenance.get("parameters")
+    if not isinstance(parameters, dict):
+        raise TypeError(f"{path}: floor/tag parameters must be an object")
+    if not isinstance(parameters.get("floor"), int) or parameters["floor"] < 0:
+        raise ValueError(f"{path}: invalid resolved-position floor")
+    tag_names = ("tag", "decoy_tag")
+    if not all(isinstance(parameters.get(name), str) and parameters[name] for name in tag_names):
+        raise ValueError(f"{path}: invalid bag-arm tags")
+    outputs = provenance.get("outputs")
+    if not isinstance(outputs, dict) or set(outputs) != set(OUTPUT_NAMES):
+        raise ValueError(f"{path}: incomplete resolved-floor output family")
+    malformed = any(not isinstance(identity, dict) or set(identity) != IDENTITY_FIELDS for identity in outputs.values())
+    if malformed:
+        raise ValueError(f"{path}: malformed resolved-floor output identity")
+
+
+def validate_resolved_floor_provenance(output_root: Path) -> dict:
+    """Validate retained evidence against its producer, nested inputs, and complete outputs."""
+    path = output_root / "summary" / PROVENANCE_NAME
+    if not path.is_file():
+        raise FileNotFoundError(f"missing resolved-floor provenance: {path}; rerun resolved-floor-evidence")
+    provenance = json.loads(path.read_text())
+    if not isinstance(provenance, dict):
+        raise TypeError(f"{path}: provenance root must be an object")
+    _validate_provenance_declarations(path, provenance)
+    for identity in _frozen_file_identities(provenance):
+        _validate_file_identity(identity, "resolved-floor provenance")
+    current_pattern_source = _pattern_source_provenance(output_root)
+    if provenance.get("pattern_source") != current_pattern_source:
+        raise ValueError(f"{path}: stale no-floor pattern source")
+    parameters = provenance["parameters"]
+    current_arms = {
+        "target": _bag_completion_graph(output_root, parameters["tag"]),
+        "decoy": _bag_completion_graph(output_root, parameters["decoy_tag"]),
+    }
+    if provenance.get("bag_arms") != current_arms:
+        raise ValueError(f"{path}: stale or mixed bag-arm completion graph")
+    return provenance
+
+
+def _load_pattern_table(path: Path) -> pd.DataFrame:
+    """Load the already-validated no-floor pattern population."""
     table = pd.read_csv(path)
     required = {
         "pattern",
@@ -182,16 +324,15 @@ def _draw_floor_panel(table: pd.DataFrame, floor: int, path: Path) -> None:
         ),
         ha="left",
         va="top",
-        fontsize=7,
+        fontsize=BODY_PT,
     )
     axis.set_xlabel("Minimum spectrum-resolved positions")
     axis.set_ylabel("Hit patterns / offered patterns (%)")
     axis.set_title("No-floor residual bag-pattern search")
     axis.set_xticks(x)
-    axis.legend(frameon=False)
     axis.spines[["top", "right"]].set_visible(False)
     figure.tight_layout()
-    figure.savefig(path, dpi=300)
+    _save_figure_atomic(figure, path, dpi=300)
     plt.close(figure)
 
 
@@ -211,14 +352,27 @@ def _draw_bag_panel(table: pd.DataFrame, path: Path) -> None:
             f"{count:,}",
             ha="center",
             va="bottom",
-            fontsize=8,
+            fontsize=BODY_PT,
         )
     axis.set_ylabel("Share of ambiguity bags (%)")
     axis.set_title("Ambiguity-bag positions\nOne peptide can contribute multiple bags")
     axis.tick_params(axis="x", rotation=20)
     axis.spines[["top", "right"]].set_visible(False)
     figure.tight_layout()
-    figure.savefig(path, dpi=300)
+    _save_figure_atomic(figure, path, dpi=300)
+    plt.close(figure)
+
+
+def _draw_legend(summary: Path) -> None:
+    """Export the floor-panel key as a standalone vector and raster family."""
+    handles = [
+        Line2D([], [], color=REAL_CATALOGUE, marker="o", label="Real catalogue"),
+        Line2D([], [], color=SHUFFLED_CATALOGUE, marker="o", label="Shuffled catalogue"),
+    ]
+    figure = plt.figure(figsize=(4.6, 0.45))
+    figure.legend(handles=handles, loc="center", frameon=False, ncol=len(handles), fontsize=BODY_PT)
+    for name in LEGEND_OUTPUT_NAMES:
+        _save_figure_atomic(figure, summary / name, dpi=300, bbox_inches="tight", pad_inches=0.02)
     plt.close(figure)
 
 
@@ -229,12 +383,26 @@ def main(
     tag: str = "bag",
     decoy_tag: str = "bag_decoy",
 ) -> None:
-    """Write descriptive distinct-pattern and bag-occurrence tables and panels."""
-    patterns = _load_pattern_table(output_root)
+    """Write and atomically provenance-bind descriptive tables, panels, and legend."""
+    if floor < 0:
+        raise ValueError("floor must be non-negative")
+    if not tag or not decoy_tag or tag == decoy_tag:
+        raise ValueError("target and decoy tags must be non-empty and distinct")
+    summary = output_root / "summary"
+    summary.mkdir(parents=True, exist_ok=True)
+    provenance_path = summary / PROVENANCE_NAME
+    provenance_path.unlink(missing_ok=True)
+
+    pattern_source = _pattern_source_provenance(output_root)
+    patterns = _load_pattern_table(Path(str(pattern_source["table_identity"]["path"])))
     target = _bag_pattern_genomes(output_root, tag)
     decoy = _bag_pattern_genomes(output_root, decoy_tag)
     if target.attrs["input_pattern_digest"] != decoy.attrs["input_pattern_digest"]:
         raise ValueError("target and decoy arms consumed different no-floor pattern digests")
+    bag_arms = {
+        "target": _bag_completion_graph_from_validated(output_root, tag),
+        "decoy": _bag_completion_graph_from_validated(output_root, decoy_tag),
+    }
 
     evidence = _evidence_table(
         patterns,
@@ -244,20 +412,32 @@ def main(
     )
     bag_positions = _bag_position_table(patterns)
     thresholds = _threshold_table(evidence)
-    summary = output_root / "summary"
-    summary.mkdir(parents=True, exist_ok=True)
-    evidence.to_csv(summary / "resolved_floor_evidence.csv", index=False)
-    thresholds.to_csv(summary / "resolved_floor_thresholds.csv", index=False)
-    bag_positions.to_csv(summary / "bag_position_distribution.csv", index=False)
-    _draw_floor_panel(thresholds, floor, summary / "resolved_floor_evidence.png")
-    _draw_bag_panel(bag_positions, summary / "bag_position_distribution.png")
-    for name in (
-        "resolved_floor_evidence.csv",
-        "resolved_floor_thresholds.csv",
-        "resolved_floor_evidence.png",
-        "bag_position_distribution.csv",
-        "bag_position_distribution.png",
-    ):
+    _write_csv_atomic(evidence, summary / TABLE_OUTPUT_NAMES[0])
+    _write_csv_atomic(thresholds, summary / TABLE_OUTPUT_NAMES[1])
+    _write_csv_atomic(bag_positions, summary / TABLE_OUTPUT_NAMES[2])
+    with mpl.rc_context(EXPERIMENT_RCPARAMS):
+        _draw_floor_panel(thresholds, floor, summary / FIGURE_OUTPUT_NAMES[0])
+        _draw_bag_panel(bag_positions, summary / FIGURE_OUTPUT_NAMES[1])
+        _draw_legend(summary)
+
+    if pattern_source != _pattern_source_provenance(output_root):
+        raise ValueError("no-floor pattern source changed while resolved-floor evidence was generated")
+    current_arms = {
+        "target": _bag_completion_graph(output_root, tag),
+        "decoy": _bag_completion_graph(output_root, decoy_tag),
+    }
+    if bag_arms != current_arms:
+        raise ValueError("bag-arm completions changed while resolved-floor evidence was generated")
+    provenance = {
+        "schema": PROVENANCE_SCHEMA,
+        "producer_digest": _producer_digest(),
+        "pattern_source": pattern_source,
+        "bag_arms": bag_arms,
+        "parameters": {"floor": floor, "tag": tag, "decoy_tag": decoy_tag},
+        "outputs": {name: _file_identity(summary / name) for name in OUTPUT_NAMES},
+    }
+    _write_json_atomic(provenance_path, provenance)
+    for name in (*OUTPUT_NAMES, PROVENANCE_NAME):
         logger.info(f"Wrote {summary / name}")
 
 

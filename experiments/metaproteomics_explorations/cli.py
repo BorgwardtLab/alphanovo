@@ -9,7 +9,7 @@ mass equivalence tests every remaining peptide. Per-sample summaries partition
 rows as microbial, human, contaminant, shared, unmatched, or unsearchable.
 
 All heavy artifacts (downloaded FASTAs, shards, match tables, plots) live under
-``--output-root`` (default the shared pool location) and are never committed.
+``--output-root`` (default ``outputs/metaproteomics_explorations``) and are never committed.
 
 Subcommands form the pipeline, wired together by the SLURM scripts in ``slurm/``:
 
@@ -33,8 +33,8 @@ import re
 import shutil
 import subprocess
 import tarfile
-from collections import defaultdict
 from collections.abc import Iterable, Iterator
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -62,7 +62,7 @@ BAG_BRACKET_PATTERN = r"\[[^\]]*\]"
 RESIDUE_PATTERN = r"[A-Z]"
 PEPTIDE_SEQUENCE_PATTERN = RESIDUE_PATTERN + "+"
 
-DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
+DEFAULT_OUTPUT_ROOT = Path("outputs/metaproteomics_explorations")
 DEFAULT_PREDICTIONS_DIR = Path(
     "/fs/pool/pool-mann-projects/Peter/Masters_Thesis_RAW_files/alphanovo_inference_2026_07_03"
 )
@@ -262,15 +262,136 @@ def _write_shards(records: Iterable[tuple[str, str]], out_dir: Path, n_shards: i
     """Round-robin protein records into ``n_shards`` FASTA files."""
     out_dir.mkdir(parents=True, exist_ok=True)
     paths = [out_dir / f"{prefix}_{i:04d}.faa" for i in range(n_shards)]
-    handles = [open(p, "w") for p in paths]  # noqa: SIM115
-    try:
-        for idx, (prot_id, seq) in enumerate(records):
-            h = handles[idx % n_shards]
-            h.write(f">{prot_id}\n{seq}\n")
-    finally:
-        for h in handles:
-            h.close()
+    with ExitStack() as stack:
+        handles = [stack.enter_context(open(path, "w")) for path in paths]
+        for index, (protein_id, sequence) in enumerate(records):
+            handle = handles[index % n_shards]
+            handle.write(f">{protein_id}\n{sequence}\n")
     return paths
+
+
+def _verify_staged_shards(
+    staging_root: Path,
+    shard_specs: list[tuple[str, str, int]],
+    written_paths: list[Path],
+) -> None:
+    expected = {
+        staging_root / label / f"{label}_{shard_index:04d}.faa"
+        for _source, label, shard_count in shard_specs
+        for shard_index in range(shard_count)
+    }
+    actual = {path for path in staging_root.rglob("*") if path.is_file()}
+    if set(written_paths) != expected:
+        raise RuntimeError("shard writer returned an unexpected file set")
+    if actual != expected:
+        raise RuntimeError(f"staged shard file set differs from the declaration: expected {expected}, found {actual}")
+
+
+def _rollback_shard_directories(
+    shards: Path,
+    staging_root: Path,
+    swapped: list[tuple[str, bool]],
+) -> None:
+    backup_root = staging_root / ".backup"
+    for label, had_live_directory in reversed(swapped):
+        live = shards / label
+        staged = staging_root / label
+        backup = backup_root / label
+        if not live.is_dir():
+            raise RuntimeError(f"cannot roll back missing live shard directory: {live}")
+        live.replace(staged)
+        if had_live_directory:
+            if not backup.is_dir():
+                raise RuntimeError(f"cannot roll back missing shard backup: {backup}")
+            backup.replace(live)
+
+
+def _swap_shard_directories(
+    shards: Path,
+    staging_root: Path,
+    labels: list[str],
+) -> list[tuple[str, bool]]:
+    backup_root = staging_root / ".backup"
+    backup_root.mkdir()
+    for label in labels:
+        live = shards / label
+        staged = staging_root / label
+        if not staged.is_dir():
+            raise RuntimeError(f"staged shard directory is missing: {staged}")
+        if live.exists() and not live.is_dir():
+            raise RuntimeError(f"shard output path is not a directory: {live}")
+    swapped: list[tuple[str, bool]] = []
+    try:
+        for label in labels:
+            live = shards / label
+            staged = staging_root / label
+            backup = backup_root / label
+            had_live_directory = live.exists()
+            if had_live_directory:
+                live.replace(backup)
+            try:
+                staged.replace(live)
+            except BaseException:
+                if had_live_directory:
+                    backup.replace(live)
+                raise
+            swapped.append((label, had_live_directory))
+    except BaseException:
+        _rollback_shard_directories(shards, staging_root, swapped)
+        raise
+    return swapped
+
+
+def _prepare_shard_set(
+    output_root: Path,
+    n_shards: int,
+    manifest_name: str,
+    decoy_seed: int | None,
+) -> None:
+    if n_shards < 1:
+        raise ValueError(f"n_shards must be positive, got {n_shards}")
+    ref = _reference_dir(output_root)
+    shards = _shards_dir(output_root)
+    shards.mkdir(parents=True, exist_ok=True)
+    manifest_path = shards / manifest_name
+    manifest_path.unlink(missing_ok=True)
+    shard_specs = [
+        (
+            source,
+            f"{source}_decoy" if decoy_seed is not None else source,
+            n_shards if source == "microbial" else 1,
+        )
+        for source in TARGET_SOURCES
+    ]
+
+    staging_prefix = f".{shards.name}.{manifest_path.stem}.staging-"
+    with TemporaryDirectory(prefix=staging_prefix, dir=shards.parent) as staging_name:
+        staging_root = Path(staging_name)
+        manifest: dict[str, list[dict[str, int | str]]] = {}
+        written_paths: list[Path] = []
+        for source, label, shard_count in shard_specs:
+            fasta = ref / f"{source}.faa"
+            if not fasta.is_file():
+                raise FileNotFoundError(f"missing partition {fasta}; run download first")
+            records = _iter_fasta(fasta) if decoy_seed is None else _decoy_records(fasta, decoy_seed)
+            staged_paths = _write_shards(records, staging_root / label, shard_count, label)
+            written_paths.extend(staged_paths)
+            manifest[label] = [
+                {"shard_index": shard_index, "path": str(shards / label / path.name)}
+                for shard_index, path in enumerate(staged_paths)
+            ]
+            logger.info(f"{label}: {shard_count} shard(s)")
+        _verify_staged_shards(staging_root, shard_specs, written_paths)
+
+        labels = [label for _source, label, _count in shard_specs]
+        swapped = _swap_shard_directories(shards, staging_root, labels)
+        try:
+            _write_json_atomic(manifest_path, manifest)
+        except BaseException:
+            manifest_path.unlink(missing_ok=True)
+            _rollback_shard_directories(shards, staging_root, swapped)
+            raise
+    logger.info(f"Wrote {manifest_path}")
 
 
 @app.command("prepare-shards")
@@ -278,29 +399,19 @@ def prepare_shards(
     output_root: Path = DEFAULT_OUTPUT_ROOT,
     n_shards: int = 24,
 ) -> None:
-    """Split each partition FASTA into ``n_shards`` record-aligned shards.
+    """Split each partition FASTA into a transactionally replaced shard set.
 
     The large microbial partition is sharded ``n_shards`` ways; the tiny human
     and contaminant partitions go to a single shard each. A ``shards.json``
-    manifest maps every shard file to its (source, shard_index) so array tasks
-    know what to scan.
+    manifest maps every shard file to its (source, shard_index) and is published
+    only after the complete directory replacement succeeds.
     """
-    ref = _reference_dir(output_root)
-    shards = _shards_dir(output_root)
-    manifest: dict[str, list[dict]] = defaultdict(list)
-
-    for source in TARGET_SOURCES:
-        faa = ref / f"{source}.faa"
-        if not faa.exists():
-            raise FileNotFoundError(f"missing partition {faa}; run download first")
-        k = n_shards if source == "microbial" else 1
-        paths = _write_shards(_iter_fasta(faa), shards / source, k, source)
-        for i, p in enumerate(paths):
-            manifest[source].append({"shard_index": i, "path": str(p)})
-        logger.info(f"{source}: {k} shard(s)")
-
-    (shards / "shards.json").write_text(json.dumps(dict(manifest), indent=2))
-    logger.info(f"Wrote {shards / 'shards.json'}")
+    _prepare_shard_set(
+        output_root=output_root,
+        n_shards=n_shards,
+        manifest_name="shards.json",
+        decoy_seed=None,
+    )
 
 
 def _shuffled(seq: str, rng: random.Random) -> str:
@@ -325,23 +436,14 @@ def make_decoy(
 
     Each target protein is shuffled with a per-protein seeded RNG (reproducible),
     preserving amino-acid composition and length. Decoy shards mirror the target
-    sharding so the same array tasks scan them.
+    sharding and become visible only as one complete manifest-backed set.
     """
-    ref = _reference_dir(output_root)
-    shards = _shards_dir(output_root)
-    manifest: dict[str, list[dict]] = defaultdict(list)
-
-    for source in TARGET_SOURCES:
-        faa = ref / f"{source}.faa"
-        k = n_shards if source == "microbial" else 1
-        label = f"{source}_decoy"
-        paths = _write_shards(_decoy_records(faa, seed), shards / label, k, label)
-        for i, p in enumerate(paths):
-            manifest[label].append({"shard_index": i, "path": str(p)})
-        logger.info(f"{label}: {k} shard(s)")
-
-    (shards / "decoy_shards.json").write_text(json.dumps(dict(manifest), indent=2))
-    logger.info(f"Wrote {shards / 'decoy_shards.json'}")
+    _prepare_shard_set(
+        output_root=output_root,
+        n_shards=n_shards,
+        manifest_name="decoy_shards.json",
+        decoy_seed=seed,
+    )
 
 
 def _count_resolved_positions(pattern: str) -> int:
@@ -1609,7 +1711,12 @@ def _frozen_file_identities(value: object) -> list[dict[str, str | int]]:
         item = pending.pop()
         if isinstance(item, dict):
             if required.issubset(item):
-                identity = {key: item[key] for key in required}
+                identity: dict[str, str | int] = {
+                    "path": str(item["path"]),
+                    "size": int(item["size"]),
+                    "mtime_ns": int(item["mtime_ns"]),
+                    "sha256": str(item["sha256"]),
+                }
                 identities[(str(identity["path"]), str(identity["sha256"]))] = identity
             else:
                 pending.extend(item.values())

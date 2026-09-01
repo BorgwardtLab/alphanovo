@@ -10,7 +10,7 @@
 set -euo pipefail
 
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout}"
-OUTPUT_ROOT="${OUTPUT_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations}"
+OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 cd "$REPO"
 

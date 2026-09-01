@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pandas as pd
 import pytest
+from matplotlib.text import Text
 
 from experiments.metaproteomics_explorations import anchor_bag_map, resolved_floor_evidence
 
@@ -140,3 +141,269 @@ def test_search_publishes_output_and_completion_from_the_same_inputs(
     assert rows["protein_id"].tolist() == ["MGYG001_001"]
     assert completion["output_digest"] == anchor_bag_map._sha256(output)
     assert not list(output.parent.glob(".*.tmp"))
+
+
+def _resolved_floor_source_paths(tmp_path: Path) -> dict[str, Path]:
+    names = (
+        "predictions.csv",
+        "pattern_manifest.json",
+        "patterns.txt",
+        "pattern_manifest.csv",
+        "target_completion.json",
+        "target_hits.tsv",
+        "target.faa",
+        "decoy_completion.json",
+        "decoy_hits.tsv",
+        "decoy.faa",
+    )
+    paths = {name: tmp_path / "inputs" / name for name in names}
+    for name, path in paths.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f"{name}\n")
+    return paths
+
+
+def _resolved_floor_patterns() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "pattern": ["LOW[AA]", "NINE[AA]"],
+            "normalized_peptides": ['["LOWAA"]', '["NINEAA"]'],
+            "normalized_peptide_count": [1, 1],
+            "resolved_position_count": [4, 9],
+            "run_occurrence_count": [1, 1],
+            "bag_count": [1, 1],
+            "bag_location_categories": ['["c_terminal"]', '["c_terminal"]'],
+        }
+    )
+
+
+def _resolved_floor_pattern_source(source_paths: dict[str, Path]) -> dict:
+    return {
+        "manifest_identity": resolved_floor_evidence._file_identity(source_paths["pattern_manifest.json"]),
+        "manifest": {"prediction_csvs": [resolved_floor_evidence._file_identity(source_paths["predictions.csv"])]},
+        "patterns_identity": resolved_floor_evidence._file_identity(source_paths["patterns.txt"]),
+        "table_identity": resolved_floor_evidence._file_identity(source_paths["pattern_manifest.csv"]),
+    }
+
+
+def _resolved_floor_bag_rows(tag: str) -> pd.DataFrame:
+    pattern = "LOW[AA]" if tag.endswith("decoy") else "NINE[AA]"
+    rows = pd.DataFrame({"pattern": [pattern], "genome": ["g"]})
+    rows.attrs["input_pattern_digest"] = "pattern-digest"
+    return rows
+
+
+def _resolved_floor_bag_graph(source_paths: dict[str, Path], tag: str) -> dict:
+    prefix = "decoy" if tag.endswith("decoy") else "target"
+    return {
+        "tag": tag,
+        "shards": [
+            {
+                "result": resolved_floor_evidence._file_identity(source_paths[f"{prefix}_hits.tsv"]),
+                "completion": resolved_floor_evidence._file_identity(source_paths[f"{prefix}_completion.json"]),
+                "validated_completion": {
+                    "fasta_shard": resolved_floor_evidence._file_identity(source_paths[f"{prefix}.faa"])
+                },
+            }
+        ],
+    }
+
+
+def _publish_resolved_floor_fixture(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> dict[str, Path]:
+    source_paths = _resolved_floor_source_paths(tmp_path)
+    patterns = _resolved_floor_patterns()
+    monkeypatch.setattr(
+        resolved_floor_evidence,
+        "_pattern_source_provenance",
+        lambda _root: _resolved_floor_pattern_source(source_paths),
+    )
+    monkeypatch.setattr(
+        resolved_floor_evidence,
+        "_load_pattern_table",
+        lambda _root: patterns,
+    )
+    monkeypatch.setattr(
+        resolved_floor_evidence,
+        "_bag_pattern_genomes",
+        lambda _root, tag: _resolved_floor_bag_rows(tag),
+    )
+
+    def graph(_root: Path, tag: str) -> dict:
+        return _resolved_floor_bag_graph(source_paths, tag)
+
+    monkeypatch.setattr(
+        resolved_floor_evidence,
+        "_bag_completion_graph_from_validated",
+        graph,
+    )
+    monkeypatch.setattr(resolved_floor_evidence, "_bag_completion_graph", graph)
+    resolved_floor_evidence.main(
+        output_root=tmp_path,
+        floor=9,
+        tag="bag",
+        decoy_tag="bag_decoy",
+    )
+    return source_paths
+
+
+def test_resolved_floor_publication_is_manifest_complete_and_valid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+
+    provenance = resolved_floor_evidence.validate_resolved_floor_provenance(tmp_path)
+
+    assert provenance["schema"] == resolved_floor_evidence.PROVENANCE_SCHEMA
+    assert set(provenance["outputs"]) == set(resolved_floor_evidence.OUTPUT_NAMES)
+    assert set(provenance["bag_arms"]) == {"target", "decoy"}
+    assert provenance["parameters"] == {"floor": 9, "tag": "bag", "decoy_tag": "bag_decoy"}
+    assert not list((tmp_path / "summary").glob(".*.tmp"))
+    assert set(provenance["pattern_source"]) == {
+        "manifest_identity",
+        "manifest",
+        "patterns_identity",
+        "table_identity",
+    }
+    for arm in ("target", "decoy"):
+        assert "validated_completion" in provenance["bag_arms"][arm]["shards"][0]
+
+
+@pytest.mark.parametrize("input_name", ["predictions.csv", "target.faa"])
+def test_resolved_floor_provenance_rejects_nested_input_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    input_name: str,
+) -> None:
+    inputs = _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+    inputs[input_name].write_text("changed input\n")
+
+    with pytest.raises(ValueError, match="identity changed"):
+        resolved_floor_evidence.validate_resolved_floor_provenance(tmp_path)
+
+
+def test_resolved_floor_provenance_rejects_partial_output_family(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+    (tmp_path / "summary" / "resolved_floor_legend.svg").unlink()
+
+    with pytest.raises(FileNotFoundError):
+        resolved_floor_evidence.validate_resolved_floor_provenance(tmp_path)
+
+
+def test_resolved_floor_provenance_rejects_producer_change(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+    monkeypatch.setattr(resolved_floor_evidence, "_producer_digest", lambda: "0" * 64)
+
+    with pytest.raises(ValueError, match="producer code changed"):
+        resolved_floor_evidence.validate_resolved_floor_provenance(tmp_path)
+
+
+def test_resolved_floor_provenance_rejects_output_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+    output = tmp_path / "summary" / "resolved_floor_evidence.csv"
+    output.write_text(output.read_text() + "changed\n")
+
+    with pytest.raises(ValueError, match="identity changed"):
+        resolved_floor_evidence.validate_resolved_floor_provenance(tmp_path)
+
+
+def test_resolved_floor_provenance_rejects_missing_or_bad_schema(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+    path = tmp_path / "summary" / resolved_floor_evidence.PROVENANCE_NAME
+    provenance = json.loads(path.read_text())
+    path.unlink()
+    with pytest.raises(FileNotFoundError, match="missing resolved-floor provenance"):
+        resolved_floor_evidence.validate_resolved_floor_provenance(tmp_path)
+
+    provenance["schema"] = "resolved_floor_provenance/unsupported"
+    path.write_text(json.dumps(provenance))
+    with pytest.raises(ValueError, match="unsupported resolved-floor provenance schema"):
+        resolved_floor_evidence.validate_resolved_floor_provenance(tmp_path)
+
+
+def test_resolved_floor_standalone_legend_family_is_published(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+
+    for name in resolved_floor_evidence.LEGEND_OUTPUT_NAMES:
+        path = tmp_path / "summary" / name
+        assert path.is_file()
+        assert path.stat().st_size > 0
+
+
+def test_resolved_floor_data_panels_have_no_legends_and_use_bounded_text(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured = []
+    monkeypatch.setattr(
+        resolved_floor_evidence,
+        "_save_figure_atomic",
+        lambda figure, _path, **_kwargs: captured.append(figure),
+    )
+    monkeypatch.setattr(resolved_floor_evidence.plt, "close", lambda _figure: None)
+    thresholds = pd.DataFrame(
+        {
+            "minimum_resolved_positions": [4, 9],
+            "offered_patterns": [2, 1],
+            "real_catalogue_hit_rate": [0.5, 1.0],
+            "shuffled_catalogue_hit_rate": [0.5, 0.0],
+        }
+    )
+    bag_positions = resolved_floor_evidence._bag_position_table(
+        pd.DataFrame(
+            {
+                "pattern": ["NINE[AA]"],
+                "bag_count": [1],
+                "bag_location_categories": ['["c_terminal"]'],
+            }
+        )
+    )
+
+    with resolved_floor_evidence.mpl.rc_context(resolved_floor_evidence.EXPERIMENT_RCPARAMS):
+        resolved_floor_evidence._draw_floor_panel(thresholds, 9, tmp_path / "floor.png")
+        resolved_floor_evidence._draw_bag_panel(bag_positions, tmp_path / "bags.png")
+
+    assert len(captured) == 2
+    assert all(figure.axes[0].get_legend() is None for figure in captured)
+    text = [artist for figure in captured for artist in figure.findobj(Text) if artist.get_text()]
+    assert text
+    assert all(5 <= artist.get_fontsize() <= 7 for artist in text)
+
+
+def test_resolved_floor_generation_invalidates_previous_provenance_first(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _publish_resolved_floor_fixture(tmp_path, monkeypatch)
+    path = tmp_path / "summary" / resolved_floor_evidence.PROVENANCE_NAME
+
+    def interrupted(_root: Path) -> dict:
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(
+        resolved_floor_evidence,
+        "_pattern_source_provenance",
+        interrupted,
+    )
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        resolved_floor_evidence.main(output_root=tmp_path)
+    assert not path.exists()

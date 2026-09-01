@@ -43,9 +43,12 @@ import os
 import re
 import shutil
 import subprocess
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from uuid import uuid4
 
 import pandas as pd
 import typer
@@ -55,12 +58,12 @@ from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, extend_fasta
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.cli import (
+    DEFAULT_OUTPUT_ROOT,
     _materialize_analysis_predictions,
     validate_frozen_root_provenance,
 )
 from experiments.metaproteomics_explorations.manuscript import MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
 
-DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
 DEFAULT_PREDICTIONS_DIR = Path(
     "/fs/pool/pool-mann-projects/Peter/Masters_Thesis_RAW_files/alphanovo_inference_2026_07_03"
 )
@@ -175,17 +178,26 @@ def _write_json_atomic(path: Path, value: object) -> None:
     temporary.replace(path)
 
 
-def _analysis_identity(output_root: Path, *, require_current_producer: bool = True) -> dict:
+def validated_analysis_identity(
+    output_root: Path,
+    *,
+    require_current_producer: bool = True,
+    frozen_provenance: dict | None = None,
+) -> dict:
+    """Validate and freeze the root provenance identity shared by a DDA cohort."""
     root_path = output_root / "PROVENANCE.json"
-    if require_current_producer:
+    if frozen_provenance is not None:
+        provenance = frozen_provenance
+    elif require_current_producer:
         provenance = json.loads(root_path.read_text())
+    else:
+        provenance = validate_frozen_root_provenance(output_root)
+    if require_current_producer:
         if provenance.get("schema") != "metaproteomics_root_provenance/v1":
             raise ValueError(f"unsupported root provenance schema in {root_path}")
         cli_path = Path(__file__).with_name("cli.py")
         if provenance.get("producer_digest") != _sha256(cli_path):
             raise ValueError(f"{root_path}: summary producer code changed")
-    else:
-        provenance = validate_frozen_root_provenance(output_root)
     analysis = provenance.get("summary_outputs", {}).get("analysis_runs")
     if analysis is None:
         raise ValueError(f"{root_path}: analysis_runs.csv is not bound in root provenance")
@@ -204,19 +216,31 @@ def _space(name: str) -> dict:
     return SEARCH_SPACES[name]
 
 
-def _analysed_runs(output_root: Path, *, require_current_producer: bool = True) -> list[str]:
-    """Return the complete filtered cohort bound by root provenance."""
-    analysis = _analysis_identity(output_root, require_current_producer=require_current_producer)
-    runs = pd.read_csv(analysis["analysis_runs"]["path"], usecols=["sample", "total"], dtype={"sample": str})
+def _analysed_runs(
+    output_root: Path,
+    *,
+    analysis_identity: dict | None = None,
+) -> list[str]:
+    """Return the complete filtered cohort bound by one validated root identity."""
+    if analysis_identity is None:
+        analysis_identity = validated_analysis_identity(output_root)
+    identity_root = Path(str(analysis_identity["root_provenance"]["path"])).parent
+    if identity_root.resolve() != output_root.resolve():
+        raise ValueError("analysis identity belongs to a different output root")
+    runs = pd.read_csv(
+        analysis_identity["analysis_runs"]["path"],
+        usecols=["sample", "total"],
+        dtype={"sample": str},
+    )
     samples = runs["sample"].astype(str).tolist()
     if len(samples) != len(set(samples)):
         raise ValueError("analysis_runs.csv contains duplicate samples")
-    expected = [str(sample) for sample in analysis["cohort"]["samples"]]
+    expected = [str(sample) for sample in analysis_identity["cohort"]["samples"]]
     if sorted(samples) != sorted(expected):
         raise ValueError("analysis_runs.csv does not equal the root-provenance cohort")
-    if len(samples) != int(analysis["cohort"]["run_count"]):
+    if len(samples) != int(analysis_identity["cohort"]["run_count"]):
         raise ValueError("analysis_runs.csv run count disagrees with root provenance")
-    if int(runs["total"].sum()) != int(analysis["cohort"]["filtered_prediction_rows"]):
+    if int(runs["total"].sum()) != int(analysis_identity["cohort"]["filtered_prediction_rows"]):
         raise ValueError("analysis_runs.csv does not cover every filtered prediction row")
     return sorted(samples)
 
@@ -280,6 +304,19 @@ REFERENCE_BASES = {
 }
 
 
+def _invalidate_reference_consumers(output_root: Path, basis: str) -> None:
+    """Remove publication markers that bind searches to the reference being rebuilt."""
+    per_run_root = output_root / "verification" / "perrun"
+    for arm in (basis, f"{basis}_standard"):
+        arm_root = per_run_root / arm
+        if arm_root.is_dir():
+            for run_dir in arm_root.iterdir():
+                if run_dir.is_dir() and not run_dir.is_symlink():
+                    (run_dir / "COMPLETE.json").unlink(missing_ok=True)
+    pooled_manifest = output_root / "verification" / "search" / basis / f"{basis}.fp-manifest"
+    pooled_manifest.unlink(missing_ok=True)
+
+
 @app.command("build-reference")
 def build_reference(
     basis: str = typer.Option("uhgp90", help=f"Which reference to concatenate; one of {sorted(REFERENCE_BASES)}."),
@@ -294,17 +331,27 @@ def build_reference(
         raise typer.BadParameter(f"unknown basis {basis!r}; choose from {sorted(REFERENCE_BASES)}")
     partitions, filename = REFERENCE_BASES[basis]
     reference = output_root / "reference"
+    parts = [reference / name for name in partitions]
+    missing = [part for part in parts if not part.is_file()]
+    if missing:
+        raise typer.BadParameter(f"reference partition missing: {missing[0]}")
+
     verification = output_root / "verification"
     verification.mkdir(parents=True, exist_ok=True)
+    _invalidate_reference_consumers(output_root, basis)
 
     destination = verification / filename
-    with destination.open("wb") as out:
-        for name in partitions:
-            part = reference / name
-            if not part.is_file():
-                raise typer.BadParameter(f"reference partition missing: {part}")
-            with part.open("rb") as handle:
-                shutil.copyfileobj(handle, out)
+    temporary_path = destination.with_name(f".{filename}.{os.getpid()}.{uuid4().hex}.tmp")
+    try:
+        with temporary_path.open("xb") as temporary:
+            for part in parts:
+                with part.open("rb") as handle:
+                    shutil.copyfileobj(handle, temporary)
+            temporary.flush()
+            os.fsync(temporary.fileno())
+        temporary_path.replace(destination)
+    finally:
+        temporary_path.unlink(missing_ok=True)
     logger.info(f"Wrote {destination} ({destination.stat().st_size / 1e6:.1f} MB, {len(partitions)} partitions)")
 
 
@@ -486,9 +533,9 @@ class RunInputs:
         return _per_run_dir(self.output_root, self.arm, self.run)
 
 
-def _run_source_identity(inputs: RunInputs) -> dict:
+def _run_source_identity(inputs: RunInputs, analysis_identity: dict) -> dict:
     fragpipe_version = FRAGPIPE_ROOT.parent.name if FRAGPIPE_ROOT.name.lower() == "fragpipe" else FRAGPIPE_ROOT.name
-    tools = {
+    tools: dict[str, dict | None] = {
         "philosopher": _tool_record(PHILOSOPHER_BIN, PHILOSOPHER_BIN.name),
         "fragpipe": _tool_record(FRAGPIPE_BIN, fragpipe_version),
     }
@@ -503,7 +550,7 @@ def _run_source_identity(inputs: RunInputs) -> dict:
         "augmented": inputs.augmented,
         "execution": {"threads": inputs.threads, "ram_gb": inputs.ram_gb},
         "filters": _expected_filters(inputs.definition),
-        "analysis": _analysis_identity(inputs.output_root),
+        "analysis": analysis_identity,
         "files": {
             "prediction_csv": _file_identity(inputs.predictions),
             "mzml": _file_identity(inputs.mzml),
@@ -521,6 +568,26 @@ def _run_source_identity(inputs: RunInputs) -> dict:
 
 def _completion_path(run_dir: Path) -> Path:
     return run_dir / "COMPLETE.json"
+
+
+def _run_lock_path(run_dir: Path) -> Path:
+    """Place workspace locks outside the per-arm cohort directories."""
+    verification_root = run_dir.parents[2]
+    return verification_root / "locks" / run_dir.parent.name / f"{run_dir.name}.lock"
+
+
+@contextmanager
+def _locked_run_workspace(run_dir: Path) -> Iterator[None]:
+    lock_dir = _run_lock_path(run_dir)
+    lock_dir.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        lock_dir.mkdir()
+    except FileExistsError as error:
+        raise RuntimeError(f"per-run workspace lock is already held: {lock_dir}") from error
+    try:
+        yield
+    finally:
+        lock_dir.rmdir()
 
 
 def _validate_completion_declarations(
@@ -554,7 +621,7 @@ def _validate_completion_contract(
     path: Path,
     completion: dict,
     *,
-    require_current_producer: bool,
+    analysis_identity: dict,
 ) -> None:
     """Reject a completion whose arm, filters, support semantics or analysed cohort moved."""
     source = completion["source_identity"]
@@ -564,9 +631,7 @@ def _validate_completion_contract(
         raise ValueError(f"{path}: arm or filters changed")
     if completion.get("support_semantics") != SUPPORT_SEMANTICS:
         raise ValueError(f"{path}: missing run-level peptide-support semantics")
-    root = Path(source["analysis"]["root_provenance"]["path"]).parent
-    analysis = _analysis_identity(root, require_current_producer=require_current_producer)
-    if source["analysis"] != analysis:
+    if source["analysis"] != analysis_identity:
         raise ValueError(f"{path}: analysed cohort provenance changed")
 
 
@@ -597,6 +662,7 @@ def _validate_run_completion(
     run_dir: Path,
     expected_source: dict | None = None,
     *,
+    analysis_identity: dict,
     require_current_producer: bool = True,
 ) -> dict:
     path = _completion_path(run_dir)
@@ -612,18 +678,19 @@ def _validate_run_completion(
     _validate_completion_contract(
         path,
         completion,
-        require_current_producer=require_current_producer,
+        analysis_identity=analysis_identity,
     )
     _validate_completion_identities(completion)
     _validate_completion_counts(path, completion)
     return completion
 
 
-def _reuse_completed_run(inputs: RunInputs, source: dict) -> bool:
+def _reuse_completed_run(inputs: RunInputs, source: dict, analysis_identity: dict) -> bool:
     """Report whether this run's directory already holds a search bound to ``source``.
 
     A directory that fails validation is stale or partial and is removed so the caller
-    rebuilds it; a symlinked directory is never removed.
+    rebuilds it; a symlinked directory is never removed. The caller must hold the sibling
+    workspace lock throughout this check and any subsequent rebuild.
     """
     run_dir = inputs.run_dir
     if not run_dir.exists():
@@ -631,7 +698,11 @@ def _reuse_completed_run(inputs: RunInputs, source: dict) -> bool:
     if run_dir.is_symlink():
         raise RuntimeError(f"refusing to replace symlinked per-run directory: {run_dir}")
     try:
-        _validate_run_completion(run_dir, expected_source=source)
+        _validate_run_completion(
+            run_dir,
+            expected_source=source,
+            analysis_identity=analysis_identity,
+        )
     except (FileNotFoundError, ValueError, KeyError, RuntimeError, pd.errors.ParserError) as error:
         logger.warning(f"{inputs.run}: removing stale or partial search directory: {error}")
         shutil.rmtree(run_dir)
@@ -723,6 +794,35 @@ def _generate_search_inputs(inputs: RunInputs) -> tuple[Path, Path, dict]:
     return workflow_path, manifest_path, generated
 
 
+def _build_run_search(inputs: RunInputs, source: dict) -> None:
+    """Build and publish one search while its caller holds the workspace lock."""
+    run_dir = inputs.run_dir
+    run_dir.mkdir(parents=True)
+    configure_logging(run_dir / "per_run.log")
+    workflow_path, manifest_path, generated = _generate_search_inputs(inputs)
+    input_identity = {"source": source, "generated": generated}
+    _run_fragpipe(inputs, workflow_path, manifest_path)
+
+    psm_path = run_dir / EXPERIMENT_NAME / "psm.tsv"
+    filter_log = psm_path.parent / "filter.log"
+    counts = _psm_counts(psm_path, expected_run=inputs.run)
+    diagnostic = _filter_log_counts(filter_log)
+    completion = {
+        "schema": "dda_per_run_completion/v1",
+        "run": inputs.run,
+        "arm": inputs.arm,
+        "source_identity": source,
+        "input_identity": input_identity,
+        "input_digest": _json_digest(input_identity),
+        "outputs": {"psm": _file_identity(psm_path), "filter_log": _file_identity(filter_log)},
+        "validated_counts": {**counts, **diagnostic},
+        "support_semantics": SUPPORT_SEMANTICS,
+        "producer_digest": _sha256(Path(__file__)),
+    }
+    _write_json_atomic(_completion_path(run_dir), completion)
+    logger.info(f"{inputs.run}: atomically completed {inputs.arm} with {counts['psms']:,} accepted assignments")
+
+
 @app.command("per-run")
 def per_run(  # noqa: PLR0913
     run: str = typer.Option(..., help="Run stem whose own predictions become the search space."),
@@ -745,7 +845,8 @@ def per_run(  # noqa: PLR0913
     if threads < 1 or ram_gb < 1:
         raise typer.BadParameter("threads and ram-gb must both be positive")
     _space(space)
-    if run not in _analysed_runs(output_root):
+    analysis_identity = validated_analysis_identity(output_root)
+    if run not in _analysed_runs(output_root, analysis_identity=analysis_identity):
         raise typer.BadParameter(f"run is not in the complete filtered cohort: {run}")
     inputs = RunInputs(
         output_root=output_root,
@@ -757,37 +858,12 @@ def per_run(  # noqa: PLR0913
         threads=threads,
         ram_gb=ram_gb,
     )
-    arm = inputs.arm
-    run_dir = inputs.run_dir
-    source = _run_source_identity(inputs)
-    if _reuse_completed_run(inputs, source):
-        logger.info(f"{run}: current completed search already matches every input")
-        return
-
-    run_dir.mkdir(parents=True)
-    configure_logging(run_dir / "per_run.log")
-    workflow_path, manifest_path, generated = _generate_search_inputs(inputs)
-    input_identity = {"source": source, "generated": generated}
-    _run_fragpipe(inputs, workflow_path, manifest_path)
-
-    psm_path = run_dir / EXPERIMENT_NAME / "psm.tsv"
-    filter_log = psm_path.parent / "filter.log"
-    counts = _psm_counts(psm_path, expected_run=run)
-    diagnostic = _filter_log_counts(filter_log)
-    completion = {
-        "schema": "dda_per_run_completion/v1",
-        "run": run,
-        "arm": arm,
-        "source_identity": source,
-        "input_identity": input_identity,
-        "input_digest": _json_digest(input_identity),
-        "outputs": {"psm": _file_identity(psm_path), "filter_log": _file_identity(filter_log)},
-        "validated_counts": {**counts, **diagnostic},
-        "support_semantics": SUPPORT_SEMANTICS,
-        "producer_digest": _sha256(Path(__file__)),
-    }
-    _write_json_atomic(_completion_path(run_dir), completion)
-    logger.info(f"{run}: atomically completed {arm} with {counts['psms']:,} accepted assignments")
+    source = _run_source_identity(inputs, analysis_identity)
+    with _locked_run_workspace(inputs.run_dir):
+        if _reuse_completed_run(inputs, source, analysis_identity):
+            logger.info(f"{run}: current completed search already matches every input")
+            return
+        _build_run_search(inputs, source)
 
 
 def _psm_counts(psm_path: Path, expected_run: str | None = None) -> dict[str, int]:
@@ -847,8 +923,15 @@ def _completed_searches(
     arm: str,
     *,
     require_current_producer: bool = True,
+    analysis_identity: dict | None = None,
 ) -> dict[str, dict]:
-    expected = set(_analysed_runs(output_root, require_current_producer=require_current_producer))
+    if analysis_identity is None:
+        analysis_identity = validated_analysis_identity(
+            output_root,
+            require_current_producer=require_current_producer,
+        )
+    runs = _analysed_runs(output_root, analysis_identity=analysis_identity)
+    expected = set(runs)
     root = output_root / "verification" / "perrun" / arm
     actual = {path.name for path in root.iterdir() if path.is_dir()} if root.is_dir() else set()
     if actual != expected:
@@ -856,10 +939,11 @@ def _completed_searches(
         extra = sorted(actual - expected)
         raise ValueError(f"incomplete DDA cohort for {arm}: missing={missing}, extra={extra}")
     completions = {}
-    for run in sorted(expected):
+    for run in runs:
         completion = _validate_run_completion(
             root / run,
             require_current_producer=require_current_producer,
+            analysis_identity=analysis_identity,
         )
         if completion.get("run") != run or completion.get("arm") != arm:
             raise ValueError(f"{root / run}: completion manifest names the wrong run or arm")
@@ -875,6 +959,7 @@ class ValidatedRunSearch:
     arm: str
     psm_path: Path
     search_fasta_path: Path
+    completion: dict
 
 
 def validated_run_searches(
@@ -882,16 +967,20 @@ def validated_run_searches(
     arm: str,
     *,
     require_current_producer: bool = True,
+    analysis_identity: dict | None = None,
 ) -> dict[str, ValidatedRunSearch]:
     """Return the exact provenance-bound cohort for ``arm``.
 
     Current pipeline stages require the producer source to match. Downstream figures may
     explicitly consume frozen completions after every recorded artifact identity validates.
+    A supplied cohort identity avoids repeating root validation; every nested per-run
+    artifact identity and validated count is still re-derived.
     """
     completions = _completed_searches(
         output_root,
         arm,
         require_current_producer=require_current_producer,
+        analysis_identity=analysis_identity,
     )
     searches: dict[str, ValidatedRunSearch] = {}
     for run, completion in completions.items():
@@ -900,6 +989,7 @@ def validated_run_searches(
             arm=arm,
             psm_path=Path(completion["outputs"]["psm"]["path"]),
             search_fasta_path=Path(completion["input_identity"]["generated"]["search_fasta"]["path"]),
+            completion=completion,
         )
     return searches
 
