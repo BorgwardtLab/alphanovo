@@ -91,6 +91,15 @@ def source_attribution(frame: pd.DataFrame) -> pd.Series:
     return attribution
 
 
+def _refresh_mapping_flags(frame: pd.DataFrame) -> None:
+    """Set the mapping union independently of the diagnostic first-route label."""
+    frame["rescue_any"] = frame[[f"rescue_{source}" for source in TARGET_SOURCES]].any(axis=1)
+    frame["matched_any"] = frame["exact_any"] | frame["rescue_any"]
+    source_union = frame[list(TARGET_SOURCES)].any(axis=1)
+    if not frame["matched_any"].equals(source_union):
+        raise RuntimeError("mapping union disagrees with source-specific matches")
+
+
 # Anchor thresholds reported for the production rescue. They are descriptive operating
 # points from one sweep, not selected and independently validated thresholds.
 ANCHOR_LADDER = (0, 4, 6, 8, 10, 12)
@@ -680,8 +689,7 @@ def merge(
         preds[source] = preds[f"exact_{source}"]
 
     preds["exact_any"] = preds[[f"exact_{s}" for s in TARGET_SOURCES]].any(axis=1)
-    preds["rescue_any"] = False
-    preds["matched_any"] = preds[list(TARGET_SOURCES)].any(axis=1)
+    _refresh_mapping_flags(preds)
     preds["decoy_hit"] = False
     preds["matched_by"] = "none"
     preds.loc[preds["exact_any"], "matched_by"] = "exact"
@@ -836,7 +844,7 @@ def _validate_mass_fold_inputs(output_root: Path, path: Path, manifest: dict) ->
         if bag_manifest != _validate_fold_manifest(output_root, validate_match_table=False):
             raise ValueError(f"{path}: embedded bag-fold manifest is stale or mixed")
     if manifest.get("input_match_digest") != _mass_fold_input_digest(bag_manifest, merge_manifest):
-        raise ValueError(f"{path}: mass-fold input does not follow exact then bag precedence")
+        raise ValueError(f"{path}: mass-fold input does not follow exact then bag processing order")
     current_arms, _peptides = _mass_arms_provenance(output_root, merge_manifest)
     if manifest.get("mass_arms") != current_arms:
         raise ValueError(f"{path}: stale or mixed mass sweep completions")
@@ -915,8 +923,7 @@ def _apply_mass_fold_columns(
 ) -> None:
     """Recompute the cross-source columns and refuse to relabel a row an earlier layer claimed."""
     peptide["decoy_hit"] |= mass_decoy_any
-    peptide["rescue_any"] = peptide[[f"rescue_{source}" for source in TARGET_SOURCES]].any(axis=1)
-    peptide["matched_any"] = peptide[list(TARGET_SOURCES)].any(axis=1)
+    _refresh_mapping_flags(peptide)
     peptide.loc[mass_rescue_any, "matched_by"] = "mass"
     if bool((mass_rescue_any & peptide["exact_any"]).any()):
         raise RuntimeError("mass folding attempted to relabel an exact match")
@@ -933,7 +940,7 @@ def _write_mass_rescue_report(
     """Write the descriptive target-to-control report for the folded mass layer."""
     report = {
         "interpretation": "descriptive same-population shuffled-catalogue control; not a formal FDR",
-        "precedence": ["exact", "bag", "mass"],
+        "processing_order": ["exact", "bag", "mass"],
         "rescued_rows": n_rescue,
         "decoy_rescued_rows": n_decoy,
         "descriptive_decoy_to_target_ratio": n_decoy / n_rescue if n_rescue else None,
@@ -962,7 +969,7 @@ def _publish_mass_fold_manifest(
         "mass_arms": mass_arms,
         "selected_operating_point": {
             "layer": "both" if bag_manifest is not None else "mass",
-            "precedence": ["exact", "anchor_bag", "mass"],
+            "processing_order": ["exact", "anchor_bag", "mass"],
             "min_anchor": bag_manifest["selected_operating_point"]["min_anchor"] if bag_manifest is not None else None,
         },
         "row_counts": row_counts,
@@ -1370,8 +1377,7 @@ def fold_bags(
     peptide["decoy_hit"] = (
         peptide["pattern"].isin({p for p in decoy_patterns if anchor_of[p] >= min_anchor}) & ~peptide["exact_any"]
     )
-    peptide["rescue_any"] = peptide[[f"rescue_{s}" for s in TARGET_SOURCES]].any(axis=1)
-    peptide["matched_any"] = peptide[list(TARGET_SOURCES)].any(axis=1)
+    _refresh_mapping_flags(peptide)
     peptide["matched_by"] = "none"
     peptide.loc[peptide["rescue_any"], "matched_by"] = "bag"
     peptide.loc[peptide["exact_any"], "matched_by"] = "exact"
