@@ -129,12 +129,12 @@ type and is intended for two-column placement in the Springer Nature Overleaf te
 
 This workflow consumes an existing directory of `*_predictions.csv` files. It does not
 produce predictions. `merge` records the resolved path, size, modification time, and
-SHA-256 digest of every CSV. The retained filter uses the top beam, score at least 0.9,
-peptide length at least 9, and at least 9 spectrum-resolved residue positions. Beam,
-length, and resolved-position eligibility stays under this experiment; score filtering,
-I/L normalization, modified-spelling handling, and verification FASTA construction reuse
-the unchanged `alphanovo.cli.extend_fasta` implementation. A changed CSV, reference
-manifest, exact hit table, bag manifest, mass completion manifest, producer file, or
+SHA-256 digest of every CSV. Saved prediction rows are retained when their score is at
+least 0.9, peptide length is at least 9, and at least 9 residue positions were resolved
+by the spectrum. Length and resolved-position eligibility stays under this experiment;
+score filtering, I/L normalization, modified-spelling handling, and verification FASTA
+construction reuse the unchanged `alphanovo.cli.extend_fasta` implementation. A changed CSV,
+reference manifest, exact hit table, bag manifest, mass completion manifest, producer file, or
 output digest invalidates the lineage before folding or summarizing.
 
 ## Run on the cluster

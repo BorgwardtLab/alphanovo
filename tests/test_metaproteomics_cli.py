@@ -66,7 +66,7 @@ def test_source_attribution_partitions_multi_source_rows_as_shared() -> None:
     ]
 
 
-def test_load_predictions_reads_current_schema_and_projects_contract(tmp_path: Path) -> None:
+def test_load_predictions_filters_saved_rows_and_projects_contract(tmp_path: Path) -> None:
     predictions_dir = tmp_path / "predictions"
     predictions_dir.mkdir()
     pd.DataFrame(
@@ -104,8 +104,8 @@ def test_load_predictions_reads_current_schema_and_projects_contract(tmp_path: P
     frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
 
     assert frame.columns.tolist() == ["sample", "peptide", "pattern", "norm", "modified"]
-    assert frame["peptide"].tolist() == ["PEPTIDEK", "ACDEFGHIK"]
-    assert frame["norm"].tolist() == ["PEPTIDEK", "ACDEFGHIK"]
+    assert frame["peptide"].tolist() == ["PEPTIDEK", "IOWBEAMK", "ACDEFGHIK"]
+    assert frame["norm"].tolist() == ["PEPTIDEK", "IOWBEAMK", "ACDEFGHIK"]
 
 
 def test_load_predictions_requires_modified_spelling_column(tmp_path: Path) -> None:

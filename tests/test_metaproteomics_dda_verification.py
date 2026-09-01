@@ -140,10 +140,10 @@ def test_extend_analysis_predictions_filters_before_fasta_extension(tmp_path: Pa
 
     fasta = output.read_text()
     assert "ACDEFGHIK" in fasta
-    assert "LOWBEAMKK" not in fasta
+    assert "IOWBEAMKK" in fasta
     assert "SHORT" not in fasta
     assert "VHSTATTQK" not in fasta
-    assert result.stats.appended == 1
+    assert result.stats.appended == 2
 
 
 def _run_successful_search(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Path, Path, dict]:

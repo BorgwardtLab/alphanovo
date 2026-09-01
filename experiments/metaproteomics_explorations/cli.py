@@ -49,7 +49,6 @@ from loguru import logger
 from alphanovo.cli import extend_fasta as extend_fasta_cli
 from alphanovo.utils import fasta_mapping
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
-from alphanovo.utils.data import canonicalize_predictions
 from alphanovo.utils.figures.figure import create_figure, save_figure
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.manuscript import CLASS_COLORS, MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
@@ -58,9 +57,7 @@ PREDICTION_SUFFIX = "_predictions.csv"
 PREDICTION_PEPTIDE_COLUMN = extend_fasta_cli.PREDICTION_COLUMNS[0]
 PREDICTION_BAG_COLUMN = extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS[-1]
 PREDICTION_MODIFIED_COLUMN = "peptide_prediction_detokenized"
-PREDICTION_REQUIRED_COLUMNS = frozenset(
-    {"spec_idx", "beam_rank", PREDICTION_MODIFIED_COLUMN, *extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS}
-)
+PREDICTION_REQUIRED_COLUMNS = frozenset({PREDICTION_MODIFIED_COLUMN, *extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS})
 BAG_BRACKET_PATTERN = r"\[[^\]]*\]"
 RESIDUE_PATTERN = r"[A-Z]"
 PEPTIDE_SEQUENCE_PATTERN = RESIDUE_PATTERN + "+"
@@ -354,7 +351,7 @@ def _count_resolved_positions(pattern: str) -> int:
 
 
 def _analysis_eligible_predictions(path: Path, min_length: int, min_resolved: int) -> pd.DataFrame:
-    """Apply beam, sequence-length, and resolved-position eligibility."""
+    """Apply sequence-length and resolved-position eligibility to saved rows."""
     available = set(pd.read_csv(path, nrows=0).columns)
     missing = sorted(PREDICTION_REQUIRED_COLUMNS - available)
     if missing:
@@ -363,7 +360,6 @@ def _analysis_eligible_predictions(path: Path, min_length: int, min_resolved: in
 
     frame = pd.read_csv(path, usecols=sorted(columns))
     frame = frame.dropna(subset=extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS)
-    frame = canonicalize_predictions(frame, beam_zero_only=True)
     normalized = frame[PREDICTION_PEPTIDE_COLUMN].astype(str).map(normalize_peptide_sequence)
     eligible = normalized.str.fullmatch(PEPTIDE_SEQUENCE_PATTERN, na=False)
     eligible &= normalized.str.len() >= min_length
