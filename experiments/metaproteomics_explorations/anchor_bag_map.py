@@ -9,20 +9,20 @@ import hashlib
 import json
 import os
 import re
+from collections.abc import Iterator
+from heapq import nsmallest
 from pathlib import Path
 
 import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.anchor_bag_matcher import (
-    anchor_bag_search_streaming,
-    count_resolved_positions,
-    is_searchable_pattern,
-)
+from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
     DEFAULT_PREDICTIONS_DIR,
+    _count_resolved_positions,
+    _iter_fasta,
     _matched_norm_peptides,
     load_predictions,
 )
@@ -34,6 +34,7 @@ PATTERN_MANIFEST_NAME = "pattern_manifest.json"
 COMPLETION_SUFFIX = ".complete.json"
 BAG_TOKEN = re.compile(r"\[[^\]]+\]")
 SHARD_OUTPUT = re.compile(r"(?P<tag>.+)_shard_(?P<index>\d+)\.tsv")
+ANCHOR_SEARCH_CHUNK_RESIDUES = 1 << 24
 
 
 def _sha256(path: Path) -> str:
@@ -96,7 +97,7 @@ def _pattern_table(
         normalized_peptide_count=("norm", "nunique"),
         run_occurrence_count=("sample", "nunique"),
     )
-    grouped["resolved_position_count"] = grouped["pattern"].map(count_resolved_positions)
+    grouped["resolved_position_count"] = grouped["pattern"].map(_count_resolved_positions)
     locations = {pattern: ambiguity_bag_locations(pattern) for pattern in grouped["pattern"]}
     grouped["bag_location_categories"] = grouped["pattern"].map(
         lambda pattern: json.dumps(locations[pattern], separators=(",", ":"))
@@ -184,6 +185,40 @@ def _search_identity(
     return tag, label, arm
 
 
+def _iter_fasta_chunks(path: Path) -> Iterator[dict[str, str]]:
+    """Yield residue-bounded FASTA dictionaries for the package matcher."""
+    chunk: dict[str, str] = {}
+    residues = 0
+    for protein_id, sequence in _iter_fasta(path):
+        chunk[protein_id] = sequence
+        residues += len(sequence)
+        if residues >= ANCHOR_SEARCH_CHUNK_RESIDUES:
+            yield chunk
+            chunk = {}
+            residues = 0
+    if chunk:
+        yield chunk
+
+
+def _search_patterns(
+    patterns: list[str],
+    shard: Path,
+    max_proteins_per_pattern: int | None,
+) -> tuple[dict[str, set[str]], dict[str, int]]:
+    """Search bounded chunks and merge package-matcher results."""
+    pattern_to_proteins: dict[str, set[str]] = {}
+    pattern_to_count: dict[str, int] = {}
+    for chunk in _iter_fasta_chunks(shard):
+        chunk_matches = anchor_bag_search(patterns, chunk)[1]
+        for pattern, protein_ids in chunk_matches.items():
+            pattern_to_count[pattern] = pattern_to_count.get(pattern, 0) + len(protein_ids)
+            retained = pattern_to_proteins.setdefault(pattern, set())
+            retained.update(protein_ids)
+            if max_proteins_per_pattern is not None and len(retained) > max_proteins_per_pattern:
+                pattern_to_proteins[pattern] = set(nsmallest(max_proteins_per_pattern, retained))
+    return pattern_to_proteins, pattern_to_count
+
+
 @app.command()
 def search(
     shard: Path,
@@ -203,11 +238,11 @@ def search(
     pattern_digest = _sha256(patterns_file)
     if pattern_manifest["pattern_digest"] != pattern_digest:
         raise ValueError("patterns.txt does not match pattern_manifest.json")
-    logger.info(f"{len(pattern_values):,} patterns; streaming {shard}")
-    result = anchor_bag_search_streaming(
+    logger.info(f"{len(pattern_values):,} patterns; searching {shard}")
+    pattern_to_proteins, pattern_to_count = _search_patterns(
         pattern_values,
-        [(shard, label)],
-        max_proteins_per_pattern=max_proteins_per_pattern,
+        shard,
+        max_proteins_per_pattern,
     )
 
     out_tsv.parent.mkdir(parents=True, exist_ok=True)
@@ -215,9 +250,10 @@ def search(
     row_count = 0
     with temporary.open("w") as handle:
         handle.write("pattern\tcount\tprotein_id\tgenome\n")
-        for pattern in sorted(result.pattern_to_proteins):
-            count = result.pattern_to_count[pattern]
-            for protein_id in sorted(result.pattern_to_proteins[pattern]):
+        for pattern in sorted(pattern_to_proteins):
+            proteins = sorted(pattern_to_proteins[pattern])
+            count = pattern_to_count[pattern]
+            for protein_id in proteins:
                 genome = protein_id.rsplit("_", 1)[0]
                 handle.write(f"{pattern}\t{count}\t{protein_id}\t{genome}\n")
                 row_count += 1
@@ -238,7 +274,7 @@ def search(
     completion_temporary.write_text(json.dumps(completion, indent=2, sort_keys=True) + "\n")
     temporary.replace(out_tsv)
     completion_temporary.replace(completion_path)
-    logger.info(f"matched patterns={len(result.pattern_to_proteins):,}, rows={row_count:,} -> {out_tsv}")
+    logger.info(f"matched patterns={len(pattern_to_proteins):,}, rows={row_count:,} -> {out_tsv}")
 
 
 if __name__ == "__main__":

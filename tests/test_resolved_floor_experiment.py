@@ -123,23 +123,11 @@ def test_search_publishes_output_and_completion_from_the_same_inputs(
     )
     shard = tmp_path / "microbial" / "microbial_0000.faa"
     shard.parent.mkdir()
-    shard.write_text(">MGYG001_001\nACDEFGHIK\n")
-    result = type(
-        "Result",
-        (),
-        {
-            "pattern_to_proteins": {"ACDE[FGHIK]": {"MGYG001_001"}},
-            "pattern_to_count": {"ACDE[FGHIK]": 1},
-        },
-    )()
-    monkeypatch.setattr(
-        anchor_bag_map,
-        "anchor_bag_search_streaming",
-        lambda *_args, **_kwargs: result,
-    )
+    shard.write_text(">MGYG001_002\nACDEFGHIK\n>MGYG001_001\nACDEFGHIK\n")
     output = bag_dir / "hits" / "bag_shard_0000.tsv"
+    monkeypatch.setattr(anchor_bag_map, "ANCHOR_SEARCH_CHUNK_RESIDUES", 1)
 
-    anchor_bag_map.search(shard, patterns_path, output)
+    anchor_bag_map.search(shard, patterns_path, output, max_proteins_per_pattern=1)
 
     completion = json.loads(anchor_bag_map._completion_path(output).read_text())
     assert completion["input_pattern_digest"] == anchor_bag_map._sha256(patterns_path)
@@ -147,5 +135,8 @@ def test_search_publishes_output_and_completion_from_the_same_inputs(
     assert completion["source_label"] == "microbial"
     assert completion["arm"] == "target"
     assert completion["row_count"] == 1
+    rows = pd.read_csv(output, sep="\t")
+    assert rows["count"].tolist() == [2]
+    assert rows["protein_id"].tolist() == ["MGYG001_001"]
     assert completion["output_digest"] == anchor_bag_map._sha256(output)
     assert not list(output.parent.glob(".*.tmp"))

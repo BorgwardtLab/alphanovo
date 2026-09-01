@@ -39,19 +39,6 @@ def read_fasta_entries(path: Path) -> dict[str, str]:
     return entries
 
 
-def _write_current_predictions(path: Path, frame: pd.DataFrame) -> None:
-    row_count = len(frame)
-    if "spec_idx" not in frame:
-        frame["spec_idx"] = range(row_count)
-    if "beam_rank" not in frame:
-        frame["beam_rank"] = 0
-    modified = "peptide_prediction_detokenized"
-    unmodified = "peptide_prediction_detokenized_unmodified"
-    if modified not in frame:
-        frame[modified] = frame[unmodified]
-    frame.to_csv(path, index=False)
-
-
 @pytest.fixture
 def extend_fasta_paths(tmp_path: Path) -> tuple[Path, Path, Path]:
     return tmp_path / "reference.fasta", tmp_path / "predictions.csv", tmp_path / "extended.fasta"
@@ -95,15 +82,12 @@ def test_extend_fasta_appends_only_novel_peptides(
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k, "prot2": test_peptide_acdil})
 
-    _write_current_predictions(
-        predictions_path,
-        pd.DataFrame(
-            {
-                "peptide_prediction_detokenized_unmodified": ["peptidek", "EPTID", "TIDEK", "NEWPEP"],
-                "score": [0.92, 0.85, 0.82, 0.95],
-            }
-        ),
-    )
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["peptidek", "EPTID", "TIDEK", "NEWPEP"],
+            "score": [0.92, 0.85, 0.82, 0.95],
+        }
+    ).to_csv(predictions_path, index=False)
 
     invoke_extend_fasta(
         predictions_path,
@@ -127,15 +111,12 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
 
-    _write_current_predictions(
-        predictions_path,
-        pd.DataFrame(
-            {
-                "peptide_prediction_detokenized_unmodified": [test_peptide_with_k, "EPTID"],
-                "score": [0.5, 0.4],
-            }
-        ),
-    )
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": [test_peptide_with_k, "EPTID"],
+            "score": [0.5, 0.4],
+        }
+    ).to_csv(predictions_path, index=False)
 
     result = invoke_extend_fasta(
         predictions_path,
@@ -275,16 +256,13 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
-                    "score": [0.95, 0.95],
-                    "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "score": [0.95, 0.95],
+                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
+            }
+        ).to_csv(predictions_path, index=False)
 
         invoke_extend_fasta(
             predictions_path,
@@ -329,16 +307,13 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZUNRELATEDXYZ"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
-                    "score": [0.95, 0.95],
-                    "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "score": [0.95, 0.95],
+                "sequence_with_bags": ["ABCD[EFGH]IJ", "XXABCDEFGHIJXX"],
+            }
+        ).to_csv(predictions_path, index=False)
 
         invoke_extend_fasta(
             predictions_path,
@@ -358,15 +333,12 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZABCDEFGHIJXYZ"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
-                    "score": [0.95, 0.95],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ABCDEFGHIJ", "XXABCDEFGHIJXX"],
+                "score": [0.95, 0.95],
+            }
+        ).to_csv(predictions_path, index=False)
 
         invoke_extend_fasta(
             predictions_path,
@@ -387,19 +359,16 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XXABCDEFGHIJXX"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": [
-                        "ABCDEFGHIJ",
-                        "XXABCDEFGHIJXX",
-                        "TOTALLYNOVEL",
-                    ],
-                    "score": [0.95, 0.95, 0.95],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": [
+                    "ABCDEFGHIJ",
+                    "XXABCDEFGHIJXX",
+                    "TOTALLYNOVEL",
+                ],
+                "score": [0.95, 0.95, 0.95],
+            }
+        ).to_csv(predictions_path, index=False)
 
         invoke_extend_fasta(
             predictions_path,
@@ -422,15 +391,12 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZPEGGTIDEXYZ"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": ["PENTIDE", "XXPENTIDEXX"],
-                    "score": [0.95, 0.95],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PENTIDE", "XXPENTIDEXX"],
+                "score": [0.95, 0.95],
+            }
+        ).to_csv(predictions_path, index=False)
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -462,16 +428,13 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": f"XYZ{reference_peptide}XYZ"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": [unmodified],
-                    "peptide_prediction_detokenized": [modified],
-                    "score": [0.95],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": [unmodified],
+                "peptide_prediction_detokenized": [modified],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -492,16 +455,13 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZACDGCEXYZ"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": ["ACDCE"],
-                    "peptide_prediction_detokenized": ["A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"],
-                    "score": [0.95],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["ACDCE"],
+                "peptide_prediction_detokenized": ["A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -524,16 +484,13 @@ class TestIndependentPeptideFiltering:
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZPEPCGIDEXYZ"})
 
-        _write_current_predictions(
-            predictions_path,
-            pd.DataFrame(
-                {
-                    "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
-                    "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
-                    "score": [0.95],
-                }
-            ),
-        )
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PEPCIDE"],
+                "peptide_prediction_detokenized": ["PEP[Carbamidomethyl@C]IDE"],
+                "score": [0.95],
+            }
+        ).to_csv(predictions_path, index=False)
 
         result = invoke_extend_fasta(
             predictions_path,
@@ -559,15 +516,12 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
         handle.write(">prot1\nPEPTIDEK\n")
 
     predictions_path = tmp_path / "predictions.csv"
-    _write_current_predictions(
-        predictions_path,
-        pd.DataFrame(
-            {
-                "peptide_prediction_detokenized_unmodified": ["NEWPEP"],
-                "score": [0.95],
-            }
-        ),
-    )
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["NEWPEP"],
+            "score": [0.95],
+        }
+    ).to_csv(predictions_path, index=False)
 
     output_path = tmp_path / "extended.fasta"
 

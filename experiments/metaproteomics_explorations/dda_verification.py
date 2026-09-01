@@ -45,16 +45,20 @@ import shutil
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta
+from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, extend_fasta
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.metaproteomics_explorations.cli import validate_frozen_root_provenance
-from experiments.metaproteomics_explorations.manuscript import MIN_RESOLVED, MIN_SCORE
+from experiments.metaproteomics_explorations.cli import (
+    _materialize_analysis_predictions,
+    validate_frozen_root_provenance,
+)
+from experiments.metaproteomics_explorations.manuscript import MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
 
 DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
 DEFAULT_PREDICTIONS_DIR = Path(
@@ -222,6 +226,42 @@ def _fasta_for(output_root: Path, space: str) -> Path:
     return output_root / "verification" / "fasta" / f"{space}.faa"
 
 
+@dataclass(frozen=True, slots=True)
+class _AnalysisFilters:
+    min_score: float
+    min_length: int
+    min_resolved: int
+    mass_equiv: bool
+
+
+def _extend_analysis_predictions(
+    prediction_paths: list[Path],
+    background: Path,
+    output: Path,
+    filters: _AnalysisFilters,
+) -> FilterResult:
+    """Extend a FASTA with prediction rows that meet the analysis filters."""
+    with TemporaryDirectory(prefix=".eligible-predictions-", dir=output.parent) as temporary_dir:
+        temporary_root = Path(temporary_dir)
+        eligible_paths = [
+            _materialize_analysis_predictions(
+                path,
+                temporary_root / path.parent.name / path.name,
+                filters.min_length,
+                filters.min_resolved,
+            )
+            for path in prediction_paths
+        ]
+        return extend_fasta(
+            [str(path) for path in eligible_paths],
+            background,
+            output,
+            filters.min_score,
+            FilterOptions(use_anchor_bags=False, mass_equiv=filters.mass_equiv),
+            prefix="alphanovo",
+        )
+
+
 def _decoy_for(output_root: Path, space: str) -> Path:
     """Return the target+decoy FASTA philosopher produced for a search space, if any."""
     fasta_dir = output_root / "verification" / "fasta"
@@ -297,13 +337,16 @@ def build_fasta(
     out_fasta.parent.mkdir(parents=True, exist_ok=True)
     configure_logging(out_fasta.with_suffix(".extend_fasta.log"))
 
-    result = extend_fasta(
-        [str(path) for path in predictions],
+    result = _extend_analysis_predictions(
+        predictions,
         background,
         out_fasta,
-        min_score,
-        FilterOptions(use_anchor_bags=False, mass_equiv=definition["mass_equiv"], min_resolved=min_resolved),
-        prefix="alphanovo",
+        _AnalysisFilters(
+            min_score=min_score,
+            min_length=MIN_LENGTH,
+            min_resolved=min_resolved,
+            mass_equiv=definition["mass_equiv"],
+        ),
     )
     stats = result.stats
     logger.info(
@@ -398,6 +441,7 @@ def _expected_filters(definition: dict) -> dict:
     """The filter contract every per-run search declares and every reader re-derives."""
     return {
         "min_score": MIN_SCORE,
+        "min_length": MIN_LENGTH,
         "min_resolved": MIN_RESOLVED,
         "use_anchor_bags": False,
         "mass_equiv": definition["mass_equiv"],
@@ -628,13 +672,16 @@ def _generate_search_inputs(inputs: RunInputs) -> tuple[Path, Path, dict]:
     definition = inputs.definition
     out_fasta = run_dir / f"{arm}.faa"
     if inputs.augmented:
-        stats = extend_fasta(
-            [str(inputs.predictions)],
+        stats = _extend_analysis_predictions(
+            [inputs.predictions],
             inputs.background,
             out_fasta,
-            MIN_SCORE,
-            FilterOptions(use_anchor_bags=False, mass_equiv=definition["mass_equiv"], min_resolved=MIN_RESOLVED),
-            prefix="alphanovo",
+            _AnalysisFilters(
+                min_score=MIN_SCORE,
+                min_length=MIN_LENGTH,
+                min_resolved=MIN_RESOLVED,
+                mass_equiv=definition["mass_equiv"],
+            ),
         ).stats
         logger.info(
             f"{inputs.run}: rows={stats.total_rows:,} score_pass={stats.total_passed_score:,} "

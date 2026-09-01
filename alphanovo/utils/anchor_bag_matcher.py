@@ -17,17 +17,13 @@ Example
 ['PEPTIDE']
 """
 
-import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Literal
 
 import numpy as np
-from loguru import logger
 
-from alphanovo.utils.fasta_mapping import STREAM_CHUNK_RESIDUES, iter_fasta_chunks
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 MASS_EQUIVALENCES: list[tuple[str, str]] = [
@@ -45,8 +41,6 @@ MIN_SPACED_ANCHOR_LENGTH = 3
 
 SEPARATOR = "|"
 VERIFY_CHUNK_SIZE = 1 << 16
-BAG_TOKEN = r"\[[^\]]*\]"  # noqa: S105 -- a regex for bag brackets, not a credential
-RESOLVED_RESIDUE = r"[A-Z]"
 
 
 type ExpansionType = Literal["original", "bag_collapsed", "anchor_expanded"]
@@ -148,22 +142,6 @@ def parse_pattern(
 
     _flush_anchor(current_anchor, elements, normalizer)
     return elements
-
-
-def count_resolved_positions(pattern: str) -> int:
-    """Count residue positions outside anchor bags.
-
-    Parameters
-    ----------
-    pattern : str
-        Anchor-bag pattern such as ``VHST[AT]TQK``.
-
-    Returns
-    -------
-    int
-        Number of residue letters outside brackets.
-    """
-    return len(re.findall(RESOLVED_RESIDUE, re.sub(BAG_TOKEN, "", pattern)))
 
 
 def _merge_adjacent_anchors(elements: list) -> list:
@@ -823,121 +801,3 @@ def anchor_bag_search(
 
     not_found = set(patterns_list) - set(pattern_to_proteins)
     return not_found, pattern_to_proteins, protein_to_patterns
-
-
-@dataclass
-class StreamingMatchResult:
-    """Result of :func:`anchor_bag_search_streaming`.
-
-    Attributes
-    ----------
-    not_found : set[str]
-        Patterns that matched no protein in any streamed source.
-    pattern_to_proteins : dict[str, set[str]]
-        Matched pattern -> set of protein ids. When ``max_proteins_per_pattern``
-        is set, this holds at most that many ids per pattern, the lexicographically
-        first ones; use ``pattern_to_count`` for the true totals.
-    pattern_to_count : dict[str, int]
-        Matched pattern -> number of matched proteins, summed over chunks and
-        sources. Exact even when ``pattern_to_proteins`` is capped. A protein
-        present in two sources counts twice, since sources are searched
-        independently.
-    pattern_to_sources : dict[str, set[str]]
-        Matched pattern -> set of source labels (e.g. ``{"microbial"}``) whose
-        partitions contained a match.
-    """
-
-    not_found: set[str]
-    pattern_to_proteins: dict[str, set[str]]
-    pattern_to_count: dict[str, int]
-    pattern_to_sources: dict[str, set[str]]
-
-
-def anchor_bag_search_streaming(
-    patterns: Iterable[str],
-    fasta_sources: Iterable[tuple[str | Path, str]],
-    normalizer: Callable[[str], str] = normalize_peptide_sequence,
-    *,
-    expand_mass_equivalents: bool = False,
-    max_proteins_per_pattern: int | None = None,
-) -> StreamingMatchResult:
-    """Search anchor-bag patterns across FASTA sources without loading them into RAM.
-
-    Streaming counterpart of :func:`anchor_bag_search`, which is called once per
-    bounded chunk of proteins and decides every match on its own, mass-equivalent
-    expansion included. Memory stays ``O(#patterns + STREAM_CHUNK_RESIDUES)``
-    regardless of catalog size.
-
-    Results are identical to :func:`anchor_bag_search` over the same proteins
-    when ``max_proteins_per_pattern`` is ``None`` and a single source is given.
-
-    Parameters
-    ----------
-    patterns : Iterable[str]
-        Pattern strings such as ``"R[AG]ELK"``.
-    fasta_sources : Iterable[tuple[str | pathlib.Path, str]]
-        ``(fasta_path, source_label)`` pairs. All are searched; each matched
-        pattern records which source labels contained a hit.
-    normalizer : Callable[[str], str], optional
-        Applied to both patterns and sequences (default I/L collapsing).
-    expand_mass_equivalents : bool, optional
-        Expand patterns with mass-equivalent variants (N<->GG, Q<->AG). Passed
-        through to :func:`anchor_bag_search`.
-    max_proteins_per_pattern : int | None, optional
-        Cap on protein ids retained per pattern in ``pattern_to_proteins`` to
-        bound memory/output for common peptides. Counts stay exact. ``None``
-        retains all.
-
-    Returns
-    -------
-    StreamingMatchResult
-
-    Example
-    -------
-    >>> from pyprojroot import here
-    >>> from alphanovo.utils.anchor_bag_matcher import anchor_bag_search_streaming
-    >>> fasta = here() / "tests/test_data/toy_proteome.fasta"
-    >>> result = anchor_bag_search_streaming(["PEPTIDE", "NOTFOUND"], [(fasta, "toy")])
-    >>> sorted(result.not_found)
-    ['NOTFOUND']
-    >>> result.pattern_to_sources["PEPTIDE"]
-    {'toy'}
-    """
-    patterns_list = list(patterns)
-    if not patterns_list:
-        return StreamingMatchResult(set(), {}, {}, {})
-
-    pattern_to_proteins: dict[str, set[str]] = {}
-    pattern_to_count: dict[str, int] = {}
-    pattern_to_sources: dict[str, set[str]] = {}
-
-    n_proteins = 0
-    n_matched = 0
-    for fasta_path, source in fasta_sources:
-        logger.info(f"Streaming source '{source}' from {fasta_path}")
-        for chunk in iter_fasta_chunks(fasta_path, STREAM_CHUNK_RESIDUES):
-            n_proteins += len(chunk)
-            _not_found, chunk_matches, _protein_to_patterns = anchor_bag_search(
-                patterns_list, chunk, normalizer, expand_mass_equivalents=expand_mass_equivalents
-            )
-            for pattern, prot_ids in chunk_matches.items():
-                n_matched += len(prot_ids)
-                pattern_to_count[pattern] = pattern_to_count.get(pattern, 0) + len(prot_ids)
-                pattern_to_sources.setdefault(pattern, set()).add(source)
-                retained = pattern_to_proteins.setdefault(pattern, set())
-                if max_proteins_per_pattern is None:
-                    retained.update(prot_ids)
-                    continue
-                for prot_id in sorted(prot_ids):
-                    if len(retained) >= max_proteins_per_pattern:
-                        break
-                    retained.add(prot_id)
-            logger.info(f"Streamed {n_proteins:,} proteins; {n_matched:,} (pattern, protein) matches so far")
-
-    not_found = set(patterns_list) - set(pattern_to_count)
-    return StreamingMatchResult(
-        not_found=not_found,
-        pattern_to_proteins=pattern_to_proteins,
-        pattern_to_count=pattern_to_count,
-        pattern_to_sources=pattern_to_sources,
-    )

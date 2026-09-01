@@ -228,20 +228,15 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
             index += 1
             continue
 
-        # A modification NAME may itself contain brackets ("...Azabicyclo[3.1.0]hexane...@P"),
-        # so the token ends at the MATCHING bracket, not the first closing one.
-        end, depth = index + 1, 1
-        while end < len(modified) and depth:
-            depth += {"[": 1, "]": -1}.get(modified[end], 0)
-            end += 1
-        if depth:
+        end = modified.find("]", index + 1)
+        if end == -1:
             raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
-        token = modified[index + 1 : end - 1]
+        token = modified[index + 1 : end]
         if token == CAM_MODIFICATION:
             alternatives.append(("CG", "GC"))
         else:
             alternatives.append((_modified_token_residue(token),))
-        index = end
+        index = end + 1
 
     return {"".join(parts) for parts in product(*alternatives)}
 

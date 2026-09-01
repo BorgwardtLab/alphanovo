@@ -36,6 +36,7 @@ import tarfile
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import matplotlib as mpl
 
@@ -45,13 +46,24 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.cli import extend_fasta as extend_fasta_cli
+from alphanovo.utils import fasta_mapping
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
-from alphanovo.utils.data import PredictionFilter, read_prediction_dir
-from alphanovo.utils.fasta_mapping import iter_fasta, parse_fasta
+from alphanovo.utils.data import canonicalize_predictions
 from alphanovo.utils.figures.figure import create_figure, save_figure
-from alphanovo.utils.peptide_mapping import PeptideQuery, ReferenceAccessMode, match_peptides
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.manuscript import CLASS_COLORS, MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
+
+PREDICTION_SUFFIX = "_predictions.csv"
+PREDICTION_PEPTIDE_COLUMN = extend_fasta_cli.PREDICTION_COLUMNS[0]
+PREDICTION_BAG_COLUMN = extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS[-1]
+PREDICTION_MODIFIED_COLUMN = "peptide_prediction_detokenized"
+PREDICTION_REQUIRED_COLUMNS = frozenset(
+    {"spec_idx", "beam_rank", PREDICTION_MODIFIED_COLUMN, *extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS}
+)
+BAG_BRACKET_PATTERN = r"\[[^\]]*\]"
+RESIDUE_PATTERN = r"[A-Z]"
+PEPTIDE_SEQUENCE_PATTERN = RESIDUE_PATTERN + "+"
 
 DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
 DEFAULT_PREDICTIONS_DIR = Path(
@@ -229,6 +241,26 @@ def download(
         logger.info(f"{s}: {ref / f'{s}.faa'} ({(ref / f'{s}.faa').stat().st_size / 1e9:.2f} GB)")
 
 
+def _iter_fasta(path: Path) -> Iterator[tuple[str, str]]:
+    """Stream FASTA records, including gzip files, using each header's first token as its id."""
+    current_id: str | None = None
+    sequence: list[str] = []
+    with fasta_mapping._open_fasta(path) as handle:
+        for raw_line in handle:
+            line = raw_line.strip()
+            if not line:
+                continue
+            if line.startswith(">"):
+                if current_id is not None:
+                    yield current_id, "".join(sequence)
+                current_id = line[1:].split(maxsplit=1)[0]
+                sequence = []
+            else:
+                sequence.append(line)
+    if current_id is not None:
+        yield current_id, "".join(sequence)
+
+
 def _write_shards(records: Iterable[tuple[str, str]], out_dir: Path, n_shards: int, prefix: str) -> list[Path]:
     """Round-robin protein records into ``n_shards`` FASTA files."""
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -265,7 +297,7 @@ def prepare_shards(
         if not faa.exists():
             raise FileNotFoundError(f"missing partition {faa}; run download first")
         k = n_shards if source == "microbial" else 1
-        paths = _write_shards(iter_fasta(faa), shards / source, k, source)
+        paths = _write_shards(_iter_fasta(faa), shards / source, k, source)
         for i, p in enumerate(paths):
             manifest[source].append({"shard_index": i, "path": str(p)})
         logger.info(f"{source}: {k} shard(s)")
@@ -281,7 +313,7 @@ def _shuffled(seq: str, rng: random.Random) -> str:
 
 
 def _decoy_records(faa: Path, seed: int) -> Iterator[tuple[str, str]]:
-    for prot_id, seq in iter_fasta(faa):
+    for prot_id, seq in _iter_fasta(faa):
         rng = random.Random(f"{seed}:{prot_id}")  # noqa: S311
         yield f"decoy_{prot_id}", _shuffled(seq, rng)
 
@@ -315,17 +347,61 @@ def make_decoy(
     logger.info(f"Wrote {shards / 'decoy_shards.json'}")
 
 
+def _count_resolved_positions(pattern: str) -> int:
+    """Count uppercase residue letters outside ambiguity bags."""
+    anchors = re.sub(BAG_BRACKET_PATTERN, "", pattern)
+    return len(re.findall(RESIDUE_PATTERN, anchors))
+
+
+def _analysis_eligible_predictions(path: Path, min_length: int, min_resolved: int) -> pd.DataFrame:
+    """Apply beam, sequence-length, and resolved-position eligibility."""
+    available = set(pd.read_csv(path, nrows=0).columns)
+    missing = sorted(PREDICTION_REQUIRED_COLUMNS - available)
+    if missing:
+        raise ValueError(f"{path}: missing analysis prediction columns: {missing}")
+    columns = PREDICTION_REQUIRED_COLUMNS
+
+    frame = pd.read_csv(path, usecols=sorted(columns))
+    frame = frame.dropna(subset=extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS)
+    frame = canonicalize_predictions(frame, beam_zero_only=True)
+    normalized = frame[PREDICTION_PEPTIDE_COLUMN].astype(str).map(normalize_peptide_sequence)
+    eligible = normalized.str.fullmatch(PEPTIDE_SEQUENCE_PATTERN, na=False)
+    eligible &= normalized.str.len() >= min_length
+    if min_resolved > 0:
+        resolved = (
+            frame[PREDICTION_BAG_COLUMN]
+            .astype("string")
+            .str.replace(BAG_BRACKET_PATTERN, "", regex=True)
+            .str.count(RESIDUE_PATTERN)
+        )
+        eligible &= resolved >= min_resolved
+    return frame.loc[eligible].reset_index(drop=True)
+
+
+def _materialize_analysis_predictions(
+    source: Path,
+    destination: Path,
+    min_length: int,
+    min_resolved: int,
+) -> Path:
+    """Write rows that meet the experiment's eligibility criteria."""
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    frame = _analysis_eligible_predictions(source, min_length, min_resolved)
+    frame.to_csv(destination, index=False)
+    return destination
+
+
 def load_predictions(
     predictions_dir: Path,
     min_score: float,
     min_length: int,
     min_resolved: int,
 ) -> pd.DataFrame:
-    """Load, filter, and concatenate alphanovo prediction CSVs.
+    """Load eligible predictions with the FASTA-extension filter.
 
-    Thin wrapper over :func:`alphanovo.utils.data.read_prediction_dir`, the shared location for beam selection,
-    the score cut, and I/L normalization. Anchor bags are required: a prediction file without them fails here
-    by name rather than producing a table whose rescue silently finds nothing.
+    Beam, length, and resolved-position eligibility is applied first.
+    ``extend_fasta`` then handles score filtering, I/L normalization, anchor
+    bags, and modified spellings.
 
     Parameters
     ----------
@@ -336,22 +412,50 @@ def load_predictions(
     min_length : int
         Minimum unmodified peptide length to keep.
     min_resolved : int
-        Minimum count of spectrum-resolved residue positions (pattern letters outside bag
-        brackets). Predictions below it leave the analysis entirely: they are absent from
-        the match table, so no exact hit, rescue, or funnel denominator ever sees them.
+        Minimum number of residue letters outside anchor bags.
 
     Returns
     -------
     pandas.DataFrame
-        Columns ``sample, spec_idx, score, peptide, pattern, norm``. ``norm`` is the
-        I/L-collapsed peptide every downstream join keys on.
+        Columns ``sample, peptide, pattern, norm, modified``. Peptide and norm
+        both use the package's I/L-normalized spelling.
     """
-    frame = read_prediction_dir(
-        predictions_dir,
-        PredictionFilter(min_score=min_score, min_length=min_length, min_resolved=min_resolved, require_bags=True),
-    )
-    frame = frame.rename(columns={"peptide_norm": "norm"}).dropna(subset=["pattern"])
-    return frame[["sample", "spec_idx", "score", "peptide", "pattern", "norm"]]
+    paths = sorted(predictions_dir.glob(f"*{PREDICTION_SUFFIX}"))
+    if not paths:
+        raise FileNotFoundError(f"no *{PREDICTION_SUFFIX} under {predictions_dir}")
+
+    frames: list[pd.DataFrame] = []
+    options = extend_fasta_cli.FilterOptions(use_anchor_bags=True, mass_equiv=True)
+    with TemporaryDirectory(prefix="metaproteomics-predictions-") as temporary_dir:
+        temporary_root = Path(temporary_dir)
+        for source in paths:
+            staged = _materialize_analysis_predictions(
+                source,
+                temporary_root / source.parent.name / source.name,
+                min_length,
+                min_resolved,
+            )
+            peptides, patterns, modified, _total, _passed_score, _kept = extend_fasta_cli._load_filtered_peptides(
+                staged,
+                min_score,
+                options,
+            )
+            staged.unlink()
+            modified = [pd.NA if value == "nan" else value for value in modified]
+            assert len(peptides) == len(patterns)
+            sample = source.name.removesuffix(PREDICTION_SUFFIX)
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "sample": sample,
+                        "peptide": peptides,
+                        "pattern": patterns,
+                        "norm": peptides,
+                        "modified": modified,
+                    }
+                )
+            )
+    return pd.concat(frames, ignore_index=True)
 
 
 def _rust_dir(output_root: Path) -> Path:
@@ -617,15 +721,7 @@ def mass_sweep(  # noqa: PLR0913
     completion_path = _mass_completion_path(output_root, source, arm)
     completion_path.unlink(missing_ok=True)
     inputs = _mass_input_provenance(output_root, predictions_dir, source, arm, filters)
-    frame = read_prediction_dir(
-        predictions_dir,
-        PredictionFilter(
-            min_score=min_score,
-            min_length=min_length,
-            min_resolved=min_resolved,
-            require_bags=True,
-        ),
-    )
+    frame = load_predictions(predictions_dir, min_score, min_length, min_resolved)
     peptides = sorted(set(frame["peptide"].astype(str)))
     modified = frame.dropna(subset=["modified"])
     peptide_to_modified = modified.groupby("peptide")["modified"].agg(set).to_dict()
@@ -634,22 +730,13 @@ def mass_sweep(  # noqa: PLR0913
     fasta: dict[str, str] = {}
     source_fastas = _mass_source_fastas(output_root, source, arm)
     for path in source_fastas:
-        fasta.update(parse_fasta(path))
+        fasta.update(fasta_mapping.parse_fasta(path))
     logger.info(f"{source}/{arm}: {len(fasta):,} proteins, {len(peptides):,} peptides")
 
     matched: set[str] = set()
     for start in range(0, len(peptides), chunk_peptides):
-        chunk = peptides[start : start + chunk_peptides]
-        queries = [
-            PeptideQuery(
-                query_id=peptide,
-                sequence=peptide,
-                modified_spellings=tuple(sorted(peptide_to_modified.get(peptide, ()))),
-            )
-            for peptide in chunk
-        ]
-        evidence = match_peptides(queries, mode=ReferenceAccessMode.IN_MEMORY, fasta=fasta)
-        matched.update(query_id for query_id, result in evidence.items() if result.mass_equivalent_protein_ids)
+        chunk = set(peptides[start : start + chunk_peptides])
+        matched.update(extend_fasta_cli._find_mass_equivalent_matches(chunk, fasta, peptide_to_modified))
         logger.info(f"chunk {start // chunk_peptides + 1}: {len(matched):,} matched so far")
 
     if _mass_input_provenance(output_root, predictions_dir, source, arm, filters) != inputs:
@@ -681,8 +768,7 @@ def merge(
     exact_search = _validate_rust_manifest(output_root, predictions_dir, min_score, min_length)
     preds = load_predictions(predictions_dir, min_score, min_length, min_resolved)
     # One evaluation per unique pattern: the predicate parses the pattern, and the table
-    # repeats each pattern across many rows. Patterns are never missing here, because
-    # load_predictions drops rows without one.
+    # repeats each pattern across many rows. Eligibility rejects missing bag patterns.
     searchable_of = {pattern: is_searchable_pattern(pattern) for pattern in preds["pattern"].unique()}
     preds["searchable"] = preds["pattern"].map(searchable_of)
 

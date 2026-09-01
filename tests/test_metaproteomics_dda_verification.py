@@ -48,14 +48,25 @@ def _install_fake_tools(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Pa
     return fragpipe_bin, philosopher
 
 
+def _write_prediction_file(path: Path, peptide: str) -> None:
+    pd.DataFrame(
+        {
+            "spec_idx": [0],
+            "beam_rank": [0],
+            "score": [0.99],
+            "peptide_prediction_detokenized_unmodified": [peptide],
+            "peptide_prediction_detokenized": [peptide],
+            "sequence_with_bags": [peptide],
+        }
+    ).to_csv(path, index=False)
+
+
 def _write_run_inputs(root: Path, predictions_dir: Path, mzml_dir: Path, run: str) -> None:
     background = root / "reference" / "contaminant.faa"
     background.parent.mkdir(parents=True, exist_ok=True)
     background.write_text(">sp|CRAP\nPEPTIDEK\n")
     predictions_dir.mkdir(parents=True, exist_ok=True)
-    (predictions_dir / f"{run}_predictions.csv").write_text(
-        "beam_rank,score,peptide,sequence_with_bags\n0,0.99,PEPTIDEK,PEPTIDEK\n"
-    )
+    _write_prediction_file(predictions_dir / f"{run}_predictions.csv", "PEPTIDEK")
     mzml_dir.mkdir(parents=True, exist_ok=True)
     (mzml_dir / f"{run}.mzML").write_text("<mzML/>\n")
 
@@ -95,6 +106,44 @@ def _fake_extend(predictions, background, output, min_score, options, prefix):
     output.write_bytes(Path(background).read_bytes())
     stats = SimpleNamespace(total_rows=1, total_passed_score=1, unique_count=1, appended=1)
     return SimpleNamespace(stats=stats)
+
+
+def test_extend_analysis_predictions_filters_before_fasta_extension(tmp_path: Path) -> None:
+    predictions = tmp_path / "predictions" / "RUN_A_predictions.csv"
+    predictions.parent.mkdir()
+    pd.DataFrame(
+        {
+            "spec_idx": [1, 1, 2, 3],
+            "beam_rank": [0, 1, 0, 0],
+            "score": [0.99, 0.99, 0.99, 0.99],
+            "peptide_prediction_detokenized_unmodified": [
+                "ACDEFGHIK",
+                "LOWBEAMKK",
+                "SHORT",
+                "VHSTATTQK",
+            ],
+            "peptide_prediction_detokenized": ["ACDEFGHIK", "LOWBEAMKK", "SHORT", "VHSTATTQK"],
+            "sequence_with_bags": ["ACDEFGHIK", "LOWBEAMKK", "SHORT", "VHST[AT]TQK"],
+        }
+    ).to_csv(predictions, index=False)
+    background = tmp_path / "background.faa"
+    background.write_text(">BACKGROUND\nBACKGROUNDK\n")
+    output = tmp_path / "output" / "extended.faa"
+    output.parent.mkdir()
+
+    result = dda._extend_analysis_predictions(
+        [predictions],
+        background,
+        output,
+        dda._AnalysisFilters(min_score=0.9, min_length=9, min_resolved=9, mass_equiv=False),
+    )
+
+    fasta = output.read_text()
+    assert "ACDEFGHIK" in fasta
+    assert "LOWBEAMKK" not in fasta
+    assert "SHORT" not in fasta
+    assert "VHSTATTQK" not in fasta
+    assert result.stats.appended == 1
 
 
 def _run_successful_search(monkeypatch: pytest.MonkeyPatch, root: Path) -> tuple[Path, Path, dict]:
@@ -211,9 +260,7 @@ def test_per_run_rebuilds_a_stale_output_directory(tmp_path: Path, monkeypatch: 
     predictions_dir, mzml_dir, calls = _run_successful_search(monkeypatch, tmp_path)
     completion_path = tmp_path / "verification" / "perrun" / "preds" / "RUN_A" / "COMPLETE.json"
     first_digest = json.loads(completion_path.read_text())["input_digest"]
-    (predictions_dir / "RUN_A_predictions.csv").write_text(
-        "beam_rank,score,peptide,sequence_with_bags\n0,0.99,DIFFERENTK,DIFFERENTK\n"
-    )
+    _write_prediction_file(predictions_dir / "RUN_A_predictions.csv", "DIFFERENTK")
 
     dda.per_run(
         run="RUN_A",

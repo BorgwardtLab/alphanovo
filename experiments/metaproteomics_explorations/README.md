@@ -14,9 +14,9 @@ row twice; `matched_by` records the first matching route for diagnostics.
    normalization. Its microbial sampled-shuffle diagnostic describes coincidence at
    the exact layer's own score and length eligibility; it is not mixed into the final
    filtered cohort and is not a formal FDR.
-2. **Anchor-bag rescue (Python, streaming).** `anchor_bag_map.py search` streams the
-   microbial target and composition-preserving shuffled shards past the pattern automaton
-   in `alphanovo/utils/anchor_bag_matcher.py`. A pattern comes from `sequence_with_bags`;
+2. **Anchor-bag rescue (Python, sharded).** `anchor_bag_map.py search` applies the package's
+   `alphanovo.utils.anchor_bag_matcher.anchor_bag_search` to each bounded microbial target
+   or composition-preserving shuffled shard. A pattern comes from `sequence_with_bags`;
    its bags are regions the spectrum did not resolve. The sweep runs with **no extra
    anchor floor** beyond what the automaton needs to search. `fold-bags --min-anchor`
    applies the reporting cut afterwards, leaving the full descriptive target/control
@@ -130,9 +130,12 @@ type and is intended for two-column placement in the Springer Nature Overleaf te
 This workflow consumes an existing directory of `*_predictions.csv` files. It does not
 produce predictions. `merge` records the resolved path, size, modification time, and
 SHA-256 digest of every CSV. The retained filter uses the top beam, score at least 0.9,
-peptide length at least 9, and at least 9 spectrum-resolved residue positions. A changed
-CSV, reference manifest, exact hit table, bag manifest, mass completion manifest,
-producer file, or output digest invalidates the lineage before folding or summarizing.
+peptide length at least 9, and at least 9 spectrum-resolved residue positions. Beam,
+length, and resolved-position eligibility stays under this experiment; score filtering,
+I/L normalization, modified-spelling handling, and verification FASTA construction reuse
+the unchanged `alphanovo.cli.extend_fasta` implementation. A changed CSV, reference
+manifest, exact hit table, bag manifest, mass completion manifest, producer file, or
+output digest invalidates the lineage before folding or summarizing.
 
 ## Run on the cluster
 

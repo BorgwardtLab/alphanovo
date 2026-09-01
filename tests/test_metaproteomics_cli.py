@@ -1,5 +1,6 @@
 """Tests for fail-closed metaproteomics merge, fold, and summary provenance."""
 
+import gzip
 import hashlib
 import json
 from pathlib import Path
@@ -7,7 +8,6 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from alphanovo.utils.peptide_mapping import PeptideMatchResult, ReferenceAccessMode
 from experiments.metaproteomics_explorations import anchor_bag_map, cli
 
 
@@ -38,6 +38,14 @@ def _match_table() -> pd.DataFrame:
     )
 
 
+def test_iter_fasta_handles_gzip_multiline_records_and_header_descriptions(tmp_path: Path) -> None:
+    fasta = tmp_path / "records.faa.gz"
+    with gzip.open(fasta, "wt", encoding="utf-8") as handle:
+        handle.write(">P1 description\nACD\nEFG\n\n>P2\nHIK\n")
+
+    assert list(cli._iter_fasta(fasta)) == [("P1", "ACDEFG"), ("P2", "HIK")]
+
+
 def test_source_attribution_partitions_multi_source_rows_as_shared() -> None:
     frame = pd.DataFrame(
         {
@@ -63,20 +71,78 @@ def test_load_predictions_reads_current_schema_and_projects_contract(tmp_path: P
     predictions_dir.mkdir()
     pd.DataFrame(
         {
-            "spec_idx": [1, 1, 2],
-            "beam_rank": [0, 1, 0],
-            "score": [0.99, 0.80, 0.95],
-            "peptide_prediction_detokenized_unmodified": ["PEPTLDEK", "LOWBEAMK", "ACDEFGHIK"],
-            "peptide_prediction_detokenized": ["PEPTLDEK", "LOWBEAMK", "ACDEFGHIK"],
-            "sequence_with_bags": ["PEPTLDEK", "LOWBEAMK", "ACDEFGHIK"],
+            "spec_idx": [1, 1, 2, 3, 4, 5],
+            "beam_rank": [0, 1, 0, 0, 0, 0],
+            "score": [0.99, 0.99, 0.95, 0.99, 0.50, 0.99],
+            "peptide_prediction_detokenized_unmodified": [
+                "PEPTLDEK",
+                "LOWBEAMK",
+                "ACDEFGHIK",
+                "VHSTATTQK",
+                "SCOREFAILK",
+                "SHORT",
+            ],
+            "peptide_prediction_detokenized": [
+                "PEPTLDEK",
+                "LOWBEAMK",
+                "ACDEFGHIK",
+                "VHSTATTQK",
+                "SCOREFAILK",
+                "SHORT",
+            ],
+            "sequence_with_bags": [
+                "PEPTLDEK",
+                "LOWBEAMK",
+                "ACDEFGHIK",
+                "VHST[AT]TQK",
+                "SCOREFAILK",
+                "SHORT",
+            ],
         }
     ).to_csv(predictions_dir / "run_a_predictions.csv", index=False)
 
     frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
 
-    assert frame.columns.tolist() == ["sample", "spec_idx", "score", "peptide", "pattern", "norm"]
-    assert frame["spec_idx"].tolist() == [1, 2]
+    assert frame.columns.tolist() == ["sample", "peptide", "pattern", "norm", "modified"]
+    assert frame["peptide"].tolist() == ["PEPTIDEK", "ACDEFGHIK"]
     assert frame["norm"].tolist() == ["PEPTIDEK", "ACDEFGHIK"]
+
+
+def test_load_predictions_requires_modified_spelling_column(tmp_path: Path) -> None:
+    predictions_dir = tmp_path / "predictions"
+    predictions_dir.mkdir()
+    pd.DataFrame(
+        {
+            "spec_idx": [1],
+            "beam_rank": [0],
+            "score": [0.99],
+            "peptide_prediction_detokenized_unmodified": ["PEPTIDEK"],
+            "sequence_with_bags": ["PEPTIDEK"],
+        }
+    ).to_csv(predictions_dir / "run_a_predictions.csv", index=False)
+
+    with pytest.raises(ValueError, match="peptide_prediction_detokenized"):
+        cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
+
+
+def test_load_predictions_preserves_row_with_missing_modified_spelling(tmp_path: Path) -> None:
+    predictions_dir = tmp_path / "predictions"
+    predictions_dir.mkdir()
+    pd.DataFrame(
+        {
+            "spec_idx": [1],
+            "beam_rank": [0],
+            "score": [0.99],
+            "peptide_prediction_detokenized_unmodified": ["PEPTIDEK"],
+            "peptide_prediction_detokenized": [None],
+            "sequence_with_bags": ["PEPTIDEK"],
+        }
+    ).to_csv(predictions_dir / "run_a_predictions.csv", index=False)
+
+    frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
+
+    assert frame["peptide"].tolist() == ["PEPTIDEK"]
+    assert frame["modified"].isna().all()
 
 
 def _digest(path: Path) -> str:
@@ -176,30 +242,19 @@ def _write_all_mass_arms(root: Path, targets: dict[str, list[str]], decoys: dict
         _write_mass_sweep(root, source, "decoy", decoys.get(source, []))
 
 
-def test_mass_sweep_uses_generic_in_memory_mapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mass_sweep_reuses_extend_fasta_mass_matching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fasta_path = tmp_path / "microbial.faa"
-    fasta_path.write_text(">P1\nMASSPEPK\n")
-    predictions = pd.DataFrame({"peptide": ["PEPTIDEK"], "modified": [pd.NA]})
-    calls: list[tuple[ReferenceAccessMode, list[str]]] = []
+    fasta_path.write_text(">P1\nXXPEGGTIDEXX\n>P2\nXXPEPCGIDEXX\n")
+    predictions = pd.DataFrame(
+        {
+            "peptide": ["PENTIDE", "PEPCIDE", "UNMATCHEDK"],
+            "modified": [pd.NA, "PEP[Carbamidomethyl@C]IDE", pd.NA],
+        }
+    )
 
-    monkeypatch.setattr(cli, "read_prediction_dir", lambda *_args, **_kwargs: predictions)
+    monkeypatch.setattr(cli, "load_predictions", lambda *_args, **_kwargs: predictions)
     monkeypatch.setattr(cli, "_mass_source_fastas", lambda *_args: [fasta_path])
     monkeypatch.setattr(cli, "_mass_input_provenance", lambda *_args: {"inputs": "stable"})
-    monkeypatch.setattr(cli, "parse_fasta", lambda _path: {"P1": "MASSPEPK"})
-
-    def match(queries, *, mode, fasta, **_kwargs):
-        query_list = list(queries)
-        calls.append((mode, [query.query_id for query in query_list]))
-        return {
-            query.query_id: PeptideMatchResult(
-                query_id=query.query_id,
-                mass_equivalent_protein_ids=frozenset({"P1"}),
-                matched_mass_equivalent_variants=frozenset({"MASSPEPK"}),
-            )
-            for query in query_list
-        }
-
-    monkeypatch.setattr(cli, "match_peptides", match)
 
     cli.mass_sweep(
         output_root=tmp_path,
@@ -209,9 +264,8 @@ def test_mass_sweep_uses_generic_in_memory_mapper(tmp_path: Path, monkeypatch: p
         chunk_peptides=1,
     )
 
-    assert calls == [(ReferenceAccessMode.IN_MEMORY, ["PEPTIDEK"])]
     output = cli._mass_sweep_dir(tmp_path, "microbial", "target") / "rescued_sample_0000.tsv"
-    assert pd.read_csv(output, sep="\t")["query_sequence"].tolist() == ["PEPTIDEK"]
+    assert pd.read_csv(output, sep="\t")["query_sequence"].tolist() == ["PENTIDE", "PEPCIDE"]
 
 
 @pytest.mark.parametrize("missing_arm", ["target", "decoy"])
