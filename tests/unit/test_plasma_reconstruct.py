@@ -23,8 +23,9 @@ def test_reconstruction_cleans_staging_after_command_failure(tmp_path: Path, mon
     bundle.mkdir()
     output = tmp_path / "output"
 
-    def fail(_command: tuple[str, ...], *, check: bool) -> None:
+    def fail(_command: tuple[str, ...], *, check: bool, timeout: int) -> None:
         assert check is True
+        assert timeout == reconstruct.COMMAND_TIMEOUT_SECONDS
         raise subprocess.CalledProcessError(1, _command)
 
     monkeypatch.setattr(reconstruct.subprocess, "run", fail)

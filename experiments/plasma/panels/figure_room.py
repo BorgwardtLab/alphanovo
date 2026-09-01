@@ -89,6 +89,12 @@ def panel_title(path: Path) -> str:
     return MANUAL_TITLES[path.stem]
 
 
+def _file_sha256(path: Path) -> str:
+    """Return one file's SHA-256 without allocating its complete contents."""
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def panel_assets(panel_dir: Path, science_path: Path, report_dir: Path) -> list[dict[str, object]]:
     """Build ordered report assets from one generation-bound panel directory.
 
@@ -106,8 +112,8 @@ def panel_assets(panel_dir: Path, science_path: Path, report_dir: Path) -> list[
     list[dict[str, object]]
         Ordered panel metadata ready for HTML serialization.
     """
-    paths_by_stem = {path.stem: path for path in panel_dir.glob("*.png")}
-    missing = set(CURATED_STEMS) - set(paths_by_stem)
+    paths_by_stem = {stem: panel_dir / f"{stem}.png" for stem in CURATED_STEMS}
+    missing = {stem for stem, path in paths_by_stem.items() if not path.is_file()}
     if missing:
         raise FileNotFoundError(f"curated panel PNGs missing: {sorted(missing)}")
     science = json.loads(science_path.read_text())
@@ -119,11 +125,11 @@ def panel_assets(panel_dir: Path, science_path: Path, report_dir: Path) -> list[
         path = paths_by_stem[stem]
         if stem not in science:
             raise KeyError(f"panel science explanation missing for {stem}")
-        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        digest = _file_sha256(path)
         pdf = path.with_suffix(".pdf")
         pdf_url = ""
         if pdf.is_file():
-            pdf_digest = hashlib.sha256(pdf.read_bytes()).hexdigest()
+            pdf_digest = _file_sha256(pdf)
             pdf_url = f"{os.path.relpath(pdf, report_dir)}?v={pdf_digest[:12]}"
         assets.append(
             {

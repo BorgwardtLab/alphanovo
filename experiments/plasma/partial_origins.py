@@ -160,10 +160,10 @@ def assign_relaxed_origins(
     strict_unassigned = assigned["strict_origin"] == "unassigned"
     cds_evidence = strict_unassigned & assigned["anchor_bag_cds"]
     ig_evidence = strict_unassigned & assigned["anchor_bag_ig"]
+    partial_evidence = cds_evidence | ig_evidence
     assigned["mapping"] = "strict"
-    assigned.loc[cds_evidence, "mapping"] = "partial"
-    assigned.loc[~cds_evidence & ig_evidence, "mapping"] = "partial"
-    assigned.loc[strict_unassigned & ~cds_evidence & ~ig_evidence, "mapping"] = "unassigned"
+    assigned.loc[strict_unassigned, "mapping"] = "unassigned"
+    assigned.loc[partial_evidence, "mapping"] = "partial"
     assigned["relaxed_origin"] = assigned["strict_origin"].replace({"CDS_variant": "CDS"})
     assigned.loc[cds_evidence, "relaxed_origin"] = "CDS"
     assigned.loc[~cds_evidence & ig_evidence, "relaxed_origin"] = "IG"
@@ -217,21 +217,24 @@ def run_cmd(  # noqa: PLR0913
     if out_dir.exists():
         raise FileExistsError(f"output directory already exists: {out_dir}")
     strict = pd.read_csv(origins, sep="\t", usecols=["peptide", "origin", "sharing"])
-    prediction_queries = queries_for(set(strict["peptide"]), predictions_dir, min_score)
-    missing_prediction = set(strict["peptide"]) - prediction_queries.peptides
+    peptides = set(strict["peptide"])
+    prediction_queries = queries_for(peptides, predictions_dir, min_score)
+    missing_prediction = peptides - prediction_queries.peptides
     too_short = {peptide for peptide in missing_prediction if len(peptide) < MIN_RESOLVED_RESIDUES}
     if too_short:
         raise ValueError(f"{len(too_short)} peptides without bag evidence are shorter than the resolved-position floor")
     queries = QuerySet(
-        peptides=set(strict["peptide"]),
+        peptides=peptides,
         bags=prediction_queries.bags,
         modified=prediction_queries.modified,
     )
     peptide_patterns, pattern_peptides = query_patterns(queries)
     unassigned = set(strict.loc[strict["origin"] == "unassigned", "peptide"])
-    partial_patterns = {
-        pattern: peptides & unassigned for pattern, peptides in pattern_peptides.items() if peptides & unassigned
-    }
+    partial_patterns = {}
+    for pattern, candidates in pattern_peptides.items():
+        matched = candidates & unassigned
+        if matched:
+            partial_patterns[pattern] = matched
 
     cds_fastas = load_cds_fastas(reference_fasta, cohort_variant_dir)
     ig_fastas = load_ig_fastas(ig_manifest)

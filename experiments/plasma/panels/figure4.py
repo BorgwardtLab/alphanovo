@@ -30,7 +30,6 @@ from loguru import logger
 from matplotlib import pyplot as plt
 from matplotlib.axes import Axes
 from matplotlib.figure import Figure
-from matplotlib.text import Text
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.plasma.joint_figure_inputs import assert_matching_generations
@@ -85,9 +84,8 @@ class Cell:
         ``plot_settings.preset_sizes`` key the panel is authored at.
     height : str
         ``plot_settings.preset_sizes`` key the panel is authored at.
-    draw : Callable[[Axes], list[Text]]
-        Draws the panel into the axes and returns the artists that can only be fitted once the
-        layout has settled, which is empty for a panel that has none.
+    draw : Callable[[Axes], None]
+        Draws one complete panel into the supplied axes.
     pin : bool
         Whether the axes is pinned inside its cell.
     legend_below : bool
@@ -98,7 +96,7 @@ class Cell:
     stem: str
     width: str
     height: str
-    draw: Callable[[Axes], list[Text]]
+    draw: Callable[[Axes], None]
     pin: bool = True
     legend_below: bool = False
 
@@ -198,21 +196,11 @@ def place_cells(
     return placed
 
 
-def _no_trailing(draw: Callable[[Axes], None]) -> Callable[[Axes], None]:
-    """Adapt a panel's draw function to the cell contract."""
-
-    def call(ax: Axes) -> None:
-        draw(ax)
-
-    return call
-
-
 def blocks_for(
     data_root: Path,
     results_dir: Path,
     ig_fasta_dir: Path,
-    partial_origin_dir: Path = PARTIAL_ORIGIN_DIR,
-    mirror_dir: Path = VC_JUNCTION_MIRROR_DIR,
+    analysis_dir: Path = ANALYSIS_DIR,
 ) -> tuple[tuple[tuple[Cell, ...], ...], ...]:
     """Bind every cell to its loaded data, in the composite's reading order.
 
@@ -227,8 +215,8 @@ def blocks_for(
         DIA-confirmed BCR result directory behind the antibody-domain coverage panel.
     ig_fasta_dir : pathlib.Path
         Full-depth AIRR metadata directory that panel reads with it.
-    partial_origin_dir : pathlib.Path
-        Composition-preserving anchor-bag mapping behind the provenance donut.
+    analysis_dir : pathlib.Path
+        Root containing the composition-preserving partial mapping and V-C mirror evidence.
 
     Returns
     -------
@@ -236,10 +224,10 @@ def blocks_for(
         Block-major then column-major cells.
     """
     counts = plasma_sample_panels.load_search_yield(data_root)
-    origin_strata = plasma_origin_donut.load_partial_origin_strata(partial_origin_dir)
+    origin_strata = plasma_origin_donut.load_partial_origin_strata(analysis_dir / PARTIAL_ORIGIN_DIR.name)
     private_pairs = ig_panels.load_private_pair_counts(data_root)
     coverage = plasma_bcr_panels._load_imgt_coverage(results_dir, ig_fasta_dir)
-    mirrors = vc_junction_mirror_panel.load_junction_mirrors(mirror_dir)
+    mirrors = vc_junction_mirror_panel.load_junction_mirrors(analysis_dir / VC_JUNCTION_MIRROR_DIR.name)
 
     cells = {
         "plasma_search_yield": Cell(
@@ -248,46 +236,46 @@ def blocks_for(
             # This height is the complete left stack. The panel receives the remainder after the
             # measured standalone legend, matching the 0.4-high centre and right columns exactly.
             "0.4",
-            _no_trailing(lambda ax: plasma_sample_panels.draw_search_yield(ax, counts)),
+            lambda ax: plasma_sample_panels.draw_search_yield(ax, counts),
             legend_below=True,
         ),
         "plasma_search_yield_legend": Cell(
             "plasma_search_yield_legend",
             "0.15",
             "0.125",
-            _no_trailing(plasma_sample_panels.draw_search_yield_legend),
+            plasma_sample_panels.draw_search_yield_legend,
             pin=False,
         ),
         "plasma_partial_origins_pie": Cell(
             "plasma_partial_origins_pie",
             "0.38",
             "0.4",
-            _no_trailing(lambda ax: plasma_origin_donut.draw_partial_origin_donut(ax, origin_strata)),
+            lambda ax: plasma_origin_donut.draw_partial_origin_donut(ax, origin_strata),
             pin=False,
         ),
         "plasma_private_pair_counts": Cell(
             "plasma_private_pair_counts",
             "0.25",
             "0.2",
-            _no_trailing(lambda ax: ig_panels.draw_private_pair_counts(ax, private_pairs)),
+            lambda ax: ig_panels.draw_private_pair_counts(ax, private_pairs),
         ),
         "plasma_private_pair_fractions": Cell(
             "plasma_private_pair_fractions",
             "0.25",
             "0.2",
-            _no_trailing(lambda ax: ig_panels.draw_private_pair_fractions(ax, private_pairs)),
+            lambda ax: ig_panels.draw_private_pair_fractions(ax, private_pairs),
         ),
         "plasma_bcr_imgt_coverage": Cell(
             "plasma_bcr_imgt_coverage",
             "0.5",
             "0.25",
-            _no_trailing(lambda ax: plasma_bcr_panels.draw_imgt_coverage(ax, coverage)),
+            lambda ax: plasma_bcr_panels.draw_imgt_coverage(ax, coverage),
         ),
         "plasma_vc_junction_mirrors": Cell(
             "plasma_vc_junction_mirrors",
             "0.5",
             "0.25",
-            _no_trailing(lambda ax: vc_junction_mirror_panel.draw_junction_mirror_panel(ax, mirrors)),
+            lambda ax: vc_junction_mirror_panel.draw_junction_mirror_panel(ax, mirrors),
             pin=False,
         ),
     }
@@ -349,13 +337,7 @@ def render(
 ) -> None:
     """Draw one generation-consistent figure as a vector page and write it as PDF and PNG."""
     assert_matching_generations(data_root, results_dir)
-    blocks = blocks_for(
-        data_root,
-        results_dir,
-        ig_fasta_dir,
-        analysis_dir / PARTIAL_ORIGIN_DIR.name,
-        analysis_dir / VC_JUNCTION_MIRROR_DIR.name,
-    )
+    blocks = blocks_for(data_root, results_dir, ig_fasta_dir, analysis_dir)
     page_w_pt = millimetres_to_points(PANEL_SIZES_MM["double"])
     ceiling_pt = millimetres_to_points(plot_settings.max_figure_height_mm)
 

@@ -9,6 +9,7 @@ from loguru import logger
 
 app = typer.Typer(add_completion=False)
 COMMAND_COUNT_MAX = 32
+COMMAND_TIMEOUT_SECONDS = 600
 
 
 def _python_module(module: str, *arguments: str | Path) -> tuple[str, ...]:
@@ -130,7 +131,7 @@ def render(
         for index, command in enumerate(commands, start=1):
             logger.info("figure command {}/{}: {}", index, len(commands), " ".join(command))
             # The command list contains fixed internal Python modules and never invokes a shell.
-            subprocess.run(command, check=True)  # noqa: S603
+            subprocess.run(command, check=True, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603
         temporary.replace(output_root)
     except BaseException:
         shutil.rmtree(temporary)
