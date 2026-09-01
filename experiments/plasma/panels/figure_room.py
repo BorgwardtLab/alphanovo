@@ -60,14 +60,11 @@ DEFAULT_COLLAGE_STEMS = (
 
 
 def panel_category(path: Path) -> str:
+    """Return the report-gallery category for one curated panel."""
     stem = path.stem
     if stem == "fig4":
         return "Main figure"
-    if "johannes_rederived" in path.parts or stem.startswith("rederived_"):
-        return "Cohort recomputations"
-    if stem.startswith("outer_ring_"):
-        return "Outer-ring attribution"
-    if "vc_junction" in stem or "vc_junction_mirrors" in path.parts:
+    if "vc_junction" in stem:
         return "Variable-to-constant junctions"
     if stem.startswith(("plasma_bcr_", "plasma_private_ig", "plasma_private_pair")) or stem in {
         "ig_donor_spread",
@@ -93,6 +90,11 @@ def _file_sha256(path: Path) -> str:
     """Return one file's SHA-256 without allocating its complete contents."""
     with path.open("rb") as stream:
         return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _script_json(value: object) -> str:
+    """Serialize JSON without allowing data to terminate its script element."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False).replace("</", "<\\/")
 
 
 def panel_assets(panel_dir: Path, science_path: Path, report_dir: Path) -> list[dict[str, object]]:
@@ -145,9 +147,13 @@ def panel_assets(panel_dir: Path, science_path: Path, report_dir: Path) -> list[
 
 
 def panel_gallery(assets: list[dict[str, object]]) -> str:
+    """Render categorized HTML gallery sections for the curated panel assets."""
     groups: dict[str, list[dict[str, object]]] = {category: [] for category in CATEGORY_ORDER}
     for asset in assets:
         groups.setdefault(asset["category"], []).append(asset)
+    unknown = set(groups) - set(CATEGORY_ORDER)
+    if unknown:
+        raise ValueError(f"panel categories outside CATEGORY_ORDER: {sorted(unknown)}")
     sections = []
     for category in CATEGORY_ORDER:
         category_assets = groups.get(category, [])
@@ -185,21 +191,44 @@ def panel_gallery(assets: list[dict[str, object]]) -> str:
     return "".join(sections)
 
 
-def build_html(panel_dir: Path, science_path: Path, output: Path) -> str:
+def _artifact_links(panel_dir: Path, bundle_root: Path, report_dir: Path) -> str:
+    """Render data links relative to the report for both bundle and rebuilt layouts."""
+
+    def href(path: Path) -> str:
+        return escape(os.path.relpath(path, report_dir))
+
+    return (
+        '<section id="files"><h2>Data behind this document</h2><div class="artifact-list">'
+        f'<div class="artifact"><h3>Current panels</h3><a href="{href(panel_dir)}">PNG, PDF and SVG files</a></div>'
+        '<div class="artifact"><h3>Partial-origin mapping</h3>'
+        f'<a href="{href(bundle_root / "results/partial_origins_resolved9/partial_origin_assignments.tsv")}">assignments TSV</a> · '
+        f'<a href="{href(bundle_root / "results/partial_origins_resolved9/partial_origin_summary.json")}">summary JSON</a></div>'
+        '<div class="artifact"><h3>Current BCR mappings</h3>'
+        f'<a href="{href(bundle_root / "results/bcr/04_match_repertoires/peptide_matches.tsv")}">repertoire matches</a> · '
+        f'<a href="{href(bundle_root / "results/bcr/05_place_regions/peptide_regions.tsv")}">IMGT/CDR placements</a></div>'
+        '<div class="artifact"><h3>Bundle provenance</h3>'
+        f'<a href="{href(bundle_root / "provenance/bundle_summary.json")}">generation summary</a> · '
+        f'<a href="{href(bundle_root / "provenance/bundle_manifest.tsv")}">file manifest</a></div></div></section>'
+    )
+
+
+def build_html(panel_dir: Path, science_path: Path, output: Path, bundle_root: Path) -> str:
     """Return the complete interactive figure-room document."""
     assets = panel_assets(panel_dir, science_path, output.parent)
     replacements = {
         "__PANEL_GALLERY__": panel_gallery(assets),
         "__PANEL_COUNT__": str(len(assets)),
-        "__PANEL_DATA__": json.dumps(assets, separators=(",", ":"), ensure_ascii=False),
+        "__PANEL_DATA__": _script_json(assets),
         "__PANEL_CATEGORIES__": "".join(f"<option>{escape(category)}</option>" for category in CATEGORY_ORDER),
-        "__DEFAULT_COLLAGE__": json.dumps(DEFAULT_COLLAGE_STEMS, separators=(",", ":")),
+        "__DEFAULT_COLLAGE__": _script_json(DEFAULT_COLLAGE_STEMS),
+        "__ARTIFACT_LINKS__": _artifact_links(panel_dir, bundle_root, output.parent),
     }
+    missing_tokens = [token for token in replacements if token not in TEMPLATE]
+    if missing_tokens:
+        raise RuntimeError(f"template lacks substitution tokens: {missing_tokens}")
     html = TEMPLATE
     for token, value in replacements.items():
         html = html.replace(token, value)
-    if "__PANEL_" in html or "__DEFAULT_COLLAGE__" in html:
-        raise RuntimeError("HTML template has unresolved substitutions")
     return html
 
 
@@ -246,7 +275,7 @@ TEMPLATE = r"""<!doctype html>
 
 <section id="panels"><h2>Candidate plots</h2><p>Current, nonredundant plots only. Each note states the scientific question, interpretation, and analysis-specific limit.</p><div class="notice"><strong>Current boundary:</strong> The downstream 32,270-peptide template-attribution exploration used the superseded wildcard-bag mapping and is excluded here. The partial outer ring is the current outer-ring result.</div><div class="panel-toolbar"><input id="panel-search" placeholder="Filter question, result, title, or filename"><select id="panel-category"><option value="">All categories</option>__PANEL_CATEGORIES__</select><button id="panel-reset" type="button">Reset</button></div><p class="state" id="panel-state">__PANEL_COUNT__ candidate plots</p>__PANEL_GALLERY__</section>
 
-<section id="files"><h2>Data behind this document</h2><div class="artifact-list"><div class="artifact"><h3>Current panels</h3><a href="../panels_current/">PNG, PDF and SVG files</a></div><div class="artifact"><h3>Partial-origin mapping</h3><a href="../partial_origins_resolved9/partial_origin_assignments.tsv">assignments TSV</a> · <a href="../partial_origins_resolved9/partial_origin_summary.json">summary JSON</a></div><div class="artifact"><h3>Current BCR mappings</h3><a href="../bcr/04_match_repertoires/peptide_matches.tsv">repertoire matches</a> · <a href="../bcr/05_place_regions/peptide_regions.tsv">IMGT/CDR placements</a></div><div class="artifact"><h3>Bundle provenance</h3><a href="../../provenance/bundle_summary.json">generation summary</a> · <a href="../../provenance/bundle_manifest.tsv">file manifest</a></div></div></section>
+__ARTIFACT_LINKS__
 </main>
 <dialog id="lightbox"><button class="close" onclick="this.parentElement.close()">Close</button><img alt="Expanded visualization"></dialog>
 <script id="panel-data" type="application/json">__PANEL_DATA__</script>
@@ -396,17 +425,31 @@ renderCollage();
 </body></html>"""
 
 
+def _write_html_atomic(output: Path, html: str) -> None:
+    """Publish complete HTML or leave the prior report untouched."""
+    temporary = output.with_name(f".{output.name}.tmp")
+    if temporary.exists():
+        raise FileExistsError(f"stale figure-room staging file: {temporary}")
+    try:
+        temporary.write_text(html, encoding="utf-8")
+        temporary.replace(output)
+    except BaseException:
+        temporary.unlink(missing_ok=True)
+        raise
+
+
 @app.command()
 def render(
     panel_dir: Path = typer.Option(..., "--panel-dir", help="Generation-bound panel PNG/PDF directory."),
     science_path: Path = typer.Option(..., "--science-path", help="Per-panel science explanation JSON."),
+    bundle_root: Path = typer.Option(..., "--bundle-root", help="Generation-bound source-data bundle."),
     output: Path = typer.Option(..., "--output", help="HTML destination."),
 ) -> None:
     """Build the current interactive plasma figure room."""
     if output.suffix.lower() != ".html":
         raise ValueError(f"figure-room output must be HTML: {output}")
     output.parent.mkdir(parents=True, exist_ok=True)
-    output.write_text(build_html(panel_dir, science_path, output), encoding="utf-8")
+    _write_html_atomic(output, build_html(panel_dir, science_path, output, bundle_root))
     typer.echo(f"{output} ({output.stat().st_size / 1024:.1f} KiB)")
 
 

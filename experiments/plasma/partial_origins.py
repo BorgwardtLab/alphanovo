@@ -87,7 +87,11 @@ def anchor_bag_presence(pattern_peptides: Mapping[str, set[str]], fasta_paths: S
         _, found, _ = anchor_bag_search(
             remaining,
             fasta,
-            options=AnchorBagSearchOptions(find_any=True),
+            options=AnchorBagSearchOptions(
+                expand_mass_equivalents=False,
+                find_any=True,
+                wildcard_bags=False,
+            ),
         )
         for pattern in found:
             matched.update(pattern_peptides[pattern])

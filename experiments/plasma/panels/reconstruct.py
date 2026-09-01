@@ -1,4 +1,3 @@
-import os
 import shutil
 import subprocess
 import sys
@@ -102,6 +101,8 @@ def reconstruction_commands(bundle_root: Path, output_root: Path) -> tuple[tuple
             panels,
             "--science-path",
             science,
+            "--bundle-root",
+            bundle_root,
             "--output",
             report,
         ),
@@ -115,26 +116,35 @@ def reconstruction_commands(bundle_root: Path, output_root: Path) -> tuple[tuple
 def render(
     bundle_root: Path = typer.Option(..., "--bundle-root", help="Generation-bound figure data bundle."),
     output_root: Path = typer.Option(..., "--output-root", help="New output directory."),
+    command_timeout_seconds: int = typer.Option(
+        COMMAND_TIMEOUT_SECONDS,
+        "--command-timeout-seconds",
+        min=1,
+        help="Maximum time for each bounded panel command.",
+    ),
 ) -> None:
     """Rebuild all current plasma panels, Figure 4, and the interactive figure room."""
     if not bundle_root.is_dir():
         raise FileNotFoundError(f"figure bundle not found: {bundle_root}")
     if output_root.exists():
         raise FileExistsError(f"refusing to overwrite reconstruction output: {output_root}")
-    temporary = output_root.with_name(f".{output_root.name}.{os.getpid()}.tmp")
+    temporary = output_root.with_name(f".{output_root.name}.tmp")
     if temporary.exists():
         raise FileExistsError(f"stale reconstruction staging directory: {temporary}")
     temporary.parent.mkdir(parents=True, exist_ok=True)
     temporary.mkdir()
-    commands = reconstruction_commands(bundle_root, temporary)
     try:
+        commands = reconstruction_commands(bundle_root, temporary)
         for index, command in enumerate(commands, start=1):
             logger.info("figure command {}/{}: {}", index, len(commands), " ".join(command))
             # The command list contains fixed internal Python modules and never invokes a shell.
-            subprocess.run(command, check=True, timeout=COMMAND_TIMEOUT_SECONDS)  # noqa: S603
+            subprocess.run(command, check=True, timeout=command_timeout_seconds)  # noqa: S603
         temporary.replace(output_root)
     except BaseException:
-        shutil.rmtree(temporary)
+        try:
+            shutil.rmtree(temporary)
+        except OSError:
+            logger.exception("failed to remove reconstruction staging directory {}", temporary)
         raise
     typer.echo(f"Panels: {output_root / 'panels_current'}")
     typer.echo(f"Figure room: {output_root / 'plasma_figure_room.html'}")

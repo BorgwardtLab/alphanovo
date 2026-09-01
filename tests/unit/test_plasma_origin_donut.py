@@ -107,3 +107,21 @@ def test_partial_origin_donut_omits_absent_outer_segments() -> None:
         assert len(axis.patches) == 6
     finally:
         plt.close(figure)
+
+
+def test_partial_origin_donut_rejects_negative_outer_segment() -> None:
+    figure, axis = plt.subplots()
+    try:
+        with pytest.raises(ValueError, match="nonnegative"):
+            plasma_origin_donut.draw_reassigned_origin_donut(
+                axis,
+                [("Unassigned", 2, "#BBBBBB")],
+                [
+                    ("Invalid", -1, "#8899AA", True),
+                    ("Assigned", 1, "#44AA99", True),
+                    ("Unassigned", 2, "#BBBBBB", False),
+                ],
+                "Outer ring",
+            )
+    finally:
+        plt.close(figure)
