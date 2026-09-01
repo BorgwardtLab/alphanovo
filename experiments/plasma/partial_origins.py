@@ -1,9 +1,9 @@
 """Reassign unresolved plasma peptides from the positions AlphaNovo resolved.
 
-The strict origin analysis respects anchor-bag composition. This analysis asks a separate,
-weaker question for panel B: after excluding every peptide with fewer than nine resolved
-positions, does one CDS or pooled immunoglobulin FASTA spell every resolved residue at its
-original offset? Bag spans are preserved, but their contents are wildcards.
+The strict origin analysis respects anchor-bag composition. This panel applies the same
+composition-preserving anchor-bag relation used by the metaproteomics mapping after excluding
+every peptide with fewer than nine resolved positions. Anchors retain their original offsets and
+each bag must match the same unordered amino-acid composition within one FASTA record.
 """
 
 import json
@@ -55,8 +55,8 @@ def query_patterns(queries: QuerySet) -> tuple[dict[str, str], dict[str, set[str
     return peptide_patterns, dict(pattern_peptides)
 
 
-def wildcard_presence(pattern_peptides: Mapping[str, set[str]], fasta_paths: Sequence[Path]) -> set[str]:
-    """Return peptides whose resolved positions map to any supplied FASTA record.
+def anchor_bag_presence(pattern_peptides: Mapping[str, set[str]], fasta_paths: Sequence[Path]) -> set[str]:
+    """Return peptides whose complete anchor-bag pattern maps to any supplied FASTA record.
 
     Parameters
     ----------
@@ -87,7 +87,7 @@ def wildcard_presence(pattern_peptides: Mapping[str, set[str]], fasta_paths: Seq
         _, found, _ = anchor_bag_search(
             remaining,
             fasta,
-            options=AnchorBagSearchOptions(find_any=True, wildcard_bags=True),
+            options=AnchorBagSearchOptions(find_any=True),
         )
         for pattern in found:
             matched.update(pattern_peptides[pattern])
@@ -122,14 +122,14 @@ def assign_relaxed_origins(
     cds_matches: set[str],
     ig_matches: set[str],
 ) -> pd.DataFrame:
-    """Add wildcard evidence and CDS-first relaxed assignments to strict origins.
+    """Add anchor-bag evidence and CDS-first relaxed assignments to strict origins.
 
     Parameters
     ----------
     origins : pandas.DataFrame
         One strict origin row per analysed peptide.
     peptide_patterns : Mapping[str, str]
-        Peptide to the pattern used for wildcard mapping.
+        Peptide to the composition-preserving anchor-bag pattern used for mapping.
     cds_matches, ig_matches : set[str]
         Peptides matched against each pooled source class.
 
@@ -155,16 +155,18 @@ def assign_relaxed_origins(
         anchored_positions(peptide, pattern if "[" in pattern else None)
         for peptide, pattern in zip(assigned["peptide"], assigned["sequence_with_bags"], strict=True)
     ]
-    assigned["wildcard_cds"] = assigned["peptide"].isin(cds_matches)
-    assigned["wildcard_ig"] = assigned["peptide"].isin(ig_matches)
+    assigned["anchor_bag_cds"] = assigned["peptide"].isin(cds_matches)
+    assigned["anchor_bag_ig"] = assigned["peptide"].isin(ig_matches)
     strict_unassigned = assigned["strict_origin"] == "unassigned"
+    cds_evidence = strict_unassigned & assigned["anchor_bag_cds"]
+    ig_evidence = strict_unassigned & assigned["anchor_bag_ig"]
     assigned["mapping"] = "strict"
-    assigned.loc[strict_unassigned & assigned["wildcard_cds"], "mapping"] = "partial"
-    assigned.loc[strict_unassigned & ~assigned["wildcard_cds"] & assigned["wildcard_ig"], "mapping"] = "partial"
-    assigned.loc[strict_unassigned & ~assigned["wildcard_cds"] & ~assigned["wildcard_ig"], "mapping"] = "unassigned"
+    assigned.loc[cds_evidence, "mapping"] = "partial"
+    assigned.loc[~cds_evidence & ig_evidence, "mapping"] = "partial"
+    assigned.loc[strict_unassigned & ~cds_evidence & ~ig_evidence, "mapping"] = "unassigned"
     assigned["relaxed_origin"] = assigned["strict_origin"].replace({"CDS_variant": "CDS"})
-    assigned.loc[strict_unassigned & assigned["wildcard_cds"], "relaxed_origin"] = "CDS"
-    assigned.loc[strict_unassigned & ~assigned["wildcard_cds"] & assigned["wildcard_ig"], "relaxed_origin"] = "IG"
+    assigned.loc[cds_evidence, "relaxed_origin"] = "CDS"
+    assigned.loc[~cds_evidence & ig_evidence, "relaxed_origin"] = "IG"
     return assigned
 
 
@@ -175,15 +177,15 @@ def mapping_summary(
 ) -> dict[str, object]:
     """Summarize strict and relaxed origin counts with overlap evidence."""
     unassigned = assignments[assignments["strict_origin"] == "unassigned"]
-    cds = unassigned["wildcard_cds"]
-    ig = unassigned["wildcard_ig"]
+    cds = unassigned["anchor_bag_cds"]
+    ig = unassigned["anchor_bag_ig"]
     counts = assignments["relaxed_origin"].value_counts()
     partial_counts = unassigned["relaxed_origin"].value_counts()
     if set(counts.index) - set(RELAXED_ORIGINS):
         raise ValueError("relaxed assignments contain an unknown origin")
     return {
         "minimum_resolved_residues": MIN_RESOLVED_RESIDUES,
-        "relation": "all resolved residues at original offsets; bag spans are wildcards",
+        "relation": "anchor-bag composition at fixed offsets",
         "priority": ["CDS", "IG", "unassigned"],
         "inputs": dict(inputs),
         "analysed_peptides": len(assignments),
@@ -211,7 +213,7 @@ def run_cmd(  # noqa: PLR0913
     out_dir: Path = typer.Option(..., help="New output directory."),
     min_score: float = typer.Option(MIN_SCORE, help="Prediction score floor used by the FASTA extension."),
 ) -> None:
-    """Map strict unassigned peptides under the wildcard-bag relation."""
+    """Map strict-unassigned peptides with the composition-preserving anchor-bag relation."""
     if out_dir.exists():
         raise FileExistsError(f"output directory already exists: {out_dir}")
     strict = pd.read_csv(origins, sep="\t", usecols=["peptide", "origin", "sharing"])
@@ -233,8 +235,8 @@ def run_cmd(  # noqa: PLR0913
 
     cds_fastas = load_cds_fastas(reference_fasta, cohort_variant_dir)
     ig_fastas = load_ig_fastas(ig_manifest)
-    cds_matches = wildcard_presence(partial_patterns, cds_fastas)
-    ig_matches = wildcard_presence(partial_patterns, ig_fastas)
+    cds_matches = anchor_bag_presence(partial_patterns, cds_fastas)
+    ig_matches = anchor_bag_presence(partial_patterns, ig_fastas)
     assignments = assign_relaxed_origins(strict, peptide_patterns, cds_matches, ig_matches)
     inputs = {
         "origins": str(origins),
