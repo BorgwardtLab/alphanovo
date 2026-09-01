@@ -7,6 +7,7 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
+from alphanovo.utils.peptide_mapping import PeptideMatchResult, ReferenceAccessMode
 from experiments.metaproteomics_explorations import anchor_bag_map, cli
 
 
@@ -152,6 +153,44 @@ def _write_all_mass_arms(root: Path, targets: dict[str, list[str]], decoys: dict
     for source in cli.TARGET_SOURCES:
         _write_mass_sweep(root, source, "target", targets.get(source, []))
         _write_mass_sweep(root, source, "decoy", decoys.get(source, []))
+
+
+def test_mass_sweep_uses_generic_in_memory_mapper(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fasta_path = tmp_path / "microbial.faa"
+    fasta_path.write_text(">P1\nMASSPEPK\n")
+    predictions = pd.DataFrame({"peptide": ["PEPTIDEK"], "modified": [pd.NA]})
+    calls: list[tuple[ReferenceAccessMode, list[str]]] = []
+
+    monkeypatch.setattr(cli, "read_prediction_dir", lambda *_args, **_kwargs: predictions)
+    monkeypatch.setattr(cli, "_mass_source_fastas", lambda *_args: [fasta_path])
+    monkeypatch.setattr(cli, "_mass_input_provenance", lambda *_args: {"inputs": "stable"})
+    monkeypatch.setattr(cli, "parse_fasta", lambda _path: {"P1": "MASSPEPK"})
+
+    def match(queries, *, mode, fasta, **_kwargs):
+        query_list = list(queries)
+        calls.append((mode, [query.query_id for query in query_list]))
+        return {
+            query.query_id: PeptideMatchResult(
+                query_id=query.query_id,
+                mass_equivalent_protein_ids=frozenset({"P1"}),
+                matched_mass_equivalent_variants=frozenset({"MASSPEPK"}),
+            )
+            for query in query_list
+        }
+
+    monkeypatch.setattr(cli, "match_peptides", match)
+
+    cli.mass_sweep(
+        output_root=tmp_path,
+        predictions_dir=tmp_path / "predictions",
+        source="microbial",
+        arm="target",
+        chunk_peptides=1,
+    )
+
+    assert calls == [(ReferenceAccessMode.IN_MEMORY, ["PEPTIDEK"])]
+    output = cli._mass_sweep_dir(tmp_path, "microbial", "target") / "rescued_sample_0000.tsv"
+    assert pd.read_csv(output, sep="\t")["query_sequence"].tolist() == ["PEPTIDEK"]
 
 
 @pytest.mark.parametrize("missing_arm", ["target", "decoy"])

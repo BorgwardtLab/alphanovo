@@ -45,10 +45,10 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.cli.extend_fasta import find_mass_equivalent_matches
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
 from alphanovo.utils.fasta_mapping import iter_fasta, parse_fasta
 from alphanovo.utils.figures.figure import create_figure, save_figure
+from alphanovo.utils.peptide_mapping import PeptideQuery, ReferenceAccessMode, match_peptides
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.predictions import PredictionFilter, read_prediction_dir
 from experiments.metaproteomics_explorations.manuscript import CLASS_COLORS, MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
@@ -643,9 +643,17 @@ def mass_sweep(  # noqa: PLR0913
 
     matched: set[str] = set()
     for start in range(0, len(peptides), chunk_peptides):
-        chunk = set(peptides[start : start + chunk_peptides])
-        modified_chunk = {peptide: peptide_to_modified[peptide] for peptide in chunk if peptide in peptide_to_modified}
-        matched |= find_mass_equivalent_matches(chunk, fasta, peptide_to_modified=modified_chunk)
+        chunk = peptides[start : start + chunk_peptides]
+        queries = [
+            PeptideQuery(
+                query_id=peptide,
+                sequence=peptide,
+                modified_spellings=tuple(sorted(peptide_to_modified.get(peptide, ()))),
+            )
+            for peptide in chunk
+        ]
+        evidence = match_peptides(queries, mode=ReferenceAccessMode.IN_MEMORY, fasta=fasta)
+        matched.update(query_id for query_id, result in evidence.items() if result.mass_equivalent_protein_ids)
         logger.info(f"chunk {start // chunk_peptides + 1}: {len(matched):,} matched so far")
 
     if _mass_input_provenance(output_root, predictions_dir, source, arm, filters) != inputs:
