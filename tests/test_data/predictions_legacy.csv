@@ -1,5 +1,0 @@
-truth,prec_charge,prec_mz,peptide_prediction,score,spec_idx,predicted_mz,peptide_prediction_detokenized,peptide_prediction_detokenized_unmodified
-"[2, 12, 4]",2,500.1,"[2, 12, 4]",0.97,0,500.1,PEPTIDEK,PEPTIDEK
-"[2, 25, 4]",2,610.3,"[2, 25, 4]",0.93,1,610.3,ACDEFGHIK,ACDEFGHIK
-"[2, 17, 4]",3,402.7,"[2, 17, 4]",0.88,2,402.7,SHORT,SHORT
-"[2, 19, 4]",2,733.4,"[2, 19, 4]",0.99,3,733.4,M[Oxidation@M]NPACDILTTT,MNPACDILTTT

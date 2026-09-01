@@ -16,6 +16,7 @@ from alphanovo.utils.anchor_bag_matcher import (
     _select_seed_anchors_spaced,
     anchor_bag_search,
     build_flat_proteome,
+    count_resolved_positions,
     expand_pattern_variants,
     find_anchor_positions,
     match_pattern,
@@ -111,6 +112,17 @@ class TestParsePattern:
 
         result = parse_pattern("A[]B")
         assert result == ["A", Counter(), "B"]
+
+
+class TestCountResolvedPositions:
+    def test_excludes_bag_contents(self) -> None:
+        assert count_resolved_positions("VHST[AT]TQK") == 7
+
+    def test_counts_fully_resolved_pattern(self) -> None:
+        assert count_resolved_positions("ACDEFGHIK") == 9
+
+    def test_counts_only_uppercase_residue_letters(self) -> None:
+        assert count_resolved_positions("<unk>GHEALPNR") == 8
 
 
 class TestFlatProteome:

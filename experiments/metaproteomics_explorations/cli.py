@@ -46,11 +46,11 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
+from alphanovo.utils.data import PredictionFilter, read_prediction_dir
 from alphanovo.utils.fasta_mapping import iter_fasta, parse_fasta
 from alphanovo.utils.figures.figure import create_figure, save_figure
 from alphanovo.utils.peptide_mapping import PeptideQuery, ReferenceAccessMode, match_peptides
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from alphanovo.utils.predictions import PredictionFilter, read_prediction_dir
 from experiments.metaproteomics_explorations.manuscript import CLASS_COLORS, MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
 
 DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations")
@@ -323,10 +323,9 @@ def load_predictions(
 ) -> pd.DataFrame:
     """Load, filter, and concatenate alphanovo prediction CSVs.
 
-    Thin wrapper over :func:`alphanovo.utils.predictions.read_prediction_dir`, which is the
-    one place beam selection, the score cut and I/L normalization are decided. Anchor bags
-    are required: this table feeds the bag rescue, so a prediction generation without them
-    fails here by name rather than producing a table whose rescue silently finds nothing.
+    Thin wrapper over :func:`alphanovo.utils.data.read_prediction_dir`, the shared location for beam selection,
+    the score cut, and I/L normalization. Anchor bags are required: a prediction file without them fails here
+    by name rather than producing a table whose rescue silently finds nothing.
 
     Parameters
     ----------
@@ -350,7 +349,6 @@ def load_predictions(
     frame = read_prediction_dir(
         predictions_dir,
         PredictionFilter(min_score=min_score, min_length=min_length, min_resolved=min_resolved, require_bags=True),
-        extra_columns=("spec_idx",),
     )
     frame = frame.rename(columns={"peptide_norm": "norm"}).dropna(subset=["pattern"])
     return frame[["sample", "spec_idx", "score", "peptide", "pattern", "norm"]]
@@ -629,10 +627,8 @@ def mass_sweep(  # noqa: PLR0913
         ),
     )
     peptides = sorted(set(frame["peptide"].astype(str)))
-    peptide_to_modified: dict[str, set[str]] = {}
-    if "modified" in frame.columns:
-        modified = frame.dropna(subset=["modified"])
-        peptide_to_modified = modified.groupby("peptide")["modified"].agg(set).to_dict()
+    modified = frame.dropna(subset=["modified"])
+    peptide_to_modified = modified.groupby("peptide")["modified"].agg(set).to_dict()
     del frame
 
     fasta: dict[str, str] = {}

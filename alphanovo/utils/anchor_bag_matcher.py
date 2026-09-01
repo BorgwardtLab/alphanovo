@@ -17,6 +17,7 @@ Example
 ['PEPTIDE']
 """
 
+import re
 from collections import Counter
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
@@ -44,6 +45,8 @@ MIN_SPACED_ANCHOR_LENGTH = 3
 
 SEPARATOR = "|"
 VERIFY_CHUNK_SIZE = 1 << 16
+BAG_TOKEN = r"\[[^\]]*\]"  # noqa: S105 -- a regex for bag brackets, not a credential
+RESOLVED_RESIDUE = r"[A-Z]"
 
 
 type ExpansionType = Literal["original", "bag_collapsed", "anchor_expanded"]
@@ -145,6 +148,22 @@ def parse_pattern(
 
     _flush_anchor(current_anchor, elements, normalizer)
     return elements
+
+
+def count_resolved_positions(pattern: str) -> int:
+    """Count residue positions outside anchor bags.
+
+    Parameters
+    ----------
+    pattern : str
+        Anchor-bag pattern such as ``VHST[AT]TQK``.
+
+    Returns
+    -------
+    int
+        Number of residue letters outside brackets.
+    """
+    return len(re.findall(RESOLVED_RESIDUE, re.sub(BAG_TOKEN, "", pattern)))
 
 
 def _merge_adjacent_anchors(elements: list) -> list:

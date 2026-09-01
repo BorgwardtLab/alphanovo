@@ -15,8 +15,11 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.anchor_bag_matcher import anchor_bag_search_streaming, is_searchable_pattern
-from alphanovo.utils.predictions import count_resolved_positions
+from alphanovo.utils.anchor_bag_matcher import (
+    anchor_bag_search_streaming,
+    count_resolved_positions,
+    is_searchable_pattern,
+)
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
     DEFAULT_PREDICTIONS_DIR,

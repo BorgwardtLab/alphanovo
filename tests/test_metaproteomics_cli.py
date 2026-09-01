@@ -58,6 +58,27 @@ def test_source_attribution_partitions_multi_source_rows_as_shared() -> None:
     ]
 
 
+def test_load_predictions_reads_current_schema_and_projects_contract(tmp_path: Path) -> None:
+    predictions_dir = tmp_path / "predictions"
+    predictions_dir.mkdir()
+    pd.DataFrame(
+        {
+            "spec_idx": [1, 1, 2],
+            "beam_rank": [0, 1, 0],
+            "score": [0.99, 0.80, 0.95],
+            "peptide_prediction_detokenized_unmodified": ["PEPTLDEK", "LOWBEAMK", "ACDEFGHIK"],
+            "peptide_prediction_detokenized": ["PEPTLDEK", "LOWBEAMK", "ACDEFGHIK"],
+            "sequence_with_bags": ["PEPTLDEK", "LOWBEAMK", "ACDEFGHIK"],
+        }
+    ).to_csv(predictions_dir / "run_a_predictions.csv", index=False)
+
+    frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
+
+    assert frame.columns.tolist() == ["sample", "spec_idx", "score", "peptide", "pattern", "norm"]
+    assert frame["spec_idx"].tolist() == [1, 2]
+    assert frame["norm"].tolist() == ["PEPTIDEK", "ACDEFGHIK"]
+
+
 def _digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
