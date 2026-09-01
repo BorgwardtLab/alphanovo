@@ -11,15 +11,19 @@ Only peptides with at least nine resolved residues enter the analysis.
 | Artifact stem | Panel |
 |---|---|
 | `plasma_search_yield` | Search yield |
-| `plasma_grouped_origins_pie` | Peptide origins |
-| `ig_donor_spread` | Donors per immunoglobulin peptide |
-| `plasma_ig_by_donor` | Immunoglobulin peptides per donor |
-| `plasma_bcr_imgt_coverage` | Antibody-domain coverage |
+| `plasma_partial_origins_pie` | Strict origins and resolved-position partial outer ring |
+| `plasma_private_pair_counts` | Private peptide-repertoire pair counts |
+| `plasma_private_pair_fractions` | Owner detection of private pairs |
+| `plasma_bcr_imgt_coverage` | Antibody V-domain coverage |
+| `plasma_vc_junction_mirrors` | Variable-to-constant junction spectra |
 
 ## Regenerate
 
+Current figure inputs and outputs are generation-bound outside the worktree:
+
 ```bash
-uv run --frozen python -m experiments.plasma.panels.figure4
+BUNDLE=/fs/pool/pool-mann-borgwardt/alphanovo/personal_proteome/plasma_jbd_epoch08_resolved9_1a263c84
+"$BUNDLE/reconstruct_figures.sh" /tmp/plasma-figure-rebuild
 ```
 
-Current artifacts are `runs/plasma/panels/fig4.pdf` and `runs/plasma/panels/fig4.png`.
+The worktree intentionally retains no `runs/` data.

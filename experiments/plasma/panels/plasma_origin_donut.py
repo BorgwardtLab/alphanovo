@@ -26,7 +26,13 @@ from matplotlib.patches import Wedge
 from matplotlib.transforms import ScaledTranslation
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.plasma.panels.figure import PANEL_TITLE_INSET_PT, PANEL_TITLE_PAD_PT, create_figure, pin_panel_axes
+from experiments.plasma.panels.figure import (
+    PANEL_TITLE_INSET_PT,
+    PANEL_TITLE_PAD_PT,
+    create_figure,
+    pin_panel_axes,
+    set_panel_title,
+)
 from experiments.plasma.panels.panel_output import save_panel
 from experiments.plasma.panels.panel_style import (
     CANONICAL_COLOR,
@@ -374,7 +380,7 @@ class OriginStrata:
 
 @dataclass(frozen=True)
 class PartialOriginStrata:
-    """Strict origins and the wildcard-bag subdivision of their unassigned segment."""
+    """Strict origins and the anchor-bag subdivision of their unassigned segment."""
 
     strict: list[tuple[str, int, str]]
     partial: list[tuple[str, int, str, bool]]
@@ -431,7 +437,7 @@ def load_origin_strata(data_root: Path, sequence_match_dir: Path) -> OriginStrat
 
 
 def load_partial_origin_strata(mapping_dir: Path) -> PartialOriginStrata:
-    """Load strict origins and wildcard-bag assignments for the provenance donut.
+    """Load strict origins and composition-preserving anchor-bag assignments for the provenance donut.
 
     Parameters
     ----------
@@ -475,7 +481,7 @@ def load_partial_origin_strata(mapping_dir: Path) -> PartialOriginStrata:
         partial=partial,
         bracket_label=(
             f"Outer ring: the {len(strict_unassigned):,} strict-unassigned peptides,\n"
-            "remapped from every resolved position; bag contents ignored"
+            "matched at fixed offsets; bag composition preserved"
         ),
     )
 
@@ -515,6 +521,9 @@ def draw_reassigned_origin_donut(
     child_total = sum(count for _, count, _, _ in reassigned)
     if parent != child_total:
         raise ValueError(f"the outer ring holds {child_total:,} peptides against a parent segment of {parent:,}")
+    if any(count < 0 for _, count, _, _ in reassigned):
+        raise ValueError("outer-ring segment counts must be nonnegative")
+    reassigned = [segment for segment in reassigned if segment[1] > 0]
 
     # Centre the parent segment on the x axis so count changes do not rotate the figure.
     parent_extent = 360.0 * parent / total
@@ -565,7 +574,7 @@ def draw_reassigned_origin_donut(
 
 
 def draw_partial_origin_donut(ax: Axes, strata: PartialOriginStrata) -> None:
-    """Draw strict provenance with wildcard-bag partial assignments outside it."""
+    """Draw strict provenance with composition-preserving partial assignments outside it."""
     draw_reassigned_origin_donut(ax, strata.strict, strata.partial, strata.bracket_label)
     ax.set_title("Peptide origins", loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=FONT_MEDIUM)
 
@@ -703,17 +712,18 @@ def render_origin_strata_pie(
 
 @app.command("partial-origins-pie")
 def render_partial_origins_pie(
-    mapping_dir: Path = typer.Option(PARTIAL_ORIGIN_DIR, help="Wildcard-bag partial-origin result directory."),
+    mapping_dir: Path = typer.Option(PARTIAL_ORIGIN_DIR, help="Anchor-bag partial-origin result directory."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
 ) -> None:
     """Render strict provenance with partial CDS and IG assignments."""
     strata = load_partial_origin_strata(mapping_dir)
     fig, axm = create_figure(figsize=("0.38", "0.4"), subplots_kwargs={"constrained_layout": False})
     ax = axm.next()
-    fig.subplots_adjust(left=0, right=1, top=1, bottom=0)
+    fig.subplots_adjust(left=0.02, right=0.98, top=0.88, bottom=0.02)
     draw_partial_origin_donut(ax, strata)
+    set_panel_title(fig, ax, "Peptide origins: partial outer ring", fontsize=FONT_MEDIUM)
     pin_panel_axes(fig, ax)
-    save_panel(fig, out_dir, "plasma_grouped_origins_pie")
+    save_panel(fig, out_dir, "plasma_partial_origins_pie")
 
 
 @app.command("grouped-origins-pie")

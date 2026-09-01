@@ -64,9 +64,9 @@ DATA_PROVENANCE: tuple[tuple[str, str], ...] = (
     (
         "Origin and IG panels",
         "dia_search/lab_cohort_jbd_epoch08_per_run/personal_origins_resolved9 supplies the strict "
-        "47,438-peptide population. runs/plasma/partial_origins_resolved9 remaps only its "
+        "47,438-peptide population. The generation-bound partial-origin table remaps only its "
         "strict-unassigned rows against canonical plus cohort-variant CDS and all 18 complete "
-        "repertoire FASTAs, preserving offsets and treating bag contents as wildcards.",
+        "repertoire FASTAs with the composition-preserving anchor-bag relation used in PR #290.",
     ),
     (
         "V-C mirror spectra",
@@ -147,31 +147,50 @@ PANELS: tuple[PanelNote, ...] = (
         ),
     ),
     PanelNote(
-        stem="plasma_grouped_origins_pie",
+        stem="plasma_partial_origins_pie",
         title="Peptide origins — strict assignments and resolved-position partial matches",
         encoding=(
             "Two rings over the 47,438 peptides that enter the resolved-nine analysis. The inner "
             "ring is the strict source assignment: coding sequence, pooled immunoglobulin "
             "repertoires, or unassigned. The outer ring subdivides only the strict-unassigned "
-            "wedge. A partial match preserves every residue offset and requires every resolved "
-            "position to agree within one FASTA record, while each bag span accepts any contents. "
-            "CDS takes precedence when the same resolved pattern reaches both source classes."
+            "wedge. A partial match uses the PR #290 anchor-bag relation: every anchor remains at "
+            "its original offset and each bag must preserve its unordered amino-acid composition "
+            "within one FASTA record. CDS takes precedence if both source classes match."
         ),
         numbers=(
             "Strict: CDS 5,848 (12.3%); IG 8,854 (18.7%); unassigned 32,736 (69.0%)",
-            "Partial evidence in the strict-unassigned block: CDS 185; IG 299; both 18",
-            "After CDS-first assignment: CDS 6,033 (12.7%); IG 9,135 (19.3%); unassigned 32,270 (68.0%)",
-            "The relaxed relation reassigns 466 peptides, 1.42% of the strict-unassigned block",
+            "Partial evidence in the strict-unassigned block: CDS 0; IG 236; both 0",
+            "After assignment: CDS 5,848 (12.3%); IG 9,090 (19.2%); unassigned 32,500 (68.5%)",
+            "The partial relation reassigns 236 peptides, 0.72% of the strict-unassigned block",
         ),
         support=(
-            "Ignoring only what the prediction left unresolved moves less than one percentage point "
-            "of the cohort out of the unassigned wedge. The strict provenance result is therefore "
-            "not hiding a large CDS or antibody population behind bag ordering."
+            "Preserving bag composition moves less than one percentage point of the cohort, and all "
+            "236 compatible patterns reach an antibody repertoire rather than CDS. The strict "
+            "provenance result is therefore not hiding a large source-compatible population."
         ),
         caveat=(
-            "The hatched outer wedges are sequence compatibility, not new identifications. The "
-            "relation ignores bag composition and has no source-specific null here; the 18 patterns "
-            "that match both CDS and IG are assigned to CDS by the stated precedence."
+            "The hatched outer wedge is sequence compatibility, not a new identification. It uses "
+            "the same composition-preserving relation and nine-residue floor as PR #290, but this "
+            "plasma panel has no source-specific shuffled-catalogue control."
+        ),
+    ),
+    PanelNote(
+        stem="plasma_grouped_origins_pie",
+        title="Supplement — strict origins grouped into coding, immunoglobulin, and unassigned",
+        encoding=(
+            "One ring over the 47,438 resolved-nine peptides before any resolved-position partial "
+            "matching. Coding sequence combines canonical and cohort-variant assignments; "
+            "immunoglobulin combines public and private repertoire assignments."
+        ),
+        numbers=(
+            "Coding sequence 5,848 (12.3%)",
+            "Immunoglobulin 8,854 (18.7%)",
+            "Strict-unassigned 32,736 (69.0%)",
+        ),
+        support=("This is the denominator-preserving strict baseline for the main panel's partial outer ring."),
+        caveat=(
+            "The grouped ring hides public/private repertoire sharing and the rare coding-variant "
+            "subclass; use the count panel when those distinctions matter."
         ),
     ),
     PanelNote(
@@ -333,8 +352,8 @@ PANELS: tuple[PanelNote, ...] = (
         ),
         caveat=(
             "'Private' means absent from the other 17 sequenced repertoires, not absent from the "
-            "population. The count is a property of this 18-donor panel. The 281 strict-unassigned "
-            "peptides assigned to IG by wildcard matching are excluded: that pooled relation asks "
+            "population. The count is a property of this 18-donor panel. The 236 strict-unassigned "
+            "peptides assigned to IG by anchor-bag matching are excluded: that pooled relation asks "
             "only whether any repertoire maps, so it does not preserve a donor-spread claim."
         ),
     ),
@@ -1357,7 +1376,12 @@ SUPPLEMENT_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ),
     (
         "Supplements: where the confirmed peptides came from",
-        ("plasma_origin_strata_pie", "plasma_dia_confirmed_origins", "plasma_alphanovo_origin_flow"),
+        (
+            "plasma_grouped_origins_pie",
+            "plasma_origin_strata_pie",
+            "plasma_dia_confirmed_origins",
+            "plasma_alphanovo_origin_flow",
+        ),
     ),
     (
         "Supplements: the pool the assignment could not place",

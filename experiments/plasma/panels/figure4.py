@@ -228,7 +228,7 @@ def blocks_for(
     ig_fasta_dir : pathlib.Path
         Full-depth AIRR metadata directory that panel reads with it.
     partial_origin_dir : pathlib.Path
-        Wildcard-bag mapping output behind the provenance donut.
+        Composition-preserving anchor-bag mapping behind the provenance donut.
 
     Returns
     -------
@@ -258,8 +258,8 @@ def blocks_for(
             _no_trailing(plasma_sample_panels.draw_search_yield_legend),
             pin=False,
         ),
-        "plasma_grouped_origins_pie": Cell(
-            "plasma_grouped_origins_pie",
+        "plasma_partial_origins_pie": Cell(
+            "plasma_partial_origins_pie",
             "0.38",
             "0.4",
             _no_trailing(lambda ax: plasma_origin_donut.draw_partial_origin_donut(ax, origin_strata)),

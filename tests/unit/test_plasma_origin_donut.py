@@ -78,3 +78,32 @@ def test_partial_origin_strata_subdivide_only_strict_unassigned(tmp_path: Path) 
 
     assert [count for _, count, _ in strata.strict] == [3, 1, 1]
     assert [count for _, count, _, _ in strata.partial] == [1, 1, 1]
+    out_dir = tmp_path / "panels"
+    plasma_origin_donut.render_partial_origins_pie(tmp_path, out_dir)
+    assert (out_dir / "plasma_partial_origins_pie.png").is_file()
+    assert (out_dir / "plasma_partial_origins_pie.pdf").is_file()
+    assert not (out_dir / "plasma_grouped_origins_pie.png").exists()
+
+
+def test_partial_origin_donut_omits_absent_outer_segments() -> None:
+    strata = plasma_origin_donut.PartialOriginStrata(
+        strict=[
+            ("Unassigned", 2, "#BBBBBB"),
+            ("IG strict", 1, "#44AA99"),
+            ("CDS strict", 1, "#8899AA"),
+        ],
+        partial=[
+            ("CDS partial", 0, "#8899AA", True),
+            ("IG partial", 1, "#44AA99", True),
+            ("Still unassigned", 1, "#BBBBBB", False),
+        ],
+        bracket_label="Outer ring",
+    )
+    figure, axis = plt.subplots()
+    try:
+        plasma_origin_donut.draw_partial_origin_donut(axis, strata)
+
+        assert all("CDS partial" not in text.get_text() for text in axis.texts)
+        assert len(axis.patches) == 6
+    finally:
+        plt.close(figure)

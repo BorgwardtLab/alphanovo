@@ -40,7 +40,7 @@ OUTPUT_STEM = FIGURE_STEM
 BLOCKS: tuple[tuple[tuple[str, ...], ...], ...] = (
     (
         ("plasma_search_yield", "plasma_search_yield_legend"),
-        ("plasma_grouped_origins_pie",),
+        ("plasma_partial_origins_pie",),
         ("plasma_private_pair_counts", "plasma_private_pair_fractions"),
     ),
     (
