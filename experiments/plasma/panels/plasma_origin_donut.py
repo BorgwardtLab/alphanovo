@@ -437,7 +437,7 @@ def load_origin_strata(data_root: Path, sequence_match_dir: Path) -> OriginStrat
 
 
 def load_partial_origin_strata(mapping_dir: Path) -> PartialOriginStrata:
-    """Load strict origins and composition-preserving anchor-bag assignments for the provenance donut.
+    """Load full expanded source assignments for the provenance donut.
 
     Parameters
     ----------
@@ -481,7 +481,7 @@ def load_partial_origin_strata(mapping_dir: Path) -> PartialOriginStrata:
         partial=partial,
         bracket_label=(
             f"Outer ring: the {len(strict_unassigned):,} strict-unassigned peptides,\n"
-            "matched at fixed offsets; bag composition preserved"
+            "exact + fixed-offset bags + full mass equivalents"
         ),
     )
 
@@ -574,7 +574,7 @@ def draw_reassigned_origin_donut(
 
 
 def draw_partial_origin_donut(ax: Axes, strata: PartialOriginStrata) -> None:
-    """Draw strict provenance with composition-preserving partial assignments outside it."""
+    """Draw strict provenance with full expanded source assignments outside it."""
     draw_reassigned_origin_donut(ax, strata.strict, strata.partial, strata.bracket_label)
     ax.set_title("Peptide origins", loc="left", pad=PANEL_TITLE_PAD_PT, y=1.0, fontsize=FONT_MEDIUM)
 
@@ -712,7 +712,7 @@ def render_origin_strata_pie(
 
 @app.command("partial-origins-pie")
 def render_partial_origins_pie(
-    mapping_dir: Path = typer.Option(PARTIAL_ORIGIN_DIR, help="Anchor-bag partial-origin result directory."),
+    mapping_dir: Path = typer.Option(PARTIAL_ORIGIN_DIR, help="Expanded partial-origin result directory."),
     out_dir: Path = typer.Option(DEFAULT_OUT_DIR, help="Panel output directory."),
 ) -> None:
     """Render strict provenance with partial CDS and IG assignments."""

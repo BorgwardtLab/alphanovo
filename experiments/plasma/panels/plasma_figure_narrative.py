@@ -66,7 +66,7 @@ DATA_PROVENANCE: tuple[tuple[str, str], ...] = (
         "dia_search/lab_cohort_jbd_epoch08_per_run/personal_origins_resolved9 supplies the strict "
         "47,438-peptide population. The generation-bound partial-origin table remaps only its "
         "strict-unassigned rows against canonical plus cohort-variant CDS and all 18 complete "
-        "repertoire FASTAs with the composition-preserving anchor-bag relation used in PR #290.",
+        "repertoire FASTAs with exact, PR #290 anchor-bag, and full generalized mass-equivalent layers.",
     ),
     (
         "V-C mirror spectra",
@@ -153,25 +153,26 @@ PANELS: tuple[PanelNote, ...] = (
             "Two rings over the 47,438 peptides that enter the resolved-nine analysis. The inner "
             "ring is the strict source assignment: coding sequence, pooled immunoglobulin "
             "repertoires, or unassigned. The outer ring subdivides only the strict-unassigned "
-            "wedge. A partial match uses the PR #290 anchor-bag relation: every anchor remains at "
-            "its original offset and each bag must preserve its unordered amino-acid composition "
-            "within one FASTA record. CDS takes precedence if both source classes match."
+            "wedge. Matching is ordered exactly, then by the composition-preserving fixed-offset "
+            "anchor-bag relation, then by full generalized mass-equivalent expansion including "
+            "modified spellings. CDS takes precedence if both source classes match."
         ),
         numbers=(
             "Strict: CDS 5,848 (12.3%); IG 8,854 (18.7%); unassigned 32,736 (69.0%)",
-            "Partial evidence in the strict-unassigned block: CDS 0; IG 236; both 0",
-            "After assignment: CDS 5,848 (12.3%); IG 9,090 (19.2%); unassigned 32,500 (68.5%)",
-            "The partial relation reassigns 236 peptides, 0.72% of the strict-unassigned block",
+            "Expanded evidence in the strict-unassigned block: CDS 0; IG 369; both 0",
+            "IG evidence layers: exact 236; anchor-bag 0; mass-equivalent 133",
+            "After assignment: CDS 5,848 (12.3%); IG 9,223 (19.4%); unassigned 32,367 (68.2%)",
+            "The expanded relation reassigns 369 peptides, 1.13% of the strict-unassigned block",
         ),
         support=(
-            "Preserving bag composition moves less than one percentage point of the cohort, and all "
-            "236 compatible patterns reach an antibody repertoire rather than CDS. The strict "
-            "provenance result is therefore not hiding a large source-compatible population."
+            "Full expansion moves just over one percent of the strict-unassigned block, entirely "
+            "into pooled antibody-repertoire compatibility. Of those 369 peptides, 236 are exact "
+            "pooled-repertoire matches and 133 require a mass-equivalent spelling."
         ),
         caveat=(
-            "The hatched outer wedge is sequence compatibility, not a new identification. It uses "
-            "the same composition-preserving relation and nine-residue floor as PR #290, but this "
-            "plasma panel has no source-specific shuffled-catalogue control."
+            "The hatched outer wedge is sequence compatibility, not a new identification or an "
+            "owner assignment. The mapping has no plasma-specific shuffled-catalogue control, so "
+            "the 369 expanded matches are descriptive rather than a calibrated FDP estimate."
         ),
     ),
     PanelNote(
@@ -352,9 +353,9 @@ PANELS: tuple[PanelNote, ...] = (
         ),
         caveat=(
             "'Private' means absent from the other 17 sequenced repertoires, not absent from the "
-            "population. The count is a property of this 18-donor panel. The 236 strict-unassigned "
-            "peptides assigned to IG by anchor-bag matching are excluded: that pooled relation asks "
-            "only whether any repertoire maps, so it does not preserve a donor-spread claim."
+            "population. The count is a property of this 18-donor panel. The 369 strict-unassigned "
+            "peptides assigned to IG by pooled exact, anchor-bag, or mass-equivalent matching are "
+            "excluded because that relation does not preserve a donor-spread claim."
         ),
     ),
     PanelNote(
