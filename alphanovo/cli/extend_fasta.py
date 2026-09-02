@@ -336,8 +336,6 @@ def _aggregate_predictions(
         rows_passed_score += file_passed_score
         rows_passed_coverage += file_passed_coverage
 
-    # Drop empty normalized peptides from both parallel lists so peptides and
-    # bags stay aligned index-for-index downstream.
     if bags:
         assert len(bags) == len(peptides)
         kept = [(pep, bag) for pep, bag in zip(peptides, bags, strict=True) if pep]
@@ -390,8 +388,6 @@ def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, st
     """Build peptide -> bag mapping if bags are available."""
     if not bags:
         return {}
-    # A length mismatch is a programmer error in aggregation, not missing data;
-    # swallowing it would silently disable anchor-bag search for the whole run.
     assert len(bags) == len(peptides)
     return {pep: bag for pep, bag in zip(peptides, bags, strict=True) if bag and bag != "nan"}
 

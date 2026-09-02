@@ -16,9 +16,6 @@ from joblib import Parallel, delayed
 from loguru import logger
 from tqdm import tqdm
 
-# Column names of the predictions CSV written by Results.save. Producers
-# (runtime mixins, scripts/inference.py, the speclib writer) and consumers
-# (extend_fasta) share these so the contract has a single spelling.
 PREDICTION_COLUMN_SCORE = "score"
 PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodified"
 PREDICTION_COLUMN_PEPTIDE_MODIFIED = "peptide_prediction_detokenized"
