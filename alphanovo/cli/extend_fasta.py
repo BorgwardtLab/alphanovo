@@ -117,8 +117,9 @@ class FilterOptions:
         Exclude peptides with a mass-equivalent reference sequence.
     mass_equiv_max_substitutions : int
         Substitutions that may be composed when generating mass-equivalent
-        variants. Raising it reaches reference peptides differing by several
-        independent confusions, at a steeply higher variant count.
+        variants. Two reaches reference peptides differing by two independent
+        confusions, such as doubly deamidated peptidoforms; every further level
+        multiplies the variant count by roughly an order of magnitude.
     require_full_coverage : bool
         Require predictions without unresolved anchor bags.
     remove_precursor_penalty : bool
@@ -128,7 +129,7 @@ class FilterOptions:
     score_min: float
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
-    mass_equiv_max_substitutions: int = 1
+    mass_equiv_max_substitutions: int = 2
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
 
@@ -648,10 +649,10 @@ def main(  # noqa: PLR0913
         help="Remove peptides whose mass-equivalent variant is a subsequence of the reference FASTA.",
     ),
     mass_equiv_max_substitutions: int = typer.Option(
-        1,
-        help="Substitutions composed per mass-equivalent variant. 2 also catches reference peptides "
-        "differing by two confusions, such as doubly deamidated peptidoforms, at a steeply higher "
-        "variant count.",
+        2,
+        help="Substitutions composed per mass-equivalent variant. Two catches reference peptides differing "
+        "by two confusions, such as doubly deamidated peptidoforms; each further level multiplies the "
+        "variant count by roughly an order of magnitude.",
     ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,
