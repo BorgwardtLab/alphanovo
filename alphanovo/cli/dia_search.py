@@ -567,10 +567,10 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
         config.paths.predictions,
         Path(config.paths.reference_fasta),
         output_path,
-        float(config.filter.min_score),
         FilterOptions(
+            score_min=float(config.filter.min_score),
             use_anchor_bags=True,
-            mass_equiv=bool(config.filter.mass_equiv),
+            use_mass_equiv=bool(config.filter.mass_equiv),
             require_full_coverage=bool(config.filter.require_full_coverage),
         ),
     )

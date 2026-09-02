@@ -32,7 +32,7 @@ from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.anchor_bag import compute_anchor_bag_for_library
-from alphanovo.utils.data import Results
+from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
 
 
 @dataclass(slots=True)
@@ -493,13 +493,13 @@ def _build_enriched_library(
         enriched._protein_df = getattr(flatlib, "_protein_df", pd.DataFrame())
 
     anchor_bags = compute_anchor_bag_for_library(enriched)
-    enriched._precursor_df["sequence_with_bags"] = [ab.to_string() for ab in anchor_bags]
+    enriched._precursor_df[PREDICTION_COLUMN_BAGS] = [ab.to_string() for ab in anchor_bags]
 
     return enriched
 
 
 def _attach_sequence_with_bags(predictions: pd.DataFrame, enriched: pd.DataFrame) -> pd.DataFrame:
-    bags = enriched.set_index(["spec_idx", "beam_rank"])["sequence_with_bags"]
+    bags = enriched.set_index(["spec_idx", "beam_rank"])[PREDICTION_COLUMN_BAGS]
     return predictions.join(bags, on=["spec_idx", "beam_rank"], validate="one_to_one")
 
 

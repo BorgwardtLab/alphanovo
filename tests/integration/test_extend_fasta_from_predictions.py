@@ -49,9 +49,10 @@ def invoke_extend_fasta(
     fasta_path: Path,
     output_path: Path,
     *,
-    min_score: str | float,
+    score_min: str | float,
     use_anchor_bags: bool,
     mass_equiv: bool | None = None,
+    log_file: Path | None = None,
 ):
     args = [
         "--predictions",
@@ -60,21 +61,23 @@ def invoke_extend_fasta(
         str(fasta_path),
         "--output-fasta",
         str(output_path),
-        "--min-score",
-        str(min_score),
+        "--score-min",
+        str(score_min),
     ]
     args.append("--use-anchor-bags" if use_anchor_bags else "--no-use-anchor-bags")
     if mass_equiv is not None:
         args.append("--mass-equiv" if mass_equiv else "--no-mass-equiv")
+    if log_file is not None:
+        args.extend(["--log-file", str(log_file)])
 
     result = runner.invoke(app, args)
     assert result.exit_code == 0
     return result
 
 
-@pytest.mark.parametrize("min_score", [0.8])
+@pytest.mark.parametrize("score_min", [0.8])
 def test_extend_fasta_appends_only_novel_peptides(
-    extend_fasta_paths: tuple[Path, Path, Path], min_score: float, test_peptide_with_k, test_peptide_acdil
+    extend_fasta_paths: tuple[Path, Path, Path], score_min: float, test_peptide_with_k, test_peptide_acdil
 ) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k, "prot2": test_peptide_acdil})
@@ -90,7 +93,7 @@ def test_extend_fasta_appends_only_novel_peptides(
         predictions_path,
         fasta_path,
         output_path,
-        min_score=str(min_score),
+        score_min=str(score_min),
         use_anchor_bags=False,
         mass_equiv=False,
     )
@@ -119,7 +122,7 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
         predictions_path,
         fasta_path,
         output_path,
-        min_score="0.8",
+        score_min="0.8",
         use_anchor_bags=False,
         mass_equiv=False,
     )
@@ -127,8 +130,34 @@ def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Pa
     entries = read_fasta_entries(output_path)
     assert entries == {"prot1": test_peptide_with_k}
 
-    assert "unique_after_filters=0" in result.stdout
+    assert "peptide_count_unique=0" in result.stdout
     assert "appended=0" in result.stdout
+
+
+def test_extend_fasta_writes_requested_log_file(extend_fasta_paths: tuple[Path, Path, Path], tmp_path: Path) -> None:
+    fasta_path, predictions_path, output_path = extend_fasta_paths
+    write_fasta(fasta_path, {"prot1": "PEPTIDE"})
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": ["NOVELPEP"],
+            "score": [0.95],
+        }
+    ).to_csv(predictions_path, index=False)
+    log_path = tmp_path / "logs" / "custom.log"
+    log_path.parent.mkdir()
+
+    invoke_extend_fasta(
+        predictions_path,
+        fasta_path,
+        output_path,
+        score_min="0.9",
+        use_anchor_bags=False,
+        mass_equiv=False,
+        log_file=log_path,
+    )
+
+    assert "Wrote augmented FASTA" in log_path.read_text(encoding="utf-8")
+    assert not output_path.with_suffix(".extend_fasta.log").exists()
 
 
 class TestHasSearchableAnchor:
@@ -189,7 +218,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=True,
         )
 
@@ -200,6 +229,31 @@ class TestSearchBeforeCollapse:
         assert len(novel_entries) == 0, (
             f"Superstring should not be added when substring matches via bag. Got: {novel_entries}"
         )
+
+    def test_empty_peptide_keeps_anchor_bag_alignment(self, extend_fasta_paths):
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["   ", "ABCDEFGHIJ"],
+                "score": [0.95, 0.95],
+                "sequence_with_bags": ["UNUSED", "ABCD[EFGH]IJ"],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        result = invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            score_min="0.9",
+            use_anchor_bags=True,
+            mass_equiv=False,
+        )
+
+        entries = read_fasta_entries(output_path)
+        novel_entries = {key: value for key, value in entries.items() if key.startswith("a|alphanovo_")}
+        assert novel_entries == {}
+        assert "match_bag=1" in result.stdout
 
     def test_neither_found_collapses_to_superstring(self, extend_fasta_paths):
         """When neither peptide is found, collapse to superstring and add it."""
@@ -218,7 +272,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=True,
         )
 
@@ -245,7 +299,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=False,
             mass_equiv=False,
         )
@@ -275,7 +329,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=False,
             mass_equiv=False,
         )
@@ -303,7 +357,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=False,
         )
 
@@ -311,7 +365,7 @@ class TestSearchBeforeCollapse:
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
         assert novel_entries == {}
 
-        assert "mass_equiv=1" in result.stdout
+        assert "match_mass_equiv=1" in result.stdout
 
     @pytest.mark.parametrize(
         ("reference_peptide", "unmodified", "modified"),
@@ -341,7 +395,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=False,
         )
 
@@ -349,7 +403,7 @@ class TestSearchBeforeCollapse:
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
         assert novel_entries == {}
 
-        assert "mass_equiv=1" in result.stdout
+        assert "match_mass_equiv=1" in result.stdout
 
     def test_double_cam_without_mass_equivalent_reference_is_appended(self, extend_fasta_paths):
         """Double-CAM predictions should stay novel without a valid mass-equivalent reference."""
@@ -368,7 +422,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=False,
         )
 
@@ -377,7 +431,7 @@ class TestSearchBeforeCollapse:
         assert len(novel_entries) == 1
         assert next(iter(novel_entries.values())) == "ACDCE"
 
-        assert "mass_equiv=0" in result.stdout
+        assert "match_mass_equiv=0" in result.stdout
         assert "appended=1" in result.stdout
 
     def test_no_mass_equiv_disables_cam_modification(self, extend_fasta_paths):
@@ -397,7 +451,7 @@ class TestSearchBeforeCollapse:
             predictions_path,
             fasta_path,
             output_path,
-            min_score="0.9",
+            score_min="0.9",
             use_anchor_bags=False,
             mass_equiv=False,
         )
@@ -407,7 +461,7 @@ class TestSearchBeforeCollapse:
         assert len(novel_entries) == 1
         assert next(iter(novel_entries.values())) == "PEPCIDE"
 
-        assert "mass_equiv=0" in result.stdout
+        assert "match_mass_equiv=0" in result.stdout
 
 
 def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
@@ -430,7 +484,7 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
         predictions_path,
         fasta_path,
         output_path,
-        min_score="0.9",
+        score_min="0.9",
         use_anchor_bags=False,
         mass_equiv=False,
     )

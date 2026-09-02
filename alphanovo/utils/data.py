@@ -16,6 +16,14 @@ from joblib import Parallel, delayed
 from loguru import logger
 from tqdm import tqdm
 
+# Column names of the predictions CSV written by Results.save. Producers
+# (runtime mixins, scripts/inference.py, the speclib writer) and consumers
+# (extend_fasta) share these so the contract has a single spelling.
+PREDICTION_COLUMN_SCORE = "score"
+PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodified"
+PREDICTION_COLUMN_PEPTIDE_MODIFIED = "peptide_prediction_detokenized"
+PREDICTION_COLUMN_BAGS = "sequence_with_bags"
+
 
 def canonicalize_predictions(
     df: pd.DataFrame,
@@ -38,12 +46,12 @@ def canonicalize_predictions(
     pd.DataFrame
         Sorted and deduplicated prediction table.
     """
-    missing = {"spec_idx", "score"} - set(df.columns)
+    missing = {"spec_idx", PREDICTION_COLUMN_SCORE} - set(df.columns)
     if missing:
         raise ValueError(f"Predictions DataFrame missing required columns: {sorted(missing)}")
 
     df = df.copy()
-    df["score"] = pd.to_numeric(df["score"], errors="raise")
+    df[PREDICTION_COLUMN_SCORE] = pd.to_numeric(df[PREDICTION_COLUMN_SCORE], errors="raise")
 
     if beam_zero_only and "beam_rank" in df.columns:
         df = df[df["beam_rank"] == 0]
@@ -59,7 +67,7 @@ def canonicalize_predictions(
         ascending.append(True)
         dedup_subset.append("beam_rank")
 
-    sort_by.append("score")
+    sort_by.append(PREDICTION_COLUMN_SCORE)
     ascending.append(False)
 
     df = df.sort_values(
