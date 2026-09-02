@@ -1,10 +1,11 @@
-"""Build enzyme-filtered JBMR foreign and shuffled entrapment FASTAs."""
+"""Build contaminant-screened JBMR foreign and shuffled entrapment FASTAs."""
 
 import hashlib
 import json
 import random
 import tempfile
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import asdict
 from pathlib import Path
 
@@ -24,10 +25,10 @@ SHUFFLED_SEED = 20260722
 SCORE_BINS = 40
 MAX_SHUFFLE_FILTER_ATTEMPTS = 20
 UNIVERSE_MATCH_DIRECTION = "target_prediction_to_candidate"
-ENZYME_RECORD_MARKERS = ("cRAP080", "cRAP111", "cRAP112", "cRAP127")
 DEFAULT_JBMR_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 DEFAULT_PROTEOME_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr")
-DEFAULT_CONTAMINANT_FASTA = Path(__file__).resolve().parent / "contaminants" / "crap_ccp.fasta"
+CONTAMINANT_DIR = Path(__file__).resolve().parent / "contaminants"
+DEFAULT_CONTAMINANT_FASTAS = (CONTAMINANT_DIR / "crap_ccp.fasta", CONTAMINANT_DIR / "haogroup_universal.fasta")
 
 app = typer.Typer(add_completion=False)
 
@@ -59,7 +60,7 @@ def validate_foreign_panel_inputs(
     entrap: str,
     jbmr_root: Path = DEFAULT_JBMR_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
-    contaminant_fasta: Path = DEFAULT_CONTAMINANT_FASTA,
+    contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
 ) -> tuple[Path, Path, Path]:
     """Validate and resolve one foreign panel's source files.
 
@@ -73,17 +74,15 @@ def validate_foreign_panel_inputs(
         Root containing each species' prediction CSV.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
-    contaminant_fasta : pathlib.Path
-        FASTA providing the curated enzyme records used during filtering.
+    contaminant_fastas : Sequence[pathlib.Path]
+        Contaminant FASTAs screened against during filtering.
 
     Returns
     -------
     tuple[pathlib.Path, pathlib.Path, pathlib.Path]
         Target proteome, target predictions, and entrapment predictions.
     """
-    if not contaminant_fasta.is_file():
-        raise FileNotFoundError(f"Missing contaminant FASTA: {contaminant_fasta}")
-    select_enzyme_records(contaminant_fasta)
+    load_contaminant_records(contaminant_fastas)
     return (
         _proteome_path(target, proteome_dir),
         _prediction_path(target, jbmr_root),
@@ -161,38 +160,39 @@ def _explained_by_universe(candidates: set[str], universe: set[str]) -> set[str]
     }
 
 
-def select_enzyme_records(contaminant_fasta: Path) -> dict[str, str]:
-    """Select curated trypsin and Lys-C records from the contaminant FASTA.
+def load_contaminant_records(contaminant_fastas: Sequence[Path]) -> dict[str, str]:
+    """Load every contaminant record, keyed by source file and original header.
 
     Parameters
     ----------
-    contaminant_fasta : pathlib.Path
-        cRAP-compatible FASTA containing the configured record markers.
+    contaminant_fastas : Sequence[pathlib.Path]
+        Contaminant FASTA files.
 
     Returns
     -------
     dict[str, str]
-        Selected FASTA records keyed by their original headers.
+        FASTA records keyed as ``{file stem}::{header}``.
     """
-    records = parse_fasta(contaminant_fasta)
-    selected = {
-        header: sequence for header, sequence in records.items() if any(m in header for m in ENZYME_RECORD_MARKERS)
-    }
-    missing = [marker for marker in ENZYME_RECORD_MARKERS if not any(marker in header for header in selected)]
-    if missing:
-        raise ValueError(f"Missing enzyme records in {contaminant_fasta}: {', '.join(missing)}")
-    return selected
+    records: dict[str, str] = {}
+    for fasta in contaminant_fastas:
+        parsed = parse_fasta(fasta)
+        if not parsed:
+            raise ValueError(f"Empty contaminant FASTA: {fasta}")
+        records.update({f"{fasta.stem}::{header}": sequence for header, sequence in parsed.items()})
+    if not records:
+        raise ValueError("No contaminant FASTAs given")
+    return records
 
 
-def build_filter_reference(target_records: dict[str, str], enzyme_records: dict[str, str]) -> dict[str, str]:
-    """Combine target and enzyme proteins into a filter-only reference.
+def build_filter_reference(target_records: dict[str, str], contaminant_records: dict[str, str]) -> dict[str, str]:
+    """Combine target and contaminant proteins into a filter-only reference.
 
     Parameters
     ----------
     target_records : dict[str, str]
         Target-proteome FASTA records.
-    enzyme_records : dict[str, str]
-        Curated trypsin and Lys-C FASTA records.
+    contaminant_records : dict[str, str]
+        Contaminant FASTA records from :func:`load_contaminant_records`.
 
     Returns
     -------
@@ -200,7 +200,7 @@ def build_filter_reference(target_records: dict[str, str], enzyme_records: dict[
         Namespaced records suitable for ``filter_novel_peptides``.
     """
     combined = {f"target::{header}": sequence for header, sequence in target_records.items()}
-    combined.update({f"enzyme::{header}": sequence for header, sequence in enzyme_records.items()})
+    combined.update({f"contaminant::{header}": sequence for header, sequence in contaminant_records.items()})
     return combined
 
 
@@ -213,6 +213,7 @@ def _filter_options() -> FilterOptions:
     the reference already explains. Doubly deamidated peptidoforms are the common case.
     """
     return FilterOptions(
+        score_min=MIN_SCORE,
         use_anchor_bags=True,
         use_mass_equiv=True,
         mass_equiv_max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
@@ -241,6 +242,13 @@ def _score_match(
     requested: int,
     seed: int = FOREIGN_SEED,
 ) -> list[str]:
+    """Draw candidates reproducing the target side's score histogram.
+
+    Candidates are binned in sorted order, not in the order the caller's mapping happens to
+    yield: that mapping is built from a set of sequences, whose iteration order changes with
+    the interpreter's hash seed, and the seeded shuffle below would then permute a differently
+    ordered list in every process and select a different entrapment side each build.
+    """
     rng = random.Random(seed)  # noqa: S311 - deterministic experiment sampling
     width = (1.0 - MIN_SCORE) / SCORE_BINS
 
@@ -252,7 +260,7 @@ def _score_match(
         target_bins[bin_index(score)] += 1
 
     candidates_by_bin: list[list[str]] = [[] for _ in range(SCORE_BINS)]
-    for peptide, score in candidate_scores.items():
+    for peptide, score in sorted(candidate_scores.items()):
         candidates_by_bin[bin_index(score)].append(peptide)
     for bucket in candidates_by_bin:
         rng.shuffle(bucket)
@@ -303,9 +311,10 @@ def _write_augmented_fastas(
         peptide_to_samples=target_samples,
         prefix="alphanovo",
     )
+    extended = out_dir / "extended.fasta"
     _append_to_fasta(
         target_extended,
-        out_dir / "extended.fasta",
+        extended,
         entrapment_peptides,
         peptide_to_samples=None,
         prefix="entrap",
@@ -316,39 +325,33 @@ def _base_context(
     target: str,
     jbmr_root: Path,
     proteome_dir: Path,
-    contaminant_fasta: Path,
-) -> tuple[Path, Path, dict[str, str], dict[str, str], FilterResult]:
+    contaminant_fastas: Sequence[Path],
+) -> tuple[Path, Path, dict[str, str], FilterResult]:
     target_proteome = _proteome_path(target, proteome_dir)
     target_predictions = _prediction_path(target, jbmr_root)
     target_records = parse_fasta(target_proteome)
-    enzyme_records = select_enzyme_records(contaminant_fasta)
-    filter_reference = build_filter_reference(target_records, enzyme_records)
+    contaminant_records = load_contaminant_records(contaminant_fastas)
+    filter_reference = build_filter_reference(target_records, contaminant_records)
     target_result = filter_novel_peptides(
         [target_predictions],
         filter_reference,
-        MIN_SCORE,
         _filter_options(),
     )
-    return target_proteome, target_predictions, enzyme_records, filter_reference, target_result
+    return target_proteome, target_predictions, filter_reference, target_result
 
 
 def _receipt_inputs(
     target_proteome: Path,
     target_predictions: Path,
-    contaminant_fasta: Path,
-    enzyme_records: dict[str, str],
+    contaminant_fastas: Sequence[Path],
 ) -> dict[str, object]:
     return {
         "target_proteome": str(target_proteome),
         "target_proteome_sha256": _sha256(target_proteome),
         "target_predictions": str(target_predictions),
         "target_predictions_sha256": _sha256(target_predictions),
-        "contaminant_fasta": str(contaminant_fasta),
-        "contaminant_fasta_sha256": _sha256(contaminant_fasta),
-        "enzyme_record_headers": sorted(enzyme_records),
-        "enzyme_record_sequences_sha256": hashlib.sha256(
-            "\n".join(sorted(normalize_peptide_sequence(sequence) for sequence in enzyme_records.values())).encode()
-        ).hexdigest(),
+        "contaminant_fastas": [str(path) for path in contaminant_fastas],
+        "contaminant_fastas_sha256": [_sha256(path) for path in contaminant_fastas],
     }
 
 
@@ -358,11 +361,11 @@ def build_foreign_panel(  # noqa: PLR0913
     out_dir: Path,
     jbmr_root: Path = DEFAULT_JBMR_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
-    contaminant_fasta: Path = DEFAULT_CONTAMINANT_FASTA,
+    contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
     universe_root: Path | None = None,
     universe_subdir: str = "raw_beam10",
 ) -> None:
-    """Build one enzyme-filtered foreign-entrapment panel.
+    """Build one contaminant-screened foreign-entrapment panel.
 
     Parameters
     ----------
@@ -376,24 +379,23 @@ def build_foreign_panel(  # noqa: PLR0913
         Root containing each species' prediction CSV.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
-    contaminant_fasta : pathlib.Path
-        FASTA providing the curated enzyme records used during filtering.
+    contaminant_fastas : Sequence[pathlib.Path]
+        Contaminant FASTAs screened against during filtering.
     universe_root : pathlib.Path | None
         Optional root containing a wider target-prediction universe.
     universe_subdir : str
         Prediction subdirectory below ``universe_root``.
     """
-    target_proteome, target_predictions, enzyme_records, filter_reference, target_result = _base_context(
+    target_proteome, target_predictions, filter_reference, target_result = _base_context(
         target,
         jbmr_root,
         proteome_dir,
-        contaminant_fasta,
+        contaminant_fastas,
     )
     entrap_predictions = _prediction_path(entrap, jbmr_root)
     entrap_result = filter_novel_peptides(
         [entrap_predictions],
         filter_reference,
-        MIN_SCORE,
         _filter_options(),
     )
 
@@ -434,7 +436,7 @@ def build_foreign_panel(  # noqa: PLR0913
         "removed_target_predicted_exact": len(all_entrapment_candidates & target_prediction_universe),
         "score_match_seed": FOREIGN_SEED,
         "inputs": {
-            **_receipt_inputs(target_proteome, target_predictions, contaminant_fasta, enzyme_records),
+            **_receipt_inputs(target_proteome, target_predictions, contaminant_fastas),
             "entrap_predictions": str(entrap_predictions),
             "entrap_predictions_sha256": _sha256(entrap_predictions),
             "target_universe_predictions": [str(path) for path in universe_paths],
@@ -459,20 +461,20 @@ def foreign(  # noqa: PLR0913
     out_dir: Path = typer.Option(...),
     jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
     proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
-    contaminant_fasta: Path = typer.Option(DEFAULT_CONTAMINANT_FASTA),
+    contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
     universe_root: Path = typer.Option(
         None, help="Root holding the unselected predictions when admitted rows are a narrowed selection."
     ),
     universe_subdir: str = typer.Option("raw_beam10", help="Sub-directory of the unselected predictions."),
 ) -> None:
-    """Build one enzyme-filtered foreign-entrapment panel."""
+    """Build one contaminant-screened foreign-entrapment panel."""
     build_foreign_panel(
         target,
         entrap,
         out_dir,
         jbmr_root,
         proteome_dir,
-        contaminant_fasta,
+        contaminant_fastas,
         universe_root,
         universe_subdir,
     )
@@ -506,27 +508,43 @@ def _shuffle(
     return None
 
 
+def _filter_candidates(
+    peptides: Sequence[str],
+    scores: Sequence[float],
+    filter_reference: dict[str, str],
+    prediction_path: Path,
+) -> FilterResult:
+    """Screen candidate sequences through the production novelty filter.
+
+    The filter reads prediction CSVs, so sequences that did not come from a decoder are
+    written in that form to be held to exactly the same screens as the de novo sides.
+    """
+    pd.DataFrame(
+        {
+            "peptide_prediction_detokenized_unmodified": list(peptides),
+            "peptide_prediction_detokenized": list(peptides),
+            "sequence_with_bags": list(peptides),
+            "score": list(scores),
+        }
+    ).to_csv(prediction_path, index=False)
+    return filter_novel_peptides(
+        [prediction_path],
+        filter_reference,
+        _filter_options(),
+    )
+
+
 def _filter_shuffles(
     candidates: dict[str, str],
     target_scores: dict[str, float],
     filter_reference: dict[str, str],
     directory: Path,
 ) -> FilterResult:
-    frame = pd.DataFrame(
-        {
-            "peptide_prediction_detokenized_unmodified": list(candidates.values()),
-            "peptide_prediction_detokenized": list(candidates.values()),
-            "sequence_with_bags": list(candidates.values()),
-            "score": [target_scores[target] for target in candidates],
-        }
-    )
-    prediction_path = directory / "shuffle_candidates.csv"
-    frame.to_csv(prediction_path, index=False)
-    return filter_novel_peptides(
-        [prediction_path],
+    return _filter_candidates(
+        list(candidates.values()),
+        [target_scores[target] for target in candidates],
         filter_reference,
-        MIN_SCORE,
-        _filter_options(),
+        directory / "shuffle_candidates.csv",
     )
 
 
@@ -588,24 +606,39 @@ def _build_filtered_shuffles(
     raise RuntimeError("Shuffled entrapment filtering did not converge after 100 iterations")
 
 
-@app.command()
-def shuffled(  # noqa: PLR0913
-    target: str = typer.Option(...),
-    out_dir: Path = typer.Option(...),
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
-    proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
-    contaminant_fasta: Path = typer.Option(DEFAULT_CONTAMINANT_FASTA),
-    universe_root: Path = typer.Option(
-        None, help="Root holding the unselected predictions when admitted rows are a narrowed selection."
-    ),
-    universe_subdir: str = typer.Option("raw_beam10", help="Sub-directory of the unselected predictions."),
+def build_shuffled_panel(  # noqa: PLR0913
+    target: str,
+    out_dir: Path,
+    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    proteome_dir: Path = DEFAULT_PROTEOME_DIR,
+    contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
+    universe_root: Path | None = None,
+    universe_subdir: str = "raw_beam10",
 ) -> None:
-    """Build one enzyme-filtered shuffled-entrapment FASTA."""
-    target_proteome, target_predictions, enzyme_records, filter_reference, target_result = _base_context(
+    """Build one contaminant-screened shuffled-entrapment panel.
+
+    Parameters
+    ----------
+    target : str
+        Species whose spectra and reference proteome are searched.
+    out_dir : pathlib.Path
+        Fresh destination for the receipt and augmented FASTA files.
+    jbmr_root : pathlib.Path
+        Root containing each species' prediction CSV.
+    proteome_dir : pathlib.Path
+        Directory containing the reference proteome FASTA files.
+    contaminant_fastas : Sequence[pathlib.Path]
+        Contaminant FASTAs screened against during filtering.
+    universe_root : pathlib.Path | None
+        Optional root containing a wider target-prediction universe.
+    universe_subdir : str
+        Prediction subdirectory below ``universe_root``.
+    """
+    target_proteome, target_predictions, filter_reference, target_result = _base_context(
         target,
         jbmr_root,
         proteome_dir,
-        contaminant_fasta,
+        contaminant_fastas,
     )
     target_peptides = sorted({normalize_peptide_sequence(peptide) for peptide in target_result.novel_peptides})
     all_scores = _best_score_map(target_predictions)
@@ -644,7 +677,7 @@ def shuffled(  # noqa: PLR0913
         "shuffle_filter_iterations": shuffle_audit,
         "shuffle_seed": SHUFFLED_SEED,
         "inputs": {
-            **_receipt_inputs(target_proteome, target_predictions, contaminant_fasta, enzyme_records),
+            **_receipt_inputs(target_proteome, target_predictions, contaminant_fastas),
             "target_universe_predictions": [str(path) for path in universe_paths],
             "target_universe_peptides": len(target_prediction_universe),
         },
@@ -656,6 +689,64 @@ def shuffled(  # noqa: PLR0913
         len(paired_targets),
         len(entrapment_peptides),
         receipt["r"],
+    )
+
+
+def build_panel(  # noqa: PLR0913
+    target: str,
+    entrap: str,
+    out_dir: Path,
+    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    proteome_dir: Path = DEFAULT_PROTEOME_DIR,
+    contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
+) -> None:
+    """Build one panel of either arm.
+
+    Lives here rather than beside the orchestration so that a process pool can
+    pickle it by reference when the workflow module itself is ``__main__``.
+
+    Parameters
+    ----------
+    target : str
+        Species whose spectra and reference proteome are searched.
+    entrap : str
+        Donor species, or ``shuffled`` for the paired control.
+    out_dir : pathlib.Path
+        Fresh destination for the receipt and augmented FASTA files.
+    jbmr_root : pathlib.Path
+        Root containing each species' prediction CSV.
+    proteome_dir : pathlib.Path
+        Directory containing the reference proteome FASTA files.
+    contaminant_fastas : Sequence[pathlib.Path]
+        Contaminant FASTAs screened against during filtering.
+    """
+    if entrap == "shuffled":
+        build_shuffled_panel(target, out_dir, jbmr_root, proteome_dir, contaminant_fastas)
+    else:
+        build_foreign_panel(target, entrap, out_dir, jbmr_root, proteome_dir, contaminant_fastas)
+
+
+@app.command()
+def shuffled(  # noqa: PLR0913
+    target: str = typer.Option(...),
+    out_dir: Path = typer.Option(...),
+    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
+    proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
+    contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
+    universe_root: Path = typer.Option(
+        None, help="Root holding the unselected predictions when admitted rows are a narrowed selection."
+    ),
+    universe_subdir: str = typer.Option("raw_beam10", help="Sub-directory of the unselected predictions."),
+) -> None:
+    """Build one contaminant-screened shuffled-entrapment panel."""
+    build_shuffled_panel(
+        target,
+        out_dir,
+        jbmr_root,
+        proteome_dir,
+        contaminant_fastas,
+        universe_root,
+        universe_subdir,
     )
 
 

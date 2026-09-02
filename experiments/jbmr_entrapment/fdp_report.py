@@ -2,8 +2,12 @@
 
 ``stack`` reports FDP at each stage of the filter cascade: the panel as built,
 then the contaminant screen, then the per-identification accept-list. Every
-panel member reachable to the reference FASTA is attributed to it at build time,
-so the FDP reported here is that of the genuinely novel remainder.
+panel member reachable to the reference FASTA or the contaminant databases is
+attributed to it at build time, so the FDP reported here is that of the
+genuinely novel remainder, and the contaminant stage is a residual check.
+
+Foreign panels are scored with the combined estimator; shuffled panels carry a
+one-to-one pairing and additionally get the tighter paired estimator.
 
 The command reads search reports under each panel's output directory and writes one CSV
 of per-panel rows.
@@ -17,28 +21,22 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.dia_report import read_diann_report
-from alphanovo.utils.entrapment import classify_entrapment_proteins, combined_fdp
-from alphanovo.utils.fasta_mapping import parse_fasta
+from alphanovo.utils.entrapment import classify_entrapment_proteins, combined_fdp, paired_fdp
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.jbmr_entrapment.build import DEFAULT_JBMR_ROOT, MASS_EQUIV_MAX_SUBSTITUTIONS
+from experiments.jbmr_entrapment.build import (
+    DEFAULT_CONTAMINANT_FASTAS,
+    DEFAULT_JBMR_ROOT,
+    MASS_EQUIV_MAX_SUBSTITUTIONS,
+    load_contaminant_records,
+)
 
-DATA_DIR = Path(__file__).resolve().parent / "contaminants"
-DEFAULT_CONTAMINANTS = (DATA_DIR / "crap_ccp.fasta", DATA_DIR / "haogroup_universal.fasta")
 REPORT_COLUMNS = [
     "PEP",
-    "Ms1.Profile.Corr",
     "Protein.Ids",
     "Stripped.Sequence",
 ]
 app = typer.Typer(add_completion=False)
-
-
-def _load_contaminants(paths: tuple[Path, ...]) -> dict[str, str]:
-    records: dict[str, str] = {}
-    for path in paths:
-        records.update({f"{path.stem}::{header}": sequence for header, sequence in parse_fasta(path).items()})
-    return records
 
 
 def _panels(jbmr_root: Path, panel_glob: str) -> list[tuple[dict, Path]]:
@@ -46,8 +44,6 @@ def _panels(jbmr_root: Path, panel_glob: str) -> list[tuple[dict, Path]]:
     for receipt_path in sorted(jbmr_root.glob(f"*/{panel_glob}/entrapment_sets.json")):
         receipt = json.loads(receipt_path.read_text())
         reports = sorted(receipt_path.parent.glob("search_*_diann/report.parquet"))
-        if receipt["entrap"] == "shuffled":
-            continue
         if not reports:
             logger.warning("No search report yet for {}", receipt_path.parent)
             continue
@@ -58,9 +54,39 @@ def _panels(jbmr_root: Path, panel_glob: str) -> list[tuple[dict, Path]]:
 
 
 def _panel_sides(receipt: dict, min_length: int) -> tuple[set[str], set[str]]:
+    """Target and entrapment additions of a panel, at or above the minimum length."""
     target = {p for p in (normalize_peptide_sequence(x) for x in receipt["T_A"]) if len(p) >= min_length}
     entrap = {p for p in (normalize_peptide_sequence(x) for x in receipt["E_A"]) if len(p) >= min_length}
     return target, entrap
+
+
+def _paired_fdp_from_pairs(  # noqa: PLR0913
+    receipt: dict,
+    targets: set[str],
+    entraps: set[str],
+    target_hits: set[str],
+    entrap_hits: set[str],
+    best_pep: pd.Series,
+) -> float:
+    """Evaluate the paired estimator over the pairs surviving the stage's screens.
+
+    Ranking uses PEP rather than the q-value: q-values tie in blocks at the reported
+    grid, which would silently drop the "entrapment outranks its pair" term.
+    """
+    without_target = 0
+    over_target = 0
+    for raw_target, raw_entrap in receipt["pairs"]:
+        target_peptide = normalize_peptide_sequence(raw_target)
+        entrap_peptide = normalize_peptide_sequence(raw_entrap)
+        if target_peptide not in targets or entrap_peptide not in entraps:
+            continue
+        if entrap_peptide not in entrap_hits:
+            continue
+        if target_peptide not in target_hits:
+            without_target += 1
+        elif best_pep[entrap_peptide] < best_pep[target_peptide]:
+            over_target += 1
+    return paired_fdp(len(target_hits), len(entrap_hits), without_target, over_target)
 
 
 def _hits(report_path: Path, min_length: int) -> pd.DataFrame:
@@ -84,7 +110,6 @@ def stack(  # noqa: PLR0913
     min_length: int = typer.Option(9),
     q_value: float = typer.Option(0.01),
     pep: float = typer.Option(0.01, help="Accept-list posterior error probability ceiling."),
-    ms1_corr: float = typer.Option(0.2, help="Accept-list MS1 profile correlation floor."),
     max_substitutions: int = typer.Option(
         MASS_EQUIV_MAX_SUBSTITUTIONS,
         help="Substitutions composed for the contaminant screen.",
@@ -92,7 +117,7 @@ def stack(  # noqa: PLR0913
     chunk: int = typer.Option(1200, help="Panel members expanded per search batch."),
 ) -> None:
     """Report FDP for the panel, the contaminant screen, and the accept-list."""
-    contaminants = _load_contaminants(DEFAULT_CONTAMINANTS)
+    contaminants = load_contaminant_records(DEFAULT_CONTAMINANT_FASTAS)
     rows = []
 
     for receipt, report_path in _panels(jbmr_root, panel_glob):
@@ -119,7 +144,7 @@ def stack(  # noqa: PLR0913
 
         frame = _hits(report_path, min_length)
         frame = frame[frame["Q.Value"] <= q_value]
-        accepted = frame[(frame["PEP"] <= pep) & (frame["Ms1.Profile.Corr"] >= ms1_corr)]
+        accepted = frame[frame["PEP"] <= pep]
         baseline = len(set(frame.loc[frame.novel, "peptide"]) & target_panel)
 
         stages = (
@@ -128,21 +153,25 @@ def stack(  # noqa: PLR0913
             ("accept_list", accepted, target_panel - contaminated_target, entrap_panel - contaminated_entrap),
         )
         for stage, subset, targets, entraps in stages:
+            best_pep = subset.groupby("peptide")["PEP"].min()
             target_hits = set(subset.loc[subset.novel, "peptide"]) & targets
             entrap_hits = set(subset.loc[subset.entrap, "peptide"]) & entraps
-            rows.append(
-                {
-                    "target": target_name,
-                    "donor": receipt["entrap"],
-                    "stage": stage,
-                    "T": len(targets),
-                    "E": len(entraps),
-                    "hits": len(target_hits),
-                    "false_hits": len(entrap_hits),
-                    "FDP": combined_fdp(len(target_hits), len(entrap_hits), len(entraps) / len(targets)),
-                    "yield_pct": 100 * len(target_hits) / max(baseline, 1),
-                }
-            )
+            row = {
+                "target": target_name,
+                "donor": receipt["entrap"],
+                "stage": stage,
+                "T": len(targets),
+                "E": len(entraps),
+                "hits": len(target_hits),
+                "false_hits": len(entrap_hits),
+                "FDP": combined_fdp(len(target_hits), len(entrap_hits), len(entraps) / len(targets)),
+                "yield_pct": 100 * len(target_hits) / max(baseline, 1),
+            }
+            if "pairs" in receipt:
+                row["paired_FDP"] = _paired_fdp_from_pairs(
+                    receipt, targets, entraps, target_hits, entrap_hits, best_pep
+                )
+            rows.append(row)
         logger.info(
             "{}: contaminant-screened target={} entrapment={}",
             target_name,

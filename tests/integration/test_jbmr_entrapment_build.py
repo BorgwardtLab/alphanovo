@@ -11,7 +11,7 @@ from omegaconf import OmegaConf
 from alphanovo.utils.entrapment import combined_fdp
 from experiments.jbmr_entrapment import workflow
 from experiments.jbmr_entrapment.build import (
-    ENZYME_RECORD_MARKERS,
+    DEFAULT_CONTAMINANT_FASTAS,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     MIN_SCORE,
     _explained_by_universe,
@@ -19,9 +19,9 @@ from experiments.jbmr_entrapment.build import (
     _score_match,
     _universe_screen_receipt,
     build_filter_reference,
-    select_enzyme_records,
+    load_contaminant_records,
 )
-from experiments.jbmr_entrapment.fdp_report import DEFAULT_CONTAMINANTS
+from experiments.jbmr_entrapment.fdp_report import _panel_sides
 from experiments.jbmr_entrapment.workflow import (
     _assert_filter_options,
     _assert_universe_screen,
@@ -30,8 +30,8 @@ from experiments.jbmr_entrapment.workflow import (
 
 
 @pytest.fixture
-def enzyme_records() -> dict[str, str]:
-    return select_enzyme_records(DEFAULT_CONTAMINANTS[0])
+def contaminant_records() -> dict[str, str]:
+    return load_contaminant_records(DEFAULT_CONTAMINANT_FASTAS)
 
 
 def test_entrapment_excludes_exact_target_predictions() -> None:
@@ -83,13 +83,22 @@ def test_panel_filter_composes_two_substitutions() -> None:
     assert _filter_options().mass_equiv_max_substitutions == MASS_EQUIV_MAX_SUBSTITUTIONS
 
 
-def test_default_workflow_selects_deamidation_foreign_panels(tmp_path) -> None:
+def test_default_workflow_builds_both_entrapment_arms(tmp_path) -> None:
+    """Both arms run by default: the foreign panels and the shuffled control each target."""
     specs = output_specs(tmp_path)
+    foreign = [spec for spec in specs if spec[1] != "shuffled"]
+    shuffled = [spec for spec in specs if spec[1] == "shuffled"]
 
-    assert len(specs) == 9
+    assert len(foreign) == 9
+    assert len(shuffled) == len(foreign)
     assert all(path.name.startswith("entrapment_") for _, _, path in specs)
-    assert all(entrapment != "shuffled" for _, entrapment, _ in specs)
     assert all("T_litoralis" not in (target, entrapment) for target, entrapment, _ in specs)
+
+
+def test_foreign_only_generation_stays_available(tmp_path) -> None:
+    specs = output_specs(tmp_path, include_shuffled=False)
+
+    assert all(entrapment != "shuffled" for _, entrapment, _ in specs)
 
 
 def test_workflow_validates_filter_depth() -> None:
@@ -119,25 +128,26 @@ def test_workflow_validates_universe_screen_provenance() -> None:
         _assert_universe_screen(receipt, "test")
 
 
-def test_enzyme_records_cover_every_configured_marker(enzyme_records: dict[str, str]) -> None:
-    for marker in ENZYME_RECORD_MARKERS:
-        assert any(marker in header for header in enzyme_records)
+def test_contaminant_records_cover_the_digestion_enzymes(contaminant_records: dict[str, str]) -> None:
+    """The Achromobacter Lys-C whose autolysis products dominate unscreened panels must be present."""
+    for accession in ("P15636", "P00761"):
+        assert any(accession in header for header in contaminant_records)
 
 
-def test_missing_enzyme_records_fail_loudly(tmp_path) -> None:
-    empty = tmp_path / "no_enzymes.fasta"
-    empty.write_text(">sp|P99999|UNRELATED\nPEPTIDEK\n", encoding="utf-8")
+def test_empty_contaminant_fasta_fails_loudly(tmp_path) -> None:
+    empty = tmp_path / "empty.fasta"
+    empty.write_text("", encoding="utf-8")
 
-    with pytest.raises(ValueError, match="Missing enzyme records"):
-        select_enzyme_records(empty)
+    with pytest.raises(ValueError, match="Empty contaminant FASTA"):
+        load_contaminant_records([empty])
 
 
-def test_filter_reference_namespaces_both_sources(enzyme_records: dict[str, str]) -> None:
-    reference = build_filter_reference({"sp|P1|TARGET": "PEPTIDEK"}, enzyme_records)
+def test_filter_reference_namespaces_both_sources(contaminant_records: dict[str, str]) -> None:
+    reference = build_filter_reference({"sp|P1|TARGET": "PEPTIDEK"}, contaminant_records)
 
     assert any(header.startswith("target::") for header in reference)
-    assert any(header.startswith("enzyme::") for header in reference)
-    assert len(reference) == 1 + len(enzyme_records)
+    assert any(header.startswith("contaminant::") for header in reference)
+    assert len(reference) == 1 + len(contaminant_records)
 
 
 def test_score_matching_is_deterministic_and_respects_the_request() -> None:
@@ -151,6 +161,25 @@ def test_score_matching_is_deterministic_and_respects_the_request() -> None:
     assert len(first) == len(target)
     assert len(set(first)) == len(first)
     assert set(first) <= set(candidates)
+
+
+def test_score_matching_ignores_candidate_iteration_order() -> None:
+    target = {f"T{i}": MIN_SCORE + 0.001 * i for i in range(20)}
+    items = [(f"C{i}", MIN_SCORE + 0.001 * i) for i in range(40)]
+
+    forward = _score_match(target, dict(items), requested=len(target))
+    backward = _score_match(target, dict(reversed(items)), requested=len(target))
+
+    assert forward == backward
+
+
+def test_fdp_sides_apply_the_minimum_length() -> None:
+    receipt = {"T_A": ["PEPTIDEEK", "SHORTK"], "E_A": ["AGGGGGGGK", "AGGGK"]}
+
+    target, entrap = _panel_sides(receipt, min_length=9)
+
+    assert target == {"PEPTIDEEK"}
+    assert entrap == {"AGGGGGGGK"}
 
 
 def test_fdp_counts_both_panel_sides() -> None:
@@ -172,7 +201,6 @@ def test_final_reports_use_the_generation_and_shared_depth(tmp_path, monkeypatch
         "min_length": 9,
         "q_value": 0.01,
         "pep": 0.01,
-        "ms1_corr": 0.2,
         "max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
         "chunk": 1200,
     }
@@ -210,7 +238,7 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch) -> No
 
 def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
     contaminant_fasta = tmp_path / "contaminants.fasta"
-    contaminant_fasta.write_text(">enzyme\nPEPTIDEK\n")
+    contaminant_fasta.write_text(">sp|P15636|API_ACHLY\nPEPTIDEK\n")
     proteome_dir = tmp_path / "proteomes"
     proteome_dir.mkdir()
     config = OmegaConf.create(
@@ -232,9 +260,8 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
     workflow.run(
         jbmr_root=tmp_path,
         proteome_dir=proteome_dir,
-        contaminant_fasta=contaminant_fasta,
+        contaminant_fastas=[contaminant_fasta],
         dataset="jbmr",
-        gpu_partition="gpu",
         cpu_partition="cpu",
         panel_prefix="fresh",
     )

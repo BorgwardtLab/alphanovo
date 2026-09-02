@@ -8,20 +8,23 @@ weak identifications.
 
 ## What counts as novel
 
-A prediction is novel only if the reference FASTA cannot explain it. The panel build
-attributes a prediction to the reference when it matches exactly, through an anchor bag, or
-through up to **two composed mass-equivalent substitutions** — equal-mass rewritings such as
-N against GG, and one-directional deamidation reversions (a predicted `D` may be a
-deamidated `N`, which is mass-identical). Attribution *raises* measured FDP, because safe
-target-side members leave the denominator; the resulting number is the FDP of the genuinely
-novel remainder rather than of a set padded with known peptidoforms.
+A prediction is novel only if neither the reference FASTA nor the contaminant databases can
+explain it. The panel build attributes a prediction to the reference or a contaminant when it
+matches exactly, through an anchor bag, or through up to **two composed mass-equivalent
+substitutions** — equal-mass rewritings such as N against GG, and one-directional deamidation
+reversions (a predicted `D` may be a deamidated `N`, which is mass-identical). Attribution
+*raises* measured FDP, because safe target-side members leave the denominator; the resulting
+number is the FDP of the genuinely novel remainder rather than of a set padded with known
+peptidoforms. Contaminant screening at build keeps physically present material — protease
+autolysis products, keratins, bovine serum proteins — out of both panel sides, where it would
+otherwise absorb its spectra and be counted as false discovery.
 
 ## Inputs
 
 | Input | Provisioning |
 | --- | --- |
 | Reference proteomes | `./fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. Accessions and the record counts at capture are in `contaminants/proteomes.tsv`; UniProt releases change the counts. |
-| Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, committed here. `haogroup_universal` explains most contaminant matches; cRAP alone is close to a subset of it, and cRAP also supplies the curated trypsin and Lys-C records the panel build screens against. |
+| Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, committed here and screened against at panel build. `haogroup_universal` explains most contaminant matches — including the Achromobacter Lys-C whose autolysis products dominate unscreened panels; cRAP alone is close to a subset of it. |
 | Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. |
 | Spectra | Per-species DIA raw paths selected from the single `config/dia_search/dataset/jbmr.yaml` profile. Existing prediction CSVs make the HDF inputs unnecessary for this rerun. |
 
@@ -66,11 +69,12 @@ no overrides.
 the combined target and entrapment discovery list. The uncorrected entrapment
 fraction is only a lower bound and cannot establish successful FDR control.
 
-`fdp_report stack` reports three stages: the panel as built, then the contaminant screen,
-then the accept-list. The accept-list keeps an identification only when `Q.Value <= 0.01`
-**and** `PEP <= 0.01` **and** `Ms1.Profile.Corr >= 0.2`. `PEP` is per-identification where
-`Q.Value` is a set-level average, and a low MS1 profile correlation means the identification
-rests on fragments with no matching precursor trace.
+`fdp_report stack` reports three stages: the panel as built, then the contaminant screen —
+a residual check, since the build already screens against the same databases — then the
+accept-list. The accept-list keeps an identification only when `Q.Value <= 0.01`
+**and** `PEP <= 0.01`. `PEP` is per-identification where `Q.Value` is a set-level average,
+so the accept-list bounds each accepted identification's own error probability rather than
+the average over the list.
 
 D_radiodurans shares predictions with its acquisition batch-mate G_tundricola that neither
 proteome contains. It also shows a high rate of unresolved `<unk>` residues in its predictions,

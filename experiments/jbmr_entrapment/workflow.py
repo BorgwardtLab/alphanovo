@@ -2,6 +2,8 @@
 
 import json
 import math
+from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import asdict
 from datetime import UTC, datetime
 from pathlib import Path
@@ -21,14 +23,13 @@ from alphanovo.cli.dia_search import (
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.jbmr_entrapment.build import (
-    DEFAULT_CONTAMINANT_FASTA,
+    DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_JBMR_ROOT,
     DEFAULT_PROTEOME_DIR,
-    ENZYME_RECORD_MARKERS,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     _filter_options,
     _universe_screen_receipt,
-    build_foreign_panel,
+    build_panel,
     validate_foreign_panel_inputs,
 )
 from experiments.jbmr_entrapment.fdp_report import stack
@@ -46,7 +47,10 @@ PAIRS = (
 )
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_PANEL_PREFIX = "entrapment"
-DEFAULT_INCLUDE_SHUFFLED = False
+DEFAULT_INCLUDE_SHUFFLED = True
+PANEL_BUILD_WORKERS = 4
+PANEL_BUILD_CPUS = 4
+PANEL_BUILD_MEM_GB = 64
 
 app = typer.Typer(add_completion=False)
 
@@ -86,13 +90,15 @@ def output_specs(
     return specs
 
 
-def build_all_foreign_panels(
+def build_all_panels(
     jbmr_root: Path = DEFAULT_JBMR_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
-    contaminant_fasta: Path = DEFAULT_CONTAMINANT_FASTA,
+    contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
+    *,
+    include_shuffled: bool = DEFAULT_INCLUDE_SHUFFLED,
 ) -> list[Path]:
-    """Build every foreign-entrapment panel in a fresh generation.
+    """Build every panel of a fresh generation.
 
     Parameters
     ----------
@@ -100,37 +106,56 @@ def build_all_foreign_panels(
         Root containing species predictions and experiment outputs.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
-    contaminant_fasta : pathlib.Path
-        FASTA providing curated enzyme records for panel filtering.
+    contaminant_fastas : Sequence[pathlib.Path]
+        Contaminant FASTAs screened against during panel filtering.
     panel_prefix : str
         Directory prefix identifying this panel generation.
+    include_shuffled : bool
+        Also build each target's shuffled-entrapment control.
+
     Returns
     -------
     list[pathlib.Path]
         Newly built panel directories in submission order.
     """
-    specs = output_specs(jbmr_root, panel_prefix, include_shuffled=False)
+    specs = output_specs(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
     existing = [output_dir for _, _, output_dir in specs if output_dir.exists()]
     if existing:
         raise FileExistsError(f"Panel generation already exists: {', '.join(map(str, existing))}")
-    if not contaminant_fasta.is_file():
-        raise FileNotFoundError(f"Missing contaminant FASTA: {contaminant_fasta}")
+    missing = [path for path in contaminant_fastas if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Missing contaminant FASTAs: {', '.join(map(str, missing))}")
     if not proteome_dir.is_dir():
         raise FileNotFoundError(f"Missing proteome directory: {proteome_dir}")
 
     for target, entrap, _ in specs:
-        validate_foreign_panel_inputs(target, entrap, jbmr_root, proteome_dir, contaminant_fasta)
-    for target, entrap, output_dir in specs:
-        build_foreign_panel(
-            target,
-            entrap,
-            output_dir,
-            jbmr_root,
-            proteome_dir,
-            contaminant_fasta,
-        )
+        if entrap != "shuffled":
+            validate_foreign_panel_inputs(target, entrap, jbmr_root, proteome_dir, contaminant_fastas)
+
+    ordered = sorted(specs, key=lambda spec: spec[1] != "shuffled")
+    with ProcessPoolExecutor(max_workers=PANEL_BUILD_WORKERS) as pool:
+        futures = {
+            pool.submit(
+                build_panel,
+                target,
+                entrap,
+                output_dir,
+                jbmr_root,
+                proteome_dir,
+                contaminant_fastas,
+            ): (
+                target,
+                entrap,
+            )
+            for target, entrap, output_dir in ordered
+        }
+        for future in as_completed(futures):
+            target, entrap = futures[future]
+            future.result()
+            logger.info("Built panel {} <- {}.", target, entrap)
+
     paths = [output_dir for _, _, output_dir in specs]
-    logger.info("Built {} depth-{} foreign-entrapment panels.", len(paths), MASS_EQUIV_MAX_SUBSTITUTIONS)
+    logger.info("Built {} depth-{} entrapment panels.", len(paths), MASS_EQUIV_MAX_SUBSTITUTIONS)
     return paths
 
 
@@ -156,9 +181,7 @@ def _added_sequences(records: dict[str, str], marker: str) -> list[str]:
     return [normalize_peptide_sequence(sequence) for header, sequence in records.items() if marker in header]
 
 
-def validate_output(  # noqa: C901, PLR0912, PLR0915
-    target: str, entrap: str, output_dir: Path
-) -> dict[str, object]:
+def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, object]:  # noqa: C901, PLR0912, PLR0915
     """Validate one entrapment receipt and its two FASTA files.
 
     Parameters
@@ -235,8 +258,6 @@ def validate_output(  # noqa: C901, PLR0912, PLR0915
         raise ValueError(f"Entrapment FASTA additions differ from receipt in {output_dir}")
     if _added_sequences(target_records, "|entrap_"):
         raise ValueError(f"Target-only FASTA contains entrapment records in {output_dir}")
-    if any(any(marker in header for marker in ENZYME_RECORD_MARKERS) for header in extended_records):
-        raise ValueError(f"Filter-only enzyme record leaked into {extended_fasta}")
     return receipt
 
 
@@ -252,6 +273,10 @@ def validate_all(
     ----------
     jbmr_root : pathlib.Path
         Root of the JBMR experiment outputs.
+    panel_prefix : str
+        Directory prefix identifying the panel generation.
+    include_shuffled : bool
+        Validate each target's shuffled-entrapment control.
 
     Returns
     -------
@@ -273,7 +298,6 @@ def _compose_workflow_config(
     target: str,
     output_dir: Path,
     dataset: str,
-    gpu_partition: str,
     cpu_partition: str,
 ) -> DictConfig:
     config_dir = REPOSITORY_ROOT / "config"
@@ -285,16 +309,14 @@ def _compose_workflow_config(
                 f"jbmr.species={target}",
                 f"paths.output_dir={output_dir}",
                 "workflow.from_stage=speclib",
-                f"workflow.hardware.gpu_partition={gpu_partition}",
                 f"workflow.hardware.cpu_partition={cpu_partition}",
             ],
         )
 
 
-def compose_workflow_configs(  # noqa: PLR0913
+def compose_workflow_configs(
     jbmr_root: Path = DEFAULT_JBMR_ROOT,
     dataset: str = DEFAULT_DATASET,
-    gpu_partition: str = "p.hpcl93",
     cpu_partition: str = "p.hpcl93",
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
     *,
@@ -308,10 +330,12 @@ def compose_workflow_configs(  # noqa: PLR0913
         Root of the JBMR experiment outputs.
     dataset : str
         JBMR panel dataset profile. Species metadata is composed separately.
-    gpu_partition : str
-        SLURM partition for the spectral-library stage.
     cpu_partition : str
         SLURM partition for the DIA-NN search and analysis stages.
+    panel_prefix : str
+        Directory prefix identifying the panel generation.
+    include_shuffled : bool
+        Include each target's shuffled-entrapment control.
 
     Returns
     -------
@@ -321,7 +345,7 @@ def compose_workflow_configs(  # noqa: PLR0913
     configs: list[tuple[Path, DictConfig]] = []
     specs = output_specs(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
     for target, _, output_dir in specs:
-        config = _compose_workflow_config(target, output_dir, dataset, gpu_partition, cpu_partition)
+        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
         validate_selected_steps(config, select_steps(config))
         configs.append((output_dir, config))
     logger.info("Preflight passed for {} DIA-NN workflows.", len(configs))
@@ -329,10 +353,9 @@ def compose_workflow_configs(  # noqa: PLR0913
 
 
 @app.command("validate")
-def validate_command(  # noqa: PLR0913
+def validate_command(
     jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
     dataset: str = typer.Option(DEFAULT_DATASET),
-    gpu_partition: str = typer.Option("p.hpcl93"),
     cpu_partition: str = typer.Option("p.hpcl93"),
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
     include_shuffled: bool = typer.Option(  # noqa: FBT001
@@ -344,7 +367,6 @@ def validate_command(  # noqa: PLR0913
     compose_workflow_configs(
         jbmr_root,
         dataset,
-        gpu_partition,
         cpu_partition,
         panel_prefix,
         include_shuffled=include_shuffled,
@@ -361,7 +383,6 @@ def _run_fdp_reports(jbmr_root: Path, panel_prefix: str) -> None:
         min_length=9,
         q_value=0.01,
         pep=0.01,
-        ms1_corr=0.2,
         max_substitutions=MASS_EQUIV_MAX_SUBSTITUTIONS,
         chunk=1200,
     )
@@ -423,26 +444,21 @@ def _submit_workflows_and_reports(
 def _run_generation(  # noqa: PLR0913
     jbmr_root: Path,
     proteome_dir: Path,
-    contaminant_fasta: Path,
+    contaminant_fastas: Sequence[Path],
     dataset: str,
-    gpu_partition: str,
     cpu_partition: str,
     panel_prefix: str,
+    *,
+    include_shuffled: bool,
 ) -> None:
-    build_all_foreign_panels(
-        jbmr_root,
-        proteome_dir,
-        contaminant_fasta,
-        panel_prefix,
-    )
-    validate_all(jbmr_root, panel_prefix, include_shuffled=False)
+    build_all_panels(jbmr_root, proteome_dir, contaminant_fastas, panel_prefix, include_shuffled=include_shuffled)
+    validate_all(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
     configs = compose_workflow_configs(
         jbmr_root,
         dataset,
-        gpu_partition,
         cpu_partition,
         panel_prefix,
-        include_shuffled=False,
+        include_shuffled=include_shuffled,
     )
     _submit_workflows_and_reports(configs, jbmr_root, panel_prefix)
 
@@ -451,14 +467,16 @@ def _run_generation(  # noqa: PLR0913
 def run(  # noqa: PLR0913
     jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
     proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
-    contaminant_fasta: Path = typer.Option(DEFAULT_CONTAMINANT_FASTA),
+    contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
     dataset: str = typer.Option(DEFAULT_DATASET),
-    gpu_partition: str = typer.Option("p.hpcl93"),
     cpu_partition: str = typer.Option("p.hpcl93"),
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
+    include_shuffled: bool = typer.Option(  # noqa: FBT001
+        default=DEFAULT_INCLUDE_SHUFFLED, help="Include each target's shuffled-entrapment control."
+    ),
 ) -> None:
     """Build all panels, submit every search, and schedule the final FDP tables."""
-    specs = output_specs(jbmr_root, panel_prefix, include_shuffled=False)
+    specs = output_specs(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
     existing_panels = [output_dir for _, _, output_dir in specs if output_dir.exists()]
     receipt_path = jbmr_root / f"{panel_prefix}_submissions.json"
     launch_path = jbmr_root / f"{panel_prefix}_launch.json"
@@ -469,15 +487,17 @@ def run(  # noqa: PLR0913
     ]
     if existing:
         raise FileExistsError(f"Generation already exists: {', '.join(map(str, existing))}")
-    if not contaminant_fasta.is_file():
-        raise FileNotFoundError(f"Missing contaminant FASTA: {contaminant_fasta}")
+    missing = [path for path in contaminant_fastas if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"Missing contaminant FASTAs: {', '.join(map(str, missing))}")
     if not proteome_dir.is_dir():
         raise FileNotFoundError(f"Missing proteome directory: {proteome_dir}")
 
     configs: list[DictConfig] = []
     for target, entrap, output_dir in specs:
-        validate_foreign_panel_inputs(target, entrap, jbmr_root, proteome_dir, contaminant_fasta)
-        config = _compose_workflow_config(target, output_dir, dataset, gpu_partition, cpu_partition)
+        if entrap != "shuffled":
+            validate_foreign_panel_inputs(target, entrap, jbmr_root, proteome_dir, contaminant_fastas)
+        config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
         validate_static_inputs(config, select_steps(config))
         configs.append(config)
 
@@ -486,18 +506,18 @@ def run(  # noqa: PLR0913
     launcher.name = "jbmr-build-submit"
     launcher.submitit_folder = str(jbmr_root / f"{panel_prefix}_coordinator_logs" / "%j")
     launcher.timeout_min = 1440
-    launcher.cpus_per_task = 4
-    launcher.mem_gb = 32
+    launcher.cpus_per_task = PANEL_BUILD_CPUS
+    launcher.mem_gb = PANEL_BUILD_MEM_GB
     executor = submitit_executor(launcher)
     job = executor.submit(
         _run_generation,
         jbmr_root,
         proteome_dir,
-        contaminant_fasta,
+        tuple(contaminant_fastas),
         dataset,
-        gpu_partition,
         cpu_partition,
         panel_prefix,
+        include_shuffled=include_shuffled,
     )
     job_id = str(job.job_id).split("_", maxsplit=1)[0]
     payload = {
@@ -528,10 +548,9 @@ def _archive_submission_manifest(output_dir: Path) -> None:
 
 
 @app.command("resubmit-incomplete")
-def resubmit_incomplete(  # noqa: PLR0913
+def resubmit_incomplete(
     jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
     dataset: str = typer.Option(DEFAULT_DATASET),
-    gpu_partition: str = typer.Option("p.hpcl93"),
     cpu_partition: str = typer.Option("p.hpcl93"),
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
     include_shuffled: bool = typer.Option(  # noqa: FBT001
@@ -543,7 +562,6 @@ def resubmit_incomplete(  # noqa: PLR0913
     configs = compose_workflow_configs(
         jbmr_root,
         dataset,
-        gpu_partition,
         cpu_partition,
         panel_prefix,
         include_shuffled=include_shuffled,

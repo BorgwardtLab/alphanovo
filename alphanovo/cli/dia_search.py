@@ -262,7 +262,7 @@ def build_diann_command(
     command = [
         str(config.tools.diann_exe),
         "--qvalue",
-        "0.01",
+        str(config.diann.qvalue),
         "--threads",
         str(diann_threads()),
         "--verbose",
