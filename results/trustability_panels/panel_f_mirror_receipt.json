@@ -1,0 +1,26 @@
+{
+  "sequence": "AESPLKPSW",
+  "charge": 2,
+  "gene": "FNDC3B",
+  "orf_id": "ncORF_81b6cfcd9933",
+  "orf_type": "other",
+  "dia_well": "C8",
+  "cell_line": "90-8TL +IFN",
+  "dia_run": "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C8",
+  "dda_hdf": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C8/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C8.hdf",
+  "dda_spectrum": {
+    "spec_idx": 34705,
+    "sequence_coverage": 1.0,
+    "normalized_count": 4.375,
+    "precursor_mz_observed": 507.7670593261719,
+    "nce": 0.0
+  },
+  "pep": 4.314526e-06,
+  "de_novo_score": 0.9782081246376038,
+  "rt_error_min": 0.0068502426,
+  "measured_fragments": 18,
+  "predicted_fragments": 12,
+  "shared_fragments": 12,
+  "intensity_pearson": 0.778,
+  "selection_rule": "lowest PEP among appended peptides with a ribosome-profiling ORF assignment"
+}

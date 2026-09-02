@@ -1,0 +1,30 @@
+{
+  "measured_side": "XIC-integrated fragment intensity from the DIA raw (alphadia-validate slicing)",
+  "predicted_side": "search library RelativeIntensity (b/y noloss z1-2; the library carries nothing else)",
+  "frag_kinds_sliced": [
+    "b",
+    "y",
+    "b_modloss",
+    "y_modloss",
+    "b_H2O",
+    "y_H2O",
+    "b_NH3",
+    "y_NH3"
+  ],
+  "min_shared_fragments": 4,
+  "precursor_rule": "each accepted precursor once, in its best-PEP run",
+  "measured_rows_by_kind": {
+    "b": 206111,
+    "y": 182725
+  },
+  "precursors": {
+    "canonical": {
+      "n": 23923,
+      "median_pearson": 0.797
+    },
+    "appended": {
+      "n": 4525,
+      "median_pearson": 0.821
+    }
+  }
+}

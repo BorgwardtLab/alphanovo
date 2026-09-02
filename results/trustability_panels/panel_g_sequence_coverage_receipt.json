@@ -1,0 +1,17 @@
+{
+  "observed_source": "/fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/results/trustability_panels/dia_agreement_work/observed_all.parquet",
+  "rule": "bond i covered by observed b_i or y_(nAA-i), any fragment charge; coverage = covered / (nAA - 1)",
+  "population": "every accepted precursor (q <= 0.01 and PEP <= 0.01), sliced in its best-PEP run",
+  "precursors": {
+    "canonical": {
+      "n": 23923,
+      "median_coverage": 0.875,
+      "full_coverage_fraction": 0.3505
+    },
+    "appended": {
+      "n": 4525,
+      "median_coverage": 0.875,
+      "full_coverage_fraction": 0.257
+    }
+  }
+}
