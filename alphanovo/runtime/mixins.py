@@ -24,7 +24,7 @@ from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metr
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
-from alphanovo.utils.data import canonicalize_predictions, flatten_lists
+from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions, flatten_lists
 from alphanovo.utils.data_tensors import _tensor_to_list, coerce_token_sequences
 from alphanovo.utils.progress import create_progress_bar
 from alphanovo.utils.window_metadata import ISOLATION_WINDOW_COLUMNS, validate_isolation_window_completeness
@@ -581,12 +581,20 @@ class InferenceMixin:
             )
             predictions_df = InferenceOutput.to_df(flat_output)
             predictions_df["beam_rank"] = beam_ranks.tolist()
-            predictions_df.rename(columns={"conf": "score"}, inplace=True)
+            predictions_df.rename(columns={"conf": PREDICTION_COLUMN_SCORE}, inplace=True)
         else:
             predictions = flatten_lists(predictions)
             predictions_df = pd.DataFrame(
                 predictions,
-                columns=["truth", "prec_charge", "prec_mz", "peptide_prediction", "score", "aa_scores", "spec_idx"],
+                columns=[
+                    "truth",
+                    "prec_charge",
+                    "prec_mz",
+                    "peptide_prediction",
+                    PREDICTION_COLUMN_SCORE,
+                    "aa_scores",
+                    "spec_idx",
+                ],
             )
             predictions_df["beam_rank"] = 0
 
@@ -625,7 +633,7 @@ class InferenceMixin:
         target_sequences = coerce_token_sequences(predictions_df["truth"].tolist())
         prec_mz = torch.tensor(predictions_df["prec_mz"].values)
         prec_charge = torch.tensor(predictions_df["prec_charge"].values)
-        scores = torch.as_tensor(pd.to_numeric(predictions_df["score"], errors="coerce").to_numpy())
+        scores = torch.as_tensor(pd.to_numeric(predictions_df[PREDICTION_COLUMN_SCORE], errors="coerce").to_numpy())
         iso_cols = list(ISOLATION_WINDOW_COLUMNS)
         isolation_windows = (
             torch.tensor(predictions_df[iso_cols].to_numpy(dtype=float))

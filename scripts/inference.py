@@ -12,6 +12,11 @@ from pyprojroot import here
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_BAGS,
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+)
 from alphanovo.utils.prediction_speclib_writer import _attach_sequence_with_bags, export_predictions_as_speclib
 
 
@@ -70,10 +75,10 @@ def main(config: DictConfig) -> None:
 
     alphabet = model_controller.model.alphabet
 
-    results.predictions["peptide_prediction_detokenized"] = results.predictions["peptide_prediction"].apply(
+    results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = results.predictions["peptide_prediction"].apply(
         lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True)
     )
-    results.predictions["peptide_prediction_detokenized_unmodified"] = results.predictions["peptide_prediction"].apply(
+    results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = results.predictions["peptide_prediction"].apply(
         lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True, remove_modifications=True)
     )
 
@@ -88,7 +93,7 @@ def main(config: DictConfig) -> None:
             dataset=model_controller.datamodule.test_dataset,
             output_path=speclib_path,
         )
-        if enriched is not None and "sequence_with_bags" in enriched.precursor_df.columns:
+        if enriched is not None and PREDICTION_COLUMN_BAGS in enriched.precursor_df.columns:
             results.predictions = _attach_sequence_with_bags(results.predictions, enriched.precursor_df)
 
     results.save(Path(config.inference.output_path))
