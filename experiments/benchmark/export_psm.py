@@ -477,6 +477,8 @@ def export_competitor(model: ModelSpec, cell: DatasetCell, pred_dir: Path, out_c
         "--output-tokenized",
         str(raw),
     ]
+    if cell.hdf_dir is not None:
+        cmd += ["--hdf-dir", str(cell.hdf_dir)]
     if model.score_sub == "instanovo" and model.prediction_column:
         cmd += ["--instanovo-column", model.prediction_column]
     if hdf_keeps_all_spectra(cell):

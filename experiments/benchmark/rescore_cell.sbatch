@@ -23,7 +23,7 @@
 #SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/rescore_cell_%A_%a.err
 set -euo pipefail
 
-REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
+REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:?submit from the repository root or set REPO_ROOT}}"
 BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
 # Share provenance digests with every other suite job: the MGFs are immutable and re-hashing them
 # costs minutes per run.
@@ -33,8 +33,14 @@ export BENCHMARK_HASH_CACHE="${BENCHMARK_HASH_CACHE:-$BENCH/cache/file_digests.s
 # and a run that also spans ptm_holdout passes it in rather than forking this script.
 read -r -a CELLS <<< "${BENCH_CELLS:-five_deleaked five_leaked nine_species}"
 CELL=${CELLS[$SLURM_ARRAY_TASK_ID]}
+WORKERS="${SCORE_WORKERS:-4}"
+if [[ ! "$WORKERS" =~ ^[1-9][0-9]*$ ]] || (( WORKERS > ${SLURM_CPUS_PER_TASK:-1} )); then
+  echo "invalid SCORE_WORKERS=$WORKERS for SLURM_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK:-unset}" >&2
+  exit 64
+fi
 
+[ -f "$REPO/pyproject.toml" ] || { echo "invalid repository root: $REPO" >&2; exit 66; }
 cd "$REPO"
 echo "[$(date +%H:%M:%S)] rescoring cell $CELL on $(hostname)"
-uv run --frozen python -m experiments.benchmark.score_cell "$CELL" --workers 4
+uv run --frozen python -m experiments.benchmark.score_cell "$CELL" --workers "$WORKERS"
 echo "[$(date +%H:%M:%S)] done $CELL"

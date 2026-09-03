@@ -52,33 +52,6 @@ cells:
     execution: direct
     hdf_dir: benchmark_suite/suite_20260628/hdf/nine_species
     mgf_dir: benchmarks/nine_species_v2/nine-species-balanced/nine-species-balanced
-  # The nine PRIDE projects behind the ORIGINAL nine-species benchmark (Tran et al., PNAS
-  # 114:8247, 2017; MassIVE MSV000081382), which the revised cell above corrects.
-  #
-  # It IS the original data, verified by modification profile rather than by filename: exactly
-  # three modification types (Cys carbamidomethyl, Met oxidation, Asn/Gln deamidation) and 0.00%
-  # N-terminally modified ground truth, against the revised benchmark's seven types and 3-11%
-  # N-terminal. Three PTMs and no N-terminal mods is the 2017 construction.
-  #
-  # But it is NOT the curated split the literature reports on, and its numbers are therefore
-  # NOT literature-comparable. This cell holds 2,813,190 spectra (Bacillus alone 1,344,611,
-  # yeast 571,655, Mus 23,984) -- the raw per-run deposit. The community benchmark is the
-  # Casanovo-preprocessed release (Zenodo 6791263, ~1.5M PSMs), whose own train/val/test split
-  # is ~499k/29k/27-111k. Measured consequence: pi-HelixNovo and pi-HelixNovo2 score
-  # +12.8 and +12.2 pp HIGHER here than the values their authors published for the same
-  # MassIVE-KB checkpoints on the curated original benchmark, while the same two arms agree
-  # with those authors to within 0.4 pp on `nine_species`. Use this cell for internal
-  # comparison only; quote `nine_species` against the literature.
-  #
-  # No de-leaking is applied or possible here: every one of the 2,239,078 parser-accepted
-  # rows occurs in the maximal training-sequence union, so the model-aware de-leak leaves
-  # zero spectra (proof in $BENCH/manifests/audits/nine_v1_maximal_infeasible.*).
-  nine_v1_leaked:
-    species_set: nine
-    variant: leaked
-    execution: direct
-    hdf_dir: benchmark_suite/suite_20260628/hdf/nine_v1_leaked
-    mgf_dir: benchmark_suite/suite_20260628/curated/nine_v1_leaked/mgf
   # Per-modification cell built from the MetaPTCM v0.8.3 PTM holdout (12,341 peptide backbones
   # withheld from training; 373.8M training rows scanned, zero hits). The "species" axis here is
   # the MODIFICATION: one HDF and one MGF per stratum, capped at 5,000 PSMs each. Strata overlap

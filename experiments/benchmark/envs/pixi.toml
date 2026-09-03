@@ -96,7 +96,12 @@ smoke = { cmd = 'python -c "import torch, pandas, numpy, psutil; print(\"bigmhc 
 python = "3.11.*"
 
 [feature.casanovo.pypi-dependencies]
-casanovo = ">=5.2.0,<5.3"
+# 5.2.1 is required. In 5.2.0 the N-terminal placement branches in
+# denovo/model.py::_finish_beams were swapped while the reverse tokenizer was
+# active, so valid N-terminal modifications were discarded. Upstream fixed the
+# decoder without changing the checkpoint weights; benchmark measurements are
+# recorded in PROVENANCE.md.
+casanovo = ">=5.2.1,<5.3"
 
 [feature.casanovo.activation.env]
 PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/casanovo"

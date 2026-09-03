@@ -73,18 +73,30 @@ def _prediction_path(model: ModelSpec, pred_dir: Path, species_name: str) -> Pat
     return matches[0]
 
 
+def _target_hdf(cell: DatasetCell, species_name: str) -> Path:
+    """Return the HDF whose rows define this species' shared denominator."""
+    if cell.hdf_dir is None:
+        raise ValueError(f"{cell.key} has no HDF directory for denominator alignment")
+    matches = [path for path in Path(cell.hdf_dir).glob("*.hdf") if extract_species_name(path.name) == species_name]
+    if len(matches) != 1:
+        raise ValueError(f"{cell.key}/{species_name}: expected one target HDF, found {len(matches)}")
+    return matches[0]
+
+
 def _loader(model: ModelSpec) -> Callable[[str], LoadedPredictions | None]:
     """Return the prediction loader for a model's saved output format."""
     assert model.score_sub is not None, f"{model.name} has no score_sub"
     return _competitor_loader(model.score_sub, model.prediction_column)
 
 
-def score_species(
+def score_species(  # noqa: PLR0913
     cell_key: str,
     species_name: str,
     mgf_path: str,
     runtag: str,
     shard_dir: str,
+    *,
+    accept_malformed_pyroglu: bool,
 ) -> dict[str, dict[str, float]]:
     """Score every applicable competitor on one species from one parse.
 
@@ -103,6 +115,9 @@ def score_species(
     shard_dir : str
         Directory receiving ``<model>.<species>.psm.csv`` shards.
 
+    accept_malformed_pyroglu : bool
+        Whether the MGF parser retains the benchmark's known malformed
+        pyro-Glu encodings before HDF alignment.
     Returns
     -------
     dict
@@ -114,7 +129,11 @@ def score_species(
     alphabet = Alphabet()
 
     started = time.perf_counter()
-    prepared = prepare_ground_truth(mgf_path, accept_malformed_pyroglu=hdf_keeps_all_spectra(cell))
+    prepared = prepare_ground_truth(
+        mgf_path,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
+        target_hdf=_target_hdf(cell, species_name),
+    )
     n_spectra = len(prepared.tokens)
     assert n_spectra > 0, f"{cell_key}/{species_name}: ground truth is empty"
     parsed_at = time.perf_counter()
@@ -131,7 +150,6 @@ def score_species(
             str(prediction),
             mgf_path,
             _loader(model),
-            accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
             prepared=prepared,
         )
         assert len(predictions) == n_spectra
@@ -155,7 +173,13 @@ def score_species(
     return metrics
 
 
-def _publish_metrics(model: ModelSpec, cell: DatasetCell, root: Path, rows: list[dict]) -> Path:
+def _publish_metrics(
+    model: ModelSpec,
+    cell: DatasetCell,
+    root: Path,
+    rows: list[dict],
+    inputs: dict[str, object],
+) -> Path:
     """Write one model's per-species metrics CSV with its provenance sidecar."""
     assert rows, f"{model.name}/{cell.key}: no metrics rows to publish"
     frame = pd.DataFrame(rows)
@@ -167,25 +191,46 @@ def _publish_metrics(model: ModelSpec, cell: DatasetCell, root: Path, rows: list
     staged.unlink(missing_ok=True)
     try:
         frame.to_csv(staged, index=False)
-        pred_dir = prediction_dir(root, model.name, cell.key)
-        inputs = metrics_inputs(
-            model,
-            cell,
-            pred_dir,
-            accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
-        )
         publish_metrics_artifact(staged, out_csv, inputs)
     finally:
         staged.unlink(missing_ok=True)
     return out_csv
 
 
-def _publish_psm(model: ModelSpec, cell: DatasetCell, root: Path, shards: list[Path]) -> Path | None:
+def _publish_psm(
+    model: ModelSpec,
+    cell: DatasetCell,
+    root: Path,
+    shards: list[Path],
+    inputs: dict[str, object],
+) -> Path | None:
     """Concatenate a model's per-species PSM shards into its published table."""
     assert shards, f"{model.name}/{cell.key}: no PSM shards to publish"
     frame = pd.concat([pd.read_csv(shard) for shard in sorted(shards)], ignore_index=True)
-    pred_dir = prediction_dir(root, model.name, cell.key)
-    return publish_psm_frame(model, cell, root, frame, psm_inputs(model, cell, pred_dir))
+    return publish_psm_frame(model, cell, root, frame, inputs)
+
+
+def _input_snapshots(
+    models: list[ModelSpec],
+    cell: DatasetCell,
+    root: Path,
+    *,
+    accept_malformed_pyroglu: bool,
+) -> dict[str, tuple[dict[str, object], dict[str, object]]]:
+    """Capture metrics and PSM provenance before or after scoring."""
+    snapshots = {}
+    for model in models:
+        pred_dir = prediction_dir(root, model.name, cell.key)
+        snapshots[model.name] = (
+            metrics_inputs(
+                model,
+                cell,
+                pred_dir,
+                accept_malformed_pyroglu=accept_malformed_pyroglu,
+            ),
+            psm_inputs(model, cell, pred_dir),
+        )
+    return snapshots
 
 
 def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None = None) -> None:
@@ -212,6 +257,13 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
     assert mgfs, f"{cell_key}: no MGF files under {cell.mgf_dir}"
     species = {extract_species_name(path.name): path for path in mgfs}
     assert len(species) == len(mgfs), f"{cell_key}: duplicate species keys among {len(mgfs)} MGF files"
+    accept_malformed_pyroglu = hdf_keeps_all_spectra(cell)
+    input_snapshots = _input_snapshots(
+        models,
+        cell,
+        root,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
+    )
 
     allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
     pool_size = min(workers or allocated, WORKERS_MAX, len(species))
@@ -224,12 +276,28 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
     per_species: dict[str, dict[str, dict[str, float]]] = {}
     with ProcessPoolExecutor(max_workers=pool_size) as pool:
         futures = {
-            name: pool.submit(score_species, cell_key, name, str(path), runtag, str(shard_dir))
+            name: pool.submit(
+                score_species,
+                cell_key,
+                name,
+                str(path),
+                runtag,
+                str(shard_dir),
+                accept_malformed_pyroglu=accept_malformed_pyroglu,
+            )
             for name, path in species.items()
         }
         for name, future in futures.items():
             per_species[name] = future.result()
             logger.info(f"{cell_key}/{name}: scored {len(per_species[name])} models")
+    current_inputs = _input_snapshots(
+        models,
+        cell,
+        root,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
+    )
+    if current_inputs != input_snapshots:
+        raise RuntimeError(f"{cell_key}: scoring inputs changed while workers were running")
 
     for model in models:
         rows = [
@@ -240,8 +308,9 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
             continue
         shards = [shard_dir / f"{model.name}.{name}.psm.csv" for name in species if model.name in per_species[name]]
         assert len(shards) == len(rows)
-        typer.echo(f"{_publish_metrics(model, cell, root, rows)} ({len(rows)}/{len(species)} species)")
-        typer.echo(f"{_publish_psm(model, cell, root, shards)}")
+        metric_inputs, psm_input = input_snapshots[model.name]
+        typer.echo(f"{_publish_metrics(model, cell, root, rows, metric_inputs)} ({len(rows)}/{len(species)} species)")
+        typer.echo(f"{_publish_psm(model, cell, root, shards, psm_input)}")
 
     for shard in shard_dir.glob("*.psm.csv"):
         shard.unlink()

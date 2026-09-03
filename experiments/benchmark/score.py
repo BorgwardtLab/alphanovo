@@ -45,8 +45,8 @@ PUBLISHED_METRIC_NAMES = (
 STRUCTURALLY_UNAVAILABLE = {("RNoVA", "fdr_recall")}
 
 SEQ_KEY = "library/precursor_df/sequence"
-METRICS_PROVENANCE_SCHEMA_VERSION = 2
-SCORING_SCHEMA_VERSION = "benchmark-metrics-v2"
+METRICS_PROVENANCE_SCHEMA_VERSION = 3
+SCORING_SCHEMA_VERSION = "benchmark-metrics-v3"
 
 
 def metrics_provenance_path(metrics_csv: Path) -> Path:
@@ -150,6 +150,11 @@ def _file_manifest(paths: list[Path], root: Path) -> list[dict[str, object]]:
     ]
 
 
+def _visible_artifacts(directory: Path, pattern: str) -> list[Path]:
+    """List regular, non-hidden artifacts matching one directory-local pattern."""
+    return [path for path in directory.glob(pattern) if path.is_file() and not path.name.startswith(".")]
+
+
 def _prediction_files(model: ModelSpec, pred_dir: Path) -> list[Path]:
     if not pred_dir.is_dir():
         return []
@@ -162,7 +167,7 @@ def _prediction_files(model: ModelSpec, pred_dir: Path) -> list[Path]:
             and not any(part.startswith(".") for part in path.relative_to(pred_dir).parts)
         ]
     extension = {"mztab": "mztab", "csv": "csv", "tsv": "tsv"}[model.output_format]
-    return [path for path in pred_dir.glob(f"*.{extension}") if path.is_file() and not path.name.startswith(".")]
+    return _visible_artifacts(pred_dir, f"*.{extension}")
 
 
 def _json_safe(value: object) -> object:
@@ -259,7 +264,9 @@ def metrics_inputs(
         accept_malformed_pyroglu = hdf_keeps_all_spectra(cell)
     mgf_dir = Path(cell.mgf_dir)
     prediction_root = Path(pred_dir)
-    mgfs = [path for path in mgf_dir.glob("*.mgf") if path.is_file() and not path.name.startswith(".")]
+    mgfs = _visible_artifacts(mgf_dir, "*.mgf")
+    hdf_dir = Path(cell.hdf_dir) if cell.hdf_dir is not None else None
+    hdfs = _visible_artifacts(hdf_dir, "*.hdf") if hdf_dir is not None else []
     return {
         "schema_version": METRICS_PROVENANCE_SCHEMA_VERSION,
         "scoring_schema_version": SCORING_SCHEMA_VERSION,
@@ -276,6 +283,8 @@ def metrics_inputs(
         "prediction_files": _file_manifest(_prediction_files(model, prediction_root), prediction_root),
         "target_mgf_root": str(mgf_dir.resolve()),
         "target_mgfs": _file_manifest(mgfs, mgf_dir),
+        "target_hdf_root": str(hdf_dir.resolve()) if hdf_dir is not None else None,
+        "target_hdfs": _file_manifest(hdfs, hdf_dir) if hdf_dir is not None else [],
     }
 
 
@@ -385,21 +394,19 @@ def publish_metrics_artifact(
         temporary_sidecar.unlink(missing_ok=True)
 
 
+@cache
 def hdf_keeps_all_spectra(cell: DatasetCell) -> bool:
-    """Whether the cell's HDF holds every MGF spectrum (so competitors must too).
+    """Whether competitor parsing must retain known malformed pyro-Glu rows.
 
-    AlphaNovo scores the HDF and competitors score the MGF. Whether malformed
-    pyro-Glu ground truth should parse (so competitors keep those spectra) or
-    fail (so competitors drop them) depends on whether the HDF kept them:
+    AlphaNovo scores the HDF while competitors read the MGF. The evaluator
+    aligns every competitor to the exact HDF row subset after parsing. This
+    count check controls only the parser's malformed-pyro-Glu opt-in:
 
-    * HDF row count == MGF spectrum count for every species → the HDF kept
-      everything (e.g. the v0.8 zero-overlap validation), so competitors must
-      parse the malformed pyro-Glu to reach the same full denominator.
-    * HDF < MGF → the HDF was built by ``mgf_to_speclib`` with the strict
-      parser and already dropped those spectra, so competitors must drop them
-      too. Returns False (strict) whenever the HDF is missing or any species
-      falls short, because dropping-to-match is the safe default: it never
-      credits a model on a spectrum its counterpart never saw.
+    * Equal HDF and MGF counts mean the HDF retained every raw spectrum, so the
+      parser must accept the known malformed encodings before alignment.
+    * A shorter HDF uses strict parsing first. Exact key-based alignment then
+      removes any additional MGF rows that the historical HDF conversion
+      rejected for parser or spectrum-validation reasons.
 
     Parameters
     ----------
@@ -577,6 +584,8 @@ def score_competitor(
         "--output",
         str(temporary_csv),
     ]
+    if cell.hdf_dir is not None:
+        cmd += ["--hdf-dir", str(cell.hdf_dir)]
     if model.score_sub == "instanovo" and model.prediction_column:
         cmd += ["--instanovo-column", model.prediction_column]
     if accept_malformed_pyroglu:

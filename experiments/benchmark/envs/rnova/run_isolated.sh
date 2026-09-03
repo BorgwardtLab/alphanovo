@@ -27,13 +27,13 @@ awk 'BEGIN{n=0}
      /^SCANS=/{s=1; print; next}
      /^END IONS/{if(!s) print "SCANS=" n; print; next}
      {print}' "$MGF" > "$work/${stem}.mgf"
-# The SeqFiller config is a vendored, gitignored artifact, so setup.sh's `batch_size: 1`
-# can silently drift back -- it had: the tree read 128 while only a partial rerun used 1.
-# Batching alters ~22% of decode calls and degrades mod-aware peptide metrics, so refuse to
-# produce results at any other width rather than emit silently non-comparable numbers.
+# setup.sh pins SeqFiller to batch-one decoding in a vendored, gitignored
+# config. Batching changes the decoder result, so fail if that pin drifts.
 CFG="$ENV_DIR/RNovA/RNovA_SeqFiller_Inference/configs/train/train.yaml"
 grep -q '^batch_size: 1$' "$CFG" \
   || { echo "FATAL: $CFG must be 'batch_size: 1', got: $(grep '^batch_size:' "$CFG")"; exit 1; }
+# Unnamed top-three candidates define the published PTM vocabulary. The
+# rejected naming and top-k alternatives are recorded in PROVENANCE.md.
 ( cd "$ENV_DIR/RNovA" && ./RNovA.sh "$work" false 3 )
 rc=$?
 if [[ $rc -eq 0 ]]; then

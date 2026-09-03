@@ -39,6 +39,19 @@ RUNTIME_MANIFEST="$ENV_DIR/runtime_manifest.json"
 RUNNER="$ENV_DIR/run_isolated_pinned.sh"
 # The fixed 19-token prefix RNovA.sh prepends to the stage-4 top-k list (RNovA.sh:63).
 CANDIDATE_PREFIX="A;C|UniMod:4;D;E;F;G;H;K;L;M;N;P;Q;R;S;T;V;W;Y"
+# Stage 4 defines SeqFiller's complete PTM vocabulary, so these settings are
+# constants and their resulting candidate string is hashed into every artifact.
+# UniMod naming cannot express most benchmark modifications in SeqFiller's
+# fixed formula table. Increasing top-k admits artifact tokens, reduces
+# parseability, and does not recover the held-out modification. Measurements
+# and rejected alternatives are recorded in PROVENANCE.md.
+USE_UNIMOD=false
+TOPK_PTM=3
+# Environment.__init__ (SeqFiller data/environment_greedy.py:53-56) builds its knapsack
+# matrix under `if n <= 32 ... elif 32 < n <= 64`, with NO else branch: past 64 candidates
+# self.knapsack_matrix is never assigned and decoding dies later with an unrelated
+# AttributeError. The 19-token prefix leaves 45 slots. Fail here instead.
+MAX_CANDIDATES=64
 
 die() { echo "FATAL: $*" >&2; exit 1; }
 cache() {
@@ -122,8 +135,7 @@ cmd_pin() {  # <species.mgf> <pin_dir>
   mkdir -p "$decoy_dir" || die "cannot create work dirs"
   cp "$staged" "$in_dir/staged.mgf" || die "cannot stage MGF into work dir"
 
-  # Stages 1-4 reproduced from RNovA.sh with UniMod naming disabled and the
-  # paper's default top-three PTM candidates.
+  # Stages 1-4 reproduced from RNovA.sh at the documented upstream settings.
   echo "pin step 1/4: decoy generation"
   ( cd "$RNOVA_DIR" && python decoy_spectrum_generator.py "$in_dir" "$decoy_dir" ) \
     || die "stage 1 (decoy_spectrum_generator.py) failed"
@@ -144,8 +156,10 @@ cmd_pin() {  # <species.mgf> <pin_dir>
     topk_ptm=""
   else
     set -o pipefail
+    local workflow_args=(--topk-ptm "$TOPK_PTM")
+    [ "$USE_UNIMOD" = true ] && workflow_args=(--use-unimod --topk-ptm "$TOPK_PTM")
     topk_ptm=$( cd "$RNOVA_DIR" \
-        && python workflow.py "$filtered" --topk-ptm 3 \
+        && python workflow.py "$filtered" "${workflow_args[@]}" \
            | tee /dev/stderr \
            | awk -F': ' '/^topk_ptm_annotation: /{print $2}' )
     rc=$?
@@ -185,6 +199,9 @@ cmd_seqfill() {  # <chunk.mgf> <out.csv> <candidate_file>
   fi
   local cand; cand="$(cat "$cand_file")"   # strips trailing newline, keeps trailing ';'
   [ -n "$cand" ] || die "empty candidate string in $cand_file"
+  local n_cand; n_cand=$(printf '%s' "$cand" | tr ';' '\n' | grep -c .)
+  [ "$n_cand" -le "$MAX_CANDIDATES" ] \
+    || die "candidate vocabulary has $n_cand entries, over SeqFiller's knapsack ceiling of $MAX_CANDIDATES; lower TOPK_PTM"
   local work; work="$(mktemp_tracked)"
   local stem; stem="$(basename "$chunk" .mgf)"
   cp "$chunk" "$work/$stem.mgf" || die "cannot stage chunk"

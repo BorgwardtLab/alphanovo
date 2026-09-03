@@ -52,9 +52,9 @@ ATLAS_CELL_PT = (67.0, 80.0)
 # 25.6. Right: the half of the last x tick label that overhangs the spine, 6.4.
 ATLAS_LEFT_PT = 26.0
 ATLAS_RIGHT_PT = 7.0
-# Inner columns carry no y tick labels -- the grids share y, and the composite hides all but
-# the first -- so the column gap only has to read as a gap.
-ATLAS_XGAP_PT = 10.0
+# Inner columns carry no y tick labels, but the gap still has to clear adjacent
+# percentage tick labels while reading as one shared grid.
+ATLAS_XGAP_PT = 12.5
 # The row gap holds the next row's title, so it cannot go below one. Grids whose inner rows
 # are untitled (the regime composite titles row 0 only) pass ygap_pt to close it up.
 ATLAS_YGAP_PT = 32.0

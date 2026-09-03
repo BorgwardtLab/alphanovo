@@ -2,6 +2,7 @@ import subprocess
 from pathlib import Path
 
 import pytest
+import yaml
 
 from experiments.benchmark.registry import DatasetCell, ModelSpec, load_datasets, load_models
 
@@ -15,7 +16,6 @@ def test_benchmark_cells_present():
         "five_deleaked",
         "five_leaked",
         "nine_species",
-        "nine_v1_leaked",
         "ptm_holdout",
     }
     # All cells are preprocessed: every cell resolves to a concrete HDF dir for AlphaNovo.
@@ -31,7 +31,6 @@ def test_benchmark_cells_present():
         "five_deleaked",
         "five_leaked",
         "nine_species",
-        "nine_v1_leaked",
         "ptm_holdout",
     }
     # The PTM cell reuses the species axis for modifications: one HDF and one MGF per stratum.
@@ -40,6 +39,21 @@ def test_benchmark_cells_present():
     # the reporting threshold moved to `ptm_holdout_panels --min-psms`. Pinning the root keeps a
     # silent revert to the floored 58-stratum cell from going unnoticed.
     assert cells["ptm_holdout"].mgf_dir.parent.name == "ptm_holdout_v083_full"
+
+
+def test_model_cell_references_are_registered() -> None:
+    cells = set(load_datasets(CFG / "datasets.yaml"))
+    for model in load_models(CFG / "models.yaml").values():
+        referenced = set(model.applicable_cells or ())
+        referenced.update(model.multi_objective_cells)
+        for overrides in (
+            model.checkpoint_overrides,
+            model.source_root_overrides,
+            model.source_revision_overrides,
+            model.alphabet_contract_overrides,
+        ):
+            referenced.update(cell for cell, _value in overrides)
+        assert referenced <= cells, f"{model.name}: unregistered cells {sorted(referenced - cells)}"
 
 
 def test_models_present_with_alphanovo_first():
@@ -154,6 +168,20 @@ def test_pihelix_models_use_recommended_checkpoints_and_authors_runtime():
     assert "env -u LD_LIBRARY_PATH " in script
     assert "adanovo" not in script
     assert "://" not in script
+
+
+def test_casanovo_inference_config_is_wired() -> None:
+    config_path = Path("experiments/benchmark/envs/casanovo/sequence.yaml")
+    config = yaml.safe_load(config_path.read_text())
+    runner = (RUNNERS / "casanovo" / "run.sh").read_text()
+
+    assert config["n_beams"] == 10
+    assert config["predict_batch_size"] == 512
+    model = load_models(CFG / "models.yaml")["Casanovo"]
+    assert model.n_beams == config["n_beams"]
+    assert model.batch_size == config["predict_batch_size"]
+    assert 'config="$script_dir/../../envs/casanovo/sequence.yaml"' in runner
+    assert '--config "$config"' in runner
 
 
 def test_every_model_has_an_explicit_runner_directory():

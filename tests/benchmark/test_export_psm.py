@@ -41,6 +41,28 @@ def _tokens(alphabet: Alphabet, sequence: str, mods: str = "", mod_sites: str = 
     return alphabet.encode(sequence, mods, mod_sites)
 
 
+def test_export_competitor_passes_hdf_denominator(monkeypatch, tmp_path: Path) -> None:
+    hdf_dir = tmp_path / "hdf"
+    cell = DatasetCell("cell", "set", hdf_dir, tmp_path / "mgf")
+    out_csv = tmp_path / "psm" / "Model_cell.csv"
+    commands = []
+
+    def write_export(command, check):
+        assert check
+        commands.append(command)
+        raw = Path(command[command.index("--output-tokenized") + 1])
+        pd.DataFrame({"species": ["species"], "is_correct": [True], "score": [0.9], "emitted": [True]}).to_csv(
+            raw, index=False
+        )
+
+    monkeypatch.setattr(export_psm.subprocess, "run", write_export)
+    monkeypatch.setattr(export_psm, "hdf_keeps_all_spectra", lambda _cell: False)
+
+    assert export_psm.export_competitor(_model(), cell, tmp_path / "predictions", out_csv) == "observed"
+    command = commands.pop()
+    assert command[command.index("--hdf-dir") + 1] == str(hdf_dir)
+
+
 def test_export_alphanovo_uses_headline_mass_matching_semantics(tmp_path):
     alphabet = Alphabet()
     oxidized_m = _tokens(alphabet, "M", "Oxidation@M", "1")

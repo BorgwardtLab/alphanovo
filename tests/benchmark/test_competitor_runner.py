@@ -582,7 +582,10 @@ printf 'complete-new-log\n' > "$out_dir/$out_root.log"
         assert lines[:4] == ["weights=", "sequence", "-d", str(output.parent)]
         assert lines[4] == "-o"
         assert lines[5].startswith(".prediction.partial.")
-        assert lines[6:] == ["--model", str(checkpoint), str(mgf)]
+        assert lines[6:8] == ["--model", str(checkpoint)]
+        assert lines[8] == "--config"
+        assert Path(lines[9]).resolve() == Path("experiments/benchmark/envs/casanovo/sequence.yaml").resolve()
+        assert lines[10] == str(mgf)
         assert output.read_text() == "complete-new\n"
         assert output.with_suffix(".log").read_text() == "complete-new-log\n"
         assert not list(output.parent.glob(".prediction.partial.*"))

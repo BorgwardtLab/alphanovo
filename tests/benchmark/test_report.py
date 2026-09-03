@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -696,7 +697,9 @@ def _pooled_regime_bundle(regime_root: Path, dataset: str, directory: str, regim
     prefix = regime_root / dataset / directory / "bootstrap"
     prefix.parent.mkdir(parents=True)
     replicates = np.array([0.30, 0.31, 0.32])
-    np.savez_compressed(prefix.with_suffix(".npz"), AlphaNovo__pep_recall=replicates)
+    npz_path = prefix.with_suffix(".npz")
+    np.savez_compressed(npz_path, AlphaNovo__pep_recall=replicates)
+    csv_path = prefix.with_suffix(".csv")
     pd.DataFrame(
         [
             {
@@ -714,7 +717,7 @@ def _pooled_regime_bundle(regime_root: Path, dataset: str, directory: str, regim
                 "seed": 42,
             }
         ]
-    ).to_csv(prefix.with_suffix(".csv"), index=False)
+    ).to_csv(csv_path, index=False)
     prefix.with_suffix(".json").write_text(
         json.dumps(
             {
@@ -724,6 +727,8 @@ def _pooled_regime_bundle(regime_root: Path, dataset: str, directory: str, regim
                 "seed": 42,
                 "n_spectra": 20,
                 "replicate_keys": ["AlphaNovo__pep_recall"],
+                "summary_csv_sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
+                "replicates_npz_sha256": hashlib.sha256(npz_path.read_bytes()).hexdigest(),
             }
         )
     )

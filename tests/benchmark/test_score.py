@@ -4,6 +4,7 @@ from loguru import logger
 
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from experiments.benchmark.score import _flatten_metric, to_long
+from experiments.benchmark.score_cell import _target_hdf
 
 FX = Path("tests/test_data/benchmark")
 
@@ -65,3 +66,13 @@ def test_to_long_flattens_dict_and_tensor_cells(tmp_path):
     assert by_metric["test/mass_precision_recall_pep_recall"] == 0.43
     assert by_metric["test/mass_precision_recall_aa_prec"] == 0.61
     assert all(isinstance(v, float) for v in long["value"])
+
+
+def test_target_hdf_resolves_canonical_species_name(tmp_path: Path) -> None:
+    hdf_dir = tmp_path / "hdf"
+    hdf_dir.mkdir()
+    expected = hdf_dir / "Apis-mellifera.hdf"
+    expected.touch()
+    cell = DatasetCell("nine_species", "nine", hdf_dir, tmp_path / "mgf")
+
+    assert _target_hdf(cell, "apis_mellifera") == expected
