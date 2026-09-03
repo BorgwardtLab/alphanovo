@@ -1,0 +1,15 @@
+# InstaNovo + InstaNovo+ env
+
+- **Install** (verified from upstream `pyproject.toml`, python `>=3.10,<3.14`): `pip install "instanovo[cu126]>=1.2,<1.3"`. The `instanovo` environment of the shared workspace `experiments/benchmark/envs/pixi.toml` reproduces it: conda-forge python 3.11 + pip `instanovo[cu126]`, with `torch>=2.5,<2.9` pinned to the official `https://download.pytorch.org/whl/cu126` wheelhouse (the cu126 extra's torch index is uv-only and absent from the published wheel). Build it with `pixi install --manifest-path experiments/benchmark/envs/pixi.toml -e instanovo`.
+- **Weights**: public GitHub release assets (no Google Drive / auth). Run `bash fetch.sh <dest_dir>` to download `instanovo-v1.2.0.ckpt` (transformer) and `instanovoplus-v1.1.0.ckpt` (diffusion) and link them into `~/.cache/instanovo` so the model-id loader stays offline.
+- **Inference CLI (verified from `instanovo/cli.py`):**
+  - InstaNovo: `instanovo predict --data-path {mgf} --output-path {out} --instanovo-model {ckpt} --no-refinement use_knapsack=true`
+  - InstaNovo+: `instanovo predict --data-path {mgf} --output-path {out} --instanovo-model <instanovo-v1.2.0.ckpt> --instanovo-plus-model {ckpt} --with-refinement use_knapsack=true`
+  - `{ckpt}` accepts a model id or a `.ckpt` path. Refinement needs both released checkpoints.
+  - `use_knapsack=true` selects the paper's mass-constrained beam search. The package config defaults it to `False`, so it must be explicit for the benchmark.
+- **Reproducibility:** the benchmark runners invoke `python -m experiments.benchmark.instanovo_seeded`, which seeds Python, NumPy, and PyTorch from `INSTANOVO_SEED` (default `101`) before dispatching the upstream CLI. Chunk tasks add their zero-based chunk index to that base seed and record it in the manifest.
+- **Production sharding:** `python -m experiments.benchmark.instanovo_chunk` creates content-addressed, batch-aligned chunks and restores whole-file identifiers during finalization. Run both InstaNovo variants only on full `h100`: seed-controlled checks found that 10GB MIG changes InstaNovo confidence scores and InstaNovo+ peptide predictions, so publication outputs must not cross accelerator profiles.
+- **Output:** a single CSV; `predictions` is the final prediction column consumed by the scorer.
+- **License**: code is Apache-2.0, but per benchmark policy InstaNovo is treated as **non-permissive — internal/research use only** (alongside ContraNovo/AdaNovo); do not redistribute weights or derived predictions externally.
+- **Reuse**: self-contained pip install — no ctcdecode/Cython/from-source build, so it does **not** reuse the ctc envs (`/fs/pool/pool-mann-borgwardt/alphanovo/envs/piprimenovo_py310`, `/fs/pool/pool-hartout/pixi/ctcbuild`) used by PiPrimeNovo/RefineNovo.
+- **Smoke**: `pixi run --manifest-path experiments/benchmark/envs/pixi.toml -e instanovo smoke` (imports the package) or `pixi run --manifest-path experiments/benchmark/envs/pixi.toml -e instanovo version` (runs the real CLI entrypoint).

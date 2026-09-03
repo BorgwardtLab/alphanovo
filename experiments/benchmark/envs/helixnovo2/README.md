@@ -1,0 +1,11 @@
+# pi-HelixNovo2 benchmark
+
+`PiHelixNovo2` is registered separately from the V1 `PiHelixNovo` baseline. It uses the upstream `pi-HelixNovoV2` source at commit `d72474eaecb6f713db91a218b43e936338a6a401` and the Massive-KB checkpoint from Zenodo record `16735542`.
+
+The expected archive is `Evaluation_on_MassIVE-KB_dataset.zip`, size `1558588729` bytes, with MD5 `f1c711b0556814c49fc635717147efc3`. The selected checkpoint member is `Evaluation_on_MassIVE-KB_dataset/ModelWeights/pi-helixnovo2_massivekb.ckpt`. Retrieval happens only in external quarantine; neither the archive nor upstream source is committed here.
+
+Inference uses the authors' pinned runtime on L40S: Python 3.8.16, Torch 1.13.1+cu117, and PyTorch Lightning 1.9.3 from the shared `helixnovo` environment. The environment is reused immutably with `pixi run --manifest-path experiments/benchmark/envs/pixi.toml -e helixnovo --as-is`; `models.yaml` records `env: helixnovo` and `pixi_as_is: true`. The authors' `config.yaml` retains greedy, one-GPU decoding. Runtime preparation applies two audited compatibility changes: `n_workers: 2` becomes `n_workers: 0`, and the multi-process `DDPStrategy` argument is removed from the trainer for single-device inference. Torch 1.13.1 has no Hopper kernels or PTX, so both PiHelixNovo versions must run with `--partition=p.hpcl93 --gres=gpu:l40s:1`.
+
+Runtime preparation and the dedicated submit workflow verify the pinned source commit, staged source hashes and replacements, greedy/worker configuration, sanitized checkpoint provenance, checkpoint hash, and tensor-only checkpoint contents. The registry command launches that immutable audited bundle with `uv run --offline --frozen --no-sync`. It explicitly passes `--no-filesystem-sandbox --no-network-sandbox`, so neither filesystem nor syscall-level network sandboxing is active. The launcher still reduces the child environment to approved values instead of forwarding credentials, closes inherited file descriptors, disables stdin, and enforces exact input/output row alignment.
+
+The source is GPLv3. Internal unmodified benchmarking is permitted, but distributing the runtime bundle or a derivative requires GPLv3 source and notice obligations. The checkpoint metadata records CC BY 4.0 attribution terms. Reassess both licenses before any redistribution or external service use.

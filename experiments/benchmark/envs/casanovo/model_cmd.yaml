@@ -1,0 +1,12 @@
+# Verified Casanovo v5.2.0 values to reconcile into experiments/benchmark/config/models.yaml.
+#
+# IMPORTANT: in v5.2.0 the legacy `--output` option was split into `--output_dir`
+# (-d, directory) and `--output_root` (-o, base name), and the extension of
+# `--output_root` is NO LONGER stripped. So `casanovo sequence -o {out} ...`
+# (where {out} ends in `.mztab`) writes `<name>.mztab.mztab` and breaks scoring.
+# The harness substitutes {out} = <pred_dir>/<species>.mztab (full path with
+# extension), so run_cmd splits it into dir + stem to land exactly on {out}.
+run_cmd: 'o={out}; casanovo sequence -d "$(dirname "$o")" -o "$(basename "$o" .mztab)" --model {ckpt} {mgf}'
+output_format: mztab
+score_sub: casanovo
+prediction_column: null

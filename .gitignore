@@ -2,6 +2,7 @@
 logs
 logs/
 runs
+outputs/
 !config/logs/
 outputs/*
 data.bkp/
@@ -12,6 +13,8 @@ cache
 multirun/
 .submitit/
 casanovo/
+!experiments/benchmark/model_runners/casanovo/
+!experiments/benchmark/model_runners/casanovo/run.sh
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
 /results/
@@ -431,3 +434,50 @@ pyrightconfig.json
 # Ignore only PDF and PNG files in the figures folder
 figures/*.pdf
 figures/*.png
+
+# generated benchmark report HTML (rebuilt from experiments.benchmark.report)
+docs/benchmark_report.html
+
+# pixi competitor envs (benchmark suite). All environments live in the single
+# workspace experiments/benchmark/envs/pixi.toml; its pixi.lock IS tracked — it is
+# the reproducibility artifact for every competitor stack. Only the built
+# environments and the vendored upstream source trees are ignored.
+.pixi/
+experiments/benchmark/envs/*/.pixi/
+experiments/benchmark/envs/*/STATUS.md
+experiments/benchmark/envs/*/build.log
+experiments/benchmark/envs/*/*/
+experiments/benchmark/envs/rnova/runtime_manifest.json
+# but keep hand-written RNoVA HLA run drivers (not vendored artifacts)
+!experiments/benchmark/envs/rnova/hla/
+!experiments/benchmark/envs/rnova/hla/*
+
+# stray wheels pulled into the repo root by env setup (gdown et al.)
+/*.whl
+# default sbatch output when a job does not set --output
+/slurm-*.out
+
+# throwaway probes and one-off verification scripts
+/scratch/
+# generated analysis tables written next to the docs that cite them; regenerate
+# with the spectral_quality / digest_profile / sequence_coverage / audit_leakage CLIs
+docs/*.csv
+docs/*.metadata.json
+# planning artifacts: local per AGENTS.md, never versioned
+docs/superpowers/
+docs/plans/
+# loose per-model analysis notes: working artifacts, same class as docs/superpowers
+docs/pihelixnovo2_benchmark_progress.md
+docs/rnova_batchsize_infeasibility.md
+docs/rnova_reproduction_analysis.md
+# competitor audit working notes: the durable findings live in
+# experiments/benchmark/PROVENANCE.md and in the code they changed
+docs/competitor_audit_handoff.md
+docs/competitor_benchmark_validation.md
+docs/competitor_documented_performance.md
+# scored run outputs: local artifacts per AGENTS.md
+/results/
+# manuscript source: its own repository, checked out here for figure placement
+/paper/
+### Logo pipeline intermediate results and environments ###
+experiments/logo/data/

@@ -36,8 +36,8 @@ def get_batchable_metrics(  # noqa: PLR0913
         Prefix to add to metric names to distinguish between training/validation/test.
     alphabet : Alphabet
         The alphabet object containing the mapping between tokens and indices.
-    max_len : int
-        Maximum sequence length for padding.
+    max_len : int, optional
+        Maximum peptide sequence length supported by mass-based metrics.
     precursor_mass_tol : float
         Ppm tolerance for ppm-mode precursor matching.
     isotope_error_range : tuple[int, int]
@@ -80,7 +80,11 @@ def get_batchable_metrics(  # noqa: PLR0913
     return metrics
 
 
-def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100) -> dict[str, torchmetrics.Metric]:
+def get_unbatchable_metrics(
+    prefix: str,
+    alphabet: Alphabet,
+    max_len: int = 100,
+) -> dict[str, torchmetrics.Metric]:
     """Get a dictionary of metrics for evaluating peptide sequence predictions.
 
     Parameters
@@ -89,6 +93,8 @@ def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100)
         Prefix to add to metric names to distinguish between training/validation/test.
     alphabet : Alphabet
         The alphabet object containing the mapping between tokens and indices.
+    max_len : int, optional
+        Maximum peptide sequence length supported by mass-based metrics.
 
     Returns
     -------
@@ -96,8 +102,9 @@ def get_unbatchable_metrics(prefix: str, alphabet: Alphabet, max_len: int = 100)
         Dictionary mapping metric names to metric objects. Includes all metrics
         that are not batchable.
     """
-    return {
+    metrics: dict[str, torchmetrics.Metric] = {
         f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_precision_recall": MassPrecisionRecall(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_recall_at_fdr": MassRecallAtFDR(alphabet=alphabet, max_len=max_len),
     }
+    return metrics

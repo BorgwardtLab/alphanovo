@@ -1,0 +1,272 @@
+"""Invariants of the per-modification cell builder.
+
+These cover the failures that produce a *wrong number* rather than a crash: a slug that does not
+survive the read path's normalization, an isobaric alias left unmerged, a cap that silently drops
+one source project, and a modification encoding the MGF writer would quietly mangle.
+"""
+
+import random
+
+import pyarrow as pa
+import pytest
+
+from alphanovo.tokenizers.tokenizers import Alphabet
+from experiments.benchmark.build_ptm_holdout_cell import (
+    MODIFICATION_TOKENS,
+    SLUG_PATTERN,
+    UNMEASURABLE_TOKENS,
+    allocate_cap,
+    canonical_token,
+    parse_row_tokens,
+    plan_strata,
+    reindex_spectra,
+    rewritten_mods,
+    stratum_slug,
+    stratum_tokens,
+)
+from experiments.benchmark.staging import normalize_species
+
+
+@pytest.fixture(scope="module")
+def alphabet_tokens() -> list[str]:
+    """Every modification token the model alphabet declares, without its brackets."""
+    return [name.strip("[]") for name in Alphabet().masses if name.startswith("[")]
+
+
+@pytest.fixture
+def holdout_table() -> pa.Table:
+    """Five PSMs covering the cases stratification has to get right.
+
+    Row 0 carries three modifications, so it must reach three strata. Row 1 uses the ``GlyGly@K``
+    spelling of row 2's ``GG@K``. Row 3 is a lone N-terminal acetyl on a different project. Row 4
+    carries only a deamidation, which is mass-identical to aspartate and so owns no stratum.
+    """
+    return pa.table(
+        {
+            "sequence": ["MCKPEPTIDEK", "AKPEPTIDER", "AKPEPTIDER", "SPEPTIDEK", "ANPEPTIDER"],
+            "mods": [
+                "Oxidation@M;Carbamidomethyl@C;Phospho@S",
+                "GlyGly@K",
+                "GG@K",
+                "Acetyl@Protein_N-term",
+                "Deamidated@N",
+            ],
+            "mod_sites": ["1;2;0", "2", "2", "0", "2"],
+            "metadata_project_name": ["wang_2019", "akimov_2018", "akimov_2018", "muller_2020", "akimov_2018"],
+            "charge": [2, 2, 3, 2, 2],
+        }
+    )
+
+
+class TestStratumSlug:
+    """A slug is the join key between the filesystem, the SLURM job id and `master_table.csv`."""
+
+    def test_every_alphabet_token_yields_a_safe_slug(self, alphabet_tokens: list[str]) -> None:
+        for token in alphabet_tokens:
+            slug = stratum_slug(token)
+            assert SLUG_PATTERN.match(slug), f"{token} -> {slug}"
+
+    def test_every_slug_survives_the_read_path_normalization(self, alphabet_tokens: list[str]) -> None:
+        # Fifteen read paths apply normalize_species; a slug it rewrites desyncs the on-disk name
+        # from the name in every scored table.
+        for token in alphabet_tokens:
+            slug = stratum_slug(token)
+            assert normalize_species(slug) == slug
+            assert normalize_species(f"{slug}.mgf") == slug
+
+    def test_canonical_tokens_do_not_collide(self, alphabet_tokens: list[str]) -> None:
+        canonical = {canonical_token(token) for token in alphabet_tokens}
+        slugs = [stratum_slug(token) for token in sorted(t for t in canonical if t is not None)]
+        assert len(set(slugs)) == len(slugs)
+
+    @pytest.mark.parametrize(
+        ("token", "expected"),
+        [
+            ("Phospho@S", "phospho_s"),
+            ("Gln->pyro-Glu@Q^Any_N-term", "gln_pyro_glu_q_any_n_term"),
+            ("Dimethyl:2H(4)13C(2)@K", "dimethyl_2h_4_13c_2_k"),
+            ("Pro->(2S,4R)-4-fluoroproline@P", "pro_2s_4r_4_fluoroproline_p"),
+        ],
+    )
+    def test_known_tokens_slugify_stably(self, token: str, expected: str) -> None:
+        assert stratum_slug(token) == expected
+
+
+class TestIsobaricEquivalence:
+    """Merges come from `Alphabet.mass_equivalences`, the same map the scorer decodes through."""
+
+    def test_isobaric_tokens_resolve_to_the_alphabet_representative(self) -> None:
+        assert canonical_token("GlyGly@K") == "GG@K"
+        assert canonical_token("Acetyl@Protein_N-term") == "Acetyl@Any_N-term"
+        assert canonical_token("Pro->(2S,4S)-4fluoroproline@P") == "Pro->(2S,4R)-4-fluoroproline@P"
+        assert canonical_token("Crotonaldehyde@K") == "Butyryl@K"
+
+    def test_unaliased_tokens_pass_through(self) -> None:
+        assert canonical_token("Phospho@S") == "Phospho@S"
+
+    def test_representatives_are_fixed_points(self) -> None:
+        for token in MODIFICATION_TOKENS:
+            resolved = canonical_token(token)
+            if resolved is not None:
+                assert canonical_token(resolved) == resolved, token
+
+    def test_tokens_isobaric_with_a_bare_residue_own_no_stratum(self) -> None:
+        # Deamidation of N is aspartate to within 1e-5 Da. A per-PTM recall for it would be a
+        # recall for aspartate, so it cannot be a stratum for any model.
+        assert canonical_token("Deamidated@N") is None
+        assert canonical_token("Deamidated@Q") is None
+        assert UNMEASURABLE_TOKENS["Deamidated@N"] == "D"
+        assert UNMEASURABLE_TOKENS["Deamidated@Q"] == "E"
+
+    def test_no_unmeasurable_token_resolves_to_a_modification(self) -> None:
+        for representative in UNMEASURABLE_TOKENS.values():
+            assert representative not in MODIFICATION_TOKENS
+
+    def test_isobaric_rows_join_one_stratum(self, holdout_table: pa.Table) -> None:
+        strata, display, canonical = plan_strata(holdout_table)
+        assert stratum_slug("GlyGly@K") not in strata
+        assert stratum_slug("Acetyl@Protein_N-term") not in strata
+        gg_rows = {row for group in strata["gg_k"].values() for row in group}
+        assert gg_rows == {1, 2}
+        assert display["gg_k"] == "GG@K"
+        assert canonical.column("mods").to_pylist()[1] == "GG@K"
+
+    def test_a_deamidation_only_psm_reaches_no_stratum(self, holdout_table: pa.Table) -> None:
+        strata, _, _ = plan_strata(holdout_table)
+        assert stratum_slug("Deamidated@N") not in strata
+        assert not any(4 in rows for groups in strata.values() for rows in groups.values())
+
+    def test_stratum_tokens_drops_only_the_unmeasurable(self) -> None:
+        pairs = parse_row_tokens("Oxidation@M;Deamidated@N", "1;3", "MPNPEPTIDE")
+        assert stratum_tokens(pairs) == {"Oxidation@M"}
+
+
+class TestStratification:
+    """A multi-modification PSM belongs to every stratum it carries; strata deliberately overlap."""
+
+    def test_multi_mod_psm_reaches_every_stratum(self, holdout_table: pa.Table) -> None:
+        strata, _, _ = plan_strata(holdout_table)
+        for slug in ("oxidation_m", "carbamidomethyl_c", "phospho_s"):
+            assert {row for group in strata[slug].values() for row in group} == {0}
+
+    def test_rows_are_grouped_by_project_and_charge(self, holdout_table: pa.Table) -> None:
+        strata, _, _ = plan_strata(holdout_table)
+        assert set(strata["gg_k"]) == {("akimov_2018", 2), ("akimov_2018", 3)}
+
+    def test_canonical_table_preserves_site_order(self, holdout_table: pa.Table) -> None:
+        _, _, canonical = plan_strata(holdout_table)
+        assert canonical.column("mods").to_pylist()[0] == "Oxidation@M;Carbamidomethyl@C;Phospho@S"
+        assert canonical.column("mod_sites").to_pylist()[0] == "1;2;0"
+
+
+class TestRowValidation:
+    """The MGF writer is fail-quiet, so the builder is where malformed encodings must stop."""
+
+    def test_unknown_modification_raises(self) -> None:
+        with pytest.raises(ValueError, match="unknown modification"):
+            parse_row_tokens("NotAMod@K", "2", "AKPEPTIDER")
+
+    def test_two_modifications_on_one_site_raise(self) -> None:
+        # `format_sequence_with_mods` keys its sites into a dict, so the second silently wins and
+        # one real modification vanishes from the ground truth.
+        with pytest.raises(ValueError, match="share site"):
+            parse_row_tokens("Acetyl@K;Methyl@K", "2;2", "AKPEPTIDER")
+
+    def test_length_mismatch_raises(self) -> None:
+        with pytest.raises(ValueError, match="sites"):
+            parse_row_tokens("Acetyl@K;Methyl@K", "2", "AKPEPTIDER")
+
+    def test_site_outside_the_sequence_raises(self) -> None:
+        with pytest.raises(ValueError, match="outside"):
+            parse_row_tokens("Acetyl@K", "99", "AKPEPTIDER")
+
+    def test_unmodified_row_raises(self) -> None:
+        with pytest.raises(ValueError, match="unmodified PSM"):
+            parse_row_tokens("", "", "AKPEPTIDER")
+
+    def test_round_trip_preserves_pairs(self) -> None:
+        pairs = parse_row_tokens("Oxidation@M;GlyGly@K", "1;3", "MPKPEPTIDE")
+        assert rewritten_mods(pairs) == ("Oxidation@M;GG@K", "1;3")
+
+
+def _rng(seed: int) -> random.Random:
+    """Seeded RNG for the cap draw; subsampling only, never cryptographic."""
+    return random.Random(seed)  # noqa: S311
+
+
+class TestAllocateCap:
+    """The cap must keep a stratum's project/charge mix, and must be reproducible."""
+
+    @pytest.fixture
+    def groups(self) -> dict[tuple[str, int], list[int]]:
+        return {("a", 2): list(range(800)), ("b", 2): list(range(800, 1000)), ("c", 3): [1000, 1001]}
+
+    def test_under_cap_keeps_everything(self, groups: dict[tuple[str, int], list[int]]) -> None:
+        drawn = allocate_cap(groups, 5000, _rng(0))
+        assert len(drawn) == 1002
+        assert drawn == sorted(drawn)
+
+    def test_cap_is_respected_and_sorted(self, groups: dict[tuple[str, int], list[int]]) -> None:
+        drawn = allocate_cap(groups, 100, _rng(0))
+        assert len(drawn) == 100
+        assert drawn == sorted(drawn)
+
+    def test_draw_is_deterministic_for_one_seed(self, groups: dict[tuple[str, int], list[int]]) -> None:
+        assert allocate_cap(groups, 100, _rng(7)) == allocate_cap(groups, 100, _rng(7))
+
+    def test_draw_is_proportional_to_group_size(self, groups: dict[tuple[str, int], list[int]]) -> None:
+        drawn = set(allocate_cap(groups, 100, _rng(0)))
+        total = sum(len(rows) for rows in groups.values())
+        for key, rows in groups.items():
+            expected = len(rows) * 100 / total
+            assert abs(len(drawn & set(rows)) - expected) <= 1, key
+
+    def test_a_group_below_one_drawn_row_rounds_out(self, groups: dict[tuple[str, int], list[int]]) -> None:
+        # 2 of 1002 rows at cap 100 is 0.2 of a row. Rounding it up would over-weight the smallest
+        # study; the manifest reports diversity from the available rows instead. Pinned because it
+        # is a deliberate estimator choice, not an accident.
+        drawn = set(allocate_cap(groups, 100, _rng(0)))
+        assert not drawn & set(groups[("c", 3)])
+
+    def test_a_small_group_is_kept_when_the_cap_can_afford_it(self) -> None:
+        groups = {("a", 2): list(range(90)), ("b", 3): [90, 91]}
+        drawn = set(allocate_cap(groups, 46, _rng(0)))
+        assert drawn & set(groups[("b", 3)]), "1.0 of a row must not round to zero"
+
+
+class TestSpectrumReindexing:
+    """`spec_idx` is the key the HDF path dedupes on; the MGF numbers rows independently."""
+
+    @pytest.fixture
+    def collided(self) -> pa.Table:
+        # Two source raw files that each number their spectra from 0 -- the real shape of a
+        # stratum, which draws from ~149 files.
+        return pa.table(
+            {
+                "spec_idx": [0, 1, 0, 1],
+                "_spec_idx": [0, 1, 0, 1],
+                "metadata_raw_name": ["runA", "runA", "runB", "runB"],
+                "sequence": ["PEPTIDEK", "PEPTIDER", "PEPTIDEK", "PEPTIDER"],
+            }
+        )
+
+    def test_source_indices_collide_before_reindexing(self, collided: pa.Table) -> None:
+        values = collided.column("spec_idx").to_pylist()
+        assert len(set(values)) < len(values), "fixture must reproduce the collision"
+
+    def test_reindexed_spec_idx_is_unique_and_row_ordered(self, collided: pa.Table) -> None:
+        out = reindex_spectra(collided)
+        assert out.column("spec_idx").to_pylist() == [0, 1, 2, 3]
+        assert out.column("_spec_idx").to_pylist() == [0, 1, 2, 3]
+
+    def test_reindexing_preserves_row_content_and_order(self, collided: pa.Table) -> None:
+        out = reindex_spectra(collided)
+        assert out.num_rows == collided.num_rows
+        assert out.column("sequence").to_pylist() == collided.column("sequence").to_pylist()
+        assert out.column("metadata_raw_name").to_pylist() == collided.column("metadata_raw_name").to_pylist()
+
+    def test_spec_idx_matches_the_mgf_index_contract(self, collided: pa.Table) -> None:
+        # The MGF writer emits TITLE=Index=<row>; the HDF keys on spec_idx. They must agree, or
+        # AlphaNovo and the competitors are scored on different denominators.
+        out = reindex_spectra(collided)
+        assert out.column("spec_idx").to_pylist() == list(range(out.num_rows))

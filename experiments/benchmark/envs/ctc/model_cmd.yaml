@@ -1,0 +1,8 @@
+# Verified pi-PrimeNovo inference values to reconcile into config/models.yaml (PiPrimeNovo).
+# Verified from upstream README: https://github.com/PHOENIXcenter/pi-PrimeNovo
+# pi-PrimeNovo has NO --output flag and writes ./denovo.tsv. The canonical runner
+# isolates that fixed name per task and atomically publishes the requested output.
+run_cmd: "bash experiments/benchmark/model_runners/piprimenovo/run.sh {mgf} {out} {ckpt}"
+output_format: tsv
+score_sub: piprimenovo
+prediction_column: null

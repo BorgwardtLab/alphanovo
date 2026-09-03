@@ -30,6 +30,7 @@ from alphanovo.utils.metrics import (
     PeptideLevenshtein,
     PeptideRecovery,
     PrecursorMatchRate,
+    mass_peptide_match,
 )
 
 alphabet = Alphabet()
@@ -749,18 +750,35 @@ class TestMassAUC:
             assert (r, p) == (expected_r, expected_p)
 
 
+class TestMassPeptideMatch:
+    """Tests for the shared NOVOR peptide-correctness primitive."""
+
+    def test_q_and_k_match_within_default_tolerance(self) -> None:
+        """Q/K substitutions are peptide-correct under NOVOR mass tolerance."""
+        q_mass = alphabet.idx_to_mass[alphabet.tok_to_idx["Q"]]
+        k_mass = alphabet.idx_to_mass[alphabet.tok_to_idx["K"]]
+
+        assert mass_peptide_match([q_mass], [k_mass])
+        assert not mass_peptide_match([q_mass], [k_mass], ind_mass_threshold=0.01)
+
+    def test_empty_and_unequal_length_peptides_do_not_match(self) -> None:
+        """Peptide correctness requires two non-empty, equally long sequences."""
+        assert not mass_peptide_match([], [])
+        assert not mass_peptide_match([100.0], [100.0, 200.0])
+
+
 class TestMassPrecisionRecall:
     """Tests for MassPrecisionRecall metric."""
 
     @pytest.mark.parametrize(
-        ("data_fixture", "threshold"),
+        "data_fixture",
         [
-            ("peptides_with_confidence", 0.5),
-            ("peptides_with_confidence_single", 0.8),
-            ("peptides_with_confidence_masses", 0.3),
+            "peptides_with_confidence",
+            "peptides_with_confidence_single",
+            "peptides_with_confidence_masses",
         ],
     )
-    def test_mass_precision_recall(self, request, data_fixture, threshold) -> None:
+    def test_mass_precision_recall(self, request, data_fixture) -> None:
         truth, pred, confidences, _, _, data = prepare_mass_peptides(data_fixture, request)
 
         result = compute_mass_metrics(
@@ -768,7 +786,6 @@ class TestMassPrecisionRecall:
             pred,
             MassPrecisionRecall,
             confidences=confidences,
-            threshold=threshold,
         )
 
         logger.info(f"Data: {data}")
@@ -782,6 +799,25 @@ class TestMassPrecisionRecall:
         # All values should be between 0 and 1
         for key, value in result.items():
             assert 0.0 <= value <= 1.0, f"{key} value {value} not in [0,1]"
+
+    def test_pep_recall_without_confidence_matches_batched(self, request) -> None:
+        """Unbatched pep_recall must compute (and match the batched variant) when conf is None.
+
+        Competitor loaders (InstaNovo family) can yield ``conf=None``. The
+        canonical unbatched ``MassPrecisionRecall`` must still report
+        precision/recall rather than raising, because the leaderboard reads the
+        unbatched ``pep_recall``. Every prediction is counted regardless of
+        confidence, so the result is identical to
+        ``MassPrecisionRecallBatched``.
+        """
+        truth, pred, _confidences, _, _, _ = prepare_mass_peptides("peptides_with_confidence", request)
+
+        unbatched = compute_mass_metrics(truth, pred, MassPrecisionRecall, confidences=None)
+        batched = compute_mass_metrics(truth, pred, MassPrecisionRecallBatched, confidences=None)
+
+        for key in ("aa_prec", "aa_recall", "pep_recall", "pep_precision"):
+            assert key in unbatched
+            assert float(unbatched[key]) == pytest.approx(float(batched[key]))
 
 
 class TestMassRecallAtFDR:
@@ -1084,25 +1120,6 @@ def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_diffe
         ), f"Results differ for {key}: {unbatched_result[key]} vs {batched_result[key]}"
 
     logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match")
-
-    threshold = 0.5
-    unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet, threshold=threshold)
-    batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet, threshold=threshold)
-
-    unbatched_result = unbatched_precision_recall.compute_unbatched(truth, pred, conf=conf)
-
-    batched_precision_recall.reset()
-    batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
-    batched_result = batched_precision_recall.compute()
-
-    for key in unbatched_result:
-        assert torch.allclose(
-            torch.tensor(unbatched_result[key]),
-            torch.tensor(batched_result[key]),
-            rtol=1e-5,
-        ), f"Results differ for {key} with threshold: {unbatched_result[key]} vs {batched_result[key]}"
-
-    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match with threshold")
 
 
 def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_config):

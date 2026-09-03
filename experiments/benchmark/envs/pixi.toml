@@ -1,0 +1,549 @@
+# Consolidated pixi workspace for every external-tool environment in the benchmark suite.
+#
+# One manifest, one `pixi.lock`, one named environment per tool. Pixi solves each
+# environment independently (no shared solve-group), so the mutually incompatible
+# Python/torch/tensorflow stacks below coexist in a single lockfile without any
+# cross-environment unification. Every pin is transcribed verbatim from the
+# per-directory manifests this file replaces; see ../PROVENANCE.md for why each one
+# exists. Do not float them.
+#
+# Select an environment explicitly — the `default` environment is deliberately empty:
+#
+#   pixi run --manifest-path experiments/benchmark/envs/pixi.toml -e modanovo version
+#   pixi install --manifest-path experiments/benchmark/envs/pixi.toml -e rnova
+#
+# $PIXI_PROJECT_ROOT: pixi points it at this directory (the workspace root), but the
+# run_cmds in ../config/models.yaml and the RNoVA sbatch drivers use it to mean "my
+# env's own directory" (e.g. "$PIXI_PROJECT_ROOT/pi-PrimeNovo"). Every feature below
+# therefore re-exports it as "$PIXI_PROJECT_ROOT/<env>", which pixi expands once
+# against its own value — relocatable, and byte-identical to what the standalone
+# manifests exported. Tasks likewise pin `cwd` to their env directory, so relative
+# task commands keep resolving as they did. Ad-hoc `pixi run ... bash -lc '<cmd>'`
+# inherits the caller's cwd (unchanged by this consolidation).
+
+[workspace]
+name = "benchmark-envs"
+description = "External de novo competitor and HLA-tool environments for the AlphaNovo benchmark suite"
+channels = ["conda-forge"]
+platforms = ["linux-64"]
+
+# adanovo — AdaNovo (NeurIPS 2024). Verified against Westlake-OmicsAI/adanovo_v1
+# master requirements.txt; pure pip install, no source build.
+#
+# AdaNovo is a script (adanovo.py), not a pip-installable package. adanovo/setup.sh
+# clones the application repo into adanovo/adanovo_v1 and downloads the checkpoint.
+# The deps below mirror upstream requirements.txt verbatim.
+#
+# Also the env PiHelixNovo2 runs in (`pixi_as_is: true` -> `pixi run --as-is`).
+[feature.adanovo.dependencies]
+python = "3.10.*"
+
+[feature.adanovo.pypi-dependencies]
+appdirs = "==1.4.4"
+click = "==8.1.7"
+depthcharge-ms = "==0.1.0"
+natsort = "==8.4.0"
+numpy = "==1.26.3"
+pandas = "==2.1.4"
+psutil = "==5.9.7"
+pygithub = "==2.1.1"
+pytorch-lightning = "==1.9.5"
+pyyaml = "==6.0.1"
+requests = "==2.31.0"
+scikit-learn = "==1.3.2"
+# pytorch-lightning 1.9.5 / lightning_fabric call pkg_resources.declare_namespace at
+# import time. setuptools >=82 removed the pkg_resources module (deprecated in 81),
+# so pin to a version that still ships it; otherwise imports fail with
+# ModuleNotFoundError: No module named 'pkg_resources'.
+setuptools = "<81"
+spectrum-utils = "==0.4.2"
+tensorboard = "==2.15.1"
+torch = "==2.1.2"
+tqdm = "==4.66.1"
+typer = "==0.12.5"
+
+[feature.adanovo.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/adanovo"
+
+[feature.adanovo.tasks]
+# Proves the env's pinned deps import (needs only the built pixi env, not the repo clone).
+version = { cmd = "python -c 'import torch, depthcharge, pytorch_lightning, click; print(torch.__version__)'", cwd = "adanovo" }
+# Proves the cloned application entry point parses (needs setup.sh to have cloned ./adanovo_v1).
+smoke = { cmd = "python adanovo_v1/adanovo.py --help", cwd = "adanovo" }
+
+# bigmhc — BigMHC EL predictor. The code is a git clone (KarchinLab/bigmhc); this
+# env provides only its runtime deps, then predict.py is run from the clone.
+[feature.bigmhc.dependencies]
+python = "3.11.*"
+
+[feature.bigmhc.pypi-dependencies]
+torch = "*"
+pandas = "*"
+numpy = "*"
+# Imported by bigmhc/src/cli.py but not declared upstream.
+psutil = "*"
+
+[feature.bigmhc.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/bigmhc"
+
+[feature.bigmhc.tasks]
+smoke = { cmd = 'python -c "import torch, pandas, numpy, psutil; print(\"bigmhc deps ok, torch\", torch.__version__)"', cwd = "bigmhc" }
+
+# casanovo — Casanovo (Noble-Lab) is a pure pip install; torch is pulled from PyPI
+# with bundled CUDA wheels, so no nvidia/conda CUDA channel is required. The GPU
+# node's driver is used at runtime.
+[feature.casanovo.dependencies]
+python = "3.11.*"
+
+[feature.casanovo.pypi-dependencies]
+casanovo = ">=5.2.0,<5.3"
+
+[feature.casanovo.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/casanovo"
+
+[feature.casanovo.tasks]
+version = { cmd = "casanovo version", cwd = "casanovo" }
+smoke = { cmd = 'python -c "import casanovo; print(\"casanovo\", casanovo.__version__)"', cwd = "casanovo" }
+
+# contranovo — ContraNovo (https://github.com/BEAM-Labs/ContraNovo).
+# Derived from the upstream environment.yml: python 3.9.17 + the pinned pip freeze.
+# torch is NOT listed in upstream environment.yml, but triton==2.1.0,
+# nvidia-*-cu12==12.1.x and nccl==2.18.1 in that freeze pin torch==2.1.0 (cu121),
+# so it is added explicitly here. torch pulls triton/nvidia-cu12 transitively.
+# The model source itself is not pip-installable (no setup.py/pyproject); it is
+# cloned + patched by contranovo/setup.sh and run in-place via
+# `python -m ContraNovo.ContraNovo`.
+[feature.contranovo.dependencies]
+python = "3.9.*"
+# setuptools provides `pkg_resources`, which lightning_utilities==0.9.0 imports at
+# module load time. Python 3.9 from conda-forge ships without it, so omitting it
+# made `import pytorch_lightning` fail with ModuleNotFoundError: pkg_resources.
+# Pinned to match the upstream environment.yml (setuptools=68.0.0).
+setuptools = "==68.0.0"
+
+[feature.contranovo.pypi-dependencies]
+torch = "==2.1.0"
+pytorch-lightning = "==1.9.5"
+lightning-utilities = "==0.9.0"
+numpy = "==1.24.4"
+pandas = "==2.0.3"
+scipy = "==1.11.1"
+scikit-learn = "==1.3.0"
+numba = "==0.57.1"
+llvmlite = "==0.40.1"
+einops = "==0.6.1"
+spectrum-utils = "==0.4.2"
+pyteomics = "==4.6"
+lark = "==1.1.7"
+fastobo = "==0.12.2"
+h5py = "==3.9.0"
+lmdb = "==1.4.1"
+click = "==8.1.6"
+appdirs = "==1.4.4"
+pygithub = "==2.1.1"
+tensorboard = "==2.13.0"
+tensorboard-data-server = "==0.7.1"
+matplotlib = "==3.7.2"
+tqdm = "==4.65.1"
+pyyaml = "==6.0.1"
+requests = "==2.31.0"
+natsort = "==8.4.0"
+lxml = "==4.9.3"
+neptune = "==1.6.1"
+joblib = "==1.3.1"
+threadpoolctl = "==3.2.0"
+protobuf = "==4.23.4"
+psutil = "==5.9.5"
+gdown = "==4.7.1"
+
+[feature.contranovo.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/contranovo"
+
+[feature.contranovo.tasks]
+# Proves the core stack (python 3.9 + torch 2.1 + lightning 1.9.5) imports.
+version = { cmd = "python -c \"import sys, torch, pytorch_lightning as pl; print('python', sys.version.split()[0]); print('torch', torch.__version__); print('pytorch_lightning', pl.__version__)\"", cwd = "contranovo" }
+# Proves the patched ContraNovo CLI is importable/runnable. Requires setup.sh to
+# have cloned+patched the source into ./src first (clone is a separate step).
+smoke = { cmd = "cd src && python -m ContraNovo.ContraNovo --help", cwd = "contranovo" }
+
+# ctc — pi-PrimeNovo + RefineNovo share this env (CTC beam-search decoding).
+#
+# `pixi install -e ctc` only resolves the Python/CUDA-coupled toolchain below. The
+# from-source pieces (clone pi-PrimeNovo, `pip install -r requirements.txt`, compile
+# ctcdecode, fetch the checkpoint) are handled by ctc/setup.sh, which must run AFTER
+# the install. The `smoke` task imports ctcdecode and so only passes once setup.sh
+# has compiled it; `version` passes after the install alone (pixi owns torch).
+#
+# torch==2.1.0 ships the cu121 wheel (matches the prebuilt
+# /fs/pool/pool-mann-borgwardt/alphanovo/envs/piprimenovo_py310 env: torch 2.1.0+cu121).
+# gcc/gxx are pinned to 14.* : the standalone ctcbuild env used gcc 9.3.0, but that pulls
+# gcc_impl_linux-64 9.3.0 whose `libgcc-ng <=9.3.0` run-constraint is incompatible with every
+# current conda-forge `python 3.10` build (they require libgcc >=14). gcc 14 is the lowest
+# toolchain that satisfies python's libgcc >=14 while staying old enough to compile the
+# torch 2.1.0 C++ extension (ctcdecode) cleanly.
+[feature.ctc.dependencies]
+python = "3.10.*"
+pip = "*"
+git = "*"
+make = "*"
+gcc_linux-64 = "14.*"
+gxx_linux-64 = "14.*"
+# ninja is required at RUN time, not just build time: RefineNovo's decoder JIT-compiles
+# `torch_imputer` on first use via torch.utils.cpp_extension, which shells out to ninja. Without
+# it the compile fails and RefineNovo silently falls back to raw CTC (no mass control). Declaring
+# it here replaces the earlier ad-hoc symlink into the env's bin.
+ninja = "*"
+# ctcdecode bundles kenlm, whose util/read_compressed.cc is compiled with -DHAVE_ZLIB/-DHAVE_BZLIB/
+# -DHAVE_XZLIB whenever its setup.py detects the matching headers. Detection uses the *system* g++
+# (finds /usr/include/{zlib,bzlib,lzma}.h), but the extension is compiled with the *conda* gcc, which
+# searches $CONDA_PREFIX/include. zlib and bzip2 (the latter pulled transitively) put zlib.h/bzlib.h
+# there, but lzma.h is missing -> "fatal error: lzma.h: No such file or directory". liblzma-devel
+# provides lzma.h (and the link-time symlink) so the conda compile matches the system detection.
+zlib = ">=1.3.2,<2"
+bzip2 = "*"
+liblzma-devel = "*"
+
+[feature.ctc.pypi-dependencies]
+click = "==8.1.7"
+# Pixi owns GPU/CUDA-critical pins plus local converter CLI dependencies. The
+# remaining upstream stack (casanovo==3.2.0, depthcharge-ms==0.1.0,
+# pytorch-lightning==1.8.6, numpy==1.23.5, torchmetrics==0.11.0, pyteomics,
+# spectrum-utils, lmdb, ...) is installed by setup.sh via upstream's
+# ``pip install -r requirements.txt`` method; ctcdecode is compiled there.
+torch = "==2.1.0"
+# PrimeNovo's mass-control decoder (`PrimeNovo/denovo/mass_con.py`) imports cupy. Pin to the
+# version proven in /fs/pool/pool-mann-borgwardt/alphanovo/envs/piprimenovo_py310 (cupy 13.6.0),
+# which is compatible with the upstream numpy==1.23.5 pin. Unpinned resolves to cupy 14.x, which
+# requires numpy>=2.0 and breaks once setup.sh installs requirements.txt (numpy==1.23.5).
+cupy-cuda12x = "==13.6.0"
+gdown = "*"
+typer = "==0.12.5"
+
+[feature.ctc.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/ctc"
+
+[feature.ctc.tasks]
+# Lightweight; passes after the install alone (pixi owns torch). Used by the contract test.
+version = { cmd = 'python -c "import sys, torch; print(sys.version.split()[0], torch.__version__, torch.version.cuda)"', cwd = "ctc" }
+# Fuller check: only passes once setup.sh has compiled the CTC decoder.
+smoke = { cmd = 'python -c "import torch, ctcdecode; print(\"smoke ok\", torch.__version__)"', cwd = "ctc" }
+
+# fragpipe — FragPipe / MSFragger need a JVM. This env provides only the JDK; the
+# FragPipe distribution itself is vendored on the pool and put on PATH (see README.md).
+[feature.fragpipe.dependencies]
+openjdk = ">=17"
+
+[feature.fragpipe.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/fragpipe"
+
+[feature.fragpipe.tasks]
+smoke = { cmd = "java -version", cwd = "fragpipe" }
+
+# helixnovo — pi-HelixNovo (V1). Transcribed from the repo's main_env.yaml (branch
+# pi-HelixNovo): python 3.8.16, torch 1.13.1 (cu117), pytorch-lightning 1.9.3. The
+# model code itself is NOT a pip package; helixnovo/setup.sh clones the repo and
+# main.py runs from the repo root.
+#
+# torch 1.13.1+cu117 MUST NOT be upgraded: its gencode list stops
+# at sm_86 and ships no PTX, so the benchmark's decode behaviour is only defined on
+# sm_86/sm_89 GPUs (L40S, RTX 5000) — see ../PROVENANCE.md "PiHelixNovo / Hardware".
+[feature.helixnovo.dependencies]
+python = "3.8.16.*"
+
+[feature.helixnovo.pypi-dependencies]
+absl-py = "==1.4.0"
+aiohttp = "==3.8.4"
+aiosignal = "==1.3.1"
+appdirs = "==1.4.4"
+async-timeout = "==4.0.2"
+attrs = "==22.2.0"
+cachetools = "==5.3.0"
+certifi = "==2022.12.7"
+cffi = "==1.15.1"
+charset-normalizer = "==3.0.1"
+click = "==8.1.3"
+contourpy = "==1.0.7"
+cycler = "==0.11.0"
+deprecated = "==1.2.13"
+einops = "==0.6.0"
+fastobo = "==0.12.2"
+fonttools = "==4.38.0"
+frozenlist = "==1.3.3"
+fsspec = "==2023.1.0"
+google-auth = "==2.16.2"
+google-auth-oauthlib = "==0.4.6"
+grpcio = "==1.51.3"
+h5py = "==3.8.0"
+idna = "==3.4"
+importlib-metadata = "==6.0.0"
+importlib-resources = "==5.12.0"
+joblib = "==1.2.0"
+kiwisolver = "==1.4.4"
+lark = "==1.1.5"
+lightning-utilities = "==0.7.1"
+llvmlite = "==0.39.1"
+lxml = "==4.9.2"
+markdown = "==3.4.1"
+markupsafe = "==2.1.2"
+matplotlib = "==3.7.0"
+multidict = "==6.0.4"
+numba = "==0.56.4"
+numpy = "==1.23.5"
+nvidia-cublas-cu11 = "==11.10.3.66"
+nvidia-cuda-nvrtc-cu11 = "==11.7.99"
+nvidia-cuda-runtime-cu11 = "==11.7.99"
+nvidia-cudnn-cu11 = "==8.5.0.96"
+oauthlib = "==3.2.2"
+packaging = "==23.0"
+pandas = "==1.5.3"
+pillow = "==9.4.0"
+protobuf = "==4.22.1"
+psutil = "==5.9.4"
+pyasn1 = "==0.4.8"
+pyasn1-modules = "==0.2.8"
+pycparser = "==2.21"
+pygithub = "==1.58.0"
+pyjwt = "==2.6.0"
+pynacl = "==1.5.0"
+pyparsing = "==3.0.9"
+pyteomics = "==4.5.6"
+python-dateutil = "==2.8.2"
+pytorch-lightning = "==1.9.3"
+pytz = "==2022.7.1"
+pyyaml = "==6.0"
+requests = "==2.28.2"
+requests-oauthlib = "==1.3.1"
+rsa = "==4.9"
+scikit-learn = "==1.2.1"
+scipy = "==1.10.1"
+setuptools = "==67.6.0"
+six = "==1.16.0"
+spectrum-utils = "==0.4.1"
+tensorboard = "==2.12.0"
+tensorboard-data-server = "==0.7.0"
+tensorboard-plugin-wit = "==1.8.1"
+threadpoolctl = "==3.1.0"
+torch = "==1.13.1"
+torchmetrics = "==0.11.1"
+tqdm = "==4.64.1"
+typing-extensions = "==4.5.0"
+urllib3 = "==1.26.14"
+werkzeug = "==2.2.3"
+wrapt = "==1.14.1"
+yarl = "==1.8.2"
+zipp = "==3.15.0"
+typer = "==0.12.5"
+
+[feature.helixnovo.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/helixnovo"
+
+[feature.helixnovo.tasks]
+version = { cmd = 'python -c "import torch, pytorch_lightning, torchmetrics, pyteomics, numba, numpy, pandas; print(torch.__version__)"', cwd = "helixnovo" }
+smoke = { cmd = 'python -c "import torch, pytorch_lightning, torchmetrics, pyteomics, numba, numpy, pandas; print(torch.__version__)"', cwd = "helixnovo" }
+
+# instanovo — InstaNovo (transformer) + InstaNovo+ (diffusion refinement).
+# Mirrors the upstream `pip install "instanovo[cu126]>=1.2,<1.3"` install.
+# torch is pinned to the official PyTorch cu126 wheelhouse because instanovo's
+# cu126 extra resolves torch via uv-only `[tool.uv.sources]` indexes that are not
+# present in the published wheel; pixi reproduces that with a per-package index.
+[feature.instanovo.dependencies]
+# InstaNovo supports python >=3.10,<3.14; pin 3.11 (cu126 cp311 wheels exist).
+python = "3.11.*"
+
+[feature.instanovo.pypi-dependencies]
+instanovo = { version = ">=1.2,<1.3", extras = ["cu126"] }
+torch = { version = ">=2.5,<2.9", index = "https://download.pytorch.org/whl/cu126" }
+
+[feature.instanovo.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/instanovo"
+
+[feature.instanovo.tasks]
+# Lightweight importability check (no weights, no network).
+smoke = { cmd = 'python -c "import instanovo; print(\"instanovo\", instanovo.__version__)"', cwd = "instanovo" }
+# Exercises the real CLI entrypoint used for inference (prints package versions).
+version = { cmd = "instanovo version", cwd = "instanovo" }
+
+# mhcflurry — MHCflurry class-I presentation/affinity predictor. Pure pip install;
+# brings its own tensorflow, which is why it cannot share an env with the other
+# predictors.
+[feature.mhcflurry.dependencies]
+python = "3.11.*"
+
+[feature.mhcflurry.pypi-dependencies]
+mhcflurry = ">=2.2.1"
+
+[feature.mhcflurry.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/mhcflurry"
+
+[feature.mhcflurry.tasks]
+smoke = { cmd = 'python -c "import mhcflurry; print(\"mhcflurry\", mhcflurry.__version__)"', cwd = "mhcflurry" }
+
+# mhcnuggets — MHCnuggets (class I + II) LSTM predictor. Needs the legacy keras 2.x API.
+[feature.mhcnuggets.dependencies]
+# Pinned to 3.10: tf 2.15 has no cp312 wheels.
+python = "3.10.*"
+
+[feature.mhcnuggets.pypi-dependencies]
+mhcnuggets = "*"
+# keras 3.x (shipped with tf>=2.16) breaks mhcnuggets' `lr=` optimizer call.
+tensorflow = "==2.15.1"
+
+[feature.mhcnuggets.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/mhcnuggets"
+
+[feature.mhcnuggets.tasks]
+smoke = { cmd = 'python -c "from mhcnuggets.src.predict import predict; print(\"mhcnuggets ok\")"', cwd = "mhcnuggets" }
+
+# modanovo — ModaNovo (gagneurlab/Modanovo), PTM-focused, Casanovo v4.0.0-based.
+# Requires Python 3.10 plus a depthcharge-ms pinned to a specific upstream commit
+# (bd2861f). Both depthcharge and modanovo are installed from source (no PyPI
+# release) as git pypi-dependencies, so the install builds the full env unattended.
+# The checkpoint is fetched separately by modanovo/fetch.sh. Upstream license:
+# Apache-2.0 (permissive).
+[feature.modanovo.dependencies]
+python = "3.10.*"
+pip = "*"
+git = "*"
+
+[feature.modanovo.pypi-dependencies]
+# README: `pip3 install torch` (default PyPI linux-64 wheel is CUDA-enabled).
+torch = ">=2.1"
+# README pin: pip install git+https://github.com/wfondrie/depthcharge.git@bd2861f
+# Full SHA resolved from bd2861f. Distribution name is `depthcharge-ms` (import: depthcharge).
+depthcharge-ms = { git = "https://github.com/wfondrie/depthcharge.git", rev = "bd2861ffe61092f3d30d96d01d2ee53309812c0a" }
+# ModaNovo itself (README: clone + `pip install .`). Pinned to release tag v1.0.0, which is the
+# release the paper cites — deliberately NOT main HEAD. main carries one further upstream commit,
+# 7e02cecc "treat discarded beams as finished", which moves `finished_beams |= discarded_beams`
+# above the `_cache_finished_beams` call so discarded beams are cached as predictions. That emits
+# beams rejected for a padding token, for invalid N-terminal modification placement, or for
+# min_peptide_len < 6, defeating `min_peptide_len: 6` and diverging from the published model.
+modanovo = { git = "https://github.com/gagneurlab/Modanovo.git", rev = "c26008e57144c4b189b3288188eb08a11c826344" }
+# Pin pyteomics to <5. depthcharge only requires pyteomics>=4.4.2 (unbounded), so the
+# env floated up to pyteomics 5.0, which changed proforma.parse to return [] (empty
+# list) instead of None for unmodified N-/C-termini. ModaNovo's vendored
+# _split_peptide / Peptide.split only special-case None, so [] terminals fall through
+# to the "sum the mod masses" branch -> phantom zero-mass tokens "[+0.000]-" / "-[+0.000]"
+# that are not in the residue vocab. on_predict_batch_end then re-tokenizes every decoded
+# peptide and calls tokenizer.calc_mass (raw self.residues[token] lookup), raising
+# KeyError: '-[+0.000]' on EVERY prediction (all cells, not metaptcm-specific). pyteomics
+# 4.6/4.7 return None for empty terminals, which is the behavior the upstream code assumes.
+pyteomics = ">=4.6,<5"
+
+[feature.modanovo.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/modanovo"
+
+[feature.modanovo.tasks]
+# Exercises the console entry point and the full torch/lightning/depthcharge import chain.
+smoke = { cmd = "modanovo --help", cwd = "modanovo" }
+# Plain import check of the three packages the tool needs at runtime.
+version = { cmd = "python -c \"import modanovo, depthcharge, torch; print('modanovo ok; torch', torch.__version__)\"", cwd = "modanovo" }
+
+# peptdeep — AlphaPeptDeep HLA-I presentation classifier (IEDB-trained); also the
+# DIA-NN speclib filter. Kept out of the uv-managed core because alphabase/numba cap
+# numpy below 2, which would drag the whole project's numpy from 2.4 to 1.26.
+[feature.peptdeep.dependencies]
+python = "3.11.*"
+
+[feature.peptdeep.pypi-dependencies]
+peptdeep = ">=1.5.0"
+# alphabase transitive dep that is not pulled automatically; import breaks without it.
+pydivsufsort = "*"
+
+[feature.peptdeep.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/peptdeep"
+
+[feature.peptdeep.tasks]
+smoke = { cmd = 'python -c "import peptdeep; print(\"peptdeep\", peptdeep.__version__)"', cwd = "peptdeep" }
+
+# rnova — RNovA (PathSearcher + SeqFiller), open-PTM de novo.
+#
+# `pixi install -e rnova` only resolves the Python/CUDA toolchain below. The
+# from-source pieces (clone --recursive of the two submodules, flash-attn build,
+# SeqFiller Cython knapsack, Zenodo checkpoint) are handled by rnova/setup.sh, which
+# must run AFTER the install. The `smoke` task deliberately omits flash_attn because
+# it is built by setup.sh and is absent right after the install.
+#
+# Pins for torch/triton/hydra/einops/networkx/polars/cython come from the upstream
+# RNovA_PathSearcher_Inference / RNovA_SeqFiller_Inference requirements.uv. numpy is
+# left unpinned: upstream pins numpy==2.3.0 for the inference modules, but top-level
+# workflow.py needs numba and current numba caps numpy < 2.3, so letting the resolver
+# choose avoids an unsatisfiable env.
+#
+# setuptools (upstream pin ==80.9.0) is provided by the conda solve, NOT pip. The
+# conda environment unconditionally installs a setuptools package (latest, 82.x); a
+# second pin via pypi-dependencies produced a hard conda/pypi version conflict
+# (`setuptools==80.9.0` vs conda-pinned `setuptools==82.0.1`). Pinning it on the conda
+# side instead keeps the upstream-intended version for the SeqFiller Cython build
+# without the conflict.
+[feature.rnova.dependencies]
+python = "3.11.*"
+pip = "*"
+git = "*"
+unzip = "*"
+curl = "*"
+ninja = "*"
+gxx = "*"
+# nvcc + CUDA headers so setup.sh can build flash-attn from source against the
+# PyPI torch 2.7.1 (cu126) wheel when a prebuilt flash-attn wheel is unavailable.
+cuda-toolkit = "12.6.*"
+cuda-nvcc = "12.6.*"
+# setuptools is supplied here (conda) rather than via pip to avoid a conda/pypi
+# pinned-package conflict; ==80.9.0 matches the upstream requirements.uv.
+setuptools = "==80.9.0"
+
+[feature.rnova.pypi-dependencies]
+torch = "==2.7.1"
+triton = "==3.3.1"
+einops = "==0.8.1"
+networkx = "==3.5"
+polars = "==1.30.0"
+hydra-core = "==1.3.2"
+omegaconf = "==2.3.0"
+cython = "==3.1.2"
+# Both inference modules read MGF spectra through a generated protobuf message
+# (utils/spectra_pb2.py -> `from google.protobuf import ...`); pinned to the
+# upstream requirements.uv version. Without it PathSearcher aborts at import with
+# `ModuleNotFoundError: No module named 'google'`.
+protobuf = "==6.31.1"
+numpy = "*"
+pandas = "*"
+numba = "*"
+tqdm = "*"
+requests = "*"
+# The local FDR-stage replacement uses Typer and loguru. Click 8.1.7 keeps
+# Typer 0.12.5 compatible with every benchmark Python, including Python 3.8.
+click = "==8.1.7"
+loguru = "==0.7.3"
+typer = "==0.12.5"
+# psutil is a build-time dependency of flash-attn's setup.py (CPU/RAM sizing when
+# compiling from source with --no-build-isolation); without it the source build
+# aborts at import time.
+psutil = "*"
+
+[feature.rnova.activation.env]
+PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/rnova"
+
+[feature.rnova.tasks]
+version = { cmd = 'python -c "import torch, triton; print(torch.__version__, triton.__version__)"', cwd = "rnova" }
+# Full smoke: setup.sh must have installed flash-attn and built the
+# SeqFiller Cython extension before this task can pass.
+smoke = { cmd = 'python -c "import torch, triton, numpy, pandas, networkx, hydra, einops, flash_attn; print(torch.__version__, triton.__version__, flash_attn.__version__)" && (cd RNovA/RNovA_PathSearcher_Inference && python -c "from model import RNovA") && (cd RNovA/RNovA_SeqFiller_Inference && python -c "from model import RNovA; from data.knapsack_build import next_aa_mask_builder")', cwd = "rnova" }
+
+# One environment per tool, each in its own solve group so nothing unifies across
+# them. `ModelSpec.env` in ../config/models.yaml names one of these directly.
+# `default` is left implicit and empty on purpose: `pixi run` without `-e` gets a
+# bare environment and fails loudly instead of silently using the wrong stack.
+[environments]
+adanovo = { features = ["adanovo"] }
+bigmhc = { features = ["bigmhc"] }
+casanovo = { features = ["casanovo"] }
+contranovo = { features = ["contranovo"] }
+ctc = { features = ["ctc"] }
+fragpipe = { features = ["fragpipe"] }
+helixnovo = { features = ["helixnovo"] }
+instanovo = { features = ["instanovo"] }
+mhcflurry = { features = ["mhcflurry"] }
+mhcnuggets = { features = ["mhcnuggets"] }
+modanovo = { features = ["modanovo"] }
+peptdeep = { features = ["peptdeep"] }
+rnova = { features = ["rnova"] }

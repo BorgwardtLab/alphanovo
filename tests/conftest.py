@@ -80,6 +80,25 @@ def pytest_collection_modifyitems(config, items) -> None:
             test.own_markers = [marker for marker in test.own_markers if marker.name not in ("skip", "skipif")]
 
 
+@pytest.fixture(autouse=True)
+def close_matplotlib_figures():
+    """Drop every pyplot-registered figure a test leaves behind.
+
+    ``pyplot`` keeps a process-global registry, so a figure that is created but never closed lives
+    for the whole session. The per-test ``plt.close(fig)`` calls stay: they keep the working set
+    small inside tests that build several figures, and they sit next to the assertions that own
+    them. This fixture is the net underneath them, covering figures created by tests that raise
+    before their explicit close and by tests that never had one.
+
+    ``pyplot`` is only touched when a test has already imported it, so the suites that never draw
+    pay nothing.
+    """
+    yield
+    pyplot = sys.modules.get("matplotlib.pyplot")
+    if pyplot is not None:
+        pyplot.close("all")
+
+
 @pytest.fixture(scope="session", autouse=True)
 def set_random_seeds():
     """

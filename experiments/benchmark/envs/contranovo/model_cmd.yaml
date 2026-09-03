@@ -1,0 +1,12 @@
+# Verified values to reconcile into experiments/benchmark/config/models.yaml.
+# run_cmd is the inner command only (no `pixi run` wrapper); placeholders are
+# {mgf} (input spectra), {out} (output path), {ckpt} (checkpoint, model.checkpoint
+# = "ContraNovo.ckpt", resolved relative to the patched source dir).
+# Verified entry point: `python -m ContraNovo.ContraNovo` (click; modes
+# denovo/train/eval, options --model/--peak_path/--output). The cd is required
+# because ContraNovo is run in-place (not pip-installed) and the checkpoint name
+# is relative. --output is a base name -> ContraNovo writes <base>.csv.
+run_cmd: "bash experiments/benchmark/model_runners/contranovo/run.sh {mgf} {out} {ckpt}"
+output_format: csv
+score_sub: instanovo
+prediction_column: prediction

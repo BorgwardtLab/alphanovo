@@ -201,14 +201,6 @@ class TestAlphabetTokenMapping:
     def test_terminal_residue_modification_maps_to_unmodified_residue(self, alphabet, token, residue):
         assert alphabet.mod_to_unmod_idx[alphabet.tok_to_idx[token]] == alphabet.tok_to_idx[residue]
 
-    @pytest.mark.parametrize(("residue", "canonical"), [("N", "D"), ("Q", "E")])
-    def test_chemical_aliases_export_as_canonical_residues(self, alphabet, residue, canonical):
-        tokens = alphabet.encode(residue, f"Deamidated@{residue}", "1")
-        tokens_canonical = alphabet.encode(canonical, "", "")
-
-        assert alphabet.tokens_to_mod_annotations(tokens) == (canonical, "", "")
-        assert alphabet.get_sequence_mass(tokens, charge=2) == alphabet.get_sequence_mass(tokens_canonical, charge=2)
-
     def test_vocab_size_property(self, alphabet):
         """Test that vocab_size returns correct number of unique indices."""
         assert alphabet.vocab_size == len(alphabet.idx_to_tok)

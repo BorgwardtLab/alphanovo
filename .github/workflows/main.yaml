@@ -75,6 +75,15 @@ jobs:
     - name: Set up Python ${{ matrix.python-version }}
       run: uv python install ${{ matrix.python-version }}
 
+    # Panels are set in Arimo, and alphanovo.utils.figures.fonts asserts it is installed
+    # rather than letting matplotlib substitute a face with different metrics. Debian ships
+    # it in fonts-croscore, alongside the other Chrome OS core faces.
+    - name: Install the manuscript font
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends fonts-croscore
+        fc-cache -f
+
     - name: Install dependencies
       run: |
         uv sync --extra dev --extra figures --no-extra flash
