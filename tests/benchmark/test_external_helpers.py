@@ -12,6 +12,8 @@ spectra its titles name.
 
 import math
 
+import h5py
+import numpy as np
 import pandas as pd
 import pytest
 import torch
@@ -276,10 +278,29 @@ END IONS
     assert prepared.sequence == ["PEPTIDE", "ILPAIR"]
     assert prepared.mods == ["", ""]
     assert prepared.mod_sites == ["", ""]
-    assert prepared.parse_failed.tolist() == [False, True, False]
+    assert prepared.source_row_excluded.tolist() == [False, True, False]
     assert prepared.precursor_mz.tolist() == pytest.approx([500.25, 650.5])
     assert prepared.charge.tolist() == [2, 3]
     assert len(prepared.tokens) == len(prepared.sequence)
+
+
+def test_prepare_ground_truth_uses_hdf_targets_when_mgf_parser_rejects_a_row(tmp_path):
+    mgf_path = tmp_path / "targets.mgf"
+    mgf_path.write_text(_TINY_MGF)
+    hdf_path = tmp_path / "targets.hdf"
+    with h5py.File(hdf_path, "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        precursor.create_dataset("sequence", data=np.asarray([b"PEPTIDE", b"PEPTIDE"]))
+        precursor.create_dataset("mods", data=np.asarray([b"", b""]))
+        precursor.create_dataset("mod_sites", data=np.asarray([b"", b""]))
+        precursor.create_dataset("precursor_mz", data=np.asarray([500.25, 600.0]))
+        precursor.create_dataset("charge", data=np.asarray([2, 2]))
+
+    prepared = external_helpers.prepare_ground_truth(str(mgf_path), target_hdf=hdf_path)
+
+    assert prepared.sequence == ["PEPTIDE", "PEPTIDE"]
+    assert prepared.retained_source_rows.tolist() == [0, 1]
+    assert prepared.source_row_excluded.tolist() == [False, False]
 
 
 def test_prepare_file_pair_uses_the_shared_ground_truth_contract(tmp_path, monkeypatch):
@@ -300,6 +321,51 @@ def test_prepare_file_pair_uses_the_shared_ground_truth_contract(tmp_path, monke
     _predictions, targets, *_rest = prepare_file_pair("pred.csv", "unused.mgf", loader)
 
     assert len(targets) == len(prepared.sequence)
+
+
+def test_export_prediction_folder_uses_hdf_denominator(tmp_path):
+    pred_dir = tmp_path / "predictions"
+    pred_dir.mkdir()
+    (pred_dir / "species.csv").touch()
+    mgf_dir = tmp_path / "mgf"
+    mgf_dir.mkdir()
+    (mgf_dir / "species.mgf").write_text(
+        "BEGIN IONS\nPEPMASS=100\nCHARGE=1+\nSEQ=A\nEND IONS\n"
+        "BEGIN IONS\nPEPMASS=200\nCHARGE=2+\nSEQ=C\nEND IONS\n"
+        "BEGIN IONS\nPEPMASS=300\nCHARGE=3+\nSEQ=D\nEND IONS\n"
+    )
+    hdf_dir = tmp_path / "hdf"
+    hdf_dir.mkdir()
+    with h5py.File(hdf_dir / "species.hdf", "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        precursor.create_dataset("sequence", data=np.asarray([b"A", b"D"]))
+        precursor.create_dataset("mods", data=np.asarray([b"", b""]))
+        precursor.create_dataset("mod_sites", data=np.asarray([b"", b""]))
+        precursor.create_dataset("precursor_mz", data=np.asarray([100.0, 300.0]))
+        precursor.create_dataset("charge", data=np.asarray([1, 3]))
+
+    def loader(_path):
+        return LoadedPredictions(
+            sequences=["A", "C", "D"],
+            mods=["", "", ""],
+            mod_sites=["", "", ""],
+            confidence=torch.tensor([0.9, 0.1, 0.8]),
+            index_addressed=True,
+        )
+
+    output = tmp_path / "export.csv"
+    external_helpers.export_prediction_folder(
+        str(pred_dir),
+        str(mgf_dir),
+        str(output),
+        ".csv",
+        loader,
+        hdf_dir=str(hdf_dir),
+    )
+
+    exported = pd.read_csv(output)
+    assert len(exported) == 2
+    assert exported["score"].tolist() == pytest.approx([0.9, 0.8])
 
 
 def test_prepare_file_pair_returns_aligned_metric_inputs(tmp_path):

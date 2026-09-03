@@ -109,13 +109,13 @@ resolution behind the numbers in this file was not recorded anywhere.
   deleted; re-materialise an env with
   `pixi install --manifest-path envs/pixi.toml -e <env>`.
 
-## Nine species v1 (original 2017 benchmark), registered 2026-08-25
+## Nine species v1 (original 2017 benchmark), deregistered 2026-09-02
 
-`nine_v1_leaked` is the **original** nine-species benchmark (Tran et al., PNAS 114:8247, 2017;
-MassIVE MSV000081382), which the registered `nine_species` cell corrects. It was already run for
-every model but was absent from `datasets.yaml`; it is registered because it is the version most
-competitor papers actually report on, and therefore the only cell carrying published per-model
-comparanda for AdaNovo and ContraNovo.
+`nine_v1_leaked` is the original nine-species benchmark (Tran et al., PNAS
+114:8247, 2017; MassIVE MSV000081382), which the registered `nine_species`
+cell corrects. Its inputs, predictions and metrics remain as historical audit
+artifacts only. They are not accepted by the current scoring schema and do not
+enter the master table, report, figures or active model configuration.
 
 - **Identity verified by modification profile, not filename.** It carries exactly three
   modification types (Cys carbamidomethyl, Met oxidation, Asn/Gln deamidation) and **0.00%**
@@ -281,44 +281,18 @@ uses the official v0.8.3 Arrow validation split instead.
 
 ## Casanovo
 
-- **Env** `casanovo`, py 3.11.15. **Ckpt** `$BENCH/models/casanovo/casanovo_orbitrap_v5-2-0.ckpt` (575 MB)
-- **Cmd** `model_runners/casanovo/run.sh {mgf} {out} {ckpt}` → `casanovo sequence -d "$(dirname {out})" -o "$(basename {out} .mztab)" --model {ckpt} {mgf}`
-- **Pins** `casanovo >=5.2.0,<5.3` (run_cmd is written against the 5.2.0 CLI). torch is unmanaged, from PyPI — it was **2.12.1+cu130** at run time; the consolidated `envs/pixi.lock` now records the resolution explicitly (2.13.0), which is the first time this float has been captured at all.
-- **Drivers** `model_runners/casanovo/run.sh`, `submit.py`, `models/competitor_runner.py`, `fanout_competitors.sbatch`, `run_casanovo_five_deleaked.sbatch`
-- **Settings** fanout: `p.hpcl8,p.hpcl93,p.hpcl91,p.hpcl94g`, gpu:1, 64G, 6 h, `--array=0-15%8`. `submit.py` defaults 24 h, gpu:h100:1, concurrency 4 ("CoC: >4 GPUs needs a Slack request"). `run_casanovo_five_deleaked.sbatch` loops over the v0.8 MGF directory but delegates each species to the canonical runner.
+- **Env** `casanovo`, Casanovo 5.2.1, Python 3.11.15, Torch 2.13.0+cu130. **Ckpt** `$BENCH/models/casanovo/casanovo_orbitrap_v5-2-0.ckpt`; weights are unchanged from the 5.2.0 run.
+- **Cmd** `model_runners/casanovo/run.sh {mgf} {out} {ckpt}` → `casanovo sequence -d <out-dir> -o <temporary-root> --model {ckpt} --config experiments/benchmark/envs/casanovo/sequence.yaml {mgf}`.
+- **Pins** `casanovo >=5.2.1,<5.3`; `sequence.yaml` records the full inference configuration, `models.yaml` records `n_beams: 10` and `batch_size: 512`, and `pixi.lock` records the resolved environment.
+- **Drivers** `model_runners/casanovo/run.sh`, `submit.py`, `models/competitor_runner.py`, `run_competitor_cell.sbatch`, `per_species_competitor.sbatch`.
+- **Settings** paper-recommended beam search (`n_beams=10`), one PSM per spectrum, batch 512, full H100. The runner writes a temporary mzTab/log pair and renames only complete output, so a failed rerun preserves the last published prediction.
 - **Fixes**
-  - Split `{out}` into dirname + basename-minus-`.mztab`: 5.2.0 replaced `--output` with `--output_dir`/`--output_root` and stopped stripping the extension, so a full path to `-o` writes `name.mztab.mztab`.
-  - **Casanovo 5.2.0 refuses to overwrite**: rerunning into a populated directory otherwise dies with `FileExistsError` on `<species>.log`; the canonical runner removes the stale `.log` and `.mztab` before launch.
-  - README warns it must not reuse the ctcdecode envs — it is a standalone pip install.
-  - **Scoring: the mod-stripped `sequence` column (found and fixed 2026-08-25).** Casanovo >=5.2
-    made its mzTab spec-compliant: `sequence` is now the bare peptide backbone and the modified
-    peptidoform moved to `opt_global_cv_MS:1003169_proforma_peptidoform_sequence`.
-    `eval_casanovo_predictions._align_sequences` read `sequence`, so **every modification was
-    discarded before scoring** — measured on nine_species: 0 of 41,537 H. sapiens predictions
-    carried a mod in `sequence` against 20,846 in the ProForma column, and precision on modified
-    ground truth was 0.0103 vs 0.7414 on unmodified, with 37% of the cell's ground truth modified.
-    Cost: **+11.79 pp** mean peptide recall on nine_species when corrected (0.4784 → 0.5962;
-    per-species +8.9 to +18.0) and +11.76 pp on nine_v1_leaked (0.5157 → 0.6333). This is what put
-    Casanovo last on the leaderboard, below every other arm and inverted against all published
-    comparisons. Fixed by `peptide_column()`, which prefers the ProForma column when present and
-    populated and falls back to `sequence`; the downstream `ModificationParser` already handled
-    named ProForma tags. **Casanovo-only:** AdaNovo (11.7% of rows) and ModaNovo (24.3%) keep
-    their mass shifts in `sequence` and have no ProForma column, verified.
-  - **Decoding is the packaged greedy default, not the paper's.** The run log records
-    `config = default`, `n_beams = 1`; the paper uses beam search. Measured on 5,000 identical
-    H. sapiens spectra (job `5786810`): beam 5 gives 0.4698 recall / 0.9826 coverage against
-    greedy's 0.4612 / 0.9326, i.e. **+0.86 pp** — real, small, and the wrong side of the repo's
-    baseline-settings rule given AlphaNovo runs beam 10. Rerun at beam 5 submitted as job
-    `5786988` into `$BENCH/predictions_beam5/Casanovo/`.
-  - **Checkpoint vocabulary is narrower than the paper's model.** This ckpt emits only
-    Carbamidomethyl, Oxidation and Deamidated; the paper's Casanovo V2 has 28 tokens including
-    Acetyl, Carbamyl, NH3-loss and Carbamyl+NH3-loss. The revised benchmark is 3.4–10.8%
-    N-terminally modified per species, all structurally unreachable, which is the whole residual
-    gap: corrected recall on ground truth *without* N-terminal mods is 0.6677 (H. sapiens),
-    0.7081 (yeast) and 0.7406 (Solanum), at or above the paper's 0.65. The original benchmark
-    uses only the three modification types this ckpt has, which is why it **exceeds** its paper
-    there (0.6333 vs 0.54) and falls short on the revised cell (0.5962 vs 0.65).
-- **Evidence** by mtime: five_deleaked ← `casanovo_five_5138865`; five_leaked ← `fanout_5139303_3`; nine_v2_balanced ← `fanout_5139303_2`; both nine_v1 ← `wave_5148780_{10,11}` (Jun 30). The `comp_Casanovo_nine_v1_*` logs are **failed retries** (16–18 `FileExistsError` each), not the runs that produced the mztabs; fanout tasks 0/1 timed out at 6 h.
+  - Casanovo 5.2.0 swapped the two N-terminal placement branches in `_finish_beams` while the reverse tokenizer was active. Version 5.2.1 restores valid N-terminally modified beams without changing weights. On `acetyl_any_n_term`, peptide recall moved from 0.0000 to 0.4644.
+  - Casanovo 5.2 moved the modified peptidoform from the bare `sequence` column to `opt_global_cv_MS:1003169_proforma_peptidoform_sequence`. `peptide_column()` now prefers the ProForma column and falls back only when it is absent.
+  - The CLI split output directory and output root. The canonical runner strips `.mztab` from the root so Casanovo writes the registered path exactly.
+- **Superseded runs** greedy 5.2.1 outputs are under `$BENCH/quarantine/casanovo_v521_beam1_*`; 5.2.0 outputs are under `$BENCH/quarantine/casanovo_v520_*`; the diagnostic beam-5 run remains under `$BENCH/predictions_beam5/Casanovo/`.
+- **Evidence (2026-09-02)** job `5843412` completed `five_deleaked`; array `5843785` completed the 41 missing species after the initial cell jobs had published the other 53. Every one of the 94 logs records Casanovo 5.2.1, beam 10 and batch 512. Prediction-manifest SHA-256 values (filename plus mzTab bytes) are `5989aef97e05d278533de01ce79f87ee8f9ce56365cc9731585718085baff596` (`five_deleaked`), `ca350a4a794d78a380e2cef3174c673f8b100fb91a453455221e6dba9034a05c` (`five_leaked`), `848da5b16b4d3dddc45b58d0740819fdae2f9d0e825f37838f394c844d71efb4` (`nine_species`) and `145f6d388613de724004bf1dfd6dcc1125869d3692babee7ad648637a1f99062` (`ptm_holdout`).
+- **Remaining provenance limit** prediction files do not yet carry machine-validated runner/config sidecars. The current generation is attested by the 94 native logs and the manifest hashes above; changing the runner or inference config still requires an explicit re-inference rather than automatic stale-prediction rejection.
 
 ## InstaNovo / InstaNovo+
 
@@ -515,10 +489,11 @@ uses the official v0.8.3 Arrow validation split instead.
 ## RNoVA
 
 - **Env** `rnova`, py 3.11. **Ckpt** environment-owned (`models.yaml` records `null`): weights come from Zenodo 18352464 (`RNovA_Checkpoint.zip`, ~498 MB, CC-BY-4.0), symlinked into `envs/rnova/RNovA`; the canonical runner validates that pinned runtime manifest before inference.
-- **Cmd** `model_runners/rnova/run.sh {mgf} {out}` → `run_isolated.sh {mgf} {out}` → `RNovA.sh <in_dir> useunimod=false k=10` (suite) / `k=0` (HLA)
-- **Drivers** `model_runners/rnova/run.sh`, `envs/rnova/run_isolated.sh`, `competitor_runner.py`, `envs/rnova/hla/{rnova_hla.sbatch,run_one_hla.sh}`, `$BENCH/rnova_b1_oversub.sh`
+- **Cmd** `model_runners/rnova/run.sh {mgf} {out}` → `run_isolated.sh {mgf} {out}` → `RNovA.sh <in_dir> useunimod=false k=3` (suite) / `k=0` (HLA). The resumable path uses `run_isolated_pinned.sh` and `rnova_resumable.sbatch` to persist the same stage-4 candidate vocabulary across chunks.
+- **Drivers** `model_runners/rnova/run.sh`, `envs/rnova/run_isolated.sh`, `envs/rnova/run_isolated_pinned.sh`, `rnova_resumable.sbatch`, `competitor_runner.py`, `envs/rnova/hla/{rnova_hla.sbatch,run_one_hla.sh}`, `$BENCH/rnova_b1_oversub.sh`
 - **Settings** per-species: gpu:1, 80G, 48 h. Oversubscribed rerun: gpu:4, 64 cpus, 460G, 24 h, `NGPU=4 PPG=3` → 36 slots, `--array=0-2%3`, `--exclude=hpcl9101`. HLA: `p.hpcl91` gpu:h100:1, 180G, 48 h, `PACK=6` procs/GPU (measured ~10.5 GB each; README says ~12 GB — `PACK=7` OOMs at 73.8/80 GB), `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, 4× OOM-retry. flash-attn built from source (`TORCH_CUDA_ARCH_LIST=9.0`, `MAX_JOBS=4`; allowed to fail).
 - **Pins** `torch==2.7.1` + `triton==3.3.1` (flash-attn built against it); `setuptools==80.9.0` on the **conda** side (a pypi pin hard-conflicts with conda's 82.0.1); `protobuf==6.31.1`; **numpy deliberately unpinned** — upstream pins `numpy==2.3.0` but `workflow.py` needs numba, which caps `numpy<2.3` → unsatisfiable.
+- **Top-k rejection (measured 2026-09-02).** Job `5835401` compared k=10 with the published k=3 artifacts on the same inputs and GPU family. k=10 increased the unparseable share and reduced peptide and amino-acid recall in oxidation_m, acetyl_k, tmt6plex_k and phospho_s. Phospho remained rank 1 yet peptide recall fell from 0.3682 to 0.2970, showing that the extra artifact tokens harm decoding rather than recover the target modification. Pooled stage-4 discovery across all strata still placed only 2 of 75 target modifications inside the usable vocabulary.
 - **Fixes**
   - `chmod +x RNovA.sh` — upstream tracks it 100644, harness calls `./RNovA.sh` → rc=126.
   - `FDR_stage1.py` writes `*_rnova_denovo_path_001fdr.csv` but Step4's glob and FDR-stage2 read `*_rnova_denovo_path_node_path001fdr.csv` → empty concat aborts the run.
@@ -574,19 +549,22 @@ uses the official v0.8.3 Arrow validation split instead.
   point estimate, bootstrap mean and standard deviation, and the 2.5th/97.5th
   percentile interval. RNoVA exports no confidence, so its FDR statistic is
   absent rather than imputed.
-- **Alignment**: cache schema 3 hashes each ordered target row by residue mass,
-  not tokenizer integer ID or equal-mass token spelling. This makes the shared
-  target invariant portable across the selected AlphaNovo checkpoint's
-  persisted 135-token alphabet and the benchmark alphabet while preserving the
-  mass-equivalence semantics of the reported metrics. AlphaNovo rows are first
-  restored to MGF order through the curated HDF
-  `library/precursor_df/spec_idx`; a row-order or target mismatch fails before
-  resampling.
+- **Alignment**: cache schema 4 treats each cell's HDF rows as the shared
+  target and denominator. When HDF and raw MGF counts agree, source-row
+  alignment is positional and the canonical HDF peptide fields replace any MGF
+  notation the current parser rejects. When the HDF is shorter, sequence,
+  modifications, sites, charge and precursor m/z map its rows to an
+  unambiguous ordered MGF subset. AlphaNovo predictions are restored to HDF
+  order through `library/precursor_df/spec_idx`; competitor predictions are
+  filtered at the matched MGF source rows. Ordered targets are hashed by
+  residue mass so the invariant is portable across tokenizer alphabets.
 - **Evidence**: every cache and bootstrap bundle is an atomic
   NPZ/CSV/JSON triplet with input hashes, row count, cache hashes, replicate
   keys and the bootstrap module hash. Drivers:
-  `bootstrap_metrics.py`, `bootstrap_cache_array.sbatch`; consolidated
-  intervals: `$BENCH/bootstrap/summary.csv`.
+  `bootstrap_metrics.py`, `bootstrap_cache_group_array.sbatch`,
+  `bootstrap_group_array.sbatch`; consolidated intervals are under
+  `$BENCH/bootstrap/results/`.
+- **Rebuild evidence (2026-09-03)** grouped cache array `5844942` completed all 94 dataset/species tasks and wrote 1,070 schema-4 model caches. Group array `5844949` completed all 94 spectrum-bootstrap bundles; pooled job `5844950` rebuilt the non-tryptic five-species regime. Scoring array `5845666` refreshed all four registered cells before the 6,312-row master table and 860-row PTM interval table were published.
 - **References**: the draw and its intervals are the ordinary non-parametric
   bootstrap and percentile method (Efron & Tibshirani, *An Introduction to the
   Bootstrap*, Chapman & Hall, 1993); the multiplicity encoding is the standard

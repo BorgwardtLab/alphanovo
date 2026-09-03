@@ -12,8 +12,12 @@
 #SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/compsp_%A_%a.err
 set -uo pipefail
 export PATH="/fs/home/hartout/.pixi/bin:$PATH"
-cd /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
-line=$(sed -n "$((SLURM_ARRAY_TASK_ID+1))p" "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/manifests/competitor_species.txt")
+REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:?submit from the repository root or set REPO_ROOT}}"
+MANIFEST="${SPECIES_MANIFEST:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/manifests/competitor_species.txt}"
+[ -f "$REPO/pyproject.toml" ] || { echo "invalid repository root: $REPO" >&2; exit 66; }
+[ -f "$MANIFEST" ] || { echo "missing species manifest: $MANIFEST" >&2; exit 66; }
+cd "$REPO"
+line=$(sed -n "$((SLURM_ARRAY_TASK_ID+1))p" "$MANIFEST")
 MODEL="${line%%|*}"; rest="${line#*|}"; CELL="${rest%%|*}"; MGF="${rest#*|}"
 echo "=== $MODEL / $CELL / $(basename "$MGF") ==="
 uv run python - "$MODEL" "$CELL" "$MGF" <<'PY'

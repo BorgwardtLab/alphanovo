@@ -952,10 +952,13 @@ def _plot_atlas_stack(  # noqa: PLR0913 - one stack needs every axis of its pare
     ncols: int,
 ) -> Figure:
     nrows = (len(panels) + ncols - 1) // ncols
+    drawn_models = ordered_models({model for key, _title in panels for model in frames[key]})
+    legend_columns = min(3, len(drawn_models))
+    legend_rows = (len(drawn_models) + legend_columns - 1) // legend_columns
     fig, axm = create_figure(
         nrows=nrows,
         ncols=ncols,
-        figsize=atlas_figsize(nrows, ncols),
+        figsize=atlas_figsize(nrows, ncols, legend_rows=legend_rows),
         subplots_kwargs={"sharex": True, "sharey": True},
     )
     axes = [axm.next() for _ in range(nrows * ncols)]
@@ -978,17 +981,24 @@ def _plot_atlas_stack(  # noqa: PLR0913 - one stack needs every axis of its pare
             ax.set_ylabel(_label("pep_precision"))
         ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
+        if index // ncols == nrows - 1 and index % ncols < ncols - 1:
+            ax.get_xticklabels()[-1].set_visible(False)
         ax.grid(alpha=0.2)
 
     for ax in axes[len(panels) :]:
         ax.set_visible(False)
 
-    # No suptitle and no legend. The dataset, scope and metric are recoverable from the
-    # filename, and the model key ships as its own panel, so an atlas placed beside three
-    # siblings does not repeat the same twelve entries four times.
-    fig.set_size_inches(*atlas_figsize(nrows, ncols))
+    legend = add_shared_model_legend(fig, drawn_models, ncol=legend_columns)
+    fig.set_size_inches(*atlas_figsize(nrows, ncols, legend_rows=legend_rows))
     fig.canvas.draw()
-    pin_atlas_grid(fig, axes, nrows, ncols)
+    pin_atlas_grid(
+        fig,
+        axes,
+        nrows,
+        ncols,
+        legend=legend,
+        legend_rows=legend_rows,
+    )
     return fig
 
 

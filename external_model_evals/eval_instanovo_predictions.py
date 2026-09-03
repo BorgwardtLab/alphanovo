@@ -470,6 +470,7 @@ def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN)
             ".csv",
             load_predictions_func,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
+            hdf_dir=config.hdf_dir,
         )
         return
 
@@ -480,6 +481,7 @@ def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN)
         ".csv",
         load_predictions_func,
         accept_malformed_pyroglu=config.accept_malformed_pyroglu,
+        hdf_dir=config.hdf_dir,
     )
 
     if config.export_tokenized_with_metrics:
@@ -490,4 +492,5 @@ def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN)
             ".csv",
             load_predictions_func,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
+            hdf_dir=config.hdf_dir,
         )

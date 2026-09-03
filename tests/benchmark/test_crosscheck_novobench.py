@@ -6,6 +6,8 @@ name that no longer exists, a numeric repr the parser has not seen, and NovoBenc
 precision" being our peptide recall.
 """
 
+import json
+
 import pandas as pd
 import pytest
 
@@ -105,6 +107,9 @@ def test_loader_reads_every_numeric_repr(tmp_path):
         "0.7738694805877192,"
         "\"{'recall': np.float64(4.1694462975316875e-05), 'threshold': np.float32(0.9389192)}\"\n"
     )
+    (metrics / "Casanovo_nine_v1_leaked.csv.provenance.json").write_text(
+        json.dumps({"scoring_schema_version": "benchmark-metrics-v3"})
+    )
 
     long = load_scope_from_metrics(metrics, "nine_v1_leaked")
     values = dict(zip(long["metric"], long["value"], strict=True))
@@ -114,6 +119,19 @@ def test_loader_reads_every_numeric_repr(tmp_path):
     assert values["test/mass_recall_at_fdr_recall"] == pytest.approx(4.1694462975316875e-05)
     assert values["test/mass_recall_at_fdr_threshold"] == pytest.approx(0.9389192, abs=1e-6)
     assert long["model"].unique().tolist() == ["Casanovo"]
+
+
+def test_loader_rejects_stale_scoring_schema(tmp_path):
+    metrics = tmp_path / "metrics"
+    metrics.mkdir()
+    path = metrics / "Casanovo_nine_v1_leaked.csv"
+    path.write_text("species,value\nspecies,0.5\n")
+    path.with_name(f"{path.name}.provenance.json").write_text(
+        json.dumps({"scoring_schema_version": "benchmark-metrics-v2"})
+    )
+
+    with pytest.raises(ValueError, match="stale scoring schema"):
+        load_scope_from_metrics(metrics, "nine_v1_leaked")
 
 
 def test_shipped_reference_maps_peptide_precision_onto_recall():

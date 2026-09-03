@@ -9,6 +9,12 @@ fi
 mgf=$1
 out=$2
 checkpoint=$3
+script_dir=$(dirname "$(realpath "${BASH_SOURCE[0]}")")
+config="$script_dir/../../envs/casanovo/sequence.yaml"
+if [[ ! -f "$config" ]]; then
+  echo "missing Casanovo inference config: $config" >&2
+  exit 66
+fi
 out_dir=$(dirname "$out")
 out_base=$(basename "$out" .mztab)
 partial_root=".${out_base}.partial.$$"
@@ -22,7 +28,7 @@ cleanup() {
 cleanup
 trap cleanup EXIT
 
-casanovo sequence -d "$out_dir" -o "$partial_root" --model "$checkpoint" "$mgf"
+casanovo sequence -d "$out_dir" -o "$partial_root" --model "$checkpoint" --config "$config" "$mgf"
 if [[ ! -s "$partial_out" ]]; then
   echo "Casanovo completed without writing $partial_out" >&2
   exit 1

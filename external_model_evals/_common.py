@@ -14,6 +14,7 @@ class EvalRunConfig:
     pred_dir: str
     mgf_dir: str
     output: str
+    hdf_dir: str | None = None
     export_tokenized_only: bool = False
     export_tokenized_with_metrics: bool = False
     output_tokenized: str | None = None

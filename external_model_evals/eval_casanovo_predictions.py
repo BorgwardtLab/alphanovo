@@ -450,6 +450,7 @@ def run(config: EvalRunConfig) -> None:
             ".mztab",
             _load_casanovo_predictions_helper,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
+            hdf_dir=config.hdf_dir,
         )
         return
 
@@ -460,6 +461,7 @@ def run(config: EvalRunConfig) -> None:
         ".mztab",
         _load_casanovo_predictions_helper,
         accept_malformed_pyroglu=config.accept_malformed_pyroglu,
+        hdf_dir=config.hdf_dir,
     )
 
     if config.export_tokenized_with_metrics:
@@ -470,4 +472,5 @@ def run(config: EvalRunConfig) -> None:
             ".mztab",
             _load_casanovo_predictions_helper,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
+            hdf_dir=config.hdf_dir,
         )

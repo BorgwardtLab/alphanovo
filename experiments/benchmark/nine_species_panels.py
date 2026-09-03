@@ -32,6 +32,7 @@ from experiments.benchmark.pr_reporting import (
 )
 from experiments.benchmark.publication_figures import plot_species_precision_recall_panel
 from experiments.benchmark.registry import DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
+from experiments.benchmark.score import SCORING_SCHEMA_VERSION
 from experiments.benchmark.staging import bench_root
 
 CFG = Path("experiments/benchmark/config")
@@ -149,6 +150,11 @@ def _validate_retired_sidecar(
     scoring = inputs.get("scoring_inputs") if isinstance(inputs, dict) else None
     if not isinstance(scoring, dict):
         raise TypeError(f"{context}: missing scoring input provenance")
+    if scoring.get("scoring_schema_version") != SCORING_SCHEMA_VERSION:
+        raise ValueError(
+            f"{context}: frozen scoring schema {scoring.get('scoring_schema_version')!r} "
+            f"!= current {SCORING_SCHEMA_VERSION!r}"
+        )
     _validate_retired_cell(root, scoring.get("cell"), context)
 
     prediction_root = root / "predictions" / model / DELEAKED_CELL

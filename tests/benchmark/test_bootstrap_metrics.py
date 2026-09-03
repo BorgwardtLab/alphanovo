@@ -39,11 +39,28 @@ def _write_cache(
                 "prediction_sha256": f"prediction-{model}",
                 "target_sha256": "target",
                 "target_row_sha256": row_hash,
+                "cache_npz_sha256": bootstrap_metrics._sha256(path),
                 "confidence_available": True,
             }
         )
     )
     return path
+
+
+def _write_target_hdf(
+    path: Path,
+    rows: list[tuple[str, float, int]],
+    spec_idx: list[int],
+) -> None:
+    assert len(spec_idx) == len(rows)
+    with h5py.File(path, "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        precursor.create_dataset("sequence", data=np.asarray([row[0].encode() for row in rows]))
+        precursor.create_dataset("mods", data=np.asarray([b""] * len(rows)))
+        precursor.create_dataset("mod_sites", data=np.asarray([b""] * len(rows)))
+        precursor.create_dataset("precursor_mz", data=np.asarray([row[1] for row in rows]))
+        precursor.create_dataset("charge", data=np.asarray([row[2] for row in rows]))
+        precursor.create_dataset("spec_idx", data=np.asarray(spec_idx))
 
 
 def test_shared_spectrum_draws_are_exact_and_deterministic(tmp_path: Path):
@@ -59,6 +76,45 @@ def test_shared_spectrum_draws_are_exact_and_deterministic(tmp_path: Path):
         assert left.files == right.files
         assert all(np.array_equal(left[key], right[key]) for key in left.files)
         assert np.array_equal(left["A__pep_recall"], left["B__pep_recall"])
+
+
+def test_registered_group_selects_manifest_caches(tmp_path: Path):
+    caches = [_write_cache(tmp_path / "a.npz", "A"), _write_cache(tmp_path / "b.npz", "B")]
+    group_manifest = tmp_path / "groups.csv"
+    pd.DataFrame([{"dataset": "cell", "species": "species", "models": "A,B"}]).to_csv(group_manifest, index=False)
+    model_manifest = tmp_path / "models.csv"
+    pd.DataFrame(
+        [
+            {"model": model, "dataset": "cell", "species": "species", "output_path": cache}
+            for model, cache in zip(("A", "B"), caches, strict=True)
+        ]
+    ).to_csv(model_manifest, index=False)
+
+    output_root = tmp_path / "results"
+    summary = bootstrap_metrics.bootstrap_registered_group(
+        group_manifest,
+        model_manifest,
+        0,
+        output_root,
+        num_replicates=4,
+        seed=7,
+    )
+
+    assert len(summary) == 10
+    bootstrap_metrics.validate_outputs(output_root / "cell/species/bootstrap")
+
+
+def test_registered_group_rejects_incomplete_model_manifest(tmp_path: Path):
+    cache = _write_cache(tmp_path / "a.npz", "A")
+    group_manifest = tmp_path / "groups.csv"
+    pd.DataFrame([{"dataset": "cell", "species": "species", "models": "A,B"}]).to_csv(group_manifest, index=False)
+    model_manifest = tmp_path / "models.csv"
+    pd.DataFrame([{"model": "A", "dataset": "cell", "species": "species", "output_path": cache}]).to_csv(
+        model_manifest, index=False
+    )
+
+    with pytest.raises(ValueError, match="model cache coverage differs"):
+        bootstrap_metrics.bootstrap_registered_group(group_manifest, model_manifest, 0, tmp_path / "results")
 
 
 def test_bootstrap_point_metrics_count_negative_confidence_predictions(tmp_path: Path):
@@ -175,6 +231,99 @@ def test_competitor_cache_parses_target_mgf_once(tmp_path: Path, monkeypatch: py
     assert parse_calls == 1
 
 
+def test_registered_caches_align_every_model_to_the_hdf_spectrum_subset(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    alphabet = bootstrap_metrics.Alphabet()
+    prediction_path = tmp_path / "alphanovo.csv"
+    first = alphabet.encode("A", "", "")
+    last = alphabet.encode("D", "", "")
+    pd.DataFrame(
+        {
+            "truth": [first, last],
+            "peptide_prediction": [first, last],
+            "score": [0.9, 0.8],
+            "spec_idx": [0, 1],
+            "beam_rank": [0, 0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_mgf = tmp_path / "targets.mgf"
+    target_mgf.write_text(
+        "BEGIN IONS\nTITLE=scan=0\nPEPMASS=100.0\nCHARGE=1+\nSEQ=A\n100.0 10.0\nEND IONS\n"
+        "BEGIN IONS\nTITLE=scan=1\nPEPMASS=200.0\nCHARGE=2+\nSEQ=C\n100.0 10.0\nEND IONS\n"
+        "BEGIN IONS\nTITLE=scan=2\nPEPMASS=300.0\nCHARGE=3+\nSEQ=D\n100.0 10.0\nEND IONS\n"
+    )
+    target_hdf = tmp_path / "targets.hdf"
+    _write_target_hdf(target_hdf, [("A", 100.0, 1), ("D", 300.0, 3)], [0, 0])
+
+    alphanovo_cache = tmp_path / "alphanovo.npz"
+    bootstrap_metrics.build_cache(
+        prediction_path,
+        target_mgf,
+        alphanovo_cache,
+        model="AlphaNovo",
+        dataset="cell",
+        species="species",
+        model_kind="alphanovo",
+        target_hdf=target_hdf,
+    )
+
+    competitor_prediction = tmp_path / "competitor.csv"
+    competitor_prediction.write_text("unused\n")
+    loaded = bootstrap_metrics.LoadedPredictions(
+        sequences=["A", "C", "D"],
+        mods=["", "", ""],
+        mod_sites=["", "", ""],
+        confidence=bootstrap_metrics.torch.tensor([0.9, 0.1, 0.8]),
+        index_addressed=True,
+    )
+    monkeypatch.setattr(bootstrap_metrics, "_competitor_loader", lambda *_args: lambda _path: loaded)
+    competitor_cache = tmp_path / "competitor.npz"
+    bootstrap_metrics.build_cache(
+        competitor_prediction,
+        target_mgf,
+        competitor_cache,
+        model="Competitor",
+        dataset="cell",
+        species="species",
+        model_kind="competitor",
+        score_sub="casanovo",
+        target_hdf=target_hdf,
+    )
+
+    alphanovo_arrays, alphanovo_metadata = bootstrap_metrics._load_cache(alphanovo_cache)
+    competitor_arrays, competitor_metadata = bootstrap_metrics._load_cache(competitor_cache)
+    assert alphanovo_arrays["pep_match"].tolist() == [1, 1]
+    assert competitor_arrays["pep_match"].tolist() == [1, 1]
+    assert alphanovo_metadata["n_spectra"] == competitor_metadata["n_spectra"] == 2
+    assert alphanovo_metadata["target_row_sha256"] == competitor_metadata["target_row_sha256"]
+
+
+def test_hdf_alignment_rejects_ambiguous_dropped_duplicate(tmp_path: Path):
+    key_a = ("A", "", "", 1, 100.0)
+    key_b = ("B", "", "", 1, 200.0)
+
+    with pytest.raises(ValueError, match="cannot be mapped unambiguously"):
+        external_model_helpers._retained_hdf_indices(
+            [key_a, key_a, key_b],
+            [key_a, key_b],
+            tmp_path / "targets.hdf",
+        )
+
+
+def test_hdf_alignment_rejects_out_of_order_target(tmp_path: Path):
+    key_a = ("A", "", "", 1, 100.0)
+    key_b = ("B", "", "", 1, 200.0)
+
+    with pytest.raises(ValueError, match="absent from the parsed MGF row order"):
+        external_model_helpers._retained_hdf_indices(
+            [key_a, key_b],
+            [key_b, key_a],
+            tmp_path / "targets.hdf",
+        )
+
+
 def test_alphanovo_cache_uses_persisted_alphabet_for_targets(tmp_path: Path):
     alphabet = bootstrap_metrics.Alphabet(
         amino_acids=["C", "A"],
@@ -207,8 +356,7 @@ def test_alphanovo_cache_uses_persisted_alphabet_for_targets(tmp_path: Path):
     target_mgf = tmp_path / "targets.mgf"
     target_mgf.write_text("BEGIN IONS\nTITLE=scan=1\nPEPMASS=100.0\nCHARGE=1+\nSEQ=A\n100.0 10.0\nEND IONS\n")
     target_hdf = tmp_path / "targets.hdf"
-    with h5py.File(target_hdf, "w") as handle:
-        handle.create_dataset("library/precursor_df/spec_idx", data=np.array([0]))
+    _write_target_hdf(target_hdf, [("A", 100.0, 1)], [0])
     output = tmp_path / "cache.npz"
 
     bootstrap_metrics.build_cache(
@@ -247,8 +395,11 @@ def test_alphanovo_cache_uses_hdf_row_order_for_nonmonotonic_spectrum_ids(tmp_pa
         }
     ).to_csv(prediction_path, index=False)
     target_hdf = tmp_path / "targets.hdf"
-    with h5py.File(target_hdf, "w") as handle:
-        handle.create_dataset("library/precursor_df/spec_idx", data=np.array([20, 10]))
+    _write_target_hdf(
+        target_hdf,
+        [("PEPTIDE", 400.0, 2), ("MAPEILR", 500.0, 2)],
+        [20, 10],
+    )
 
     output = tmp_path / "cache.npz"
     bootstrap_metrics.build_cache(
@@ -287,8 +438,11 @@ def test_alphanovo_cache_uses_positional_order_for_legacy_zero_hdf_indices(tmp_p
         }
     ).to_csv(prediction_path, index=False)
     target_hdf = tmp_path / "targets.hdf"
-    with h5py.File(target_hdf, "w") as handle:
-        handle.create_dataset("library/precursor_df/spec_idx", data=np.array([0, 0]))
+    _write_target_hdf(
+        target_hdf,
+        [("PEPTIDE", 400.0, 2), ("MAPEILR", 500.0, 2)],
+        [0, 0],
+    )
 
     output = tmp_path / "cache.npz"
     bootstrap_metrics.build_cache(
@@ -319,8 +473,7 @@ def test_alphanovo_cache_rejects_nonpositional_legacy_zero_hdf_indices(tmp_path:
         }
     ).to_csv(prediction_path, index=False)
     target_hdf = tmp_path / "targets.hdf"
-    with h5py.File(target_hdf, "w") as handle:
-        handle.create_dataset("library/precursor_df/spec_idx", data=np.array([0, 0]))
+    _write_target_hdf(target_hdf, [("A", 0.0, 1), ("B", 0.0, 1)], [0, 0])
 
     with pytest.raises(ValueError, match="predictions are not indexed as contiguous HDF rows"):
         bootstrap_metrics._alphanovo_inputs(prediction_path, target_hdf)
@@ -373,9 +526,46 @@ def test_registered_cache_resolves_prediction_mgf_and_alphabet(
                 "accept_malformed_pyroglu": False,
                 "alphabet_contract": Path("/alphabet.json"),
                 "target_hdf": hdf,
+                "prepared": None,
             },
         )
     ]
+
+
+def test_registered_cache_group_reuses_one_ground_truth_parse(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    mgf_dir = tmp_path / "mgf"
+    hdf_dir = tmp_path / "hdf"
+    mgf_dir.mkdir()
+    hdf_dir.mkdir()
+    (mgf_dir / "Species-A.mgf").touch()
+    (hdf_dir / "Species-A.hdf").touch()
+    cell = DatasetCell("cell", "set", hdf_dir, mgf_dir)
+    models = [ModelSpec(name, "competitor", 1, "csv", "instanovo", "env", "ck") for name in ("A", "B")]
+    prepared = object()
+    parse_calls = []
+    cache_calls = []
+    monkeypatch.setattr(
+        bootstrap_metrics,
+        "prepare_ground_truth",
+        lambda *args, **kwargs: parse_calls.append((args, kwargs)) or prepared,
+    )
+    monkeypatch.setattr(bootstrap_metrics, "hdf_keeps_all_spectra", lambda _cell: False)
+    monkeypatch.setattr(
+        bootstrap_metrics,
+        "build_registered_cache",
+        lambda model, _cell, root, species, *, prepared: (
+            cache_calls.append((model.name, species, prepared)) or root / f"{model.name}.npz"
+        ),
+    )
+
+    outputs = bootstrap_metrics.build_registered_cache_group(models, cell, tmp_path, "species_a")
+
+    assert len(parse_calls) == 1
+    assert cache_calls == [("A", "species_a", prepared), ("B", "species_a", prepared)]
+    assert outputs == [tmp_path / "A.npz", tmp_path / "B.npz"]
 
 
 def test_target_rows_compare_mass_equivalent_tokens():
@@ -458,6 +648,15 @@ def test_bootstrap_outputs_round_trip_into_gallery_evidence(tmp_path: Path):
     pd.testing.assert_frame_equal(evidence.direct, summary, check_dtype=False)
 
 
+def test_bootstrap_outputs_reject_mixed_generation(tmp_path: Path):
+    cache = _write_cache(tmp_path / "a.npz", "A")
+    bootstrap_metrics.bootstrap_group([cache], tmp_path / "out", num_replicates=4, seed=7)
+    (tmp_path / "out.csv").write_text((tmp_path / "out.csv").read_text() + "\n")
+
+    with pytest.raises(ValueError, match="CSV digest"):
+        bootstrap_metrics.validate_outputs(tmp_path / "out")
+
+
 def _write_species_cache(path: Path, model: str, species: str, pep_match: list[int]) -> Path:
     """Write a cache whose every prediction is a one-residue peptide against a one-residue target."""
     matches = np.array(pep_match, dtype=np.int8)
@@ -480,6 +679,7 @@ def _write_species_cache(path: Path, model: str, species: str, pep_match: list[i
                 "prediction_sha256": f"prediction-{model}-{species}",
                 "target_sha256": f"target-{species}",
                 "target_row_sha256": f"rows-{species}",
+                "cache_npz_sha256": bootstrap_metrics._sha256(path),
                 "confidence_available": False,
             }
         )

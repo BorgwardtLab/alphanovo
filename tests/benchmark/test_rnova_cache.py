@@ -123,8 +123,9 @@ def test_resumable_runner_parallelizes_only_independent_batch_one_chunks():
 
     assert "#SBATCH --requeue" in script
     assert "#SBATCH --signal=B:USR1@300" in script
-    assert 'SEQFILL_PROCS="${RNOVA_SEQFILL_PROCS:-4}"' in script
-    assert '[[ ! "$SEQFILL_PROCS" =~ ^[1-4]$ ]]' in script
+    assert 'SEQFILL_PROCS="${RNOVA_SEQFILL_PROCS:-8}"' in script
+    assert '[[ ! "$SEQFILL_PROCS" =~ ^[1-9][0-9]*$ ]]' in script
+    assert "SEQFILL_PROCS > ${SLURM_CPUS_PER_TASK:-1}" in script
     assert 'run_chunk "$chunk" "$ccsv" &' in script
     assert "wait_group || exit 1" in script
     assert "run_isolated_pinned.sh" in script

@@ -508,6 +508,9 @@ def test_nine_species_precision_recall_uses_one_three_by_three_atlas():
         assert len(axes) == 9
         assert len({round(ax.get_position().x0, 6) for ax in axes}) == 3
         assert len({round(ax.get_position().y0, 6) for ax in axes}) == 3
+        assert len(figures[0].legends) == 1
+        assert [text.get_text() for text in figures[0].legends[0].get_texts()] == ["AlphaNovo"]
+        assert all("100%" not in {label.get_text() for label in ax.get_xticklabels()} for ax in axes[-3:-1])
         assert figures[0].get_size_inches()[1] * 25.4 <= plot_settings.max_figure_height_mm
     finally:
         for figure in figures:
@@ -557,11 +560,10 @@ def test_regime_precision_panels_show_one_pooled_non_tryptic_curve(builder, x_la
     assert all(ax.get_xlabel() == x_label for ax in axes)
     assert all(len(ax.collections) == 1 for ax in axes)
     fig = figures[0]
-    # The atlas ships as data only: no suptitle and no legend. Dataset, scope and metric are
-    # recoverable from the filename, and the model key is its own panel, so four atlases placed
-    # side by side do not repeat one twelve-entry key four times.
+    # Each exported atlas owns the model key needed to read it in isolation.
     assert fig._suptitle is None
-    assert fig.legends == []
+    assert len(fig.legends) == 1
+    assert [text.get_text() for text in fig.legends[0].get_texts()] == ["AlphaNovo"]
     plt.close(fig)
 
 

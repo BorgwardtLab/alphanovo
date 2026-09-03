@@ -46,6 +46,7 @@ def _frozen_fixture(root: Path) -> tuple[dict[str, str], dict[str, Path]]:
         "inputs": {
             "alphabet": None,
             "scoring_inputs": {
+                "scoring_schema_version": nine_species_panels.SCORING_SCHEMA_VERSION,
                 "cell": {
                     **nine_species_panels._FROZEN_DELEAKED_CELL,
                     "hdf_dir": str(hdf_root.resolve()),
@@ -80,6 +81,17 @@ def test_retired_psm_provenance_rejects_changed_sidecar(tmp_path: Path):
     artifacts["sidecar"].write_text(artifacts["sidecar"].read_text() + " ")
 
     with pytest.raises(ValueError, match="frozen provenance sidecar digest changed"):
+        nine_species_panels._validate_retired_psm_provenance(tmp_path, [_MODEL], expected)
+
+
+def test_retired_psm_provenance_rejects_stale_scoring_schema(tmp_path: Path):
+    expected, artifacts = _frozen_fixture(tmp_path)
+    payload = json.loads(artifacts["sidecar"].read_text())
+    payload["inputs"]["scoring_inputs"]["scoring_schema_version"] = "benchmark-metrics-v2"
+    artifacts["sidecar"].write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+    expected[_MODEL] = hashlib.sha256(artifacts["sidecar"].read_bytes()).hexdigest()
+
+    with pytest.raises(ValueError, match="frozen scoring schema"):
         nine_species_panels._validate_retired_psm_provenance(tmp_path, [_MODEL], expected)
 
 

@@ -1,5 +1,6 @@
 """Vanilla spectrum bootstrap for saved benchmark predictions."""
 
+import csv
 import hashlib
 import json
 import os
@@ -24,11 +25,16 @@ from experiments.benchmark.staging import bench_root, normalize_species, predict
 from external_model_evals.eval_casanovo_predictions import _load_casanovo_predictions_helper
 from external_model_evals.eval_instanovo_predictions import _load_instanovo_predictions_helper
 from external_model_evals.eval_piprimenovo_predictions import _load_piprimenovo_predictions_helper
-from external_model_evals.external_model_helpers import LoadedPredictions, prepare_file_pair, prepare_ground_truth
+from external_model_evals.external_model_helpers import (
+    LoadedPredictions,
+    PreparedGroundTruth,
+    prepare_file_pair,
+    prepare_ground_truth,
+)
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision", "fdr_recall")
 _REQUIRED_ARRAYS = {"pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target"}
-CACHE_SCHEMA_VERSION = 3
+CACHE_SCHEMA_VERSION = 4
 CFG = Path("experiments/benchmark/config")
 
 
@@ -121,12 +127,11 @@ def _competitor_loader(score_sub: str, prediction_column: str | None) -> Callabl
 
 def _cache_arrays(
     predictions: object,
-    targets: object,
+    target_rows: list[list[int]],
     confidence: torch.Tensor | None,
     alphabet: Alphabet,
 ) -> dict[str, np.ndarray]:
     pred_rows = _token_rows(alphabet, predictions)
-    target_rows = _token_rows(alphabet, targets)
     if len(pred_rows) != len(target_rows):
         raise ValueError("predictions and targets must have the same row count")
 
@@ -162,7 +167,8 @@ def _write_cache(path: Path, arrays: dict[str, np.ndarray], metadata: dict[str, 
     try:
         with npz_tmp.open("wb") as handle:
             np.savez_compressed(handle, **arrays)
-        json_tmp.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
+        cache_metadata = {**metadata, "cache_npz_sha256": _sha256(npz_tmp)}
+        json_tmp.write_text(json.dumps(cache_metadata, indent=2, sort_keys=True) + "\n")
         os.replace(npz_tmp, path)
         os.replace(json_tmp, json_path)
     finally:
@@ -171,9 +177,11 @@ def _write_cache(path: Path, arrays: dict[str, np.ndarray], metadata: dict[str, 
 
 
 def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
+    metadata = json.loads(path.with_suffix(".json").read_text())
+    if metadata.get("cache_npz_sha256") != _sha256(path):
+        raise ValueError("cache NPZ digest does not match its metadata")
     with np.load(path, allow_pickle=False) as archive:
         arrays = {name: archive[name] for name in archive.files}
-    metadata = json.loads(path.with_suffix(".json").read_text())
     if not _REQUIRED_ARRAYS.issubset(arrays):
         raise ValueError(f"cache is missing arrays: {sorted(_REQUIRED_ARRAYS.difference(arrays))}")
     lengths = {len(values) for values in arrays.values()}
@@ -189,6 +197,7 @@ def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
         "target_sha256",
         "target_row_sha256",
         "confidence_available",
+        "cache_npz_sha256",
     }
     if not required_metadata.issubset(metadata):
         raise ValueError(f"cache metadata is missing: {sorted(required_metadata.difference(metadata))}")
@@ -213,6 +222,7 @@ def build_cache(  # noqa: PLR0913
     accept_malformed_pyroglu: bool = False,
     alphabet_contract: Path | None = None,
     target_hdf: Path | None = None,
+    prepared: PreparedGroundTruth | None = None,
 ) -> None:
     """Build one aligned per-spectrum statistics cache."""
     prediction_path = Path(prediction_path)
@@ -224,13 +234,16 @@ def build_cache(  # noqa: PLR0913
         raise ValueError("alphabet_contract is supported only for AlphaNovo caches")
     if kind == "alphanovo" and target_hdf is None:
         raise ValueError("AlphaNovo caches require target_hdf to recover target row order")
-    if kind != "alphanovo" and target_hdf is not None:
-        raise ValueError("target_hdf is supported only for AlphaNovo caches")
     alphabet = load_alphabet_contract(Path(alphabet_contract)) if alphabet_contract is not None else Alphabet()
+    if prepared is None:
+        prepared = prepare_ground_truth(
+            str(target_mgf),
+            accept_malformed_pyroglu=accept_malformed_pyroglu,
+            target_hdf=target_hdf,
+        )
     if kind == "alphanovo":
         assert target_hdf is not None
         predictions, targets, confidence = _alphanovo_inputs(prediction_path, target_hdf)
-        prepared = prepare_ground_truth(str(target_mgf), accept_malformed_pyroglu=accept_malformed_pyroglu)
         target_rows = _token_rows(alphabet, targets)
         expected_tokens = [
             alphabet.encode(sequence, mods, mod_sites)
@@ -252,7 +265,7 @@ def build_cache(  # noqa: PLR0913
             str(prediction_path),
             str(target_mgf),
             loader,
-            accept_malformed_pyroglu=accept_malformed_pyroglu,
+            prepared=prepared,
         )
         target_rows = _token_rows(alphabet, targets)
         expected_rows = target_rows
@@ -261,7 +274,7 @@ def build_cache(  # noqa: PLR0913
 
     target_row_sha256 = _row_hash(alphabet, expected_rows)
 
-    arrays = _cache_arrays(predictions, targets, confidence, alphabet)
+    arrays = _cache_arrays(predictions, target_rows, confidence, alphabet)
     metadata = {
         "cache_schema_version": CACHE_SCHEMA_VERSION,
         "model": model,
@@ -286,7 +299,14 @@ def _species_path(paths: Sequence[Path], species: str, label: str) -> Path:
     return matches[0]
 
 
-def build_registered_cache(model: ModelSpec, cell: DatasetCell, root: Path, species: str) -> Path:
+def build_registered_cache(
+    model: ModelSpec,
+    cell: DatasetCell,
+    root: Path,
+    species: str,
+    *,
+    prepared: PreparedGroundTruth | None = None,
+) -> Path:
     """Build one bootstrap cache from the canonical model and cell registries.
 
     Parameters
@@ -299,6 +319,8 @@ def build_registered_cache(model: ModelSpec, cell: DatasetCell, root: Path, spec
         Benchmark suite root containing predictions and bootstrap artifacts.
     species : str
         Canonical normalized species key.
+    prepared : PreparedGroundTruth, optional
+        Shared parsed targets reused across models in one dataset/species group.
 
     Returns
     -------
@@ -328,10 +350,10 @@ def build_registered_cache(model: ModelSpec, cell: DatasetCell, root: Path, spec
     output = root / "bootstrap" / "cache" / "model_stats" / model.name / cell.key / f"{species}.npz"
     contract = model.alphabet_contract_for(cell.key)
     target_hdf = None
-    if model.kind == "alphanovo":
-        if cell.hdf_dir is None:
-            raise ValueError(f"{model.name}/{cell.key} requires an HDF directory for row alignment")
+    if cell.hdf_dir is not None:
         target_hdf = _species_path(list(Path(cell.hdf_dir).glob("*.hdf")), species, f"{cell.key} HDF")
+    elif model.kind == "alphanovo":
+        raise ValueError(f"{model.name}/{cell.key} requires an HDF directory for row alignment")
     build_cache(
         prediction,
         mgf,
@@ -345,8 +367,28 @@ def build_registered_cache(model: ModelSpec, cell: DatasetCell, root: Path, spec
         accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
         alphabet_contract=Path(contract) if contract is not None else None,
         target_hdf=target_hdf,
+        prepared=prepared,
     )
     return output
+
+
+def build_registered_cache_group(
+    models: Sequence[ModelSpec],
+    cell: DatasetCell,
+    root: Path,
+    species: str,
+) -> list[Path]:
+    """Build every requested model cache from one ground-truth parse."""
+    if cell.hdf_dir is None:
+        raise ValueError(f"{cell.key} requires an HDF directory for row alignment")
+    mgf = _species_path(list(Path(cell.mgf_dir).glob("*.mgf")), species, f"{cell.key} MGF")
+    target_hdf = _species_path(list(Path(cell.hdf_dir).glob("*.hdf")), species, f"{cell.key} HDF")
+    prepared = prepare_ground_truth(
+        str(mgf),
+        accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
+        target_hdf=target_hdf,
+    )
+    return [build_registered_cache(model, cell, root, species, prepared=prepared) for model in models]
 
 
 def _weight_chunks(
@@ -420,13 +462,14 @@ def _fdr_recall(
     weights: np.ndarray,
     fdr: float = 0.05,
     order: np.ndarray | None = None,
+    denominator: float | None = None,
 ) -> float:
     recall, _threshold = recall_at_fdr(
         arrays["pep_match"],
         arrays["confidence"],
         fdr=fdr,
         weights=weights,
-        denominator=float(weights.sum()),
+        denominator=float(weights.sum()) if denominator is None else denominator,
         order=order,
     )
     return recall
@@ -449,19 +492,20 @@ def _reduce(
     are multiplicities, so resampling never reorders rows and one sort serves
     every replicate.
     """
+    total = float(weights.sum())
     target_aa = float(np.dot(weights, arrays["aa_target"]))
     predicted_aa = float(np.dot(weights, arrays["aa_predicted"]))
     matched_aa = float(np.dot(weights, arrays["aa_matches"]))
     predicted_peptides = float(np.dot(weights, arrays["pred_nonempty"]))
     matched_peptides = float(np.dot(weights, arrays["pep_match"]))
     values = {
-        "pep_recall": matched_peptides / float(weights.sum()),
+        "pep_recall": matched_peptides / total,
         "pep_precision": 1.0 if predicted_peptides == 0 else matched_peptides / predicted_peptides,
         "aa_recall": matched_aa / target_aa if target_aa else float("nan"),
         "aa_precision": 1.0 if predicted_peptides == 0 else matched_aa / predicted_aa,
     }
     if "confidence" in arrays:
-        values["fdr_recall"] = _fdr_recall(arrays, weights, order=order)
+        values["fdr_recall"] = _fdr_recall(arrays, weights, order=order, denominator=total)
     return values
 
 
@@ -481,7 +525,12 @@ def _atomic_outputs(
         summary.to_csv(temporary["csv"], index=False)
         with temporary["npz"].open("wb") as handle:
             np.savez_compressed(handle, **replicates)
-        temporary["json"].write_text(json.dumps(provenance, indent=2, sort_keys=True) + "\n")
+        output_metadata = {
+            **provenance,
+            "summary_csv_sha256": _sha256(temporary["csv"]),
+            "replicates_npz_sha256": _sha256(temporary["npz"]),
+        }
+        temporary["json"].write_text(json.dumps(output_metadata, indent=2, sort_keys=True) + "\n")
         for name, path in paths.items():
             os.replace(temporary[name], path)
     finally:
@@ -494,6 +543,10 @@ def validate_outputs(output_prefix: Path) -> pd.DataFrame:
     csv_path = output_prefix.with_suffix(".csv")
     npz_path = output_prefix.with_suffix(".npz")
     metadata = json.loads(output_prefix.with_suffix(".json").read_text())
+    if metadata.get("summary_csv_sha256") != _sha256(csv_path):
+        raise ValueError("bootstrap CSV digest does not match provenance")
+    if metadata.get("replicates_npz_sha256") != _sha256(npz_path):
+        raise ValueError("bootstrap NPZ digest does not match provenance")
     summary = pd.read_csv(csv_path)
     required = {
         "model",
@@ -799,6 +852,79 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
     return validate_outputs(output_prefix)
 
 
+def _manifest_record(path: Path, task_id: int) -> dict[str, str]:
+    """Read one zero-based CSV manifest row."""
+    with Path(path).open(newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    if not 0 <= task_id < len(rows):
+        raise ValueError(f"manifest task {task_id} is outside the {len(rows)} rows in {path}")
+    return rows[task_id]
+
+
+def bootstrap_registered_group(  # noqa: PLR0913
+    group_manifest: Path,
+    model_manifest: Path,
+    task_id: int,
+    output_root: Path,
+    *,
+    num_replicates: int = 5000,
+    seed: int = 42,
+    chunk_size: int = 32,
+) -> pd.DataFrame:
+    """Bootstrap one manifest-selected dataset/species group.
+
+    Parameters
+    ----------
+    group_manifest : pathlib.Path
+        CSV with one dataset/species pair and its expected comma-delimited
+        model roster per zero-based task row.
+    model_manifest : pathlib.Path
+        CSV mapping model/dataset/species rows to cache ``output_path`` values.
+    task_id : int
+        Zero-based row selected from ``group_manifest``.
+    output_root : pathlib.Path
+        Root receiving ``<dataset>/<species>/bootstrap`` bundles.
+    num_replicates, seed, chunk_size : int
+        Shared-draw bootstrap settings forwarded to :func:`bootstrap_group`.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Validated summary rows for the selected group.
+    """
+    group = _manifest_record(group_manifest, task_id)
+    with Path(model_manifest).open(newline="") as handle:
+        model_rows = [
+            row
+            for row in csv.DictReader(handle)
+            if row["dataset"] == group["dataset"] and row["species"] == group["species"]
+        ]
+    actual_models = [row["model"] for row in model_rows]
+    expected_models = group["models"].split(",")
+    if len(actual_models) != len(set(actual_models)):
+        raise ValueError(f"duplicate model rows for {group['dataset']}/{group['species']}")
+    if set(actual_models) != set(expected_models):
+        raise ValueError(
+            f"model cache coverage differs for {group['dataset']}/{group['species']}: "
+            f"{sorted(actual_models)} != {sorted(expected_models)}"
+        )
+    caches = [Path(row["output_path"]) for row in model_rows]
+    if not caches:
+        raise ValueError(f"no model caches for {group['dataset']}/{group['species']}")
+    missing = [path for path in caches if not path.is_file() or not path.with_suffix(".json").is_file()]
+    if missing:
+        raise FileNotFoundError(f"missing {len(missing)} model caches; first: {missing[0]}")
+    output_prefix = Path(output_root) / group["dataset"] / group["species"] / "bootstrap"
+    output_prefix.parent.mkdir(parents=True, exist_ok=True)
+    return bootstrap_group(
+        caches,
+        output_prefix,
+        num_replicates=num_replicates,
+        seed=seed,
+        chunk_size=chunk_size,
+    )
+
+
 app = typer.Typer(no_args_is_help=True)
 
 
@@ -858,6 +984,31 @@ def build_registered_cache_command(
     typer.echo(output)
 
 
+@app.command("build-registered-cache-group")
+def build_registered_cache_group_command(
+    group_manifest: Path,
+    task_id: int,
+    runtag: str = DEFAULT_RUNTAG,
+) -> None:
+    """Build one manifest-selected dataset/species cache group."""
+    group = _manifest_record(group_manifest, task_id)
+    models = load_models(CFG / "models.yaml")
+    cells = load_datasets(CFG / "datasets.yaml")
+    if group["dataset"] not in cells:
+        raise typer.BadParameter(f"unknown cell: {group['dataset']}")
+    model_names = group["models"].split(",")
+    unknown_models = sorted(set(model_names).difference(models))
+    if unknown_models:
+        raise typer.BadParameter(f"unknown models: {unknown_models}")
+    outputs = build_registered_cache_group(
+        [models[name] for name in model_names],
+        cells[group["dataset"]],
+        bench_root(runtag),
+        normalize_species(group["species"]),
+    )
+    typer.echo(f"{group['dataset']}/{group['species']}: {len(outputs)} caches")
+
+
 @app.command("run")
 def run_command(
     output_prefix: Path,
@@ -875,6 +1026,29 @@ def run_command(
         chunk_size=chunk_size,
     )
     typer.echo(f"{output_prefix}: {len(summary)} summary rows")
+
+
+@app.command("run-registered-group")
+def run_registered_group_command(  # noqa: PLR0913
+    group_manifest: Path,
+    model_manifest: Path,
+    task_id: int,
+    output_root: Path,
+    num_replicates: int = 5000,
+    seed: int = 42,
+    chunk_size: int = 32,
+) -> None:
+    """Run one group selected from tracked cache manifests."""
+    summary = bootstrap_registered_group(
+        group_manifest,
+        model_manifest,
+        task_id,
+        output_root,
+        num_replicates=num_replicates,
+        seed=seed,
+        chunk_size=chunk_size,
+    )
+    typer.echo(f"{group_manifest}:{task_id}: {len(summary)} summary rows")
 
 
 @app.command("run-pooled")

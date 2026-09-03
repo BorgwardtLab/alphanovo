@@ -28,21 +28,18 @@ models:
       five_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
       five_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
       nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
-      nine_v1_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
       ptm_holdout: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
     source_revision_overrides:
       five_deleaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
       five_leaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
       nine_species: 3b9fc6a4f74029ac7d977501adab72b60872c66a
-      nine_v1_leaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
       ptm_holdout: 3b9fc6a4f74029ac7d977501adab72b60872c66a
     alphabet_contract_overrides:
       five_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
       five_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
       nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
-      nine_v1_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
       ptm_holdout: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
-    multi_objective_cells: [five_deleaked, five_leaked, nine_species, nine_v1_leaked, ptm_holdout]
+    multi_objective_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
     n_beams: 10
     prediction_method: constrained
     num_return_sequences: 1
@@ -55,6 +52,8 @@ models:
     env: casanovo
     prediction_column: null
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/casanovo/casanovo_orbitrap_v5-2-0.ckpt
+    n_beams: 10
+    batch_size: 512
     run_cmd: bash experiments/benchmark/model_runners/casanovo/run.sh {mgf} {out} {ckpt}
   InstaNovo:
     kind: competitor
@@ -92,10 +91,7 @@ models:
     env: adanovo
     prediction_column: null
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/adanovo/ckpt_1.ckpt
-    # nine_v1_leaked added: AdaNovo's paper reports on the ORIGINAL nine-species benchmark, and
-    # predictions for it already exist on pool, so this is the only cell where this arm can be
-    # checked against published numbers. It stays out of `nine_species` (the revised cell).
-    applicable_cells: [five_deleaked, five_leaked, nine_v1_leaked, ptm_holdout]
+    applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/adanovo/run.sh {mgf} {out} {ckpt}
   PiHelixNovo:
     kind: competitor
@@ -177,7 +173,7 @@ models:
     # replaced: it passed 18 of the 29 corrupt files, 6 of which had already been converted into
     # published-shape CSVs holding nothing but empty predictions, which would have scored this
     # model at ~0 recall against a correct denominator.
-    applicable_cells: [five_deleaked, five_leaked, nine_species, nine_v1_leaked, ptm_holdout]
+    applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/pihelixnovo2/run.sh {mgf} {out} {ckpt}
   RefineNovo:
     kind: competitor
@@ -196,9 +192,7 @@ models:
     env: contranovo
     prediction_column: prediction
     checkpoint: ContraNovo.ckpt
-    # nine_v1_leaked added for the same reason as AdaNovo: ContraNovo's paper reports on the
-    # original nine-species benchmark and its predictions for it are already on pool.
-    applicable_cells: [five_deleaked, five_leaked, nine_v1_leaked, ptm_holdout]
+    applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/contranovo/run.sh {mgf} {out} {ckpt}
   ModaNovo:
     kind: competitor
@@ -210,15 +204,6 @@ models:
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/modanovo/modanovo_model.ckpt
     n_beams: 1
     prediction_method: greedy
-    # Excluded from nine_v1_leaked, and ONLY from that cell. ModaNovo is the one arm with no
-    # positional alignment key: its `spectra_ref` is the bare peak filename and its `idx` is an
-    # output-row counter (`enumerate(self.psms, 0)`), so the scorer aligns it by `opt_title`.
-    # The nine_v1 MGFs concatenate many raw runs per species, and `scan=N` collides across them,
-    # so titles are nowhere near unique: Saccharomyces has 571,655 spectra sharing 60,233 titles
-    # and Bacillus 1,344,611 sharing 53,445. A title therefore names ~10 spectra and cannot place
-    # a prediction. Its mztabs are also 1-2 rows short on exactly those two species, which is the
-    # same collision surfacing as a dedup, so flat row order is not a fallback either.
-    # Registering the cell for this arm would need a `_seqidx` MGF, as five_deleaked already uses.
     applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/modanovo/run.sh {mgf} {out} {ckpt}
   RNoVA:
@@ -268,6 +253,6 @@ models:
     # It does need a WHOLE card: `--gres=gpu:1` matched a 9.75 GiB MIG slice on hpcl9102 and
     # PathSearcher died with a loud CUDA OOM, so runs use `--gres=gpu:h100:1`
     # (same rule as reinference.sbatch:35-39).
-    applicable_cells: [five_deleaked, five_leaked, nine_species, nine_v1_leaked, ptm_holdout]
+    applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
     min_spectra: 487
     run_cmd: bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}

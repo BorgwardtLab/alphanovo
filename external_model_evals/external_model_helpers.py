@@ -8,10 +8,14 @@ import glob
 import mmap
 import os
 import re
-from collections.abc import Callable, Collection
+from collections import Counter
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Any
 
+import h5py
+import numpy as np
 import pandas as pd
 import torch
 from loguru import logger
@@ -22,6 +26,7 @@ from alphanovo.utils.converters.modification_parser import ModificationParser
 from alphanovo.utils.metrics import mass_peptide_match
 
 _PRECURSOR_MZ_TOLERANCE = 1e-3
+GroundTruthKey = tuple[str, str, str, int, float]
 
 
 @dataclass(frozen=True, slots=True)
@@ -38,10 +43,11 @@ class PreparedGroundTruth:
         Precursor charges for accepted source rows.
     precursor_mz : torch.Tensor
         Precursor mass-to-charge ratios for accepted source rows.
-    parse_failed : torch.Tensor
-        Boolean parse-failure mask in original MGF row order.
+    source_row_excluded : torch.Tensor
+        Boolean source-row exclusion mask. It starts with parser failures and,
+        when an HDF is supplied, also marks parsed MGF rows absent from the HDF.
     retained_source_rows : torch.Tensor
-        Original zero-based MGF row indices retained after parsing.
+        Original zero-based MGF row indices retained in the denominator.
     """
 
     tokens: torch.Tensor
@@ -50,7 +56,7 @@ class PreparedGroundTruth:
     mod_sites: list[str]
     charge: torch.Tensor
     precursor_mz: torch.Tensor
-    parse_failed: torch.Tensor
+    source_row_excluded: torch.Tensor
     retained_source_rows: torch.Tensor
 
 
@@ -493,6 +499,7 @@ def prepare_ground_truth(
     mgf_path: str,
     *,
     accept_malformed_pyroglu: bool = False,
+    target_hdf: Path | None = None,
 ) -> PreparedGroundTruth:
     """Parse and tokenize an MGF ground truth while preserving source positions.
 
@@ -503,12 +510,15 @@ def prepare_ground_truth(
     accept_malformed_pyroglu : bool, optional
         Whether to accept the repository's explicitly supported malformed
         pyroglutamate encodings. Defaults to False.
+    target_hdf : pathlib.Path, optional
+        HDF whose retained spectrum rows define the shared evaluation
+        denominator. The MGF rows are filtered to this exact ordered subset.
 
     Returns
     -------
     PreparedGroundTruth
-        Accepted parsed rows, their tokens and precursor fields, plus the full
-        source-row parse-failure mask and retained source-row indices.
+        Retained rows, their tokens and precursor fields, plus the full
+        source-row exclusion mask and retained source-row indices.
     """
     sequence, mods, mod_sites, precursor_mz, charge, parse_failed = _load_ground_truth(
         mgf_path,
@@ -530,16 +540,19 @@ def prepare_ground_truth(
         charge = _select_tensor(charge, retained_source_rows)
         assert charge is not None
 
-    return PreparedGroundTruth(
+    prepared = PreparedGroundTruth(
         tokens=tokenize_sequences(accepted_sequence, accepted_mods, accepted_mod_sites),
         sequence=accepted_sequence,
         mods=accepted_mods,
         mod_sites=accepted_mod_sites,
         charge=charge,
         precursor_mz=precursor_mz,
-        parse_failed=torch.tensor(parse_failed, dtype=torch.bool),
+        source_row_excluded=torch.tensor(parse_failed, dtype=torch.bool),
         retained_source_rows=torch.tensor(retained_source_rows, dtype=torch.long),
     )
+    if target_hdf is None:
+        return prepared
+    return align_ground_truth_to_hdf(prepared, target_hdf)
 
 
 def _select_indices(values: list[Any], keep: list[int]) -> list[Any]:
@@ -551,7 +564,160 @@ def _select_tensor(tensor: torch.Tensor | None, keep: list[int]) -> torch.Tensor
     """Subset a 1-D tensor to the ``keep`` positions, preserving ``None``."""
     if tensor is None:
         return None
-    return tensor[torch.tensor(keep, dtype=torch.long)]
+    return tensor[keep]
+
+
+def _hdf_text(values: np.ndarray) -> list[str]:
+    """Decode an HDF string column without changing text values."""
+    return [value.decode() if isinstance(value, bytes) else str(value) for value in values]
+
+
+def _ground_truth_keys(
+    sequence: list[str],
+    mods: list[str],
+    mod_sites: list[str],
+    charge: Sequence[int],
+    precursor_mz: Sequence[float],
+) -> list[GroundTruthKey]:
+    """Build stable precursor-and-target identities for ordered row alignment."""
+    return [
+        (seq, row_mods, sites, int(row_charge), float(np.float32(row_mz)))
+        for seq, row_mods, sites, row_charge, row_mz in zip(
+            sequence,
+            mods,
+            mod_sites,
+            charge,
+            precursor_mz,
+            strict=True,
+        )
+    ]
+
+
+def _hdf_ground_truth_fields(
+    target_hdf: Path,
+) -> tuple[list[str], list[str], list[str], torch.Tensor, torch.Tensor]:
+    """Load canonical target and precursor columns from an HDF."""
+    required = ("sequence", "mods", "mod_sites", "charge", "precursor_mz")
+    with h5py.File(target_hdf, "r") as handle:
+        group_path = "library/precursor_df"
+        if group_path not in handle:
+            raise ValueError(f"target HDF is missing {group_path}: {target_hdf}")
+        group = handle[group_path]
+        missing = [name for name in required if name not in group]
+        if missing:
+            raise ValueError(f"target HDF is missing alignment fields {missing}: {target_hdf}")
+        return (
+            _hdf_text(group["sequence"][:]),
+            _hdf_text(group["mods"][:]),
+            _hdf_text(group["mod_sites"][:]),
+            torch.as_tensor(group["charge"][:], dtype=torch.int32),
+            torch.as_tensor(group["precursor_mz"][:], dtype=torch.float32),
+        )
+
+
+def _retained_hdf_indices(
+    mgf_keys: list[GroundTruthKey],
+    hdf_keys: list[GroundTruthKey],
+    target_hdf: Path,
+) -> list[int]:
+    """Map each HDF row to its unambiguous position in the parsed MGF."""
+    # Equal lengths force the ordered scan below to consume every MGF row.
+    # Only a shortfall needs a multiset check for an indistinguishable dropped duplicate.
+    if len(mgf_keys) != len(hdf_keys):
+        mgf_counts = Counter(mgf_keys)
+        hdf_counts = Counter(hdf_keys)
+        if any(mgf_counts[key] > count for key, count in hdf_counts.items()):
+            raise ValueError(
+                "target HDF cannot be mapped unambiguously: a retained target identity "
+                "also occurs among MGF rows absent from the HDF"
+            )
+
+    retained_indices: list[int] = []
+    mgf_index = 0
+    for hdf_index, hdf_key in enumerate(hdf_keys):
+        while mgf_index < len(mgf_keys) and mgf_keys[mgf_index] != hdf_key:
+            mgf_index += 1
+        if mgf_index == len(mgf_keys):
+            raise ValueError(f"target HDF row {hdf_index} is absent from the parsed MGF row order: {target_hdf}")
+        retained_indices.append(mgf_index)
+        mgf_index += 1
+    return retained_indices
+
+
+def _select_prepared_ground_truth(
+    prepared: PreparedGroundTruth,
+    retained_indices: list[int],
+) -> PreparedGroundTruth:
+    """Select aligned MGF rows while retaining their original source positions."""
+    source_rows = prepared.retained_source_rows[retained_indices]
+    source_row_excluded = torch.ones_like(prepared.source_row_excluded)
+    source_row_excluded[source_rows] = False
+    return PreparedGroundTruth(
+        tokens=prepared.tokens[retained_indices],
+        sequence=_select_indices(prepared.sequence, retained_indices),
+        mods=_select_indices(prepared.mods, retained_indices),
+        mod_sites=_select_indices(prepared.mod_sites, retained_indices),
+        charge=prepared.charge[retained_indices],
+        precursor_mz=prepared.precursor_mz[retained_indices],
+        source_row_excluded=source_row_excluded,
+        retained_source_rows=source_rows,
+    )
+
+
+def align_ground_truth_to_hdf(prepared: PreparedGroundTruth, target_hdf: Path) -> PreparedGroundTruth:
+    """Filter parsed MGF targets to the exact ordered spectrum subset in an HDF.
+
+    Parameters
+    ----------
+    prepared : PreparedGroundTruth
+        Parsed MGF targets with original source-row positions.
+    target_hdf : pathlib.Path
+        HDF created from the same MGF. Its rows define the denominator.
+
+    Returns
+    -------
+    PreparedGroundTruth
+        The MGF targets reduced to the HDF rows in HDF order.
+
+    Raises
+    ------
+    ValueError
+        If the HDF is not an unambiguous ordered subset of the parsed MGF.
+    """
+    target_hdf = Path(target_hdf)
+    hdf_sequence, hdf_mods, hdf_mod_sites, hdf_charge, hdf_precursor_mz = _hdf_ground_truth_fields(target_hdf)
+    hdf_keys = _ground_truth_keys(
+        hdf_sequence,
+        hdf_mods,
+        hdf_mod_sites,
+        hdf_charge.tolist(),
+        hdf_precursor_mz.tolist(),
+    )
+    source_row_count = len(prepared.source_row_excluded)
+    if len(hdf_keys) == source_row_count:
+        return PreparedGroundTruth(
+            tokens=tokenize_sequences(hdf_sequence, hdf_mods, hdf_mod_sites),
+            sequence=hdf_sequence,
+            mods=hdf_mods,
+            mod_sites=hdf_mod_sites,
+            charge=hdf_charge,
+            precursor_mz=hdf_precursor_mz,
+            source_row_excluded=torch.zeros(source_row_count, dtype=torch.bool),
+            retained_source_rows=torch.arange(source_row_count, dtype=torch.long),
+        )
+    if prepared.charge.shape != (len(prepared.sequence),):
+        raise ValueError("parsed MGF has no complete precursor-charge column for HDF alignment")
+    if prepared.precursor_mz.shape != (len(prepared.sequence),):
+        raise ValueError("parsed MGF has no complete precursor-m/z column for HDF alignment")
+    mgf_keys = _ground_truth_keys(
+        prepared.sequence,
+        prepared.mods,
+        prepared.mod_sites,
+        prepared.charge.tolist(),
+        prepared.precursor_mz.tolist(),
+    )
+    retained_indices = _retained_hdf_indices(mgf_keys, hdf_keys, target_hdf)
+    return _select_prepared_ground_truth(prepared, retained_indices)
 
 
 def _parse_mgf_charge(value: str) -> int:
@@ -968,21 +1134,45 @@ def _reconcile_prediction_length(
     )
 
 
-def prepare_file_pair(
+def prepare_file_pair(  # noqa: PLR0913
     pred_path: str,
     mgf_path: str,
     load_predictions_func: Callable[[str], LoadedPredictions | None],
     *,
     accept_malformed_pyroglu: bool = False,
     prepared: PreparedGroundTruth | None = None,
+    target_hdf: Path | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
-    """Load, align, filter, and tokenize one saved prediction/ground-truth pair.
+    """Load, align, filter, and tokenize one prediction/ground-truth pair.
 
-    ``prepared`` lets a caller that scores several models against one cell pay
-    for the MGF parse once instead of once per model. Parsing dominates: a
-    13 GB cell reparsed by twelve models is 156 GB of work for 13 GB of data.
-    Omitting it parses ``mgf_path`` here, which is what a single-model caller
-    wants.
+    Parameters
+    ----------
+    pred_path : str
+        Saved model prediction file.
+    mgf_path : str
+        Source MGF whose row positions address the predictions.
+    load_predictions_func : callable
+        Format-specific prediction loader.
+    accept_malformed_pyroglu : bool, optional
+        Whether MGF parsing accepts the known malformed pyro-Glu encodings.
+        Used only when ``prepared`` is not supplied.
+    prepared : PreparedGroundTruth, optional
+        Ground truth parsed by the caller. When present, it takes precedence
+        over ``accept_malformed_pyroglu`` and ``target_hdf``.
+    target_hdf : pathlib.Path, optional
+        HDF whose retained rows define the denominator when this function
+        parses ``mgf_path`` itself.
+
+    Returns
+    -------
+    tuple
+        Prediction tokens, target tokens, precursor m/z, precursor charge and
+        optional confidence, all aligned to the retained source rows.
+
+    Raises
+    ------
+    ValueError
+        If predictions cannot be loaded or aligned to the MGF source rows.
     """
     loaded = load_predictions_func(pred_path)
     if loaded is None:
@@ -992,15 +1182,16 @@ def prepare_file_pair(
         prepared = prepare_ground_truth(
             mgf_path,
             accept_malformed_pyroglu=accept_malformed_pyroglu,
+            target_hdf=target_hdf,
         )
-    loaded = _reconcile_prediction_length(loaded, len(prepared.parse_failed), pred_path, mgf_path)
+    loaded = _reconcile_prediction_length(loaded, len(prepared.source_row_excluded), pred_path, mgf_path)
 
     keep = prepared.retained_source_rows.tolist()
-    n_excluded = len(prepared.parse_failed) - len(keep)
+    n_excluded = len(prepared.source_row_excluded) - len(keep)
     if n_excluded:
         logger.warning(
-            f"Excluding {n_excluded} of {len(prepared.parse_failed)} ground-truth sequences in {mgf_path} that "
-            f"failed modification parsing; the same rows are dropped for every model (ground truth is shared per cell)."
+            f"Excluding {n_excluded} of {len(prepared.source_row_excluded)} MGF spectra in {mgf_path} "
+            "outside the shared parsed/HDF target denominator."
         )
         loaded = replace(
             loaded,
@@ -1052,11 +1243,13 @@ def psm_rows(
     n_spectra = len(predictions)
     assert len(targets) == n_spectra
     assert confidence is None or len(confidence) == n_spectra
+    pred_rows = alphabet.remove_special_tokens(predictions)
+    target_rows = alphabet.remove_special_tokens(targets)
 
     rows: list[dict[str, Any]] = []
     for index in range(n_spectra):
-        pred_masses = [alphabet.idx_to_mass[int(i.item())] for i in alphabet.remove_special_tokens(predictions[index])]
-        target_masses = [alphabet.idx_to_mass[int(i.item())] for i in alphabet.remove_special_tokens(targets[index])]
+        pred_masses = [alphabet.idx_to_mass[token] for token in pred_rows[index].tolist()]
+        target_masses = [alphabet.idx_to_mass[token] for token in target_rows[index].tolist()]
         row: dict[str, Any] = {
             "species": species_name,
             "pred_sequences": predictions[index].tolist(),
@@ -1084,6 +1277,7 @@ def process_file_pair(
     load_predictions_func: Callable[[str], LoadedPredictions | None],
     *,
     accept_malformed_pyroglu: bool = False,
+    target_hdf: Path | None = None,
 ) -> dict[str, Any]:
     """Process and calculate metrics for a pair of prediction and MGF files.
 
@@ -1097,6 +1291,8 @@ def process_file_pair(
         Function to load predictions (format-specific), returning a
         :class:`LoadedPredictions` carrying the alignment key the loader found
         in the file it read.
+    target_hdf : pathlib.Path, optional
+        HDF whose retained rows define the evaluation denominator.
 
     Returns
     -------
@@ -1116,17 +1312,17 @@ def process_file_pair(
 
     Notes
     -----
-    Ground-truth sequences that :class:`ModificationParser` cannot parse are
-    excluded (fail-soft) rather than aborting the cell; the paired prediction
-    rows are dropped at the same positions so alignment is preserved. Because
-    the ground truth is shared per cell, the same rows are excluded for every
-    model, keeping the per-cell denominator identical across models.
+    Unparseable ground truth is excluded without aborting the cell. When
+    ``target_hdf`` is supplied, any additional MGF rows absent from the HDF are
+    excluded too. The paired prediction rows are filtered at the same source
+    positions, so every model uses the HDF-defined denominator.
     """
     predictions, targets, prec_mz, prec_charge, confidence = prepare_file_pair(
         pred_path,
         mgf_path,
         load_predictions_func,
         accept_malformed_pyroglu=accept_malformed_pyroglu,
+        target_hdf=target_hdf,
     )
     return calculate_metrics(predictions, targets, Alphabet(), prec_mz, prec_charge, confidence)
 
@@ -1187,6 +1383,19 @@ def _resolve_mgf_path(species_name: str, mgf_dir: str, pred_path: str) -> str:
     )
 
 
+def _resolve_hdf_path(species_name: str, hdf_dir: str, pred_path: str) -> Path:
+    """Find the HDF whose canonical species name matches ``species_name``."""
+    matches = [
+        Path(path) for path in glob.glob(os.path.join(hdf_dir, "*.hdf")) if extract_species_name(path) == species_name
+    ]
+    if len(matches) != 1:
+        raise FileNotFoundError(
+            f"Expected one HDF for species '{species_name}' in {hdf_dir}, found {len(matches)} "
+            f"(prediction file: {pred_path})"
+        )
+    return matches[0]
+
+
 def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
     pred_dir: str,
     mgf_dir: str,
@@ -1195,6 +1404,7 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
     load_predictions_func: Callable[[str], LoadedPredictions | None],
     *,
     accept_malformed_pyroglu: bool = False,
+    hdf_dir: str | None = None,
 ) -> None:
     """Export tokenized predictions with headline peptide correctness.
 
@@ -1204,6 +1414,8 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
         Directory containing prediction files
     mgf_dir : str
         Directory containing ground truth MGF files
+    hdf_dir : str, optional
+        Directory containing HDF files whose rows define the denominator.
     output_csv : str
         Path to output CSV file
     file_extension : str
@@ -1231,61 +1443,15 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
 
         logger.info(f"Processing {species_name} for export...")
 
-        loaded = load_predictions_func(pred_path)
-        if loaded is None:
-            raise ValueError(f"No predictions loaded from {pred_path}")
-
-        mgf_sequences, mgf_mods, mgf_mod_sites, _prec_mz_tensor, _prec_charge_tensor, gt_parse_failed = (
-            _load_ground_truth(mgf_path, accept_malformed_pyroglu=accept_malformed_pyroglu)
+        target_hdf = _resolve_hdf_path(species_name, hdf_dir, pred_path) if hdf_dir is not None else None
+        predictions, targets, _precursor_mz, _charge, confidence = prepare_file_pair(
+            pred_path,
+            mgf_path,
+            load_predictions_func,
+            accept_malformed_pyroglu=accept_malformed_pyroglu,
+            target_hdf=target_hdf,
         )
-
-        loaded = _reconcile_prediction_length(loaded, len(mgf_sequences), pred_path, mgf_path)
-
-        keep = [i for i, failed in enumerate(gt_parse_failed) if not failed]
-        n_excluded = len(gt_parse_failed) - len(keep)
-        if n_excluded:
-            logger.warning(
-                f"Excluding {n_excluded} of {len(gt_parse_failed)} ground-truth sequences in {mgf_path} that "
-                f"failed modification parsing (shared per cell, dropped uniformly across models)."
-            )
-            loaded = replace(
-                loaded,
-                sequences=_select_indices(loaded.sequences, keep),
-                mods=_select_indices(loaded.mods, keep),
-                mod_sites=_select_indices(loaded.mod_sites, keep),
-                confidence=_select_tensor(loaded.confidence, keep),
-            )
-            mgf_sequences = _select_indices(mgf_sequences, keep)
-            mgf_mods = _select_indices(mgf_mods, keep)
-            mgf_mod_sites = _select_indices(mgf_mod_sites, keep)
-
-        pred_tokenized = tokenize_sequences(loaded.sequences, loaded.mods, loaded.mod_sites)
-        mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
-
-        alphabet = Alphabet()
-        for i in range(len(pred_tokenized)):
-            pred_list = pred_tokenized[i].tolist()
-            mgf_list = mgf_tokenized[i].tolist()
-
-            pred_processed = alphabet.remove_special_tokens(pred_tokenized[i])
-            pred_masses = [alphabet.idx_to_mass[int(idx.item())] for idx in pred_processed]
-
-            mgf_processed = alphabet.remove_special_tokens(mgf_tokenized[i])
-            mgf_masses = [alphabet.idx_to_mass[int(idx.item())] for idx in mgf_processed]
-
-            row_data: dict[str, Any] = {
-                "species": species_name,
-                "pred_sequences": pred_list,
-                "mgf_sequences": mgf_list,
-                "is_correct": mass_peptide_match(mgf_masses, pred_masses),
-                # Same membership test as :func:`psm_rows`; see the note there.
-                "emitted": len(pred_masses) > 0,
-            }
-
-            if loaded.confidence is not None:
-                row_data["score"] = loaded.confidence[i].item()
-
-            all_export_data.append(row_data)
+        all_export_data.extend(psm_rows(species_name, predictions, targets, confidence, Alphabet()))
 
     if all_export_data:
         df = pd.DataFrame(all_export_data)
@@ -1303,6 +1469,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
     load_predictions_func: Callable[[str], LoadedPredictions | None],
     *,
     accept_malformed_pyroglu: bool = False,
+    hdf_dir: str | None = None,
 ) -> None:
     """Process all prediction files in a folder and create a CSV summary.
 
@@ -1312,6 +1479,8 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
         Directory containing prediction files
     mgf_dir : str
         Directory containing ground truth MGF files
+    hdf_dir : str, optional
+        Directory containing HDF files whose rows define the denominator.
     output_csv : str
         Path to output CSV file
     file_extension : str
@@ -1332,6 +1501,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
     for pred_path in pred_files:
         species_name = extract_species_name(pred_path)
         mgf_path = _resolve_mgf_path(species_name, mgf_dir, pred_path)
+        target_hdf = _resolve_hdf_path(species_name, hdf_dir, pred_path) if hdf_dir is not None else None
 
         logger.info(f"Processing {species_name}...")
         metrics = process_file_pair(
@@ -1339,6 +1509,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
             mgf_path,
             load_predictions_func,
             accept_malformed_pyroglu=accept_malformed_pyroglu,
+            target_hdf=target_hdf,
         )
         metrics["species"] = species_name
         results.append(metrics)

@@ -4,7 +4,7 @@
 #SBATCH --qos=normal
 #SBATCH --nice=10000
 #SBATCH --gres=gpu:h100:1
-#SBATCH --cpus-per-task=10
+#SBATCH --cpus-per-task=16
 #SBATCH --mem=96G
 #SBATCH --time=24:00:00
 #SBATCH --requeue
@@ -29,11 +29,16 @@ cd "$REPO"
 
 MANIFEST="${1:?usage: sbatch ... rnova_resumable.sbatch <manifest> [chunk_size]}"
 CHUNK_SIZE="${2:-100000}"
-SEQFILL_PROCS="${RNOVA_SEQFILL_PROCS:-4}"
+SEQFILL_PROCS="${RNOVA_SEQFILL_PROCS:-8}"
 SHARD_COUNT="${RNOVA_CHUNK_SHARD_COUNT:-1}"
 SHARD_INDEX="${RNOVA_CHUNK_SHARD_INDEX:-0}"
-if [[ ! "$SEQFILL_PROCS" =~ ^[1-4]$ ]]; then
-  echo "FATAL: RNOVA_SEQFILL_PROCS must be an integer from 1 through 4, got '$SEQFILL_PROCS'" >&2
+# SeqFiller processes are CPU-bound; never oversubscribe the allocated cores.
+if [[ ! "$SEQFILL_PROCS" =~ ^[1-9][0-9]*$ ]]; then
+  echo "FATAL: RNOVA_SEQFILL_PROCS must be a positive integer, got '$SEQFILL_PROCS'" >&2
+  exit 1
+fi
+if (( SEQFILL_PROCS > ${SLURM_CPUS_PER_TASK:-1} )); then
+  echo "FATAL: RNOVA_SEQFILL_PROCS ($SEQFILL_PROCS) exceeds --cpus-per-task (${SLURM_CPUS_PER_TASK:-1})" >&2
   exit 1
 fi
 if [[ ! "$SHARD_COUNT" =~ ^[1-9][0-9]*$ ]] || [[ ! "$SHARD_INDEX" =~ ^[0-9]+$ ]] \
@@ -159,8 +164,8 @@ mapfile -t CHUNKS < <(
 echo "split shard $SHARD_INDEX/$SHARD_COUNT into ${#CHUNKS[@]} chunks"
 
 # 3. Stage 5 per chunk. Independent batch-one processes share one GPU without
-# changing any spectrum's decoding inputs; four processes use otherwise idle
-# GPU capacity while every output keeps its own content-addressed manifest.
+# changing any spectrum's decoding inputs, and every output keeps its own
+# content-addressed manifest. Useful concurrency follows the allocated cores.
 run_chunk() {
   local chunk="$1" ccsv="$2" cbase cwant cgot
   cbase=$(basename "$chunk" .mgf)

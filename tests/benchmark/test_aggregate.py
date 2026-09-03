@@ -1,6 +1,7 @@
 import hashlib
 import json
 import os
+from dataclasses import replace
 from pathlib import Path
 
 import h5py
@@ -696,12 +697,18 @@ def test_normal_aggregation_refreshes_stale_metrics_and_reuses_attested_metrics(
 
 def test_score_competitor_publishes_atomic_pair_and_keeps_old_pair_on_input_race(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
+    hdf_dir = tmp_path / "hdf"
+    hdf_dir.mkdir()
+    (hdf_dir / "Homo.hdf").write_bytes(b"homo")
+    (hdf_dir / "Mus.hdf").write_bytes(b"mus")
+    cell = replace(cell, hdf_dir=hdf_dir)
     pred_dir = prediction_dir(tmp_path, model.name, cell.key)
     out_csv = aggregate_suite.metrics_path(tmp_path, f"{model.name}_{cell.key}")
     monkeypatch.setattr(score, "hdf_keeps_all_spectra", lambda _cell: False)
 
     def write_scored_csv(command, check):
         assert check
+        assert command[command.index("--hdf-dir") + 1] == str(hdf_dir)
         output = Path(command[command.index("--output") + 1])
         pd.DataFrame(_complete_metric_rows()).to_csv(output, index=False)
 
@@ -716,6 +723,7 @@ def test_score_competitor_publishes_atomic_pair_and_keeps_old_pair_on_input_race
     assert provenance["cell"]["key"] == cell.key
     assert {entry["path"] for entry in provenance["prediction_files"]} == {"Homo.csv", "Mus.csv"}
     assert {entry["path"] for entry in provenance["target_mgfs"]} == {"Homo.mgf", "Mus.mgf"}
+    assert {entry["path"] for entry in provenance["target_hdfs"]} == {"Homo.hdf", "Mus.hdf"}
     old_csv = out_csv.read_bytes()
     old_sidecar = score.metrics_provenance_path(out_csv).read_bytes()
 
