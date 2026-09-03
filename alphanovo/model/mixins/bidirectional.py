@@ -86,14 +86,16 @@ class BidirectionalDecodingMixin:
         return outputs
 
     @staticmethod
-    def _beams_and_scores(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor]:
-        """Normalize one decoder's output to beam form: (B, N, L) predictions, (B, N) scores."""
+    def _beams_and_scores(output: InferenceOutput) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None]:
+        """Normalize one decoder's output to beam form: (B, N, L) predictions, (B, N) scores,
+        and optional (B, N, L) per-token scores."""
         if output.prediction is None or output.conf is None:
             raise RuntimeError("Bidirectional fusion requires predictions and confidence scores from both decoders.")
         if output.prediction.dim() == 2 and output.conf.dim() == 1:
-            return output.prediction.unsqueeze(1), output.conf.unsqueeze(1)
+            token_scores = output.token_scores.unsqueeze(1) if output.token_scores is not None else None
+            return output.prediction.unsqueeze(1), output.conf.unsqueeze(1), token_scores
         if output.prediction.dim() == 3 and output.conf.dim() == 2:
-            return output.prediction, output.conf
+            return output.prediction, output.conf, output.token_scores
         raise ValueError(
             "Expected prediction/confidence shapes (B, L)/(B,) or (B, N, L)/(B, N), "
             f"got {tuple(output.prediction.shape)} and {tuple(output.conf.shape)}."
@@ -111,11 +113,19 @@ class BidirectionalDecodingMixin:
         """
         n_output = outputs["n_to_c"]
         c_output = outputs["c_to_n"]
-        n_prediction, n_confidence = self._beams_and_scores(n_output)
-        c_prediction, c_confidence = self._beams_and_scores(c_output)
+        n_prediction, n_confidence, n_token_scores = self._beams_and_scores(n_output)
+        c_prediction, c_confidence, c_token_scores = self._beams_and_scores(c_output)
         max_length = max(n_prediction.size(-1), c_prediction.size(-1))
         n_prediction = self.alphabet.pad_to_length(n_prediction, max_length)
         c_prediction = self.alphabet.pad_to_length(c_prediction, max_length)
+
+        if (n_token_scores is None) != (c_token_scores is None):
+            raise ValueError("Bidirectional fusion requires per-token scores from both decoders or neither.")
+        pool_token_scores = None
+        if n_token_scores is not None and c_token_scores is not None:
+            n_token_scores = self.alphabet.pad_to_length(n_token_scores, max_length)
+            c_token_scores = self.alphabet.pad_to_length(c_token_scores, max_length)
+            pool_token_scores = torch.cat([n_token_scores, c_token_scores], dim=1)
 
         greedy_inputs = n_output.prediction.dim() == 2 and c_output.prediction.dim() == 2
         num_fused = 1 if greedy_inputs else self.num_return_sequences
@@ -130,12 +140,18 @@ class BidirectionalDecodingMixin:
         order = pool_confidence.argsort(dim=1, descending=True, stable=True)[:, :num_fused]
         conf = pool_confidence.gather(1, order)
         prediction = pool_prediction.gather(1, order.unsqueeze(-1).expand(-1, -1, max_length))
+        token_scores = (
+            pool_token_scores.gather(1, order.unsqueeze(-1).expand(-1, -1, max_length))
+            if pool_token_scores is not None
+            else None
+        )
         # Pool positions >= the n_to_c candidate count belong to c_to_n.
         chosen_direction = (order >= n_confidence.size(1)).long()
         if greedy_inputs:
             prediction = prediction.squeeze(1)
             conf = conf.squeeze(1)
             chosen_direction = chosen_direction.squeeze(1)
+            token_scores = token_scores.squeeze(1) if token_scores is not None else None
         return InferenceOutput(
             prediction=prediction,
             conf=conf,
@@ -145,6 +161,7 @@ class BidirectionalDecodingMixin:
             precursors=n_output.precursors,
             isolation_windows=n_output.isolation_windows,
             gen_config=n_output.gen_config,
+            token_scores=token_scores,
         )
 
     def inference_step(

@@ -60,22 +60,66 @@ def reverse_peptide_token_tensors(tokens: torch.Tensor, alphabet: Alphabet) -> t
         return tokens.clone()
 
     flat = tokens.reshape(-1, sequence_length)
-    positions = torch.arange(sequence_length, device=tokens.device).unsqueeze(0)
-    starts = (flat[:, 0] == alphabet.cls_idx).to(dtype=torch.long).unsqueeze(1)
+    gather_indices = _peptide_reversal_indices(flat, alphabet)
+    return flat.gather(dim=1, index=gather_indices).reshape(tokens.shape)
 
-    eos_mask = flat == alphabet.eos_idx
+
+def _peptide_reversal_indices(flat_tokens: torch.Tensor, alphabet: Alphabet) -> torch.Tensor:
+    """Gather indices that reverse each row's biological token span in place."""
+    sequence_length = flat_tokens.shape[-1]
+    positions = torch.arange(sequence_length, device=flat_tokens.device).unsqueeze(0)
+    starts = (flat_tokens[:, 0] == alphabet.cls_idx).to(dtype=torch.long).unsqueeze(1)
+
+    eos_mask = flat_tokens == alphabet.eos_idx
     eos_with_sentinel = torch.cat(
         (eos_mask, torch.ones_like(eos_mask[:, :1])),
         dim=1,
     )
     first_eos = eos_with_sentinel.to(dtype=torch.long).argmax(dim=1, keepdim=True)
-    last_non_padding = torch.where(flat != alphabet.padding_idx, positions + 1, 0).amax(dim=1, keepdim=True)
+    last_non_padding = torch.where(flat_tokens != alphabet.padding_idx, positions + 1, 0).amax(dim=1, keepdim=True)
     ends = torch.where(eos_mask.any(dim=1, keepdim=True), first_eos, last_non_padding)
 
     in_peptide = (positions >= starts) & (positions < ends)
     reversed_positions = starts + ends - 1 - positions
-    gather_indices = torch.where(in_peptide, reversed_positions, positions).expand_as(flat)
-    return flat.gather(dim=1, index=gather_indices).reshape(tokens.shape)
+    return torch.where(in_peptide, reversed_positions, positions).expand_as(flat_tokens)
+
+
+def aligned_values_to_canonical_order(
+    values: torch.Tensor,
+    tokens: torch.Tensor,
+    direction: "DecodeDirection",
+    alphabet: Alphabet,
+) -> torch.Tensor:
+    """Convert per-position values aligned with checkpoint-order tokens to canonical order.
+
+    Companion to :func:`to_canonical_token_order`: values undergo the same
+    permutation as their tokens, which must be passed in pre-canonicalization order.
+
+    Parameters
+    ----------
+    values : torch.Tensor
+        Per-position values of the same shape as ``tokens``.
+    tokens : torch.Tensor
+        Token tensor of shape ``(..., sequence_length)`` in checkpoint order.
+    direction : DecodeDirection
+        Checkpoint decoding direction.
+    alphabet : Alphabet
+        Peptide alphabet defining control-token indices.
+
+    Returns
+    -------
+    torch.Tensor
+        ``values`` in canonical N-to-C alignment.
+    """
+    validate_decode_direction(direction)
+    if values.shape != tokens.shape:
+        raise ValueError(f"values shape {tuple(values.shape)} must match tokens shape {tuple(tokens.shape)}")
+    sequence_length = tokens.shape[-1]
+    if direction == "n_to_c" or sequence_length == 0:
+        return values
+    flat_tokens = tokens.reshape(-1, sequence_length)
+    gather_indices = _peptide_reversal_indices(flat_tokens, alphabet)
+    return values.reshape(-1, sequence_length).gather(dim=1, index=gather_indices).reshape(values.shape)
 
 
 def to_canonical_token_order(

@@ -4,6 +4,7 @@ from typing import Any
 
 import einops
 import torch
+from torch.nn import functional
 from transformers.generation.logits_process import LogitsProcessorList
 from transformers.generation.stopping_criteria import StoppingCriteriaList
 from transformers.modeling_outputs import BaseModelOutput
@@ -18,7 +19,12 @@ from alphanovo.model.constraints import (
 )
 from alphanovo.model.outputs import InferenceOutput
 from alphanovo.model.rope import compute_cumulative_mass
-from alphanovo.tokenizers import DecodeDirection, to_canonical_token_order, validate_decode_direction
+from alphanovo.tokenizers import (
+    DecodeDirection,
+    aligned_values_to_canonical_order,
+    to_canonical_token_order,
+    validate_decode_direction,
+)
 from alphanovo.utils.window_scoring import (
     compute_isotope_adjusted_precursor_bounds,
     validate_isolation_window_tensor,
@@ -231,6 +237,9 @@ class InferenceHelpersMixin:
             greedy_prediction.unsqueeze(1), precursors, isolation_windows
         ).squeeze(1)
         conf = conf - (~matches_precursor).to(dtype=conf.dtype)
+        token_scores = aligned_values_to_canonical_order(
+            probs_tensor.masked_fill(~mask, 0.0), greedy_prediction, decode_direction, self.alphabet
+        )
         greedy_prediction = to_canonical_token_order(greedy_prediction, decode_direction, self.alphabet)
 
         return InferenceOutput(
@@ -242,6 +251,7 @@ class InferenceHelpersMixin:
             gt_tokens=gt_tokens,
             precursors=precursors,
             isolation_windows=isolation_windows,
+            token_scores=token_scores,
         )
 
     def _compute_precursor_match_mask(
@@ -295,7 +305,7 @@ class InferenceHelpersMixin:
         precursors: torch.Tensor,
         predictions: torch.Tensor,
         isolation_windows: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute final beam confidence as the geometric mean of per-token probabilities.
 
         The sequence-level mean log-probability is exponentiated, yielding the
@@ -318,11 +328,12 @@ class InferenceHelpersMixin:
 
         Returns
         -------
-        torch.Tensor
-            Confidence scores, shape (batch_size, num_return_sequences).
+        tuple[torch.Tensor, torch.Tensor]
+            Confidence scores with shape ``(batch_size, num_return_sequences)``
+            and per-token probabilities aligned with ``predictions``.
         """
         num_return_sequences = self.generation_config.num_return_sequences
-        scores_1d = self._compute_sequence_scores_from_token_scores(
+        scores_1d, token_probs_1d = self._compute_sequence_scores_from_token_scores(
             gen_output=gen_output,
             predictions=predictions,
             batch_size=batch_size,
@@ -330,25 +341,30 @@ class InferenceHelpersMixin:
 
         if num_return_sequences > 1:
             scores = einops.rearrange(scores_1d, "(b n) -> b n", b=batch_size, n=num_return_sequences)
+            token_probs = einops.rearrange(token_probs_1d, "(b n) l -> b n l", b=batch_size, n=num_return_sequences)
         else:
             scores = scores_1d[:batch_size].unsqueeze(1)
+            token_probs = token_probs_1d[:batch_size].unsqueeze(1)
 
         conf = torch.exp(scores)
         matches_precursor = self._compute_precursor_match_mask(predictions, precursors, isolation_windows)
         penalty = (~matches_precursor).to(dtype=conf.dtype)
-        return conf - penalty
+        return conf - penalty, token_probs
 
     def _compute_sequence_scores_from_token_scores(
         self,
         gen_output: Any,
         predictions: torch.Tensor,
         batch_size: int,
-    ) -> torch.Tensor:
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         """Compute sequence-level mean log-probability from generation outputs.
 
         The log-probability of the actually-selected token at every decoding step
         is recovered with HuggingFace's ``compute_transition_scores`` (which follows
-        ``beam_indices`` for beam search), then averaged over the non-pad positions.
+        ``beam_indices`` for beam search), then averaged over the positions up to and
+        including each sequence's first EOS. Beam search pads finished hypotheses to
+        the batch's longest generation; counting that filler would inflate the
+        exponentiated confidence by an amount set by the batch's longest sequence.
         Exponentiating this mean in ``_compute_beam_confidence`` yields the geometric
         mean of per-token probabilities. We do not use HuggingFace's
         ``sequences_scores`` directly so the same code path serves both beam and
@@ -367,9 +383,11 @@ class InferenceHelpersMixin:
 
         Returns
         -------
-        torch.Tensor
+        tuple[torch.Tensor, torch.Tensor]
             Mean log-probability for each sequence, shape
-            ``(batch_size * num_return_sequences,)``.
+            ``(batch_size * num_return_sequences,)``, and per-token probabilities
+            aligned index-for-index with ``sequences`` (zero at the CLS seed and
+            beyond each sequence's first EOS).
         """
         num_return_sequences = self.generation_config.num_return_sequences
         flat_predictions = einops.rearrange(predictions, "b n l -> (b n) l")
@@ -398,18 +416,26 @@ class InferenceHelpersMixin:
             )
 
         generated_tokens = sequences[:, -transition_scores.size(1) :]
-        valid_mask = generated_tokens != self.alphabet.padding_idx
+        _, valid_mask = self.alphabet.trim_after_eos(generated_tokens)
+        valid_mask &= generated_tokens != self.alphabet.padding_idx
         transition_scores = transition_scores.masked_fill(~valid_mask, 0.0)
         token_counts = valid_mask.sum(dim=1).clamp_min(1)
         sequence_scores = transition_scores.sum(dim=1) / token_counts
 
-        return sequence_scores[: batch_size * num_return_sequences]
+        token_probs = functional.pad(
+            torch.exp(transition_scores).masked_fill(~valid_mask, 0.0),
+            (sequences.size(1) - transition_scores.size(1), 0),
+        )
+
+        limit = batch_size * num_return_sequences
+        return sequence_scores[:limit], token_probs[:limit]
 
     @staticmethod
     def _sort_predictions_by_confidence(
         predictions: torch.Tensor,
         conf: torch.Tensor,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
+        token_scores: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         """Sort beam predictions by descending adjusted confidence.
 
         Parameters
@@ -418,20 +444,21 @@ class InferenceHelpersMixin:
             Predicted token IDs with shape ``(batch_size, num_return_sequences, seq_len)``.
         conf : torch.Tensor
             Adjusted confidence scores with shape ``(batch_size, num_return_sequences)``.
+        token_scores : torch.Tensor
+            Per-token probabilities aligned with ``predictions`` (same shape).
 
         Returns
         -------
-        tuple[torch.Tensor, torch.Tensor]
-            Predictions and confidence scores sorted along the beam dimension.
+        tuple[torch.Tensor, torch.Tensor, torch.Tensor]
+            Predictions, confidence scores, and token scores sorted along the
+            beam dimension.
         """
         sorted_indices = torch.argsort(conf, dim=1, descending=True)
         sorted_conf = torch.gather(conf, dim=1, index=sorted_indices)
-        sorted_predictions = torch.gather(
-            predictions,
-            dim=1,
-            index=sorted_indices.unsqueeze(-1).expand(-1, -1, predictions.size(-1)),
-        )
-        return sorted_predictions, sorted_conf
+        expanded = sorted_indices.unsqueeze(-1).expand(-1, -1, predictions.size(-1))
+        sorted_predictions = torch.gather(predictions, dim=1, index=expanded)
+        sorted_token_scores = torch.gather(token_scores, dim=1, index=expanded)
+        return sorted_predictions, sorted_conf, sorted_token_scores
 
     def _create_generation_constraints(
         self,
@@ -582,14 +609,15 @@ class InferenceHelpersMixin:
 
         gen_ids, _ = self.alphabet.trim_after_eos(gen_ids)
 
-        beam_conf = self._compute_beam_confidence(
+        beam_conf, token_scores = self._compute_beam_confidence(
             gen_output=gen_output,
             batch_size=batch_size,
             precursors=precursors,
             predictions=gen_ids,
             isolation_windows=isolation_windows,
         )
-        gen_ids, beam_conf = self._sort_predictions_by_confidence(gen_ids, beam_conf)
+        gen_ids, beam_conf, token_scores = self._sort_predictions_by_confidence(gen_ids, beam_conf, token_scores)
+        token_scores = aligned_values_to_canonical_order(token_scores, gen_ids, decode_direction, self.alphabet)
         gen_ids = to_canonical_token_order(gen_ids, decode_direction, self.alphabet)
 
         return InferenceOutput(
@@ -600,6 +628,7 @@ class InferenceHelpersMixin:
             precursors=precursors,
             isolation_windows=isolation_windows,
             gen_config=self.generation_config.to_dict(),
+            token_scores=token_scores,
         )
 
     def _align_logits_with_targets(
