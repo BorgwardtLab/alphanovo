@@ -5,18 +5,111 @@ This module contains common functionality used by both Casanovo and InstaNovo pr
 """
 
 import glob
+import mmap
 import os
-from collections.abc import Callable
+import re
+from collections.abc import Callable, Collection
+from dataclasses import dataclass, replace
 from typing import Any
 
 import pandas as pd
 import torch
 from loguru import logger
-from pyteomics import mgf
 
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.utils.metrics import mass_peptide_match
+
+_PRECURSOR_MZ_TOLERANCE = 1e-3
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedGroundTruth:
+    """Parsed and positionally filtered ground truth for one MGF.
+
+    Attributes
+    ----------
+    tokens : torch.Tensor
+        Tokenized accepted peptide sequences.
+    sequence, mods, mod_sites : list[str]
+        Exact parsed peptide fields for accepted source rows.
+    charge : torch.Tensor
+        Precursor charges for accepted source rows.
+    precursor_mz : torch.Tensor
+        Precursor mass-to-charge ratios for accepted source rows.
+    parse_failed : torch.Tensor
+        Boolean parse-failure mask in original MGF row order.
+    retained_source_rows : torch.Tensor
+        Original zero-based MGF row indices retained after parsing.
+    """
+
+    tokens: torch.Tensor
+    sequence: list[str]
+    mods: list[str]
+    mod_sites: list[str]
+    charge: torch.Tensor
+    precursor_mz: torch.Tensor
+    parse_failed: torch.Tensor
+    retained_source_rows: torch.Tensor
+
+
+@dataclass(frozen=True, slots=True)
+class SpectrumKeys:
+    """Precursor identity of an ordered run of spectra, one entry per spectrum.
+
+    Attributes
+    ----------
+    titles : list[str]
+        Spectrum title, the value of the MGF ``TITLE=`` line.
+    charges : list[int]
+        Precursor charge.
+    precursor_mz : list[float]
+        Precursor mass-to-charge ratio.
+    """
+
+    titles: list[str]
+    charges: list[int]
+    precursor_mz: list[float]
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedPredictions:
+    """One model's predictions for one export, with the alignment the loader observed.
+
+    Attributes
+    ----------
+    sequences, mods, mod_sites : list[str]
+        Per-prediction peptide sequence / modification / modification-site
+        lists, all of equal length.
+    confidence : torch.Tensor | None
+        Per-prediction confidence scores, or ``None`` when the export carries no
+        usable score column.
+    index_addressed : bool
+        True when every prediction sits at its own spectrum position and
+        interior gaps are pre-filled, so list position is spectrum index. False
+        when the loader found no scan index in the file and returned the
+        predictions in flat file order. This is what the loader observed in the
+        file it just read, never a property asserted about the model or the
+        format: the same loader reports True for an export that carries scan
+        indices and False for one that does not.
+    source_spectra : SpectrumKeys | None
+        The spectrum each prediction was produced from, in the same flat file
+        order as ``sequences``, when the export names its spectra but carries no
+        scan index (ModaNovo writes ``spectra_ref`` as the bare peak filename,
+        the spectrum title as ``opt_title``, and the precursor it read next to
+        them). ``None`` when the export names nothing, and ``None`` on every
+        index-addressed export because the scan index wins on precedence. Only
+        the MGF can resolve these names, so the caller that holds both files
+        places the predictions; see :func:`_reconcile_prediction_length`.
+    """
+
+    sequences: list[str]
+    mods: list[str]
+    mod_sites: list[str]
+    confidence: torch.Tensor | None
+    index_addressed: bool
+    source_spectra: SpectrumKeys | None = None
 
 
 def _extract_precursor_mz(params: dict) -> float:
@@ -41,10 +134,37 @@ def _extract_precursor_charge(params: dict) -> int:
     return int(charge)
 
 
+_MGF_HEADER_FIELD = re.compile(rb"^(BEGIN IONS|PEPMASS=|CHARGE=|SEQ=)([^\r\n]*)", re.MULTILINE)
+
+
+def _parse_charge(raw: bytes) -> int:
+    """Read an MGF charge field, which carries its sign as a suffix."""
+    text = raw.strip()
+    if not text:
+        return 1
+    if text.endswith(b"+"):
+        return int(text[:-1])
+    if text.endswith(b"-"):
+        return -int(text[:-1])
+    return int(text)
+
+
 def extract_spectrum_info(
     mgf_file: str,
 ) -> tuple[list[str], list[float], list[int]]:
     """Extract sequences, precursor m/z, and charge from MGF file.
+
+    Scans header lines directly instead of going through a full MGF reader.
+    Only ``SEQ``, ``PEPMASS`` and ``CHARGE`` are used here, but a reader
+    materialises every peak into m/z and intensity arrays first, and peaks are
+    the overwhelming majority of an MGF: the nine-species cell is 13 GB of text
+    of which the fields below are a few percent. Matching in C over a mapped
+    buffer and touching only the matched lines keeps the cost at the bytes we
+    actually need.
+
+    Defaults match the reader-based behaviour this replaced: a spectrum with no
+    ``SEQ`` yields ``""``, no ``PEPMASS`` yields ``0.0``, and no ``CHARGE``
+    yields ``1``.
 
     Parameters
     ----------
@@ -56,59 +176,117 @@ def extract_spectrum_info(
     tuple[list[str], list[float], list[int]]
         Tuple containing (sequences, precursor_mz, precursor_charge)
     """
-    sequences = []
-    prec_mz = []
-    prec_charge = []
+    sequences: list[str] = []
+    prec_mz: list[float] = []
+    prec_charge: list[int] = []
 
-    for spectrum in mgf.read(mgf_file, use_index=False):
-        params = spectrum.get("params", {})
+    with open(mgf_file, "rb") as handle:
+        if os.fstat(handle.fileno()).st_size == 0:
+            return sequences, prec_mz, prec_charge
+        with mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as buffer:
+            for match in _MGF_HEADER_FIELD.finditer(buffer):
+                key, value = match.group(1), match.group(2)
+                if key == b"BEGIN IONS":
+                    sequences.append("")
+                    prec_mz.append(0.0)
+                    prec_charge.append(1)
+                elif not sequences:
+                    # A field before the first BEGIN IONS belongs to the file
+                    # header, not to any spectrum.
+                    continue
+                elif key == b"SEQ=":
+                    sequences[-1] = value.decode().strip()
+                elif key == b"PEPMASS=":
+                    prec_mz[-1] = float(value.split()[0])
+                else:
+                    prec_charge[-1] = _parse_charge(value)
 
-        if "seq" in params:
-            sequences.append(params["seq"])
-        else:
-            sequences.append("")
-
-        prec_mz.append(_extract_precursor_mz(params))
-        prec_charge.append(_extract_precursor_charge(params))
-
+    assert len(prec_mz) == len(sequences)
+    assert len(prec_charge) == len(sequences)
     return sequences, prec_mz, prec_charge
+
+
+_PREDICTION_NTERM_MODS = (
+    ("+43.006-17.027", "Carbamyl+Ammonia-loss@Any_N-term"),
+    ("-17.027", "Ammonia-loss@Any_N-term"),
+)
+
+
+def _split_prediction_nterm_mods(sequence: str) -> tuple[str, list[str]]:
+    """Remove author-vocabulary terminal tokens that the shared alphabet cannot represent."""
+    mods: list[str] = []
+    for _ in range(3):
+        for token, name in _PREDICTION_NTERM_MODS:
+            if sequence.startswith(token):
+                sequence = sequence.removeprefix(token)
+                if sequence.startswith("-") and sequence[1:2].isalpha():
+                    sequence = sequence[1:]
+                mods.append(name)
+                break
+        else:
+            break
+    return sequence, mods
 
 
 def extract_aa_sequence_and_mod_details(
     sequences: list[str],
-) -> tuple[list[str], list[str], list[str]]:
+    *,
+    accept_malformed_pyroglu: bool = False,
+    preserve_prediction_nterm_mods: bool = False,
+) -> tuple[list[str], list[str], list[str], list[bool]]:
     """Process raw peptide sequences using ModificationParser.
 
     Parameters
     ----------
     sequences : list[str]
         List of raw sequences
+    accept_malformed_pyroglu : bool, optional
+        Forwarded to :meth:`ModificationParser.parse_modifications` to accept
+        malformed N-terminal pyro-Glu encodings. Defaults to False.
+    preserve_prediction_nterm_mods : bool, optional
+        Preserve model-vocabulary ammonia-loss and composite terminal tokens as
+        unknown modification tokens instead of discarding the entire predicted
+        amino-acid sequence. Keep False for ground truth so its accepted rows
+        remain identical to the curated HDF contract.
 
     Returns
     -------
-    tuple[list[str], list[str], list[str]]
-        Tuple containing (sequences, mods, mod_sites)
+    tuple[list[str], list[str], list[str], list[bool]]
+        Tuple containing (sequences, mods, mod_sites, parse_failed) where
+        parse_failed[i] is True when the sequence at index i could not be parsed.
     """
     processed_sequences = []
     processed_mods = []
     processed_mod_sites = []
+    parse_failed = []
 
-    for seq in sequences:
+    for raw_sequence in sequences:
+        sequence = raw_sequence
+        prediction_nterm_mods: list[str] = []
+        if preserve_prediction_nterm_mods:
+            sequence, prediction_nterm_mods = _split_prediction_nterm_mods(sequence)
         try:
-            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(seq)
+            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(
+                sequence, accept_malformed_pyroglu=accept_malformed_pyroglu
+            )
+            if prediction_nterm_mods:
+                mods = [*prediction_nterm_mods, *mods]
+                mod_sites = [*(0 for _ in prediction_nterm_mods), *mod_sites]
 
             processed_sequences.append(aa_sequence)
             processed_mods.append(";".join(mods) if mods else "")
             processed_mod_sites.append(";".join(map(str, mod_sites)) if mod_sites else "")
+            parse_failed.append(False)
 
-        except ValueError as e:
-            logger.error(f"Error processing sequence {seq}: {e}")
+        except ValueError as error:
+            logger.error(f"Error processing sequence {raw_sequence}: {error}")
             processed_sequences.append("")
             processed_mods.append("")
             processed_mod_sites.append("")
+            parse_failed.append(True)
             continue
 
-    return processed_sequences, processed_mods, processed_mod_sites
+    return processed_sequences, processed_mods, processed_mod_sites, parse_failed
 
 
 def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[str]) -> torch.Tensor:
@@ -214,6 +392,7 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
     prec_mz: torch.Tensor | None = None,
     prec_charge: torch.Tensor | None = None,
     conf: torch.Tensor | None = None,
+    metric_names: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Calculate various peptide and amino acid level metrics.
 
@@ -231,11 +410,22 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
         Precursor charge values
     conf : torch.Tensor | None, optional
         Peptide-level confidence scores. Defaults to None.
+    metric_names : Collection[str], optional
+        Restrict the computation to these metric keys. The full set costs 102
+        spectra/s, of which ``test/mass_auc`` alone is 70%: it samples a
+        20-point precision-recall curve, recomputing every peptide match at
+        each threshold. A caller publishing a few metrics should name them and
+        skip the rest. Defaults to computing every metric.
 
     Returns
     -------
     dict
         Dictionary containing calculated metrics
+
+    Raises
+    ------
+    ValueError
+        If ``metric_names`` names a metric this function cannot build.
     """
     batchable_metrics = get_batchable_metrics(
         "test",
@@ -247,6 +437,12 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
     unbatchable_metrics = get_unbatchable_metrics("test", alphabet)
 
     metrics_dict = {**batchable_metrics, **unbatchable_metrics}
+    if metric_names is not None:
+        unknown = sorted(set(metric_names).difference(metrics_dict))
+        if unknown:
+            raise ValueError(f"unknown metric names: {unknown}")
+        metrics_dict = {name: metric for name, metric in metrics_dict.items() if name in metric_names}
+        assert metrics_dict, "metric_names selected nothing"
 
     valid_metrics = _filter_valid_metrics(metrics_dict, conf, prec_mz, prec_charge)
 
@@ -257,12 +453,29 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
 
 def _load_ground_truth(
     mgf_path: str,
-) -> tuple[list[str], list[str], list[str], torch.Tensor | None, torch.Tensor | None] | None:
-    """Load and process ground truth from MGF file."""
+    *,
+    accept_malformed_pyroglu: bool = False,
+) -> tuple[list[str], list[str], list[str], torch.Tensor | None, torch.Tensor | None, list[bool]]:
+    """Load and process ground truth from MGF file.
+
+    Returns the per-sequence ``parse_failed`` mask alongside the parsed data so
+    callers can fail-soft on unparseable ground-truth sequences instead of
+    aborting the whole cell. Some ground-truth MGFs carry malformed N-terminal
+    mass-shift encodings (e.g. ``-145.085Q...`` == ``-(Q residue + NH3)``,
+    ``-147.053E...`` == ``-(E residue + H2O)``, or ``Gln->pyro-Glu`` ``-17.027``
+    applied to a non-Q residue) that :class:`ModificationParser` cannot resolve
+    to an allowed modification. AlphaNovo's own HDF builder
+    (``mgf_to_speclib``) already drops these same spectra via the identical
+    parser, so excluding them here keeps the competitor denominator consistent
+    with AlphaNovo and identical across every competitor model (the ground truth
+    is shared per cell).
+    """
     raw_sequences, prec_mz, prec_charge = extract_spectrum_info(mgf_path)
 
     logger.info("Processing ground truth sequences...")
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(raw_sequences)
+    sequences, mods, mod_sites, parse_failed = extract_aa_sequence_and_mod_details(
+        raw_sequences, accept_malformed_pyroglu=accept_malformed_pyroglu
+    )
 
     prec_mz_tensor = None
     prec_charge_tensor = None
@@ -273,43 +486,605 @@ def _load_ground_truth(
     if prec_charge and len(prec_charge) == len(sequences):
         prec_charge_tensor = torch.tensor(prec_charge, dtype=torch.int32)
 
-    return sequences, mods, mod_sites, prec_mz_tensor, prec_charge_tensor
+    return sequences, mods, mod_sites, prec_mz_tensor, prec_charge_tensor, parse_failed
 
 
-def _tokenize_and_calculate_metrics(  # noqa: PLR0913 # Too many arguments
-    pred_sequences: list[str],
-    pred_mods: list[str],
-    pred_mod_sites: list[str],
-    mgf_sequences: list[str],
-    mgf_mods: list[str],
-    mgf_mod_sites: list[str],
-    prec_mz_tensor: torch.Tensor | None,
-    prec_charge_tensor: torch.Tensor | None,
-    conf_tensor: torch.Tensor | None,
-) -> dict[str, Any] | None:
-    """Tokenize sequences and calculate metrics."""
-    logger.info("Tokenizing sequences...")
+def prepare_ground_truth(
+    mgf_path: str,
+    *,
+    accept_malformed_pyroglu: bool = False,
+) -> PreparedGroundTruth:
+    """Parse and tokenize an MGF ground truth while preserving source positions.
 
-    pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
-    mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
+    Parameters
+    ----------
+    mgf_path : str
+        Path to the source MGF.
+    accept_malformed_pyroglu : bool, optional
+        Whether to accept the repository's explicitly supported malformed
+        pyroglutamate encodings. Defaults to False.
 
-    alphabet = Alphabet()
-
-    return calculate_metrics(
-        pred_tokenized,
-        mgf_tokenized,
-        alphabet,
-        prec_mz_tensor,
-        prec_charge_tensor,
-        conf=conf_tensor,
+    Returns
+    -------
+    PreparedGroundTruth
+        Accepted parsed rows, their tokens and precursor fields, plus the full
+        source-row parse-failure mask and retained source-row indices.
+    """
+    sequence, mods, mod_sites, precursor_mz, charge, parse_failed = _load_ground_truth(
+        mgf_path,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
+    retained_source_rows = [index for index, failed in enumerate(parse_failed) if not failed]
+    accepted_sequence = _select_indices(sequence, retained_source_rows)
+    accepted_mods = _select_indices(mods, retained_source_rows)
+    accepted_mod_sites = _select_indices(mod_sites, retained_source_rows)
+
+    if precursor_mz is None:
+        precursor_mz = torch.empty(0, dtype=torch.float32)
+    else:
+        precursor_mz = _select_tensor(precursor_mz, retained_source_rows)
+        assert precursor_mz is not None
+    if charge is None:
+        charge = torch.empty(0, dtype=torch.int32)
+    else:
+        charge = _select_tensor(charge, retained_source_rows)
+        assert charge is not None
+
+    return PreparedGroundTruth(
+        tokens=tokenize_sequences(accepted_sequence, accepted_mods, accepted_mod_sites),
+        sequence=accepted_sequence,
+        mods=accepted_mods,
+        mod_sites=accepted_mod_sites,
+        charge=charge,
+        precursor_mz=precursor_mz,
+        parse_failed=torch.tensor(parse_failed, dtype=torch.bool),
+        retained_source_rows=torch.tensor(retained_source_rows, dtype=torch.long),
+    )
+
+
+def _select_indices(values: list[Any], keep: list[int]) -> list[Any]:
+    """Return a new list with only the elements at the ``keep`` positions."""
+    return [values[i] for i in keep]
+
+
+def _select_tensor(tensor: torch.Tensor | None, keep: list[int]) -> torch.Tensor | None:
+    """Subset a 1-D tensor to the ``keep`` positions, preserving ``None``."""
+    if tensor is None:
+        return None
+    return tensor[torch.tensor(keep, dtype=torch.long)]
+
+
+def _parse_mgf_charge(value: str) -> int:
+    """Parse an MGF ``CHARGE=`` value such as ``2+`` into its magnitude."""
+    return int(value.split()[0].rstrip("+-"))
+
+
+def _read_mgf_spectrum_keys(mgf_path: str, n_spectra: int) -> SpectrumKeys:
+    """Read the title, precursor charge and precursor m/z of every MGF spectrum.
+
+    Parameters
+    ----------
+    mgf_path : str
+        Path to the ground-truth MGF.
+    n_spectra : int
+        Number of spectra the MGF parses to, used to prove that every spectrum
+        contributed exactly one identity.
+
+    Returns
+    -------
+    SpectrumKeys
+        One entry per spectrum, in MGF file order.
+
+    Raises
+    ------
+    ValueError
+        If a spectrum block is missing any of the three fields, or the file does
+        not hold exactly ``n_spectra`` identifiable blocks, either of which
+        leaves spectra that no prediction can be matched against.
+    """
+    titles: list[str] = []
+    charges: list[int] = []
+    precursor_mz: list[float] = []
+    title: str | None = None
+    charge: int | None = None
+    mz: float | None = None
+
+    with open(mgf_path) as handle:
+        for line in handle:
+            if line.startswith("TITLE="):
+                title = line.removeprefix("TITLE=").strip()
+            elif line.startswith("CHARGE="):
+                charge = _parse_mgf_charge(line.removeprefix("CHARGE="))
+            elif line.startswith("PEPMASS="):
+                mz = float(line.removeprefix("PEPMASS=").split()[0])
+            elif line.startswith("END IONS"):
+                if title is None or charge is None or mz is None:
+                    raise ValueError(
+                        f"Spectrum {len(titles)} of {mgf_path} is missing TITLE=, CHARGE= or "
+                        f"PEPMASS=, so no prediction can be matched against it."
+                    )
+                titles.append(title)
+                charges.append(charge)
+                precursor_mz.append(mz)
+                title = charge = mz = None
+
+    if len(titles) != n_spectra:
+        raise ValueError(
+            f"{mgf_path} parses to {n_spectra} spectra but holds {len(titles)} identifiable "
+            f"spectrum block(s), so predictions cannot be placed on them."
+        )
+    return SpectrumKeys(titles=titles, charges=charges, precursor_mz=precursor_mz)
+
+
+def _unique_title_positions(mgf_keys: SpectrumKeys) -> dict[str, int] | None:
+    """Index the MGF by title, or return ``None`` when a title names two spectra.
+
+    The nine-species MGFs concatenate several source runs, so a title such as
+    ``controllerType=0 controllerNumber=1 scan=48381`` recurs across unrelated
+    spectra and stops being a key; those files must be resynced in order
+    instead.
+    """
+    positions: dict[str, int] = {}
+    for row, title in enumerate(mgf_keys.titles):
+        if title in positions:
+            return None
+        positions[title] = row
+    return positions
+
+
+def _precursor_disagreement(row: int, position: int, source: SpectrumKeys, mgf_keys: SpectrumKeys) -> str:
+    """Name the precursor field on which a prediction and a candidate spectrum differ.
+
+    Returns an empty string when the precursors agree, which together with a
+    matching title is what licenses placing the prediction on that spectrum.
+    """
+    if mgf_keys.charges[position] != source.charges[row]:
+        return f"charge {source.charges[row]} != {mgf_keys.charges[position]}"
+    delta = abs(mgf_keys.precursor_mz[position] - source.precursor_mz[row])
+    if delta > _PRECURSOR_MZ_TOLERANCE:
+        return f"m/z {source.precursor_mz[row]} != {mgf_keys.precursor_mz[position]} (delta {delta:.2e})"
+    return ""
+
+
+def _rows_by_unique_title(
+    source: SpectrumKeys,
+    positions: dict[str, int],
+    mgf_keys: SpectrumKeys,
+    pred_path: str,
+    mgf_path: str,
+) -> list[int]:
+    """Look up the spectrum each prediction names, when a title is a key.
+
+    Raises
+    ------
+    ValueError
+        If a title is absent from the MGF, two predictions claim the same
+        spectrum, or a claimed spectrum carries a different precursor.
+    """
+    rows: list[int] = []
+    claimed = bytearray(len(mgf_keys.titles))
+    for row, title in enumerate(source.titles):
+        position = positions.get(title, -1)
+        if position < 0:
+            raise ValueError(
+                f"Spectrum title {title!r} on row {row} of {pred_path} is absent from {mgf_path}. "
+                f"The export names a spectrum its ground truth does not contain, so it was not "
+                f"run against this MGF; re-run the model on this MGF and re-score."
+            )
+        if claimed[position]:
+            raise ValueError(
+                f"Duplicate spectrum title {title!r} in {pred_path} (row {row} claims spectrum "
+                f"{position} again). Titles cannot address spectra unambiguously, so the export "
+                f"cannot be aligned to {mgf_path}."
+            )
+        disagreement = _precursor_disagreement(row, position, source, mgf_keys)
+        if disagreement:
+            raise ValueError(
+                f"Row {row} of {pred_path} names spectrum title {title!r}, which is spectrum "
+                f"{position} of {mgf_path}, but their precursors disagree: {disagreement}. The "
+                f"export was not produced from this ground truth; re-run the model and re-score."
+            )
+        claimed[position] = 1
+        rows.append(position)
+    return rows
+
+
+def _rows_by_ordered_resync(
+    source: SpectrumKeys,
+    mgf_keys: SpectrumKeys,
+    pred_path: str,
+    mgf_path: str,
+) -> list[int]:
+    """Resync a filtered export to its source stream in one forward pass.
+
+    ModaNovo reads the peak file in order and writes one row per spectrum it
+    could decode, so its export is that stream minus the skips. Walking both
+    sides once and taking, for each prediction, the next spectrum matching its
+    title *and* precursor charge *and* precursor m/z therefore reconstructs the
+    original correspondence; spectra walked past are the skips. Landings are
+    strictly increasing by construction, and a prediction is never placed on a
+    spectrum whose precursor disagrees with it.
+
+    Raises
+    ------
+    ValueError
+        If the walk reaches the end of the MGF without matching a prediction,
+        which means the export is not this ground truth's filtered stream.
+    """
+    rows: list[int] = []
+    cursor = 0
+    n_spectra = len(mgf_keys.titles)
+
+    for row, title in enumerate(source.titles):
+        matched = -1
+        near_miss = ""
+        while cursor < n_spectra:
+            if mgf_keys.titles[cursor] == title:
+                disagreement = _precursor_disagreement(row, cursor, source, mgf_keys)
+                if not disagreement:
+                    matched = cursor
+                    cursor += 1
+                    break
+                near_miss = f"spectrum {cursor} ({disagreement})"
+            cursor += 1
+
+        if matched < 0:
+            detail = f"the closest candidate was {near_miss}" if near_miss else "no spectrum carries that title"
+            raise ValueError(
+                f"Row {row} of {pred_path} names spectrum title {title!r} with precursor charge "
+                f"{source.charges[row]} and m/z {source.precursor_mz[row]}, but no spectrum after "
+                f"position {rows[-1] if rows else -1} of {mgf_path} matches it: {detail}. The "
+                f"export is not this ground truth's filtered stream; re-run the model on this MGF "
+                f"and re-score."
+            )
+        rows.append(matched)
+    return rows
+
+
+def _scatter_to_spectra(
+    loaded: LoadedPredictions,
+    rows: list[int],
+    n_spectra: int,
+    pred_path: str,
+    mgf_path: str,
+) -> LoadedPredictions:
+    """Lay predictions out at their spectrum positions, leaving skipped spectra empty.
+
+    Raises
+    ------
+    ValueError
+        If a prediction was left unplaced, or two of them claim one spectrum.
+        With those excluded, the empty positions number exactly
+        ``n_spectra - len(loaded.sequences)``: the spectra the model skipped.
+    """
+    n_pred = len(loaded.sequences)
+    if len(rows) != n_pred:
+        raise ValueError(
+            f"Aligning {pred_path} to {mgf_path} placed {len(rows)} of {n_pred} predictions; every "
+            f"prediction must land on exactly one spectrum."
+        )
+
+    sequences = [""] * n_spectra
+    mods = [""] * n_spectra
+    mod_sites = [""] * n_spectra
+    claimed = bytearray(n_spectra)
+
+    for row, position in enumerate(rows):
+        if claimed[position]:
+            raise ValueError(
+                f"Aligning {pred_path} to {mgf_path} placed two predictions on spectrum "
+                f"{position} (row {row} claims it again); every spectrum takes at most one."
+            )
+        claimed[position] = 1
+        sequences[position] = loaded.sequences[row]
+        mods[position] = loaded.mods[row]
+        mod_sites[position] = loaded.mod_sites[row]
+
+    confidence = loaded.confidence
+    if confidence is not None:
+        scattered = torch.full((n_spectra,), float("nan"), dtype=confidence.dtype)
+        scattered[torch.tensor(rows, dtype=torch.long)] = confidence
+        confidence = scattered
+
+    return replace(
+        loaded,
+        sequences=sequences,
+        mods=mods,
+        mod_sites=mod_sites,
+        confidence=confidence,
+        index_addressed=True,
+        source_spectra=None,
+    )
+
+
+def _align_to_source_spectra(
+    loaded: LoadedPredictions,
+    n_spectra: int,
+    pred_path: str,
+    mgf_path: str,
+) -> LoadedPredictions:
+    """Place every prediction on the ground-truth spectrum it was produced from.
+
+    When the MGF's titles are unique a title is a key, so each prediction is
+    looked up directly and a reordered export still aligns. When titles repeat,
+    the export is resynced to the MGF in one forward pass instead. Either way
+    the placement is checked against the precursor charge and m/z the export
+    records, and every skipped spectrum keeps an empty prediction with NaN
+    confidence so it stays in the denominator as a miss.
+
+    Parameters
+    ----------
+    loaded : LoadedPredictions
+        Predictions in flat file order, with ``source_spectra`` set.
+    n_spectra : int
+        Number of ground-truth spectra in the MGF (target length).
+    pred_path, mgf_path : str
+        Paths used for log / error messages and to read the MGF spectra.
+
+    Returns
+    -------
+    LoadedPredictions
+        Predictions of length ``n_spectra``, positioned by spectrum, with the
+        consumed key cleared.
+
+    Raises
+    ------
+    ValueError
+        If any prediction cannot be placed on exactly one spectrum whose title
+        and precursor match it.
+    """
+    source = loaded.source_spectra
+    assert source is not None
+    mgf_keys = _read_mgf_spectrum_keys(mgf_path, n_spectra)
+    positions = _unique_title_positions(mgf_keys)
+
+    if positions is not None:
+        mode = "by unique spectrum title"
+        rows = _rows_by_unique_title(source, positions, mgf_keys, pred_path, mgf_path)
+    else:
+        mode = "by ordered resync on title, precursor charge and precursor m/z"
+        rows = _rows_by_ordered_resync(source, mgf_keys, pred_path, mgf_path)
+
+    placed = _scatter_to_spectra(loaded, rows, n_spectra, pred_path, mgf_path)
+    if len(loaded.sequences) == n_spectra:
+        logger.info(f"{pred_path}: aligned all {n_spectra} predictions to {mgf_path} {mode}.")
+    else:
+        logger.warning(
+            f"{pred_path} produced {len(loaded.sequences)} predictions for {n_spectra} spectra in "
+            f"{mgf_path}; placed them on the spectra they name ({mode}) and left "
+            f"{n_spectra - len(loaded.sequences)} spectrum(s) empty (counted as misses)."
+        )
+    return placed
+
+
+def _reconcile_prediction_length(
+    loaded: LoadedPredictions,
+    n_spectra: int,
+    pred_path: str,
+    mgf_path: str,
+) -> LoadedPredictions:
+    """Align loaded predictions to the MGF spectrum count by position.
+
+    Downstream scoring is strictly positional: prediction ``i`` is compared with
+    ground-truth spectrum ``i``. A named source spectrum is always resolved,
+    including when the export has exactly one prediction per spectrum, because
+    a complete export may still be reordered. Otherwise an export carrying
+    exactly one prediction per spectrum passes through unchanged. A model that
+    does not emit a prediction for every spectrum (Casanovo and ModaNovo both
+    drop spectra during preprocessing) falls short, and is reconciled with
+    whichever key the loader found in the file:
+
+    * A named source spectrum (``LoadedPredictions.source_spectra``, from
+      ModaNovo's ``opt_title`` plus the precursor it read) identifies the
+      spectrum behind every prediction, so each one is placed on the MGF row it
+      names. Skipped spectra become empty predictions with NaN confidence: the
+      model genuinely predicted nothing there, so the spectrum stays in the
+      denominator and counts as a miss.
+    * A scan index was already scattered to its positions by the loader, which
+      sized the list to ``max(scan_index) + 1``; interior gaps are therefore
+      pre-filled and only trailing positions can be missing. We right-pad those
+      with empty predictions (NaN confidence), which likewise count as misses.
+    * Neither key is fatal. In flat file order a missing interior spectrum
+      shifts every later prediction onto the wrong ground truth, so the whole
+      tail would score against the wrong spectra; we fail loudly instead of
+      padding phantom misses onto misaligned ground truth.
+
+    A prediction file whose scan index is sparse or colliding over-allocates the
+    dense array to ``max(index) + 1 > n_spectra``. That mapping cannot be
+    unambiguously realigned; we fail loudly and point at the ``*_seqidx`` MGF
+    re-run rather than silently truncating or dropping predictions.
+
+    Parameters
+    ----------
+    loaded : LoadedPredictions
+        Predictions read from one export, carrying the alignment key the loader
+        observed in that file. The key is a property of the file, not of the
+        model or the format: a Casanovo-format mzTab whose ``spectra_ref`` omits
+        ``index=`` (ModaNovo writes the bare peak filename) is read in flat row
+        order and placed by the spectra its ``opt_title`` column names instead.
+    n_spectra : int
+        Number of ground-truth spectra in the MGF (target length).
+    pred_path, mgf_path : str
+        Paths used for log / error messages, and for a named-spectrum key to
+        read the MGF spectra.
+
+    Returns
+    -------
+    LoadedPredictions
+        ``loaded`` with its prediction lists (and confidence tensor) resized to
+        ``n_spectra``.
+
+    Raises
+    ------
+    ValueError
+        If a named source spectrum cannot be matched to exactly one MGF
+        spectrum, if the loader produced more predictions than there are spectra
+        (sparse or colliding scan index), or if it produced fewer from an export
+        with no alignment key at all, where the tail is positionally misaligned.
+    """
+    n_pred = len(loaded.sequences)
+
+    if loaded.source_spectra is not None:
+        return _align_to_source_spectra(loaded, n_spectra, pred_path, mgf_path)
+
+    if n_pred == n_spectra:
+        return loaded
+
+    if n_pred > n_spectra:
+        raise ValueError(
+            f"Sequence count mismatch: {pred_path} produced {n_pred} predictions but "
+            f"{mgf_path} has {n_spectra} spectra. This indicates a sparse or colliding "
+            f"scan index in the prediction file (a dense array over-allocated to "
+            f"max(index)+1). The Index->spectrum mapping cannot be unambiguously "
+            f"realigned; re-run the model on the *_seqidx MGF (dense 0-based, unique "
+            f"scan indices matching MGF file order) and re-score."
+        )
+
+    if not loaded.index_addressed:
+        raise ValueError(
+            f"Sequence count mismatch: {pred_path} produced {n_pred} predictions but "
+            f"{mgf_path} has {n_spectra} spectra. This export is flat row-order (the "
+            f"loader found neither a scan index nor a spectrum title to scatter on), so a "
+            f"shortfall means an interior spectrum is missing and every later prediction is "
+            f"aligned to the wrong ground truth. Re-run the model so it emits one prediction "
+            f"per spectrum (or an export that names its spectra) and re-score."
+        )
+
+    pad = n_spectra - n_pred
+    logger.warning(
+        f"{pred_path} produced {n_pred} predictions for {n_spectra} spectra in {mgf_path}; "
+        f"right-padding {pad} trailing spectrum(s) with empty predictions (counted as misses)."
+    )
+    confidence = loaded.confidence
+    if confidence is not None:
+        confidence = torch.cat([confidence, torch.full((pad,), float("nan"), dtype=confidence.dtype)])
+
+    return replace(
+        loaded,
+        sequences=[*loaded.sequences, *([""] * pad)],
+        mods=[*loaded.mods, *([""] * pad)],
+        mod_sites=[*loaded.mod_sites, *([""] * pad)],
+        confidence=confidence,
+    )
+
+
+def prepare_file_pair(
+    pred_path: str,
+    mgf_path: str,
+    load_predictions_func: Callable[[str], LoadedPredictions | None],
+    *,
+    accept_malformed_pyroglu: bool = False,
+    prepared: PreparedGroundTruth | None = None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+    """Load, align, filter, and tokenize one saved prediction/ground-truth pair.
+
+    ``prepared`` lets a caller that scores several models against one cell pay
+    for the MGF parse once instead of once per model. Parsing dominates: a
+    13 GB cell reparsed by twelve models is 156 GB of work for 13 GB of data.
+    Omitting it parses ``mgf_path`` here, which is what a single-model caller
+    wants.
+    """
+    loaded = load_predictions_func(pred_path)
+    if loaded is None:
+        raise ValueError(f"No predictions loaded from {pred_path}")
+
+    if prepared is None:
+        prepared = prepare_ground_truth(
+            mgf_path,
+            accept_malformed_pyroglu=accept_malformed_pyroglu,
+        )
+    loaded = _reconcile_prediction_length(loaded, len(prepared.parse_failed), pred_path, mgf_path)
+
+    keep = prepared.retained_source_rows.tolist()
+    n_excluded = len(prepared.parse_failed) - len(keep)
+    if n_excluded:
+        logger.warning(
+            f"Excluding {n_excluded} of {len(prepared.parse_failed)} ground-truth sequences in {mgf_path} that "
+            f"failed modification parsing; the same rows are dropped for every model (ground truth is shared per cell)."
+        )
+        loaded = replace(
+            loaded,
+            sequences=_select_indices(loaded.sequences, keep),
+            mods=_select_indices(loaded.mods, keep),
+            mod_sites=_select_indices(loaded.mod_sites, keep),
+            confidence=_select_tensor(loaded.confidence, keep),
+        )
+
+    return (
+        tokenize_sequences(loaded.sequences, loaded.mods, loaded.mod_sites),
+        prepared.tokens,
+        prepared.precursor_mz,
+        prepared.charge,
+        loaded.confidence,
+    )
+
+
+def psm_rows(
+    species_name: str,
+    predictions: torch.Tensor,
+    targets: torch.Tensor,
+    confidence: torch.Tensor | None,
+    alphabet: Alphabet,
+) -> list[dict[str, Any]]:
+    """Build the per-PSM export rows for one already-aligned pair.
+
+    Takes the tokens :func:`prepare_file_pair` returned, so a caller gets the
+    metrics and the PSM table from one parse of the ground truth instead of
+    two.
+
+    Parameters
+    ----------
+    species_name : str
+        Species key recorded on every row.
+    predictions, targets : torch.Tensor
+        Aligned tokenized predictions and ground truth, one row per spectrum.
+    confidence : torch.Tensor or None
+        Per-spectrum score, omitted from the rows when the loader found none.
+    alphabet : Alphabet
+        Token semantics used to resolve masses.
+
+    Returns
+    -------
+    list[dict]
+        One row per spectrum: species, both token lists, peptide correctness, whether the
+        model emitted a peptide at all, and the score when available.
+    """
+    n_spectra = len(predictions)
+    assert len(targets) == n_spectra
+    assert confidence is None or len(confidence) == n_spectra
+
+    rows: list[dict[str, Any]] = []
+    for index in range(n_spectra):
+        pred_masses = [alphabet.idx_to_mass[int(i.item())] for i in alphabet.remove_special_tokens(predictions[index])]
+        target_masses = [alphabet.idx_to_mass[int(i.item())] for i in alphabet.remove_special_tokens(targets[index])]
+        row: dict[str, Any] = {
+            "species": species_name,
+            "pred_sequences": predictions[index].tolist(),
+            "mgf_sequences": targets[index].tolist(),
+            "is_correct": mass_peptide_match(target_masses, pred_masses),
+            # The precision denominator's membership test, recorded per spectrum.
+            # ``MassPrecisionRecall.aa_pep_matching`` counts a prediction only when
+            # ``len(masses_pred) > 0``, and increments ``n_match_pep`` inside that same branch,
+            # so a correct row is always an emitted one. A model carrying a peptide confidence
+            # encodes this implicitly -- a missing score means nothing was emitted -- but a model
+            # without one has no other way to separate "predicted nothing" from "predicted and
+            # missed", which are the same row once the score column is gone.
+            "emitted": len(pred_masses) > 0,
+        }
+        if confidence is not None:
+            row["score"] = confidence[index].item()
+        rows.append(row)
+    assert len(rows) == n_spectra
+    return rows
 
 
 def process_file_pair(
     pred_path: str,
     mgf_path: str,
-    load_predictions_func: Callable[[str], Any],
-) -> dict[str, Any] | None:
+    load_predictions_func: Callable[[str], LoadedPredictions | None],
+    *,
+    accept_malformed_pyroglu: bool = False,
+) -> dict[str, Any]:
     """Process and calculate metrics for a pair of prediction and MGF files.
 
     Parameters
@@ -319,60 +1094,109 @@ def process_file_pair(
     mgf_path : str
         Path to MGF file with ground truth
     load_predictions_func : callable
-        Function to load predictions (format-specific)
+        Function to load predictions (format-specific), returning a
+        :class:`LoadedPredictions` carrying the alignment key the loader found
+        in the file it read.
 
     Returns
     -------
     dict
-        Dictionary containing calculated metrics, or None if an error occurs.
+        Dictionary containing calculated metrics.
+
+    Raises
+    ------
+    ValueError
+        If predictions cannot be loaded (loader returned None), the loader
+        produced MORE predictions than there are spectra, or it produced fewer
+        from an export with no alignment key (see
+        :func:`_reconcile_prediction_length`). A shortfall from an export that
+        names its spectra is reconciled instead of raising, so every spectrum is
+        scored: by title scatter when it carries ``opt_title`` (ModaNovo), by
+        right-padding trailing misses when it is index-addressed (Casanovo).
+
+    Notes
+    -----
+    Ground-truth sequences that :class:`ModificationParser` cannot parse are
+    excluded (fail-soft) rather than aborting the cell; the paired prediction
+    rows are dropped at the same positions so alignment is preserved. Because
+    the ground truth is shared per cell, the same rows are excluded for every
+    model, keeping the per-cell denominator identical across models.
     """
-    pred_data = load_predictions_func(pred_path)
-    if pred_data is None:
-        return None
-
-    pred_sequences, pred_mods, pred_mod_sites, conf_tensor = pred_data
-
-    gt_data = _load_ground_truth(mgf_path)
-    if gt_data is None:
-        return None
-
-    mgf_sequences, mgf_mods, mgf_mod_sites, prec_mz_tensor, prec_charge_tensor = gt_data
-    if len(pred_sequences) != len(mgf_sequences):
-        logger.error(
-            f"Sequence count mismatch between predictions ({len(pred_sequences)}) and ground truth ({len(mgf_sequences)})"
-        )
-        return None
-
-    return _tokenize_and_calculate_metrics(
-        pred_sequences,
-        pred_mods,
-        pred_mod_sites,
-        mgf_sequences,
-        mgf_mods,
-        mgf_mod_sites,
-        prec_mz_tensor,
-        prec_charge_tensor,
-        conf_tensor,
+    predictions, targets, prec_mz, prec_charge, confidence = prepare_file_pair(
+        pred_path,
+        mgf_path,
+        load_predictions_func,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
+    return calculate_metrics(predictions, targets, Alphabet(), prec_mz, prec_charge, confidence)
 
 
 def extract_species_name(filename: str) -> str:
-    """Extract species name from the filename."""
-    base_name = os.path.basename(filename)
-    species_name = os.path.splitext(base_name)[0]
+    """Extract the canonical species key from a prediction/MGF filename.
+
+    Strips the known prediction-file suffixes, then canonicalizes to lowercase
+    with hyphens mapped to underscores so the key matches
+    ``experiments.benchmark.staging.normalize_species`` on the AlphaNovo side
+    (e.g. ``Chromera-Velia`` and ``chromera_velia`` collapse to one key,
+    avoiding orphaned per-species predictions).
+    """
+    species_name = os.path.basename(filename)
+    # Strip only KNOWN extensions, not splitext: "H.-sapiens" has an embedded dot and
+    # splitext would mangle the bare stem to "H" (desyncing it from "H.-sapiens.mgf").
+    for ext in (".mgf", ".mztab", ".csv", ".tsv", ".hdf"):
+        species_name = species_name.removesuffix(ext)
     species_name = species_name.removesuffix("_predictions")
     species_name = species_name.removesuffix("_reverse_false")
-    return species_name.removesuffix("_default")
+    species_name = species_name.removesuffix("_default")
+    return species_name.lower().replace("-", "_")
 
 
-def export_prediction_folder(
+def _resolve_mgf_path(species_name: str, mgf_dir: str, pred_path: str) -> str:
+    """Find the MGF file whose canonical species name matches ``species_name``.
+
+    Both sides are canonicalized via :func:`extract_species_name`, so a prediction
+    stem and its MGF can differ in case/hyphenation (e.g. ``Apis-mellifera.mgf`` vs
+    a ``apis_mellifera`` key) and still pair. This is the L1 fix: match by canonical
+    key on both sides rather than formatting the key into a literal filename, which
+    would 404 on the real hyphen/capitalised MGF names.
+
+    Parameters
+    ----------
+    species_name : str
+        Canonical species key (output of :func:`extract_species_name`).
+    mgf_dir : str
+        Directory of ground-truth MGF files.
+    pred_path : str
+        Prediction file path, used only for the error message.
+
+    Returns
+    -------
+    str
+        Path to the matching MGF file.
+
+    Raises
+    ------
+    FileNotFoundError
+        If no MGF in ``mgf_dir`` canonicalizes to ``species_name``.
+    """
+    for mgf_path in glob.glob(os.path.join(mgf_dir, "*.mgf")):
+        if extract_species_name(mgf_path) == species_name:
+            return mgf_path
+    raise FileNotFoundError(
+        f"MGF file not found for species '{species_name}' in {mgf_dir} (prediction file: {pred_path})"
+    )
+
+
+def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
     pred_dir: str,
     mgf_dir: str,
     output_csv: str,
     file_extension: str,
-    load_predictions_func: Callable[[str], Any],
+    load_predictions_func: Callable[[str], LoadedPredictions | None],
+    *,
+    accept_malformed_pyroglu: bool = False,
 ) -> None:
-    """Export tokenized predictions for all files in a folder.
+    """Export tokenized predictions with headline peptide correctness.
 
     Parameters
     ----------
@@ -383,9 +1207,15 @@ def export_prediction_folder(
     output_csv : str
         Path to output CSV file
     file_extension : str
-        File extension to look for
+        File extension to look for.
     load_predictions_func : callable
-        Function to load predictions (format-specific)
+        Function returning a :class:`LoadedPredictions` carrying any scan-index
+        or named-spectrum alignment key observed in that file. Exported
+        ``is_correct`` values use the same NOVOR mass-matching semantics as the
+        headline peptide metric.
+    accept_malformed_pyroglu : bool, default=False
+        Whether to retain the benchmark's explicitly supported malformed
+        pyroglutamate ground-truth notation.
     """
     pred_files = glob.glob(os.path.join(pred_dir, f"*{file_extension}"))
 
@@ -397,33 +1227,39 @@ def export_prediction_folder(
 
     for pred_path in pred_files:
         species_name = extract_species_name(pred_path)
-        mgf_path = os.path.join(mgf_dir, f"{species_name}.mgf")
-
-        if not os.path.exists(mgf_path):
-            logger.warning(f"Warning: Corresponding MGF file not found for {species_name}")
-            continue
+        mgf_path = _resolve_mgf_path(species_name, mgf_dir, pred_path)
 
         logger.info(f"Processing {species_name} for export...")
 
-        pred_data = load_predictions_func(pred_path)
-        if pred_data is None:
-            continue
+        loaded = load_predictions_func(pred_path)
+        if loaded is None:
+            raise ValueError(f"No predictions loaded from {pred_path}")
 
-        pred_sequences, pred_mods, pred_mod_sites, conf_tensor = pred_data
+        mgf_sequences, mgf_mods, mgf_mod_sites, _prec_mz_tensor, _prec_charge_tensor, gt_parse_failed = (
+            _load_ground_truth(mgf_path, accept_malformed_pyroglu=accept_malformed_pyroglu)
+        )
 
-        gt_data = _load_ground_truth(mgf_path)
-        if gt_data is None:
-            continue
+        loaded = _reconcile_prediction_length(loaded, len(mgf_sequences), pred_path, mgf_path)
 
-        mgf_sequences, mgf_mods, mgf_mod_sites, _prec_mz_tensor, _prec_charge_tensor = gt_data
-
-        if len(pred_sequences) != len(mgf_sequences):
-            logger.error(
-                f"Sequence count mismatch between predictions ({len(pred_sequences)}) and ground truth ({len(mgf_sequences)})"
+        keep = [i for i, failed in enumerate(gt_parse_failed) if not failed]
+        n_excluded = len(gt_parse_failed) - len(keep)
+        if n_excluded:
+            logger.warning(
+                f"Excluding {n_excluded} of {len(gt_parse_failed)} ground-truth sequences in {mgf_path} that "
+                f"failed modification parsing (shared per cell, dropped uniformly across models)."
             )
-            continue
+            loaded = replace(
+                loaded,
+                sequences=_select_indices(loaded.sequences, keep),
+                mods=_select_indices(loaded.mods, keep),
+                mod_sites=_select_indices(loaded.mod_sites, keep),
+                confidence=_select_tensor(loaded.confidence, keep),
+            )
+            mgf_sequences = _select_indices(mgf_sequences, keep)
+            mgf_mods = _select_indices(mgf_mods, keep)
+            mgf_mod_sites = _select_indices(mgf_mod_sites, keep)
 
-        pred_tokenized = tokenize_sequences(pred_sequences, pred_mods, pred_mod_sites)
+        pred_tokenized = tokenize_sequences(loaded.sequences, loaded.mods, loaded.mod_sites)
         mgf_tokenized = tokenize_sequences(mgf_sequences, mgf_mods, mgf_mod_sites)
 
         alphabet = Alphabet()
@@ -432,22 +1268,22 @@ def export_prediction_folder(
             mgf_list = mgf_tokenized[i].tolist()
 
             pred_processed = alphabet.remove_special_tokens(pred_tokenized[i])
-            pred_processed = alphabet._decode_to_mass_equivalent(pred_processed)
-            pred_decoded = [alphabet.idx_to_tok[int(idx.item())] for idx in pred_processed]
+            pred_masses = [alphabet.idx_to_mass[int(idx.item())] for idx in pred_processed]
 
             mgf_processed = alphabet.remove_special_tokens(mgf_tokenized[i])
-            mgf_processed = alphabet._decode_to_mass_equivalent(mgf_processed)
-            mgf_decoded = [alphabet.idx_to_tok[int(idx.item())] for idx in mgf_processed]
+            mgf_masses = [alphabet.idx_to_mass[int(idx.item())] for idx in mgf_processed]
 
-            row_data = {
+            row_data: dict[str, Any] = {
                 "species": species_name,
                 "pred_sequences": pred_list,
                 "mgf_sequences": mgf_list,
-                "is_correct": pred_decoded == mgf_decoded,
+                "is_correct": mass_peptide_match(mgf_masses, pred_masses),
+                # Same membership test as :func:`psm_rows`; see the note there.
+                "emitted": len(pred_masses) > 0,
             }
 
-            if conf_tensor is not None:
-                row_data["score"] = conf_tensor[i].item()
+            if loaded.confidence is not None:
+                row_data["score"] = loaded.confidence[i].item()
 
             all_export_data.append(row_data)
 
@@ -459,12 +1295,14 @@ def export_prediction_folder(
         logger.info("No predictions to export")
 
 
-def process_prediction_folder(
+def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
     pred_dir: str,
     mgf_dir: str,
     output_csv: str,
     file_extension: str,
-    load_predictions_func: Callable[[str], Any],
+    load_predictions_func: Callable[[str], LoadedPredictions | None],
+    *,
+    accept_malformed_pyroglu: bool = False,
 ) -> None:
     """Process all prediction files in a folder and create a CSV summary.
 
@@ -479,7 +1317,9 @@ def process_prediction_folder(
     file_extension : str
         File extension to look for
     load_predictions_func : callable
-        Function to load predictions (format-specific)
+        Function to load predictions (format-specific), returning a
+        :class:`LoadedPredictions` whose ``index_addressed`` flag reports how
+        the loader positioned the predictions it read.
     """
     pred_files = glob.glob(os.path.join(pred_dir, f"*{file_extension}"))
 
@@ -491,18 +1331,17 @@ def process_prediction_folder(
 
     for pred_path in pred_files:
         species_name = extract_species_name(pred_path)
-        mgf_path = os.path.join(mgf_dir, f"{species_name}.mgf")
-
-        if not os.path.exists(mgf_path):
-            logger.warning(f"Warning: Corresponding MGF file not found for {species_name}")
-            continue
+        mgf_path = _resolve_mgf_path(species_name, mgf_dir, pred_path)
 
         logger.info(f"Processing {species_name}...")
-        metrics = process_file_pair(pred_path, mgf_path, load_predictions_func)
-
-        if metrics:
-            metrics["species"] = species_name
-            results.append(metrics)
+        metrics = process_file_pair(
+            pred_path,
+            mgf_path,
+            load_predictions_func,
+            accept_malformed_pyroglu=accept_malformed_pyroglu,
+        )
+        metrics["species"] = species_name
+        results.append(metrics)
 
     if results:
         df = pd.DataFrame(results)

@@ -4,7 +4,12 @@ This script contains utility functions for parallel processing.
 """
 
 import contextlib
+import csv
 import datetime
+import hashlib
+import os
+import shutil
+import tempfile
 from collections.abc import Callable, Generator, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -205,11 +210,117 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
     return xt
 
 
+_PREDICTION_SHA256_COLUMN = "prediction_sha256"
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _temporary_path(directory: Path, filename: str) -> Path:
+    descriptor, raw_path = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=directory)
+    os.close(descriptor)
+    return Path(raw_path)
+
+
+def _backup_path(path: Path) -> Path | None:
+    if not path.exists():
+        return None
+    backup = _temporary_path(path.parent, path.name)
+    backup.unlink()
+    try:
+        os.link(path, backup)
+    except OSError:
+        shutil.copyfile(path, backup)
+    return backup
+
+
+def _prediction_row_count(path: Path) -> int | None:
+    try:
+        with path.open(newline="") as handle:
+            reader = csv.reader(handle, strict=True)
+            header = next(reader, None)
+            if not header or len(set(header)) != len(header):
+                return None
+            row_count = 0
+            for row in reader:
+                if len(row) != len(header):
+                    return None
+                row_count += 1
+    except (OSError, UnicodeError, csv.Error):
+        return None
+    return row_count
+
+
+def result_artifacts_complete(
+    path: Path,
+    name: str,
+    *,
+    expected_predictions: int | None = None,
+) -> bool:
+    """Check that a saved result is a complete, matching artifact pair.
+
+    Parameters
+    ----------
+    path : Path
+        Directory containing the per-result CSV files.
+    name : str
+        Result name used as the CSV filename prefix.
+    expected_predictions : int, optional
+        Required number of prediction rows. If omitted, cardinality is not
+        checked against an external source.
+
+    Returns
+    -------
+    bool
+        ``True`` only when both CSVs parse, the prediction row count matches
+        ``expected_predictions`` when supplied, and the metrics completion
+        marker contains the prediction file's SHA-256 digest.
+    """
+    prediction_path = path / f"{name}_predictions.csv"
+    metrics_path = path / f"{name}_metrics.csv"
+    if not prediction_path.is_file() or not metrics_path.is_file():
+        return False
+
+    row_count = _prediction_row_count(prediction_path)
+    if row_count is None or (expected_predictions is not None and row_count != expected_predictions):
+        return False
+
+    try:
+        metrics = pd.read_csv(metrics_path, index_col=0)
+        if "value" not in metrics or _PREDICTION_SHA256_COLUMN not in metrics:
+            return False
+        pd.to_numeric(metrics["value"], errors="raise")
+        digests = metrics[_PREDICTION_SHA256_COLUMN].dropna().astype(str).unique()
+        return len(digests) == 1 and digests[0] == _sha256_file(prediction_path)
+    except (OSError, UnicodeError, ValueError, pd.errors.ParserError):
+        return False
+
+
+def _metric_float(value: object) -> float:
+    """Coerce one metric value to a Python float.
+
+    Lightning hands metrics back as 0-d tensors, and writing one into the metrics CSV persists the
+    repr ``tensor(0.8535)`` instead of a number, which every downstream reader then has to undo.
+    Unwrapping is by duck typing rather than ``isinstance(value, torch.Tensor)`` so that this module
+    stays importable without torch: converters reach it through ``make_chunks`` and
+    ``distribute_function``, and paying for a torch import there is what moved the tensor helpers out
+    to :mod:`alphanovo.utils.data_tensors`. Numpy scalars expose ``.item()`` too, so they come along.
+    """
+    if hasattr(value, "item"):
+        return float(value.item())
+    return float(value)
+
+
 @dataclass
 class Results:
     """Results of a model evaluation."""
 
-    metrics: dict[str, float] | None
+    metrics: dict[str, object] | None
     predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
     timestamp: str = datetime.datetime.now(tz=datetime.UTC).strftime("%Y-%m-%d_%H-%M-%S")
     name: str | None = None
@@ -221,22 +332,130 @@ class Results:
         else:
             self.metrics_df = None
 
-    def format_metrics(self, metrics: dict[str, float]) -> pd.DataFrame:
-        """Flatten the metrics dictionary."""
-        flat_metrics = {}
+    def format_metrics(self, metrics: dict[str, object]) -> pd.DataFrame:
+        """Flatten the metrics dictionary into a DataFrame with Python float values.
+
+        Nested dicts are flattened to ``metric_subkey`` keys. Tensor values are
+        converted to Python floats via ``.item()`` so that CSV serialisation never
+        produces ``"tensor(0.5)"`` strings.
+
+        Parameters
+        ----------
+        metrics : dict[str, object]
+            Metric names to scalars, or to nested dicts of scalars. Values may be Python numbers or
+            0-d tensors; both are coerced with :func:`_metric_float`.
+
+        Returns
+        -------
+        pd.DataFrame
+            Single-column DataFrame indexed by metric name with ``float`` values.
+        """
+        flat_metrics: dict[str, float] = {}
         for metric_name, value in metrics.items():
             if isinstance(value, dict):
                 for k, v in value.items():
-                    flat_metrics[f"{metric_name}_{k}"] = v
+                    flat_metrics[f"{metric_name}_{k}"] = _metric_float(v)
             else:
-                flat_metrics[metric_name] = value
+                flat_metrics[metric_name] = _metric_float(value)
         return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])
 
+    def save_metrics(self, path: Path) -> None:
+        """Atomically bind metrics to an existing prediction artifact.
+
+        Parameters
+        ----------
+        path : Path
+            Directory containing ``{name}_predictions.csv`` and receiving
+            ``{name}_metrics.csv``.
+
+        Raises
+        ------
+        FileNotFoundError
+            If the prediction artifact does not exist.
+        ValueError
+            If the result has no name or metrics.
+        RuntimeError
+            If the prediction artifact changes while metrics are serialized.
+        """
+        if self.name is None:
+            raise ValueError("a result name is required to save metrics")
+        if self.metrics_df is None:
+            raise ValueError("metrics are required to save metrics")
+
+        prediction_path = path / f"{self.name}_predictions.csv"
+        metrics_path = path / f"{self.name}_metrics.csv"
+        if not prediction_path.is_file():
+            raise FileNotFoundError(f"prediction artifact is missing: {prediction_path}")
+
+        prediction_digest = _sha256_file(prediction_path)
+        metrics_tmp = _temporary_path(path, metrics_path.name)
+        try:
+            metrics_to_publish = self.metrics_df.assign(**{_PREDICTION_SHA256_COLUMN: prediction_digest})
+            metrics_to_publish.to_csv(metrics_tmp)
+            if _sha256_file(prediction_path) != prediction_digest:
+                raise RuntimeError(f"prediction artifact changed while producing metrics: {prediction_path}")
+            os.replace(metrics_tmp, metrics_path)
+        finally:
+            metrics_tmp.unlink(missing_ok=True)
+
     def save(self, path: Path) -> None:
+        """Atomically publish predictions and metrics as a matched pair.
+
+        Both CSVs are serialized to same-directory temporary files before any
+        published artifact is changed. Predictions are replaced first and the
+        metrics CSV, which records the prediction digest, is replaced last as
+        the completion marker. If an ordinary replacement failure occurs, any
+        previous artifacts are restored.
+
+        Parameters
+        ----------
+        path : Path
+            Directory in which to publish the result CSV files.
+        """
         path.mkdir(parents=True, exist_ok=True)
-        if self.metrics_df is not None:
-            self.metrics_df.to_csv(path / f"{self.name}_metrics.csv")
-        self.predictions.to_csv(path / f"{self.name}_predictions.csv", index=False)
+        prediction_path = path / f"{self.name}_predictions.csv"
+        metrics_path = path / f"{self.name}_metrics.csv"
+        prediction_tmp = _temporary_path(path, prediction_path.name)
+        metrics_tmp: Path | None = None
+        prediction_backup: Path | None = None
+        metrics_backup: Path | None = None
+        try:
+            self.predictions.to_csv(prediction_tmp, index=False)
+            if self.metrics_df is None:
+                metrics_path.unlink(missing_ok=True)
+                os.replace(prediction_tmp, prediction_path)
+                return
+
+            prediction_digest = _sha256_file(prediction_tmp)
+            metrics_tmp = _temporary_path(path, metrics_path.name)
+            metrics_to_publish = self.metrics_df.assign(**{_PREDICTION_SHA256_COLUMN: prediction_digest})
+            metrics_to_publish.to_csv(metrics_tmp)
+
+            prediction_backup = _backup_path(prediction_path)
+            metrics_backup = _backup_path(metrics_path)
+            try:
+                os.replace(prediction_tmp, prediction_path)
+                os.replace(metrics_tmp, metrics_path)
+            except BaseException:
+                if prediction_backup is None:
+                    prediction_path.unlink(missing_ok=True)
+                else:
+                    os.replace(prediction_backup, prediction_path)
+                    prediction_backup = None
+                if metrics_backup is None:
+                    metrics_path.unlink(missing_ok=True)
+                else:
+                    os.replace(metrics_backup, metrics_path)
+                    metrics_backup = None
+                raise
+        finally:
+            prediction_tmp.unlink(missing_ok=True)
+            if metrics_tmp is not None:
+                metrics_tmp.unlink(missing_ok=True)
+            if prediction_backup is not None:
+                prediction_backup.unlink(missing_ok=True)
+            if metrics_backup is not None:
+                metrics_backup.unlink(missing_ok=True)
 
     def log_results(self) -> None:
         logger.info(f"Results for {self.name}:")

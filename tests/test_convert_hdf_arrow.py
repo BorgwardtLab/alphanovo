@@ -21,7 +21,7 @@ from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf, hdf_to_arrow
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent / "scripts" / "preprocessing"
 
 
-def _write_stream(path: Path, data: dict[str, list]) -> None:
+def _write_stream(path: Path, data: dict[str, Any]) -> None:
     table = pa.Table.from_pydict(data)
     with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
         writer.write_table(table)
@@ -285,6 +285,79 @@ def test_arrow_to_hdf_produces_loadable_speclib(
                 sample_data["all_intensities"][i],
                 atol=1e-6,
             )
+
+
+def test_arrow_to_hdf_preserves_per_fragment_columns(tmp_path: Path) -> None:
+    split_dir = tmp_path / "fragment_columns"
+    split_dir.mkdir()
+    _write_stream(
+        split_dir / "data-00000-of-00001.arrow",
+        {
+            "sequence": ["PEPTIDE", "SECOND"],
+            "charge": [2, 3],
+            "precursor_mz": [500.25, 600.5],
+            "rt": [10.5, 20.0],
+            "mods": ["", ""],
+            "mod_sites": ["", ""],
+            "nAA": [7, 6],
+            "spec_idx": [0, 1],
+            "mzs": [[100.0, 200.0], [300.0]],
+            "intensities": [[1.0, 0.5], [0.25]],
+            "fragment_types": [[255, 98], [121]],
+            "fragment_charges": [[255, 2], [1]],
+            "fragment_numbers": [[255, 2], [3]],
+        },
+    )
+    hdf_path = tmp_path / "fragment_columns.hdf"
+
+    arrow_to_hdf(split_dir, hdf_path)
+
+    with h5py.File(hdf_path, "r") as handle:
+        precursor_group = handle["library"]["precursor_df"]
+        fragment_group = handle["library"]["fragment_df"]
+        assert "fragment_types" not in precursor_group
+        np.testing.assert_array_equal(fragment_group["fragment_types"][:], [255, 98, 121])
+        np.testing.assert_array_equal(fragment_group["fragment_charges"][:], [255, 2, 1])
+        np.testing.assert_array_equal(fragment_group["fragment_numbers"][:], [255, 2, 3])
+
+
+def test_arrow_to_hdf_rejects_fragment_value_type_drift_without_publishing(tmp_path: Path) -> None:
+    split_dir = tmp_path / "fragment_type_drift"
+    split_dir.mkdir()
+    common_data = {
+        "sequence": ["PEPTIDE"],
+        "charge": [2],
+        "precursor_mz": [500.25],
+        "rt": [10.5],
+        "mods": [""],
+        "mod_sites": [""],
+        "nAA": [7],
+        "spec_idx": [0],
+    }
+    first_shard = {
+        **common_data,
+        "mzs": pa.array([[100.0, 200.0]], type=pa.list_(pa.float32())),
+        "intensities": pa.array([[1.0, 0.5]], type=pa.list_(pa.float32())),
+    }
+    second_shard = {
+        **common_data,
+        "mzs": pa.array([[300.0, 400.0]], type=pa.list_(pa.float64())),
+        "intensities": pa.array([[0.25, 0.125]], type=pa.list_(pa.float32())),
+    }
+    first_path = split_dir / "data-00000-of-00002.arrow"
+    second_path = split_dir / "data-00001-of-00002.arrow"
+    _write_stream(first_path, first_shard)
+    _write_stream(second_path, second_shard)
+    hdf_path = tmp_path / "output" / "fragment_type_drift.hdf"
+
+    with pytest.raises(ValueError) as exc_info:
+        arrow_to_hdf(split_dir, hdf_path)
+
+    assert str(exc_info.value) == (
+        f"Arrow fragment type differs in {second_path} for column 'mzs': "
+        "list<item: double> != list<item: float> from first shard"
+    )
+    assert not hdf_path.exists()
 
 
 def test_isolation_window_columns_round_trip_hdf_arrow_hdf(

@@ -6,6 +6,7 @@ converts Arrow datasets back to HDF for tools that require SpeclibFlat.
 
 import argparse
 import json
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -229,6 +230,106 @@ def _drop_empty_non_isolation_columns(precursor_df: pd.DataFrame) -> pd.DataFram
     return precursor_df
 
 
+_FRAGMENT_COLUMN_RENAMES = {"mzs": "mz", "intensities": "intensity"}
+
+
+def _arrow_fragment_columns(schema: pa.Schema) -> tuple[str, ...]:
+    columns = tuple(
+        field.name
+        for field in schema
+        if pa.types.is_list(field.type) or pa.types.is_large_list(field.type) or pa.types.is_fixed_size_list(field.type)
+    )
+    missing = sorted(set(_FRAGMENT_COLUMN_RENAMES) - set(columns))
+    if missing:
+        raise ValueError(f"Arrow spectrum rows are missing fragment columns: {missing}")
+    output_names = tuple(_FRAGMENT_COLUMN_RENAMES.get(name, name) for name in columns)
+    if len(set(output_names)) != len(output_names):
+        raise ValueError(f"Arrow fragment column names collide after HDF conversion: {output_names}")
+    return columns
+
+
+@dataclass
+class _ArrowHdfAccumulator:
+    fragment_columns: tuple[str, ...]
+    fragment_types: dict[str, pa.DataType]
+    fragment_dtypes: dict[str, np.dtype] = field(init=False)
+    precursor_rows: list[dict[str, Any]] = field(default_factory=list)
+    flat_fragments: dict[str, list[np.ndarray]] = field(init=False)
+    fragment_count: int = 0
+
+    def __post_init__(self) -> None:
+        self.fragment_dtypes = {
+            name: np.dtype(self.fragment_types[name].value_type.to_pandas_dtype()) for name in self.fragment_columns
+        }
+        self.flat_fragments = {column: [] for column in self.fragment_columns}
+
+    @classmethod
+    def from_schema(cls, schema: pa.Schema) -> "_ArrowHdfAccumulator":
+        columns = _arrow_fragment_columns(schema)
+        fragment_types = {name: schema.field(name).type for name in columns}
+        return cls(columns, fragment_types)
+
+    def validate_schema(self, schema: pa.Schema, shard_path: Path) -> None:
+        columns = _arrow_fragment_columns(schema)
+        if columns != self.fragment_columns:
+            raise ValueError(f"Arrow fragment columns differ in {shard_path}: {columns} != {self.fragment_columns}")
+        for column in columns:
+            expected_type = self.fragment_types[column]
+            actual_type = schema.field(column).type
+            if not actual_type.equals(expected_type):
+                raise ValueError(
+                    f"Arrow fragment type differs in {shard_path} for column {column!r}: "
+                    f"{actual_type} != {expected_type} from first shard"
+                )
+
+    def append_batch(
+        self,
+        batch: pa.RecordBatch,
+        schema: pa.Schema,
+        precursor_columns: list[str],
+        shard_path: Path,
+    ) -> None:
+        precursor_arrays = {
+            column: batch.column(schema.get_field_index(column)).to_pylist() for column in precursor_columns
+        }
+        fragment_arrays = {column: batch.column(schema.get_field_index(column)) for column in self.fragment_columns}
+        for row_index in range(batch.num_rows):
+            row = {column: precursor_arrays[column][row_index] for column in precursor_columns}
+            fragments = {
+                column: np.asarray(
+                    fragment_arrays[column][row_index].as_py(),
+                    dtype=self.fragment_dtypes[column],
+                )
+                for column in self.fragment_columns
+            }
+            if any(values.ndim != 1 for values in fragments.values()):
+                raise ValueError(f"fragment arrays must be one-dimensional in {shard_path} row {row_index}")
+            peak_count = len(fragments["mzs"])
+            invalid_lengths = {column: len(values) for column, values in fragments.items() if len(values) != peak_count}
+            if invalid_lengths:
+                raise ValueError(
+                    f"fragment array lengths differ from mzs={peak_count} in "
+                    f"{shard_path} row {row_index}: {invalid_lengths}"
+                )
+
+            row["flat_frag_start_idx"] = self.fragment_count
+            self.fragment_count += peak_count
+            row["flat_frag_stop_idx"] = self.fragment_count
+            for column, values in fragments.items():
+                self.flat_fragments[column].append(values)
+            self.precursor_rows.append(row)
+
+    def fragment_frame(self) -> pd.DataFrame:
+        return pd.DataFrame(
+            {
+                _FRAGMENT_COLUMN_RENAMES.get(column, column): (
+                    np.concatenate(values) if values else np.empty(0, dtype=self.fragment_dtypes[column])
+                )
+                for column, values in self.flat_fragments.items()
+            }
+        )
+
+
 def arrow_to_hdf(
     arrow_dir: Path,
     hdf_path: Path,
@@ -252,73 +353,43 @@ def arrow_to_hdf(
     shards = sorted(arrow_dir.glob("data-*.arrow"))
     if not shards:
         raise FileNotFoundError(f"No Arrow shards found in {arrow_dir}")
-
     logger.info(f"Found {len(shards)} Arrow shards in {arrow_dir}")
 
-    precursor_rows: list[dict[str, Any]] = []
-    flat_mz: list[np.ndarray] = []
-    flat_intensity: list[np.ndarray] = []
-    frag_offset = 0
+    with shards[0].open("rb") as handle:
+        accumulator = _ArrowHdfAccumulator.from_schema(ipc.open_stream(handle).schema)
 
     for shard_path in tqdm(shards, desc="Reading shards"):
         with shard_path.open("rb") as handle:
             reader = ipc.open_stream(handle)
-            col_names = reader.schema.names
-            has_isolation_windows = validate_isolation_window_completeness(set(col_names), where=str(shard_path))
+            accumulator.validate_schema(reader.schema, shard_path)
+            column_names = reader.schema.names
+            has_isolation_windows = validate_isolation_window_completeness(
+                set(column_names),
+                where=str(shard_path),
+            )
+            precursor_columns = [
+                column
+                for column in column_names
+                if column not in accumulator.fragment_columns
+                and (has_isolation_windows or column not in ISOLATION_WINDOW_COLUMNS)
+            ]
             for batch in reader:
-                if not batch.num_rows:
-                    continue
+                if batch.num_rows:
+                    accumulator.append_batch(
+                        batch,
+                        reader.schema,
+                        precursor_columns,
+                        shard_path,
+                    )
 
-                mzs_col = batch.column(reader.schema.get_field_index("mzs"))
-                int_col = batch.column(reader.schema.get_field_index("intensities"))
-
-                precursor_col_names = [
-                    column
-                    for column in col_names
-                    if column not in ("mzs", "intensities")
-                    and (has_isolation_windows or column not in ISOLATION_WINDOW_COLUMNS)
-                ]
-                col_arrays = {
-                    c: batch.column(reader.schema.get_field_index(c)).to_pylist() for c in precursor_col_names
-                }
-
-                for i in range(batch.num_rows):
-                    row: dict[str, Any] = {c: col_arrays[c][i] for c in precursor_col_names}
-
-                    mzs = np.asarray(mzs_col[i].as_py(), dtype=np.float32)
-                    intensities = np.asarray(int_col[i].as_py(), dtype=np.float32)
-
-                    row["flat_frag_start_idx"] = frag_offset
-                    frag_offset += len(mzs)
-                    row["flat_frag_stop_idx"] = frag_offset
-
-                    flat_mz.append(mzs)
-                    flat_intensity.append(intensities)
-                    precursor_rows.append(row)
-
-    logger.info(f"Read {len(precursor_rows)} precursors, {frag_offset} fragments total")
-
-    precursor_df = pd.DataFrame(precursor_rows)
+    logger.info(f"Read {len(accumulator.precursor_rows)} precursors, {accumulator.fragment_count} fragments total")
+    precursor_df = pd.DataFrame(accumulator.precursor_rows)
     validate_isolation_window_metadata(precursor_df, where=str(arrow_dir))
     precursor_df = _drop_empty_non_isolation_columns(precursor_df)
 
-    if flat_mz:
-        concat_mz = np.concatenate(flat_mz)
-        concat_int = np.concatenate(flat_intensity)
-    else:
-        concat_mz = np.array([], dtype=np.float32)
-        concat_int = np.array([], dtype=np.float32)
-
-    fragment_df = pd.DataFrame(
-        {
-            "mz": concat_mz,
-            "intensity": concat_int,
-        }
-    )
-
     speclib = SpecLibFlat()
     speclib._precursor_df = precursor_df
-    speclib._fragment_df = fragment_df
+    speclib._fragment_df = accumulator.fragment_frame()
     speclib._protein_df = pd.DataFrame()
 
     hdf_path.parent.mkdir(parents=True, exist_ok=True)

@@ -60,6 +60,14 @@ def casanovo(  # noqa: PLR0913
         help="Destination CSV for tokenized predictions",
     ),
     log_level: str = typer.Option("INFO", "--log-level", help="Logging level", case_sensitive=False),
+    accept_malformed_pyroglu: bool = typer.Option(
+        False,  # noqa: FBT003
+        "--accept-malformed-pyroglu",
+        help=(
+            "Accept malformed N-terminal pyro-Glu ground-truth encodings (-145.085Q / -147.053E). "
+            "Enable only for cells whose HDF keeps these spectra so the competitor denominator matches AlphaNovo's."
+        ),
+    ),
 ) -> None:
     """Evaluate Casanovo predictions."""
     tokenized_path = _validate_tokenized_options(
@@ -75,6 +83,7 @@ def casanovo(  # noqa: PLR0913
         export_tokenized_with_metrics=export_tokenized_with_metrics,
         output_tokenized=tokenized_path,
         log_level=log_level,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     run_casanovo(config)
 
@@ -106,6 +115,14 @@ def instanovo(  # noqa: PLR0913
         help="Destination CSV for tokenized predictions",
     ),
     log_level: str = typer.Option("INFO", "--log-level", help="Logging level", case_sensitive=False),
+    accept_malformed_pyroglu: bool = typer.Option(
+        False,  # noqa: FBT003
+        "--accept-malformed-pyroglu",
+        help=(
+            "Accept malformed N-terminal pyro-Glu ground-truth encodings (-145.085Q / -147.053E). "
+            "Enable only for cells whose HDF keeps these spectra so the competitor denominator matches AlphaNovo's."
+        ),
+    ),
 ) -> None:
     """Evaluate InstaNovo predictions."""
     tokenized_path = _validate_tokenized_options(
@@ -121,6 +138,7 @@ def instanovo(  # noqa: PLR0913
         export_tokenized_with_metrics=export_tokenized_with_metrics,
         output_tokenized=tokenized_path,
         log_level=log_level,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     run_instanovo(config, instanovo_column=instanovo_column)
 
@@ -147,6 +165,14 @@ def piprimenovo(  # noqa: PLR0913
         help="Destination CSV for tokenized predictions",
     ),
     log_level: str = typer.Option("INFO", "--log-level", help="Logging level", case_sensitive=False),
+    accept_malformed_pyroglu: bool = typer.Option(
+        False,  # noqa: FBT003
+        "--accept-malformed-pyroglu",
+        help=(
+            "Accept malformed N-terminal pyro-Glu ground-truth encodings (-145.085Q / -147.053E). "
+            "Enable only for cells whose HDF keeps these spectra so the competitor denominator matches AlphaNovo's."
+        ),
+    ),
 ) -> None:
     """Evaluate PiPrimeNovo predictions."""
     tokenized_path = _validate_tokenized_options(
@@ -162,6 +188,7 @@ def piprimenovo(  # noqa: PLR0913
         export_tokenized_with_metrics=export_tokenized_with_metrics,
         output_tokenized=tokenized_path,
         log_level=log_level,
+        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     run_piprimenovo(config)
 

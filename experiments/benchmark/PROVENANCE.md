@@ -1,0 +1,632 @@
+# Benchmark run provenance
+
+Trace of how each model in `config/models.yaml` was actually run: env, checkpoint, command,
+driver scripts, settings, and the non-obvious fixes needed to make it work. Scripts and settings
+only — not the vendored tool source.
+
+Suite root (`$BENCH`): `/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/`
+Predictions `$BENCH/predictions/<Model>/<cell>/<species>.<ext>`, metrics `$BENCH/metrics/`, logs `$BENCH/logs/`.
+Cells: `five_deleaked`, `five_leaked`, and `nine_species`.
+
+`nine_species` is the re-released nine-species benchmark (Wen & Noble, *Scientific Data* 11:1207,
+2024, doi:10.1038/s41597-024-04068-4), which corrects the 2017 original by splitting at the species
+level with peptide-level overlaps removed. It is the only nine-species benchmark this suite reports,
+so no version suffix is carried; its artifacts were named `nine_v2_balanced` before 2026-08-07.
+
+Retired on 2026-08-07, artifacts kept under `$BENCH` for audit and read by nothing:
+
+- `nine_v1_leaked`, `nine_v1_deleaked` — the 2017 nine-species release. It places the same peptides
+  in train and test, and under the model-aware exclusion union *zero* of its 2,239,078 accepted
+  spectra survive in any species, so it cannot support a leakage-free claim.
+- `nine_v2_deleaked` — its mask subtracts only AlphaNovo's own training peptides (capped-20 MetaPTM
+  plus MassiveKB), leaving it de-leaked for this work and still leaked for every competitor trained
+  on another corpus.
+- `nine_v2_maximal_deleaked` — held off pending review: the model-aware union retains 5,908 of
+  769,849 spectra, as few as 93 in a species, so its per-species intervals are very wide.
+
+Generic path: `submit.py dispatch <Model>:<cell>` → `models/competitor_runner.py` →
+`pixi run --manifest-path envs/pixi.toml -e <env> bash -lc '<run_cmd>'` (`--as-is` only where
+`pixi_as_is: true`). See "Environment consolidation" below; before 2026-07-28 this was
+`pixi run --manifest-path envs/<env>/pixi.toml bash -lc '<run_cmd>'` with no `-e`.
+
+Every model-specific invocation is versioned in
+`experiments/benchmark/model_runners/<model>/run.sh`; `models.yaml` delegates to
+those scripts instead of embedding shell pipelines. Competitor scripts take
+explicit input and output arguments plus a checkpoint where the upstream tool
+selects one; RNoVA instead uses its environment-owned, hash-attested checkpoint
+pair. PiPrimeNovo and RefineNovo additionally
+run in task-local temporary working directories because their upstream code
+writes fixed output names in the current directory.
+
+## Status
+
+| Model | Tier | Env (py) | Ckpt | Ran | Caveat |
+|---|---|---|---|---|---|
+| AlphaNovo | 1 | none, uv core (3.13) | ✓ | 5/5 cells | aggregates regenerated Jul 10, 11 d after predictions |
+| Casanovo | 1 | casanovo (3.11) | ✓ | 5/5 | reruns fail on `FileExistsError`; `comp_*` logs are failed retries |
+| InstaNovo | 1 | instanovo (3.11) | ✓ | 5/5 | completed via 48 h per-species array, not the 6 h fanout |
+| InstaNovo+ | 1 | instanovo (3.11) | ✓ | 5/5 | Bacillus needed 256G/48 h reruns |
+| PiPrimeNovo | 2 | ctc (3.10) — **bypassed** | ✓ | 5/5 | ran from a prebuilt venv + sibling clone; **beam=5, not 40** |
+| AdaNovo | 2 | adanovo (3.10) | ✓ | 5/5 | memory escalated 64→128→192→256G |
+| PiHelixNovo | 2 | helixnovo (3.8.16) | ✓ | 5/5 | **converter drops first spectrum of every file**; not scored |
+| PiHelixNovo2 | 2 | adanovo `--as-is` (3.10) | ✓ | 3/5 | **`Bacillus-subtilis_0` has no CSV in both nine_v1 cells** |
+| RefineNovo | 2 | ctc (3.10) | ✓ | 5/5 | needed source patches or every prediction is empty |
+| ContraNovo | 3 | contranovo (3.9) | ✓ | 5/5 | upstream cannot write predictions unpatched |
+| ModaNovo | 3 | modanovo (3.10) | ✓ | 5/5 | `STATUS.md` says DROPPED (stale) |
+| RNoVA | 3 | rnova (3.11) | ✓ (not via `{ckpt}`) | 37 species | **`batch_size: 1` only in a partial 7-file rerun** |
+
+## Integrity notes
+
+Read these before trusting the table.
+
+1. **The scripts that actually ran are mostly not in git.** Most cells were launched by `$BENCH/*.sh`
+   wrappers (`submit_rerun_wave1.sh`, `submit_topup*.sh`, `submit_refinenovo.sh`,
+   `submit_rerun_contranovo24h.sh`, `inp_bacillus_resume.sh`, `inp_leaked_bac_48h.sh`,
+   `rnova_b1_oversub.sh`, …), which hardcode `REPO_ROOT=…/worktrees/feat/benchmark-suite`. The
+   in-repo `*.sbatch` drivers often carry *different* partitions/memory than what ran.
+   `rnova_b1_oversub.sh` runs a pipeline copy in a **session scratchpad** — not durable.
+2. **`STATUS.md` is gitignored and stale** (`.gitignore:440`) — untracked, no history. ModaNovo says
+   DROPPED but completed; RefineNovo quotes a `run_cmd` that no longer exists.
+3. **`per_species_competitor.sbatch` is InstaNovo-only** — `$BENCH/manifests/competitor_species.txt`
+   is 28 InstaNovo + 28 InstaNovo+ lines, nothing else, despite the generic name.
+4. **Two settings drifted from intent**: PiPrimeNovo ran `n_beams=5` (`setup.sh` seds the in-repo
+   clone to 40, but the sibling clone that ran still says 5); RNoVA's vendored
+   `train.yaml` reads `batch_size: 128` while only the partial `predictions_b1/` rerun used 1.
+5. **PiHelixNovo results are unusable as-is** — the converter drops one real spectrum per file
+   (below), and no `metrics/PiHelixNovo_*.csv` exists.
+
+## Environment consolidation (2026-07-28)
+
+The thirteen standalone pixi projects under `envs/<env>/pixi.toml` were merged into **one**
+workspace, `envs/pixi.toml`, with one `[feature.<env>]` / `[environments]` pair per tool. The
+single `envs/pixi.lock` it produces is **tracked in git** and is now the reproducibility artifact
+for every competitor stack — previously no env had ever tracked a lockfile, so the exact
+resolution behind the numbers in this file was not recorded anywhere.
+
+- **No pin changed.** Every `[dependencies]`, `[pypi-dependencies]` and task command was
+  transcribed verbatim; a mechanical diff of the old and new TOML confirmed zero differences.
+  Each environment has its own solve group, so the incompatible stacks (py 3.8.16 helixnovo /
+  3.9 contranovo / 3.10 adanovo·ctc·modanovo·mhcnuggets / 3.11 rest) still solve independently.
+  Resolved interpreters are unchanged: helixnovo 3.8.16, contranovo 3.9.23, adanovo 3.10.20,
+  modanovo 3.10.20, and the rest 3.11.15 — identical to the pre-merge per-env locks.
+- **Invocation changed.** `competitor_runner.build_run_command` now emits
+  `pixi run [--as-is] --manifest-path envs/pixi.toml --environment <ModelSpec.env> bash -lc …`.
+  `models.yaml`'s `env:` field is the environment name, no longer a directory name.
+  The `default` environment is deliberately empty, so omitting `-e` fails loudly.
+- **`$PIXI_PROJECT_ROOT` preserved.** Pixi would point it at `envs/`, but the `run_cmd`s and the
+  RNoVA drivers use it to mean the tool's own directory. Each feature re-exports it via
+  `[feature.<env>.activation.env]` as `"$PIXI_PROJECT_ROOT/<env>"`, so
+  `"$PIXI_PROJECT_ROOT/pi-PrimeNovo"`, `"$PIXI_PROJECT_ROOT/denovo/RefineNovo"`,
+  `"$PIXI_PROJECT_ROOT/run_isolated.sh"` and `"$PIXI_PROJECT_ROOT/../../{helixnovo,refinenovo}_to_csv.py"`
+  all resolve exactly as before. Task `cwd` is likewise pinned per feature so
+  `python adanovo_v1/adanovo.py` and `cd src && …` still work.
+- **One command line had to change.** PiHelixNovo2's `--runtime-python` pointed at
+  `$PIXI_PROJECT_ROOT/.pixi/envs/default/bin/python` — a *prefix* path, not a source path, and the
+  prefix moved to `envs/.pixi/envs/adanovo`. It is now `$CONDA_PREFIX/bin/python`, which names the
+  identical interpreter under the old layout too.
+- **Environment prefixes moved** from `envs/<env>/.pixi/envs/default` to
+  `envs/.pixi/envs/<env>`. The old per-directory `.pixi/` trees (~45 GB) are orphaned but were not
+  deleted; re-materialise an env with
+  `pixi install --manifest-path envs/pixi.toml -e <env>`.
+
+## Nine species v1 (original 2017 benchmark), registered 2026-08-25
+
+`nine_v1_leaked` is the **original** nine-species benchmark (Tran et al., PNAS 114:8247, 2017;
+MassIVE MSV000081382), which the registered `nine_species` cell corrects. It was already run for
+every model but was absent from `datasets.yaml`; it is registered because it is the version most
+competitor papers actually report on, and therefore the only cell carrying published per-model
+comparanda for AdaNovo and ContraNovo.
+
+- **Identity verified by modification profile, not filename.** It carries exactly three
+  modification types (Cys carbamidomethyl, Met oxidation, Asn/Gln deamidation) and **0.00%**
+  N-terminally modified ground truth. The revised benchmark adds four N-terminal types and is
+  3–11% N-terminally modified per species. Three PTMs and no N-terminal mods is the 2017
+  construction, as NovoBench also describes it.
+- **Spectra** 2,813,190 across nine species (Bacillus 1,344,611; yeast 571,655; Methanosarcina
+  263,591; Apis 197,102; Solanum 180,022; Vigna 107,429; Candidatus 80,615; H. sapiens 43,181;
+  Mus 23,984). 2,239,078 parser-accepted HDF rows.
+- **No de-leaking is possible.** Every one of those accepted rows occurs in the maximal
+  training-sequence union, so the model-aware de-leak leaves zero spectra per species; proof in
+  `$BENCH/manifests/audits/nine_v1_maximal_infeasible.{csv,metadata.json}`. Numbers on this cell
+  measure **benchmark reproduction against the literature, not held-out capability**, and must be
+  labelled that way wherever they appear.
+- **Titles are not unique, so only positional alignment is safe here.** The per-species MGFs
+  concatenate many raw runs and `scan=N` collides across them: yeast has 571,655 spectra sharing
+  60,233 distinct titles, Bacillus 1,344,611 sharing 53,445, Mus 23,984 sharing 17,007. Row-count
+  parity against the ground truth was therefore checked explicitly for every arm that aligns
+  positionally — ContraNovo, PiHelixNovo, PiHelixNovo2, RefineNovo, RNoVA, InstaNovo, InstaNovo+
+  and AdaNovo are all exactly `0` off, and Casanovo's shortfall is handled by its
+  `spectra_ref index=` scatter.
+- **ModaNovo is excluded from this cell and only this cell.** It is the one arm with no positional
+  key (bare-filename `spectra_ref`, output-counter `idx`), so the scorer aligns it by `opt_title`
+  — which here names ~10 spectra. Its mzTabs are also 1–2 rows short on exactly the two
+  worst-colliding species (Bacillus −2, yeast −1), the same collision surfacing as a dedup, so
+  flat row order is not a fallback. Scoring it by row order returns 0.2238 (Bacillus) and 0.3590
+  (yeast) against ~0.60 for its aligned neighbours. Including it would need a `_seqidx` MGF, as
+  `five_deleaked` already uses.
+
+## Nine species v2 deleaked derivative
+
+`nine_v2_deleaked` was produced without reinference. The retained spectrum mask was applied to the
+existing `nine_v2_balanced` HDF/MGF data and to each model's saved prediction files using a
+format-specific, validated source-row identifier.
+
+- **Exclusions.** The mask is the union of MetaPTM capped-20 training sequences and a deterministic
+  sequence union extracted from the canonical pool-resident MassiveKB training HDFs:
+  `/fs/pool/pool-mann-borgwardt/alphanovo/massive/training/` (26,892 HDFs; 29,138,745 precursor
+  rows). The extracted cache has 1,104,370 unique sequences and SHA-256
+  `455e2710eccbdc222e4b079ca5db12c3175f3297195d72ea686a13aba2016840`. The source-file inventory
+  SHA-256 is `574f37a460b069107dc19f4aa4d70d8210fc47a159f0424c9a7a679902080ea1`.
+- **Why not `massive/wout`.** `massive/wout/training_sequences_massive_wout.txt` is a later,
+  different rebuild: 30,504,897 precursor rows (+4.69%), 1,111,413 unique sequences, SHA-256
+  `2b41156a1faf48b38c00fd85dbba9c406e9485d8a2a42b132145a0ecd7b1ff57`. It changes the exclusion
+  set and was not used.
+- **MetaPTM source.** `/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/training_sequences_capped20.txt`,
+  SHA-256 `78e0d5e2c2806217d1081a99abee6762bdaa45bb3188482ec4e8f2537b5b65f0`.
+- **Counts.** 779,879 input spectra, 769,849 parser-accepted spectra, 583,172 retained spectra.
+  Retained counts are Apis 89,198; Bacillus 80,148; Candidatus 79,666; human 203;
+  Methanosarcina 98,294; mouse 3,640; yeast 102,875; Solanum 75,983; Vigna 53,165. Human and mouse
+  therefore have small post-deleak denominators and must not be presented without those counts.
+- **Artifacts.** Curated HDF/MGF files and their hashes are recorded in
+  `$BENCH/manifests/nine_v2_deleaked/metadata.json`; the row-level mask is
+  `$BENCH/manifests/nine_v2_deleaked/manifest.csv`; per-model row audits are under
+  `$BENCH/manifests/nine_v2_deleaked/audits/`.
+- **Prediction coverage.** ContraNovo's repeated raw scan titles were validated by exact full-file
+  rowwise alignment (779,879/779,879 rows). ModaNovo's mzTab `idx` is an **output-row counter**
+  (upstream writes it as `enumerate(self.psms, 0)`), not a source-row key: ModaNovo emits no row for
+  a spectrum that decodes to nothing, and depthcharge drops spectra outside charge 1..`max_charge`
+  before inference, so output row does not track source row. **Four ModaNovo exports are truncated,
+  not one** — a full survey of all 46 (2026-07-27) found `nine_v2_balanced/vigna_mungo`
+  27,196/102,255, `nine_v2_deleaked/vigna_mungo` 14,007/53,165,
+  `nine_v1_deleaked/saccharomyces_cerevisiae` 224,154/545,222 and
+  `nine_v1_leaked/saccharomyces_cerevisiae` 235,196/571,655; the other 26 non-empty exports match
+  their MGF exactly. The earlier "eight species are complete" claim was wrong: it rested on the
+  false `idx` assumption above and on a coverage check that counts files, not rows. Since ModaNovo's
+  mzTab carries no `spectra_ref` `index=`, its loader is flat row-order, so these shortfalls now
+  raise instead of being right-padded into forced misses. RNoVA had no balanced-source predictions
+  for Apis, Candidatus, Solanum, or Vigna. Casanovo's source files omit some scan rows; those
+  exports are genuinely index-addressed, so scoring pads those positions as empty predictions and
+  they count as misses.
+
+## Five species v0.8.3 canonical holdout
+
+The publication `five_deleaked` cell is the official v0.8.3 Arrow validation
+split, not the older v0.8 HDF/MGF pair. It contains 82,993 spectra:
+Chromera 11,920; Monodelphis 9,109; N. crassa 15,507; Oryzias 26,786; and
+Phaeodactylum 19,671. Exact charge, precursor-mass, peak-array fingerprints
+match 82,370 rows to the historical source MGF; the remaining 623 acquisitions
+exist only in v0.8.3. Every published HDF and MGF row is materialized from the
+authoritative Arrow record, so all models share one ordered denominator.
+
+- **Label integrity.** Residue-specific N-terminal modifications retain their
+  base residue mass. In particular, `Gln->pyro-Glu@Q^Any_N-term` and
+  `Glu->pyro-Glu@E^Any_N-term` encode Q/E minus 17.0265/18.0106 Da rather than
+  standalone negative-mass tokens. All 82,993 sequences are mass-scorable.
+- **Prediction alignment.** Exactly eight competitors — Casanovo, InstaNovo,
+  InstaNovo+, AdaNovo, PiHelixNovo, PiHelixNovo2, ContraNovo, and ModaNovo —
+  subset validated `five_leaked` outputs by exact source-row identity for the
+  82,370 matched acquisitions, then ran natively on the 623 Arrow-only rows.
+  `derive_five_v083_predictions.py`, `run_missing_five_v083.sbatch`, and
+  `merge_five_v083_predictions.py` all exclude PiPrimeNovo and RefineNovo.
+  Those two models own their canonical output through full-cell native runs
+  using the registry-backed `run_competitor_cell.sbatch` driver
+  (`MODEL=PiPrimeNovo CELL=five_deleaked sbatch experiments/benchmark/run_competitor_cell.sbatch`
+  or the same command with `MODEL=RefineNovo`), with the authors' recommended CTC beam width of 40
+  and RefineNovo precursor-mass control at 0.1 Da. AlphaNovo and RNoVA also run on the full corrected cell.
+- **AlphaNovo checkpoint.** The corrected-cell checkpoint comparison selected
+  `model-epoch07-step058144-peprecall0.5396.ckpt`. `models.yaml` applies it to
+  both five-species cells while retaining the historical 0.5156 checkpoint for
+  the already-published nine-species runs.
+- **RNoVA publication.** `run_rnova_five_v083_mig.sbatch` writes each array task only to the private
+  `$BENCH/predictions/RNoVA/five_v083_deleaked` staging cell; it never writes a partial
+  `five_deleaked` directory. After all five tasks succeed, the committed publication driver is
+  `uv run python -m experiments.benchmark.promote_rnova_five_v083`. It requires exactly the five
+  registered species, matches every CSV row count to its authoritative MGF, hashes all ten files,
+  writes `manifest.json` with final canonical paths, then installs the attested directory and
+  manifest together atomically at `$BENCH/predictions/RNoVA/five_deleaked`. Filesystems supporting
+  `RENAME_NOREPLACE` use it directly; GPFS rejects that flag, so the driver serializes publishers
+  with a persistent parent lock, rechecks that the destination is absent, and uses a same-filesystem rename.
+- **Artifacts.** Row identities, source/output hashes, missing-row manifests,
+  and the complete alphabet contract live under
+  `$BENCH/curated/five_v083_deleaked/`; model subset decisions are recorded in
+  `prediction_subset_audit.csv`.
+  Rebuild drivers: `build_five_v083_deleaked.py`,
+  `derive_five_v083_predictions.py`, `run_missing_five_v083.sbatch`,
+  `merge_five_v083_predictions.py`, `run_competitor_cell.sbatch`,
+  `run_rnova_five_v083_mig.sbatch`, and `promote_rnova_five_v083.py`.
+
+## Nine species v2 model-aware maximal de-leak
+
+`nine_v2_maximal_deleaked` uses the union of the canonical AlphaNovo capped-20
+and MassiveKB caches plus every enumerable competitor training corpus relevant
+to the selected model field: Casanovo multi-enzyme, InstaNovo
+CompOmics/PRIDE, phospho and ProteomeTools, ModaNovo development PSMs, and the
+conservative full nine-species-v1 corpus for AdaNovo/ContraNovo. Every source
+path, row count and SHA-256 is recorded in
+`$BENCH/exclusions/maximal/manifest.json`; the normalized union contains
+6,818,981 unique bare peptides.
+
+The former `five_maximal_deleaked` derivative was retired. It removed only 160
+of 97,927 rows from the superseded v0.8 cell while introducing a second
+five-species publication denominator. The canonical `five_deleaked` cell now
+uses the official v0.8.3 Arrow validation split instead.
+
+- **Nine species v2:** 779,879 source spectra; 769,849 parser-accepted; 5,908 retained.
+- **Nine species v1 is not evaluable under this contract:** all 2,239,078 accepted
+  HDF rows occur in the maximal union, leaving zero spectra in every species.
+  It is intentionally absent from `datasets.yaml`; the per-species proof is
+  `$BENCH/manifests/audits/nine_v1_maximal_infeasible.{csv,metadata.json}`.
+- **Artifacts:** row manifests, source/output hashes and per-model subsetting
+  audits live under `$BENCH/manifests/nine_v2_maximal_deleaked/`.
+- **Candidate supplementary panels:** `uv run python -m experiments.benchmark.nine_species_panels`
+  renders the current `nine_species` control beside `nine_v2_maximal_deleaked` to
+  `outputs/benchmark_report/figures/nine_species_leakage/`. The renderer is included in the
+  compositing bundle and copied by `--freeze`; generated panels and their result inputs remain
+  untracked, with the authoritative metrics, bootstrap results and PSM tables under `$BENCH`.
+
+---
+
+## AlphaNovo
+
+- **Env / source** every cell: `uv run --offline --frozen` in `/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/data_bootstrapping` at `4474bedfe24929fbbb795cca7a53e0db7c83b098` (tracked tree clean at launch). **Ckpt** every cell: `$BENCH/models/alphanovo_no_pxd006939_ptm_holdout/no_PXD006939_ptm_holdout.ckpt`, sha256 `e633a1f159915c471b9bb2f820138af96fee22a20a3f755da26f6c6e77e90bd9`, pulled from `dais:/dais/fs/scratch/phih/alphanovo/runs/mleb/`. It holds PXD006939 PTM data out at training time, so one decoder serves the species cells and the immunopeptidomics arm.
+- **Cmd** `model_runners/alphanovo/run.sh <hdf-dir> <output-dir> <cell> <ckpt> <n-beams> <n-return> <method> <batch-size> <multi-objective> <source-root|-> <source-revision|->`. A tracked source root runs that checkout's `scripts/inference.py` and frozen uv lock after verifying its exact Git revision and clean tracked state. Every cell uses `10 1 constrained 32`.
+- **Drivers** `model_runners/alphanovo/run.sh`, `models/alphanovo_runner.py`, `run_alphanovo_cell.sbatch`, `per_species_alphanovo.sbatch`, `smoke_alphanovo_five_deleaked.sbatch`
+- **Settings** Per-species: `p.hpcl91,p.hpcl94g`, gpu:h100:1, 160G, 48 h, `--array=0-18%4`, resumes by skipping a parseable, cardinality-matched publication. Inference: 50 ppm, isotope `[0,1]`, `min_peptide_len=6`, padded attention (`model.varlen=false`).
+- **Fixes**
+  - The checkpoint has a 135-token vocabulary and auxiliary fragment-annotation and composition heads. It must run in the training checkout that created it; reconstructing its tokenizer and architecture in the benchmark checkout is not equivalent. `models.yaml` therefore binds every cell to the exact `feat/data_bootstrapping` source root and revision with `multi_objective=true`; the persisted ordered alphabet is used only to score saved token IDs.
+  - There is a single confidence-gating policy now -- none -- so the published names are the plain `test/mass_precision_recall_batched_*`. The runner still emits the training checkout's own full metric set rather than the suite's restricted published set, so `score_alphanovo_subset` recomputes the published set from the saved best-beam predictions, which is what every competitor's metrics CSV also carries.
+  - `prediction_method` is validated against `(greedy, constrained)` and fails loudly — mismatched confidence definitions would silently poison the leaderboard.
+  - `_flatten_metrics` expands nested metric dicts so `_to_float` doesn't crash.
+- **Evidence** 19 species across 3 cells, array `5648803` (19/19 COMPLETED); rescored 82,993 / 355,245 / 769,849 spectra; PSM exports of the same counts; bootstrap caches `5651582`, groups `5652088`, pooled regime `5651846`/`5651847`. Superseded metaPTCM v0.8.3 arm archived at `$BENCH/predictions/AlphaNovo_mleb_05396_archived_20260810/`.
+
+## Casanovo
+
+- **Env** `casanovo`, py 3.11.15. **Ckpt** `$BENCH/models/casanovo/casanovo_orbitrap_v5-2-0.ckpt` (575 MB)
+- **Cmd** `model_runners/casanovo/run.sh {mgf} {out} {ckpt}` → `casanovo sequence -d "$(dirname {out})" -o "$(basename {out} .mztab)" --model {ckpt} {mgf}`
+- **Pins** `casanovo >=5.2.0,<5.3` (run_cmd is written against the 5.2.0 CLI). torch is unmanaged, from PyPI — it was **2.12.1+cu130** at run time; the consolidated `envs/pixi.lock` now records the resolution explicitly (2.13.0), which is the first time this float has been captured at all.
+- **Drivers** `model_runners/casanovo/run.sh`, `submit.py`, `models/competitor_runner.py`, `fanout_competitors.sbatch`, `run_casanovo_five_deleaked.sbatch`
+- **Settings** fanout: `p.hpcl8,p.hpcl93,p.hpcl91,p.hpcl94g`, gpu:1, 64G, 6 h, `--array=0-15%8`. `submit.py` defaults 24 h, gpu:h100:1, concurrency 4 ("CoC: >4 GPUs needs a Slack request"). `run_casanovo_five_deleaked.sbatch` loops over the v0.8 MGF directory but delegates each species to the canonical runner.
+- **Fixes**
+  - Split `{out}` into dirname + basename-minus-`.mztab`: 5.2.0 replaced `--output` with `--output_dir`/`--output_root` and stopped stripping the extension, so a full path to `-o` writes `name.mztab.mztab`.
+  - **Casanovo 5.2.0 refuses to overwrite**: rerunning into a populated directory otherwise dies with `FileExistsError` on `<species>.log`; the canonical runner removes the stale `.log` and `.mztab` before launch.
+  - README warns it must not reuse the ctcdecode envs — it is a standalone pip install.
+  - **Scoring: the mod-stripped `sequence` column (found and fixed 2026-08-25).** Casanovo >=5.2
+    made its mzTab spec-compliant: `sequence` is now the bare peptide backbone and the modified
+    peptidoform moved to `opt_global_cv_MS:1003169_proforma_peptidoform_sequence`.
+    `eval_casanovo_predictions._align_sequences` read `sequence`, so **every modification was
+    discarded before scoring** — measured on nine_species: 0 of 41,537 H. sapiens predictions
+    carried a mod in `sequence` against 20,846 in the ProForma column, and precision on modified
+    ground truth was 0.0103 vs 0.7414 on unmodified, with 37% of the cell's ground truth modified.
+    Cost: **+11.79 pp** mean peptide recall on nine_species when corrected (0.4784 → 0.5962;
+    per-species +8.9 to +18.0) and +11.76 pp on nine_v1_leaked (0.5157 → 0.6333). This is what put
+    Casanovo last on the leaderboard, below every other arm and inverted against all published
+    comparisons. Fixed by `peptide_column()`, which prefers the ProForma column when present and
+    populated and falls back to `sequence`; the downstream `ModificationParser` already handled
+    named ProForma tags. **Casanovo-only:** AdaNovo (11.7% of rows) and ModaNovo (24.3%) keep
+    their mass shifts in `sequence` and have no ProForma column, verified.
+  - **Decoding is the packaged greedy default, not the paper's.** The run log records
+    `config = default`, `n_beams = 1`; the paper uses beam search. Measured on 5,000 identical
+    H. sapiens spectra (job `5786810`): beam 5 gives 0.4698 recall / 0.9826 coverage against
+    greedy's 0.4612 / 0.9326, i.e. **+0.86 pp** — real, small, and the wrong side of the repo's
+    baseline-settings rule given AlphaNovo runs beam 10. Rerun at beam 5 submitted as job
+    `5786988` into `$BENCH/predictions_beam5/Casanovo/`.
+  - **Checkpoint vocabulary is narrower than the paper's model.** This ckpt emits only
+    Carbamidomethyl, Oxidation and Deamidated; the paper's Casanovo V2 has 28 tokens including
+    Acetyl, Carbamyl, NH3-loss and Carbamyl+NH3-loss. The revised benchmark is 3.4–10.8%
+    N-terminally modified per species, all structurally unreachable, which is the whole residual
+    gap: corrected recall on ground truth *without* N-terminal mods is 0.6677 (H. sapiens),
+    0.7081 (yeast) and 0.7406 (Solanum), at or above the paper's 0.65. The original benchmark
+    uses only the three modification types this ckpt has, which is why it **exceeds** its paper
+    there (0.6333 vs 0.54) and falls short on the revised cell (0.5962 vs 0.65).
+- **Evidence** by mtime: five_deleaked ← `casanovo_five_5138865`; five_leaked ← `fanout_5139303_3`; nine_v2_balanced ← `fanout_5139303_2`; both nine_v1 ← `wave_5148780_{10,11}` (Jun 30). The `comp_Casanovo_nine_v1_*` logs are **failed retries** (16–18 `FileExistsError` each), not the runs that produced the mztabs; fanout tasks 0/1 timed out at 6 h.
+
+## InstaNovo / InstaNovo+
+
+- **Env** `instanovo` (shared), py 3.11. **Ckpts** `$BENCH/models/instanovo/instanovo-v1.2.0.ckpt` (379 MB), `instanovoplus-v1.1.0.ckpt` (691 MB) — from release tags 1.2.0 and **1.1.3** respectively.
+- **Cmd** `model_runners/{instanovo,instanovo-plus}/run.sh {mgf} {out} {ckpt}`; base uses `--no-refinement`, while `+` supplies both checkpoints and `--with-refinement`; both set `use_knapsack=true`.
+- **Pins** `instanovo >=1.2,<1.3 [cu126]`; `torch >=2.5,<2.9` from `https://download.pytorch.org/whl/cu126`
+- **Drivers** `model_runners/{instanovo,instanovo-plus}/run.sh`, `models/competitor_runner.py`, `fanout_competitors.sbatch`, `run_competitor_cell.sbatch`, `per_species_competitor.sbatch`, `envs/instanovo/fetch.sh`
+- **Settings** fanout `--array=0-15%8` (base 4–7, `+` 8–11), 64G/6 h. Per-species `--array=0-55%6`, 80G/48 h — this manifest is **exclusively** InstaNovo (28) + InstaNovo+ (28). `--nice=10000`, `--qos=normal`.
+- **Fixes**
+  - torch needs an explicit per-package cu126 index: instanovo's `[cu126]` extra resolves torch via uv-only `[tool.uv.sources]` absent from the published wheel, so pixi can't see it.
+  - `prediction_column` is `predictions`, **not** `instanovo_predictions`/`diffusion_predictions` as `model_cmd.yaml`/README still claim — `diffusion_predictions` does not exist in real output (commit `0a2eab861`, "C2"). Env docs were never reconciled.
+  - `fetch.sh` symlinks both ckpts into `~/.cache/instanovo` so the model-id loader resolves locally and never hits the network. `--with-refinement` also loads the transformer, so v1.2.0 is required even for `+`.
+  - `pixi -e <env>` had to be dropped (`11dcee117`) — `unknown environment 'instanovo'`; the dir had only a default env. **Reinstated 2026-07-28**: the consolidated workspace defines a real `instanovo` environment, and `-e` is now required.
+  - Bacillus needed dedicated 256G reruns: 24 h for leaked+deleaked (`inp_bacillus_resume.sh`), then 48 h at `--nice=0` for nine_v1_leaked (`inp_leaked_bac_48h.sh`); both `--exclude=hpcl9101`, the MIG-sliced node.
+- **Evidence** completion came from per-species array **`5139923`** (48 h, resume-safe), not the 6 h fanout — `comp_InstaNovoplus_five_leaked_5139498` was killed mid-species at walltime. Prediction filenames are capitalized species stems; metrics keys are lowercase.
+
+## PiPrimeNovo
+
+- **Env** `ctc` declared, **bypassed in practice** for the prebuilt venv `/fs/pool/pool-mann-borgwardt/alphanovo/envs/piprimenovo_py310` (py 3.10.14; inherits torch 2.1.0+cu121 from base conda via `include-system-site-packages`). **Ckpt** `…/models/piprimenovo/model_massive.ckpt` (387 MB)
+- **Cmd** `model_runners/piprimenovo/run.sh {mgf} {out} {ckpt}` → task-local `python -m PrimeNovo.PrimeNovo --mode=denovo --peak_path={mgf} --model={ckpt}`, then publishes `denovo.tsv` to `{out}`.
+- **Drivers** `model_runners/piprimenovo/run.sh`, `run_piprimenovo_cell.sbatch` (the one that worked), `models/competitor_runner.py`, `envs/ctc/setup.sh`
+- **Settings** `p.hpcl93,p.hpcl91,p.hpcl94g`, gpu:1, 64G, 6 h. Hardcodes `VENV=…/envs/piprimenovo_py310`, `REPO=…/Documents/Git/pi-PrimeNovo` (**sibling clone**, not `envs/ctc/pi-PrimeNovo`), `PYTHONPATH=$REPO`. Not in the fanout PAIRS list.
+- **Fixes**
+  - The `ctc` pixi env was broken at runtime (`unknown environment 'ctc'` + libgcc-ng solve conflict); commit `f4db7cad` added the bypass runner. The name now exists as a real environment in the consolidated workspace, and the gcc-14 pin fixed the solve — but the bypass runner is still what produced the results below.
+  - Not pip-installable (no setup.py) → run from repo root via `python -m`.
+  - No `--output`: the tool always writes `./denovo.tsv` in cwd, so each species runs in a `mktemp -d` then `mv -f` — otherwise species overwrite each other.
+  - `cupy-cuda12x==13.6.0` — 14.x needs numpy≥2 and breaks upstream's `numpy==1.23.5`.
+  - `gcc_linux-64==14.*` — gcc 9.3.0's `libgcc-ng<=9.3.0` is mutually exclusive with conda-forge py3.10 (`libgcc>=14`); 14 is the lowest that still compiles the torch 2.1.0 ext.
+  - ctcdecode must build from the WayenVan fork `--no-build-isolation` (setup.py imports torch at top); `liblzma-devel` added because kenlm detects lzma via the *system* g++ but compiles with the *conda* gcc → `lzma.h: No such file`.
+- **Discrepancy (resolved 2026-08-25)** `setup.sh` seds the in-repo clone to `n_beams: 40`, but
+  the sibling clone that actually ran still has `n_beams: 5` — **every published prediction is
+  beam=5.** Confirmed by byte-comparison: `predictions_beam5/PiPrimeNovo` and
+  `predictions/PiPrimeNovo` are the same run (6 of 9 nine-species files identical, the other 3
+  differing only in float formatting of the `score` column, max |Δ| 3.9e-5; predictions identical,
+  both scoring 0.5990 on Apis). There is no beam-40 run on pool. PMC was correctly on
+  (`PMC_enable: True`, `mass_control_tol: 0.1`), which is what the paper's headline depends on.
+  `model_runners/piprimenovo/run.sh` now stages a private config and enforces
+  `PIPRIMENOVO_N_BEAMS` (default 40), failing loudly rather than inheriting the shipped 5, so the
+  declared width holds on the dispatcher path too. Beam width is not what costs this arm its
+  paper number: at beam 5 it already **exceeds** its published original-benchmark 0.64, scoring
+  0.6770.
+- **`n_beams` is INERT under PMC decoding — measured, so no rerun is warranted.** Ran the arm at
+  the README-recommended 40 on `nine_species` (job `5787034`, outputs in
+  `$BENCH/predictions_beam40/PiPrimeNovo/`) and compared it against the published beam-5 set on
+  the five species that completed before the job was cancelled:
+  peptide recall is **identical to six decimals on every one** (Apis 0.598954, Bacillus 0.704453,
+  Candidatus 0.546489, H. sapiens 0.677612, Mus 0.547802; mean 0.6151 either way, Δ = 0.00 pp).
+  Only **0-3 predictions differ out of 25,522-102,285 rows** (Mus: zero), with score deltas
+  ≤ 9.8e-4 — float nondeterminism at the PMC tie-breaking boundary, not a beam effect.
+  The cause is in the source: `denovo/model.py:327` gates the beam-search branch on
+  `PMC_enable == False`, and `n_beams` only sizes the `CTCBeamDecoder` built for that branch
+  (`model_runner.py:352`, `model.py:166`). With `PMC_enable: True` — the paper's headline
+  configuration, and ours — the decode is the mass-controlled dynamic program and the beam width
+  is dead config. **So the beam-5-vs-40 discrepancy never affected a single published number**,
+  and job `5787034` was cancelled after 6 of 18 tasks rather than burn GPU for a null result.
+  The runner hardening above is still worth keeping: it makes the declared value real for anyone
+  who sets `PMC_enable: False`, where the width does bite.
+
+## AdaNovo
+
+- **Env** `adanovo`, py 3.10 (torch 2.1.2+cu121). Also reused as-is by PiHelixNovo2. **Ckpt** `$BENCH/models/adanovo/ckpt_1.ckpt` (265 MB, release tag `add_a_ckpt`)
+- **Cmd** `model_runners/adanovo/run.sh {mgf} {out} {ckpt}` → `adanovo.py --mode=denovo --model={ckpt} --peak_path={mgf} --config=config.yaml --output={out}`
+- **Drivers** `model_runners/adanovo/run.sh`; `$BENCH/submit_{rerun_wave1,rerun_adanovo,rerun_poll3,rerun_poll4,topup,topup_full,topup_persp}.sh` → `submit.py dispatch` → `competitor_runner.py`; `envs/adanovo/setup.sh`
+- **Settings** partitions vary per wrapper (`p.hpcl91` alone → all four); `submit_rerun_wave1.sh`/`submit_topup.sh` are h100-pinned, the rest generic gpu:1. Memory escalated **64G → 128G → 192G → 256G**, time 8 h → 24 h. Arrays `0-31%4`, `0-35%4` (27 of 36 rows AdaNovo), `%8` elsewhere. Decoding: `predict_batch_size=1024`, `n_beams=5` (upstream defaults).
+- **Fixes**
+  - `setuptools <81` — PL 1.9.5/lightning_fabric call `pkg_resources.declare_namespace` at import; setuptools ≥82 removed `pkg_resources`. This flipped STATUS FAILED→BUILT (working-tree edit, uncommitted).
+  - Script, not a package: `setup.sh` clones `Westlake-OmicsAI/adanovo_v1`; `run_cmd` must `cd` in, so `{ckpt}/{mgf}/{out}` must be **absolute**.
+  - `--output` strips a trailing `.mztab`, so the runner passes `<species>.mztab` and gets `<species>.mztab`.
+  - Upstream has **no license** → internal use only.
+
+## PiHelixNovo
+
+- **Env** `helixnovo`, py 3.8.16 (torch 1.13.1+cu117, PL 1.9.3). **Ckpt** `$BENCH/models/helixnovo/Model-weights/Model-weights/pi-HelixNovo/MSV000081142-epoch-5-step-800000.ckpt` (190 MB) — doubled dir is how the Zenodo 10405582 zip nests.
+- **Cmd** `model_runners/pihelixnovo/run.sh {mgf} {out} {ckpt}` clears every native output shard, runs `main.py` from the source root, then converts the native TSV to `{out}`.
+- **Drivers** `model_runners/pihelixnovo/run.sh`; `$BENCH/submit.sh` (array `0-4%5`, one cell each) and `$BENCH/submit_rerun_wave1.sh` (tasks 27–31) → `submit.py dispatch PiHelixNovo:<cell>`
+- **Settings** `p.hpcl93`, **`gpu:l40s:1`** — NOT Hopper, see the hardware note below. 16 cpus, 64G, 24 h. Upstream `config.yaml` unmodified: greedy, `n_beams=2`, `predict_batch_size=1024`, `n_peaks=150`, 50 ppm.
+- **Fixes**
+  - From-source: `main.py` imports vendored `denovo/`+`depthcharge/`, so `run_cmd` must `cd` into the tree. `envs/helixnovo/pi-HelixNovo` is a **copy, not a clone** (no `.git`, created ~Jul 16, byte-identical to the bench clone); it did not exist at run time — runs used `$BENCH/models/helixnovo`'s clone.
+  - `main.py` splitexts `--output` and writes tab-separated `<stem>_denovo.txt`, never `{out}` — hence the trailing pandas step.
+  - `pixi.toml`'s header comment claimed the runner uses `pixi run -e helixnovo`; at run time `competitor_runner` passed no `-e`, and logs prove `.pixi/envs/default` was used. Since 2026-07-28 the runner does pass `-e helixnovo`, against the consolidated workspace — same pins, prefix moved to `envs/.pixi/envs/helixnovo`.
+- **Hardware (was silently wrong until 2026-07-27)** torch 1.13.1+cu117's gencode list stops at sm_86 and ships no PTX, so on an sm_90 H100 there is neither a cubin nor anything to JIT. Every run logged `CUDA capability sm_90 is not compatible with the current PyTorch installation`, including the historical `wave_*` jobs. It does not fail cleanly: the CUB prefix-scan behind `nonzero()` returns garbage, so `greedy_decode` either hands `pad_sequence` an empty list or requests ~2^30 rows of `memories` (the observed 616448 GiB allocation is exactly `1073741824 x 301 x 512 x 4` bytes). **Completing is therefore not evidence of correctness**, so all six cells were regenerated on L40S (sm_89, runs the sm_86 cubins with no warning). Prior predictions are archived under `predictions/PiHelixNovo/.<cell>.pre_l40s_20260727/`.
+- **Bug (fixed 2026-07-27)** `main.py` **appends** to `<stem>_denovo.txt`, so a stale native file from an interrupted run is concatenated with the fresh pass and `helixnovo_to_csv.py` copies both. 10 of 46 exports were affected at 1.05x-1.98x the spectrum count; `five_deleaked/oryzias_latipes` held 64,037 rows over 32,293 distinct titles, and 32,293 + 31,744 = 64,037 exactly. `run_cmd` now removes `{out}` and the native file first, as Casanovo and RefineNovo already did.
+- **Bug (fixed)** the headerless `<stem>_denovo.txt` was read without `header=None`, consuming the first spectrum as a column header. `helixnovo_to_csv.py` now passes `header=None` and documents why the file has no header row.
+
+## PiHelixNovo2
+
+- **Env** `helixnovo` with `pixi_as_is: true` (py 3.8.16, torch 1.13.1+cu117). `envs/helixnovo2/` records the separate V2 source/checkpoint provenance; it does not define another pixi environment.
+- **Ckpt** `/fs/pool/pool-hartout/benchmark/helixnovo2/runtime/pi-helixnovo2_massivekb.sanitized.ckpt` (493 MB, `r--r--r--` inside a read-only runtime tree). Source pinned to commit `d72474ea`, Zenodo 16735542.
+- **Cmd** `model_runners/pihelixnovo2/run.sh {mgf} {out} {ckpt}` → `run_helixnovo2` with the pinned source/config, task-local temporary directory, active pixi interpreter, and both sandbox bypasses.
+  - `--runtime-python "$CONDA_PREFIX/bin/python"` names the active `helixnovo` interpreter directly. Older adanovo/default-environment outputs are quarantined; the accepted rerun uses this audited runtime.
+- **Drivers** `model_runners/pihelixnovo2/run.sh`, `submit_helixnovo2.py`, `run_helixnovo2.py`, `helixnovo2_audit.py`, `helixnovo2_to_csv.py`, `helixnovo2_osv.py`
+- **Settings** suite: `p.hpcl94g`, 1 node/4 tasks/gpu:h100:4, 256G, 36 h, `xargs -P4` + `srun --exclusive --exact --gres=gpu:h100:1`. Score: `p.hpcl94c`, `--array=0-4%3`, 192G. Guard: aborts exit 75 unless ≥4 free full H100s. All jobs `--nice=10000`, `--export=NONE`, `umask 077`. Inference greedy, `predict_batch_size=1024`, seed 454; runner asserts CSV rows == `BEGIN IONS` count.
+- **Fixes**
+  - `--no-filesystem-sandbox --no-network-sandbox`: bwrap re-exec died `Creating new namespace failed … ENOSPC` (job 5299126) and the isolated launch broke CUDA init `Error 304 cudaGetDeviceCount` (5299131).
+  - `env -u LD_LIBRARY_PATH`: host value leaks into the pixi torch runtime (it is on `offline_exec`'s allowlist). *Pin is real and test-asserted; the failure it fixed is not recorded anywhere — reason plausible but unverified.*
+  - `SLURM_TMPDIR` is unset on this cluster and `set -u` made it fatal (5299119) → `_common_setup` derives its own `JOB_TMP`.
+  - `--export=NONE` means PATH must be re-exported, plus `export SLURM_EXPORT_ENV=ALL` (**only** in `build_suite_sbatch`) so PATH reaches the `srun` steps — 5299150 died `execve(): uv: No such file or directory`.
+  - `DDPStrategy(...)` stripped from the **inference-path** Trainer only (`model_runner.py:156`); the `train()` Trainer at :320 still has it. DDP otherwise leaves unmerged per-rank `_denovo.txt`.
+  - Ckpt pre-sanitized: audit requires empty torch unsafe-globals, loads `weights_only=True`, rewrites a tensor-only `state_dict`; `provenance.json` records src/dst sha256.
+  - `config.yaml n_workers 2 → 0`, enforced by `run_helixnovo2._validate_config`; decoding must be `greedy`.
+- **Incomplete** five_deleaked 5/5, five_leaked 5/5, nine_v2_balanced 9/9 — but **nine_v1_deleaked and nine_v1_leaked are 8 CSV / 9 `_denovo.txt` / 9 `.log`**: `Bacillus-subtilis_0` produced native output but the conversion/row-count step never completed. Suite/sp job scripts are not in the repo; only logs survive (`pihelixnovo2_sp_5310471`, tasks 0–36).
+
+## RefineNovo
+
+- **Env** `ctc` (shared with PiPrimeNovo), py 3.10. **Ckpt** `envs/ctc/checkpoints/refineNovo_massivekb.ckpt` (388 MB, bare name in models.yaml, resolved via `cd`)
+- **Cmd** `model_runners/refinenovo/run.sh {mgf} {out} {ckpt}` runs `RefineNovo.RefineNovo` from a task-local temporary directory and post-processes its private `denovo_LAUD.txt`.
+- **Drivers** `model_runners/refinenovo/run.sh`, `reinference.sbatch`, `$BENCH/submit_refinenovo.sh`, `refinenovo_to_csv.py`, `envs/ctc/setup.sh`, `envs/ctc/_refine_debug/run_small.sbatch`
+- **Settings** `p.hpcl91,p.hpcl94g`, gpu:h100:1, 16 cpus, 128G, 8 h. `n_beams: 40` (sed'd by setup.sh; shipped default 5), `PMC_enable: True`, `mass_control_tol: 0.1 Da`. `CUDA_HOME=/fs/pool/pool-hartout/.software/cuda/128/toolkit`. cuda **12.8** not 12.1 — nvcc 12.1 rejects gcc>12 and `torch_imputer` JIT-compiles with the env's gcc 14.
+- **Fixes** (without these every prediction is empty or the run won't import)
+  - `model.py`: guard `cal_mass, seq= mass_cal(true_peps[i])` (keep the exact spacing — `setup.sh` keys on the string). In `--mode=denovo`, `true_peps[i]` is the spectrum **title**, not a peptide; `mass_cal` raises `KeyError` inside a `threading.Thread` that swallows it → `top_tokens` stays `[]` → **every prediction empty**. Using the GT mass here would also be leakage.
+  - `model.py:25`: repoint `from depthcharge.components` → `from ..components` — stock `depthcharge-ms==0.1.0`'s `PeptideDecoder` lacks `max_pep_len`, so `load_from_checkpoint` dies with `TypeError`; the vendored components are the architecture the ckpt was trained with.
+  - Regenerate 4 modules upstream imports but never committed (404 on main): `denovo/{ctc_customized_mass_control,ctc_mass_control,customized_ctc}.py`, `data/ms_io.py` — all dead in inference → no-op stubs that raise if called.
+  - `pip install captum==0.7.0 lion-pytorch==0.1.2` — imported at `model.py` top, absent from requirements.
+  - `mass_con.knapDecode` requires a mass tolerance (Da) as its third argument and RefineNovo
+    omitted it, so every spectrum raised `TypeError` inside the swallowing thread and inference
+    silently fell back to raw CTC with **no mass control**. Now passed explicitly as `0.1` at
+    `denovo/model.py:358` and `:404`, matching PiPrimeNovo's default (same knapDecode kernel).
+    **Verified 2026-08-25 that every current prediction was produced *after* this fix, so no arm
+    ran without mass control:** the patched `model.py` is dated 2026-07-30 06:00, while the
+    newest prediction per cell is five_deleaked 2026-08-06, five_leaked 2026-08-06,
+    nine_species 2026-07-30 10:09, nine_v1_leaked 2026-07-31, ptm_holdout 2026-08-23. Any note
+    claiming this arm ran under-tuned without mass control is stale.
+  - `pip install -e denovo/RefineNovo/imputer-pytorch` — JIT-compiles a CUDA ext **at import**, so it only imports on a GPU node.
+  - Task-local work directory + post-process: `predict_step` **appends** to `./denovo_LAUD.txt`, the CSV writer is commented out, and `--output` only sets the `.log` path. A shared source cwd races under array fan-out; the runner now uses a unique `mktemp` cwd per task and converts that private append-file.
+
+## ContraNovo
+
+- **Env** `contranovo`, py 3.9.23. **Ckpt** `ContraNovo.ckpt` (relative; `src/ContraNovo.ckpt` → `$BENCH/models/contranovo/ContraNovo.ckpt`, 275 MB)
+- **Cmd** `model_runners/contranovo/run.sh {mgf} {out} {ckpt}` → `python -m ContraNovo.ContraNovo --mode=denovo --model={ckpt} --peak_path={mgf} --output={out}`
+- **Drivers** `model_runners/contranovo/run.sh`; `$BENCH/submit_rerun_contranovo24h.sh` (array `0-2%8`, 24 h, dispatches the three nine_v1/v2 cells) + two further dedicated `$BENCH` sbatch drivers; `run_competitor_cell.sbatch`, `envs/contranovo/setup.sh`
+- **Settings** generic: `p.hpcl8,p.hpcl93,p.hpcl91,p.hpcl94g`, gpu:1, 64G, 6 h. Not in the fanout PAIRS list and absent from `$BENCH/manifests/competitor_species.txt`.
+- **Fixes**
+  - `setup.sh` injects `contranovo_csv_writer.py` and patches `ContraNovo.py`: the upstream denovo path hardcodes `writer = None` then calls `writer.save()` and **ships no writer module** — denovo cannot emit predictions unmodified. Patch made idempotent (detects the injected import) because the build harness skips the clone when `src/` exists.
+  - `setuptools==68.0.0` on the conda side — conda-forge py3.9 ships without `pkg_resources`, which `lightning-utilities==0.9.0` imports at load.
+  - `torch==2.1.0` added explicitly — upstream `environment.yml` omits torch entirely; version inferred from its triton/nvidia-cu12/nccl pins.
+  - Ckpt download: `uvx gdown --fuzzy` resolved to gdown 6.x which removed `--fuzzy`; gdown 4.7.1 can't handle Drive's virus-scan redirect → `uvx --from gdown==6.1.0 gdown` without `--fuzzy` (build-time tool, not an env pin).
+  - `--output` is a **base** name (ContraNovo appends `.csv`), so `<species>.csv` yields `<species>.csv`.
+
+## ModaNovo
+
+- **Env** `modanovo`, py 3.10 (Casanovo v4.0.0-based). **Ckpt** `$BENCH/models/modanovo/modanovo_model.ckpt` (569 MB)
+- **Cmd** `model_runners/modanovo/run.sh {mgf} {out} {ckpt}` → `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 modanovo sequence -o {out} --model {ckpt} {mgf}`
+- **Pins** `modanovo @ git c26008e5` (**release tag v1.0.0**), `depthcharge-ms @ git bd2861ff`
+  (neither has a PyPI release), `pyteomics >=4.6,<5`. Nothing here is patched: no `setup.sh`, no
+  local diff, and the installed `modanovo/denovo/model.py` is byte-identical to upstream at the
+  pinned commit.
+  **Repinned 2026-07-27 from `main` HEAD (`7e02cecc`) to `v1.0.0`,** the release the paper cites.
+  Exactly one upstream commit separates them — `7e02cecc` "treat discarded beams as finished" (Sam
+  Khan, 2025-12-04), a two-line change moving `finished_beams |= discarded_beams` above the
+  `_cache_finished_beams` call so discarded beams are cached as predictions. Under it, beams
+  rejected for a padding token, for invalid N-terminal modification placement, or for
+  `min_peptide_len < 6` were emitted, defeating `min_peptide_len: 6`. Upstream's own comment
+  immediately above that line still reads "but not the discarded beams", so code and comment
+  contradict each other — unreleased work in progress, not a considered release change. `v1.0.0`
+  restores `finished_beams & ~discarded_beams`, matching Casanovo v4.0.0 and the published model.
+  **Correction 2026-08-25: this is no longer true and the arm has been fully re-inferred at
+  `v1.0.0`.** Audited by byte-comparison of every cell against its archived
+  `*.postrelease_7e02cec_20260730` copy: `five_deleaked` 5/5 differ, `five_leaked` 5/5 differ,
+  and `nine_species`, `nine_v1_deleaked`, `nine_v1_leaked`, `nine_v2_deleaked` all differ;
+  `ptm_holdout` has no archive and postdates the repin. No cell still carries `7e02cecc` output,
+  so ModaNovo numbers are comparable to the paper's model and need no further re-inference.
+- **Drivers** `fanout_competitors.sbatch`, `run_competitor_cell.sbatch`, `competitor_runner.py`, `build_envs.sbatch`
+- **Settings** `p.hpcl8,p.hpcl93,p.hpcl91,p.hpcl94g`, gpu:1, 10 cpus, 64G, 6 h, fanout `--array=0-15%8`. No flash-attn needed (Turing RTX 5000 works).
+- **Decoding** no `-c/--config` is passed, but upstream `Config.__init__` loads the packaged
+  `modanovo/config.yaml` unconditionally, so the run uses the authors' defaults verbatim — provably
+  identical to the README Quickstart's explicit `-c modanovo/config.yaml`. Recorded here because the
+  command line does not show them: `n_beams: 1` (**greedy**), `top_match: 1`, `precursor_mass_tol: 50`
+  ppm, `isotope_error_range: [0, 1]`, `min_peptide_len: 6`, `max_length: 100`, `max_charge: 10`,
+  `predict_batch_size: 2048`; spectrum preprocessing `n_peaks: 150`, `min_mz: 50.0`, `max_mz: 2500.0`,
+  `min_intensity: 0.01`, `remove_precursor_tol: 2.0` Da. Neither the paper nor the README recommends a
+  beam width, and `n_beams: 1` is also Casanovo v4.0.0's default, so greedy **is** the authors'
+  setting — raising it would over-tune ModaNovo relative to its own recommendation. AlphaNovo runs
+  beam 10 against ModaNovo's greedy 1; the gap must be read with that in view.
+- **Score convention** peptide score is `mean(softmax aa probabilities)` minus 1 when the peptide
+  falls outside `precursor_mass_tol`, so the range is `[-1, 1]` and **the sign is a boolean
+  precursor-mass-fit flag**. Measured on `five_deleaked`, 73.8% of ModaNovo's scored PSMs are
+  penalized and their precision is exactly 0.0000. Only the peptide score carries the penalty; the
+  per-residue `opt_ms_run[1]_aa_scores` are computed before the subtraction and stay in `[0, 1]`.
+  Any renormalization of the peptide score must preserve the zero crossing, or the `confidence >= 0`
+  admission gate becomes a no-op.
+- **Fixes**
+  - `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` — torch ≥2.6 defaults `weights_only=True` and rejects the numpy-scalar objects in the ckpt.
+  - `pyteomics <5` — 5.0's `proforma.parse` returns `[]` not `None` for unmodified termini → phantom `[+0.000]-` tokens → `KeyError: '-[+0.000]'` on **every** prediction.
+  - `pixi run -e modanovo` used to fail with `unknown environment`, so the runner scoped the env with `--manifest-path envs/modanovo/pixi.toml` alone. **Inverted 2026-07-28**: `-e modanovo` against `envs/pixi.toml` is now required, because the consolidated workspace's `default` environment is empty.
+  - `STATUS.md` still says DROPPED — stale; `HOWTO_RUN.md` records both blockers resolved and all cells complete.
+- **Note** logs `comp_ModaNovo_five_{5139033,5139039}` reference a `five` cell with no prediction dir — superseded by the five_leaked/five_deleaked split. Only 5 prediction cells exist.
+- **Output notation** ModaNovo emits **ProForma bracket** residues (`C[+57.021]`, `S[+79.966]`,
+  `[+42.011]-`), unlike Casanovo v4.0.0's bare numeric (`C+57.021`), and its mzTab PSH carries 23
+  columns to Casanovo's 20. Its `spectra_ref` is the bare peak filename, **not** Casanovo's
+  `ms_run[N]:index=N` (upstream commented that form out), so the mzTab loader falls back to flat
+  row order for ModaNovo. `C[+57.021]` is the only cysteine token in its vocabulary — there is no
+  bare `C` — so every cysteine-containing peptide carries a bracket.
+
+## RNoVA
+
+- **Env** `rnova`, py 3.11. **Ckpt** environment-owned (`models.yaml` records `null`): weights come from Zenodo 18352464 (`RNovA_Checkpoint.zip`, ~498 MB, CC-BY-4.0), symlinked into `envs/rnova/RNovA`; the canonical runner validates that pinned runtime manifest before inference.
+- **Cmd** `model_runners/rnova/run.sh {mgf} {out}` → `run_isolated.sh {mgf} {out}` → `RNovA.sh <in_dir> useunimod=false k=10` (suite) / `k=0` (HLA)
+- **Drivers** `model_runners/rnova/run.sh`, `envs/rnova/run_isolated.sh`, `competitor_runner.py`, `envs/rnova/hla/{rnova_hla.sbatch,run_one_hla.sh}`, `$BENCH/rnova_b1_oversub.sh`
+- **Settings** per-species: gpu:1, 80G, 48 h. Oversubscribed rerun: gpu:4, 64 cpus, 460G, 24 h, `NGPU=4 PPG=3` → 36 slots, `--array=0-2%3`, `--exclude=hpcl9101`. HLA: `p.hpcl91` gpu:h100:1, 180G, 48 h, `PACK=6` procs/GPU (measured ~10.5 GB each; README says ~12 GB — `PACK=7` OOMs at 73.8/80 GB), `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, 4× OOM-retry. flash-attn built from source (`TORCH_CUDA_ARCH_LIST=9.0`, `MAX_JOBS=4`; allowed to fail).
+- **Pins** `torch==2.7.1` + `triton==3.3.1` (flash-attn built against it); `setuptools==80.9.0` on the **conda** side (a pypi pin hard-conflicts with conda's 82.0.1); `protobuf==6.31.1`; **numpy deliberately unpinned** — upstream pins `numpy==2.3.0` but `workflow.py` needs numba, which caps `numpy<2.3` → unsatisfiable.
+- **Fixes**
+  - `chmod +x RNovA.sh` — upstream tracks it 100644, harness calls `./RNovA.sh` → rc=126.
+  - `FDR_stage1.py` writes `*_rnova_denovo_path_001fdr.csv` but Step4's glob and FDR-stage2 read `*_rnova_denovo_path_node_path001fdr.csv` → empty concat aborts the run.
+  - Bounded the unbounded `while fdr != 0.01` search + index clamp: `FDR_stage1.py` overflows `merged[mid]` on Phaeodactylum / Candidatus-endoloripes / H.-sapiens; `FDR-stage2.py` separately on Vigna-mungo (crashing *after* SeqFiller, wasting the run).
+  - `run_isolated.sh` injects `SCANS=` per spectrum via awk — metaptcm MGFs lack SCANS and PathSearcher's title-dot-split fallback hits `UnboundLocalError: scan`. HLA worker also strips blank lines (decoy parser reads them as peaks → `float('')`).
+  - `Inference_Sequence.py`: drop empty entries from `candidate_amino_acids.split(';')` — empty top-k gives `".;Y;"` → `float('')` crash; added `fw.flush()` + progress logging (buffered writes make multi-hour runs look hung).
+  - `run_isolated.sh` stages one species MGF into a `mktemp -d` because RNovA writes `decoy_mgf/` into the read-only source dir.
+- **Discrepancy (measured 2026-08-25)** `batch_size: 1` is set by `setup.sh:168`, but the vendored
+  `RNovA_SeqFiller_Inference/configs/train/train.yaml` on disk reads **128**. The published
+  `predictions/RNoVA` is the **batch=1** set (it differs from `predictions/RNoVA_b128_backup`,
+  which is a complete batch-128 alternative: 9/9 species on nine_species). The earlier note that
+  batch=1 "degrades mod-aware metrics vs batching" does **not** hold for peptide recall on this
+  cell — batching is *worse*, uniformly across all nine species:
+  b1 0.5288 vs b128 0.4808 mean peptide recall, **−4.79 pp for batching** (per-species deltas
+  −2.7 to −7.5 pp; the b1 figure reproduces the suite's recorded 0.5322). So the published
+  setting is the favourable one for RNoVA, not a handicap. `predictions_b1/RNoVA` remains a
+  partial side copy (3/0/2/1/1 CSVs) and is not the source of the published numbers.
+  Batch size joins GPU architecture as a decode-affecting nondeterminism for this arm.
+- **Five-species v0.8.3 rerun** array `5567307`: `p.hpcl91`, one
+  `h100_pcie_2g.20gb` slice, 8 CPUs and 64 GB per species, five tasks capped at
+  four concurrent. The launcher wrote the isolated staging cell `five_v083_deleaked`;
+  `promote_rnova_five_v083.py` validates the exact MGF/CSV row count and records
+  both file hashes for all five species before one directory rename publishes
+  outputs as canonical `five_deleaked`.
+
+## Bootstrap uncertainty
+
+- **Scope**: every model in the canonical `five_deleaked` (82,993 spectra)
+  and `five_leaked` (355,245 spectra) cells. Per-species bundles live under
+  `$BENCH/bootstrap/results/spectrum`; spectrum-pooled cell bundles live under
+  `$BENCH/bootstrap/results/regime`.
+- **Sampling**: non-parametric spectrum bootstrap with 5,000 replicates,
+  seed 42 and exact-\(N\) multinomial weights. Every model in a
+  dataset/species group receives the same draw. The pooled analysis
+  concatenates species in the fixed registry order before drawing, so species
+  contribute in proportion to spectrum count and FDR uses one global
+  confidence ranking.
+- **Why exact-\(N\) multinomial weights**: the draw is the ordinary
+  non-parametric bootstrap (\(N\) spectra with replacement) written as
+  per-spectrum multiplicities rather than a resampled index array. Every
+  reported statistic is linear in those counts, so a replicate is a few dot
+  products over arrays that never move; multiplicities leave row order intact,
+  so each model's descending-confidence permutation is sorted once and reused
+  for all 5,000 FDR sweeps; the weight total is exactly \(N\), so the recall
+  and FDR denominators are a constant shared by every model and replicate,
+  where Poisson or Dirichlet weights would randomise the denominator and run
+  each FDR threshold search against a different total; and the point estimate
+  is the degenerate all-ones draw, so point and replicates cannot come from
+  different code paths. Rationale and the exactness assertion live in
+  `bootstrap_metrics._weight_chunks`.
+- **Statistics**: peptide recall, peptide precision, amino-acid recall,
+  amino-acid precision and recall at 5% FDR; each bundle stores the direct
+  point estimate, bootstrap mean and standard deviation, and the 2.5th/97.5th
+  percentile interval. RNoVA exports no confidence, so its FDR statistic is
+  absent rather than imputed.
+- **Alignment**: cache schema 3 hashes each ordered target row by residue mass,
+  not tokenizer integer ID or equal-mass token spelling. This makes the shared
+  target invariant portable across the selected AlphaNovo checkpoint's
+  persisted 135-token alphabet and the benchmark alphabet while preserving the
+  mass-equivalence semantics of the reported metrics. AlphaNovo rows are first
+  restored to MGF order through the curated HDF
+  `library/precursor_df/spec_idx`; a row-order or target mismatch fails before
+  resampling.
+- **Evidence**: every cache and bootstrap bundle is an atomic
+  NPZ/CSV/JSON triplet with input hashes, row count, cache hashes, replicate
+  keys and the bootstrap module hash. Drivers:
+  `bootstrap_metrics.py`, `bootstrap_cache_array.sbatch`; consolidated
+  intervals: `$BENCH/bootstrap/summary.csv`.
+- **References**: the draw and its intervals are the ordinary non-parametric
+  bootstrap and percentile method (Efron & Tibshirani, *An Introduction to the
+  Bootstrap*, Chapman & Hall, 1993); the multiplicity encoding is the standard
+  frequency representation of a resample (Davison & Hinkley, *Bootstrap Methods
+  and Their Application*, Cambridge University Press, 1997).
+
+## Precision-recall bands
+
+- **Scope**: pointwise 95% bands on the precision curves exported by
+  `report.py` and `species_precision_curves.py`, which both configure
+  `pr_reporting.PrBootstrapConfig()`: 5,000 species-stratified
+  spectrum-bootstrap replicates, base seed 42 derived per dataset/panel/model.
+  Bands are pointwise, not simultaneous — the stated coverage holds at each
+  abscissa separately, not for the curve as a whole, and captions say so.
+- **References**: replicate curves are interpolated onto the observed grid
+  before per-point quantiles are taken, which is vertical averaging with
+  bootstrap pointwise intervals (Fawcett, *Pattern Recognition Letters*
+  27(8):861-874, 2006, doi:10.1016/j.patrec.2005.10.010). For confidence
+  intervals on precision-recall curves specifically see Boyd, Eng & Page,
+  *ECML PKDD*, LNCS 8190, 2013, doi:10.1007/978-3-642-40994-3_29. Linear
+  interpolation between operating points is not exact in PR space (Davis &
+  Goadrich, *ICML* 2006, doi:10.1145/1143844.1143874); the band is built on the
+  `n_points` threshold grid rather than on sparse operating points, and tied
+  abscissae collapse to a min/max precision envelope, which widens rather than
+  narrows it. The residual bias is not quantified.
+
+---
+
+## Supporting tool envs
+
+Not de novo competitors — no `model_cmd.yaml`, no checkpoint, no benchmark row. All five built and
+smoke-verified.
+
+| Env | Role | Py | Verified | Load-bearing detail |
+|---|---|---|---|---|
+| `peptdeep` | HLA-I presentation classifier; DIA-NN speclib filter | 3.11 | 1.5.0 | `pydivsufsort` declared explicitly — alphabase needs it but doesn't pull it in; `numpy<2` via alphabase/numba is why it can't join the uv core |
+| `mhcflurry` | class-I presentation/affinity | 3.11 | 2.2.1 | brings its own tensorflow; weights fetched on first use via `mhcflurry-downloads fetch` |
+| `mhcnuggets` | class-I + II LSTM | 3.10 | 2.4.1 / tf 2.15.1 | `tensorflow==2.15.1` exact — tf≥2.16 ships keras 3.x and breaks its `lr=` optimizer call; py3.10 only because tf 2.15 has no cp312 wheels |
+| `bigmhc` | class-I eluted-ligand | 3.11 | torch 2.13.0+cu130 | not pip-installable — clone `KarchinLab/bigmhc`, run `src/predict.py` in this env; `psutil` declared explicitly (imported by `src/cli.py`, undeclared upstream) |
+| `fragpipe` | JVM host for FragPipe/MSFragger | n/a | openjdk 25.0.2 | provides only the JDK; FragPipe itself is vendored on the pool and put on PATH |
+
+Licensed binaries are **not** managed by pixi — vendored on the pool and put on PATH: NetMHCpan-4.2,
+NetMHCIIpan-4.3, MixMHCpred-2.2, MixMHC2pred-2.0, DIA-NN.

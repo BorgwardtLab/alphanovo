@@ -23,7 +23,15 @@ from alphanovo.utils.data import (
     flatten_lists,
     make_chunks,
 )
+from alphanovo.utils.figures.figure import create_figure, label_axes, save_figure
 from alphanovo.utils.metrics import PeptideLevenshtein
+
+STATIC_FORMATS = ("pdf", "svg", "png")
+
+
+def _save_static_bundle(fig: plt.Figure, stem: str, output_dir: Path) -> None:
+    for extension in STATIC_FORMATS:
+        save_figure(fig, f"{stem}.{extension}", str(output_dir), dpi=300)
 
 
 def calculate_spectrum_distances(spectra: torch.Tensor) -> np.ndarray:
@@ -116,20 +124,22 @@ def plot_distance_correlation(
     correlation : float
         Spearman correlation coefficient
     output_path : Path
-        Path to save the plot
+        Directory in which to save the PDF, SVG, and PNG exports.
     """
-    plt.figure(figsize=(10, 8))
-    sns.scatterplot(x=pep_dist_flat, y=spec_dist_flat, alpha=0.5)
-    plt.xlabel("Peptide Levenshtein Distance")
-    plt.ylabel("Spectrum Cosine Distance")
-    plt.title(f"Spectrum vs Peptide Distances\nSpearman Correlation: {correlation:.4f}")
+    fig, axm = create_figure(figsize=("0.75", "0.5"))
+    ax = axm.next()
+    sns.scatterplot(x=pep_dist_flat, y=spec_dist_flat, alpha=0.35, color="0.45", s=8, ax=ax)
+    label_axes(
+        ax,
+        xlabel="Peptide Levenshtein distance",
+        ylabel="Spectrum cosine distance",
+        title=f"Spectrum vs peptide distance (Spearman r = {correlation:.4f})",
+    )
 
-    # Add trend line
-    sns.regplot(x=pep_dist_flat, y=spec_dist_flat, scatter=False, color="red")
+    sns.regplot(x=pep_dist_flat, y=spec_dist_flat, scatter=False, color="0.15", ax=ax)
 
-    plt.tight_layout()
-    plt.savefig(output_path / "distance_correlation_plot.png", dpi=300)
-    plt.close()
+    _save_static_bundle(fig, "distance_correlation_plot", output_path)
+    plt.close(fig)
 
 
 def calculate_distance_correlation(

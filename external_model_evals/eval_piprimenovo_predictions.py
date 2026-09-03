@@ -8,7 +8,9 @@ functions in `external_model_helpers`.
 The `label` column is expected to contain strings like ``Index=123,SourceFile=XYZ`` - the numeric
 part after ``Index=`` is interpreted as the scan index so that predictions can be aligned with
 the spectra in the corresponding MGF file. When a scan index is missing in the predictions,
-empty placeholders are inserted to keep the alignment intact.
+empty placeholders are inserted to keep the alignment intact. A file whose labels carry no
+``Index=`` at all is read in flat TSV row order, and the loader reports that so a shortfall
+fails loudly instead of being padded onto misaligned ground truth.
 """
 
 import re
@@ -23,6 +25,7 @@ from external_model_evals._common import (
     normalize_log_level,
 )
 from external_model_evals.external_model_helpers import (
+    LoadedPredictions,
     export_prediction_folder,
     extract_aa_sequence_and_mod_details,
     process_prediction_folder,
@@ -72,8 +75,14 @@ def _extract_scan_indices(labels: pd.Series) -> list[int]:
     return scan_indices
 
 
-def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[float]]:
+def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[float], bool]:
     """Align PiPrimeNovo predictions with scan indices.
+
+    Predictions are scattered to their ``Index=`` positions whenever the *label*
+    column carries them, inserting placeholders for scans without a prediction
+    so that list position is spectrum index. When no label parses, the
+    predictions are returned in flat TSV row order instead, and the caller is
+    told so it never mistakes row order for spectrum order.
 
     Parameters
     ----------
@@ -82,41 +91,55 @@ def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[floa
 
     Returns
     -------
-    tuple[list[str], list[float]]
+    tuple[list[str], list[float], bool]
         Two equally long lists containing the peptide sequences and their
-        corresponding confidence scores (place-holders are empty string / 0.0
-        where no prediction is available for the scan).
+        corresponding confidence scores (placeholders are empty string / NaN
+        where no prediction is available for the scan), plus whether they were
+        scattered to scan-index positions; ``False`` means flat TSV row order.
+
+    Raises
+    ------
+    ValueError
+        If distinct predictions share a scan index, making the Index->spectrum
+        mapping ambiguous.
     """
     df = load_piprimenovo_predictions(tsv_path)
     if df is None or df.empty:
-        return [], []
-
-    if "label" not in df.columns:
-        logger.info(f"Loaded {len(df)} predictions from {tsv_path} (no alignment with scans performed)")
-        return df["prediction"].tolist(), df["score"].astype(float).tolist()
+        return [], [], False
 
     scan_indices = _extract_scan_indices(df["label"])
     valid_indices = [idx for idx in scan_indices if idx >= 0]
 
-    # If no scan indices could be parsed, fall back to simple behaviour.
     if not valid_indices:
-        logger.info(f"Loaded {len(df)} predictions from {tsv_path} (no alignment with scans performed)")
-        return df["prediction"].tolist(), df["score"].astype(float).tolist()
+        logger.info(f"Loaded {len(df)} predictions from {tsv_path} in TSV row order (no scan index to align on)")
+        return df["prediction"].tolist(), df["score"].astype(float).tolist(), False
 
     max_scan = max(valid_indices)
     sequences_full: list[str] = [""] * (max_scan + 1)
-    conf_full: list[float] = [0.0] * (max_scan + 1)
+    conf_full: list[float] = [float("nan")] * (max_scan + 1)
 
-    for seq, conf, idx in zip(df["prediction"], df["score"].astype(float), scan_indices, strict=False):
+    seen: set[int] = set()
+    n_collisions = 0
+    for seq, conf, idx in zip(df["prediction"], df["score"].astype(float), scan_indices, strict=True):
         if idx < 0:
             continue  # unparsable entry - skip alignment
 
-        if sequences_full[idx]:
-            logger.debug(f"Duplicate prediction for scan index {idx} - keeping the first occurrence.")
+        if idx in seen:
+            n_collisions += 1
             continue
 
+        seen.add(idx)
         sequences_full[idx] = seq
         conf_full[idx] = conf
+
+    if n_collisions:
+        raise ValueError(
+            f"{tsv_path} contains {n_collisions} colliding scan index(es): only {len(seen)} unique "
+            f"Index= values across {len(valid_indices)} predictions. Distinct spectra share the same "
+            f"scan index, so the Index->spectrum mapping is ambiguous and predictions cannot be "
+            f"realigned to the ground truth. Re-run PiPrimeNovo on the *_seqidx MGF (dense 0-based, "
+            f"unique scan indices matching MGF file order) and re-score."
+        )
 
     num_missing = sequences_full.count("")
     logger.info(
@@ -124,24 +147,46 @@ def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[floa
         f"Inserted {num_missing} dummy sequence(s) for missing scans (total scans = {len(sequences_full)})."
     )
 
-    return sequences_full, conf_full
+    return sequences_full, conf_full, True
 
 
-def _load_piprimenovo_predictions_helper(
-    pred_path: str,
-) -> tuple[list[str], list[str], list[str], torch.Tensor | None] | None:
-    """Load and transform PiPrimeNovo predictions into the common tuple format."""
-    raw_sequences, conf_scores = process_piprimenovo_predictions(pred_path)
+def _load_piprimenovo_predictions_helper(pred_path: str) -> LoadedPredictions | None:
+    """Load and transform PiPrimeNovo predictions into the common loader payload.
+
+    Parameters
+    ----------
+    pred_path : str
+        Path to the TSV file with predictions.
+
+    Returns
+    -------
+    LoadedPredictions | None
+        Parsed sequences, modifications and confidence scores, carrying the
+        ``index_addressed`` flag observed while reading this particular file, or
+        ``None`` when the file holds no usable predictions.
+    """
+    raw_sequences, conf_scores, index_addressed = process_piprimenovo_predictions(pred_path)
     if not raw_sequences:
         return None
     normalised_sequences: list[str] = [seq.replace("]-", "").replace("]", "").replace("[", "") for seq in raw_sequences]
-    sequences, mods, mod_sites = extract_aa_sequence_and_mod_details(normalised_sequences)
+    sequences, mods, mod_sites, parse_failed = extract_aa_sequence_and_mod_details(
+        normalised_sequences, preserve_prediction_nterm_mods=True
+    )
 
     conf_tensor = None
     if conf_scores and len(conf_scores) == len(sequences):
         conf_tensor = torch.tensor(conf_scores, dtype=torch.float32)
+        for i, failed in enumerate(parse_failed):
+            if failed:
+                conf_tensor[i] = float("nan")
 
-    return sequences, mods, mod_sites, conf_tensor
+    return LoadedPredictions(
+        sequences=sequences,
+        mods=mods,
+        mod_sites=mod_sites,
+        confidence=conf_tensor,
+        index_addressed=index_addressed,
+    )
 
 
 def run(config: EvalRunConfig) -> None:
@@ -156,6 +201,7 @@ def run(config: EvalRunConfig) -> None:
             config.output_tokenized,
             ".tsv",
             _load_piprimenovo_predictions_helper,
+            accept_malformed_pyroglu=config.accept_malformed_pyroglu,
         )
         return
 
@@ -165,6 +211,7 @@ def run(config: EvalRunConfig) -> None:
         config.output,
         ".tsv",
         _load_piprimenovo_predictions_helper,
+        accept_malformed_pyroglu=config.accept_malformed_pyroglu,
     )
 
     if config.export_tokenized_with_metrics:
@@ -174,4 +221,5 @@ def run(config: EvalRunConfig) -> None:
             config.output_tokenized,
             ".tsv",
             _load_piprimenovo_predictions_helper,
+            accept_malformed_pyroglu=config.accept_malformed_pyroglu,
         )

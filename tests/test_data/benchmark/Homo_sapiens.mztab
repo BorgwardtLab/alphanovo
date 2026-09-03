@@ -1,0 +1,5 @@
+MTD	mzTab-version	1.0.0
+MTD	mzTab-ID	Casanovo_test
+PSH	sequence	spectra_ref
+PSM	PEPTIDE	tiny.mgf:scan=1
+PSM	PROTEINS	tiny.mgf:scan=2

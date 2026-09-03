@@ -1,0 +1,7 @@
+# Verified ModaNovo command surface to reconcile into experiments/benchmark/config/models.yaml.
+# Inference CLI confirmed against gagneurlab/Modanovo source (modanovo/modanovo.py):
+# `sequence` takes peak files positionally (nargs=-1), -o/--output for the mzTab, -m/--model for the ckpt.
+run_cmd: "bash experiments/benchmark/model_runners/modanovo/run.sh {mgf} {out} {ckpt}"
+output_format: mztab
+score_sub: casanovo
+prediction_column: null

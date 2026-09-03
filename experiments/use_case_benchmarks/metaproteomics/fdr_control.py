@@ -3,6 +3,8 @@
 Here we experiment a bit with selecting a threshold to get a desired FDR.
 """
 
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
@@ -10,11 +12,35 @@ from loguru import logger
 from matplotlib_venn import venn3
 from pyprojroot import here
 from tqdm import tqdm
-from upsetplot import from_contents, plot
+from upsetplot import from_contents
+from upsetplot import plot as upset_plot
 
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.figures.baselines import BASELINE_COLORS
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import create_figure, label_axes, save_figure, stylize
 
 alphabet = Alphabet()
+STATIC_FORMATS = ("pdf", "svg", "png")
+
+
+def _save_static_bundle(fig: plt.Figure, stem: str, output_dir: Path) -> None:
+    for extension in STATIC_FORMATS:
+        save_figure(fig, f"{stem}.{extension}", str(output_dir), dpi=300)
+
+
+def _normalize_upset_text(upset_axes: dict[str, plt.Axes | None]) -> None:
+    for axis in upset_axes.values():
+        if axis is None:
+            continue
+        axis.tick_params(axis="both", labelsize=plot_settings.axes["tick_size"])
+        axis.xaxis.label.set_fontsize(plot_settings.axes["label_size"])
+        axis.yaxis.label.set_fontsize(plot_settings.axes["label_size"])
+        axis.xaxis.offsetText.set_fontsize(plot_settings.axes["tick_size"])
+        axis.yaxis.offsetText.set_fontsize(plot_settings.axes["tick_size"])
+        axis.title.set_fontsize(plot_settings.axes["title_size"])
+        for text in axis.texts:
+            text.set_fontsize(plot_settings.font_sizes["small"])
 
 
 def load_data() -> pd.DataFrame:
@@ -51,25 +77,68 @@ def calculate_fdr(
 
 
 def full_venn_upset_plot(
-    search_peptide_list: set[str], alphanovo_peptide_list: set[str], instanovo_peptide_list: set[str]
+    search_peptide_list: set[str],
+    alphanovo_peptide_list: set[str],
+    instanovo_peptide_list: set[str],
+    output_dir: Path | None = None,
 ) -> None:
+    """Export UpSet and Venn views of the peptide-set overlap.
+
+    Parameters
+    ----------
+    search_peptide_list : set[str]
+        Peptides identified by database search.
+    alphanovo_peptide_list : set[str]
+        Peptides identified by AlphaNovo at the selected FDR.
+    instanovo_peptide_list : set[str]
+        Peptides identified by InstaNovo at the selected FDR.
+    output_dir : Path, optional
+        Destination directory. Defaults to the existing sample-FDR data
+        directory.
+    """
+    output_dir = output_dir or here() / "data" / "metaproteomics" / "sample_fdr"
     upset_data = from_contents(
         {"Search": search_peptide_list, "AlphaNovo": alphanovo_peptide_list, "InstaNovo": instanovo_peptide_list}
     )
 
-    plt.figure(figsize=(10, 5))
-    plot(upset_data)
-    plt.title("UpSet Plot of Search, AlphaNovo, and InstaNovo Peptides for the immunopeptidomics dataset PXD006939")
+    upset_fig, upset_axm = create_figure(
+        figsize=("1", "0.5"),
+        subplots_kwargs={"constrained_layout": False},
+    )
+    upset_axm.next().remove()
+    upset_axes = upset_plot(upset_data, fig=upset_fig, facecolor="0.35", element_size=None)
+    for axis in (upset_axes["intersections"], upset_axes["totals"]):
+        if axis is not None:
+            stylize(axis)
+    _normalize_upset_text(upset_axes)
+    upset_fig.suptitle(
+        "Peptide-set overlap in PXD006939",
+        fontsize=plot_settings.font_sizes["large"],
+    )
+    upset_fig.subplots_adjust(top=0.88)
+    _save_static_bundle(upset_fig, "fdr_peptide_upset", output_dir)
+    plt.close(upset_fig)
 
-    plt.figure(figsize=(8, 8))
-    venn3(
+    venn_fig, venn_axm = create_figure(figsize=("0.75", "0.5"))
+    venn_ax = venn_axm.next()
+    venn = venn3(
         (search_peptide_list, alphanovo_peptide_list, instanovo_peptide_list),
         set_labels=("Search", "AlphaNovo", "InstaNovo"),
+        set_colors=("0.55", BASELINE_COLORS["AlphaNovo"], BASELINE_COLORS["InstaNovo"]),
+        ax=venn_ax,
     )
-    plt.savefig(here() / "data" / "metaproteomics" / "sample_fdr" / "venn_upset_plot.pdf")
+    for label in venn.set_labels or []:
+        if label is not None:
+            label.set_fontsize(plot_settings.font_sizes["medium"])
+    for label in venn.subset_labels:
+        if label is not None:
+            label.set_fontsize(plot_settings.font_sizes["small"])
+    label_axes(venn_ax, title="PXD006939 peptide overlap")
+    _save_static_bundle(venn_fig, "fdr_peptide_venn", output_dir)
+    plt.close(venn_fig)
 
 
-def fixed_fdr_analysis(df: pd.DataFrame) -> None:
+def fixed_fdr_analysis(df: pd.DataFrame, output_dir: Path | None = None) -> None:
     score_alphanovo = calculate_fdr(
         df,
         dda_search_peptide_col_name="sage_peptide",
@@ -93,7 +162,7 @@ def fixed_fdr_analysis(df: pd.DataFrame) -> None:
     instanovo_peptides = set(df_filtered_instanovo.instanovo_peptide.tolist())
 
     sage_peptides = set(df.sage_peptide.dropna().tolist())
-    full_venn_upset_plot(sage_peptides, alphanovo_peptides, instanovo_peptides)
+    full_venn_upset_plot(sage_peptides, alphanovo_peptides, instanovo_peptides, output_dir=output_dir)
 
 
 def get_set_sizes_for_fdr(df: pd.DataFrame, fdr: float, total_peptides: int) -> dict[str, int]:

@@ -32,11 +32,11 @@ Some metrics (MassAUC, MassPrecisionRecall, MassRecallAtFDR) cannot be computed
 in batches; call compute_unbatched() with the full dataset instead of update()/compute().
 """
 
-import bisect
 import inspect
 import warnings
 from abc import ABC, abstractmethod
 from collections import Counter
+from collections.abc import Sequence
 from typing import Any, cast
 
 import jiwer
@@ -53,6 +53,202 @@ from alphanovo.utils.window_scoring import (
 
 # Set of metrics that cannot be processed in batches via the .update() method.
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
+
+
+def _novor_match_count(
+    target_masses: Sequence[float],
+    prediction_masses: Sequence[float],
+    *,
+    cum_mass_threshold: float,
+    ind_mass_threshold: float,
+) -> int:
+    """Count amino-acid matches using NOVOR cumulative-mass alignment."""
+    matches = 0
+    target_cumulative = np.cumsum(target_masses)
+    prediction_cumulative = np.cumsum(prediction_masses)
+
+    target_idx, prediction_idx = 0, 0
+    while target_idx < len(target_masses) and prediction_idx < len(prediction_masses):
+        if abs(target_cumulative[target_idx] - prediction_cumulative[prediction_idx]) < cum_mass_threshold:
+            matches += int(abs(target_masses[target_idx] - prediction_masses[prediction_idx]) < ind_mass_threshold)
+            target_idx += 1
+            prediction_idx += 1
+        elif prediction_cumulative[prediction_idx] > target_cumulative[target_idx]:
+            target_idx += 1
+        else:
+            prediction_idx += 1
+    return matches
+
+
+def mass_peptide_match(
+    target_masses: Sequence[float],
+    prediction_masses: Sequence[float],
+    *,
+    cum_mass_threshold: float = 0.5,
+    ind_mass_threshold: float = 0.1,
+) -> bool:
+    """Determine whether two peptides match under NOVOR mass tolerances.
+
+    Parameters
+    ----------
+    target_masses : collections.abc.Sequence[float]
+        Amino-acid masses for the target peptide.
+    prediction_masses : collections.abc.Sequence[float]
+        Amino-acid masses for the predicted peptide.
+    cum_mass_threshold : float, default=0.5
+        Exclusive tolerance in Daltons for cumulative-mass alignment.
+    ind_mass_threshold : float, default=0.1
+        Exclusive tolerance in Daltons for an aligned amino-acid match.
+
+    Returns
+    -------
+    bool
+        ``True`` when both non-empty peptides have equal length and every
+        amino acid matches under NOVOR alignment.
+    """
+    if len(target_masses) == 0 or len(target_masses) != len(prediction_masses):
+        return False
+    return len(target_masses) == _novor_match_count(
+        target_masses,
+        prediction_masses,
+        cum_mass_threshold=cum_mass_threshold,
+        ind_mass_threshold=ind_mass_threshold,
+    )
+
+
+def _numpy_vector(
+    values: list[bool] | list[float] | list[int] | np.ndarray | torch.Tensor,
+    *,
+    dtype: type | None = None,
+) -> np.ndarray:
+    array = values.detach().cpu().numpy() if isinstance(values, torch.Tensor) else np.asarray(values)
+    return array.astype(dtype, copy=False) if dtype is not None else array
+
+
+def _validated_fdr_weights(
+    weights: list[float] | np.ndarray | torch.Tensor | None,
+    length: int,
+) -> np.ndarray:
+    if weights is None:
+        return np.ones(length, dtype=float)
+    weight_array = _numpy_vector(weights, dtype=float)
+    if weight_array.ndim != 1 or len(weight_array) != length:
+        raise ValueError("weights must be one-dimensional and aligned with matches")
+    if not np.all(np.isfinite(weight_array)) or np.any(weight_array < 0):
+        raise ValueError("weights must contain finite, non-negative values")
+    return weight_array
+
+
+def _fdr_ranked_indices(
+    confidence: np.ndarray,
+    order: list[int] | np.ndarray | torch.Tensor | None,
+) -> np.ndarray:
+    if order is None:
+        valid_indices = np.flatnonzero(~np.isnan(confidence))
+        return valid_indices[np.argsort(-confidence[valid_indices], kind="stable")]
+
+    order_array = _numpy_vector(order)
+    if order_array.ndim != 1 or len(order_array) != len(confidence):
+        raise ValueError("order must be one-dimensional and aligned with matches")
+    if len(order_array) and order_array.dtype.kind not in "iu":
+        raise ValueError("order must contain integer indices")
+    order_array = order_array.astype(np.intp, copy=False)
+    if len(order_array) and (
+        np.any(order_array < 0)
+        or np.any(order_array >= len(confidence))
+        or np.any(np.bincount(order_array, minlength=len(confidence)) != 1)
+    ):
+        raise ValueError("order must be a permutation of every row")
+    return order_array[~np.isnan(confidence[order_array])]
+
+
+def recall_at_fdr(  # noqa: PLR0913 - ranking, weighting, and threshold inputs are independent
+    matches: list[bool] | np.ndarray | torch.Tensor,
+    confidence: list[float] | np.ndarray | torch.Tensor,
+    *,
+    fdr: float = 0.05,
+    weights: list[float] | np.ndarray | torch.Tensor | None = None,
+    denominator: float | None = None,
+    order: list[int] | np.ndarray | torch.Tensor | None = None,
+) -> tuple[float, float]:
+    """Select maximal recall at an attainable, tie-complete FDR threshold.
+
+    NaN confidence values are excluded only from the ranking. Their rows remain
+    in the default recall denominator, as do all rows represented by a supplied
+    denominator.
+
+    Parameters
+    ----------
+    matches : list[bool], numpy.ndarray, or torch.Tensor
+        Whether each prediction is peptide-correct.
+    confidence : list[float], numpy.ndarray, or torch.Tensor
+        Confidence used to rank predictions in descending order.
+    fdr : float, default=0.05
+        Maximum false-discovery rate, between zero and one.
+    weights : list[float], numpy.ndarray, or torch.Tensor, optional
+        Non-negative row weights, such as bootstrap multiplicities.
+    denominator : float, optional
+        Recall denominator. When omitted, the sum of all row weights is used,
+        including weights for rows with NaN confidence.
+    order : list[int], numpy.ndarray, or torch.Tensor, optional
+        Precomputed descending-confidence permutation. Supplying it avoids
+        repeatedly sorting a fixed ranking, such as across bootstrap draws.
+
+    Returns
+    -------
+    recall : float
+        Maximal recall at a complete confidence group satisfying ``fdr``.
+    threshold : float
+        Lowest confidence in the selected group, or ``1.0`` when no group
+        qualifies.
+
+    Raises
+    ------
+    ValueError
+        If inputs are not one-dimensional and aligned, if ``order`` is not a
+        permutation of every row, or if ``fdr``, weights, or the denominator
+        are invalid.
+    """
+    match_array = _numpy_vector(matches)
+    confidence_array = _numpy_vector(confidence, dtype=float)
+    if match_array.ndim != 1 or confidence_array.ndim != 1:
+        raise ValueError("matches and confidence must be one-dimensional")
+    if len(match_array) != len(confidence_array):
+        raise ValueError("matches and confidence must have the same length")
+    if not 0 <= fdr <= 1:
+        raise ValueError(f"fdr must be between 0 and 1, received {fdr}")
+
+    weight_array = _validated_fdr_weights(weights, len(match_array))
+    recall_denominator = float(weight_array.sum()) if denominator is None else float(denominator)
+    if not np.isfinite(recall_denominator) or recall_denominator < 0:
+        raise ValueError("denominator must be finite and non-negative")
+
+    ranked_indices = _fdr_ranked_indices(confidence_array, order)
+    if len(ranked_indices) == 0:
+        return 0.0, 1.0
+
+    ranked_confidence = confidence_array[ranked_indices]
+    ranked_matches = match_array[ranked_indices].astype(bool, copy=False)
+    ranked_weights = weight_array[ranked_indices]
+
+    cumulative_weight = np.cumsum(ranked_weights)
+    cumulative_matches = np.cumsum(ranked_weights * ranked_matches)
+    group_ends = np.concatenate((ranked_confidence[1:] != ranked_confidence[:-1], [True]))
+    precision = np.divide(
+        cumulative_matches,
+        cumulative_weight,
+        out=np.zeros_like(cumulative_matches),
+        where=cumulative_weight > 0,
+    )
+    eligible_group_ends = group_ends & (cumulative_weight > 0) & (precision >= 1 - fdr)
+    eligible_indices = np.flatnonzero(eligible_group_ends)
+    if len(eligible_indices) == 0:
+        return 0.0, 1.0
+    if recall_denominator == 0:
+        raise ValueError("denominator must be positive when a confidence group qualifies")
+
+    selected = eligible_indices[-1]
+    return float(cumulative_matches[selected] / recall_denominator), float(ranked_confidence[selected])
 
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
@@ -831,7 +1027,8 @@ class MassMetrics(AbstractPeptideMetric):
                 n_match = self._novor_match(masses_targ, masses_pred)
                 n_match_aa += n_match
 
-                if len(masses_pred) == len(masses_targ) and len(masses_targ) == n_match:
+                # Reuse the NOVOR alignment count already computed for AA recall.
+                if len(masses_pred) == len(masses_targ) and n_match == len(masses_targ):
                     n_match_pep += 1
 
         return n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep
@@ -873,23 +1070,13 @@ class MassMetrics(AbstractPeptideMetric):
         masses_targ: list[float],
         masses_pred: list[float],
     ) -> int:
-        """Number of AA matches with novor method."""
-        n = 0
-
-        cum_mass_targ = np.cumsum(masses_targ)
-        cum_mass_pred = np.cumsum(masses_pred)
-
-        i, j = 0, 0
-        while i < len(masses_targ) and j < len(masses_pred):
-            if abs(cum_mass_targ[i] - cum_mass_pred[j]) < self.cum_mass_threshold:
-                n += int(abs(masses_targ[i] - masses_pred[j]) < self.ind_mass_threshold)
-                i += 1
-                j += 1
-            elif cum_mass_pred[j] > cum_mass_targ[i]:
-                i += 1
-            else:
-                j += 1
-        return n
+        """Number of AA matches with NOVOR cumulative-mass alignment."""
+        return _novor_match_count(
+            masses_targ,
+            masses_pred,
+            cum_mass_threshold=self.cum_mass_threshold,
+            ind_mass_threshold=self.ind_mass_threshold,
+        )
 
 
 class MassAUC(MassMetrics):
@@ -1009,6 +1196,27 @@ class MassAUC(MassMetrics):
 
 
 class MassRecallAtFDR(MassMetrics):
+    """Peptide recall at a target false-discovery rate, ranked by confidence.
+
+    The metric depends only on the *ordering* of the confidence vector, not its
+    absolute scale, so confidence sources from different models (Casanovo score,
+    InstaNovo log-probs, AlphaNovo confidence) are directly comparable.
+
+    Confidence definition (review finding M1). AlphaNovo's confidence is not a
+    single function — it depends on the decoding method, which the benchmark
+    sets explicitly per model row (never via a silent default):
+
+    - ``prediction_method=constrained`` (the headline ``AlphaNovo`` row,
+      beam=10): geometric mean of token probabilities minus a precursor-mass
+      penalty.
+    - ``prediction_method=greedy`` (the ``AlphaNovo-default`` row, beam=1):
+      arithmetic mean of token probabilities.
+
+    These two definitions are not interchangeable, so the constrained and
+    greedy AlphaNovo results are reported as distinct, separately-labelled rows
+    rather than mixed into one leaderboard entry.
+    """
+
     def __init__(self, alphabet: Alphabet, fdr: float = 0.05, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
         self.fdr = fdr
@@ -1033,28 +1241,40 @@ class MassRecallAtFDR(MassMetrics):
         self,
         targs: torch.Tensor | list[torch.Tensor],
         preds: torch.Tensor | list[torch.Tensor],
-        conf: list[float],
+        conf: torch.Tensor | np.ndarray | list[float],
         fdr: float = 0.05,
     ) -> tuple[float, float]:
-        """Get model recall and threshold for specified FDR."""
-        conf_arr = np.array(conf)
-        order = conf_arr.argsort()[::-1]
-        matches = np.array(self._get_peptide_matches(targs, preds))
-        matches = matches[order]
-        conf_arr = conf_arr[order]
+        """Get model recall and confidence threshold at the specified FDR.
 
-        csum = np.cumsum(matches)
-        precision = csum / (np.arange(len(matches)) + 1)
-        recall = csum / len(matches)
+        NaN-confidence predictions (empty or unparseable outputs) are excluded
+        from the ranked set used to compute precision, but they are counted in
+        the recall denominator. This means an empty prediction is a miss: it
+        lowers recall rather than being invisible.
 
-        # if precision never greater than FDR
-        if all(precision < (1 - fdr)):
-            # recall = 0, threshold = 1
-            return 0.0, 1.0
+        Parameters
+        ----------
+        targs : torch.Tensor or list[torch.Tensor]
+            Ground-truth token sequences of shape (N, L) or a list of N tensors.
+        preds : torch.Tensor or list[torch.Tensor]
+            Predicted token sequences of shape (N, L) or a list of N tensors.
+        conf : torch.Tensor, numpy.ndarray, or list[float]
+            Per-prediction confidence scores. Use ``float("nan")`` for empty or
+            unparseable predictions.
+        fdr : float, default=0.05
+            Target false-discovery rate. Recall is maximized over all complete
+            confidence groups where precision is at least ``1 - fdr``.
 
-        # bisect requires ascending order
-        idx = len(precision) - bisect.bisect_right(precision[::-1], 1 - fdr) - 1
-        return recall[idx], conf_arr[idx]
+        Returns
+        -------
+        recall : float
+            Recall at the specified FDR, computed as (# correct at threshold) / N_total.
+            N_total includes NaN-confidence predictions as misses.
+        threshold : float
+            Confidence threshold corresponding to the reported recall. Returns
+            ``1.0`` when no threshold achieves the requested FDR.
+        """
+        matches = self._get_peptide_matches(targs, preds)
+        return recall_at_fdr(matches, conf, fdr=fdr, denominator=len(matches))
 
     def _get_peptide_matches(
         self,
@@ -1074,12 +1294,14 @@ class MassRecallAtFDR(MassMetrics):
                 self.alphabet.idx_to_mass[x.item()] for x in pred if x.item() not in self.alphabet.special_indices
             ]
 
-            if len(masses_pred) == 0 or len(masses_targ) == 0:
-                matches.append(False)
-                continue
-
-            n_match = self._novor_match(masses_targ, masses_pred)
-            matches.append(len(masses_pred) == len(masses_targ) and len(masses_targ) == n_match)
+            matches.append(
+                mass_peptide_match(
+                    masses_targ,
+                    masses_pred,
+                    cum_mass_threshold=self.cum_mass_threshold,
+                    ind_mass_threshold=self.ind_mass_threshold,
+                )
+            )
         return matches
 
     def update(
@@ -1113,13 +1335,22 @@ class MassRecallAtFDR(MassMetrics):
 
 
 class MassPrecisionRecall(MassMetrics):
-    def __init__(self, alphabet: Alphabet, threshold: float = 0, **kwargs) -> None:
-        super().__init__(alphabet, **kwargs)
-        self.threshold = threshold
+    """Peptide/AA precision and recall over every prediction.
+
+    Confidence never filters these counts. A confidence gate would drop a
+    low-scoring prediction from the numerator while leaving it in the
+    denominator, which reads as a modelling result but is a scoring policy: only
+    a model that emits negative confidence pays it, so the same number means
+    different things for different models. Ranking by confidence belongs to the
+    FDR and AUC curves, which sweep a threshold explicitly.
+    """
 
     @property
     def conf_required(self) -> bool:
-        return True
+        # These counts ignore confidence entirely, so a competitor loader that
+        # yields conf=None still reports the canonical unbatched pep_recall.
+        # Only MassRecallAtFDR and MassAUC need a per-spectrum ranking.
+        return False
 
     @property
     def prec_mz_required(self) -> bool:
@@ -1155,13 +1386,8 @@ class MassPrecisionRecall(MassMetrics):
         prec_charge: torch.Tensor | None = None,
         conf: torch.Tensor | None = None,
     ) -> dict[str, float]:
-        if conf is None:
-            raise ValueError("Confidence vector is not provided")
-
         preds, targets = self.pad_and_stack_sequences(preds, targets)
-        aa_prec, aa_recall, pep_recall, pep_precision = self._compute_precision_recall(
-            targets, preds, conf, self.threshold
-        )
+        aa_prec, aa_recall, pep_recall, pep_precision = self._compute_precision_recall(targets, preds)
 
         return {
             "aa_prec": aa_prec,
@@ -1177,9 +1403,8 @@ class MassPrecisionRecall(MassMetrics):
 class MassPrecisionRecallBatched(MassMetrics):
     """Functionally equivalent to MassPrecisionRecall, but we can run it in batches."""
 
-    def __init__(self, alphabet: Alphabet, threshold: float = 0, **kwargs) -> None:
+    def __init__(self, alphabet: Alphabet, **kwargs) -> None:
         super().__init__(alphabet, **kwargs)
-        self.threshold = threshold
         self.add_state("n_targ_aa", default=torch.tensor(0), dist_reduce_fx="sum")
         self.add_state("n_pred_aa", default=torch.tensor(0), dist_reduce_fx="sum")
         self.add_state("n_match_aa", default=torch.tensor(0), dist_reduce_fx="sum")
@@ -1211,9 +1436,7 @@ class MassPrecisionRecallBatched(MassMetrics):
         prec_charge: torch.Tensor | list[torch.Tensor] | None = None,
         conf: torch.Tensor | list[float] | None = None,
     ) -> None:
-        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(
-            preds, targets, conf, self.threshold
-        )
+        n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = self.aa_pep_matching(preds, targets, None, None)
 
         self.n_targ_aa += n_targ_aa
         self.n_pred_aa += n_pred_aa

@@ -1,0 +1,9 @@
+# Verified values to reconcile into experiments/benchmark/config/models.yaml (AdaNovo entry).
+# Source: Westlake-OmicsAI/adanovo_v1 @ master (README + adanovo.py click CLI + config.py).
+# run_cmd is the inner command only (no `pixi run` wrapper). AdaNovo is a script with
+# top-level relative imports and a mandatory --config, so the command cd's into the repo
+# cloned by setup.sh; {ckpt}/{mgf}/{out} must therefore be absolute paths.
+run_cmd: "bash experiments/benchmark/model_runners/adanovo/run.sh {mgf} {out} {ckpt}"
+output_format: mztab
+score_sub: casanovo
+prediction_column: null

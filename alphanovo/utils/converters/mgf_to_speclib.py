@@ -164,7 +164,13 @@ class MGFParser(BaseSpectrumConverter):
             return count
 
     @classmethod
-    def process_single_file(cls, file_path: Path, output_folder: Path) -> int:
+    def process_single_file(
+        cls,
+        file_path: Path,
+        output_folder: Path,
+        *,
+        accept_malformed_pyroglu: bool = False,
+    ) -> int:
         """
         Process a single MGF file and save the result.
 
@@ -174,6 +180,8 @@ class MGFParser(BaseSpectrumConverter):
             Path to the MGF file
         output_folder : Path
             The folder to save the output files
+        accept_malformed_pyroglu : bool, optional
+            Parse legacy terminal ``-145.085``/``-147.053`` pyro-Glu encodings.
 
         Returns
         -------
@@ -201,9 +209,13 @@ class MGFParser(BaseSpectrumConverter):
                 precursor_mz = float(params["pepmass"][0])
                 rt = cls._extract_retention_time(params)
                 sequence = params.get("seq")
-                scan_id = cls._parse_scan_number(params.get("title", ""), 0)
+                scan_value = str(params.get("scans", params.get("title", "")))
+                scan_id = cls._parse_scan_number(scan_value, 0)
                 if sequence:
-                    aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(sequence)
+                    aa_sequence, mods, mod_sites, n_aa = ModificationParser.parse_modifications(
+                        sequence,
+                        accept_malformed_pyroglu=accept_malformed_pyroglu,
+                    )
                 else:
                     aa_sequence = ""
                     mods = []
@@ -248,6 +260,12 @@ class MGFParser(BaseSpectrumConverter):
                 "lack a complete valid isolation window. AlphaNovo inference using the affected spectra "
                 "must set inference.precursor_match_mode='ppm'; precursor_match_mode='window' will reject them.",
                 stacklevel=2,
+            )
+        dropped = total_spectra - len(precursor_list)
+        if dropped:
+            warnings.warn(
+                f"{file_path.name}: dropped {dropped} of {total_spectra} spectra during conversion "
+                "(failed validation/parsing)"
             )
 
         output_filename = file_path.stem + ".hdf"

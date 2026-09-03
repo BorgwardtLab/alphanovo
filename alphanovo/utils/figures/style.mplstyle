@@ -1,0 +1,24 @@
+# Visual style for AlphaNovo figures. Applied via config.apply_style() (matplotlib.style.use).
+# Hex colours are written without a leading '#' (which starts a comment in this format).
+# The *.labelsize / *.fontsize values mirror config.FONT_SIZES (kept there for direct use in plot code).
+
+font.family: Roboto
+font.sans-serif: Roboto, DejaVu Sans
+pdf.fonttype: 42
+ps.fonttype: 42
+
+text.color: 505153
+axes.labelcolor: 505153
+axes.edgecolor: 505153
+axes.titlecolor: 505153
+xtick.color: 505153
+ytick.color: 505153
+grid.color: 505153
+
+axes.linewidth: 1.5
+
+axes.labelsize: 22
+xtick.labelsize: 14
+ytick.labelsize: 14
+legend.fontsize: 20
+axes.titlesize: 20

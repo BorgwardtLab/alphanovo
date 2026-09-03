@@ -59,6 +59,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
 - Submit jobs in parallel unless explicitly told to run them sequentially.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
+- Within the cluster Code of Conduct and the task's natural parallelism, use all allocated hardware rather than adding artificial throttles. Array jobs still require the CoC-mandated `%N` concurrency cap; set it to the highest safe, available concurrency instead of serializing the work.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
@@ -96,6 +97,17 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Avoid defensive defaults that hide data, model, or training problems.
 - Avoid using `getattr` to access required attributes. Fail loudly when required state is missing.
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
+
+## Benchmarking baselines
+
+When benchmarking against baseline / competitor models, run each baseline with the
+inference settings recommended by its paper or repository (beam width, decoding mode,
+recommended config files, pre/post-processing), not bare CLI defaults or arbitrary
+choices. The goal is a fair comparison: do not under- or over-tune a baseline relative
+to what its authors recommend. The recommended settings are usually discoverable in the
+vendored repo under `experiments/benchmark/envs/<env>/` (its `model_cmd.yaml`, `README`,
+default config, and CLI defaults) or the upstream paper. Record the per-model
+decoding/config settings alongside its results so the comparison is reproducible.
 
 ## Docstrings
 
@@ -224,12 +236,19 @@ https://www.nature.com/nature/for-authors/final-submission
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
-  lettering is applied by hand during assembly, and a script that stamps its own letters produces an
-  artifact that has to be taken apart before it can be used.
-- **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
-  than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
-  legend per figure family, not one per panel.
+- **Panel scripts emit unlettered single panels; a composite may be lettered.** A figure script
+  writes one panel per file with no `a`/`b`/`c`/`d` label, so each piece stays independently
+  placeable, resizable and re-orderable. Assembly is a separate step and *is* allowed to letter:
+  build it in its own module using `alphanovo/utils/figures/layout.py`'s absolute point-space
+  helpers and `draw_panel_label`, which exists for exactly that moment. The composite is an
+  additional artifact layered on the panels, never a replacement for them — the individual files
+  remain the source of record, and a lettered composite must be reproducible from them.
+- **Every figure carries its own legend.** A panel must be readable on its own, so render the key
+  inside the figure rather than shipping it as a separate artifact the reader has to find. Keep it
+  out of the data area — a horizontal strip above or below the axes — and keep it cheap:
+  `borderpad=0`, no frame, `ncol` wide enough that the strip stays one or two rows. Take the
+  colours, markers and display names from `panel_style` as always, so the key is identical in every
+  figure it appears in. Do not also emit a standalone legend file; one key per figure, in it.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour

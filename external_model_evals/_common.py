@@ -18,6 +18,7 @@ class EvalRunConfig:
     export_tokenized_with_metrics: bool = False
     output_tokenized: str | None = None
     log_level: str = "INFO"
+    accept_malformed_pyroglu: bool = False
 
 
 def normalize_log_level(level: str) -> str:

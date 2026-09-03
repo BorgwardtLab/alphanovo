@@ -5,7 +5,7 @@ import torch
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
 from alphanovo.constants import METAPTCM_MODIFICATIONS, SMILES_EQUIVALENCES
-from alphanovo.tokenizers import reverse_peptide_token_tensors, to_canonical_token_order
+from alphanovo.tokenizers import Alphabet, reverse_peptide_token_tensors, to_canonical_token_order
 
 
 class TestAlphabetTokenMapping:
@@ -45,6 +45,16 @@ class TestAlphabetTokenMapping:
             assert len(unmod_token) == 1
             # The unmodified character should be at the end of modified token
             assert unmod_token in mod_token
+
+    @pytest.mark.parametrize(
+        ("token", "residue"),
+        [
+            ("[Glu->pyro-Glu@E^Any_N-term]", "E"),
+            ("[Gln->pyro-Glu@Q^Any_N-term]", "Q"),
+        ],
+    )
+    def test_terminal_residue_modification_maps_to_unmodified_residue(self, alphabet, token, residue):
+        assert alphabet.mod_to_unmod_idx[alphabet.tok_to_idx[token]] == alphabet.tok_to_idx[residue]
 
     def test_vocab_size_property(self, alphabet):
         """Test that vocab_size returns correct number of unique indices."""
@@ -112,6 +122,15 @@ class TestAlphabetSingleCharMapping:
         for idx, tok in alphabet.idx_to_tok.items():
             if len(tok) == 1:
                 assert alphabet.idx_to_single_char[idx] == tok
+
+    def test_idx_to_single_char_supports_large_alphabets(self):
+        modifications = {f"[Custom{index}@K]": float(index) for index in range(100)}
+        alphabet = Alphabet(amino_acids=["K"], modifications=modifications, smiles_equivalences={})
+
+        characters = list(alphabet.idx_to_single_char.values())
+        assert len(characters) == len(alphabet.idx_to_tok)
+        assert len(characters) == len(set(characters))
+        assert any(0xE000 <= ord(character) <= 0xF8FF for character in characters)
 
 
 class TestAlphabetModifications:

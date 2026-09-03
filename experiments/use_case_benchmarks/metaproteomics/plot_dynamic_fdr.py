@@ -1,107 +1,99 @@
+from pathlib import Path
+
 import matplotlib.pyplot as plt
 import pandas as pd
+from loguru import logger
 from pyprojroot import here
 
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
-from alphanovo.utils.figures.colors import BasePalettes
-from alphanovo.utils.figures.figure import create_figure
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import create_figure, label_axes, save_figure
+
+STATIC_FORMATS = ("pdf", "svg", "png")
+
+
+def _save_static_bundle(fig: plt.Figure, stem: str, output_dir: Path) -> None:
+    for extension in STATIC_FORMATS:
+        save_figure(fig, f"{stem}.{extension}", str(output_dir), dpi=300)
+
+
+def plot_dynamic_fdr(set_sizes_df: pd.DataFrame, output_dir: Path) -> None:
+    """Plot peptide-set fractions across FDR thresholds.
+
+    Parameters
+    ----------
+    set_sizes_df : pd.DataFrame
+        Dynamic-FDR output containing the FDR threshold and normalized sizes
+        of the seven mutually exclusive peptide-set intersections.
+    output_dir : Path
+        Directory in which to save the PDF, SVG, and PNG exports.
+    """
+    neutral = "0.45"
+    panel_series = (
+        (
+            "Individual methods only",
+            (
+                ("only_sage", "Sage only", "o", neutral),
+                ("only_alphanovo", "AlphaNovo only", "s", BASELINE_COLORS["AlphaNovo"]),
+                ("only_instanovo", "InstaNovo only", "^", BASELINE_COLORS["InstaNovo"]),
+            ),
+        ),
+        (
+            "Pairwise intersections",
+            (
+                ("sage_and_alphanovo", "Sage + AlphaNovo", "o", BASELINE_COLORS["AlphaNovo"]),
+                ("sage_and_instanovo", "Sage + InstaNovo", "s", BASELINE_COLORS["InstaNovo"]),
+                ("alphanovo_and_instanovo", "AlphaNovo + InstaNovo", "^", neutral),
+            ),
+        ),
+        (
+            "All three methods",
+            (("all_three", "All three", "o", neutral),),
+        ),
+    )
+
+    fig, axm = create_figure(nrows=1, ncols=3, figsize=("1", "0.5"))
+    handles = []
+    labels = []
+    for panel_idx, (title, series) in enumerate(panel_series):
+        ax = axm.next()
+        for column, label, marker, color in series:
+            (handle,) = ax.plot(
+                set_sizes_df["fdr"],
+                set_sizes_df[column],
+                label=label,
+                marker=marker,
+                color=color,
+                linewidth=plot_settings.linewidths["large"],
+                markersize=plot_settings.marker_sizes["small"],
+            )
+            handles.append(handle)
+            labels.append(label)
+        label_axes(
+            ax,
+            xlabel="FDR",
+            ylabel="Fraction of peptide union" if panel_idx == 0 else None,
+            title=title,
+        )
+
+    fig.legend(
+        handles,
+        labels,
+        loc="outside lower center",
+        ncol=4,
+        frameon=False,
+        fontsize=plot_settings.legend["font_size"],
+    )
+    _save_static_bundle(fig, "dynamic_fdr_comparison", output_dir)
+    plt.close(fig)
 
 
 def main() -> None:
-    set_sizes_df = pd.read_csv(here() / "data" / "metaproteomics" / "sample_fdr" / "set_sizes_df.csv")
+    output_dir = here() / "data" / "metaproteomics" / "sample_fdr"
+    set_sizes_df = pd.read_csv(output_dir / "set_sizes_df.csv")
 
-    qualitative = BasePalettes.get("qualitative")
-    colors = {
-        "sage": qualitative[2],
-        "alphanovo": BASELINE_COLORS["AlphaNovo"],
-        "instanovo": BASELINE_COLORS["InstaNovo"],
-        "sage_alphanovo": BASELINE_COLORS["AlphaNovo"],
-        "sage_instanovo": BASELINE_COLORS["InstaNovo"],
-        "alphanovo_instanovo": qualitative[5],
-        "all_three": qualitative[6],
-    }
-
-    # Create a figure with 3 subplots
-    _fig, axm = create_figure(nrows=1, ncols=3, figsize=(18, 6))
-    axes = [axm[0], axm[1], axm[2]]
-
-    # Plot 1: Individual methods only
-    axes[0].plot(
-        set_sizes_df["fdr"], set_sizes_df["only_sage"], label="Only Sage", marker="o", color=colors["sage"], linewidth=2
-    )
-    axes[0].plot(
-        set_sizes_df["fdr"],
-        set_sizes_df["only_alphanovo"],
-        label="Only AlphaNovo",
-        marker="s",
-        color=colors["alphanovo"],
-        linewidth=2,
-    )
-    axes[0].plot(
-        set_sizes_df["fdr"],
-        set_sizes_df["only_instanovo"],
-        label="Only InstaNovo",
-        marker="^",
-        color=colors["instanovo"],
-        linewidth=2,
-    )
-    axes[0].set_xlabel("FDR")
-    axes[0].set_ylabel("Number of Peptides")
-    axes[0].set_title("Individual Methods Only")
-    axes[0].legend()
-    axes[0].grid(visible=True, alpha=0.3)
-
-    # Plot 2: Pairwise intersections
-    axes[1].plot(
-        set_sizes_df["fdr"],
-        set_sizes_df["sage_and_alphanovo"],
-        label="Sage & AlphaNovo",
-        marker="o",
-        color=colors["sage_alphanovo"],
-        linewidth=2,
-    )
-    axes[1].plot(
-        set_sizes_df["fdr"],
-        set_sizes_df["sage_and_instanovo"],
-        label="Sage & InstaNovo",
-        marker="s",
-        color=colors["sage_instanovo"],
-        linewidth=2,
-    )
-    axes[1].plot(
-        set_sizes_df["fdr"],
-        set_sizes_df["alphanovo_and_instanovo"],
-        label="AlphaNovo & InstaNovo",
-        marker="^",
-        color=colors["alphanovo_instanovo"],
-        linewidth=2,
-    )
-    axes[1].set_xlabel("FDR")
-    axes[1].set_ylabel("Number of Peptides")
-    axes[1].set_title("Pairwise Intersections")
-    axes[1].legend()
-    axes[1].grid(visible=True, alpha=0.3)
-
-    # Plot 3: All three methods
-    axes[2].plot(
-        set_sizes_df["fdr"],
-        set_sizes_df["all_three"],
-        label="All Three Methods",
-        marker="o",
-        color=colors["all_three"],
-        linewidth=2,
-    )
-    axes[2].set_xlabel("FDR")
-    axes[2].set_ylabel("Number of Peptides")
-    axes[2].set_title("All Three Methods")
-    axes[2].legend()
-    axes[2].grid(visible=True, alpha=0.3)
-
-    # Adjust layout and save
-    plt.tight_layout()
-    plt.savefig(here() / "data" / "metaproteomics" / "sample_fdr" / "dynamic_fdr_comparison.pdf", bbox_inches="tight")
-
-    print("Plots saved with color-coded overlapping sets")
+    plot_dynamic_fdr(set_sizes_df, output_dir=output_dir)
+    logger.info("Saved dynamic-FDR comparison figure bundle to {}", output_dir)
 
 
 if __name__ == "__main__":
