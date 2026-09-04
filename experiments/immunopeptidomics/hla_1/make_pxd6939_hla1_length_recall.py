@@ -54,7 +54,6 @@ from experiments.immunopeptidomics.shared.deleak import (
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
-    MODEL_DISPLAY,
     MODEL_ORDER,
     apply_panel_style,
     count_backdrop,
@@ -206,12 +205,12 @@ def _save_top_locus_mirror(gt: str, name: str, suffix: str) -> Path:
             tick_fs=plot_settings.axes["tick_size"],
         )
         ax.set_title(
-            f"{allele}  $\\rho$={stats['similarity']:.2f}\nPSMs={int(stats['n_up']):,} / {int(stats['n_down']):,}",
+            f"{allele}  $\\rho$={stats['similarity']:.2f}",
             fontsize=plot_settings.axes["label_size"],
             pad=2,
         )
         if index == 0:
-            ax.set_ylabel(f"bits\nsearch \u2191 / {MODEL_DISPLAY['alphanovo']} \u2193")
+            ax.set_ylabel("Bits")
         logger.info(
             f"{allele}: search={int(stats['n_up']):,} de novo={int(stats['n_down']):,} rho={stats['similarity']:.3f}"
         )
