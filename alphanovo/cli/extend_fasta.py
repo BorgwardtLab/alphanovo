@@ -384,12 +384,11 @@ def _search_anchor_bags(patterns: Sequence[str], reference: Mapping[str, str]) -
 
 
 def _search_mass_equivalents(
-    peptides: Sequence[str],
-    modified_of: Mapping[str, set[str]],
+    forms: Sequence[tuple[int, str, str]],
     reference: Mapping[str, str],
     max_substitutions: int,
     chunk_size: int = MASS_EQUIV_CHUNK_SIZE,
-) -> dict[str, dict[str, set[str]]]:
+) -> dict[int, dict[str, set[str]]]:
     """Find peptides whose mass-equivalent variants occur in the reference.
 
     Two kinds of variants are generated: swap-table variants (GG/N, AG/Q, deamidation
@@ -399,10 +398,9 @@ def _search_mass_equivalents(
 
     Parameters
     ----------
-    peptides : Sequence[str]
-        I/L-normalised peptides to explain.
-    modified_of : Mapping[str, set[str]]
-        Carbamidomethyl-carrying modified strings predicted for each peptide.
+    forms : Sequence[tuple[int, str, str]]
+        Mass-form code, I/L-normalised peptide and optional carbamidomethyl-carrying
+        modified string for each distinct candidate form.
     reference : Mapping[str, str]
         Parsed FASTA as ``{protein_id: sequence}``.
     max_substitutions : int
@@ -413,32 +411,32 @@ def _search_mass_equivalents(
 
     Returns
     -------
-    dict[str, dict[str, set[str]]]
-        Matched peptide -> matched variant -> protein IDs containing that variant.
+    dict[int, dict[str, set[str]]]
+        Matched mass-form code -> matched variant -> protein IDs containing that variant.
     """
     swap_table = build_swap_table()
-    hits: dict[str, dict[str, set[str]]] = defaultdict(dict)
-    for start in range(0, len(peptides), chunk_size):
-        block = peptides[start : start + chunk_size]
-        variant_to_peptides: dict[str, set[str]] = defaultdict(set)
-        for peptide in block:
+    hits: dict[int, dict[str, set[str]]] = defaultdict(dict)
+    for start in range(0, len(forms), chunk_size):
+        block = forms[start : start + chunk_size]
+        variant_to_forms: dict[str, set[int]] = defaultdict(set)
+        for form, peptide, modified in block:
             for variant in generate_variants(peptide, swap_table, max_substitutions):
-                variant_to_peptides[variant].add(peptide)
-            for modified in modified_of.get(peptide, ()):
+                variant_to_forms[variant].add(form)
+            if modified:
                 for variant in generate_modified_mass_equivalent_variants(modified):
-                    variant_to_peptides[normalize_peptide_sequence(variant)].add(peptide)
-        if not variant_to_peptides:
+                    variant_to_forms[normalize_peptide_sequence(variant)].add(form)
+        if not variant_to_forms:
             continue
         logger.info(
-            f"Mass-equivalent chunk {start // chunk_size + 1}: {len(block):,} peptides, "
-            f"{len(variant_to_peptides):,} variants"
+            f"Mass-equivalent chunk {start // chunk_size + 1}: {len(block):,} candidate forms, "
+            f"{len(variant_to_forms):,} variants"
         )
         _, variant_to_proteins, _ = peptide_search(
-            list(variant_to_peptides), dict(reference), normalizer=normalize_peptide_sequence
+            list(variant_to_forms), dict(reference), normalizer=normalize_peptide_sequence
         )
         for variant, proteins in variant_to_proteins.items():
-            for peptide in variant_to_peptides[variant]:
-                hits[peptide][variant] = set(proteins)
+            for form in variant_to_forms[variant]:
+                hits[form][variant] = set(proteins)
     return dict(hits)
 
 
@@ -485,26 +483,29 @@ def _classify_candidates(
     mass_equiv_variants: dict[int, set[str]] = {}
     mass_equiv_searched = 0
     if options.mass_equiv:
-        remaining = rows.loc[pending, ["peptide", "modified"]]
-        peptide_codes = np.unique(remaining["peptide"])
-        mass_equiv_searched = len(peptide_codes)
-        modified_of: dict[str, set[str]] = defaultdict(set)
-        cam_pairs = remaining.loc[remaining["modified"] != 0].drop_duplicates()
-        for peptide_code, modified_code in cam_pairs.itertuples(index=False):
-            modified_of[peptide_values[peptide_code]].add(table.modified.strings[modified_code])
-        logger.info(f"Mass-equivalent layer: {mass_equiv_searched:,} peptides pending")
-        hits_by_name = _search_mass_equivalents(
-            [peptide_values[code] for code in peptide_codes],
-            modified_of,
+        remaining = rows.loc[pending, ["peptide", "modified"]].drop_duplicates()
+        form_offset = len(peptide_values)
+        forms = [
+            (
+                peptide_code if modified_code == 0 else form_offset + modified_code,
+                peptide_values[peptide_code],
+                table.modified.strings[modified_code],
+            )
+            for peptide_code, modified_code in remaining.itertuples(index=False)
+        ]
+        mass_equiv_searched = len(forms)
+        logger.info(f"Mass-equivalent layer: {mass_equiv_searched:,} candidate forms pending")
+        hits_by_form = _search_mass_equivalents(
+            forms,
             reference,
             options.mass_equiv_max_substitutions,
         )
-        for code in peptide_codes:
-            by_variant = hits_by_name.get(peptide_values[code])
+        for code, _, _ in forms:
+            by_variant = hits_by_form.get(code)
             if by_variant:
                 mass_equiv[code] = set().union(*by_variant.values())
                 mass_equiv_variants[code] = set(by_variant)
-        logger.info(f"Mass-equivalent layer: {len(mass_equiv):,} peptides reach the reference")
+        logger.info(f"Mass-equivalent layer: {len(mass_equiv):,} candidate forms reach the reference")
 
     return _ReferenceHits(
         exact, anchor_bag, mass_equiv, mass_equiv_variants, bag_patterns_searched, mass_equiv_searched
@@ -590,7 +591,7 @@ def _kind_lookup(
 class FilterStats:
     """Statistics from the filtering pipeline.
 
-    Row and peptide counts describe the matching layers; spectrum counts describe
+    Row, peptide and candidate-form counts describe the matching layers; spectrum counts describe
     the per-spectrum rule, and partition the spectra seen. ``skipped_no_candidate``
     are spectra none of whose candidates passes the gate; they are dropped before
     classification, so the discard and explained counts refer to spectra with at
@@ -724,7 +725,7 @@ def _drop_spectra_without_candidates(table: _CandidateTable, min_score: float, o
     return skipped
 
 
-def _select_per_spectrum(  # noqa: PLR0913
+def _select_per_spectrum(  # noqa: PLR0913, PLR0915
     table: _CandidateTable,
     hits: _ReferenceHits,
     reference: Mapping[str, str],
@@ -749,17 +750,27 @@ def _select_per_spectrum(  # noqa: PLR0913
 
     exact_kind, exact_contaminant = _kind_lookup(hits.exact, len(peptide_values), is_canonical, contaminant_ids)
     bag_kind, bag_contaminant = _kind_lookup(hits.anchor_bag, len(table.bags.strings), is_canonical, contaminant_ids)
-    mass_kind, mass_contaminant = _kind_lookup(hits.mass_equiv, len(peptide_values), is_canonical, contaminant_ids)
-
     peptide = rows["peptide"].to_numpy()
     bag = rows["bag"].to_numpy()
+    modified = rows["modified"].to_numpy()
+    mass_form = np.where(modified == 0, peptide, len(peptide_values) + modified)
+    mass_kind, mass_contaminant = _kind_lookup(
+        hits.mass_equiv,
+        len(peptide_values) + len(table.modified.strings),
+        is_canonical,
+        contaminant_ids,
+    )
     layer = np.select(
-        [exact_kind[peptide] > UNMATCHED, bag_kind[bag] > UNMATCHED, mass_kind[peptide] > UNMATCHED], [1, 2, 3], 0
+        [exact_kind[peptide] > UNMATCHED, bag_kind[bag] > UNMATCHED, mass_kind[mass_form] > UNMATCHED],
+        [1, 2, 3],
+        0,
     )
     by_layer = [layer == 1, layer == 2, layer == 3]
-    kind = np.select(by_layer, [exact_kind[peptide], bag_kind[bag], mass_kind[peptide]], UNMATCHED)
+    kind = np.select(by_layer, [exact_kind[peptide], bag_kind[bag], mass_kind[mass_form]], UNMATCHED)
     contaminant = np.select(
-        by_layer, [exact_contaminant[peptide], bag_contaminant[bag], mass_contaminant[peptide]], default=False
+        by_layer,
+        [exact_contaminant[peptide], bag_contaminant[bag], mass_contaminant[mass_form]],
+        default=False,
     )
 
     if options.sibling_requires_precursor_fit:
@@ -810,11 +821,14 @@ def _select_per_spectrum(  # noqa: PLR0913
         layer_name = LAYERS[row.layer - 1]
         if row.layer == 1:
             queries = {peptide_values[row.peptide]}
+            hit_code = row.peptide
         elif row.layer == 2:
             queries = {table.bags.strings[row.bag]}
+            hit_code = row.bag
         else:
-            queries = hits.mass_equiv_variants[row.peptide]
-        proteins = sorted(layer_hits[row.layer][row.bag if row.layer == 2 else row.peptide])
+            hit_code = row.peptide if row.modified == 0 else len(peptide_values) + row.modified
+            queries = hits.mass_equiv_variants[hit_code]
+        proteins = sorted(layer_hits[row.layer][hit_code])
         sequence, matched_protein = _reference_spelling(queries, layer_name, proteins, reference, normalized_cache)
         if not _within_length_bounds(len(sequence), options):
             continue
@@ -1003,7 +1017,9 @@ def read_fasta_records(path: Path) -> list[tuple[str, str]]:
     return records
 
 
-def load_contaminants(paths: Sequence[Path], reference_ids: Iterable[str]) -> list[tuple[str, str]]:
+def load_contaminants(
+    paths: Sequence[Path], reference_ids: Iterable[str]
+) -> tuple[list[tuple[str, str]], frozenset[str]]:
     """Read contaminant FASTAs, dropping records whose ID the reference or an earlier file already carries.
 
     Parameters
@@ -1015,8 +1031,9 @@ def load_contaminants(paths: Sequence[Path], reference_ids: Iterable[str]) -> li
 
     Returns
     -------
-    list[tuple[str, str]]
-        ``(header, sequence)`` records in file order, headers preserved.
+    tuple[list[tuple[str, str]], frozenset[str]]
+        ``(header, sequence)`` records not already present, in file order with headers
+        preserved, and every protein ID read from the contaminant FASTAs.
 
     Raises
     ------
@@ -1027,6 +1044,7 @@ def load_contaminants(paths: Sequence[Path], reference_ids: Iterable[str]) -> li
     """
     seen = set(reference_ids)
     records: list[tuple[str, str]] = []
+    contaminant_ids: set[str] = set()
     for path in paths:
         if not path.is_file():
             raise FileNotFoundError(f"Contaminant FASTA not found: {path}")
@@ -1036,13 +1054,14 @@ def load_contaminants(paths: Sequence[Path], reference_ids: Iterable[str]) -> li
         kept = 0
         for header, sequence in read_fasta_records(path):
             protein_id = header.split(maxsplit=1)[0]
+            contaminant_ids.add(protein_id)
             if protein_id in seen:
                 continue
             seen.add(protein_id)
             records.append((header, sequence))
             kept += 1
         logger.info(f"Contaminants from {path.name}: {kept:,} records added")
-    return records
+    return records, frozenset(contaminant_ids)
 
 
 @dataclass(slots=True)
@@ -1280,8 +1299,7 @@ def extend_fasta(  # noqa: PLR0913
 
     reference = parse_fasta(input_fasta_path)
     logger.info(f"Reference records: {len(reference):,}")
-    contaminants = load_contaminants(contaminant_paths, reference.keys())
-    contaminant_ids = frozenset(header.split(maxsplit=1)[0] for header, _ in contaminants)
+    contaminants, contaminant_ids = load_contaminants(contaminant_paths, reference.keys())
     for header, sequence in contaminants:
         reference[header.split(maxsplit=1)[0]] = sequence
 

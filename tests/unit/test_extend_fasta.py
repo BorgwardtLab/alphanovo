@@ -164,6 +164,20 @@ def test_mass_equivalent_noncanonical_match_appends_matched_variant_spelling(run
     assert manifest["alphanovo_nc_1"]["noncanonical_layer"] == "mass_equiv"
 
 
+def test_cam_mass_equivalence_stays_with_its_modified_candidate(run_extend, reference_fasta: Path):
+    write_fasta(reference_fasta, [(f"{NUORF_ID} Nuorf translation", "AAAPEPCGIDEAAA")])
+    unmodified = row(1, 0, "PEPCIDE", 0.95)
+    cam = row(2, 0, "PEPCIDE", 0.95)
+    cam["peptide_prediction_detokenized"] = "PEP[Carbamidomethyl@C]IDE"
+
+    result, records, manifest = run_extend({"HumanP1_A1": [unmodified, cam]})
+
+    assert appended_sequences(records) == ["PEPCIDE", "PEPCGIDE"]
+    assert [entry["class"] for entry in manifest.values()] == ["novel", "noncanonical"]
+    assert result.stats.mass_equiv_match == 1
+    assert (result.stats.explained_noncanonical, result.stats.unexplained) == (1, 1)
+
+
 def test_noncanonical_entries_get_their_own_accession_counter(run_extend):
     rows = [
         row(1, 0, NUORF_PREDICTED, 0.95),
@@ -287,17 +301,25 @@ def test_spectra_without_passing_candidate_do_not_change_the_output(run_extend):
 def test_contaminant_match_discards_spectrum_and_contaminants_are_written(
     run_extend, contaminant_fasta: Path, reference_fasta: Path
 ):
+    write_fasta(
+        contaminant_fasta,
+        [
+            *read_fasta_records(contaminant_fasta),
+            (f"{NUORF_ID} Duplicate of a reference record", NUORF_REFERENCE),
+        ],
+    )
     rows = [
         row(1, 0, NOVEL_A, 0.99),
         row(1, 1, CONTAMINANT_PEPTIDE, 0.2),
         row(2, 0, NOVEL_B, 0.99),
         row(2, 1, TRYPSIN_PEPTIDE, 0.1),
         row(3, 0, NOVEL_C, 0.95),
+        row(4, 0, NUORF_REFERENCE, 0.95),
     ]
 
     result, records, _ = run_extend({"HumanP1_A1": rows}, contaminants=[contaminant_fasta])
 
-    assert (result.stats.discarded_contaminant, result.stats.discarded_canonical) == (2, 0)
+    assert (result.stats.discarded_contaminant, result.stats.discarded_canonical) == (3, 0)
     reference_headers = [header for header, _ in read_fasta_records(reference_fasta)]
     assert [header for header, _ in records] == [
         *reference_headers,

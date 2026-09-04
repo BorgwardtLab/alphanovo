@@ -299,6 +299,11 @@ def test_final_pass_command_assembles_the_shared_quant_directory(split_config, m
 def test_run_first_pass_job_lays_out_its_task_directory_once(split_config, monkeypatch, tmp_path: Path) -> None:
     monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
     monkeypatch.setenv("TMPDIR", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    split_config.paths.output_dir = "out"
+    library = dia_search.speclib_path(split_config)
+    library.parent.mkdir()
+    library.touch()
     commands = []
     monkeypatch.setattr(dia_search.subprocess, "run", lambda command, **kwargs: commands.append(command))
     search_dir = dia_search._diann_search_dir(split_config)
@@ -307,7 +312,8 @@ def test_run_first_pass_job_lays_out_its_task_directory_once(split_config, monke
 
     link = search_dir / "first_pass" / "0" / "speclib.parquet"
     assert link.is_symlink()
-    assert link.readlink() == dia_search.speclib_path(split_config)
+    assert link.readlink() == library.resolve()
+    assert link.resolve() == library.resolve()
     assert (search_dir / "quant").is_dir()
     assert commands == [dia_search.build_first_pass_command(split_config, Path("a.raw"), 0)]
     with pytest.raises(FileExistsError, match="first_pass"):

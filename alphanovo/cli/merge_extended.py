@@ -412,7 +412,7 @@ def merge_extended(  # noqa: PLR0913
     entries = merged_fasta_entries(classes, prefix)
 
     reference_ids = [header.split(maxsplit=1)[0] for header, _ in read_fasta_records(reference)]
-    contaminants = load_contaminants(contaminant_paths, reference_ids)
+    contaminants, _ = load_contaminants(contaminant_paths, reference_ids)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     _append_to_fasta(reference, output_dir / MERGED_FASTA_NAME, entries, contaminants=contaminants)

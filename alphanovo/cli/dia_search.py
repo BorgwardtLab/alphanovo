@@ -828,7 +828,7 @@ def _run_first_pass_job(config: DictConfig, raw_file: Path, index: int) -> None:
     task_dir.mkdir(parents=True)
     _quant_dir(config).mkdir(exist_ok=True)
     library = speclib_path(config)
-    (task_dir / library.name).symlink_to(library)
+    (task_dir / library.name).symlink_to(library.resolve())
     subprocess.run(  # noqa: S603
         build_first_pass_command(config, raw_file, index),
         check=True,
