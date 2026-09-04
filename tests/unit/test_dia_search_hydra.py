@@ -9,6 +9,7 @@ import pytest
 from omegaconf import OmegaConf
 
 from alphanovo.cli import dia_search
+from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, FilterStats
 
 
 @pytest.mark.parametrize(
@@ -161,6 +162,7 @@ def test_build_diann_command_for_hla_search(dia_config, monkeypatch) -> None:
         "Cysteinyl@C,119.004099",
     ]
     assert command[command.index("--out") + 1].endswith("report.tsv")
+    assert command[command.index("--lib") + 1] == str(Path(dia_config.paths.output_dir) / "speclib.tsv")
     assert command[-2:] == ["--f", str(raw_file)]
     assert {"--gen-spec-lib", "--reanalyse"} <= set(command)
     assert "--use-quant" not in command
@@ -220,6 +222,37 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
     assert command[command.index("--out") + 1].endswith("report.tsv")
     assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
     assert {"--gen-spec-lib", "--reanalyse", "--use-quant", "--unimod4", "--met-excision"} <= set(command)
+
+
+def test_speclib_output_format_defaults_to_tsv(dia_config) -> None:
+    assert dia_config.speclib.output_format == "tsv"
+    assert dia_search.speclib_path(dia_config) == Path(dia_config.paths.output_dir) / "speclib.tsv"
+
+
+def test_parquet_speclib_format_routes_the_library_through_every_stage(dia_config, monkeypatch) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    dia_config.speclib.output_format = "parquet"
+    speclib_commands = []
+    monkeypatch.setattr(dia_search.subprocess, "run", lambda command, **kwargs: speclib_commands.append(command))
+    library = Path(dia_config.paths.output_dir) / "speclib.parquet"
+
+    dia_search._run_speclib_job(dia_config, Path("/repo"))
+    search_command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
+
+    (speclib_command,) = speclib_commands
+    assert speclib_command[speclib_command.index("--output-name") + 1] == "speclib.parquet"
+    assert speclib_command[speclib_command.index("--output-format") + 1] == "parquet"
+    assert search_command[search_command.index("--lib") + 1] == str(library)
+    assert ("spectral library", library) in dia_search._restart_inputs(dia_config, dia_search.DiaSearchStep.SEARCH)
+
+
+def test_unknown_speclib_output_format_is_rejected_before_submission(dia_config) -> None:
+    dia_config.speclib.output_format = "xlsx"
+
+    with pytest.raises(ValueError, match="xlsx"):
+        dia_search.validate_selected_steps(dia_config, (dia_search.DiaSearchStep.SPECLIB,))
+    with pytest.raises(ValueError, match="xlsx"):
+        dia_search.build_diann_command(dia_config, [Path("sample.raw")])
 
 
 def test_run_search_job_refuses_existing_search_directory(
@@ -517,3 +550,106 @@ def test_submit_pipeline_validates_dotnet_before_submission(
         dia_search.submit_dia_search_pipeline(config, tmp_path)
 
     assert not output_dir.exists()
+
+
+def test_dia_search_defaults_carry_extend_fasta_filter_keys(dia_config) -> None:
+    assert list(dia_config.paths.contaminants) == []
+    assert list(dia_config.filter.canonical_prefixes) == ["sp|", "tr|", "NP_"]
+    assert dia_config.filter.remove_precursor_penalty is False
+    assert dia_config.filter.sibling_requires_precursor_fit is True
+    assert dia_config.filter.mass_equiv_max_substitutions == 1
+    assert (dia_config.filter.min_length, dia_config.filter.max_length) == (8, 14)
+
+
+def test_run_extend_fasta_job_passes_filter_config(dia_config, monkeypatch, tmp_path: Path) -> None:
+    captured = {}
+
+    def fake_extend_fasta(patterns, reference, output, min_score, options, prefix="alphanovo", contaminant_paths=()):
+        captured.update(
+            reference=reference,
+            output=output,
+            min_score=min_score,
+            options=options,
+            contaminant_paths=list(contaminant_paths),
+        )
+        stats = FilterStats(**dict.fromkeys(FilterStats.__dataclass_fields__, 0))
+        return FilterResult(appended=[], stats=stats, summary_entries=[], options=options)
+
+    monkeypatch.setattr(dia_search, "extend_fasta", fake_extend_fasta)
+    dia_config.filter.remove_precursor_penalty = True
+    dia_config.filter.sibling_requires_precursor_fit = False
+    dia_config.filter.mass_equiv_max_substitutions = 2
+    dia_config.filter.min_length = 9
+    dia_config.paths.contaminants = ["/databases/crap.fasta"]
+
+    dia_search._run_extend_fasta_job(dia_config, tmp_path)
+
+    assert (dia_config.speclib.min_len, dia_config.speclib.max_len) == (8, 14)
+    assert captured["options"] == FilterOptions(
+        use_anchor_bags=True,
+        mass_equiv=True,
+        mass_equiv_max_substitutions=2,
+        require_full_coverage=True,
+        remove_precursor_penalty=True,
+        sibling_requires_precursor_fit=False,
+        min_length=9,
+        max_length=14,
+        canonical_prefixes=("sp|", "tr|", "NP_"),
+    )
+    assert captured["contaminant_paths"] == [Path("/databases/crap.fasta")]
+    assert captured["reference"] == Path(dia_config.paths.reference_fasta)
+    assert captured["min_score"] == dia_config.filter.min_score
+    assert captured["output"] == Path(dia_config.paths.output_dir) / "extended.fasta"
+
+
+FAIR_REBUILD_ROOT = "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild"
+
+
+@pytest.mark.parametrize(
+    ("dataset", "label", "remove_precursor_penalty", "n_predictions"),
+    [
+        ("humanp1_fair_old", "old", False, 8),
+        ("humanp1_fair_jgw", "jgw", False, 1),
+        ("humanp1_fair_jcw_fixed", "jcw_fixed", True, 1),
+        ("humanp1_fair_b10w", "b10w", False, 1),
+    ],
+)
+def test_humanp1_fair_track_profiles_compose(
+    hydra_config,
+    dataset: str,
+    label: str,
+    remove_precursor_penalty: bool,  # noqa: FBT001
+    n_predictions: int,
+) -> None:
+    config = hydra_config(config_name="dia_search", overrides=[f"dia_search/dataset={dataset}"])
+
+    assert config.paths.output_dir == f"{FAIR_REBUILD_ROOT}/tracks/{label}"
+    assert config.filter.remove_precursor_penalty is remove_precursor_penalty
+    assert config.filter.require_full_coverage is True
+    assert config.filter.mass_equiv is True
+    assert (config.filter.min_length, config.filter.max_length) == (9, 14)
+    assert (config.speclib.min_len, config.speclib.max_len) == (8, 14)
+    assert [Path(path).name for path in config.paths.contaminants] == ["crap_ccp.fasta", "haogroup_universal.fasta"]
+    assert len(config.paths.predictions) == n_predictions
+    assert all(path.endswith("_predictions.csv") for path in config.paths.predictions)
+    assert dia_search.select_steps(config) == dia_search.DIA_SEARCH_STEPS
+
+
+def test_humanp1_fair_old_profile_names_each_well_file(hydra_config) -> None:
+    config = hydra_config(config_name="dia_search", overrides=["dia_search/dataset=humanp1_fair_old"])
+
+    wells = [Path(path).parent.name.rsplit("_", maxsplit=1)[1] for path in config.paths.predictions]
+    assert wells == ["C7", "C8", "C9", "C10", "C11", "C12", "D1", "D2"]
+    assert not any("*" in path for path in config.paths.predictions)
+
+
+def test_humanp1_fair_merged_profile_composes_from_speclib(hydra_config) -> None:
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=["dia_search/dataset=humanp1_fair_merged", "workflow.from_stage=speclib"],
+    )
+
+    assert config.paths.output_dir == f"{FAIR_REBUILD_ROOT}/merged"
+    assert "predictions" not in config.paths
+    assert (config.speclib.min_len, config.speclib.max_len) == (8, 14)
+    assert dia_search.select_steps(config) == tuple(dia_search.DiaSearchStep)[2:]

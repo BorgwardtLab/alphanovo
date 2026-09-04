@@ -70,8 +70,36 @@ workflow:
         name: dia-analysis
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
 
+paths:
+  # Contaminant FASTAs joining the canonical reference during extend_fasta and written
+  # into extended.fasta after the reference records.
+  contaminants: []
+
 inference:
   hydra_overrides: []
+
+filter:
+  # Header-ID prefixes of canonical reference entries. Matches to any other entry
+  # (nuORFs, transcript translations, ...) explain a spectrum without discarding it.
+  canonical_prefixes: ["sp|", "tr|", "NP_"]
+  # Add 1 to negative scores before the min_score gate, so a candidate penalised for
+  # precursor-mass disagreement is judged by its underlying confidence.
+  remove_precursor_penalty: false
+  # A candidate penalised for precursor-mass disagreement (negative stored score) takes no
+  # part in the explanation check: it neither discards nor explains its spectrum.
+  sibling_requires_precursor_fit: true
+  # Swap-table substitutions a mass-equivalent variant may compose.
+  mass_equiv_max_substitutions: 1
+  # Inclusive length bounds on the sequence an appended entry writes. Independent of the
+  # speclib.min_len/max_len range, which governs the reference binders in the library.
+  min_length: 8
+  max_length: 14
+
+speclib:
+  # Format of the predicted library written by the speclib stage and read by DIA-NN:
+  # tsv (alphabase translate_to_tsv) or parquet (one zstd file in the layout of DIA-NN's own
+  # report_lib.parquet export, the only parquet layout DIA-NN reads).
+  output_format: tsv
 
 diann:
   mass_acc: 0

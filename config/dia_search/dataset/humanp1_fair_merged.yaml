@@ -1,0 +1,56 @@
+# @package _global_
+# HumanP1 fair rebuild, merged library: searched after alphanovo/cli/merge_extended.py has
+# written extended.fasta and merged_manifest.json into paths.output_dir from the four track
+# manifests (humanp1_fair_old, humanp1_fair_jgw, humanp1_fair_jcw_fixed, humanp1_fair_b10w):
+#
+#   uv run python -m alphanovo.cli.merge_extended \
+#     --track old=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/tracks/old/extended.extend_manifest.json \
+#     --track jgw=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/tracks/jgw/extended.extend_manifest.json \
+#     --track jcw_fixed=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/tracks/jcw_fixed/extended.extend_manifest.json \
+#     --track b10w=/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/tracks/b10w/extended.extend_manifest.json \
+#     --reference /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta \
+#     --contaminants /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/crap_ccp.fasta \
+#     --contaminants /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/haogroup_universal.fasta \
+#     --output-dir /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/merged
+#
+# Run this config with workflow.from_stage=speclib so only speclib, search and analysis are
+# submitted; there is no inference or extend_fasta input here, and paths.predictions is
+# absent because those stages never read it. The per-track filter settings, including the
+# precursor-penalty choice, live in the track configs; this file only carries the speclib and
+# DIA-NN settings shared with them.
+paths:
+  checkpoint: null
+  reference_fasta: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
+  hdf_dir: null
+  contaminants:
+    - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/crap_ccp.fasta
+    - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/haogroup_universal.fasta
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/merged
+  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_model_cmp/mpnst_dia_files.csv
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  # Shared Hyde installation for Thermo RAW support.
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+  canonical_prefixes: ["sp|", "tr|", "NP_"]
+
+speclib:
+  mode: hla
+  hla_threshold: 0.9
+  binding_model: null
+  ref_binders: null
+  min_len: 8
+  max_len: 14
+  charge_min: 1
+  charge_max: 3
+  missed_cleavages: 1
+  max_var_mods: 0
+  var_mods: []
+
+diann:
+  max_pr_charge: 4

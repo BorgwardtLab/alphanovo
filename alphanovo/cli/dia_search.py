@@ -44,6 +44,43 @@ class SpecLibMode(StrEnum):
     TRYPTIC = "tryptic"
 
 
+class SpecLibFormat(StrEnum):
+    """File format of the predicted spectral library handed to DIA-NN."""
+
+    TSV = "tsv"
+    PARQUET = "parquet"
+
+
+def speclib_path(config: DictConfig) -> Path:
+    """Return the spectral-library path for the configured ``speclib.output_format``.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration with ``paths.output_dir`` and ``speclib.output_format``.
+
+    Returns
+    -------
+    pathlib.Path
+        ``speclib.tsv`` or ``speclib.parquet`` below ``paths.output_dir``.
+
+    Raises
+    ------
+    ValueError
+        If ``speclib.output_format`` is not a ``SpecLibFormat`` value.
+
+    Example
+    -------
+    >>> from omegaconf import OmegaConf
+    >>> from alphanovo.cli.dia_search import speclib_path
+    >>> config = OmegaConf.create({"paths": {"output_dir": "/run"}, "speclib": {"output_format": "parquet"}})
+    >>> speclib_path(config).as_posix()
+    '/run/speclib.parquet'
+    """
+    output_format = SpecLibFormat(str(config.speclib.output_format))
+    return Path(config.paths.output_dir) / f"speclib.{output_format}"
+
+
 class DiaSearchStep(StrEnum):
     """Ordered stages in the DIA search workflow."""
 
@@ -263,7 +300,7 @@ def build_diann_command(
         "--out-lib",
         str(search_dir / "report_lib.tsv"),
         "--lib",
-        str(Path(config.paths.output_dir) / "speclib.tsv"),
+        str(speclib_path(config)),
     ]
     for flag, value in (
         ("--mass-acc", config.diann.mass_acc),
@@ -449,6 +486,16 @@ def read_dia_files(config: DictConfig) -> list[Path]:
     return files
 
 
+def _speclib_inputs(config: DictConfig) -> list[tuple[str, Path]]:
+    SpecLibFormat(str(config.speclib.output_format))
+    inputs: list[tuple[str, Path]] = []
+    if config.speclib.binding_model is not None:
+        inputs.append(("binding model", Path(config.speclib.binding_model)))
+    if config.speclib.ref_binders is not None:
+        inputs.append(("reference binders", Path(config.speclib.ref_binders)))
+    return inputs
+
+
 def _static_inputs(
     config: DictConfig, steps: tuple[DiaSearchStep, ...]
 ) -> tuple[list[tuple[str, Path]], list[Path], list[Path]]:
@@ -462,10 +509,9 @@ def _static_inputs(
         static_paths.extend(("HDF input", hdf_file) for hdf_file in hdf_files)
     if DiaSearchStep.EXTEND_FASTA in steps:
         static_paths.append(("reference FASTA", Path(config.paths.reference_fasta)))
-    if DiaSearchStep.SPECLIB in steps and config.speclib.binding_model is not None:
-        static_paths.append(("binding model", Path(config.speclib.binding_model)))
-    if DiaSearchStep.SPECLIB in steps and config.speclib.ref_binders is not None:
-        static_paths.append(("reference binders", Path(config.speclib.ref_binders)))
+        static_paths.extend(("contaminant FASTA", Path(path)) for path in config.paths.contaminants)
+    if DiaSearchStep.SPECLIB in steps:
+        static_paths.extend(_speclib_inputs(config))
     raw_files: list[Path] = []
     if DiaSearchStep.SEARCH in steps:
         if config.speclib.mode == SpecLibMode.TRYPTIC:
@@ -497,7 +543,7 @@ def _restart_inputs(config: DictConfig, first: DiaSearchStep) -> tuple[tuple[str
     if first is DiaSearchStep.SEARCH:
         return (
             ("extended FASTA", output_dir / "extended.fasta"),
-            ("spectral library", output_dir / "speclib.tsv"),
+            ("spectral library", speclib_path(config)),
         )
     if first is DiaSearchStep.ANALYSIS:
         return (
@@ -569,19 +615,41 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
         config.paths.predictions,
         Path(config.paths.reference_fasta),
         output_path,
+        float(config.filter.min_score),
         FilterOptions(
-            score_min=float(config.filter.min_score),
             use_anchor_bags=True,
-            use_mass_equiv=bool(config.filter.mass_equiv),
+            mass_equiv=bool(config.filter.mass_equiv),
+            mass_equiv_max_substitutions=int(config.filter.mass_equiv_max_substitutions),
             require_full_coverage=bool(config.filter.require_full_coverage),
+            remove_precursor_penalty=bool(config.filter.remove_precursor_penalty),
+            sibling_requires_precursor_fit=bool(config.filter.sibling_requires_precursor_fit),
+            min_length=int(config.filter.min_length),
+            max_length=int(config.filter.max_length),
+            canonical_prefixes=tuple(str(prefix) for prefix in config.filter.canonical_prefixes),
         ),
+        contaminant_paths=[Path(path) for path in config.paths.contaminants],
     )
-    logger.info("Wrote {} novel peptides to {}.", result.stats.appended, output_path)
+    stats = result.stats
+    logger.info(
+        "Spectra: seen={} | skipped_no_candidate={} | discarded_canonical={} | discarded_contaminant={} | "
+        "explained_noncanonical={} | unexplained={} | appended={} (novel={}, noncanonical={}).",
+        stats.spectra,
+        stats.skipped_no_candidate,
+        stats.discarded_canonical,
+        stats.discarded_contaminant,
+        stats.explained_noncanonical,
+        stats.unexplained,
+        stats.appended,
+        stats.appended_novel,
+        stats.appended_noncanonical,
+    )
+    logger.info("Wrote {} novel peptides to {}.", stats.appended, output_path)
 
 
 def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
     """Run the PEP 723 spectral-library generator."""
     script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
+    library = speclib_path(config)
     command = [
         "uv",
         "run",
@@ -592,7 +660,9 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
         "--output-dir",
         str(config.paths.output_dir),
         "--output-name",
-        "speclib.tsv",
+        library.name,
+        "--output-format",
+        library.suffix.removeprefix("."),
         "--mode",
         str(config.speclib.mode),
         "--hla-threshold",

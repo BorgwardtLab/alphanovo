@@ -1,0 +1,55 @@
+# @package _global_
+# HumanP1 fair rebuild, track old: old-checkpoint predictions of the eight MPNST wells C7-D2,
+# one extend_fasta run per track before the merge. Inference ran separately, so enter this
+# config at the extend_fasta stage. Each well directory also holds a *_predictions_enriched.csv,
+# so the eight prediction files are named in full rather than globbed.
+# filter.remove_precursor_penalty is false: this decoder emits no precursor-mass penalty, so
+# scores are gated as written.
+paths:
+  checkpoint: null
+  reference_fasta: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
+  hdf_dir: null
+  predictions:
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C7/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C7_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C8/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C8_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C9/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C9_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C10/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C10_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C11/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C11_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C12/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_C12_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_D1/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_D1_predictions.csv
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_D2/20251126_OA3_Eno03_16p3min_MW_DDA_HumanP1_D2_predictions.csv
+  contaminants:
+    - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/crap_ccp.fasta
+    - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/haogroup_universal.fasta
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/tracks/old
+  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_model_cmp/mpnst_dia_files.csv
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  # Shared Hyde installation for Thermo RAW support.
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+  remove_precursor_penalty: false
+  canonical_prefixes: ["sp|", "tr|", "NP_"]
+  min_length: 9
+  max_length: 14
+
+speclib:
+  mode: hla
+  hla_threshold: 0.9
+  binding_model: null
+  ref_binders: null
+  min_len: 8
+  max_len: 14
+  charge_min: 1
+  charge_max: 3
+  missed_cleavages: 1
+  max_var_mods: 0
+  var_mods: []
+
+diann:
+  max_pr_charge: 4

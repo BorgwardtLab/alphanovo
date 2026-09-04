@@ -2,9 +2,11 @@
 
 De novo sequencing can confuse mass-equivalent amino acid combinations:
 single AA <-> di-AA pairs (e.g. N <-> GG, Q <-> AG) and di-AA <-> di-AA
-pairs (e.g. AD <-> EG). This module generates all single-substitution
-mass-equivalent variants of a peptide and can check them against a set of
-known sequences or a FASTA proteome.
+pairs (e.g. AD <-> EG), plus one-directional deamidation reversions
+(predicted D -> reference N, predicted E -> reference Q). This module
+generates the mass-equivalent variants of a peptide, optionally composing
+several substitutions, and can check them against a set of known sequences or
+a FASTA proteome.
 """
 
 from collections import defaultdict
@@ -59,6 +61,12 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
     replace it. Both sides are I/L-normalized, since I and L are indistinguishable
     by mass, so lookups work directly on normalized peptides.
 
+    Deamidation reversions are included one-directionally: a predicted D or E
+    may be a deamidated N or Q (a deamidated residue is mass-identical to its
+    acidic counterpart, so the model transcribes it as D/E), hence D -> N and
+    E -> Q. The reverse direction is excluded - an unmodified N or Q weighs
+    0.984 Da less than D or E, so a predicted N/Q is never a reference D/E.
+
     Returns
     -------
     dict[str, tuple[str, ...]]
@@ -70,31 +78,13 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
         equivalent = normalize_peptide_sequence(replacement)
         if fragment != equivalent:
             table[fragment].add(equivalent)
+    table["D"].add("N")
+    table["E"].add("Q")
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
 
 
-def generate_variants(
-    peptide: str,
-    swap_table: dict[str, tuple[str, ...]],
-) -> set[str]:
-    """Generate all single-substitution mass-equivalent variants.
-
-    Walks the peptide once and looks up the 1- and 2-residue fragment at each
-    position, rather than scanning the whole swap table per position.
-
-    Parameters
-    ----------
-    peptide : str
-        Peptide sequence (upper-case, I/L-normalized).
-    swap_table : dict[str, tuple[str, ...]]
-        Swap table from :func:`build_swap_table`.
-
-    Returns
-    -------
-    set[str]
-        Variant sequences, I/L-normalized, excluding the original.
-    """
-    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
+def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Apply every table substitution once, at every position."""
     variants: set[str] = set()
     length = len(peptide)
     for pos in range(length):
@@ -110,6 +100,62 @@ def generate_variants(
                 variant = prefix + replacement + suffix
                 if variant != peptide:
                     variants.add(variant)
+    return variants
+
+
+def generate_variants(
+    peptide: str,
+    swap_table: dict[str, tuple[str, ...]],
+    max_substitutions: int = 1,
+) -> set[str]:
+    """Generate mass-equivalent variants of a peptide.
+
+    Walks the peptide once per substitution round and looks up the 1- and
+    2-residue fragment at each position, rather than scanning the whole swap
+    table per position. Rounds beyond the first are applied to the variants
+    produced by the previous round, so a reference peptide differing by several
+    independent confusions is still reached -- a doubly deamidated peptidoform,
+    or a sequence carrying both a deamidation and an N/GG confusion. The variant
+    count grows steeply with the depth, so callers searching large panels should
+    raise it deliberately.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide sequence (upper-case, I/L-normalized).
+    swap_table : dict[str, tuple[str, ...]]
+        Swap table from :func:`build_swap_table`.
+    max_substitutions : int
+        Number of substitutions that may be composed. Must be at least 1.
+
+    Returns
+    -------
+    set[str]
+        Variant sequences, I/L-normalized, excluding the original.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+    >>> table = build_swap_table()
+    >>> "VEIIANDQGNR" in generate_variants("VEIIANDQGDR", table)
+    True
+    >>> "VEIIANNQGNR" in generate_variants("VEIIANDQGDR", table)
+    False
+    >>> "VEIIANNQGNR" in generate_variants("VEIIANDQGDR", table, max_substitutions=2)
+    True
+    """
+    if max_substitutions < 1:
+        raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
+    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
+    variants: set[str] = set()
+    seen = {peptide}
+    frontier = {peptide}
+    for _ in range(max_substitutions):
+        frontier = {v for current in frontier for v in _single_substitution_variants(current, swap_table)} - seen
+        if not frontier:
+            break
+        seen |= frontier
+        variants |= frontier
     return variants
 
 
