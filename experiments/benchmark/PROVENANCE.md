@@ -565,6 +565,11 @@ uses the official v0.8.3 Arrow validation split instead.
   `bootstrap_group_array.sbatch`; consolidated intervals are under
   `$BENCH/bootstrap/results/`.
 - **Rebuild evidence (2026-09-03)** grouped cache array `5844942` completed all 94 dataset/species tasks and wrote 1,070 schema-4 model caches. Group array `5844949` completed all 94 spectrum-bootstrap bundles; pooled job `5844950` rebuilt the non-tryptic five-species regime. Scoring array `5845666` refreshed all four registered cells before the 6,312-row master table and 860-row PTM interval table were published.
+- **Figure 2 producer refresh (2026-09-04)** array `5866583` rebuilt the five `five_deleaked`
+  species bundles and job `5866584` rebuilt the pooled non-tryptic bundle with bootstrap producer
+  `c3602f129fc330eb4a5cd0ba8a2fd5520061b079fe2b770a8a0417dbe469dedc`; render job `5866608`
+  passed the provenance and layout checks and published the PDF, PNG, and audit tables under
+  `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/`.
 - **References**: the draw and its intervals are the ordinary non-parametric
   bootstrap and percentile method (Efron & Tibshirani, *An Introduction to the
   Bootstrap*, Chapman & Hall, 1993); the multiplicity encoding is the standard
