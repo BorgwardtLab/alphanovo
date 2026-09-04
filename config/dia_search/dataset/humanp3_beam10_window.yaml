@@ -1,0 +1,69 @@
+# @package _global_
+# HumanP3 (Elledge plate 3, E041), every DIA file of HumanP3_DIA_all_files.csv, default decode:
+# joint bidirectional checkpoint, unconstrained beam search inside the isolation window (5 beams
+# per direction, 10 returned sequences). Inference with these overrides runs separately into
+# paths.predictions, so enter at extend_fasta to reuse it; a run from inference re-predicts into
+# ${paths.output_dir}/predictions.
+# filter.remove_precursor_penalty is false: unconstrained decoding emits no precursor-mass
+# penalty, so scores are gated as written.
+paths:
+  checkpoint: /fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt
+  reference_fasta: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
+  hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/DDA/raw/hdf
+  predictions:
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/DDA/raw/joint_beam10_window/*_predictions.csv
+  contaminants:
+    - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/crap_ccp.fasta
+    - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/haogroup_universal.fasta
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/beam10_window
+  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/diann_search/HumanP3_DIA_all_files.csv
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  # Shared Hyde installation for Thermo RAW support.
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
+
+inference:
+  hydra_overrides:
+    - data=mpib_metaptcm_v07
+    - data.dataset_type=in_memory
+    - loaders.val_batch_size=32
+    - model.n_beams=5
+    - model.num_return_sequences=10
+    - model.use_constraints=false
+    - model.prediction_method=constrained
+    - model.n_head=8
+    - model.partial_rotary_factor=0.5
+    - model.rope_lambda_min=1e-5
+    - model.precursor_encoding.encoder_pseudo_peak=true
+    - model.precursor_encoding.encoder_pseudo_peak_charge2=true
+    - preprocessing.min_intensity=0.0
+    - training.multi_objective.enabled=false
+    - inference.precursor_match_mode=window
+    - inference.save_speclib=true
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+  remove_precursor_penalty: false
+  sibling_requires_precursor_fit: true
+  canonical_prefixes: ["sp|", "tr|", "NP_"]
+  min_length: 9
+  max_length: 14
+
+speclib:
+  mode: hla
+  hla_threshold: 0.9
+  binding_model: null
+  ref_binders: null
+  min_len: 8
+  max_len: 14
+  charge_min: 1
+  charge_max: 3
+  missed_cleavages: 1
+  max_var_mods: 0
+  var_mods: []
+
+diann:
+  max_pr_charge: 4

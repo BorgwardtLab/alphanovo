@@ -12,7 +12,7 @@ flowchart LR
 
 `config/dia_search.yaml` gives each fixed stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the chain itself.
 
-The previous first-search array was removed because its `.quant` files were not consumed when `diann.use_quant=false`. The remaining scalar search preserves the former final-search semantics, including DIA-NN's automatic mass-accuracy and scan-window selection when their configured values are zero.
+By default the search stage is one DIA-NN process over every DIA file, which keeps DIA-NN's automatic mass-accuracy and scan-window selection when their configured values are zero. `diann.split_first_pass=true` instead searches each file in its own array task and assembles the results in a dependent final pass; see [Split first pass](#split-first-pass).
 
 ## Run a workflow
 
@@ -30,6 +30,7 @@ Available datasets are:
 - `mouse`
 - `lab_cohort_tryptic`
 - `humanp1_fair_old`, `humanp1_fair_jgw`, `humanp1_fair_jcw_fixed`, `humanp1_fair_b10w` and `humanp1_fair_merged` (see [Merge tracks](#merge-tracks))
+- `humanp1_beam10_window`, `humanp2_beam10_window` and `humanp3_beam10_window` (see [Default decode on the three plates](#default-decode-on-the-three-plates))
 
 `humanp1_ifng`, `lab_cohort_tryptic` and the `humanp1_fair_*` track configs reuse existing prediction files and do not configure inference inputs. Start those profiles at `extend_fasta` or a later stage, for example:
 
@@ -55,7 +56,25 @@ Inference array concurrency remains capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
 The latest submission chain is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial submission retains every accepted job ID if a later submission fails.
 
-The `humanp1`, `humanp2`, and `mouse` dataset configs contain only the Hydra overrides needed to load their HDF inputs at the validated batch size. Model architecture, decoding, preprocessing, and output behavior remain owned by the normal model and inference defaults. Checkpoint, input HDF, and output paths remain workflow-derived overrides for each submitted array task. Datasets that reuse existing predictions keep an empty override list.
+The `humanp1`, `humanp2`, and `mouse` dataset configs contain only the Hydra overrides needed to load their HDF inputs at the validated batch size. Model architecture, decoding, preprocessing, and output behavior remain owned by the normal model and inference defaults. Checkpoint, input HDF, and output paths remain workflow-derived overrides for each submitted array task. Datasets that reuse existing predictions keep an empty override list. The `inference.hydra_overrides` list is passed verbatim to `scripts/inference.py`, so a dataset config can also carry a complete decode, as the `*_beam10_window` configs below do.
+
+### Default decode on the three plates
+
+`humanp1_beam10_window`, `humanp2_beam10_window` and `humanp3_beam10_window` run the joint bidirectional checkpoint `/fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt` with unconstrained beam search inside the isolation window: `model.n_beams=5 model.num_return_sequences=10 model.use_constraints=false model.prediction_method=constrained inference.precursor_match_mode=window`, plus the model, preprocessing and data flags the checkpoint was trained with, all spelled out in each config's `inference.hydra_overrides`. The three configs share the reference `/fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta`, the two contaminant FASTAs, the `humanp1_fair_b10w` filter (`filter.min_score=0.9`, `filter.min_length=9`–`filter.max_length=14`, `filter.require_full_coverage=true`, `filter.mass_equiv=true`, `filter.remove_precursor_penalty=false`, `filter.sibling_requires_precursor_fit=true`) and the HLA 8–14 library, and differ only in plate paths:
+
+| Config | `paths.hdf_dir` | `paths.dia_files` | `paths.output_dir` |
+| --- | --- | --- | --- |
+| `humanp1_beam10_window` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/isolation_window_ablation/hdf_isowin` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_model_cmp/mpnst_dia_files.csv` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/beam10_window` |
+| `humanp2_beam10_window` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP2/DDA/raw/hdf_isowin` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP2/diann_search/HumanP2_DIA_all_files.csv` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP2/beam10_window` |
+| `humanp3_beam10_window` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/DDA/raw/hdf` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/diann_search/HumanP3_DIA_all_files.csv` | `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/beam10_window` |
+
+Inference with this decode runs separately into `/fs/pool/pool-mann-projects/Lebedev/dark/HumanP{1,2,3}/DDA/raw/joint_beam10_window/*_predictions.csv`, which is each config's `paths.predictions`. Enter at `extend_fasta` to reuse those files:
+
+```bash
+uv run python scripts/dia_search.py dia_search/dataset=humanp1_beam10_window workflow.from_stage=extend_fasta
+```
+
+A run from `inference` re-predicts with the same overrides into `<paths.output_dir>/predictions/` and reads those instead.
 
 ## Restart or isolate stages
 
@@ -192,6 +211,19 @@ The search launcher sets `setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs 
 hyperthreaded allocation. Note that `--hint=multithread` does not lift this binding and
 `srun --threads-per-core` is rejected when it exceeds the job allocation.
 
+## Split first pass
+
+`diann.split_first_pass=true` replaces the single search job with two dependent submissions on `workflow.stages.search.launcher`:
+
+1. A Submitit array with one task per DIA file, each running `build_first_pass_command`: the flags of `build_diann_command` minus `--reanalyse`, `--f` for the task's one file, `--temp <search_dir>/quant` shared by every task, `--out <search_dir>/first_pass/<index>/report.tsv` with `--out-lib` beside it, and `--lib <search_dir>/first_pass/<index>/<library filename>`, a symlink to the real library. The symlink matters because DIA-NN writes its converted library (`<lib>.skyline.speclib`) next to the `--lib` path; through per-task symlinks those files land in the task directories instead of colliding beside the shared library. `<index>` is the file's zero-based position in `paths.dia_files`, the same number as the task's Submitit log.
+2. One final pass, `afterok` on the array, running `build_final_pass_command`: the full command over every file with `--use-quant` and `--temp <search_dir>/quant`, so DIA-NN reuses the tasks' `.quant` files and proceeds straight to the cross-run stages (`--reanalyse` follows `diann.reanalyse` as in the monolithic search). It writes the normal `report.*` into `<search_dir>`, so the analysis stage is unchanged.
+
+Split mode requires explicit non-zero `diann.mass_acc`, `diann.mass_acc_ms1` and `diann.scan_window`; submission fails otherwise. DIA-NN optimises a zero value on the first file it sees, which in a split search is a different file for every task, so the tasks would search with tolerances that disagree with each other and with the final pass, and with `--mass-acc` alone DIA-NN fixes MS1 accuracy at 20 ppm unless `--mass-acc-ms1` is given. Take the values from a monolithic run's `report.log.txt` when in doubt. `diann.use_quant` has no effect in split mode: the first passes never read `.quant` files and the final pass always does. A first-pass task refuses to run when its `first_pass/<index>` directory exists, and the final pass refuses when `<search_dir>/report.parquet` exists, so a search destination is still never reused.
+
+Both submissions use the search launcher unchanged, so every array task receives the monolithic job's cores and memory and `workflow.stages.search.launcher.array_parallelism` (Hydra Submitit's default when unset) caps how many tasks run at once. `dia_search_submission.json` records the array as `search_first_pass` and the final pass as `search`; the analysis stage depends on the final pass.
+
+Measured on the HumanP1 fair rebuild (`/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/fair_rebuild/merged_parallel`, 23 MPNST files, `--mass-acc 7 --window 6` pinned and MS1 therefore at DIA-NN's fixed 20 ppm, run by hand on 2026-09-04 before this option existed): 38 min end to end against 2 h 09 for the monolithic search of the same library, with 1% fewer peptides, 3% fewer confirmed de novo classes, and an unchanged ranking of the merged tracks. Wall time scales with the slowest file instead of the file count; the price is that small loss of identifications from searching each file alone in the first pass.
+
 ## Search modes
 
 The `speclib.mode` setting selects library generation and DIA-NN digestion behavior:
@@ -217,7 +249,7 @@ The workflow isolates .NET CLI state in a mode-`0700`, per-user directory below 
 
 The `speclib` stage launches it with `uv run --script`. The first run provisions the environment; later runs reuse uv's cache. Both HLA and tryptic modes require a GPU for peptdeep prediction.
 
-`speclib.output_format` selects the library file DIA-NN searches: `tsv` (default) writes `speclib.tsv` through alphabase's `translate_to_tsv`; `parquet` writes `speclib.parquet`, a single zstd-compressed file in the column layout of DIA-NN's own `report_lib.parquet` export, which is the only parquet layout DIA-NN accepts as a library (`--lib`). Both formats hold the same rows: fragments are windowed, ranked and thresholded identically, and the parquet path translates the same 100,000-precursor batches into one row group each. The search stage reads whichever file the format names.
+`speclib.output_format` selects the library file DIA-NN searches: `parquet` (default) writes `speclib.parquet`, a single zstd-compressed file in the column layout of DIA-NN's own `report_lib.parquet` export, which is the only parquet layout DIA-NN accepts as a library (`--lib`); `tsv` writes `speclib.tsv` through alphabase's `translate_to_tsv`. Both formats hold the same rows: fragments are windowed, ranked and thresholded identically, and the parquet path translates the same 100,000-precursor batches into one row group each. The search stage reads whichever file the format names.
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
@@ -228,6 +260,6 @@ The workflow writes its main artifacts below `paths.output_dir`:
 - `predictions/` — AlphaNovo inference outputs.
 - `extended.fasta` — reference FASTA, then the `paths.contaminants` records, then the novel AlphaNovo entries (`>a|alphanovo_<n>|alphanovo_<n>`), then the non-canonical-supported entries (`>a|alphanovo_nc_<n>|alphanovo_nc_<n>`).
 - `extended.extend_manifest.json` — per appended entry, keyed by accession (`alphanovo_<n>` or `alphanovo_nc_<n>`): `class` (`novel` or `noncanonical`), `sequence` (as written to the FASTA), `predicted_sequence` (the I/L-normalised de novo spelling), `matched_protein`, best score, best beam rank, number of spectra, samples, and the layer and non-canonical entries reached, so downstream ranking never re-reads the prediction CSVs.
-- `speclib.tsv` or `speclib.parquet` (per `speclib.output_format`) — predicted spectral library.
-- `search_<dia-file-list-stem>_diann/` — DIA-NN report, generated library, matrices, and related search outputs.
+- `speclib.parquet` or `speclib.tsv` (per `speclib.output_format`) — predicted spectral library.
+- `search_<dia-file-list-stem>_diann/` — DIA-NN report, generated library, matrices, and related search outputs. With `diann.split_first_pass=true` it also holds `quant/` (the per-file `.quant` files) and `first_pass/<index>/` (each task's own report, generated library and library symlink).
 - `dia_search_report.txt` — concise analysis summary.

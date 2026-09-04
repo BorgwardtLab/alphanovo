@@ -97,14 +97,19 @@ filter:
 
 speclib:
   # Format of the predicted library written by the speclib stage and read by DIA-NN:
-  # tsv (alphabase translate_to_tsv) or parquet (one zstd file in the layout of DIA-NN's own
-  # report_lib.parquet export, the only parquet layout DIA-NN reads).
-  output_format: tsv
+  # parquet (one zstd file in the layout of DIA-NN's own report_lib.parquet export, the only
+  # parquet layout DIA-NN reads) or tsv (alphabase translate_to_tsv).
+  output_format: parquet
 
 diann:
   mass_acc: 0
   mass_acc_ms1: 0
   scan_window: 0
+  # Search each DIA file in its own array task, then assemble their .quant files in one final
+  # pass with --use-quant. Wall time then scales with the slowest file rather than the file
+  # count, at the price of a small loss of identifications. Requires the three values above to
+  # be non-zero, so every task applies the same tolerances instead of optimising its own.
+  split_first_pass: false
   reanalyse: true
   gen_lib: true
   use_quant: false

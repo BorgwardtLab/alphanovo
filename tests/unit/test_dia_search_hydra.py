@@ -7,22 +7,36 @@ from unittest.mock import Mock
 
 import pytest
 from omegaconf import OmegaConf
+from pyprojroot import here
 
 from alphanovo.cli import dia_search
 from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, FilterStats
 
+DATASET_PROFILES = sorted(path.stem for path in (Path(here()) / "config" / "dia_search" / "dataset").glob("*.yaml"))
+DIANN_PATH_FLAGS = {"--out", "--temp", "--out-lib", "--lib", "--f"}
 
-@pytest.mark.parametrize(
-    "dataset",
-    ["humanp1", "humanp1_ifng", "humanp2", "lab_cohort_tryptic", "mouse"],
-)
-def test_dataset_profiles_use_shared_accessible_dotnet_root(hydra_config, dataset: str) -> None:
-    config = hydra_config(
-        config_name="dia_search",
-        overrides=[f"dia_search/dataset={dataset}"],
-    )
+
+def _without_path_flags(command: list[str]) -> list[str]:
+    """Drop the flags whose values differ by construction between the monolithic and split passes."""
+    kept = []
+    skip_value = False
+    for argument in command:
+        if skip_value:
+            skip_value = False
+        elif argument in DIANN_PATH_FLAGS:
+            skip_value = True
+        else:
+            kept.append(argument)
+    return kept
+
+
+@pytest.mark.parametrize("dataset", DATASET_PROFILES)
+def test_every_dataset_profile_composes_on_the_shared_defaults(hydra_config, dataset: str) -> None:
+    config = hydra_config(config_name="dia_search", overrides=[f"dia_search/dataset={dataset}"])
 
     assert config.tools.dotnet_root == "/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8"
+    assert dia_search.speclib_path(config) == Path(config.paths.output_dir) / "speclib.parquet"
+    assert config.diann.split_first_pass is False
 
 
 @pytest.fixture
@@ -162,7 +176,7 @@ def test_build_diann_command_for_hla_search(dia_config, monkeypatch) -> None:
         "Cysteinyl@C,119.004099",
     ]
     assert command[command.index("--out") + 1].endswith("report.tsv")
-    assert command[command.index("--lib") + 1] == str(Path(dia_config.paths.output_dir) / "speclib.tsv")
+    assert command[command.index("--lib") + 1] == str(Path(dia_config.paths.output_dir) / "speclib.parquet")
     assert command[-2:] == ["--f", str(raw_file)]
     assert {"--gen-spec-lib", "--reanalyse"} <= set(command)
     assert "--use-quant" not in command
@@ -224,24 +238,173 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
     assert {"--gen-spec-lib", "--reanalyse", "--use-quant", "--unimod4", "--met-excision"} <= set(command)
 
 
-def test_speclib_output_format_defaults_to_tsv(dia_config) -> None:
-    assert dia_config.speclib.output_format == "tsv"
-    assert dia_search.speclib_path(dia_config) == Path(dia_config.paths.output_dir) / "speclib.tsv"
+@pytest.fixture
+def split_config(dia_config):
+    dia_config.diann.split_first_pass = True
+    dia_config.diann.mass_acc = 7
+    dia_config.diann.mass_acc_ms1 = 4
+    dia_config.diann.scan_window = 6
+    return dia_config
 
 
-def test_parquet_speclib_format_routes_the_library_through_every_stage(dia_config, monkeypatch) -> None:
+def test_first_pass_command_searches_one_file_through_its_own_library_symlink(split_config, monkeypatch) -> None:
     monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
-    dia_config.speclib.output_format = "parquet"
+    raw_files = [Path("a.raw"), Path("b.raw")]
+    search_dir = dia_search._diann_search_dir(split_config)
+    task_dir = search_dir / "first_pass" / "1"
+
+    command = dia_search.build_first_pass_command(split_config, raw_files[1], 1)
+    monolithic = dia_search.build_diann_command(split_config, raw_files)
+
+    assert dia_search.first_pass_dir(split_config, 1) == task_dir
+    assert command[command.index("--out") + 1] == str(task_dir / "report.tsv")
+    assert command[command.index("--out-lib") + 1] == str(task_dir / "report_lib.tsv")
+    assert command[command.index("--lib") + 1] == str(task_dir / "speclib.parquet")
+    assert command[command.index("--temp") + 1] == str(search_dir / "quant")
+    assert command[-2:] == ["--f", "b.raw"]
+    assert "--reanalyse" not in command
+    assert "--use-quant" not in command
+    assert command[command.index("--mass-acc") + 1 : command.index("--mass-acc") + 6] == [
+        "7",
+        "--mass-acc-ms1",
+        "4",
+        "--window",
+        "6",
+    ]
+    assert _without_path_flags(command) == [
+        argument for argument in _without_path_flags(monolithic) if argument != "--reanalyse"
+    ]
+
+
+def test_final_pass_command_assembles_the_shared_quant_directory(split_config, monkeypatch) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    raw_files = [Path("a.raw"), Path("b.raw")]
+    search_dir = dia_search._diann_search_dir(split_config)
+
+    command = dia_search.build_final_pass_command(split_config, raw_files)
+    monolithic = dia_search.build_diann_command(split_config, raw_files)
+
+    assert command[command.index("--out") + 1] == str(search_dir / "report.tsv")
+    assert command[command.index("--out-lib") + 1] == str(search_dir / "report_lib.tsv")
+    assert command[command.index("--lib") + 1] == str(Path(split_config.paths.output_dir) / "speclib.parquet")
+    assert command[command.index("--temp") + 1] == str(search_dir / "quant")
+    assert monolithic[monolithic.index("--temp") + 1] == str(search_dir)
+    assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
+    assert {"--gen-spec-lib", "--use-quant", "--reanalyse"} <= set(command)
+    assert [argument for argument in _without_path_flags(command) if argument != "--use-quant"] == _without_path_flags(
+        monolithic
+    )
+
+
+def test_run_first_pass_job_lays_out_its_task_directory_once(split_config, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    monkeypatch.setenv("TMPDIR", str(tmp_path))
+    commands = []
+    monkeypatch.setattr(dia_search.subprocess, "run", lambda command, **kwargs: commands.append(command))
+    search_dir = dia_search._diann_search_dir(split_config)
+
+    dia_search._run_first_pass_job(split_config, Path("a.raw"), 0)
+
+    link = search_dir / "first_pass" / "0" / "speclib.parquet"
+    assert link.is_symlink()
+    assert link.readlink() == dia_search.speclib_path(split_config)
+    assert (search_dir / "quant").is_dir()
+    assert commands == [dia_search.build_first_pass_command(split_config, Path("a.raw"), 0)]
+    with pytest.raises(FileExistsError, match="first_pass"):
+        dia_search._run_first_pass_job(split_config, Path("a.raw"), 0)
+    assert len(commands) == 1
+
+
+def test_run_final_pass_job_refuses_an_existing_report(split_config, monkeypatch) -> None:
+    search_dir = dia_search._diann_search_dir(split_config)
+    search_dir.mkdir(parents=True)
+    (search_dir / "report.parquet").touch()
+    commands = []
+    monkeypatch.setattr(dia_search.subprocess, "run", lambda command, **kwargs: commands.append(command))
+
+    with pytest.raises(FileExistsError, match=r"report\.parquet"):
+        dia_search._run_final_pass_job(split_config, [Path("a.raw")])
+
+    assert commands == []
+
+
+def test_split_first_pass_requires_pinned_search_tolerances(dia_config, monkeypatch) -> None:
+    raw_files = [Path("/raw/a.raw")]
+    monkeypatch.setattr(dia_search, "_static_inputs", lambda _config, _steps: ([], [], raw_files))
+    monkeypatch.setattr(dia_search, "_restart_inputs", lambda _config, _first: ())
+    monkeypatch.setattr(dia_search, "_assert_supported_diann_version", lambda _path: None)
+    monkeypatch.setattr(dia_search, "validate_dotnet_runtime", lambda _config: None)
+    steps = (dia_search.DiaSearchStep.SEARCH,)
+
+    assert dia_search.validate_selected_steps(dia_config, steps) == ([], raw_files)
+
+    dia_config.diann.split_first_pass = True
+    dia_config.diann.mass_acc = 7
+    with pytest.raises(ValueError, match=r"diann\.mass_acc_ms1, diann\.scan_window") as error:
+        dia_search.validate_selected_steps(dia_config, steps)
+    assert "20 ppm" in str(error.value)
+
+    dia_config.diann.mass_acc_ms1 = 4
+    dia_config.diann.scan_window = 6
+    assert dia_search.validate_selected_steps(dia_config, steps) == ([], raw_files)
+
+
+def test_submit_pipeline_splits_the_search_into_an_array_and_a_final_pass(
+    split_config,
+    monkeypatch,
+    submitit_spy,
+) -> None:
+    calls, _state = submitit_spy
+    raw_files = [Path("a.raw"), Path("b.raw")]
+    monkeypatch.setattr(dia_search, "validate_selected_steps", lambda config, steps: ([Path("a.hdf")], raw_files))
+
+    job_ids = dia_search.submit_dia_search_pipeline(split_config, Path("/repository"))
+
+    assert [call[0] for call in calls] == ["array", "submit", "submit", "array", "submit", "submit"]
+    assert [call[2].__name__ for call in calls] == [
+        "_run_inference_job",
+        "_run_extend_fasta_job",
+        "_run_speclib_job",
+        "_run_first_pass_job",
+        "_run_final_pass_job",
+        "_run_analysis_job",
+    ]
+    first_pass, final_pass, analysis = calls[3:]
+    assert first_pass[1]["slurm_dependency"] == "afterok:103"
+    assert first_pass[3][1:] == (raw_files, [0, 1])
+    assert final_pass[1]["slurm_dependency"] == "afterok:104"
+    assert final_pass[3][1] == raw_files
+    assert analysis[1]["slurm_dependency"] == "afterok:105"
+    assert job_ids == {
+        "inference": "101",
+        "extend_fasta": "102",
+        "speclib": "103",
+        "search_first_pass": "104",
+        "search": "105",
+        "analysis": "106",
+    }
+    manifest = json.loads((Path(split_config.paths.output_dir) / "dia_search_submission.json").read_text())
+    assert manifest["job_ids"] == job_ids
+
+
+def test_speclib_output_format_defaults_to_parquet(dia_config) -> None:
+    assert dia_config.speclib.output_format == "parquet"
+    assert dia_search.speclib_path(dia_config) == Path(dia_config.paths.output_dir) / "speclib.parquet"
+
+
+def test_tsv_speclib_format_routes_the_library_through_every_stage(dia_config, monkeypatch) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    dia_config.speclib.output_format = "tsv"
     speclib_commands = []
     monkeypatch.setattr(dia_search.subprocess, "run", lambda command, **kwargs: speclib_commands.append(command))
-    library = Path(dia_config.paths.output_dir) / "speclib.parquet"
+    library = Path(dia_config.paths.output_dir) / "speclib.tsv"
 
     dia_search._run_speclib_job(dia_config, Path("/repo"))
     search_command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
 
     (speclib_command,) = speclib_commands
-    assert speclib_command[speclib_command.index("--output-name") + 1] == "speclib.parquet"
-    assert speclib_command[speclib_command.index("--output-format") + 1] == "parquet"
+    assert speclib_command[speclib_command.index("--output-name") + 1] == "speclib.tsv"
+    assert speclib_command[speclib_command.index("--output-format") + 1] == "tsv"
     assert search_command[search_command.index("--lib") + 1] == str(library)
     assert ("spectral library", library) in dia_search._restart_inputs(dia_config, dia_search.DiaSearchStep.SEARCH)
 
@@ -653,3 +816,43 @@ def test_humanp1_fair_merged_profile_composes_from_speclib(hydra_config) -> None
     assert "predictions" not in config.paths
     assert (config.speclib.min_len, config.speclib.max_len) == (8, 14)
     assert dia_search.select_steps(config) == tuple(dia_search.DiaSearchStep)[2:]
+
+
+@pytest.mark.parametrize("plate", ["HumanP1", "HumanP2", "HumanP3"])
+def test_beam10_window_profiles_keep_every_path_on_their_plate(hydra_config, plate: str) -> None:
+    config = hydra_config(config_name="dia_search", overrides=[f"dia_search/dataset={plate.lower()}_beam10_window"])
+    plate_root = f"/fs/pool/pool-mann-projects/Lebedev/dark/{plate}/"
+
+    assert config.paths.output_dir == f"{plate_root}beam10_window"
+    assert config.paths.hdf_dir.startswith(plate_root)
+    assert config.paths.dia_files.startswith(plate_root)
+    assert list(config.paths.predictions) == [f"{plate_root}DDA/raw/joint_beam10_window/*_predictions.csv"]
+    assert (
+        config.paths.checkpoint
+        == "/fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt"
+    )
+    assert [Path(path).name for path in config.paths.contaminants] == ["crap_ccp.fasta", "haogroup_universal.fasta"]
+    assert (config.filter.min_score, config.filter.min_length, config.filter.max_length) == (0.9, 9, 14)
+    assert config.filter.require_full_coverage is True
+    assert config.filter.mass_equiv is True
+    assert config.filter.remove_precursor_penalty is False
+    assert config.filter.sibling_requires_precursor_fit is True
+    assert (config.speclib.mode, config.speclib.min_len, config.speclib.max_len) == ("hla", 8, 14)
+    assert dia_search.select_steps(config) == dia_search.DIA_SEARCH_STEPS
+
+
+def test_beam10_window_inference_overrides_compose_the_unconstrained_window_decode(hydra_config) -> None:
+    dataset = hydra_config(config_name="dia_search", overrides=["dia_search/dataset=humanp1_beam10_window"])
+
+    inference = hydra_config(config_name="inference", overrides=list(dataset.inference.hydra_overrides))
+
+    assert (inference.model.n_beams, inference.model.num_return_sequences) == (5, 10)
+    assert inference.model.use_constraints is False
+    assert inference.model.prediction_method == "constrained"
+    assert inference.inference.precursor_match_mode == "window"
+    assert inference.inference.save_speclib is True
+    assert inference.model.precursor_encoding.encoder_pseudo_peak_charge2 is True
+    assert inference.training.multi_objective.enabled is False
+    assert inference.preprocessing.min_intensity == 0.0
+    assert (inference.data.version, inference.data.dataset_type) == ("v0.7", "in_memory")
+    assert inference.loaders.val_batch_size == 32
