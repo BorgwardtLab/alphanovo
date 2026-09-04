@@ -4,6 +4,7 @@
 #     "peptdeep[hla]==1.4.2",
 #     "torch==2.11.0",
 #     "pandas==2.3.3",
+#     "pyarrow==25.0.1",
 #     "typer==0.24.1",
 #     "loguru==0.7.3",
 # ]
@@ -34,20 +35,29 @@ Two modes are supported:
     AlphaNovo entry is a single-peptide "protein", so its intact sequence survives when it has no
     more than ``missed_cleavages`` internal cleavage sites, matching the established DIA-NN behaviour.
 
+The library is written with one row per fragment either as a TSV through alphabase's
+``translate_to_tsv`` or as a single zstd-compressed parquet file in the column layout of DIA-NN's own
+``report_lib.parquet`` export, the only parquet layout DIA-NN reads.
+
 Standalone script — submitted as a SLURM GPU job by dia_search.py.
 """
 
 import sys
+import time
+from enum import StrEnum
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import typer
+from alphabase.spectral_library.base import SpecLibBase
+from alphabase.spectral_library.translate import mask_fragment_intensity_by_mz_, speclib_to_single_df, translate_to_tsv
 from loguru import logger
 from peptdeep.hla.hla_class1 import HLA1_Binding_Classifier
 from peptdeep.hla.hla_utils import load_prot_df
 from peptdeep.pretrained_models import ModelManager
 from peptdeep.protein.fasta import PredictSpecLibFasta
-from peptdeep.spec_lib.translate import translate_to_tsv
 
 app = typer.Typer(add_completion=False)
 
@@ -73,6 +83,198 @@ ALPHANOVO_MARKER = "alphanovo"
 TRYPTIC_FIX_MODS = ["Carbamidomethyl@C"]
 PRECURSOR_MZ_MIN = 300.0
 PRECURSOR_MZ_MAX = 1800.0
+
+# Fragment selection mirrors the defaults of alphabase's translate_to_tsv so both formats hold the
+# same rows: fragments outside the m/z window are zeroed before the top-k pick, and the k kept per
+# precursor are then thresholded on relative intensity.
+TRANSLATE_BATCH_PRECURSORS = 100_000
+FRAGMENT_MZ_MIN = 200.0
+FRAGMENT_MZ_MAX = 2000.0
+FRAGMENTS_PER_PRECURSOR = 12
+FRAGMENT_INTENSITY_MIN = 0.01
+TRANSLATE_LOG_EVERY_BATCHES = 10
+
+# DIA-NN reads parquet libraries only in the layout of its own report_lib.parquet export and rejects
+# the generic TSV headers, so translated rows are mapped onto that layout. Columns a predicted
+# library cannot fill (library q-values, fragment scores, decoy, terminus and quantification flags)
+# carry the values DIA-NN's export holds for plain target entries.
+LIBRARY_SCHEMA = pa.schema(
+    [
+        pa.field(name, dtype, nullable=False)
+        for name, dtype in (
+            ("Precursor.Id", pa.string()),
+            ("Modified.Sequence", pa.string()),
+            ("Stripped.Sequence", pa.string()),
+            ("Precursor.Charge", pa.int64()),
+            ("Proteotypic", pa.int64()),
+            ("Decoy", pa.int64()),
+            ("N.Term", pa.int64()),
+            ("C.Term", pa.int64()),
+            ("RT", pa.float32()),
+            ("IM", pa.float32()),
+            ("Q.Value", pa.float32()),
+            ("Peptidoform.Q.Value", pa.float32()),
+            ("PTM.Site.Confidence", pa.float32()),
+            ("PG.Q.Value", pa.float32()),
+            ("Precursor.Mz", pa.float32()),
+            ("Product.Mz", pa.float32()),
+            ("Relative.Intensity", pa.float32()),
+            ("Fragment.Type", pa.string()),
+            ("Fragment.Charge", pa.int64()),
+            ("Fragment.Series.Number", pa.int64()),
+            ("Fragment.Loss.Type", pa.string()),
+            ("Fragment.Score", pa.float32()),
+            ("Exclude.From.Quant", pa.int64()),
+            ("Protein.Ids", pa.string()),
+            ("Protein.Group", pa.string()),
+            ("Protein.Names", pa.string()),
+            ("Genes", pa.string()),
+            ("Flags", pa.int64()),
+        )
+    ]
+)
+LIBRARY_CONSTANTS = {
+    "Proteotypic": 1,
+    "Decoy": 0,
+    "N.Term": 0,
+    "C.Term": 0,
+    "Q.Value": 0.0,
+    "Peptidoform.Q.Value": 0.0,
+    "PTM.Site.Confidence": 1.0,
+    "PG.Q.Value": 0.0,
+    "Fragment.Score": 0.0,
+    "Exclude.From.Quant": 0,
+    "Protein.Names": "",
+    "Flags": 0,
+}
+
+
+class LibraryFormat(StrEnum):
+    """File format of the exported DIA-NN library."""
+
+    TSV = "tsv"
+    PARQUET = "parquet"
+
+
+def _diann_library_table(frame: pd.DataFrame) -> pa.Table:
+    """Map one batch translated by ``speclib_to_single_df`` onto ``LIBRARY_SCHEMA``.
+
+    The alphabase modified sequence is delimited by ``_`` at both termini; DIA-NN's layout drops the
+    delimiters and keys each precursor by modified sequence followed by charge.
+    """
+    modified = frame["ModifiedPeptide"].str.strip("_")
+    charge = frame["PrecursorCharge"].astype("int64")
+    columns = {
+        "Precursor.Id": modified + charge.astype(str),
+        "Modified.Sequence": modified,
+        "Stripped.Sequence": frame["StrippedPeptide"],
+        "Precursor.Charge": charge,
+        "RT": frame["RT"],
+        "IM": frame["IonMobility"],
+        "Precursor.Mz": frame["PrecursorMz"],
+        "Product.Mz": frame["FragmentMz"],
+        "Relative.Intensity": frame["RelativeIntensity"],
+        "Fragment.Type": frame["FragmentType"],
+        "Fragment.Charge": frame["FragmentCharge"].astype("int64"),
+        "Fragment.Series.Number": frame["FragmentNumber"],
+        "Fragment.Loss.Type": frame["FragmentLossType"],
+        "Protein.Ids": frame["ProteinID"],
+        "Protein.Group": frame["ProteinID"],
+        "Genes": frame["Genes"],
+    }
+    arrays = [
+        pa.array(columns[field.name], type=field.type)
+        if field.name in columns
+        else pa.repeat(pa.scalar(LIBRARY_CONSTANTS[field.name], type=field.type), len(frame))
+        for field in LIBRARY_SCHEMA
+    ]
+    return pa.Table.from_arrays(arrays, schema=LIBRARY_SCHEMA)
+
+
+def translate_to_parquet(speclib: SpecLibBase, path: Path) -> None:
+    """Write the library as one parquet file in DIA-NN's layout, one row group per precursor batch.
+
+    Follows ``alphabase.spectral_library.translate.translate_to_tsv`` step for step: the fragment
+    m/z window is applied once to the shared fragment tables, precursors are translated in slices of
+    ``TRANSLATE_BATCH_PRECURSORS`` through ``speclib_to_single_df``, and every slice becomes one row
+    group of a single file. Writing happens in the calling process, so the exploded rows never leave
+    the process and no per-row text formatting is needed.
+
+    Parameters
+    ----------
+    speclib : alphabase.spectral_library.base.SpecLibBase
+        Predicted library with precursor, fragment m/z and fragment intensity tables.
+    path : pathlib.Path
+        Destination parquet file; an existing file is replaced.
+    """
+    mask_fragment_intensity_by_mz_(
+        speclib._fragment_mz_df,
+        speclib._fragment_intensity_df,
+        FRAGMENT_MZ_MIN,
+        FRAGMENT_MZ_MAX,
+    )
+    batch_lib = SpecLibBase()
+    batch_lib._fragment_intensity_df = speclib._fragment_intensity_df
+    batch_lib._fragment_mz_df = speclib._fragment_mz_df
+    precursor_df = speclib._precursor_df
+    starts = range(0, len(precursor_df), TRANSLATE_BATCH_PRECURSORS)
+    rows = 0
+    translate_seconds = 0.0
+    write_seconds = 0.0
+    with pq.ParquetWriter(path, LIBRARY_SCHEMA, compression="zstd") as writer:
+        for batch_index, start in enumerate(starts):
+            batch_lib._precursor_df = precursor_df.iloc[start : start + TRANSLATE_BATCH_PRECURSORS]
+            tick = time.perf_counter()
+            frame = speclib_to_single_df(
+                batch_lib,
+                translate_mod_dict=None,
+                keep_k_highest_fragments=FRAGMENTS_PER_PRECURSOR,
+                min_frag_mz=0,
+                max_frag_mz=0,
+                min_frag_intensity=FRAGMENT_INTENSITY_MIN,
+                min_frag_nAA=0,
+                verbose=False,
+            )
+            translate_seconds += time.perf_counter() - tick
+            tick = time.perf_counter()
+            table = _diann_library_table(frame)
+            writer.write_table(table, row_group_size=len(table))
+            write_seconds += time.perf_counter() - tick
+            rows += len(frame)
+            if (batch_index + 1) % TRANSLATE_LOG_EVERY_BATCHES == 0:
+                logger.info(
+                    "  {}/{} batches: {:,} rows ({:.0f}s translating, {:.0f}s writing)",
+                    batch_index + 1,
+                    len(starts),
+                    rows,
+                    translate_seconds,
+                    write_seconds,
+                )
+    logger.info(
+        "  Wrote {:,} rows in {} row groups ({:.0f}s translating, {:.0f}s writing)",
+        rows,
+        len(starts),
+        translate_seconds,
+        write_seconds,
+    )
+
+
+def export_library(speclib: SpecLibBase, path: Path, output_format: LibraryFormat) -> None:
+    """Write the predicted library to ``path`` in the requested format.
+
+    Parameters
+    ----------
+    speclib : alphabase.spectral_library.base.SpecLibBase
+        Predicted library with protein names already appended.
+    path : pathlib.Path
+        Destination file.
+    output_format : LibraryFormat
+        ``tsv`` uses alphabase's ``translate_to_tsv``; ``parquet`` uses ``translate_to_parquet``.
+    """
+    if output_format is LibraryFormat.TSV:
+        translate_to_tsv(speclib=speclib, tsv=str(path))
+    else:
+        translate_to_parquet(speclib, path)
 
 
 def load_fasta_split(
@@ -122,6 +324,7 @@ def _build_hla_speclib(  # noqa: PLR0913
     alphanovo_entries: list[dict[str, str]],
     output_dir: Path,
     output_name: str,
+    output_format: LibraryFormat,
     hla_threshold: float,
     binding_model: Path | None,
     min_len: int,
@@ -140,6 +343,7 @@ def _build_hla_speclib(  # noqa: PLR0913
             alphanovo_entries,
             output_dir,
             output_name,
+            output_format,
             min_len,
             max_len,
             charge_min,
@@ -176,6 +380,7 @@ def _build_hla_speclib(  # noqa: PLR0913
         alphanovo_entries,
         output_dir,
         output_name,
+        output_format,
         min_len,
         max_len,
         charge_min,
@@ -189,6 +394,7 @@ def _finish_hla_speclib(  # noqa: PLR0913
     alphanovo_entries: list[dict[str, str]],
     output_dir: Path,
     output_name: str,
+    output_format: LibraryFormat,
     min_len: int,
     max_len: int,
     charge_min: int,
@@ -211,6 +417,8 @@ def _finish_hla_speclib(  # noqa: PLR0913
         Directory receiving the exported library.
     output_name : str
         Filename for the exported library.
+    output_format : LibraryFormat
+        File format of the exported library.
     min_len, max_len : int
         Inclusive peptide length bounds.
     charge_min, charge_max : int
@@ -284,10 +492,10 @@ def _finish_hla_speclib(  # noqa: PLR0913
     logger.info(f"Step 8: Predicting RT/CCS/MS2 for {len(speclib.precursor_df):,} precursors...")
     speclib.predict_all()
 
-    logger.info("Step 9: Exporting to DIA-NN TSV format...")
+    logger.info(f"Step 9: Exporting to DIA-NN {output_format} format...")
     output_path = output_dir / output_name
     speclib.append_protein_name()
-    translate_to_tsv(speclib=speclib, tsv=str(output_path))
+    export_library(speclib, output_path, output_format)
 
     logger.info(f"Done! Library saved to: {output_path}")
     logger.info(f"Total precursors: {len(speclib.precursor_df):,}")
@@ -297,6 +505,7 @@ def _build_tryptic_speclib(  # noqa: PLR0913
     fasta: Path,
     output_dir: Path,
     output_name: str,
+    output_format: LibraryFormat,
     protease: str,
     missed_cleavages: int,
     min_len: int,
@@ -342,10 +551,10 @@ def _build_tryptic_speclib(  # noqa: PLR0913
     logger.info("Step 3: Predicting RT/CCS/MS2 for {:,} precursors...", len(speclib.precursor_df))
     speclib.predict_all()
 
-    logger.info("Step 4: Exporting to DIA-NN TSV format...")
+    logger.info("Step 4: Exporting to DIA-NN {} format...", output_format)
     speclib.append_protein_name()
     output_path = output_dir / output_name
-    translate_to_tsv(speclib=speclib, tsv=str(output_path))
+    export_library(speclib, output_path, output_format)
 
     logger.info("Done! Library saved to: {}", output_path)
     logger.info("Total precursors: {:,}", len(speclib.precursor_df))
@@ -355,7 +564,8 @@ def _build_tryptic_speclib(  # noqa: PLR0913
 def main(  # noqa: PLR0913
     fasta: Path = typer.Option(..., help="Path to extended FASTA (reference + alphanovo)"),
     output_dir: Path = typer.Option(..., help="Output directory for spectral library"),
-    output_name: str = typer.Option("speclib.tsv", help="Output filename"),
+    output_name: str = typer.Option(None, help="Output filename (default: speclib.<output-format>)"),
+    output_format: LibraryFormat = typer.Option(LibraryFormat.TSV, help="Library file format: 'tsv' or 'parquet'"),
     mode: str = typer.Option("hla", help="Spectral-library mode: 'hla' or 'tryptic'"),
     hla_threshold: float = typer.Option(0.9, help="[hla] Binding probability threshold for reference proteins"),
     binding_model: Path = typer.Option(
@@ -382,6 +592,8 @@ def main(  # noqa: PLR0913
     """Generate a DIA spectral library from an extended FASTA."""
     if mode not in ("hla", "tryptic"):
         raise typer.BadParameter(f"mode must be 'hla' or 'tryptic', got {mode!r}")
+    if output_name is None:
+        output_name = f"speclib.{output_format}"
 
     output_dir.mkdir(parents=True, exist_ok=True)
     configure_logging(output_dir / "generate_speclib.log")
@@ -389,7 +601,7 @@ def main(  # noqa: PLR0913
     logger.info("Configuration:")
     logger.info(f"  Mode: {mode}")
     logger.info(f"  FASTA: {fasta}")
-    logger.info(f"  Output: {output_dir / output_name}")
+    logger.info(f"  Output: {output_dir / output_name} ({output_format})")
     logger.info(f"  Peptide length: {min_len}-{max_len}")
     logger.info(f"  Charge range: {charge_min}-{charge_max}")
     logger.info(f"  Device: {device}")
@@ -406,6 +618,7 @@ def main(  # noqa: PLR0913
             alphanovo_entries,
             output_dir,
             output_name,
+            output_format,
             hla_threshold,
             binding_model,
             min_len,
@@ -424,6 +637,7 @@ def main(  # noqa: PLR0913
             fasta,
             output_dir,
             output_name,
+            output_format,
             protease,
             missed_cleavages,
             min_len,
