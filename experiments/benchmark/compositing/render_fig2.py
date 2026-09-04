@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from itertools import pairwise
@@ -57,6 +58,7 @@ from experiments.benchmark.plotting import (
     model_legend_handles,
 )
 from experiments.benchmark.pr_reporting import (
+    PR_BAND_CACHE_ENV,
     PrBootstrapConfig,
     PrCurveSettings,
     load_complete_regime_pr_curves,
@@ -100,7 +102,8 @@ SOURCE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite
 # holding the joint bidirectional arm. The variant still holds the superseded checkpoint, so reading
 # curves from it would plot one decoder's curves beside another decoder's bars.
 CURVE_ROOT = SOURCE_ROOT
-OUTPUT = Path("outputs/compositing/fig2.pdf")
+PR_BAND_CACHE = SOURCE_ROOT / "bootstrap/cache/pr_bands"
+OUTPUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/fig2.pdf")
 SEARCH_CONFIRMATION_ROOT = Path(PXD006939_PER_RUN_FASTA_ROOT) / "search_confirmation"
 DATASET = "five_deleaked"
 PANEL_COLUMNS = 6
@@ -127,14 +130,16 @@ CELL_COMPRESSION = 0.97
 BENCHMARK_CELL_WIDTH_PT = BENCHMARK_CELL_WIDTH_FULL_PT * CELL_COMPRESSION
 CELL_SIDE_INSET_PT = 3 * (BENCHMARK_CELL_WIDTH_FULL_PT - BENCHMARK_CELL_WIDTH_PT)
 BENCHMARK_LEFT_PT = ATLAS_LEFT_PT + CELL_SIDE_INSET_PT
+HLA_LEFT_MARGIN_FULL_PT = 20.0
+HLA_RIGHT_MARGIN_FULL_PT = 3.0
+HLA_CELL_GAPS_PT = (19.0, 30.0, 3.0, 5.0, 26.0)
 HLA_CELL_WIDTH_FULL_PT = (
-    PANEL_WIDTH_PT - ATLAS_LEFT_PT - ATLAS_RIGHT_PT - 4 * ATLAS_XGAP_PT - GROUP_GAP_PT
+    PANEL_WIDTH_PT - HLA_LEFT_MARGIN_FULL_PT - HLA_RIGHT_MARGIN_FULL_PT - sum(HLA_CELL_GAPS_PT)
 ) / PANEL_COLUMNS
 HLA_CELL_WIDTH_PT = HLA_CELL_WIDTH_FULL_PT * CELL_COMPRESSION
 HLA_SIDE_INSET_PT = 3 * (HLA_CELL_WIDTH_FULL_PT - HLA_CELL_WIDTH_PT)
-HLA_LEFT_MARGIN_PT = 20.0 + HLA_SIDE_INSET_PT
-HLA_RIGHT_MARGIN_PT = 3.0 + HLA_SIDE_INSET_PT
-HLA_CELL_GAPS_PT = (19.0, 30.0, 3.0, 5.0, 26.0)
+HLA_LEFT_MARGIN_PT = HLA_LEFT_MARGIN_FULL_PT + HLA_SIDE_INSET_PT
+HLA_RIGHT_MARGIN_PT = HLA_RIGHT_MARGIN_FULL_PT + HLA_SIDE_INSET_PT
 HLA_AXES_BOTTOM_PT = 17.0
 HLA_AXES_HEIGHT_PT = HLA_CELL_WIDTH_PT
 HLA_AXIS_TITLE_BAND_PT = 12.0
@@ -1985,6 +1990,7 @@ def _identification_run_table(
 @app.command()
 def main() -> None:
     """Render Figure 2 and its search-yield audit tables."""
+    os.environ.setdefault(PR_BAND_CACHE_ENV, str(PR_BAND_CACHE))
     benchmark_data = _load_benchmark_data()
     identification_counts = _load_identification_counts()
     hla1_data = _load_hla1_data(identification_counts["hla1"])
