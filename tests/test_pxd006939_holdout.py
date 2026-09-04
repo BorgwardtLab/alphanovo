@@ -564,21 +564,25 @@ def test_full_search_truth_vetoes_heldout_scans_and_peptides_from_excluded_runs(
 
 def test_hla2_motif_power_and_psms_are_restricted_to_allele_carriers() -> None:
     allele_a, allele_b = "DRB1*01:01", "DRB1*02:01"
-    gt_rows = [{"rawbase": "a", "scan": 1, "sample": "sa", "dr": allele_a, "peptide_unmod": "SHARED"}]
+    search_a = f"Q{'A' * 9}RR"
+    search_b = f"DDD{'E' * 9}FFF"
+    prediction_a = f"SSS{'C' * 9}TTT"
+    gt_rows = [{"rawbase": "a", "scan": 1, "sample": "sa", "dr": allele_a, "peptide_unmod": search_a}]
     gt_rows.extend(
         {"rawbase": "b", "scan": scan, "sample": "sb", "dr": allele_b, "peptide_unmod": "SHARED"}
         for scan in range(1, 6)
     )
     gt_rows.extend(
-        {"rawbase": "c", "scan": scan, "sample": "sb", "dr": allele_b, "peptide_unmod": "BPEP"} for scan in range(1, 4)
+        {"rawbase": "c", "scan": scan, "sample": "sb", "dr": allele_b, "peptide_unmod": search_b}
+        for scan in range(1, 4)
     )
     gt = pd.DataFrame(gt_rows)
-    predictions = gt[["rawbase", "scan"]].assign(pep_pred="DNSEQ")
+    predictions = gt[["rawbase", "scan"]].assign(pep_pred=prediction_a)
     cores = pd.DataFrame(
         [
-            {"allele": allele_a, "set": "GT", "peptide": "SHARED", "core": "AAAAAAAAA", "rank_el": 1.0},
-            {"allele": allele_b, "set": "GT", "peptide": "BPEP", "core": "BBBBBBBBB", "rank_el": 1.0},
-            {"allele": allele_a, "set": "alphanovo", "peptide": "DNSEQ", "core": "CCCCCCCCC", "rank_el": 1.0},
+            {"allele": allele_a, "set": "GT", "peptide": search_a, "core": "A" * 9, "rank_el": 1.0},
+            {"allele": allele_b, "set": "GT", "peptide": search_b, "core": "E" * 9, "rank_el": 1.0},
+            {"allele": allele_a, "set": "alphanovo", "peptide": prediction_a, "core": "C" * 9, "rank_el": 1.0},
         ]
     )
 
@@ -586,9 +590,9 @@ def test_hla2_motif_power_and_psms_are_restricted_to_allele_carriers() -> None:
     with pytest.raises(ValueError, match="count must be positive"):
         make_pxd6939_hla2_motif_mirror.top_powered_alleles(gt, cores, count=0)
     core_lookups = make_pxd6939_hla2_motif_mirror._build_core_lookups(cores, [allele_a])
-    up, down = make_pxd6939_hla2_motif_mirror.mirror_cores(gt, predictions, core_lookups, allele_a)
-    assert up == ["AAAAAAAAA"]
-    assert down == ["CCCCCCCCC"]
+    up, down = make_pxd6939_hla2_motif_mirror.mirror_sequences(gt, predictions, core_lookups, allele_a)
+    assert up == [f"--Q{'A' * 9}RR-"]
+    assert down == [prediction_a]
 
 
 def test_hla1_summary_mirrors_select_one_powered_allele_per_locus(
@@ -643,20 +647,45 @@ def test_hla1_summary_mirrors_select_one_powered_allele_per_locus(
 
 
 def test_logo_fills_exact_shared_bits_height_with_reference_style() -> None:
-    sequences = ["AAAAAAAAA"]
+    sequences = [f"ACD{'A' * 9}EFG"]
     ylim = logo.shared_mirror_ylim([(sequences, sequences)])
     assert ylim == pytest.approx(np.log2(20))
 
     panel_style.apply_panel_style()
     fig, ax = plt.subplots()
-    logo.draw_mirror_logo(ax, sequences, sequences, open_groove=True, ylim=ylim)
+    logo.draw_mirror_logo(
+        ax,
+        sequences,
+        sequences,
+        open_groove=True,
+        core_start=make_pxd6939_hla2_motif_mirror.FLANK_RESIDUES,
+        position_labels=make_pxd6939_hla2_motif_mirror.MOTIF_POSITION_LABELS,
+        ylim=ylim,
+    )
     vertices_y = np.concatenate([patch.get_path().vertices[:, 1] for patch in ax.patches])
 
     assert vertices_y.max() == pytest.approx(ylim)
     assert vertices_y.min() == pytest.approx(-ylim)
     assert [tick.get_text() for tick in ax.get_yticklabels()] == ["4.32", "2.16", "0", "2.16", "4.32"]
+    assert [tick.get_text() for tick in ax.get_xticklabels()] == list(
+        make_pxd6939_hla2_motif_mirror.MOTIF_POSITION_LABELS
+    )
+    assert ax.get_xlim() == pytest.approx((0.5, 15.5))
+    boundaries = sorted(float(line.get_xdata()[0]) for line in ax.lines if line.get_linestyle() == "--")
+    assert boundaries == pytest.approx([3.5, 12.5])
+    context_labels = {
+        text.get_gid(): text
+        for text in ax.texts
+        if text.get_gid() and text.get_gid().startswith(logo.MIRROR_CONTEXT_GID_PREFIX)
+    }
+    assert {gid: text.get_text() for gid, text in context_labels.items()} == {
+        "mirror-context-up": "Search",
+        "mirror-context-down": "AlphaNovo",
+    }
+    assert context_labels["mirror-context-up"].get_position()[1] > 0
+    assert context_labels["mirror-context-down"].get_position()[1] < 0
+    assert {text.get_color() for text in context_labels.values()} == {logo.MIRROR_CONTEXT_COLOR}
     assert plt.rcParams["font.size"] == 6
-    assert next(text for text in ax.texts if text.get_text() == "open groove").get_fontsize() == 6
     assert plt.rcParams["axes.titlesize"] == 5
     assert plt.rcParams["axes.linewidth"] == pytest.approx(0.33)
     assert plt.rcParams["grid.linewidth"] == pytest.approx(0.25)

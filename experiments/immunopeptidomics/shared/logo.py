@@ -6,17 +6,19 @@ logo renderer stays matplotlib + numpy only so the panels recompile with matplot
 """
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
+from functools import cache
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
 from matplotlib.font_manager import FontProperties
 from matplotlib.patches import PathPatch
 from matplotlib.text import TextPath
-from matplotlib.transforms import Affine2D
+from matplotlib.transforms import Affine2D, Bbox
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.immunopeptidomics.shared.motifs import AMINO_ACIDS, cores_to_heights, ic_weighted_similarity
+from experiments.immunopeptidomics.shared.motifs import AA_TO_IDX, AMINO_ACIDS, ic_weighted_similarity
 
 AA_COLORS = {
     aa: color
@@ -41,6 +43,10 @@ FONT_TICK = plot_settings.axes["tick_size"]
 FONT_LABEL = plot_settings.axes["label_size"]
 
 LOGO_LETTER_FONT = FontProperties(family="sans-serif", weight="bold")
+MIRROR_CONTEXT_COLOR = "#9a9a9a"
+MIRROR_CONTEXT_ALPHA = 0.55
+MIRROR_CONTEXT_Y_FRACTION = 0.86
+MIRROR_CONTEXT_GID_PREFIX = "mirror-context-"
 
 
 def style_axes(ax: plt.Axes) -> None:
@@ -60,6 +66,12 @@ def style_axes(ax: plt.Axes) -> None:
     )
 
 
+@cache
+def _logo_letter_path(letter: str) -> tuple[TextPath, Bbox]:
+    text_path = TextPath((0, 0), letter, size=1, prop=LOGO_LETTER_FONT)
+    return text_path, text_path.get_extents()
+
+
 def draw_logo_letter(  # noqa: PLR0913
     ax: plt.Axes,
     letter: str,
@@ -70,8 +82,7 @@ def draw_logo_letter(  # noqa: PLR0913
     color: str,
 ) -> None:
     """Render one amino-acid letter scaled to (width, height) at (x, y)."""
-    text_path = TextPath((0, 0), letter, size=1, prop=LOGO_LETTER_FONT)
-    bbox = text_path.get_extents()
+    text_path, bbox = _logo_letter_path(letter)
     if bbox.width <= 0 or bbox.height <= 0:
         return
     transform = Affine2D().translate(-bbox.x0, -bbox.y0).scale(width / bbox.width, height / bbox.height).translate(x, y)
@@ -147,6 +158,43 @@ def draw_logo_stack(  # noqa: PLR0913
     return max_total
 
 
+def _sequence_width(*sequence_groups: list[str]) -> int | None:
+    widths = {len(sequence) for sequences in sequence_groups for sequence in sequences}
+    if not widths:
+        return None
+    if len(widths) != 1:
+        raise ValueError(f"aligned motif sequences have inconsistent widths: {sorted(widths)}")
+    return widths.pop()
+
+
+def _aligned_sequences_to_heights(
+    sequences: list[str],
+    width: int,
+) -> tuple[pd.DataFrame, np.ndarray, np.ndarray]:
+    counts = np.zeros((width, len(AMINO_ACIDS)), dtype=np.float64)
+    valid = set(AMINO_ACIDS) | {"-"}
+    for sequence in sequences:
+        if len(sequence) != width:
+            raise ValueError(f"aligned motif sequence has width {len(sequence)}, expected {width}: {sequence!r}")
+        if invalid := set(sequence) - valid:
+            raise ValueError(f"aligned motif sequence contains invalid residues {sorted(invalid)}: {sequence!r}")
+        for position, amino_acid in enumerate(sequence):
+            if amino_acid != "-":
+                counts[position, AA_TO_IDX[amino_acid]] += 1
+    observed = counts.sum(axis=1)
+    frequencies = np.divide(
+        counts,
+        observed[:, None],
+        out=np.zeros_like(counts),
+        where=observed[:, None] > 0,
+    )
+    safe = np.where(frequencies > 0, frequencies, 1.0)
+    information = np.log2(len(AMINO_ACIDS)) + np.sum(frequencies * np.log2(safe), axis=1)
+    coverage = observed / len(sequences) if sequences else np.zeros(width, dtype=np.float64)
+    heights = pd.DataFrame(frequencies * information[:, None], columns=list(AMINO_ACIDS))
+    return heights, frequencies, coverage
+
+
 def shared_mirror_ylim(
     sequence_pairs: Iterable[tuple[list[str], list[str]]],
     *,
@@ -162,7 +210,8 @@ def shared_mirror_ylim(
     Parameters
     ----------
     sequence_pairs : collections.abc.Iterable
-        Upper/lower 9-mer sequence lists for every facet sharing the scale.
+        Upper/lower aligned sequence lists for every facet sharing the scale. ``-`` marks a missing terminal
+        residue and is excluded from the per-position amino-acid distribution.
     isoleucine_as_leucine : bool, optional
         Combine isoleucine glyph heights into leucine before measuring the rendered stacks.
 
@@ -174,7 +223,7 @@ def shared_mirror_ylim(
     Raises
     ------
     ValueError
-        If no pair contains a valid 9-mer.
+        If no pair contains a sequence or the aligned widths differ.
 
     Example
     -------
@@ -185,17 +234,20 @@ def shared_mirror_ylim(
     peak = 0.0
     found = False
     for up, down in sequence_pairs:
+        width = _sequence_width(up, down)
+        if width is None:
+            continue
         for sequences in (up, down):
-            if _stacked(sequences) == 0:
+            if not sequences:
                 continue
-            heights, _ = cores_to_heights(sequences)
+            heights, _frequencies, _coverage = _aligned_sequences_to_heights(sequences, width)
             if isoleucine_as_leucine:
                 heights = _display_isoleucine_as_leucine(heights)
             rendered_height = heights.where(heights >= MIN_LETTER_HEIGHT_BITS, 0.0).sum(axis=1).max()
             peak = max(peak, float(rendered_height))
             found = True
     if not found:
-        raise ValueError("at least one mirrored side must contain a valid 9-mer")
+        raise ValueError("at least one mirrored side must contain an aligned sequence")
     return max(peak, MIN_LETTER_HEIGHT_BITS)
 
 
@@ -226,45 +278,80 @@ def _display_isoleucine_as_leucine(info: pd.DataFrame) -> pd.DataFrame:
     return shown
 
 
+def _draw_mirror_context_labels(ax: plt.Axes, x: float, ylim: float, fontsize: float, alignment: str) -> None:
+    for position, label, y in (
+        ("up", "Search", ylim * MIRROR_CONTEXT_Y_FRACTION),
+        ("down", "AlphaNovo", -ylim * MIRROR_CONTEXT_Y_FRACTION),
+    ):
+        text = ax.text(
+            x,
+            y,
+            label,
+            ha=alignment,
+            va="center",
+            color=MIRROR_CONTEXT_COLOR,
+            alpha=MIRROR_CONTEXT_ALPHA,
+            fontsize=fontsize,
+            fontweight="bold",
+            zorder=0.5,
+        )
+        text.set_gid(f"{MIRROR_CONTEXT_GID_PREFIX}{position}")
+
+
 def draw_mirror_logo(  # noqa: PLR0913
     ax: plt.Axes,
     up: list[str],
     down: list[str],
     *,
     open_groove: bool = False,
+    core_start: int = 0,
+    core_length: int = 9,
+    position_labels: Sequence[str] | None = None,
+    context_x: float | None = None,
+    context_alignment: str = "center",
     ylim: float = Y_MAX_BITS,
     label_fs: float = FONT_LABEL,
     tick_fs: float = FONT_TICK,
     isoleucine_as_leucine: bool = False,
 ) -> dict[str, float]:
-    """Two 9-mer logos back to back about y=0: ``up`` above, ``down`` mirrored below.
+    """Draw aligned sequence logos back to back about y=0.
 
-    The mirror is the whole point: one motif per side on a shared register and a shared bits scale, so a
-    reader compares glyph against glyph at each position instead of eyeballing two separate panels. Both
-    sides are drawn with positive glyph heights, so the lower logo reads normally rather than upside down.
+    The mirror puts one motif per side on a shared register and bits scale. Class-II inputs may include
+    gap-padded peptide flanks around the predicted binding core; missing termini do not enter the residue
+    frequencies. Similarity is always calculated over the declared binding core, not its flanks.
+    Gray in-panel labels identify the Search and AlphaNovo halves behind the amino-acid stacks.
+    ``context_x`` and ``context_alignment`` may move both labels when centered text would obscure a stack.
 
     Parameters
     ----------
     ax : matplotlib.axes.Axes
         Target axes.
     up, down : list[str]
-        Sequences for the upper and lower logo. Non-9mers are dropped by :func:`motifs.cores_to_heights`.
+        Equal-width aligned sequences for the upper and lower logo. ``-`` represents a missing terminal
+        residue.
     open_groove : bool, optional
-        Mark the register as a core excised from a longer ligand rather than the whole peptide: class-II
-        ligands are ragged 9-25mers whose flanks hang out of an open-ended groove, so a bare 1-9 axis would
-        imply a closed class-I-style pocket that ends at P1 and P9.
+        Shade the observed residues outside the declared binding core.
+    core_start : int, optional
+        Zero-based position where the binding core begins.
+    core_length : int, optional
+        Number of positions in the binding core.
+    position_labels : collections.abc.Sequence[str] or None, optional
+        Labels for every aligned position. Defaults to one-based consecutive positions.
+    context_x : float or None, optional
+        Shared x position for the gray Search and AlphaNovo labels. Defaults to the axis center.
+    context_alignment : str, optional
+        Horizontal alignment of both context labels: ``"left"``, ``"center"``, or ``"right"``.
     ylim : float, optional
         Bits ceiling, applied symmetrically.
     label_fs, tick_fs : float, optional
-        Font sizes for the axis label and ticks.
+        Font sizes for the context labels and ticks.
     isoleucine_as_leucine : bool, optional
         Render all isoleucine height as leucine without changing the underlying similarity statistic.
 
     Returns
     -------
     dict[str, float]
-        ``n_up``, ``n_down`` (sequences actually stacked) and ``similarity`` (IC-weighted Spearman of the
-        lower motif against the upper one).
+        Sequence counts, core-motif similarity, and minimum observed coverage across the displayed flanks.
 
     Example
     -------
@@ -280,8 +367,27 @@ def draw_mirror_logo(  # noqa: PLR0913
     """
     if not math.isfinite(ylim) or ylim <= 0:
         raise ValueError(f"ylim must be positive and finite, got {ylim}")
-    up_heights, up_freq = cores_to_heights(up)
-    down_heights, down_freq = cores_to_heights(down)
+    width = _sequence_width(up, down)
+    if width is None:
+        raise ValueError("at least one mirrored side must contain an aligned sequence")
+    core_stop = core_start + core_length
+    if core_start < 0 or core_length <= 0 or core_stop > width:
+        raise ValueError(f"binding core {core_start}:{core_stop} is outside aligned width {width}")
+    if open_groove and (core_start == 0 or core_stop == width):
+        raise ValueError("open-groove logos require observed positions on both sides of the binding core")
+    labels = (
+        tuple(str(position) for position in range(1, width + 1)) if position_labels is None else tuple(position_labels)
+    )
+    if len(labels) != width:
+        raise ValueError(f"received {len(labels)} position labels for aligned width {width}")
+    context_x = (width + 1) / 2 if context_x is None else context_x
+    if not 0.5 <= context_x <= width + 0.5:
+        raise ValueError(f"context label position {context_x} is outside aligned width {width}")
+    if context_alignment not in {"left", "center", "right"}:
+        raise ValueError(f"invalid context label alignment: {context_alignment!r}")
+
+    up_heights, up_freq, up_coverage = _aligned_sequences_to_heights(up, width)
+    down_heights, down_freq, down_coverage = _aligned_sequences_to_heights(down, width)
     if isoleucine_as_leucine:
         up_heights = _display_isoleucine_as_leucine(up_heights)
         down_heights = _display_isoleucine_as_leucine(down_heights)
@@ -292,63 +398,43 @@ def draw_mirror_logo(  # noqa: PLR0913
     ax.set_ylim(-ylim, ylim)
     half = ylim / 2
     ax.set_yticks([-ylim, -half, 0, half, ylim])
-    # Mirrored magnitudes: both sides measure bits away from the shared baseline, so a signed tick would
-    # read as "negative information".
     ax.set_yticklabels(
         [f"{value:.2f}".rstrip("0").rstrip(".") for value in (ylim, half, 0, half, ylim)],
         fontsize=tick_fs,
     )
-    ax.set_xticks(range(1, 10))
-    ax.set_xticklabels([str(p) for p in range(1, 10)], fontsize=tick_fs)
+    ax.set_xticks(range(1, width + 1))
+    ax.set_xticklabels(labels, fontsize=tick_fs)
+    ax.set_xlim(0.5, width + 0.5)
     if open_groove:
-        _mark_open_groove(ax, ylim, label_fs)
-    else:
-        ax.set_xlim(0.5, 9.5)
+        _mark_open_groove(ax, core_start, core_stop, width)
+    _draw_mirror_context_labels(ax, context_x, ylim, label_fs, context_alignment)
     style_axes(ax)
-    sim, _ = ic_weighted_similarity(down_freq, up_freq)
-    return {"n_up": float(_stacked(up)), "n_down": float(_stacked(down)), "similarity": sim}
+
+    core = slice(core_start, core_stop)
+    sim, _ = ic_weighted_similarity(down_freq[core], up_freq[core])
+    flank_positions = (*range(core_start), *range(core_stop, width))
+    min_up_flank_coverage = min((float(up_coverage[position]) for position in flank_positions), default=1.0)
+    min_down_flank_coverage = min((float(down_coverage[position]) for position in flank_positions), default=1.0)
+    return {
+        "n_up": float(len(up)),
+        "n_down": float(len(down)),
+        "similarity": sim,
+        "min_up_flank_coverage": min_up_flank_coverage,
+        "min_down_flank_coverage": min_down_flank_coverage,
+    }
 
 
-def _stacked(sequences: list[str]) -> int:
-    """How many sequences survive the 9-mer filter and therefore contribute glyphs."""
-    valid = set(AMINO_ACIDS)
-    return sum(1 for s in sequences if len(s) == 9 and set(s) <= valid)
-
-
-def _mark_open_groove(ax: plt.Axes, ylim: float, label_fs: float) -> None:
-    """Flag both flanks as continuing outside the drawn register (class-II open-ended groove).
-
-    Three cues rather than one, because a single thin arrow reads as part of the baseline: a shaded band
-    outside each terminal core position, an outward arrow in it, and an ellipsis at glyph height.
-    """
-    # Widened so the flank marks live outside the core rather than on top of P1/P9.
-    ax.set_xlim(0.0, 10.0)
-    for lo, hi in ((0.0, 0.5), (9.5, 10.0)):
+def _mark_open_groove(ax: plt.Axes, core_start: int, core_stop: int, width: int) -> None:
+    """Shade observed peptide positions outside an open-ended class-II binding groove."""
+    left_boundary = core_start + 0.5
+    right_boundary = core_stop + 0.5
+    for lo, hi in ((0.5, left_boundary), (right_boundary, width + 0.5)):
         ax.axvspan(lo, hi, color="#f2f2f2", linewidth=0, zorder=0)
-    for x_text, x_tip, x_mid in ((0.46, 0.04, 0.25), (9.54, 9.96, 9.75)):
-        ax.annotate(
-            "",
-            xy=(x_tip, 0.0),
-            xytext=(x_text, 0.0),
-            arrowprops={
-                "arrowstyle": "-|>",
-                "color": "#9a9a9a",
-                "linewidth": plot_settings.linewidths["large"],
-                "shrinkA": 0,
-                "shrinkB": 0,
-            },
+    for boundary in (left_boundary, right_boundary):
+        ax.axvline(
+            boundary,
+            color="#9a9a9a",
+            linewidth=plot_settings.linewidths["medium"],
+            linestyle="--",
+            zorder=1,
         )
-        # ASCII dots, not U+22EF: the manuscript's Latin Modern Roman has no midline-ellipsis glyph.
-        for y in (ylim * 0.5, -ylim * 0.5):
-            ax.text(x_mid, y, "...", ha="center", va="center", fontsize=label_fs, color="#9a9a9a")
-    ax.text(
-        5.0,
-        -ylim * 0.99,
-        # Terse on purpose: this lands inside a text-width composite panel, where a full sentence collides
-        # with the y label. The bands, arrows and dots carry the meaning; the words only name it.
-        "open groove",
-        ha="center",
-        va="bottom",
-        fontsize=label_fs,
-        color="#9a9a9a",
-    )

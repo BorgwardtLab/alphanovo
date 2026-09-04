@@ -45,7 +45,6 @@ from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import variant
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import (
-    MODEL_DISPLAY,
     PANELS_DIR,
     apply_panel_style,
     height_stacks,
@@ -215,19 +214,12 @@ def main(  # noqa: PLR0913
                 up, down = seqs[allele]
                 stats = draw_mirror_logo(ax, up, down, ylim=logo_ylim, tick_fs=plot_settings.axes["tick_size"])
                 ax.set_title(
-                    # Latin Modern Roman has no U+03C1, so rho renders through mathtext.
-                    f"{allele}   $\\rho$={stats['similarity']:.2f}\n"
-                    f"PSMs={int(stats['n_up']):,} / {int(stats['n_down']):,}",
+                    f"{allele}   $\\rho$={stats['similarity']:.2f}",
                     fontsize=plot_settings.axes["label_size"],
                     pad=2,
                 )
                 if col == 0:
-                    # Provenance lives on the y axis, not in a figure-level caption: with constrained_layout a
-                    # caption above the grid lands on the first row's titles.
-                    ax.set_ylabel(
-                        f"bits\nsearch $\\uparrow$ / {MODEL_DISPLAY[DENOVO]} $\\downarrow$",
-                        fontsize=plot_settings.axes["label_size"],
-                    )
+                    ax.set_ylabel("Bits", fontsize=plot_settings.axes["label_size"])
                 logger.info(
                     f"{allele}: search={int(stats['n_up']):,} de novo={int(stats['n_down']):,} "
                     f"rho={stats['similarity']:.3f}"

@@ -6,19 +6,21 @@ prediction on the *same PSMs*, so a difference is the model's sequencing rather 
 
 Class II differs from class I in a way the plot has to state rather than hide. Its groove is open at both ends:
 ligands are ragged 9-25mers that share a 9-mer binding core, and only that core sits in the pocket. Both logos
-are therefore drawn on the NetMHCIIpan core register, not on the peptide, and the panel is marked as an open
-groove -- a bare 1-9 axis would imply a closed class-I-style pocket that begins at P1 and ends at P9.
+are aligned on the NetMHCIIpan core register and retain three observed peptide residues on either side. The
+flank stacks therefore show the measured lack of a strong motif outside the groove instead of representing
+the open ends with symbols. Peptides shorter on one side are gap-padded; each position is estimated from the
+residues observed there rather than treating a missing terminus as an amino acid.
 
-The motif is therefore *relative*: P1..P9 number the predicted core, not the ligand. Core P1 can be the fourth
-residue of a 17mer, and the same allele's ligands place it at different offsets. Class I is the opposite case --
-its 9mer register is the whole peptide -- so only this figure carries the qualifier.
+The motif is therefore *relative*: core P1 can be the fourth residue of a 17mer, and the same allele's ligands
+place it at different offsets. Class I is the opposite case -- its 9mer register is the whole peptide -- so
+only this figure carries aligned flanks.
 
-Two restrictions follow from working on cores, and both are reported per facet:
+Two restrictions follow from the predicted register, and both are reported per facet:
 
 * A peptide only has a core for an allele NetMHCIIpan calls a binder (``%Rank_EL <= 5``), so the lower logo
   covers the subset of those PSMs whose prediction is also an allele binder.
-* Cores are read from the materialized ``nmii_cores.parquet``; a prediction absent from it has no register to
-  align on and is dropped rather than guessed at.
+* Core positions are read from the materialized ``nmii_cores.parquet``; a prediction absent from it has no
+  register to align on and is dropped rather than guessed at.
 
 ``--deleaked`` redraws the same mirror on the strict MetaPTCM v0.8.3 construction-time holdout.
 
@@ -41,7 +43,6 @@ from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, variant
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import (
-    MODEL_DISPLAY,
     PANELS_DIR,
     apply_panel_style,
     save_figure_formats,
@@ -53,11 +54,24 @@ CORES = f"{BENCH}/nmii_cores.parquet"
 PRED_DIR = BENCHMARKS["hla2_pxd6939"].pred_dirs["alphanovo"]
 GT_SET, DENOVO = "GT", "alphanovo"
 BINDER_RANK = 5.0
-FACET_HEIGHT_IN = 1.40
-FOOTER_IN = 0.42
-MIN_CELL_WIDTH_IN = 1.25
-MAX_ROWS = 4  # ceiling on grid rows, so facets stay near-square instead of page-wide bands
 TOP_ALLELE_COUNT = 3
+BINDING_CORE_LENGTH = 9
+FLANK_RESIDUES = 3
+ALIGNMENT_GAP = "-"
+MOTIF_POSITION_LABELS = (
+    *(f"-{position}" for position in range(FLANK_RESIDUES, 0, -1)),
+    *(str(position) for position in range(1, BINDING_CORE_LENGTH + 1)),
+    *(f"+{position}" for position in range(1, FLANK_RESIDUES + 1)),
+)
+FACET_HEIGHT_IN = 1.25
+CONTEXT_LABEL_X_BY_ALLELE = {"DRB1*11:01": 15.0}
+CONTEXT_LABEL_ALIGNMENT_BY_ALLELE = {"DRB1*11:01": "right"}
+FOOTER_IN = 0.42
+MIN_BINDING_CORE_WIDTH_IN = 1.15
+MIN_CELL_WIDTH_IN = MIN_BINDING_CORE_WIDTH_IN * len(MOTIF_POSITION_LABELS) / BINDING_CORE_LENGTH
+MAX_ROWS = 5
+GRID_HSPACE = 0.30
+FIGURE_H_PAD_IN = 0.07
 _CoreLookups = dict[tuple[str, str], dict[str, str]]
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -77,6 +91,22 @@ def _build_core_lookups(cores: pd.DataFrame, alleles: list[str]) -> _CoreLookups
     return lookups
 
 
+def _aligned_core_window(peptide: str, core: str) -> str:
+    if len(core) != BINDING_CORE_LENGTH:
+        raise ValueError(f"binding core must contain {BINDING_CORE_LENGTH} residues: {core!r}")
+    core_start = peptide.find(core)
+    if core_start < 0:
+        raise ValueError(f"binding core {core!r} is absent from peptide {peptide!r}")
+    if peptide.find(core, core_start + 1) >= 0:
+        raise ValueError(f"binding core {core!r} occurs more than once in peptide {peptide!r}")
+    window_start = core_start - FLANK_RESIDUES
+    window_stop = core_start + BINDING_CORE_LENGTH + FLANK_RESIDUES
+    return "".join(
+        peptide[position] if 0 <= position < len(peptide) else ALIGNMENT_GAP
+        for position in range(window_start, window_stop)
+    )
+
+
 def _sample_alleles(gt: pd.DataFrame) -> pd.DataFrame:
     typing = gt.drop_duplicates("sample")[["sample", "dr"]].copy()
     typing["allele"] = typing["dr"].fillna("").astype(str).str.split(";")
@@ -84,13 +114,13 @@ def _sample_alleles(gt: pd.DataFrame) -> pd.DataFrame:
     return sample_alleles.loc[sample_alleles["allele"] != "", ["sample", "allele"]]
 
 
-def mirror_cores(
+def mirror_sequences(
     gt: pd.DataFrame,
     preds: pd.DataFrame,
     core_lookups: _CoreLookups,
     allele: str,
 ) -> tuple[list[str], list[str]]:
-    """Return search-recovered and de novo binding cores for one allele over the same PSMs.
+    """Return core-aligned search and de novo peptide windows for one allele over the same PSMs.
 
     Parameters
     ----------
@@ -106,8 +136,8 @@ def mirror_cores(
     Returns
     -------
     tuple[list[str], list[str]]
-        ``(search_recovered, de_novo)`` cores. The search side defines the PSM population; the de novo side
-        contains that population's predictions that NetMHCIIpan also assigns to the allele.
+        ``(search_recovered, de_novo)`` 15-position windows: three peptide residues, the predicted 9-mer
+        binding core, and three peptide residues. Missing terminal residues are represented by ``-``.
     """
     gt_cores = core_lookups.get((allele, GT_SET), {})
     dn_cores = core_lookups.get((allele, DENOVO), {})
@@ -115,8 +145,12 @@ def mirror_cores(
     attributed = gt[gt["sample"].isin(carriers) & gt["peptide_unmod"].isin(gt_cores)]
     joined = attributed.merge(preds[["rawbase", "scan", "pep_pred"]], on=["rawbase", "scan"], how="left")
     return (
-        [gt_cores[p] for p in attributed["peptide_unmod"]],
-        [dn_cores[p] for p in joined["pep_pred"].dropna() if p in dn_cores],
+        [_aligned_core_window(peptide, gt_cores[peptide]) for peptide in attributed["peptide_unmod"]],
+        [
+            _aligned_core_window(peptide, dn_cores[peptide])
+            for peptide in joined["pep_pred"].dropna()
+            if peptide in dn_cores
+        ],
     )
 
 
@@ -201,7 +235,7 @@ def top_allele_mirrors(
     *,
     count: int = TOP_ALLELE_COUNT,
 ) -> dict[str, tuple[list[str], list[str]]]:
-    """Return open-core mirrors for the most search-powered typed alleles.
+    """Return aligned peptide-flank mirrors for the most search-powered typed alleles.
 
     Parameters
     ----------
@@ -213,13 +247,13 @@ def top_allele_mirrors(
     Returns
     -------
     dict[str, tuple[list[str], list[str]]]
-        Allele to ``(search_recovered, de_novo)`` predicted 9-mer binding cores,
+        Allele to ``(search_recovered, de_novo)`` peptide windows aligned on the predicted 9-mer binding core,
         in descending search-powered PSM order.
     """
     labelled, predictions, cores = load_inputs(gt)
     alleles = top_powered_alleles(labelled, cores, count=count)
     core_lookups = _build_core_lookups(cores, alleles)
-    return {allele: mirror_cores(labelled, predictions, core_lookups, allele) for allele in alleles}
+    return {allele: mirror_sequences(labelled, predictions, core_lookups, allele) for allele in alleles}
 
 
 @app.command()
@@ -236,7 +270,7 @@ def main(  # noqa: PLR0913
     *,
     deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
 ) -> None:
-    """Render the class-II search-recovered vs de novo core mirror, one facet per allele."""
+    """Render class-II search-recovered vs de novo motifs with observed peptide flanks."""
     apply_panel_style()
     gt_parquet, _, suffix = variant("hla2_pxd6939", deleaked=deleaked)
     out_name = f"{name}{suffix}"
@@ -256,22 +290,24 @@ def main(  # noqa: PLR0913
         facets = top_powered_alleles(gt, cores)
 
     core_lookups = _build_core_lookups(cores, facets)
-    seqs = {a: mirror_cores(gt, preds, core_lookups, a) for a in facets}
+    seqs = {a: mirror_sequences(gt, preds, core_lookups, a) for a in facets}
     logo_ylim = shared_mirror_ylim(seqs.values())
 
     fig_w = width_in or plot_settings.preset_sizes[width_preset] / 25.4
-    # A facet narrower than this cannot hold a 9-glyph core logo plus its flank marks legibly.
+    # A facet narrower than this cannot hold a 15-glyph aligned logo legibly.
     max_cols = max(1, int(fig_w // MIN_CELL_WIDTH_IN))
-    # Not `best_grid`: it minimises empty cells, and 14 alleles factor exactly as 7x2, so it returns a
-    # two-column strip whose facets each span half the page and read as letterboxed bands. Capping the row
-    # count keeps them near-square at the cost of a couple of blank cells. At --width-in 7.2 the resulting
-    # 4x4 grid is 181.8 x 151.8 mm, inside Nature's 183 x 170 mm box, so this atlas needs no height stacks.
+    # Wider flank-aware facets reduce the available column count. The row cap and facet height keep the
+    # all-allele atlas inside the page envelope without shrinking its binding core relative to class I.
     ncol = min(max_cols, -(-len(facets) // MAX_ROWS))
     nrow = -(-len(facets) // ncol)
     fig_h = nrow * FACET_HEIGHT_IN + FOOTER_IN
     fig, axm = create_figure(
-        nrows=nrow, ncols=ncol, figsize=(fig_w, fig_h), gridspec_kwargs={"hspace": 0.55, "wspace": 0.24}
+        nrows=nrow, ncols=ncol, figsize=(fig_w, fig_h), gridspec_kwargs={"hspace": GRID_HSPACE, "wspace": 0.24}
     )
+    layout_engine = fig.get_layout_engine()
+    if layout_engine is None:
+        raise RuntimeError("HLA-II motif layout requires constrained layout")
+    layout_engine.set(h_pad=FIGURE_H_PAD_IN)
 
     for i in range(nrow * ncol):
         ax = stylize(axm.next())
@@ -281,25 +317,30 @@ def main(  # noqa: PLR0913
         allele = facets[i]
         up, down = seqs[allele]
         stats = draw_mirror_logo(
-            ax, up, down, open_groove=True, ylim=logo_ylim, tick_fs=plot_settings.axes["tick_size"]
+            ax,
+            up,
+            down,
+            open_groove=True,
+            core_start=FLANK_RESIDUES,
+            position_labels=MOTIF_POSITION_LABELS,
+            context_x=CONTEXT_LABEL_X_BY_ALLELE.get(allele),
+            context_alignment=CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(allele, "center"),
+            ylim=logo_ylim,
+            tick_fs=plot_settings.axes["tick_size"],
         )
         ax.set_title(
-            # Latin Modern Roman has no U+03C1, so rho renders through mathtext.
-            f"{allele}   $\\rho$={stats['similarity']:.2f}\nPSMs={int(stats['n_up']):,} / {int(stats['n_down']):,}",
+            f"{allele}   $\\rho$={stats['similarity']:.2f}",
             fontsize=plot_settings.axes["label_size"],
             pad=2,
         )
         if i % ncol == 0:
-            ax.set_ylabel(
-                f"bits\nsearch $\\uparrow$ / {MODEL_DISPLAY[DENOVO]} $\\downarrow$",
-                fontsize=plot_settings.axes["label_size"],
-            )
+            ax.set_ylabel("Bits", fontsize=plot_settings.axes["label_size"])
         logger.info(
             f"{allele}: search={int(stats['n_up']):,} de novo={int(stats['n_down']):,} rho={stats['similarity']:.3f}"
         )
 
     fig.supxlabel(
-        "← peptide continues · predicted 9-mer binding register · peptide continues →",
+        "Flank -3…-1 · predicted 9-mer binding core 1…9 · flank +1…+3",
         fontsize=plot_settings.axes["label_size"],
     )
 

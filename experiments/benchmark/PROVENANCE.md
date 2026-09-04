@@ -570,6 +570,11 @@ uses the official v0.8.3 Arrow validation split instead.
   `c3602f129fc330eb4a5cd0ba8a2fd5520061b079fe2b770a8a0417dbe469dedc`; render job `5866608`
   passed the provenance and layout checks and published the PDF, PNG, and audit tables under
   `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/`.
+- **Figure 2 iteration cache.** The renderer stores validated, plot-ready frames in a content-addressed
+  ZIP under `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/cache/`. Its atomic manifest
+  pins the data-preparation producer, the source-file identity fingerprint, and the payload digest.
+  Source or producer changes rebuild the cache; `--refresh-data` forces the same fully validated rebuild.
+  Layout-only changes reuse it without rereading the benchmark and immunopeptidomics evidence.
 - **References**: the draw and its intervals are the ordinary non-parametric
   bootstrap and percentile method (Efron & Tibshirani, *An Introduction to the
   Bootstrap*, Chapman & Hall, 1993); the multiplicity encoding is the standard

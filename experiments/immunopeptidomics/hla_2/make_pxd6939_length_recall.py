@@ -37,7 +37,13 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror import top_allele_mirrors
+from experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror import (
+    CONTEXT_LABEL_ALIGNMENT_BY_ALLELE,
+    CONTEXT_LABEL_X_BY_ALLELE,
+    FLANK_RESIDUES,
+    MOTIF_POSITION_LABELS,
+    top_allele_mirrors,
+)
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared.deleak import (
     BENCHMARKS,
@@ -49,7 +55,6 @@ from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_m
 from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
     DBL_W,
-    MODEL_DISPLAY,
     MODEL_ORDER,
     apply_panel_style,
     count_backdrop,
@@ -202,18 +207,22 @@ def _save_top_mirrors(gt: str, name: str, suffix: str) -> Path:
             up,
             down,
             open_groove=True,
+            core_start=FLANK_RESIDUES,
+            position_labels=MOTIF_POSITION_LABELS,
+            context_x=CONTEXT_LABEL_X_BY_ALLELE.get(allele),
+            context_alignment=CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(allele, "center"),
             ylim=logo_ylim,
             tick_fs=plot_settings.axes["tick_size"],
         )
         ax.set_title(
-            f"{allele}  $\\rho$={stats['similarity']:.2f}\nPSMs={int(stats['n_up']):,} / {int(stats['n_down']):,}",
+            f"{allele}  $\\rho$={stats['similarity']:.2f}",
             fontsize=plot_settings.axes["label_size"],
             pad=2,
         )
         if index == 0:
-            ax.set_ylabel(f"bits\nsearch \u2191 / {MODEL_DISPLAY['alphanovo']} \u2193")
+            ax.set_ylabel("Bits")
     fig.supxlabel(
-        "← peptide continues · predicted 9-mer binding register · peptide continues →",
+        "Flank -3…-1 · predicted 9-mer binding core 1…9 · flank +1…+3",
         fontsize=plot_settings.axes["label_size"],
     )
     fig.tight_layout()
