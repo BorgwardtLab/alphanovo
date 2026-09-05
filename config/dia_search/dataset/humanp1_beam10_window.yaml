@@ -1,5 +1,5 @@
 # @package _global_
-# HumanP1, MPNST wells of mpnst_dia_files.csv, default decode: joint bidirectional checkpoint,
+# HumanP1, all DIA runs of HumanP1_DIA_all_files_clean.csv, default decode: joint bidirectional checkpoint,
 # unconstrained beam search inside the isolation window (5 beams per direction, 10 returned
 # sequences). Inference with these overrides runs separately into paths.predictions, so enter at
 # extend_fasta to reuse it; a run from inference re-predicts into ${paths.output_dir}/predictions.
@@ -15,7 +15,7 @@ paths:
     - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/crap_ccp.fasta
     - /fs/pool/pool-mann-borgwardt/alphanovo/databases/contaminants/haogroup_universal.fasta
   output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/beam10_window
-  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_model_cmp/mpnst_dia_files.csv
+  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_search/HumanP1_DIA_all_files_clean.csv
 
 tools:
   diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
