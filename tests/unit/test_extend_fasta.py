@@ -479,6 +479,25 @@ def test_noncanonical_substring_and_superstring_are_both_appended(run_extend):
     assert all(entry["n_spectra"] == 1 for entry in by_sequence.values())
 
 
+@pytest.mark.parametrize(("mass_equiv", "expected_appended", "expected_canonical"), [(True, 0, 1), (False, 1, 0)])
+def test_noncanonical_match_yields_to_a_canonical_mass_equivalent_alternative(
+    tmp_path: Path, *, mass_equiv: bool, expected_appended: int, expected_canonical: int
+):
+    reference = tmp_path / "reference.fasta"
+    write_fasta(
+        reference, [("ENST0001.1|nuORF", NUORF_REFERENCE), ("sp|P2|GGVAR_HUMAN", NUORF_REFERENCE.replace("N", "GG", 1))]
+    )
+    predictions = tmp_path / "HumanP1_A1_predictions.csv"
+    write_predictions(predictions, [row(1, 0, NUORF_PREDICTED, 0.95)])
+    output = tmp_path / "extended.fasta"
+
+    result = extend_fasta([str(predictions)], reference, output, 0.9, FilterOptions(mass_equiv=mass_equiv))
+
+    assert result.stats.appended_noncanonical == expected_appended
+    assert result.stats.discarded_canonical == expected_canonical
+    assert len(appended(read_fasta_records(output))) == expected_appended
+
+
 def test_header_tag_lists_at_most_five_noncanonical_ids(tmp_path: Path):
     reference = tmp_path / "nuorfs.fasta"
     write_fasta(reference, [(f"ENST{index:04d}.1|nuORF", f"GRR{NUORF_REFERENCE}MPS") for index in range(7)])

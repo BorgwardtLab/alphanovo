@@ -449,13 +449,19 @@ def _classify_candidates(
 ) -> _ReferenceHits:
     """Explain every candidate form through the three matching layers in order.
 
-    A row is handed to the next layer only when the previous one did not reach the
-    reference for it: the exact layer works on the peptide, the anchor-bag layer on
-    the row's own bag pattern, and the mass-equivalent layer on the peptide together
-    with its carbamidomethylated forms.
+    A row is handed to the next layer unless the previous one reached a canonical
+    entry for it, so a non-canonical match is still checked for a canonical
+    explanation: the exact layer works on the peptide, the anchor-bag layer on the
+    row's own bag pattern, and the mass-equivalent layer on the peptide together with
+    its carbamidomethylated forms.
     """
     peptide_values = table.peptides.strings
     rows = table.rows
+
+    def canonical_hits(hits: dict[int, set[str]]) -> dict[int, set[str]]:
+        return {
+            code: ids for code, ids in hits.items() if any(name.startswith(options.canonical_prefixes) for name in ids)
+        }
 
     peptide_codes = np.unique(rows["peptide"].to_numpy())
     _, exact_by_name, _ = peptide_search(
@@ -465,7 +471,7 @@ def _classify_candidates(
         code: exact_by_name[peptide_values[code]] for code in peptide_codes if peptide_values[code] in exact_by_name
     }
     logger.info(f"Exact layer: {len(exact):,} of {len(peptide_codes):,} peptides reach the reference")
-    pending = ~_flag_codes(exact, len(peptide_values))[rows["peptide"].to_numpy()]
+    pending = ~_flag_codes(canonical_hits(exact), len(peptide_values))[rows["peptide"].to_numpy()]
 
     anchor_bag: dict[int, set[str]] = {}
     bag_patterns_searched = 0
@@ -475,7 +481,7 @@ def _classify_candidates(
         bag_by_name, bag_patterns_searched = _search_anchor_bags([bag_values[code] for code in bag_codes], reference)
         anchor_bag = {code: bag_by_name[bag_values[code]] for code in bag_codes if bag_values[code] in bag_by_name}
         logger.info(f"Anchor-bag layer: {len(anchor_bag):,} of {bag_patterns_searched:,} searched patterns match")
-        pending &= ~_flag_codes(anchor_bag, len(bag_values))[rows["bag"].to_numpy()]
+        pending &= ~_flag_codes(canonical_hits(anchor_bag), len(bag_values))[rows["bag"].to_numpy()]
 
     mass_equiv: dict[int, set[str]] = {}
     mass_equiv_variants: dict[int, set[str]] = {}
@@ -758,13 +764,8 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
         [1, 2, 3],
         0,
     )
-    by_layer = [layer == 1, layer == 2, layer == 3]
-    kind = np.select(by_layer, [exact_kind[peptide], bag_kind[bag], mass_kind[mass_form]], UNMATCHED)
-    contaminant = np.select(
-        by_layer,
-        [exact_contaminant[peptide], bag_contaminant[bag], mass_contaminant[mass_form]],
-        default=False,
-    )
+    kind = np.maximum.reduce([exact_kind[peptide], bag_kind[bag], mass_kind[mass_form]])
+    contaminant = exact_contaminant[peptide] | bag_contaminant[bag] | mass_contaminant[mass_form]
 
     if options.sibling_requires_precursor_fit:
         ignored = rows["penalised"].to_numpy()
