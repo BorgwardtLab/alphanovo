@@ -452,27 +452,31 @@ def test_require_full_coverage_makes_bagged_candidates_ineligible(run_extend, re
     assert appended_sequences(records) == [expected]
 
 
-def test_identical_sequences_merge_and_substrings_collapse(run_extend):
-    rows = [row(1, 0, NOVEL_A, 0.95), row(2, 0, "WHYRTLDVSAK", 0.91), row(3, 0, f"SS{NOVEL_A}GG", 0.93)]
+def test_identical_sequences_merge_and_substrings_stay_separate(run_extend):
+    rows = [row(1, 0, NOVEL_A, 0.95), row(2, 0, NOVEL_A, 0.91), row(3, 0, f"SS{NOVEL_A}GG", 0.93)]
 
     result, records, manifest = run_extend({"HumanP1_A1": rows})
 
-    assert appended_sequences(records) == [f"SS{NOVEL_A}GG"]
-    assert (result.stats.selected, result.stats.unique_selected, result.stats.appended) == (3, 2, 1)
-    assert manifest["alphanovo_1"]["n_spectra"] == 3
-    assert manifest["alphanovo_1"]["best_score"] == 0.95
-    assert manifest["alphanovo_1"]["predicted_sequence"] == f"SS{NOVEL_A}GG"
+    assert sorted(appended_sequences(records)) == sorted([NOVEL_A, f"SS{NOVEL_A}GG"])
+    assert (result.stats.selected, result.stats.appended) == (3, 2)
+    by_sequence = {entry["sequence"]: entry for entry in manifest.values()}
+    assert by_sequence[NOVEL_A]["n_spectra"] == 2
+    assert by_sequence[NOVEL_A]["best_score"] == 0.95
+    assert by_sequence[f"SS{NOVEL_A}GG"]["n_spectra"] == 1
 
 
-def test_noncanonical_substrings_collapse_onto_their_reference_superstring(run_extend):
+def test_noncanonical_substring_and_superstring_are_both_appended(run_extend):
     rows = [row(1, 0, NUORF_PREDICTED, 0.95), row(2, 0, f"GRR{NUORF_PREDICTED}MPS", 0.92)]
 
     result, records, manifest = run_extend({"HumanP1_A1": rows})
 
-    assert accessions(records) == [("a|alphanovo_nc_1|alphanovo_nc_1", f"GRR{NUORF_REFERENCE}MPS")]
-    assert result.stats.appended_noncanonical == 1
-    assert manifest["alphanovo_nc_1"]["predicted_sequence"] == f"GRR{NUORF_PREDICTED}MPS"
-    assert manifest["alphanovo_nc_1"]["n_spectra"] == 2
+    assert sorted(sequence for _, sequence in accessions(records)) == sorted(
+        [NUORF_REFERENCE, f"GRR{NUORF_REFERENCE}MPS"]
+    )
+    assert result.stats.appended_noncanonical == 2
+    by_sequence = {entry["sequence"]: entry for entry in manifest.values()}
+    assert by_sequence[f"GRR{NUORF_REFERENCE}MPS"]["predicted_sequence"] == f"GRR{NUORF_PREDICTED}MPS"
+    assert all(entry["n_spectra"] == 1 for entry in by_sequence.values())
 
 
 def test_header_tag_lists_at_most_five_noncanonical_ids(tmp_path: Path):

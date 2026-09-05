@@ -10,8 +10,7 @@ discarded whole. A spectrum reaching only non-canonical entries contributes its 
 candidate in the reference's own spelling, tagged with the entries it reached, under a
 ``{prefix}_nc_{n}`` accession. An unexplained spectrum contributes its best candidate as a
 novel ``{prefix}_{n}`` entry. Appended candidates must pass the score gate and the length
-bounds; within each class identical sequences are merged across spectra and substrings
-collapse into their superstrings.
+bounds; within each class identical sequences are merged across spectra.
 
 Pass multiple prediction files by repeating ``--predictions`` once per file, or by giving a
 single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``) which the tool
@@ -33,7 +32,6 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern, parse_pattern
-from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
@@ -156,7 +154,7 @@ class FilterOptions:
 
     use_anchor_bags: bool = True
     mass_equiv: bool = True
-    mass_equiv_max_substitutions: int = 1
+    mass_equiv_max_substitutions: int = 2
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
     sibling_requires_precursor_fit: bool = True
@@ -185,7 +183,7 @@ class AppendedPeptide:
     best_beam_rank : int
         Lowest beam rank among the spectra that selected this sequence.
     n_spectra : int
-        Number of spectra that selected this sequence or a substring of it.
+        Number of spectra that selected this sequence.
     noncanonical_layer : str | None
         Matching layer that reached non-canonical reference entries, if any.
     noncanonical_proteins : list[str]
@@ -618,7 +616,6 @@ class FilterStats:
     explained_noncanonical: int
     unexplained: int
     selected: int
-    unique_selected: int
     appended: int
     appended_novel: int
     appended_noncanonical: int
@@ -663,11 +660,7 @@ def _absorb(target: AppendedPeptide, source: AppendedPeptide) -> None:
 
 
 def _fold(entries: Iterable[AppendedPeptide], key: Callable[[AppendedPeptide], str]) -> list[AppendedPeptide]:
-    """Merge entries sharing ``key`` into one entry carrying that key as its sequence.
-
-    An entry whose own sequence is the key seeds the merged entry, so a superstring
-    keeps its own predicted spelling when its substrings fold into it.
-    """
+    """Merge entries sharing ``key`` into one entry carrying that key as its sequence."""
     folded: dict[str, AppendedPeptide] = {}
     for entry in sorted(entries, key=lambda entry: key(entry) != entry.sequence):
         sequence = key(entry)
@@ -872,19 +865,11 @@ def _empty_result(
         explained_noncanonical=0,
         unexplained=0,
         selected=0,
-        unique_selected=0,
         appended=0,
         appended_novel=0,
         appended_noncanonical=0,
     )
     return FilterResult(appended=[], stats=stats, summary_entries=table.summary_entries, options=options)
-
-
-def _fold_class(entries: list[AppendedPeptide]) -> tuple[list[AppendedPeptide], list[AppendedPeptide]]:
-    """Merge identical sequences, then collapse substrings into their superstrings."""
-    deduplicated = _fold(entries, key=lambda entry: entry.sequence)
-    representative = map_substrings_to_superstrings([entry.sequence for entry in deduplicated])
-    return deduplicated, _fold(deduplicated, key=lambda entry: representative[entry.sequence])
 
 
 def filter_novel_peptides(
@@ -899,8 +884,8 @@ def filter_novel_peptides(
     Loads every candidate of every spectrum, drops the spectra none of whose
     candidates passes the gate, explains the remaining candidates against the
     reference through exact, anchor-bag and mass-equivalent matching, applies the
-    per-spectrum rule, then merges identical sequences and collapses substrings
-    within the novel and the non-canonical-supported entries separately. Novel
+    per-spectrum rule, then merges identical sequences within the novel and the
+    non-canonical-supported entries separately. Novel
     entries precede non-canonical ones in the result.
 
     Parameters
@@ -935,9 +920,9 @@ def filter_novel_peptides(
     hits = _classify_candidates(table, fasta, options)
     entries, counts = _select_per_spectrum(table, hits, fasta, min_score, options, contaminant_ids)
 
-    deduplicated_novel, novel = _fold_class([entry for entry in entries if entry.entry_class == "novel"])
-    deduplicated_noncanonical, noncanonical = _fold_class(
-        [entry for entry in entries if entry.entry_class == "noncanonical"]
+    novel = _fold([entry for entry in entries if entry.entry_class == "novel"], key=lambda entry: entry.sequence)
+    noncanonical = _fold(
+        [entry for entry in entries if entry.entry_class == "noncanonical"], key=lambda entry: entry.sequence
     )
     appended = [*novel, *noncanonical]
 
@@ -950,7 +935,6 @@ def filter_novel_peptides(
         bag_match=len(hits.anchor_bag),
         mass_equiv_searched=hits.mass_equiv_searched,
         mass_equiv_match=len(hits.mass_equiv),
-        unique_selected=len(deduplicated_novel) + len(deduplicated_noncanonical),
         appended=len(appended),
         appended_novel=len(novel),
         appended_noncanonical=len(noncanonical),
@@ -1241,7 +1225,7 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
         f"discarded_canonical={stats.discarded_canonical:,} | "
         f"discarded_contaminant={stats.discarded_contaminant:,} | "
         f"explained_noncanonical={stats.explained_noncanonical:,} | unexplained={stats.unexplained:,} | "
-        f"selected={stats.selected:,} | unique_selected={stats.unique_selected:,} | appended={stats.appended:,} | "
+        f"selected={stats.selected:,} | appended={stats.appended:,} | "
         f"appended_novel={stats.appended_novel:,} | appended_noncanonical={stats.appended_noncanonical:,}"
     )
     logger.info(f"Wrote augmented FASTA to {output_path}")
@@ -1354,7 +1338,7 @@ def main(  # noqa: PLR0913
         help="Match candidates whose mass-equivalent variant is a subsequence of the reference FASTA.",
     ),
     mass_equiv_max_substitutions: int = typer.Option(
-        1,
+        2,
         help="Substitutions composed per mass-equivalent variant. 2 also catches reference peptides "
         "differing by two confusions, such as doubly deamidated peptidoforms, at a steeply higher "
         "variant count.",

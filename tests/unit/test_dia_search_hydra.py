@@ -755,7 +755,7 @@ def test_dia_search_defaults_carry_extend_fasta_filter_keys(dia_config) -> None:
     assert list(dia_config.filter.canonical_prefixes) == ["sp|", "tr|", "NP_"]
     assert dia_config.filter.remove_precursor_penalty is False
     assert dia_config.filter.sibling_requires_precursor_fit is True
-    assert dia_config.filter.mass_equiv_max_substitutions == 1
+    assert dia_config.filter.mass_equiv_max_substitutions == 2
     assert (dia_config.filter.min_length, dia_config.filter.max_length) == (8, 14)
 
 

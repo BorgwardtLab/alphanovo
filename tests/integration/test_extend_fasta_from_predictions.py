@@ -163,7 +163,7 @@ class TestReferenceMatchingLayers:
         assert list(novel_entries(read_fasta_entries(output_path)).values()) == ["XXABCDEFGHIJXX"]
         assert "discarded_canonical=1" in result.output
 
-    def test_neither_found_collapses_to_superstring(self, extend_fasta_paths):
+    def test_neither_found_keeps_substring_and_superstring(self, extend_fasta_paths):
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"sp|prot1": "XYZUNRELATEDXYZ"})
         write_predictions(
@@ -175,7 +175,7 @@ class TestReferenceMatchingLayers:
 
         invoke_extend_fasta(predictions_path, fasta_path, output_path, min_score="0.9", use_anchor_bags=True)
 
-        assert list(novel_entries(read_fasta_entries(output_path)).values()) == ["XXABCDEFGHIJXX"]
+        assert sorted(novel_entries(read_fasta_entries(output_path)).values()) == ["ABCDEFGHIJ", "XXABCDEFGHIJXX"]
 
     def test_exact_match_does_not_cover_unrelated_peptide(self, extend_fasta_paths):
         fasta_path, predictions_path, output_path = extend_fasta_paths

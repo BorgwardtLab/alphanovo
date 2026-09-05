@@ -89,7 +89,7 @@ filter:
   # part in the explanation check: it neither discards nor explains its spectrum.
   sibling_requires_precursor_fit: true
   # Swap-table substitutions a mass-equivalent variant may compose.
-  mass_equiv_max_substitutions: 1
+  mass_equiv_max_substitutions: 2
   # Inclusive length bounds on the sequence an appended entry writes. Independent of the
   # speclib.min_len/max_len range, which governs the reference binders in the library.
   min_length: 8
