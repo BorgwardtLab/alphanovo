@@ -159,6 +159,23 @@ def generate_variants(
     return variants
 
 
+def _closing_bracket(modified: str, start: int) -> int:
+    """Index of the bracket closing the token opened at ``start``.
+
+    Modification names may themselves contain brackets, such as ring locants in
+    ``Azabicyclo[3.1.0]``, so the first ``]`` is not necessarily the token's end.
+    """
+    depth = 0
+    for index in range(start, len(modified)):
+        if modified[index] == "[":
+            depth += 1
+        elif modified[index] == "]":
+            depth -= 1
+            if depth == 0:
+                return index
+    raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
+
+
 def _modified_token_residue(token: str) -> str:
     """Return the modified residue encoded by an alphabase-style token."""
     if "@" not in token:
@@ -206,9 +223,7 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
             index += 1
             continue
 
-        end = modified.find("]", index + 1)
-        if end == -1:
-            raise ValueError(f"Modified peptide token is missing closing bracket: {modified}")
+        end = _closing_bracket(modified, index)
         token = modified[index + 1 : end]
         if token == CAM_MODIFICATION:
             alternatives.append(("CG", "GC"))

@@ -74,3 +74,11 @@ def test_composed_substitutions_stay_directional() -> None:
 def test_zero_substitutions_is_rejected() -> None:
     with pytest.raises(ValueError, match="at least 1"):
         generate_variants("PEPTIDEK", build_swap_table(), max_substitutions=0)
+
+
+def test_modified_variants_tolerate_brackets_inside_modification_names():
+    variants = generate_modified_mass_equivalent_variants(
+        "PE[Pro->(1S,3S,5S)-2-Azabicyclo[3.1.0]hexane@P]T[Carbamidomethyl@C]K"
+    )
+
+    assert variants == {"PEPTCGK", "PEPTGCK"}
