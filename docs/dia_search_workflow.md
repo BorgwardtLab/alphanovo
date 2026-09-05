@@ -233,6 +233,8 @@ The `speclib.mode` setting selects library generation and DIA-NN digestion behav
 
 Each AlphaNovo FASTA entry is a single-peptide protein. In tryptic mode its intact sequence is retained when it has at most `speclib.missed_cleavages` internal cleavage sites; otherwise its tryptic fragments are represented.
 
+`config/dia_search/dataset/lab_cohort_tryptic.yaml` requires appended predictions to have more than eight residues (`filter.min_length=9`) and applies no upper length bound before digestion (`filter.max_length=null`). The existing digestion and DIA-NN length settings admit peptides of 9–30 residues (`speclib.min_len=9`, `speclib.max_len=30`).
+
 Search preflight requires DIA-NN 2.3.x and a runnable .NET SDK version 8.0.407 or newer. `tools.dotnet_root` configures the .NET runtime used for Thermo RAW input; when it is `null`, preflight resolves `dotnet` from `PATH`. The dataset profiles use the group-readable Hyde installation at `/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8`. Override it with an accessible local .NET root in other environments through ordinary Hydra syntax:
 
 ```bash

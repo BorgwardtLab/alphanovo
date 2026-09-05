@@ -238,6 +238,35 @@ def test_build_diann_command_for_tryptic_search(hydra_config, tmp_path: Path, mo
     assert {"--gen-spec-lib", "--reanalyse", "--use-quant", "--unimod4", "--met-excision"} <= set(command)
 
 
+@pytest.mark.parametrize("sequence", ["ACDEFGHI", "ACDEFGHIK", "ACDEFGHIKMNPQRS", "ACDEFGHIKMNPQRSTVWYACDEFGHIKMNPQRS"])
+def test_tryptic_length_bounds_reach_extension_and_search(hydra_config, tmp_path: Path, sequence: str) -> None:
+    reference = tmp_path / "reference.fasta"
+    reference.write_text(">sp|P1|REFERENCE\nWWWWWWWWWWWW\n")
+    predictions = tmp_path / "predictions.csv"
+    predictions.write_text(
+        f"spec_idx,score,peptide_prediction_detokenized_unmodified,sequence_with_bags\n1,0.99,{sequence},{sequence}\n"
+    )
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=[
+            "dia_search/dataset=lab_cohort_tryptic",
+            f"paths.reference_fasta={reference}",
+            f"paths.predictions=[{predictions}]",
+            f"paths.output_dir={tmp_path / 'out'}",
+        ],
+    )
+
+    dia_search._run_extend_fasta_job(config, tmp_path)
+
+    manifest = json.loads((tmp_path / "out" / "extended.extend_manifest.json").read_text())
+    assert [entry["sequence"] for entry in manifest.values()] == (
+        [sequence.replace("L", "I")] if len(sequence) > 8 else []
+    )
+    command = dia_search.build_diann_command(config, [Path("a.raw")])
+    assert command[command.index("--min-pep-len") + 1] == "9"
+    assert command[command.index("--max-pep-len") + 1] == "30"
+
+
 @pytest.fixture
 def split_config(dia_config):
     dia_config.diann.split_first_pass = True
