@@ -235,6 +235,32 @@ def _quant_dir(config: DictConfig) -> Path:
     return _diann_search_dir(config) / "quant"
 
 
+def _library_dir(config: DictConfig) -> Path:
+    return _diann_search_dir(config) / "library"
+
+
+def converted_library_path(config: DictConfig) -> Path:
+    """Return DIA-NN's converted copy of the spectral library that every split-search pass reads.
+
+    DIA-NN saves the converted library beside the ``--lib`` path it converts, so the conversion
+    job points ``--lib`` at a symlink to the library inside ``<search_dir>/library/`` and the
+    copy lands there. A converted library lying beside a ``.parquet`` ``--lib`` is not reused,
+    but passing it as ``--lib`` is, with identical search results, so the first-pass tasks and
+    the final pass name it directly instead of each converting the library again.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration naming the search output directory and the library format.
+
+    Returns
+    -------
+    pathlib.Path
+        ``<search_dir>/library/<library name>.skyline.speclib``.
+    """
+    return _library_dir(config) / f"{speclib_path(config).name}.skyline.speclib"
+
+
 def first_pass_dir(config: DictConfig, index: int) -> Path:
     """Return the output directory of one split first-pass task.
 
@@ -281,19 +307,16 @@ def diann_threads() -> int:
     return len(os.sched_getaffinity(0))
 
 
-def _diann_command(  # noqa: PLR0913  # one argument per flag the monolithic, first and final passes set differently
+def _diann_arguments(  # noqa: PLR0913  # one argument per flag the passes set differently
     config: DictConfig,
-    raw_files: list[Path],
     *,
     out_dir: Path,
     library: Path,
     temp_dir: Path,
     use_quant: bool,
     reanalyse: bool,
+    matrices: bool = True,
 ) -> list[str]:
-    if not raw_files:
-        raise ValueError("DIA-NN search requires at least one DIA file.")
-
     command = [
         str(config.tools.diann_exe),
         "--qvalue",
@@ -303,7 +326,10 @@ def _diann_command(  # noqa: PLR0913  # one argument per flag the monolithic, fi
         "--verbose",
         "1",
         "--relaxed-prot-inf",
-        "--matrices",
+    ]
+    if matrices:
+        command.append("--matrices")
+    command += [
         "--out",
         str(out_dir / "report.tsv"),
         "--temp",
@@ -347,9 +373,56 @@ def _diann_command(  # noqa: PLR0913  # one argument per flag the monolithic, fi
     command.extend(_diann_digest_args(config))
     command.extend(_diann_search_args(config, use_quant=use_quant, reanalyse=reanalyse))
     command.extend(("--reannotate", "--fasta", str(Path(config.paths.output_dir) / "extended.fasta")))
+    return command
+
+
+def _diann_command(  # noqa: PLR0913  # one argument per flag the monolithic, first and final passes set differently
+    config: DictConfig,
+    raw_files: list[Path],
+    *,
+    out_dir: Path,
+    library: Path,
+    temp_dir: Path,
+    use_quant: bool,
+    reanalyse: bool,
+) -> list[str]:
+    if not raw_files:
+        raise ValueError("DIA-NN search requires at least one DIA file.")
+    command = _diann_arguments(
+        config, out_dir=out_dir, library=library, temp_dir=temp_dir, use_quant=use_quant, reanalyse=reanalyse
+    )
     for raw_file in raw_files:
         command.extend(("--f", str(raw_file)))
     return command
+
+
+def build_library_conversion_command(config: DictConfig) -> list[str]:
+    """Build the DIA-NN command that converts the library once for a split search.
+
+    The flags of a first-pass task without a DIA file and without ``--matrices``: DIA-NN loads
+    the library, reannotates it against the FASTA, saves the converted copy beside ``--lib``
+    (the symlink in ``<search_dir>/library/``) and exits.
+
+    Parameters
+    ----------
+    config : omegaconf.DictConfig
+        Configuration for the DIA-NN search command.
+
+    Returns
+    -------
+    list[str]
+        DIA-NN executable and arguments.
+    """
+    library_dir = _library_dir(config)
+    return _diann_arguments(
+        config,
+        out_dir=library_dir,
+        library=library_dir / speclib_path(config).name,
+        temp_dir=_quant_dir(config),
+        use_quant=False,
+        reanalyse=False,
+        matrices=False,
+    )
 
 
 def build_diann_command(config: DictConfig, raw_files: list[Path]) -> list[str]:
@@ -384,8 +457,8 @@ def build_first_pass_command(config: DictConfig, raw_file: Path, index: int) -> 
 
     The task carries the flags of ``build_diann_command`` minus ``--reanalyse``, searches a
     single file, and leaves its ``.quant`` file in the quant directory shared with the final
-    pass. ``--lib`` points at the task's own symlink to the library because DIA-NN writes the
-    converted library beside the ``--lib`` path, which would otherwise collide across tasks.
+    pass. ``--lib`` names the converted library the conversion job wrote, so the task loads it in
+    seconds and writes no library copy of its own.
 
     Parameters
     ----------
@@ -406,7 +479,7 @@ def build_first_pass_command(config: DictConfig, raw_file: Path, index: int) -> 
         config,
         [raw_file],
         out_dir=task_dir,
-        library=task_dir / speclib_path(config).name,
+        library=converted_library_path(config),
         temp_dir=_quant_dir(config),
         use_quant=False,
         reanalyse=False,
@@ -419,7 +492,7 @@ def build_final_pass_command(config: DictConfig, raw_files: list[Path]) -> list[
     This is ``build_diann_command`` over all files with ``--use-quant`` forced on and ``--temp``
     pointing at the quant directory the first-pass tasks filled, so DIA-NN skips per-file
     quantification and proceeds to the cross-run stages, writing the normal ``report.*`` into
-    the search directory.
+    the search directory. It reads the converted library of the conversion job.
 
     Parameters
     ----------
@@ -438,7 +511,7 @@ def build_final_pass_command(config: DictConfig, raw_files: list[Path]) -> list[
         config,
         raw_files,
         out_dir=search_dir,
-        library=speclib_path(config),
+        library=converted_library_path(config),
         temp_dir=_quant_dir(config),
         use_quant=True,
         reanalyse=bool(config.diann.reanalyse),
@@ -824,13 +897,27 @@ def _run_search_job(config: DictConfig, raw_files: list[Path]) -> None:
     )
 
 
+def _run_library_conversion_job(config: DictConfig) -> None:
+    """Convert the spectral library once so every split-search pass can load the converted copy."""
+    library_dir = _library_dir(config)
+    library_dir.mkdir(parents=True)
+    _quant_dir(config).mkdir(exist_ok=True)
+    library = speclib_path(config)
+    (library_dir / library.name).symlink_to(library.resolve())
+    subprocess.run(  # noqa: S603
+        build_library_conversion_command(config),
+        check=True,
+        env=diann_environment(config),
+    )
+    converted = converted_library_path(config)
+    if not converted.is_file():
+        raise FileNotFoundError(f"DIA-NN did not write the converted library: {converted}")
+
+
 def _run_first_pass_job(config: DictConfig, raw_file: Path, index: int) -> None:
     """Search one DIA file in a Submitit array task and leave its ``.quant`` file for the final pass."""
     task_dir = first_pass_dir(config, index)
     task_dir.mkdir(parents=True)
-    _quant_dir(config).mkdir(exist_ok=True)
-    library = speclib_path(config)
-    (task_dir / library.name).symlink_to(library.resolve())
     subprocess.run(  # noqa: S603
         build_first_pass_command(config, raw_file, index),
         check=True,
@@ -983,7 +1070,10 @@ def submit_dia_search_pipeline(config: DictConfig, repository_root: Path) -> dic
                 )
                 job_id = _array_job_id(jobs, step)
             elif step is DiaSearchStep.SEARCH and resolved.diann.split_first_pass:
-                first_passes = executor.map_array(
+                conversion_id = _base_job_id(executor.submit(_run_library_conversion_job, resolved))
+                job_ids["search_library_conversion"] = conversion_id
+                logger.info("Submitted {} library conversion as SLURM job {}.", step.value, conversion_id)
+                first_passes = submitit_executor(launcher, (conversion_id,)).map_array(
                     _run_first_pass_job,
                     [resolved] * len(raw_files),
                     raw_files,

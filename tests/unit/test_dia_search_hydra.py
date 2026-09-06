@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
@@ -276,7 +277,26 @@ def split_config(dia_config):
     return dia_config
 
 
-def test_first_pass_command_searches_one_file_through_its_own_library_symlink(split_config, monkeypatch) -> None:
+def test_library_conversion_command_converts_through_a_symlink_without_dia_files(split_config, monkeypatch) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    search_dir = dia_search._diann_search_dir(split_config)
+    library_dir = search_dir / "library"
+
+    command = dia_search.build_library_conversion_command(split_config)
+    first_pass = dia_search.build_first_pass_command(split_config, Path("a.raw"), 0)
+
+    assert dia_search.converted_library_path(split_config) == library_dir / "speclib.parquet.skyline.speclib"
+    assert command[command.index("--lib") + 1] == str(library_dir / "speclib.parquet")
+    assert command[command.index("--out") + 1] == str(library_dir / "report.tsv")
+    assert command[command.index("--temp") + 1] == str(search_dir / "quant")
+    assert "--f" not in command
+    assert not {"--matrices", "--reanalyse", "--use-quant"} & set(command)
+    assert _without_path_flags(command) == [
+        argument for argument in _without_path_flags(first_pass) if argument not in {"--matrices", "--f", "a.raw"}
+    ]
+
+
+def test_first_pass_command_searches_one_file_through_the_converted_library(split_config, monkeypatch) -> None:
     monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
     raw_files = [Path("a.raw"), Path("b.raw")]
     search_dir = dia_search._diann_search_dir(split_config)
@@ -288,7 +308,7 @@ def test_first_pass_command_searches_one_file_through_its_own_library_symlink(sp
     assert dia_search.first_pass_dir(split_config, 1) == task_dir
     assert command[command.index("--out") + 1] == str(task_dir / "report.tsv")
     assert command[command.index("--out-lib") + 1] == str(task_dir / "report_lib.tsv")
-    assert command[command.index("--lib") + 1] == str(task_dir / "speclib.parquet")
+    assert command[command.index("--lib") + 1] == str(search_dir / "library" / "speclib.parquet.skyline.speclib")
     assert command[command.index("--temp") + 1] == str(search_dir / "quant")
     assert command[-2:] == ["--f", "b.raw"]
     assert "--reanalyse" not in command
@@ -315,7 +335,8 @@ def test_final_pass_command_assembles_the_shared_quant_directory(split_config, m
 
     assert command[command.index("--out") + 1] == str(search_dir / "report.tsv")
     assert command[command.index("--out-lib") + 1] == str(search_dir / "report_lib.tsv")
-    assert command[command.index("--lib") + 1] == str(Path(split_config.paths.output_dir) / "speclib.parquet")
+    assert command[command.index("--lib") + 1] == str(search_dir / "library" / "speclib.parquet.skyline.speclib")
+    assert monolithic[monolithic.index("--lib") + 1] == str(Path(split_config.paths.output_dir) / "speclib.parquet")
     assert command[command.index("--temp") + 1] == str(search_dir / "quant")
     assert monolithic[monolithic.index("--temp") + 1] == str(search_dir)
     assert command[-4:] == ["--f", "a.raw", "--f", "b.raw"]
@@ -325,25 +346,58 @@ def test_final_pass_command_assembles_the_shared_quant_directory(split_config, m
     )
 
 
-def test_run_first_pass_job_lays_out_its_task_directory_once(split_config, monkeypatch, tmp_path: Path) -> None:
+def test_run_library_conversion_job_symlinks_the_library_and_requires_the_converted_copy(
+    split_config, monkeypatch, tmp_path: Path
+) -> None:
     monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
-    monkeypatch.setenv("TMPDIR", str(tmp_path))
     monkeypatch.chdir(tmp_path)
     split_config.paths.output_dir = "out"
     library = dia_search.speclib_path(split_config)
     library.parent.mkdir()
     library.touch()
+    search_dir = dia_search._diann_search_dir(split_config)
+    converted = dia_search.converted_library_path(split_config)
+    commands = []
+
+    def diann_without_output(command, **kwargs):
+        commands.append(command)
+
+    def diann_converting(command, **kwargs):
+        commands.append(command)
+        converted.touch()
+
+    monkeypatch.setattr(dia_search.subprocess, "run", diann_without_output)
+    with pytest.raises(FileNotFoundError, match="converted library"):
+        dia_search._run_library_conversion_job(split_config)
+    link = search_dir / "library" / "speclib.parquet"
+    assert link.is_symlink()
+    assert link.readlink() == library.resolve()
+    assert (search_dir / "quant").is_dir()
+    assert commands == [dia_search.build_library_conversion_command(split_config)]
+
+    with pytest.raises(FileExistsError, match="library"):
+        dia_search._run_library_conversion_job(split_config)
+    assert len(commands) == 1
+
+    shutil.rmtree(search_dir / "library")
+    monkeypatch.setattr(dia_search.subprocess, "run", diann_converting)
+    dia_search._run_library_conversion_job(split_config)
+    assert converted.is_file()
+
+
+def test_run_first_pass_job_lays_out_its_task_directory_once(split_config, monkeypatch, tmp_path: Path) -> None:
+    monkeypatch.setattr(dia_search.os, "sched_getaffinity", lambda pid: set(range(16)), raising=False)
+    monkeypatch.chdir(tmp_path)
+    split_config.paths.output_dir = "out"
     commands = []
     monkeypatch.setattr(dia_search.subprocess, "run", lambda command, **kwargs: commands.append(command))
     search_dir = dia_search._diann_search_dir(split_config)
 
     dia_search._run_first_pass_job(split_config, Path("a.raw"), 0)
 
-    link = search_dir / "first_pass" / "0" / "speclib.parquet"
-    assert link.is_symlink()
-    assert link.readlink() == library.resolve()
-    assert link.resolve() == library.resolve()
-    assert (search_dir / "quant").is_dir()
+    task_dir = search_dir / "first_pass" / "0"
+    assert task_dir.is_dir()
+    assert list(task_dir.iterdir()) == []
     assert commands == [dia_search.build_first_pass_command(split_config, Path("a.raw"), 0)]
     with pytest.raises(FileExistsError, match="first_pass"):
         dia_search._run_first_pass_job(split_config, Path("a.raw"), 0)
@@ -395,28 +449,31 @@ def test_submit_pipeline_splits_the_search_into_an_array_and_a_final_pass(
 
     job_ids = dia_search.submit_dia_search_pipeline(split_config, Path("/repository"))
 
-    assert [call[0] for call in calls] == ["array", "submit", "submit", "array", "submit", "submit"]
+    assert [call[0] for call in calls] == ["array", "submit", "submit", "submit", "array", "submit", "submit"]
     assert [call[2].__name__ for call in calls] == [
         "_run_inference_job",
         "_run_extend_fasta_job",
         "_run_speclib_job",
+        "_run_library_conversion_job",
         "_run_first_pass_job",
         "_run_final_pass_job",
         "_run_analysis_job",
     ]
-    first_pass, final_pass, analysis = calls[3:]
-    assert first_pass[1]["slurm_dependency"] == "afterok:103"
+    conversion, first_pass, final_pass, analysis = calls[3:]
+    assert conversion[1]["slurm_dependency"] == "afterok:103"
+    assert first_pass[1]["slurm_dependency"] == "afterok:104"
     assert first_pass[3][1:] == (raw_files, [0, 1])
-    assert final_pass[1]["slurm_dependency"] == "afterok:104"
+    assert final_pass[1]["slurm_dependency"] == "afterok:105"
     assert final_pass[3][1] == raw_files
-    assert analysis[1]["slurm_dependency"] == "afterok:105"
+    assert analysis[1]["slurm_dependency"] == "afterok:106"
     assert job_ids == {
         "inference": "101",
         "extend_fasta": "102",
         "speclib": "103",
-        "search_first_pass": "104",
-        "search": "105",
-        "analysis": "106",
+        "search_library_conversion": "104",
+        "search_first_pass": "105",
+        "search": "106",
+        "analysis": "107",
     }
     manifest = json.loads((Path(split_config.paths.output_dir) / "dia_search_submission.json").read_text())
     assert manifest["job_ids"] == job_ids
