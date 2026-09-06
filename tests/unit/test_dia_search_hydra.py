@@ -890,6 +890,30 @@ def test_beam10_window_bags_profiles_change_only_the_coverage_scope_and_output_d
     assert bags_tree == base_tree
 
 
+MPNST_ROOT = "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1"
+
+
+def test_mpnst_beam10_window_profiles_change_only_inputs_outputs_and_scope(hydra_config) -> None:
+    plate = hydra_config(config_name="dia_search", overrides=["dia_search/dataset=humanp1_beam10_window"])
+    mpnst = hydra_config(config_name="dia_search", overrides=["dia_search/dataset=humanp1_mpnst_beam10_window"])
+    bags = hydra_config(config_name="dia_search", overrides=["dia_search/dataset=humanp1_mpnst_beam10_window_bags"])
+
+    assert list(mpnst.paths.predictions) == [
+        f"{MPNST_ROOT}/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10/*_predictions.csv"
+    ]
+    assert mpnst.paths.dia_files == f"{MPNST_ROOT}/diann_model_cmp/mpnst_dia_files.csv"
+    assert mpnst.paths.output_dir == f"{MPNST_ROOT}/mpnst_beam10_window"
+    assert mpnst.filter.require_full_coverage == "all"
+    assert bags.paths.output_dir == f"{MPNST_ROOT}/mpnst_beam10_window_bags"
+    assert bags.filter.require_full_coverage == "novel"
+    plate_tree, mpnst_tree, bags_tree = (OmegaConf.to_container(c, resolve=False) for c in (plate, mpnst, bags))
+    for tree in (plate_tree, mpnst_tree, bags_tree):
+        del tree["paths"]["predictions"], tree["paths"]["dia_files"], tree["paths"]["output_dir"]
+        del tree["filter"]["require_full_coverage"]
+    assert mpnst_tree == plate_tree
+    assert bags_tree == plate_tree
+
+
 def test_beam10_window_inference_overrides_compose_the_unconstrained_window_decode(hydra_config) -> None:
     dataset = hydra_config(config_name="dia_search", overrides=["dia_search/dataset=humanp1_beam10_window"])
 

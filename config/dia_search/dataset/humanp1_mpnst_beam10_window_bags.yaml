@@ -1,0 +1,13 @@
+# @package _global_
+# humanp1_mpnst_beam10_window with coverage scope `novel`: a candidate carrying an unresolved anchor bag
+# lets its spectrum take part and is appended through a non-canonical match in the reference's spelling;
+# novel entries still require full coverage. Outputs go to a sibling directory of the scope-all track.
+defaults:
+  - humanp1_mpnst_beam10_window
+  - _self_
+
+paths:
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/mpnst_beam10_window_bags
+
+filter:
+  require_full_coverage: novel

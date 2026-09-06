@@ -1,0 +1,14 @@
+# @package _global_
+# HumanP1 MPNST subset with the humanp1_beam10_window rules: the eight DDA wells C7-D2 predicted into
+# joint_bidir_eval/inf_unconstrained_window_beam10 (unconstrained beam 10 inside the isolation window,
+# joint bidirectional checkpoint) and the 23 MPNST DIA runs of mpnst_dia_files.csv. Inference ran
+# separately, so enter at extend_fasta. One track: the extended FASTA is searched without a merge.
+defaults:
+  - humanp1_beam10_window
+  - _self_
+
+paths:
+  predictions:
+    - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10/*_predictions.csv
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/mpnst_beam10_window
+  dia_files: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_model_cmp/mpnst_dia_files.csv
