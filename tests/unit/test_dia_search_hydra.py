@@ -10,7 +10,7 @@ from omegaconf import OmegaConf
 from pyprojroot import here
 
 from alphanovo.cli import dia_search
-from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, FilterStats
+from alphanovo.cli.extend_fasta import CoverageScope, FilterOptions, FilterResult, FilterStats
 
 DATASET_PROFILES = sorted(path.stem for path in (Path(here()) / "config" / "dia_search" / "dataset").glob("*.yaml"))
 DIANN_PATH_FLAGS = {"--out", "--temp", "--out-lib", "--lib", "--f"}
@@ -787,7 +787,7 @@ def test_run_extend_fasta_job_passes_filter_config(dia_config, monkeypatch, tmp_
         use_anchor_bags=True,
         mass_equiv=True,
         mass_equiv_max_substitutions=2,
-        require_full_coverage=True,
+        require_full_coverage=CoverageScope.ALL,
         remove_precursor_penalty=True,
         sibling_requires_precursor_fit=False,
         min_length=9,
@@ -823,7 +823,7 @@ def test_humanp1_fair_track_profiles_compose(
 
     assert config.paths.output_dir == f"{FAIR_REBUILD_ROOT}/tracks/{label}"
     assert config.filter.remove_precursor_penalty is remove_precursor_penalty
-    assert config.filter.require_full_coverage is True
+    assert config.filter.require_full_coverage == "all"
     assert config.filter.mass_equiv is True
     assert (config.filter.min_length, config.filter.max_length) == (9, 14)
     assert (config.speclib.min_len, config.speclib.max_len) == (8, 14)
@@ -868,12 +868,26 @@ def test_beam10_window_profiles_keep_every_path_on_their_plate(hydra_config, pla
     )
     assert [Path(path).name for path in config.paths.contaminants] == ["crap_ccp.fasta", "haogroup_universal.fasta"]
     assert (config.filter.min_score, config.filter.min_length, config.filter.max_length) == (0.9, 9, 14)
-    assert config.filter.require_full_coverage is True
+    assert config.filter.require_full_coverage == "all"
     assert config.filter.mass_equiv is True
     assert config.filter.remove_precursor_penalty is False
     assert config.filter.sibling_requires_precursor_fit is True
     assert (config.speclib.mode, config.speclib.min_len, config.speclib.max_len) == ("hla", 8, 14)
     assert dia_search.select_steps(config) == dia_search.DIA_SEARCH_STEPS
+
+
+@pytest.mark.parametrize("plate", ["HumanP1", "HumanP2", "HumanP3"])
+def test_beam10_window_bags_profiles_change_only_the_coverage_scope_and_output_dir(hydra_config, plate: str) -> None:
+    base = hydra_config(config_name="dia_search", overrides=[f"dia_search/dataset={plate.lower()}_beam10_window"])
+    bags = hydra_config(config_name="dia_search", overrides=[f"dia_search/dataset={plate.lower()}_beam10_window_bags"])
+
+    assert bags.filter.require_full_coverage == "novel"
+    assert bags.paths.output_dir == f"/fs/pool/pool-mann-projects/Lebedev/dark/{plate}/beam10_window_bags"
+    base_tree = OmegaConf.to_container(base, resolve=False)
+    bags_tree = OmegaConf.to_container(bags, resolve=False)
+    for tree in (base_tree, bags_tree):
+        del tree["filter"]["require_full_coverage"], tree["paths"]["output_dir"]
+    assert bags_tree == base_tree
 
 
 def test_beam10_window_inference_overrides_compose_the_unconstrained_window_decode(hydra_config) -> None:

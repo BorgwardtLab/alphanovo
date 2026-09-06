@@ -1,0 +1,14 @@
+# @package _global_
+# HumanP3 beam-10 window run with coverage scope `novel`: a candidate carrying an unresolved anchor
+# bag may be appended through a non-canonical match, written in the reference's spelling, and lets its
+# spectrum take part in the explanation check. Novel entries still require full coverage. Everything
+# else is humanp3_beam10_window; outputs go to a sibling directory so the two runs stay comparable.
+defaults:
+  - humanp3_beam10_window
+  - _self_
+
+paths:
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP3/beam10_window_bags
+
+filter:
+  require_full_coverage: novel

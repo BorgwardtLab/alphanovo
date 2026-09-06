@@ -160,6 +160,8 @@ def load_track_manifest(path: Path) -> dict[str, AppendedPeptide]:
             n_spectra=int(fields["n_spectra"]),
             noncanonical_layer=fields["noncanonical_layer"],
             noncanonical_proteins=list(fields["noncanonical_proteins"]),
+            bag_pattern=fields["bag_pattern"],
+            n_bagged_spectra=int(fields["n_bagged_spectra"]),
         )
         for accession, fields in manifest.items()
     }
@@ -318,6 +320,9 @@ def _track_contribution(members: Sequence[TrackMember]) -> dict:
                 "accession": member.accession,
                 "sequence": member.entry.sequence,
                 "predicted_sequence": member.entry.predicted_sequence,
+                "bag_pattern": member.entry.bag_pattern,
+                "n_spectra": member.entry.n_spectra,
+                "n_bagged_spectra": member.entry.n_bagged_spectra,
             }
             for member in members
         ],

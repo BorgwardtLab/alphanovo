@@ -29,7 +29,7 @@ filter:
   # The input is pre-filtered; this gate only restates the confidence cut already applied.
   min_score: 0.9
   # Coverage is decided by which table the input came from, not re-applied here.
-  require_full_coverage: false
+  require_full_coverage: none
   mass_equiv: true
 
 speclib:

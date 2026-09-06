@@ -15,6 +15,7 @@ MASS_GG = "STKDEFGHGGVR"
 ONLY_B10W = "FGHRTWMDYSPK"
 NUORF_PREDICTED = "NQWDIFHYTKV"
 NUORF_REFERENCE = "NQWDLFHYTKV"
+NUORF_BAG = "NQWD[IF]HYTKV"
 
 
 def write_fasta(path: Path, records: list[tuple[str, str]]) -> None:
@@ -32,6 +33,7 @@ def entry(
     layer: str | None = None,
     proteins: list[str] | None = None,
     matched: str | None = None,
+    bag: str | None = None,
 ) -> dict:
     return {
         "class": "novel" if layer is None else "noncanonical",
@@ -44,6 +46,8 @@ def entry(
         "samples": samples,
         "noncanonical_layer": layer,
         "noncanonical_proteins": proteins or [],
+        "bag_pattern": bag,
+        "n_bagged_spectra": int(bag is not None),
     }
 
 
@@ -93,6 +97,7 @@ def track_manifests(tmp_path: Path) -> dict[str, Path]:
                 layer="exact",
                 proteins=[NUORF_ID],
                 matched=NUORF_ID,
+                bag=NUORF_BAG,
             ),
         },
         "b10w": {
@@ -153,8 +158,22 @@ def test_mass_equivalent_spellings_merge_and_aggregate_per_track(run_merge):
         "n_spectra": 3,
         "samples": ["C9"],
         "members": [
-            {"accession": "alphanovo_3", "sequence": MASS_GG, "predicted_sequence": MASS_GG},
-            {"accession": "alphanovo_2", "sequence": MASS_N, "predicted_sequence": MASS_N},
+            {
+                "accession": "alphanovo_3",
+                "sequence": MASS_GG,
+                "predicted_sequence": MASS_GG,
+                "bag_pattern": None,
+                "n_spectra": 2,
+                "n_bagged_spectra": 0,
+            },
+            {
+                "accession": "alphanovo_2",
+                "sequence": MASS_N,
+                "predicted_sequence": MASS_N,
+                "bag_pattern": None,
+                "n_spectra": 1,
+                "n_bagged_spectra": 0,
+            },
         ],
     }
     assert merged["per_track"]["b10w"]["best_beam_rank"] == 2
@@ -172,6 +191,8 @@ def test_noncanonical_member_makes_class_noncanonical_with_reference_spelling(ru
     assert noncanonical["noncanonical_layer"] == "exact"
     assert noncanonical["noncanonical_proteins"] == [NUORF_ID]
     assert noncanonical["per_track"]["old"]["members"][0]["sequence"] == NUORF_PREDICTED
+    jgw_member = noncanonical["per_track"]["jgw"]["members"][0]
+    assert (jgw_member["bag_pattern"], jgw_member["n_spectra"], jgw_member["n_bagged_spectra"]) == (NUORF_BAG, 1, 1)
     assert appended(records)[-1] == (
         f"a|alphanovo_nc_c1|alphanovo_nc_c1 models=jgw,old samples=C8,C10 noncanonical=exact:{NUORF_ID}",
         NUORF_REFERENCE,

@@ -6,6 +6,7 @@ import pytest
 from typer.testing import CliRunner
 
 from alphanovo.cli.extend_fasta import (
+    CoverageScope,
     FilterOptions,
     app,
     extend_fasta,
@@ -266,7 +267,7 @@ def test_spectra_without_passing_candidate_are_skipped_before_classification(run
 
 
 def test_spectra_without_passing_candidate_do_not_change_the_output(run_extend):
-    options = FilterOptions(min_length=8, max_length=14, require_full_coverage=True)
+    options = FilterOptions(min_length=8, max_length=14, require_full_coverage=CoverageScope.ALL)
     participating = [
         row(1, 0, NUORF_PREDICTED, 0.95),
         row(2, 0, NOVEL_A, 0.97),
@@ -351,6 +352,8 @@ def test_manifest_describes_each_appended_entry(run_extend, tmp_path: Path):
             "samples": ["A1", "B2"],
             "noncanonical_layer": None,
             "noncanonical_proteins": [],
+            "bag_pattern": None,
+            "n_bagged_spectra": 0,
         },
         "alphanovo_nc_1": {
             "class": "noncanonical",
@@ -363,6 +366,8 @@ def test_manifest_describes_each_appended_entry(run_extend, tmp_path: Path):
             "samples": ["A1"],
             "noncanonical_layer": "exact",
             "noncanonical_proteins": [NUORF_ID],
+            "bag_pattern": None,
+            "n_bagged_spectra": 0,
         },
     }
 
@@ -443,13 +448,57 @@ def test_anchor_bag_match_to_canonical_entry_discards_spectrum(run_extend):
     assert appended_sequences(records) == ["STKDEFGHNVR"]
 
 
-@pytest.mark.parametrize(("require_full_coverage", "expected"), [(False, NOVEL_A), (True, NOVEL_B)])
-def test_require_full_coverage_makes_bagged_candidates_ineligible(run_extend, require_full_coverage, expected):
+@pytest.mark.parametrize(
+    ("scope", "expected"),
+    [(CoverageScope.NONE, NOVEL_A), (CoverageScope.NOVEL, NOVEL_B), (CoverageScope.ALL, NOVEL_B)],
+)
+def test_coverage_scope_makes_bagged_novel_candidates_ineligible(run_extend, scope, expected):
     rows = [row(1, 0, NOVEL_A, 0.99, bag="WHYR[TIDV]SAK"), row(1, 1, NOVEL_B, 0.95)]
 
-    _, records, _ = run_extend({"HumanP1_A1": rows}, options=FilterOptions(require_full_coverage=require_full_coverage))
+    _, records, _ = run_extend({"HumanP1_A1": rows}, options=FilterOptions(require_full_coverage=scope))
 
     assert appended_sequences(records) == [expected]
+
+
+@pytest.mark.parametrize(
+    ("scope", "expected", "skipped", "unexplained"),
+    [(CoverageScope.ALL, [], 2, 0), (CoverageScope.NOVEL, [BAG_REFERENCE], 0, 1)],
+)
+def test_novel_scope_appends_bagged_noncanonical_matches_from_otherwise_skipped_spectra(
+    run_extend, scope, expected, skipped, unexplained
+):
+    rows = [row(1, 0, BAG_PREDICTED, 0.95, bag=BAG_PATTERN), row(2, 0, NOVEL_A, 0.99, bag="WHYR[TIDV]SAK")]
+
+    result, records, manifest = run_extend({"HumanP1_A1": rows}, options=FilterOptions(require_full_coverage=scope))
+
+    assert appended_sequences(records) == expected
+    stats = result.stats
+    assert (stats.skipped_no_candidate, stats.unexplained) == (skipped, unexplained)
+    assert (stats.explained_noncanonical, stats.appended_noncanonical_bag_only) == (len(expected), len(expected))
+    if expected:
+        assert manifest["alphanovo_nc_1"]["bag_pattern"] == BAG_PATTERN
+        assert (manifest["alphanovo_nc_1"]["n_bagged_spectra"], manifest["alphanovo_nc_1"]["n_spectra"]) == (1, 1)
+        assert manifest["alphanovo_nc_1"]["noncanonical_layer"] == "anchor_bag"
+
+
+def test_filter_options_reject_a_boolean_coverage_flag():
+    assert FilterOptions(require_full_coverage="all").require_full_coverage is CoverageScope.ALL
+    with pytest.raises(ValueError, match="not a valid CoverageScope"):
+        FilterOptions(require_full_coverage=True)
+
+
+def test_bagged_and_unbagged_spectra_of_one_reference_spelling_fold_into_one_entry(run_extend):
+    rows = [row(1, 0, BAG_PREDICTED, 0.95, bag=BAG_PATTERN), row(2, 0, BAG_REFERENCE, 0.93)]
+
+    result, records, manifest = run_extend(
+        {"HumanP1_A1": rows}, options=FilterOptions(require_full_coverage=CoverageScope.NOVEL)
+    )
+
+    assert appended_sequences(records) == [BAG_REFERENCE]
+    entry = manifest["alphanovo_nc_1"]
+    assert (entry["predicted_sequence"], entry["bag_pattern"]) == (BAG_PREDICTED, BAG_PATTERN)
+    assert (entry["n_spectra"], entry["n_bagged_spectra"]) == (2, 1)
+    assert result.stats.appended_noncanonical_bag_only == 0
 
 
 def test_identical_sequences_merge_and_substrings_stay_separate(run_extend):

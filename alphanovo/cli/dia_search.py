@@ -18,7 +18,7 @@ from hydra_plugins.hydra_submitit_launcher.config import BaseQueueConf
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 
-from alphanovo.cli.extend_fasta import FilterOptions, extend_fasta, resolve_prediction_paths
+from alphanovo.cli.extend_fasta import CoverageScope, FilterOptions, extend_fasta, resolve_prediction_paths
 
 ALL_20_CUT = "K*,R*,G*,A*,V*,L*,I*,P*,F*,W*,M*,S*,T*,C*,Y*,H*,D*,E*,N*,Q*"
 DIANN_VAR_MOD_VALUES = {
@@ -739,7 +739,7 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
             use_anchor_bags=True,
             mass_equiv=bool(config.filter.mass_equiv),
             mass_equiv_max_substitutions=int(config.filter.mass_equiv_max_substitutions),
-            require_full_coverage=bool(config.filter.require_full_coverage),
+            require_full_coverage=CoverageScope(str(config.filter.require_full_coverage)),
             remove_precursor_penalty=bool(config.filter.remove_precursor_penalty),
             sibling_requires_precursor_fit=bool(config.filter.sibling_requires_precursor_fit),
             min_length=int(config.filter.min_length) if config.filter.min_length is not None else None,
@@ -751,7 +751,8 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
     stats = result.stats
     logger.info(
         "Spectra: seen={} | skipped_no_candidate={} | discarded_canonical={} | discarded_contaminant={} | "
-        "explained_noncanonical={} | unexplained={} | appended={} (novel={}, noncanonical={}).",
+        "explained_noncanonical={} | unexplained={} | appended={} (novel={}, noncanonical={}, "
+        "noncanonical_bag_only={}).",
         stats.spectra,
         stats.skipped_no_candidate,
         stats.discarded_canonical,
@@ -761,6 +762,7 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
         stats.appended,
         stats.appended_novel,
         stats.appended_noncanonical,
+        stats.appended_noncanonical_bag_only,
     )
     logger.info("Wrote {} novel peptides to {}.", stats.appended, output_path)
 

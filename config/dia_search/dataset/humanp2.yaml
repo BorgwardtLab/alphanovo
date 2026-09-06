@@ -20,7 +20,7 @@ inference:
 
 filter:
   min_score: 0.9
-  require_full_coverage: true
+  require_full_coverage: all
   mass_equiv: true
 
 speclib:

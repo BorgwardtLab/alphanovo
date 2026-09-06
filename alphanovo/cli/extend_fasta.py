@@ -1,20 +1,24 @@
 """CLI to extend a FASTA file with de novo peptide predictions the reference does not explain.
 
-A spectrum takes part only if at least one of its candidates passes the score, length and
-coverage gate; every candidate of a participating spectrum (all beams, at any score) is matched
-against the reference through three layers: exact I/L-normalised substring, anchor-bag pattern,
-and mass-equivalent variants. A candidate carrying the decoder's precursor penalty (negative
-stored score) does not fit the precursor and, by default, takes no part in the explanation check.
-A spectrum whose candidates reach a canonical reference entry or a contaminant is
-discarded whole. A spectrum reaching only non-canonical entries contributes its best matching
-candidate in the reference's own spelling, tagged with the entries it reached, under a
-``{prefix}_nc_{n}`` accession. An unexplained spectrum contributes its best candidate as a
-novel ``{prefix}_{n}`` entry. Appended candidates must pass the score gate and the length
-bounds; within each class identical sequences are merged across spectra.
+A spectrum takes part only if at least one of its candidates passes the score and length gate and,
+under coverage scope ``all``, carries no unresolved anchor bag; every candidate of a participating
+spectrum (all beams, at any score) is matched against the reference through three layers: exact
+I/L-normalised substring, anchor-bag pattern, and mass-equivalent variants. A candidate carrying the
+decoder's precursor penalty (negative stored score) does not fit the precursor and, by default,
+takes no part in the explanation check. A spectrum whose candidates reach a canonical reference
+entry or a contaminant is discarded whole. A spectrum reaching only non-canonical entries
+contributes its best matching candidate in the reference's own spelling, tagged with the entries it
+reached, under a ``{prefix}_nc_{n}`` accession. An unexplained spectrum contributes its best
+candidate as a novel ``{prefix}_{n}`` entry. Appended candidates must pass the score gate and the
+length bounds. The coverage scope decides which class may be built from a candidate with an
+unresolved anchor bag: ``all`` bars bagged candidates from both classes, ``novel`` bars them from
+novel entries only, since a non-canonical match is written in the reference's spelling and that
+resolves the bag, and ``none`` never gates on bags. Within each class identical sequences are merged
+across spectra.
 
-Pass multiple prediction files by repeating ``--predictions`` once per file, or by giving a
-single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``) which the tool
-expands internally.
+Pass multiple prediction files by repeating ``--predictions`` once per file, or by giving a single
+quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``) which the tool expands
+internally.
 """
 
 import gzip
@@ -23,6 +27,7 @@ import re
 from collections import Counter, defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from glob import glob
 from pathlib import Path
 
@@ -56,6 +61,20 @@ NONCANONICAL = 1
 CANONICAL = 2
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
+
+
+class CoverageScope(StrEnum):
+    """Which appended classes require a candidate without unresolved anchor bags.
+
+    ``ALL`` also bars bagged candidates from letting their spectrum take part, so a spectrum
+    whose every gated candidate is bagged is skipped before classification. ``NOVEL`` lets
+    such spectra take part and appends a bagged candidate only when a non-canonical entry
+    resolves it. ``NONE`` never gates on bags.
+    """
+
+    ALL = "all"
+    NOVEL = "novel"
+    NONE = "none"
 
 
 def _extract_sample_id(path: Path) -> str:
@@ -132,8 +151,9 @@ class FilterOptions:
         Substitutions that may be composed when generating mass-equivalent
         variants. Raising it reaches reference peptides differing by several
         independent confusions, at a steeply higher variant count.
-    require_full_coverage : bool
-        Only append candidates without unresolved anchor bags.
+    require_full_coverage : CoverageScope
+        Classes whose appended candidate must carry no unresolved anchor bag; see
+        :class:`CoverageScope`.
     remove_precursor_penalty : bool
         Remove the negative precursor-mass penalty before score gating.
     sibling_requires_precursor_fit : bool
@@ -155,12 +175,15 @@ class FilterOptions:
     use_anchor_bags: bool = True
     mass_equiv: bool = True
     mass_equiv_max_substitutions: int = 2
-    require_full_coverage: bool = False
+    require_full_coverage: CoverageScope = CoverageScope.NONE
     remove_precursor_penalty: bool = False
     sibling_requires_precursor_fit: bool = True
     min_length: int | None = None
     max_length: int | None = None
     canonical_prefixes: tuple[str, ...] = DEFAULT_CANONICAL_PREFIXES
+
+    def __post_init__(self) -> None:
+        self.require_full_coverage = CoverageScope(self.require_full_coverage)
 
 
 @dataclass(slots=True)
@@ -188,6 +211,11 @@ class AppendedPeptide:
         Matching layer that reached non-canonical reference entries, if any.
     noncanonical_proteins : list[str]
         Sorted IDs of the non-canonical reference entries reached.
+    bag_pattern : str | None
+        Anchor-bag pattern of the candidate behind ``predicted_sequence``, when it carried
+        an unresolved bag.
+    n_bagged_spectra : int
+        Number of the ``n_spectra`` whose selected candidate carried an unresolved bag.
     """
 
     sequence: str
@@ -199,6 +227,8 @@ class AppendedPeptide:
     n_spectra: int
     noncanonical_layer: str | None
     noncanonical_proteins: list[str]
+    bag_pattern: str | None
+    n_bagged_spectra: int
 
     @property
     def entry_class(self) -> str:
@@ -603,7 +633,9 @@ class FilterStats:
     ``discarded_contaminant`` even when it also reaches another canonical entry.
     ``penalised_siblings_ignored`` counts the candidate rows of those spectra whose
     stored score carries the precursor penalty and which therefore took no part in
-    the explanation check.
+    the explanation check. ``appended_noncanonical_bag_only`` counts the non-canonical
+    entries every spectrum of which selected a bagged candidate, the entries coverage
+    scope ``all`` would not have written.
     """
 
     total_rows: int
@@ -625,6 +657,7 @@ class FilterStats:
     appended: int
     appended_novel: int
     appended_noncanonical: int
+    appended_noncanonical_bag_only: int
 
 
 @dataclass
@@ -657,6 +690,7 @@ def _absorb(target: AppendedPeptide, source: AppendedPeptide) -> None:
     target.best_score = max(target.best_score, source.best_score)
     target.best_beam_rank = min(target.best_beam_rank, source.best_beam_rank)
     target.n_spectra += source.n_spectra
+    target.n_bagged_spectra += source.n_bagged_spectra
     if source.noncanonical_layer is not None:
         if target.noncanonical_layer is None or LAYERS.index(source.noncanonical_layer) < LAYERS.index(
             target.noncanonical_layer
@@ -690,11 +724,21 @@ def _within_length_bounds(length: int, options: FilterOptions) -> bool:
     return lower_ok and upper_ok
 
 
-def _score_coverage_gate(table: _CandidateTable, min_score: float, options: FilterOptions) -> np.ndarray:
-    """Row mask: the candidate reaches the score gate and, when required, carries no unresolved bag."""
-    gate = table.rows["score"].to_numpy() >= min_score
-    if options.require_full_coverage:
-        gate &= table.rows["bag"].to_numpy() == 0
+def _score_gate(table: _CandidateTable, min_score: float) -> np.ndarray:
+    """Row mask: the candidate reaches the score gate."""
+    return table.rows["score"].to_numpy() >= min_score
+
+
+def _unbagged(table: _CandidateTable) -> np.ndarray:
+    """Row mask: the candidate carries no unresolved anchor bag."""
+    return table.rows["bag"].to_numpy() == 0
+
+
+def _participation_gate(table: _CandidateTable, min_score: float, options: FilterOptions) -> np.ndarray:
+    """Row mask: the candidate reaches the score gate and, under scope ``all``, carries no unresolved bag."""
+    gate = _score_gate(table, min_score)
+    if options.require_full_coverage == CoverageScope.ALL:
+        gate &= _unbagged(table)
     return gate
 
 
@@ -713,9 +757,11 @@ def _drop_spectra_without_candidates(table: _CandidateTable, min_score: float, o
     The length test uses the candidate's own sequence, because the reference spelling of
     a non-canonical match is not known before classification. A spectrum with one passing
     candidate keeps all its candidates, so sub-threshold siblings still take part in the
-    explanation check.
+    explanation check. Under coverage scope ``novel`` a bagged candidate lets its spectrum
+    take part, so a non-canonical match on it can be appended; a novel entry still needs an
+    unbagged candidate.
     """
-    passing = _score_coverage_gate(table, min_score, options) & _predicted_in_bounds(table, options)
+    passing = _participation_gate(table, min_score, options) & _predicted_in_bounds(table, options)
     grouped = pd.Series(passing).groupby([table.rows["file"], table.rows["spec_idx"]])
     table.rows = table.rows.loc[grouped.transform("any").to_numpy()].reset_index(drop=True)
     per_spectrum = grouped.any()
@@ -739,7 +785,9 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
     bounds are checked on that slice, so the next-best candidate of the spectrum is
     tried when the slice falls outside them. When ``sibling_requires_precursor_fit`` is
     set, penalised candidates contribute nothing to the spectrum verdict; their own
-    match still keeps them out of the novel entries.
+    match still keeps them out of the novel entries. The coverage scope decides whether a
+    candidate with an unresolved bag may be appended as a novel entry (scope ``none``) or
+    through a non-canonical match (scopes ``none`` and ``novel``).
     """
     rows = table.rows
     peptide_values = table.peptides.strings
@@ -777,9 +825,12 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
     spectrum_keys = [rows["file"], rows["spec_idx"]]
     spectrum_kind = pd.Series(explaining_kind).groupby(spectrum_keys).transform("max").to_numpy()
 
-    gate = _score_coverage_gate(table, min_score, options)
-    novel_rows = (spectrum_kind == UNMATCHED) & (kind == UNMATCHED) & gate & _predicted_in_bounds(table, options)
-    noncanonical_rows = (spectrum_kind == NONCANONICAL) & (kind == NONCANONICAL) & gate
+    score_gate = _score_gate(table, min_score)
+    unbagged = _unbagged(table)
+    novel_gate = score_gate & (unbagged | (options.require_full_coverage == CoverageScope.NONE))
+    noncanonical_gate = score_gate & (unbagged | (options.require_full_coverage != CoverageScope.ALL))
+    novel_rows = (spectrum_kind == UNMATCHED) & (kind == UNMATCHED) & novel_gate & _predicted_in_bounds(table, options)
+    noncanonical_rows = (spectrum_kind == NONCANONICAL) & (kind == NONCANONICAL) & noncanonical_gate
     candidates = novel_rows | noncanonical_rows
     ordered = (
         rows.loc[candidates]
@@ -798,6 +849,8 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
             n_spectra=1,
             noncanonical_layer=layer_name,
             noncanonical_proteins=proteins,
+            bag_pattern=table.bags.strings[row.bag] or None,
+            n_bagged_spectra=int(row.bag != 0),
         )
 
     novel = ordered.loc[ordered["kind"] == UNMATCHED].drop_duplicates(["file", "spec_idx"])
@@ -869,6 +922,7 @@ def _empty_result(
         appended=0,
         appended_novel=0,
         appended_noncanonical=0,
+        appended_noncanonical_bag_only=0,
     )
     return FilterResult(appended=[], stats=stats, summary_entries=table.summary_entries, options=options)
 
@@ -939,6 +993,7 @@ def filter_novel_peptides(
         appended=len(appended),
         appended_novel=len(novel),
         appended_noncanonical=len(noncanonical),
+        appended_noncanonical_bag_only=sum(entry.n_bagged_spectra == entry.n_spectra for entry in noncanonical),
         spectra=counts.pop("spectra") + skipped,
         skipped_no_candidate=skipped,
         **counts,
@@ -1196,6 +1251,8 @@ def _write_manifest(path: Path, appended: Sequence[AppendedPeptide], entries: Se
             "samples": sorted(entry.samples),
             "noncanonical_layer": entry.noncanonical_layer,
             "noncanonical_proteins": entry.noncanonical_proteins,
+            "bag_pattern": entry.bag_pattern,
+            "n_bagged_spectra": entry.n_bagged_spectra,
         }
         for entry, fasta_entry in zip(appended, entries, strict=True)
     }
@@ -1227,7 +1284,8 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
         f"discarded_contaminant={stats.discarded_contaminant:,} | "
         f"explained_noncanonical={stats.explained_noncanonical:,} | unexplained={stats.unexplained:,} | "
         f"selected={stats.selected:,} | appended={stats.appended:,} | "
-        f"appended_novel={stats.appended_novel:,} | appended_noncanonical={stats.appended_noncanonical:,}"
+        f"appended_novel={stats.appended_novel:,} | appended_noncanonical={stats.appended_noncanonical:,} | "
+        f"appended_noncanonical_bag_only={stats.appended_noncanonical_bag_only:,}"
     )
     logger.info(f"Wrote augmented FASTA to {output_path}")
 
@@ -1325,9 +1383,12 @@ def main(  # noqa: PLR0913
         help="Use anchor-bag matching to find partial matches in FASTA. "
         "Requires sequence_with_bags column in predictions CSV.",
     ),
-    require_full_coverage: bool = typer.Option(  # noqa: FBT001
-        default=False,
-        help="Only append candidates with full sequence coverage (no brackets in sequence_with_bags).",
+    require_full_coverage: CoverageScope = typer.Option(
+        CoverageScope.NONE,
+        help="Classes whose appended candidate must carry no unresolved anchor bag (brackets in "
+        "sequence_with_bags): 'all' also skips spectra whose every gated candidate is bagged, 'novel' lets a "
+        "bagged candidate be appended through a non-canonical match in the reference's spelling, 'none' never "
+        "gates on bags.",
     ),
     prefix: str = typer.Option(
         "alphanovo",
