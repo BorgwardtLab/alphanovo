@@ -138,18 +138,18 @@ def appended(records: list[tuple[str, str]]) -> list[tuple[str, str]]:
 def test_identical_sequences_across_tracks_merge_with_models(run_merge):
     _, records, manifest = run_merge()
 
-    shared = manifest["classes"]["alphanovo_c3"]
+    shared = manifest["groups"]["alphanovo_novel_g3"]
     assert shared["sequence"] == SHARED
     assert shared["models"] == ["jgw", "old"]
     assert shared["per_track"]["old"]["score"] == 0.95
     assert shared["per_track"]["jgw"]["score"] == 0.97
-    assert ("a|alphanovo_c3|alphanovo_c3 models=jgw,old samples=C7,C8,D1", SHARED) in appended(records)
+    assert ("a|alphanovo_novel_g3|alphanovo_novel_g3 models=jgw,old samples=C7,C8,D1", SHARED) in appended(records)
 
 
 def test_mass_equivalent_spellings_merge_and_aggregate_per_track(run_merge):
     _, _, manifest = run_merge()
 
-    merged = manifest["classes"]["alphanovo_c2"]
+    merged = manifest["groups"]["alphanovo_novel_g2"]
     assert merged["sequence"] == MASS_N
     assert merged["models"] == ["b10w", "old"]
     assert merged["per_track"]["old"] == {
@@ -183,7 +183,7 @@ def test_mass_equivalent_spellings_merge_and_aggregate_per_track(run_merge):
 def test_noncanonical_member_makes_class_noncanonical_with_reference_spelling(run_merge):
     classes, records, manifest = run_merge()
 
-    noncanonical = manifest["classes"]["alphanovo_nc_c1"]
+    noncanonical = manifest["groups"]["alphanovo_nc_g1"]
     assert noncanonical["class"] == "noncanonical"
     assert noncanonical["sequence"] == NUORF_REFERENCE
     assert noncanonical["models"] == ["jgw", "old"]
@@ -194,7 +194,7 @@ def test_noncanonical_member_makes_class_noncanonical_with_reference_spelling(ru
     jgw_member = noncanonical["per_track"]["jgw"]["members"][0]
     assert (jgw_member["bag_pattern"], jgw_member["n_spectra"], jgw_member["n_bagged_spectra"]) == (NUORF_BAG, 1, 1)
     assert appended(records)[-1] == (
-        f"a|alphanovo_nc_c1|alphanovo_nc_c1 models=jgw,old samples=C8,C10 noncanonical=exact:{NUORF_ID}",
+        f"a|alphanovo_nc_g1|alphanovo_nc_g1 models=jgw,old samples=C8,C10 noncanonical=exact:{NUORF_ID}",
         NUORF_REFERENCE,
     )
     assert [merged.entry.entry_class for merged in classes] == ["novel", "novel", "novel", "noncanonical"]
@@ -217,10 +217,10 @@ def test_accession_numbering_is_deterministic(run_merge, tmp_path: Path):
         tmp_path / "second" / MERGED_FASTA_NAME
     ).read_bytes()
     assert [(header.split()[0], sequence) for header, sequence in appended(records_a)] == [
-        ("a|alphanovo_c1|alphanovo_c1", ONLY_B10W),
-        ("a|alphanovo_c2|alphanovo_c2", MASS_N),
-        ("a|alphanovo_c3|alphanovo_c3", SHARED),
-        ("a|alphanovo_nc_c1|alphanovo_nc_c1", NUORF_REFERENCE),
+        ("a|alphanovo_novel_g1|alphanovo_novel_g1", ONLY_B10W),
+        ("a|alphanovo_novel_g2|alphanovo_novel_g2", MASS_N),
+        ("a|alphanovo_novel_g3|alphanovo_novel_g3", SHARED),
+        ("a|alphanovo_nc_g1|alphanovo_nc_g1", NUORF_REFERENCE),
     ]
 
 
@@ -228,13 +228,13 @@ def test_manifest_lists_tracks_in_command_order(run_merge):
     _, _, manifest = run_merge(labels=("b10w", "old"))
 
     assert manifest["tracks"] == ["b10w", "old"]
-    assert [(accession, merged["sequence"]) for accession, merged in manifest["classes"].items()] == [
-        ("alphanovo_c1", ONLY_B10W),
-        ("alphanovo_c2", NUORF_PREDICTED),
-        ("alphanovo_c3", MASS_N),
-        ("alphanovo_c4", SHARED),
+    assert [(accession, merged["sequence"]) for accession, merged in manifest["groups"].items()] == [
+        ("alphanovo_novel_g1", ONLY_B10W),
+        ("alphanovo_novel_g2", NUORF_PREDICTED),
+        ("alphanovo_novel_g3", MASS_N),
+        ("alphanovo_novel_g4", SHARED),
     ]
-    assert manifest["classes"]["alphanovo_c3"]["models"] == ["b10w", "old"]
+    assert manifest["groups"]["alphanovo_novel_g3"]["models"] == ["b10w", "old"]
 
 
 def test_merge_requires_two_tracks(reference_fasta: Path, track_manifests: dict[str, Path], tmp_path: Path):
@@ -267,10 +267,10 @@ def test_cli_writes_merged_fasta_and_manifest(
     assert result.exit_code == 0, result.output
     manifest = json.loads((output_dir / MERGED_MANIFEST_NAME).read_text(encoding="utf-8"))
     assert manifest["tracks"] == ["old", "jgw"]
-    assert manifest["classes"].keys() == {"novel_c1", "novel_c2", "novel_nc_c1"}
-    assert "Classes: total=3 | novel=2 | noncanonical=1" in result.output
-    assert "Classes shared by 1 track(s): 1" in result.output
-    assert "Classes shared by 2 track(s): 2" in result.output
+    assert manifest["groups"].keys() == {"novel_novel_g1", "novel_novel_g2", "novel_nc_g1"}
+    assert "Groups: total=3 | novel=2 | noncanonical=1" in result.output
+    assert "Groups shared by 1 track(s): 1" in result.output
+    assert "Groups shared by 2 track(s): 2" in result.output
 
 
 def test_cli_rejects_duplicate_labels(tmp_path: Path, reference_fasta: Path, track_manifests: dict[str, Path]):

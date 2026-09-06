@@ -160,20 +160,20 @@ uv run python -m alphanovo.cli.merge_extended \
   --output-dir /runs/merged
 ```
 
-`--track LABEL=PATH` is repeated once per track (at least two, labels unique). The entries of every track are unioned and collapsed into mass-equivalence classes: two entries share a class when their I/L-normalised sequences are identical or one reaches the other through the swap-table variants of `alphanovo.utils.mass_equivalent.generate_variants` (`--mass-equiv-max-substitutions`, default 1), taken as connected components. Each class has:
+`--track LABEL=PATH` is repeated once per track (at least two, labels unique). The entries of every track are unioned and collapsed into mass-equivalence groups: two entries share a group when their I/L-normalised sequences are identical or one reaches the other through the swap-table variants of `alphanovo.utils.mass_equivalent.generate_variants` (`--mass-equiv-max-substitutions`, default 1), taken as connected components. Each class has:
 
 - `models`: the sorted labels of the tracks contributing a member;
 - `class`: `noncanonical` when any member is non-canonical-supported, else `novel`;
-- a representative sequence: the reference spelling of the highest-scoring non-canonical member when the class has one, else the sequence of the highest-scoring member overall; samples, `noncanonical_proteins` and `matched_protein` are folded in the same way as within one `extend_fasta` run (`_absorb`: samples and reached entries unioned, earliest layer wins, the representative keeps its matched protein);
+- a representative sequence: the reference spelling of the highest-scoring non-canonical member when the group has one, else the sequence of the highest-scoring member overall; samples, `noncanonical_proteins` and `matched_protein` are folded in the same way as within one `extend_fasta` run (`_absorb`: samples and reached entries unioned, earliest layer wins, the representative keeps its matched protein);
 - per track: `score` (max `best_score`), `best_beam_rank` (min), `n_spectra` (sum), `samples` (union) and `members` (the track's accessions with their written and predicted sequences).
 
 Outputs below `--output-dir`:
 
-- `extended.fasta` — the reference records, the `--contaminants` records deduplicated against the reference, then one entry per class: novel classes as `>a|{prefix}_c<n>|{prefix}_c<n> models=... samples=...` and non-canonical classes as `>a|{prefix}_nc_c<n>|{prefix}_nc_c<n> models=... samples=... noncanonical={layer}:{ids}` (at most five IDs plus `+k`), each kind numbered from 1 in order of representative sequence, novel classes first (`--prefix` defaults to `alphanovo`).
-- `merged_manifest.json` — `{"tracks": [labels in command order], "classes": {accession: {sequence, class, models, per_track, noncanonical_layer, noncanonical_proteins, matched_protein}}}`.
+- `extended.fasta` — the reference records, the `--contaminants` records deduplicated against the reference, then one entry per group: novel groups as `>a|{prefix}_novel_g<n>|{prefix}_novel_g<n> models=... samples=...` and non-canonical groups as `>a|{prefix}_nc_g<n>|{prefix}_nc_g<n> models=... samples=... noncanonical={layer}:{ids}` (at most five IDs plus `+k`), each kind numbered from 1 in order of representative sequence, novel groups first (`--prefix` defaults to `alphanovo`).
+- `merged_manifest.json` — `{"tracks": [labels in command order], "groups": {accession: {sequence, class, models, per_track, noncanonical_layer, noncanonical_proteins, matched_protein}}}`.
 - `merge_extended.log`.
 
-The log reports entries per track, classes total / novel / non-canonical, and how many classes are shared by 1, 2, ... tracks.
+The log reports entries per track, groups total / novel / non-canonical, and how many groups are shared by 1, 2, ... tracks.
 
 ### HumanP1 fair rebuild
 

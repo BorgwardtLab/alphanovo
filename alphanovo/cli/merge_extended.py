@@ -4,12 +4,12 @@ Each track is one ``extend_fasta`` run over the same reference. Its
 ``<stem>.extend_manifest.json`` names every appended entry with the sequence that was
 written, the de novo spelling behind it, its class and the non-canonical reference entries
 it reached. The merge unions those entries across tracks and collapses them into
-mass-equivalence classes: two entries share a class when their I/L-normalised sequences are
+mass-equivalence groups: two entries share a group when their I/L-normalised sequences are
 identical or one reaches the other through the swap-table variants of
 :func:`alphanovo.utils.mass_equivalent.generate_variants`, taken as connected components.
-One FASTA entry is written per class, ``{prefix}_c{n}`` for novel classes and
-``{prefix}_nc_c{n}`` for classes with a non-canonical-supported member, and a manifest
-records which tracks contributed to each class and what each of them contributed.
+One FASTA entry is written per group, ``{prefix}_novel_g{n}`` for novel groups and
+``{prefix}_nc_g{n}`` for groups with a non-canonical-supported member, and a manifest
+records which tracks contributed to each group and what each of them contributed.
 """
 
 import json
@@ -59,8 +59,8 @@ class TrackMember:
 
 
 @dataclass(slots=True)
-class MergedClass:
-    """One mass-equivalence class of appended entries across tracks.
+class MergedGroup:
+    """One mass-equivalence group of appended entries across tracks.
 
     Parameters
     ----------
@@ -183,16 +183,16 @@ def load_tracks(tracks: Mapping[str, Path]) -> list[TrackMember]:
     members: list[TrackMember] = []
     for label, path in tracks.items():
         entries = load_track_manifest(path)
-        classes = Counter(entry.entry_class for entry in entries.values())
+        kinds = Counter(entry.entry_class for entry in entries.values())
         logger.info(
             f"Track {label}: {len(entries):,} entries "
-            f"(novel={classes['novel']:,}, noncanonical={classes['noncanonical']:,}) from {path}"
+            f"(novel={kinds['novel']:,}, noncanonical={kinds['noncanonical']:,}) from {path}"
         )
         members.extend(TrackMember(label, accession, entry) for accession, entry in entries.items())
     return members
 
 
-def mass_equivalence_classes(members: Sequence[TrackMember], max_substitutions: int) -> list[list[TrackMember]]:
+def mass_equivalence_groups(members: Sequence[TrackMember], max_substitutions: int) -> list[list[TrackMember]]:
     """Group members into connected components under I/L identity and mass-equivalent variants.
 
     Parameters
@@ -206,7 +206,7 @@ def mass_equivalence_classes(members: Sequence[TrackMember], max_substitutions: 
     Returns
     -------
     list[list[TrackMember]]
-        One member list per class, members in input order.
+        One member list per group, members in input order.
     """
     normalized = [normalize_peptide_sequence(member.entry.sequence) for member in members]
     parent = {sequence: sequence for sequence in normalized}
@@ -237,12 +237,12 @@ def _member_rank(member: TrackMember) -> tuple[bool, float, str, str, str]:
     return (entry.entry_class != "noncanonical", -entry.best_score, entry.sequence, member.track, member.accession)
 
 
-def merge_class(members: Sequence[TrackMember]) -> MergedClass:
-    """Fold the members of one class into a representative entry.
+def merge_group(members: Sequence[TrackMember]) -> MergedGroup:
+    """Fold the members of one group into a representative entry.
 
     The representative is the non-canonical-supported member with the highest score when
-    the class has one, else the highest-scoring member overall, so the written sequence is a
-    reference spelling whenever a reference entry supports the class. Every other member is
+    the group has one, else the highest-scoring member overall, so the written sequence is a
+    reference spelling whenever a reference entry supports the group. Every other member is
     folded in with :func:`alphanovo.cli.extend_fasta._absorb`: samples and non-canonical
     entries are unioned, the best score and beam rank kept, spectra summed, and the earliest
     non-canonical layer wins.
@@ -250,12 +250,12 @@ def merge_class(members: Sequence[TrackMember]) -> MergedClass:
     Parameters
     ----------
     members : Sequence[TrackMember]
-        Members of one mass-equivalence class.
+        Members of one mass-equivalence group.
 
     Returns
     -------
-    MergedClass
-        The folded class.
+    MergedGroup
+        The folded group.
     """
     ranked = sorted(members, key=_member_rank)
     representative = ranked[0].entry
@@ -273,32 +273,32 @@ def merge_class(members: Sequence[TrackMember]) -> MergedClass:
     per_track = {
         label: sorted(by_track[label], key=lambda member: (member.entry.sequence, member.accession)) for label in models
     }
-    return MergedClass(entry=entry, models=models, per_track=per_track)
+    return MergedGroup(entry=entry, models=models, per_track=per_track)
 
 
-def merged_fasta_entries(classes: Sequence[MergedClass], prefix: str) -> list[FastaEntry]:
-    """Assign accessions to merged classes, one counter per class kind.
+def merged_fasta_entries(groups: Sequence[MergedGroup], prefix: str) -> list[FastaEntry]:
+    """Assign accessions to merged groups, one counter per entry kind.
 
     Parameters
     ----------
-    classes : Sequence[MergedClass]
-        Classes in output order.
+    groups : Sequence[MergedGroup]
+        Groups in output order.
     prefix : str
-        Accession prefix; novel classes become ``{prefix}_c{n}``, non-canonical ones
-        ``{prefix}_nc_c{n}``.
+        Accession prefix; novel groups become ``{prefix}_novel_g{n}``, non-canonical ones
+        ``{prefix}_nc_g{n}``.
 
     Returns
     -------
     list[FastaEntry]
-        Records aligned with ``classes``, annotated with the contributing tracks, the
+        Records aligned with ``groups``, annotated with the contributing tracks, the
         samples and the non-canonical tag.
     """
     counters = {"novel": 0, "noncanonical": 0}
     entries: list[FastaEntry] = []
-    for merged in classes:
+    for merged in groups:
         kind = merged.entry.entry_class
         counters[kind] += 1
-        stem = f"{prefix}_c" if kind == "novel" else f"{prefix}_nc_c"
+        stem = f"{prefix}_novel_g" if kind == "novel" else f"{prefix}_nc_g"
         annotation = (
             f" models={','.join(merged.models)}"
             + _samples_annotation(merged.entry.samples)
@@ -330,9 +330,9 @@ def _track_contribution(members: Sequence[TrackMember]) -> dict:
 
 
 def write_merged_manifest(
-    path: Path, tracks: Sequence[str], classes: Sequence[MergedClass], entries: Sequence[FastaEntry]
+    path: Path, tracks: Sequence[str], groups: Sequence[MergedGroup], entries: Sequence[FastaEntry]
 ) -> None:
-    """Write the merged manifest: track labels and one record per class keyed by accession.
+    """Write the merged manifest: track labels and one record per group keyed by accession.
 
     Parameters
     ----------
@@ -340,14 +340,14 @@ def write_merged_manifest(
         Destination JSON file.
     tracks : Sequence[str]
         Track labels in command-line order.
-    classes : Sequence[MergedClass]
-        Classes in output order.
+    groups : Sequence[MergedGroup]
+        Groups in output order.
     entries : Sequence[FastaEntry]
-        FASTA records aligned with ``classes``.
+        FASTA records aligned with ``groups``.
     """
     payload = {
         "tracks": list(tracks),
-        "classes": {
+        "groups": {
             fasta_entry.accession: {
                 "sequence": merged.entry.sequence,
                 "class": merged.entry.entry_class,
@@ -357,18 +357,18 @@ def write_merged_manifest(
                 "noncanonical_proteins": merged.entry.noncanonical_proteins,
                 "matched_protein": merged.entry.matched_protein,
             }
-            for merged, fasta_entry in zip(classes, entries, strict=True)
+            for merged, fasta_entry in zip(groups, entries, strict=True)
         },
     }
     path.write_text(json.dumps(payload, indent=1) + "\n", encoding="utf-8")
 
 
-def _log_summary(classes: Sequence[MergedClass]) -> None:
-    kinds = Counter(merged.entry.entry_class for merged in classes)
-    logger.info(f"Classes: total={len(classes):,} | novel={kinds['novel']:,} | noncanonical={kinds['noncanonical']:,}")
-    shared = Counter(len(merged.models) for merged in classes)
+def _log_summary(groups: Sequence[MergedGroup]) -> None:
+    kinds = Counter(merged.entry.entry_class for merged in groups)
+    logger.info(f"Groups: total={len(groups):,} | novel={kinds['novel']:,} | noncanonical={kinds['noncanonical']:,}")
+    shared = Counter(len(merged.models) for merged in groups)
     for count in sorted(shared):
-        logger.info(f"Classes shared by {count} track(s): {shared[count]:,}")
+        logger.info(f"Groups shared by {count} track(s): {shared[count]:,}")
 
 
 def merge_extended(  # noqa: PLR0913
@@ -378,10 +378,10 @@ def merge_extended(  # noqa: PLR0913
     contaminant_paths: Sequence[Path] = (),
     max_substitutions: int = 1,
     prefix: str = "alphanovo",
-) -> list[MergedClass]:
+) -> list[MergedGroup]:
     """Merge the extend manifests of several tracks into one extended FASTA and manifest.
 
-    Novel classes precede non-canonical ones in the output; within a kind, classes are
+    Novel groups precede non-canonical ones in the output; within a kind, groups are
     ordered by their representative sequence, so accessions are reproducible.
 
     Parameters
@@ -401,8 +401,8 @@ def merge_extended(  # noqa: PLR0913
 
     Returns
     -------
-    list[MergedClass]
-        Classes in output order.
+    list[MergedGroup]
+        Groups in output order.
     """
     if len(tracks) < 2:
         raise ValueError(f"At least two tracks are required, got {len(tracks)}")
@@ -410,21 +410,21 @@ def merge_extended(  # noqa: PLR0913
         raise FileNotFoundError(f"Reference FASTA not found: {reference}")
 
     members = load_tracks(tracks)
-    classes = sorted(
-        (merge_class(group) for group in mass_equivalence_classes(members, max_substitutions)),
+    groups = sorted(
+        (merge_group(members_of_group) for members_of_group in mass_equivalence_groups(members, max_substitutions)),
         key=lambda merged: (merged.entry.entry_class != "novel", merged.entry.sequence),
     )
-    entries = merged_fasta_entries(classes, prefix)
+    entries = merged_fasta_entries(groups, prefix)
 
     reference_ids = [header.split(maxsplit=1)[0] for header, _ in read_fasta_records(reference)]
     contaminants, _ = load_contaminants(contaminant_paths, reference_ids)
 
     output_dir.mkdir(parents=True, exist_ok=True)
     _append_to_fasta(reference, output_dir / MERGED_FASTA_NAME, entries, contaminants=contaminants)
-    write_merged_manifest(output_dir / MERGED_MANIFEST_NAME, list(tracks), classes, entries)
-    _log_summary(classes)
+    write_merged_manifest(output_dir / MERGED_MANIFEST_NAME, list(tracks), groups, entries)
+    _log_summary(groups)
     logger.info(f"Wrote {output_dir / MERGED_FASTA_NAME} and {output_dir / MERGED_MANIFEST_NAME}")
-    return classes
+    return groups
 
 
 app = typer.Typer()
@@ -443,15 +443,15 @@ def main(  # noqa: PLR0913
         help="Contaminant FASTA files written after the reference, deduplicated against it. Repeat per file.",
     ),
     mass_equiv_max_substitutions: int = typer.Option(
-        1, help="Swap-table substitutions a mass-equivalent variant may compose when joining entries into a class."
+        1, help="Swap-table substitutions a mass-equivalent variant may compose when joining entries into a group."
     ),
     prefix: str = typer.Option(
         "alphanovo",
-        help="Accession prefix. Novel classes are written as >a|{prefix}_c{n}|{prefix}_c{n}, "
-        "non-canonical-supported ones as >a|{prefix}_nc_c{n}|{prefix}_nc_c{n}.",
+        help="Accession prefix. Novel groups are written as >a|{prefix}_novel_g{n}|{prefix}_novel_g{n}, "
+        "non-canonical-supported ones as >a|{prefix}_nc_g{n}|{prefix}_nc_g{n}.",
     ),
 ) -> None:
-    """Merge several tracks' appended peptides into one FASTA of mass-equivalence classes."""
+    """Merge several tracks' appended peptides into one FASTA of mass-equivalence groups."""
     resolved_output = output_dir.resolve()
     resolved_output.mkdir(parents=True, exist_ok=True)
     configure_logging(resolved_output / "merge_extended.log")
