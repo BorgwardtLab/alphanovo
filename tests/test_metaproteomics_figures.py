@@ -23,13 +23,17 @@ SLOT_FILL_FLOOR = 0.90
 # Cohort-scale source partition for the composite builder.
 _FUNNEL = {
     "rows": 3_141_116,
-    "mapped": 2_370_601,
+    "tree": 2_210_000,
     "microbial": 2_200_000,
+    "phage": 316,
     "human": 140_000,
-    "contaminant": 601,
-    "shared": 30_000,
-    "unmatched": 770_515,
+    "diet": 25_000,
+    "fungi": 5_000,
+    "eukaryota": 30_000,
+    "contaminant": 285,
+    "unmatched": 740_515,
 }
+assert sum(_FUNNEL[key] for key, _ in figures.SOURCE_BREAKDOWN) == _FUNNEL["rows"]
 _ASSIGNMENTS = figures.SearchAssignments(
     an_minus=figures.SearchArmAssignments(
         spectra=figures.AssignmentPartition(basis=250_000, appended=0),
@@ -73,6 +77,35 @@ def _write_perrun_psm(path: Path, run: str, appended: list[str], basis: list[str
     path.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
     return path
+
+
+def _write_pooled_search(
+    output_root: Path,
+    runs: list[str],
+    appended: list[str],
+    basis: list[str],
+) -> dict[str, Path]:
+    search_root = output_root / figures.POOLED_SUPPORT_SEARCH_RELATIVE
+    psm = _write_perrun_psm(search_root / figures.EXPERIMENT_NAME / "psm.tsv", "pooled", appended, basis)
+    filter_log = psm.with_name("filter.log")
+    filter_log.write_text("filter complete\n")
+    manifest = search_root / f"{figures.POOLED_SUPPORT_SPACE}.fp-manifest"
+    manifest.write_text("".join(f"/raw/{run}.mzML\t{figures.EXPERIMENT_NAME}\t\tDDA\n" for run in runs))
+    target_fasta = output_root / "verification" / "fasta" / f"{figures.POOLED_SUPPORT_SPACE}.faa"
+    target_fasta.parent.mkdir(parents=True, exist_ok=True)
+    target_fasta.write_text(">a|alphanovo_1|alphanovo_1\nPEPTIDEK\n")
+    search_database = target_fasta.with_name(f"decoys-{figures.POOLED_SUPPORT_SPACE}.fas")
+    search_database.write_text(">a|alphanovo_1|alphanovo_1\nPEPTIDEK\n")
+    workflow = search_root / f"{figures.POOLED_SUPPORT_SPACE}.workflow"
+    workflow.write_text(f"database.db-path={search_database}\n")
+    return {
+        "target_fasta": target_fasta,
+        "manifest": manifest,
+        "workflow": workflow,
+        "psm": psm,
+        "filter_log": filter_log,
+        "search_database": search_database,
+    }
 
 
 def _bind_searches(
@@ -253,13 +286,13 @@ def test_pooled_assignment_table_round_trips_through_its_reader(tmp_path: Path) 
     assert figures._read_search_assignments(path) == _ASSIGNMENTS
 
 
-def test_run_level_support_retains_all_same_peptide_rows_in_that_run(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    run_a = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "RUN_A", ["PEPTIDEAK"], ["CATAGPEPK"])
-    run_b = _write_perrun_psm(tmp_path / "run_b" / "psm.tsv", "RUN_B", ["SHAREDPEPK"], [])
-    _bind_searches(monkeypatch, {figures.SUPPORT_SEARCH_ARM: {"RUN_A": run_a, "RUN_B": run_b}})
+def test_pooled_support_retains_peptide_rows_across_runs(tmp_path: Path) -> None:
+    _write_pooled_search(
+        tmp_path,
+        ["RUN_A", "RUN_B"],
+        appended=["PEPTIDEAK", "SHAREDPEPK"],
+        basis=["CONTAMPEPK"],
+    )
     predictions = pd.DataFrame(
         {
             "sample": ["RUN_A", "RUN_A", "RUN_A", "RUN_B", "RUN_B", "RUN_B"],
@@ -267,23 +300,17 @@ def test_run_level_support_retains_all_same_peptide_rows_in_that_run(
         }
     )
 
-    kept = figures._restrict_to_run_level_supported(predictions, tmp_path, _ANALYSIS_IDENTITY)
+    kept = figures._restrict_to_pooled_search_supported(predictions, tmp_path)
 
-    # A predicted peptide credited to a catalogue entry is supported all the same; support does
-    # not cross runs.
-    assert list(kept.index) == [0, 1, 2, 3]
+    assert list(kept.index) == [0, 1, 3, 4]
 
 
-def test_run_level_support_requires_every_analysed_run(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    run_a = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "RUN_A", ["PEPTIDEAK"], [])
-    _bind_searches(monkeypatch, {figures.SUPPORT_SEARCH_ARM: {"RUN_A": run_a}})
+def test_pooled_support_requires_complete_analysed_cohort(tmp_path: Path) -> None:
+    _write_pooled_search(tmp_path, ["RUN_A"], appended=["PEPTIDEAK"], basis=[])
     predictions = pd.DataFrame({"sample": ["RUN_A", "RUN_B"], "norm": ["PEPTIDEAK", "OTHERPEPK"]})
 
     with pytest.raises(ValueError, match="RUN_B"):
-        figures._restrict_to_run_level_supported(predictions, tmp_path, _ANALYSIS_IDENTITY)
+        figures._restrict_to_pooled_search_supported(predictions, tmp_path)
 
 
 def test_lineage_loader_canonicalizes_versioned_genome_ids(tmp_path: Path) -> None:
@@ -464,14 +491,14 @@ def test_source_similarity_rows_compare_samples_only_within_arms() -> None:
 
     assert len(similarity) == 3
     assert set(similarity["group"]) == {"Technical replicates"}
-    assert set(similarity["metric"]) == {"Run-level supported peptides"}
+    assert set(similarity["metric"]) == {"Pooled-search-supported peptides"}
     assert set(zip(similarity["sample_a"], similarity["sample_b"], strict=True)) == {
         ("TechnicalReplicates_1", "TechnicalReplicates_2"),
         ("TechnicalReplicates_1", "TechnicalReplicates_3"),
         ("TechnicalReplicates_2", "TechnicalReplicates_3"),
     }
     all_peptides = similarity[
-        (similarity["metric"] == "Run-level supported peptides")
+        (similarity["metric"] == "Pooled-search-supported peptides")
         & (similarity["sample_a"] == "TechnicalReplicates_1")
         & (similarity["sample_b"] == "TechnicalReplicates_2")
     ]["jaccard"].item()
@@ -535,7 +562,7 @@ def _synthetic_overview_frames() -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFra
     """Frames shaped like the real inputs, with the longest GTDB names the tree has to fit."""
     similarity = pd.DataFrame(
         [
-            {"group": group, "metric": "Run-level supported peptides", "jaccard": value}
+            {"group": group, "metric": "Pooled-search-supported peptides", "jaccard": value}
             for value in (0.5, 0.4)
             for _, group in figures.SIMILARITY_GROUPS
         ]
@@ -590,7 +617,7 @@ def _label_ink(fig: mpl.figure.Figure) -> list[tuple[str, int, int, np.ndarray]]
     renderer = fig.canvas.get_renderer()
     width, height = int(renderer.width), int(renderer.height)
     parked = set()
-    for ax in fig.axes:
+    for ax in fig.findobj(mpl.axes.Axes):
         for axis in (ax.xaxis, ax.yaxis):
             low, high = sorted(axis.get_view_interval())
             for tick in [*axis.get_major_ticks(), *axis.get_minor_ticks()]:
@@ -663,7 +690,7 @@ def test_taxonomy_overview_keeps_every_authored_label_on_the_canvas() -> None:
     plt.close(fig)
 
 
-def test_composite_has_no_scripted_letters_or_embedded_legends() -> None:
+def test_composite_stamps_panel_letters_in_reading_order_without_embedded_legends() -> None:
     similarity, specificity, micro = _synthetic_overview_frames()
     fig = figures._taxonomy_overview_figure(
         _SCHEMATIC_RUNS,
@@ -674,8 +701,11 @@ def test_composite_has_no_scripted_letters_or_embedded_legends() -> None:
         _FUNNEL,
     )
 
-    panel_letters = {"a", "b", "c", "d", "e", "f"}
-    assert panel_letters.isdisjoint(text.get_text() for text in fig.texts)
+    letters = [text for text in fig.texts if (text.get_gid() or "").startswith("panel-letter:")]
+    assert [text.get_text() for text in letters] == list("abcdef")
+    assert [text.get_gid() for text in letters] == [f"panel-letter:{letter}" for letter in "abcdef"]
+    assert all(text.get_fontsize() == plot_settings.panel_label["size"] for text in letters)
+    assert all(text.get_fontweight() == plot_settings.panel_label["weight"] for text in letters)
     assert fig.legends == []
     plt.close(fig)
 
@@ -710,23 +740,33 @@ def test_assignment_panel_gives_each_measure_its_own_axis() -> None:
     plt.close(fig)
 
 
-def test_standalone_figure5_legend_contains_assignment_phyla_and_interpretation(tmp_path: Path) -> None:
-    _, _, micro = _synthetic_overview_frames()
-    root = figures._build_taxonomy_tree(micro)
-    legend = figures._figure5_legend_figure(root)
-    labels = {text.get_text() for item in legend.legends for text in item.get_texts()}
-    note = " ".join(" ".join(text.get_text().split()) for text in legend.texts)
-    assert set(figures.ASSIGNMENT_LEGEND_LABELS).issubset(labels)
-    assert "pooled remainder" in labels
-    assert figures.FIGURE5_LEGEND_NOTE in note
-    assert legend.get_size_inches()[1] * 25.4 == pytest.approx(figures.FIGURE5_LEGEND_HEIGHT_MM)
-    assert figures.OVERVIEW_TITLES["tree"] == "GTDB taxonomic containment (not phylogeny)"
-    plt.close(legend)
+def test_assignment_key_sits_under_panel_b_title_inside_the_row_b_band() -> None:
+    """Panel b's fill key is drawn in the band above the row-b axes, not on a separate page."""
+    similarity, specificity, micro = _synthetic_overview_frames()
+    fig = figures._taxonomy_overview_figure(_SCHEMATIC_RUNS, _ASSIGNMENTS, similarity, specificity, micro, _FUNNEL)
+    provenance = figures._provenance_summary(_FUNNEL)
+    slots = figures._overview_slots(specificity, provenance)
+    boxes = figures._overview_column_boxes(slots, specificity, provenance)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    labels = [text for text in fig.texts if (text.get_gid() or "").startswith("assignment-key-label:")]
+    swatches = [patch for patch in fig.patches if (patch.get_gid() or "").startswith("assignment-key-swatch:")]
 
-    figures._figure5_legend(root, tmp_path / "fig5_legend")
-
-    for suffix in (".pdf", ".svg", ".png"):
-        assert (tmp_path / f"fig5_legend{suffix}").is_file()
+    assert [text.get_text() for text in labels] == list(figures.ASSIGNMENT_KEY_LABELS)
+    assert [patch.get_facecolor() for patch in swatches] == [
+        mpl.colors.to_rgba(figures.ASSIGNMENT_BASIS_FILL),
+        mpl.colors.to_rgba(figures.ASSIGNMENT_ALPHANOVO_FILL),
+    ]
+    axes_top = boxes["assignment"][1] + boxes["assignment"][3]
+    row_top = sum(slots["similarity"]) - figures.OVERVIEW_TITLE_MM / figures.OVERVIEW_HEIGHT_MM
+    inverse = fig.transFigure.inverted()
+    for artist in [*labels, *swatches]:
+        box = artist.get_window_extent(renderer).transformed(inverse)
+        assert box.y0 >= axes_top
+        assert box.y1 <= row_top
+    assert figures.OVERVIEW_TITLES["tree"] == "GTDB taxonomic containment"
+    assert not any(name.startswith("fig5_legend") for name in figures.FIGURE_OUTPUT_NAMES)
+    plt.close(fig)
 
 
 def test_taxonomy_validates_root_provenance_before_reading_figure_inputs(
@@ -763,6 +803,7 @@ def _figure_provenance_fixture(
     lineage = tmp_path / "reference" / "genomes-all_metadata.tsv"
     lineage.parent.mkdir()
     lineage.write_text("genome\tlineage\n")
+    pooled_artifacts = _write_pooled_search(tmp_path, ["run_a"], appended=["PEPTIDEK"], basis=[])
     for name in figures.FIGURE_OUTPUT_NAMES:
         (summary / name).write_text(f"{name}\n")
 
@@ -812,8 +853,16 @@ def _figure_provenance_fixture(
         identity_calls.append(_root)
         return _ANALYSIS_IDENTITY
 
+    pooled_identity_calls = []
+    pooled_identity = figures._pooled_prediction_search_inputs
+
+    def pooled_inputs(output_root: Path, analysed: set[str]) -> dict[str, dict]:
+        pooled_identity_calls.append((output_root, analysed))
+        return pooled_identity(output_root, analysed)
+
     monkeypatch.setattr(figures, "validated_run_searches", reader)
     monkeypatch.setattr(figures, "validated_analysis_identity", analysis_identity)
+    monkeypatch.setattr(figures, "_pooled_prediction_search_inputs", pooled_inputs)
     return SimpleNamespace(
         summary=summary,
         root_output=root_output,
@@ -824,8 +873,10 @@ def _figure_provenance_fixture(
         completions=completions,
         artifacts=artifacts,
         complete_files=complete_files,
+        pooled_artifacts=pooled_artifacts,
         search_identities=search_identities,
         identity_calls=identity_calls,
+        pooled_identity_calls=pooled_identity_calls,
     )
 
 
@@ -843,10 +894,12 @@ def test_figure_provenance_binds_outputs_and_prunes_unbound_summary_files(
         _ANALYSIS_IDENTITY,
         prune_unprovenanced=False,
     )
-    assert len(fixture.search_identities) == len(figures.FIGURE_SEARCH_ARMS)
+    assert len(fixture.search_identities) == 3
+    assert len(fixture.pooled_identity_calls) == 1
     assert all(identity is _ANALYSIS_IDENTITY for identity in fixture.search_identities)
     assert fixture.identity_calls == []
     manifest = figures.validate_figures_provenance(tmp_path, analysis_identity=_ANALYSIS_IDENTITY)
+    assert len(fixture.pooled_identity_calls) == 2
     orphan = summary / "orphan.png"
     orphan.write_text("stale\n")
     removed = figures._prune_unprovenanced_summary(tmp_path, root_provenance, manifest)
@@ -857,7 +910,11 @@ def test_figure_provenance_binds_outputs_and_prunes_unbound_summary_files(
     assert (summary / figures.FIGURES_PROVENANCE_NAME).is_file()
     assert set(manifest["outputs"]) == set(figures.FIGURE_OUTPUT_NAMES)
     assert manifest["dda_searches"] == {arm: {"run_a": fixture.completions[arm]} for arm in figures.FIGURE_SEARCH_ARMS}
+    assert manifest["pooled_prediction_search"] == {
+        name: figures._file_identity(path) for name, path in fixture.pooled_artifacts.items()
+    }
     assert figures.validate_figures_provenance(tmp_path) == manifest
+    assert len(fixture.pooled_identity_calls) == 3
     assert fixture.identity_calls == [tmp_path]
     assert len(fixture.search_identities) == 3 * len(figures.FIGURE_SEARCH_ARMS)
     assert all(identity is _ANALYSIS_IDENTITY for identity in fixture.search_identities)
@@ -886,6 +943,29 @@ def test_figure_provenance_rejects_nested_dda_artifact_mutation(
     assert complete.read_bytes() == complete_before
 
 
+@pytest.mark.parametrize(
+    "artifact_name",
+    ["target_fasta", "manifest", "workflow", "psm", "filter_log", "search_database"],
+)
+def test_figure_provenance_rejects_pooled_search_mutation(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    artifact_name: str,
+) -> None:
+    fixture = _figure_provenance_fixture(tmp_path, monkeypatch)
+    figures._write_figures_provenance(
+        tmp_path,
+        fixture.root_provenance,
+        {"run_a"},
+        _ANALYSIS_IDENTITY,
+    )
+    artifact = fixture.pooled_artifacts[artifact_name]
+    artifact.write_text(artifact.read_text() + "mutation\n")
+
+    with pytest.raises((FileNotFoundError, ValueError)):
+        figures.validate_figures_provenance(tmp_path)
+
+
 def test_both_columns_span_the_canvas_with_no_dead_strip() -> None:
     """Every millimetre of canvas height belongs to a column, and the columns are equal.
 
@@ -908,7 +988,7 @@ def test_both_columns_span_the_canvas_with_no_dead_strip() -> None:
         assert lower[1] == pytest.approx(upper[0], abs=1e-12)
     # The tree spends both the strip and its own title band out of its height, not out of the
     # page: taking them from the page would make the disc height-bound and shrink it.
-    title = figures.OVERVIEW_TITLE_MM / figures.OVERVIEW_HEIGHT_MM
+    title = figures.OVERVIEW_TREE_TITLE_MM / figures.OVERVIEW_HEIGHT_MM
     assert tree_bottom == pytest.approx(strip, abs=1e-12)
     assert tree_bottom + tree_height + title == pytest.approx(1.0, abs=1e-12)
 
@@ -1003,22 +1083,47 @@ def test_composite_draws_no_two_labels_on_top_of_each_other() -> None:
 
 
 def test_depth_ramp_and_clade_palette_share_no_colour() -> None:
-    """One colour must not mean a taxonomic depth in panel c and a phylum in panel d.
+    """No exact colour may carry both a taxonomic depth and a phylum identity.
 
-    Both schemes used to be drawn from the same qualitative palette, so four of the tree's five
-    phylum hues were also LCA-depth wedges. Depth is ordered and takes a sequential ramp; clades
-    are unordered and take the qualitative palette. Grey is excluded on purpose: it belongs to
-    neither scheme and means "no named category" in both.
+    Both schemes now share a cool visual theme, but depth remains an ordered sequential ramp
+    and phyla remain unordered qualitative categories. Grey is excluded because it marks the
+    category with no name.
     """
     summary = pd.DataFrame({"deepest_lca_rank": [*figures.TAXONOMY_SPECIFICITY_RANKS, "unresolved"]})
     depth = set(figures._specificity_colors(summary))
-    palette = figures.BasePalettes.get("qualitative", n=max(figures.TREE_PHYLUM_COLOR_INDICES) + 1)
-    clades = {to_hex(palette[index]) for index in figures.TREE_PHYLUM_COLOR_INDICES}
+    clades = set(figures.TREE_PHYLUM_COLORS)
     neutral = {to_hex(plot_settings.na_color), figures.TREE_POOLED_FILL}
 
     assert len(depth) == len(figures.TAXONOMY_SPECIFICITY_RANKS) + 1
     assert (depth - neutral) & clades == set()
     assert clades & neutral == set()
+
+
+def test_tree_separates_genera_with_shades_of_their_phylum_color() -> None:
+    micro = pd.DataFrame(
+        {
+            "phylum": ["Bacillota_A"] * 4,
+            "genus": ["Roseburia", "Blautia_A", "Agathobacter", "Coprococcus_A"],
+            "species": [
+                "Roseburia intestinalis",
+                "Blautia_A wexlerae",
+                "Agathobacter rectalis",
+                "Coprococcus_A comes",
+            ],
+        }
+    )
+    root = figures._build_taxonomy_tree(micro)
+    colors = figures._tree_node_colors(root)
+    phylum = root.children[0]
+    genera = [node for node in phylum.children if not node.pooled]
+    base = figures._tree_phylum_colors(root)[phylum.name]
+    base_hue = mpl.colors.rgb_to_hsv(to_rgb(base))[0]
+
+    assert colors[phylum.key] == base
+    assert len({colors[genus.key] for genus in genera}) == len(genera)
+    for genus in genera:
+        assert mpl.colors.rgb_to_hsv(to_rgb(colors[genus.key]))[0] == pytest.approx(base_hue, abs=0.005)
+        assert all(colors[species.key] == colors[genus.key] for species in genus.children)
 
 
 def test_every_rim_label_carries_its_own_count() -> None:
@@ -1163,10 +1268,10 @@ def test_taxonomy_sectors_use_their_node_intervals_and_nested_rank_bands() -> No
     root = figures._build_taxonomy_tree(micro)
     geometry = figures._tree_geometry(1.0)
     figures._place_tree(root, geometry)
-    colors = figures._tree_phylum_colors(root)
+    colors = figures._tree_node_colors(root)
 
     def color_of(node: figures.TaxonNode) -> str:
-        return figures.TREE_POOLED_FILL if node.pooled or node.phylum is None else colors[node.phylum]
+        return figures.TREE_POOLED_FILL if node.pooled else colors[node.key]
 
     fig, ax = plt.subplots(subplot_kw={"projection": "polar"})
     sectors = figures._draw_taxonomy_sectors(ax, root, geometry, color_of)
@@ -1225,26 +1330,38 @@ def test_tree_geometry_scales_every_radius_together() -> None:
     assert scaled.rings["species"] == pytest.approx(figures.TREE_RING_RADII["species"] * 0.5)
 
 
-def test_source_funnel_assigns_multi_partition_rows_to_shared() -> None:
+def test_source_funnel_folds_tiers_into_ring_groups() -> None:
     pm = pd.DataFrame(
         {
-            "microbial": [True, True, False, False, False],
-            "human": [True, False, True, False, False],
-            "contaminant": [False, False, True, False, False],
-            "searchable": [True, True, True, True, False],
+            "tier": [
+                "microbial",
+                "microbial",
+                "shared",
+                "human",
+                "uhgp100",
+                "uniref100_several",
+                "gpd",
+                "diet",
+                "uniref100_eukaryota",
+                "unmatched",
+            ],
+            "microbial": [True, True, True, False, False, False, False, False, False, False],
         }
     )
 
     funnel = figures._source_funnel(pm)
 
     assert funnel == {
-        "rows": 5,
-        "mapped": 3,
-        "microbial": 1,
-        "human": 0,
+        "rows": 10,
+        "tree": 3,
+        "microbial": 5,
+        "phage": 1,
+        "human": 1,
+        "diet": 1,
+        "fungi": 0,
+        "eukaryota": 1,
         "contaminant": 0,
-        "shared": 2,
-        "unmatched": 2,
+        "unmatched": 1,
     }
     assert sum(funnel[key] for key, _ in figures.SOURCE_BREAKDOWN) == funnel["rows"]
 
@@ -1274,55 +1391,6 @@ def test_taxonomy_specificity_assigns_each_distinct_peptide_to_deepest_lca() -> 
     assert summary["n_peptides"].sum() == 9
     assert summary.loc[0, "percent"] == pytest.approx(200 / 9)
     assert summary["percent"].sum() == pytest.approx(100)
-
-
-def test_spread_descending_separates_only_the_crowded_labels() -> None:
-    assert figures._spread_descending([1.0, 0.2, -0.9], min_gap=0.5, limit=10.0) == [1.0, 0.2, -0.9]
-    assert figures._spread_descending([1.0, 0.9, 0.85], min_gap=0.5, limit=10.0) == [1.0, 0.5, 0.0]
-
-
-def test_spread_descending_leaves_a_column_that_already_fits() -> None:
-    """Clamping is minimal movement: a column inside the axes must not be nudged at all."""
-    assert figures._spread_descending([1.0, 0.95, 0.9], min_gap=0.5, limit=1.0) == [1.0, 0.5, 0.0]
-
-
-def test_spread_descending_pulls_an_overflowing_column_back_inside() -> None:
-    """Spreading only moves labels down, so a low column ran its last label off the bottom."""
-    below = figures._spread_descending([-0.5, -0.6, -0.7], min_gap=0.5, limit=1.0)
-
-    assert below == [0.0, -0.5, -1.0], "the block shifts up as one piece, keeping its gaps"
-    assert min(below) >= -1.0
-
-    above = figures._spread_descending([1.5, 1.4, 1.3], min_gap=0.5, limit=1.0)
-
-    assert above == [1.0, 0.5, 0.0], "a column starting above the limit is pulled down"
-    assert max(above) <= 1.0
-
-
-def test_spread_descending_fails_loudly_when_the_column_cannot_fit() -> None:
-    """Silently clipping a label is worse than refusing to draw the panel."""
-    with pytest.raises(AssertionError, match="more than the"):
-        figures._spread_descending([1.0, 0.9, 0.8, 0.7], min_gap=0.5, limit=0.5)
-
-
-def test_adjacent_wedge_labels_never_overlap_in_their_column() -> None:
-    """Neighbouring wedges put their natural labels on top of each other; slivers worst."""
-    summary = _wedge_frame(["species", "genus", "family", "unresolved"], [50, 47, 2, 1])
-    geometry = figures._wedge_geometry(summary)
-    columns = figures._wedge_label_columns(summary, geometry.min_gap)
-
-    assert sum(len(entries) for entries in columns.values()) == len(summary)
-    for entries in columns.values():
-        ys = sorted((entry["label_y"] for entry in entries), reverse=True)
-        gaps = [a - b for a, b in itertools.pairwise(ys)]
-        assert all(gap >= geometry.min_gap - 1e-9 for gap in gaps)
-    # The gap is a measured clearance, not a constant: it has to outrun the label it separates.
-    _, block_mm = figures._text_extent_mm(
-        figures._wedge_label(next(summary.itertuples(index=False))),
-        figures.BODY_PT,
-        figures.WEDGE_LABEL_LINESPACING,
-    )
-    assert geometry.min_gap * geometry.ring_mm > block_mm
 
 
 def test_species_dot_area_grows_with_count_and_fits_its_cell() -> None:
@@ -1534,15 +1602,11 @@ def test_matplotlib_publication_export_writes_the_preview_in_the_manuscript_font
 
 
 def test_row_c_panels_align_and_share_no_colour() -> None:
-    """Row c's two panels sit on one line and may not share a hue.
+    """Row c's panels align while their cool encodings retain distinct exact colours.
 
-    Panel d is a ladder, not a second donut, so there is no ring left to match -- but the two
-    still have to read as one row, which means one centre line.
-
-    Colour: the figure carries three schemes. The clades are qualitative hues, taxonomic depth
-    is a sequential purple ramp, and provenance is a discrete pair of free hues at two tints.
-    A fill shared between any two says the categories are the same when they answer different
-    questions.
+    Panel d is a directly annotated source partition and panel e is an ordered resolution
+    funnel. Their fills share the warm/cool theme but answer different questions, so an exact
+    colour still cannot be reused across provenance, depth, or clade identity.
     """
     _, specificity, _ = _synthetic_overview_frames()
     provenance = figures._provenance_summary(_FUNNEL)
@@ -1551,116 +1615,177 @@ def test_row_c_panels_align_and_share_no_colour() -> None:
 
     assert row_c["provenance"][0] + row_c["provenance"][1] < row_c["specificity"][0]
 
-    ladder = figures._overview_column_boxes(slots, specificity, provenance)["specificity"]
+    funnel_box = figures._overview_column_boxes(slots, specificity, provenance)["specificity"]
     centre = figures._ring_centre(slots)
-    assert ladder[1] + ladder[3] / 2 == pytest.approx(centre, abs=1e-12)
+    assert funnel_box[1] + funnel_box[3] / 2 == pytest.approx(centre, abs=1e-12)
 
     provenance_fills = set(figures.SOURCE_RING_COLORS.values())
     depth = set(figures._specificity_colors(specificity))
-    palette = figures.BasePalettes.get("qualitative", n=max(figures.TREE_PHYLUM_COLOR_INDICES) + 1)
-    clades = {to_hex(palette[index]) for index in figures.TREE_PHYLUM_COLOR_INDICES}
+    clades = set(figures.TREE_PHYLUM_COLORS)
     assert provenance_fills & depth == set()
     assert provenance_fills & clades == set()
     assert depth & clades == set()
 
 
-def test_wedge_labels_form_straight_columns_with_a_leader_under_each() -> None:
-    """A side's labels align at one x, and a leader joins each to the ring.
-
-    Spreading moves a label off its wedge's height, so adjacency alone would mislabel the
-    ring: the leader is the pointer. It must never show through the glyphs it points at,
-    so every label paints an opaque halo and every leader draws beneath it.
-    """
+def test_provenance_rotation_centres_the_minor_slices_on_nine_oclock() -> None:
     provenance = figures._provenance_summary(_FUNNEL)
-    fig = plt.figure(figsize=figures.publication_figure_size(figures.DOUBLE_COLUMN_MM, 40.0))
-    ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    figures._draw_wedge_donut(
-        ax,
-        provenance,
-        [figures.SOURCE_RING_COLORS[key] for key in provenance["deepest_lca_rank"]],
-        figures.OVERVIEW_PROVENANCE_MM,
-        figures.SOURCE_START_ANGLE,
+    counts = provenance["n_peptides"].to_numpy(dtype=float)
+    start = figures._provenance_start_angle(provenance)
+    minor_sweep = 360.0 * counts[1:].sum() / counts.sum()
+    minor_start = start - 360.0 * counts[0] / counts.sum()
+
+    assert (minor_start - 0.5 * minor_sweep) % 360.0 == pytest.approx(180.0)
+    minors, major, centre_x = figures._provenance_layout(provenance, plot_settings.font_sizes["small"])
+    assert [entry["row"].deepest_lca_rank for entry in minors] == provenance["deepest_lca_rank"].tolist()[1:][::-1]
+    assert all(entry["x"] < 0.0 for entry in minors)
+    assert major["label_x"] == centre_x
+    assert major["label_y"] < -0.5 * figures.OVERVIEW_PROVENANCE_DONUT_MM
+
+
+def test_provenance_panel_uses_direct_annotations_and_tree_keeps_both_keys() -> None:  # noqa: PLR0915
+    similarity, specificity, micro = _synthetic_overview_frames()
+    fig = figures._taxonomy_overview_figure(
+        _SCHEMATIC_RUNS,
+        _ASSIGNMENTS,
+        similarity,
+        specificity,
+        micro,
+        _FUNNEL,
     )
-
-    labels = [text for text in ax.texts if text.get_text().strip()]
-    assert labels, "the donut labels every wedge"
-    xs = {round(text.get_position()[0], 9) for text in labels}
-    assert xs == {figures.WEDGE_LABEL_COLUMN_X, -figures.WEDGE_LABEL_COLUMN_X}
-    assert len(ax.lines) == len(labels), "one leader per label"
-    for text in labels:
-        patch = text.get_bbox_patch()
-        assert patch is not None, f"{text.get_text()!r} has no halo"
-        assert to_hex(patch.get_facecolor()) == to_hex("white")
-        assert text.get_zorder() > max(line.get_zorder() for line in ax.lines)
-    plt.close(fig)
-
-
-def test_no_wedge_label_or_leader_enters_the_ring() -> None:
-    """Nothing a donut says may be drawn on top of the donut.
-
-    Two ways it happens, and neither is visible from the anchor points. A label is a BOX with
-    an opaque halo, so at the poles its inner corner swings back towards the rim. And a leader
-    is a chord: between two points just outside the rim it dips inside once the angle it spans
-    is wide enough, which is exactly what a label spread far from its wedge produces. Measured
-    in ring radii, where the ring's outer edge is 1.
-    """
     provenance = figures._provenance_summary(_FUNNEL)
-    fig = plt.figure(figsize=figures.publication_figure_size(figures.DOUBLE_COLUMN_MM, 60.0))
-    ax = fig.add_axes((0.0, 0.0, 1.0, 1.0))
-    figures._draw_wedge_donut(
-        ax,
-        provenance,
-        [figures.SOURCE_RING_COLORS[key] for key in provenance["deepest_lca_rank"]],
-        figures.OVERVIEW_PROVENANCE_MM,
-        figures.SOURCE_START_ANGLE,
+    root = figures._build_taxonomy_tree(micro)
+    panels = [ax for ax in fig.axes if ax.get_gid() == "provenance-panel"]
+    phylum_keys = [ax for ax in fig.axes if ax.get_gid() == "tree-phylum-key"]
+    bar_keys = [ax for ax in fig.axes if ax.get_gid() == "tree-bar-key"]
+
+    assert len(panels) == 1
+    panel = panels[0]
+    assert len(panel.lines) == len(provenance)
+    assert {line.get_gid() for line in panel.lines} == {
+        f"provenance-leader:{key}" for key in provenance["deepest_lca_rank"]
+    }
+    labels = {
+        text.get_gid().removeprefix("provenance-label:"): text.get_text()
+        for text in panel.texts
+        if (text.get_gid() or "").startswith("provenance-label:")
+    }
+    assert labels == dict(zip(provenance["deepest_lca_rank"], figures._provenance_labels(provenance), strict=True))
+    assert labels["microbial"].count("\n") == 1
+    assert all("\n" not in label for key, label in labels.items() if key != "microbial")
+    ordered_labels = sorted(
+        (text for text in panel.texts if (text.get_gid() or "").startswith("provenance-label:")),
+        key=lambda text: -text.get_position()[1],
     )
+    by_count = sorted((key for key, _ in figures.SOURCE_BREAKDOWN), key=lambda key: -_FUNNEL[key])
+    assert [text.get_gid().removeprefix("provenance-label:") for text in ordered_labels] == [*by_count[1:], by_count[0]]
+    assert ordered_labels[0].get_gid() == "provenance-label:unmatched"
+    assert ordered_labels[-1].get_gid() == "provenance-label:microbial"
+    assert all(isinstance(patch, mpl.patches.Wedge) for patch in panel.patches)
+    minor_leaders = [line for line in panel.lines if line.get_gid() != "provenance-leader:microbial"]
+    _, _, centre_x = figures._provenance_layout(provenance, figures.plot_settings.font_sizes["small"])
+    donut_left = centre_x - 0.5 * figures.OVERVIEW_PROVENANCE_DONUT_MM
+    assert all(line.get_xdata()[-1] < donut_left for line in minor_leaders)
+    major_leader = next(line for line in panel.lines if line.get_gid() == "provenance-leader:microbial")
+    assert major_leader.get_xdata()[0] == major_leader.get_xdata()[-1]
+    starts = [line.get_ydata()[0] for line in panel.lines]
+    ends = [line.get_ydata()[-1] for line in panel.lines]
+    assert np.argsort(starts).tolist() == np.argsort(ends).tolist()
+
+    row_c = figures._row_c_boxes(specificity, provenance)["provenance"]
+    panel_box = panel.get_position()
+    assert panel_box.width == pytest.approx(row_c[1])
+    panel_height_mm = panel_box.height * figures.OVERVIEW_HEIGHT_MM
+    specificity_box = figures._overview_column_boxes(
+        figures._overview_slots(specificity, provenance), specificity, provenance
+    )["specificity"]
+    assert panel_height_mm <= figures._ring_band_mm(specificity, provenance) + 1e-9
+    assert specificity_box[3] * figures.OVERVIEW_HEIGHT_MM <= figures._ring_band_mm(specificity, provenance) + 1e-9
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
-    inverse = ax.transData.inverted()
+    panel_pixels = panel.get_window_extent(renderer)
+    for text in (text for text in panel.texts if text.get_gid()):
+        text_box = text.get_window_extent(renderer)
+        assert text_box.x0 >= panel_pixels.x0
+        assert text_box.x1 <= panel_pixels.x1
+        assert text_box.y0 >= panel_pixels.y0
+        assert text_box.y1 <= panel_pixels.y1
 
-    for text in ax.texts:
-        box = text.get_window_extent(renderer)
-        corners = ((box.x0, box.y0), (box.x1, box.y0), (box.x0, box.y1), (box.x1, box.y1))
-        nearest = min(float(np.hypot(*inverse.transform(corner))) for corner in corners)
-        assert nearest >= 1.0, f"{text.get_text()!r} reaches {nearest:.3f} of the radius"
-    for line in ax.lines:
-        nearest = min(float(np.hypot(x, y)) for x, y in line.get_xydata())
-        assert nearest >= 1.0, f"a leader reaches {nearest:.3f} of the radius"
+    assert len(bar_keys) == 1
+    assert figures.TREE_KEY_TITLE in {text.get_text() for text in bar_keys[0].texts}
+    assert len(phylum_keys) == 1
+    expected_phyla = [handle.get_label() for handle in figures._tree_phylum_handles(root)]
+    phylum_labels = [
+        text.get_text() for text in phylum_keys[0].texts if (text.get_gid() or "").startswith("tree-phylum-key-label:")
+    ]
+    assert phylum_labels == expected_phyla
+    assert [to_hex(patch.get_facecolor()) for patch in phylum_keys[0].patches] == [
+        to_hex(handle.get_facecolor()) for handle in figures._tree_phylum_handles(root)
+    ]
+    phylum_box = phylum_keys[0].get_position()
+    assert tuple(phylum_box.bounds) == pytest.approx(figures.OVERVIEW_PHYLUM_KEY_BOX)
+    assert phylum_box.y1 <= figures.OVERVIEW_STRIP_FRACTION
+    assert not fig.legends
     plt.close(fig)
 
 
-def test_resolution_ladder_nests_and_is_drawn_that_way() -> None:
-    """The ladder's whole claim is containment, so the series has to be monotone.
-
-    A peptide pinned to a species is also pinned to its genus and its domain, which is what the
-    donut this replaced could not say. Cumulative counts make that structural: each rank holds
-    every peptide the deeper ranks hold, so the bars can only shrink going down, and the step
-    between two of them is exactly the count that stops in between.
-    """
+def test_resolution_funnel_nests_and_is_drawn_that_way() -> None:
+    """Each funnel tier is the cumulative subset resolved to that rank or deeper."""
     _, specificity, _ = _synthetic_overview_frames()
+    specificity = specificity.copy()
+    specificity["n_peptides"] *= 1_000
+    funnel = figures._resolution_funnel(specificity)
 
-    ladder = figures._resolution_ladder(specificity)
-
-    assert list(ladder["deepest_lca_rank"]) == list(reversed(figures.TAXONOMY_SPECIFICITY_RANKS))
-    resolved = list(ladder["resolved"])
+    assert list(funnel["deepest_lca_rank"]) == list(reversed(figures.TAXONOMY_SPECIFICITY_RANKS))
+    resolved = list(funnel["resolved"])
     assert resolved == sorted(resolved, reverse=True), "a deeper rank cannot hold more peptides"
-    assert list(ladder["share"]) == sorted(ladder["share"], reverse=True)
-    # Each step down is the count whose deepest rank is the shallower of the pair.
-    for shallow, deep in itertools.pairwise(ladder.itertuples(index=False)):
+    assert list(funnel["share"]) == sorted(funnel["share"], reverse=True)
+    for shallow, deep in itertools.pairwise(funnel.itertuples(index=False)):
         assert shallow.resolved - deep.resolved == shallow.stops
-    # The domain bar stops short of the total by exactly the unresolved peptides.
     total = int(specificity["n_peptides"].sum())
     unresolved = int(specificity.loc[specificity["deepest_lca_rank"] == "unresolved", "n_peptides"].iloc[0])
-    assert total - int(ladder["resolved"].iloc[0]) == unresolved
+    assert total - int(funnel["resolved"].iloc[0]) == unresolved
+
+    fig, ax = plt.subplots()
+    figures._draw_resolution_funnel(ax, specificity, plot_settings.font_sizes["small"])
+    bars = [patch for patch in ax.patches if isinstance(patch, mpl.patches.Rectangle)]
+    connectors = [patch for patch in ax.patches if isinstance(patch, mpl.patches.Polygon)]
+    assert len(bars) == len(funnel)
+    assert len(connectors) == len(funnel) - 1
+    widths = [bar.get_width() for bar in bars]
+    label_x, centre_x, max_width, value_x = figures._funnel_columns(funnel, plot_settings.font_sizes["small"])
+    assert widths == pytest.approx(max_width * funnel["share"].to_numpy() / 100.0)
+    assert centre_x + 0.5 * max_width < value_x
+    assert label_x < centre_x - 0.5 * max_width
+    assert all(bar.get_height() == pytest.approx(figures.FUNNEL_BAR_H) for bar in bars)
+    for connector, top_width, bottom_width in zip(connectors, widths[:-1], widths[1:], strict=True):
+        vertices = connector.get_xy()
+        assert vertices[1, 0] - vertices[0, 0] == pytest.approx(top_width)
+        assert vertices[2, 0] - vertices[3, 0] == pytest.approx(bottom_width)
+    rank_labels = ax.texts[:-1:2]
+    value_labels = ax.texts[1:-1:2]
+    assert [text.get_text() for text in value_labels] == [
+        f"{entry.share:.0f}% ({entry.resolved:,})" for entry in funnel.itertuples(index=False)
+    ]
+    assert all(text.get_ha() == "left" for text in [*rank_labels, ax.texts[-1]])
+    assert all(text.get_ha() == "right" for text in value_labels)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    axes_box = ax.get_window_extent(renderer)
+    for bar, text in zip(bars, value_labels, strict=True):
+        bar_right = ax.transData.transform((bar.get_x() + bar.get_width(), 0.0))[0]
+        text_box = text.get_window_extent(renderer)
+        assert text_box.x0 >= bar_right
+        assert text_box.x1 <= axes_box.x1
+    plt.close(fig)
 
 
 def test_schematic_height_is_set_not_left_over() -> None:
     """The schematic is a diagram: its type does not grow with the space it is given.
 
-    It used to be the column's sink, so every millimetre the violin and the donut did not
-    want ended up in a four-row figure that could not use it -- 53.7 mm, the tallest panel
-    on the page. Row c absorbs now, because a ladder's rows do spread. Feeding row c two
-    different frames must therefore leave the schematic's slot untouched.
+    It used to be the column's sink, so every millimetre the violin and donut did not need
+    became dead height. Row c absorbs the remainder because the funnel tiers use their
+    allotted height. Feeding row c two different frames must still leave the schematic slot
+    unchanged.
     """
     _, specificity, _ = _synthetic_overview_frames()
     provenance = figures._provenance_summary(_FUNNEL)
@@ -1720,9 +1845,8 @@ def test_ring_colours_are_perceptually_separated() -> None:
         pair = f"{list(ring)[i]} vs {list(ring)[j]}"
         assert distance >= 30.0, f"{pair} differ by only {distance:.1f} CIELAB units"
 
-    qualitative = [to_hex(colour) for colour in figures.BasePalettes.get("qualitative", n=9)]
     ramp = figures.BaseColormaps.get(figures.TAXONOMY_SPECIFICITY_CMAP)
-    elsewhere = [qualitative[index] for index in figures.TREE_PHYLUM_COLOR_INDICES]
+    elsewhere = list(figures.TREE_PHYLUM_COLORS)
     elsewhere += [to_hex(ramp(v)) for v in np.linspace(*figures.TAXONOMY_SPECIFICITY_CLIP, len(figures.TREE_RANKS))]
     elsewhere += [figures.TREE_POOLED_FILL, figures.TREE_INK, "#ffffff"]
     other = _cielab(elsewhere)

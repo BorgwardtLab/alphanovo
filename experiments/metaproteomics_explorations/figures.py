@@ -8,7 +8,6 @@ as unresolved because their peptide-only matches carry no genome evidence.
 Produces:
   summary/fig5.pdf / .svg / .png     the composite: design, descriptive reproducibility,
                                      source attribution, LCA depth and taxonomic containment
-  summary/fig5_legend.*              standalone assignment and phylum legend
   summary/fig5_preview.png           the same drawing at screen resolution
   summary/species_by_sample_nbt.*    supplement: distinct peptides per species per run
   summary/species_by_sample_dots_nbt.*  the same matrix drawn as dots
@@ -24,7 +23,7 @@ import math
 import textwrap
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from itertools import combinations
+from itertools import combinations, pairwise
 from pathlib import Path
 
 import matplotlib as mpl
@@ -51,6 +50,14 @@ from alphanovo.utils.figures.colors import BaseColors, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import label_axes
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations.attribution import (
+    GROUPS,
+    TIER_GROUP,
+    attribute_rows,
+    load_reference_hits,
+    tier_controls,
+    tier_table,
+)
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
     _file_identity,
@@ -58,11 +65,11 @@ from experiments.metaproteomics_explorations.cli import (
     _sha256,
     _validate_file_identity,
     _write_json_atomic,
-    source_attribution,
     validate_frozen_root_provenance,
 )
 from experiments.metaproteomics_explorations.dda_verification import (
     DECOY_PREFIX,
+    EXPERIMENT_NAME,
     PREDICTION_TAG,
     PSM_COLUMNS,
     validated_analysis_identity,
@@ -92,26 +99,22 @@ RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
 PREDS_SEARCH_ARM = "preds"
 UHGP90_SEARCH_ARM = "uhgp90"
 UHGP90_STANDARD_SEARCH_ARM = "uhgp90_standard"
-# The search whose accepted peptides define run-level support for the prediction rows of panels
-# c-f, so that every panel of the figure describes one search.
-SUPPORT_SEARCH_ARM = UHGP90_SEARCH_ARM
+# Figure 5's taxonomic peptide population comes from one pooled search: every analysed mzML is
+# searched against one FASTA of the UHGP-90 + human + cRAP catalogue with every analysed run's
+# retained predictions appended, the same basis panel b's per-run arms extend.
+POOLED_SUPPORT_SPACE = UHGP90_SEARCH_ARM
+POOLED_SUPPORT_SEARCH_RELATIVE = Path("verification") / "search" / POOLED_SUPPORT_SPACE
 SPECTRUM_IDENTIFIER_COLUMNS = ("Spectrum", "Spectrum ID", "Scan", "Scan Number")
 TREE_RANKS = ["phylum", "genus", "species"]
 TAXONOMY_SPECIFICITY_RANKS = ["species", "genus", "family", "order", "class", "phylum", "domain"]
 TAXONOMY_SPECIFICITY_LABELS = {rank: f"{rank.capitalize()}-level LCA" for rank in TAXONOMY_SPECIFICITY_RANKS}
 TAXONOMY_SPECIFICITY_LABELS["unresolved"] = "Unresolved"
-# The figure carries two colour schemes and they are deliberately different KINDS. Taxonomic
-# depth is an ordered ladder, so it takes a sequential ramp; clades are named, unordered
-# categories, so they take a qualitative palette (TREE_PHYLUM_COLOR_INDICES). Their hue
-# families are held disjoint -- the ramp runs purple through magenta to pale pink, every clade
-# is navy, green, gold, blue or teal -- because a reader who has learnt that dark blue means
-# Firmicutes A must not meet the same dark blue meaning "resolved to species" one panel away.
-# Grey belongs to neither scheme and means the same thing in both: the category with no name
-# (an unresolved lineage here, a pooled tail in the containment hierarchy).
-#
-# RdPu is reversed so the deepest rank is darkest, and clipped off both ends: its palest tint
-# is indistinguishable from the white wedge edges and its darkest is near-black at print size.
-TAXONOMY_SPECIFICITY_CMAP = "RdPu_r"
+# One warm/cool theme runs through the composite. Workflow and taxonomy use muted cool
+# colours; warm orange is reserved for material that remains unmatched or unresolved; grey
+# marks cRAP, pooled remainders and original-basis counts. Ordered taxonomic depth still uses
+# a sequential ramp, while named clades retain distinct qualitative hues, but all taxonomy
+# colours now stay in the same cool family.
+TAXONOMY_SPECIFICITY_CMAP = "PuBuGn_r"
 TAXONOMY_SPECIFICITY_CLIP = (0.05, 0.82)
 # Radial taxonomic containment: concentric phylum, genus and species bands extend
 # outward from a central hub. Each parent keeps its top-N children and pools the rest
@@ -129,7 +132,7 @@ TREE_BAR_BASE = 0.635
 TREE_BAR_SPAN = 0.115
 TREE_BAR_WIDTH_FRACTION = 0.68
 TREE_LABEL_RADIUS = 0.765
-TREE_SECTOR_ALPHA = {"phylum": 0.34, "genus": 0.58, "species": 0.86}
+TREE_SECTOR_ALPHA = {"phylum": 0.34, "genus": 0.72, "species": 0.86}
 # No rim label may reach past this radius, which is what the measured geometry scale solves
 # for; leaving the last 1.5% of the radius clear keeps the labels off the axes edge.
 TREE_LABEL_LIMIT = 0.985
@@ -162,13 +165,25 @@ TREE_KEY_LABEL_GAP = 0.012
 # until the string ends inside the canvas. This is the clearance kept at the right edge; a box
 # placed by eye here ran the title off the page.
 TREE_KEY_MARGIN = 0.006
-# Qualitative-palette indices chosen for separation at the outer bars and translucent
-# containment bands. The hue family is constrained by TAXONOMY_SPECIFICITY_CMAP; see
-# the note there.
-TREE_PHYLUM_COLOR_INDICES = [0, 1, 7, 3, 6]
+# Five cool qualitative hues for the displayed phyla. Exact colours are not reused by the
+# resolution or provenance encodings, even though all three share the cool theme.
+_QUALITATIVE_COLORS = BasePalettes.get("qualitative", n=9)
+TREE_PHYLUM_COLORS = (
+    to_hex(_QUALITATIVE_COLORS[0]),
+    to_hex(_QUALITATIVE_COLORS[1]),
+    to_hex(BaseColormaps.get("BuPu_r")(0.45)),
+    to_hex(_QUALITATIVE_COLORS[3]),
+    to_hex(_QUALITATIVE_COLORS[6]),
+)
+# Named genera retain their phylum hue. Tints are assigned by genus name rather than
+# abundance, so changing the cohort does not turn shade into a second count encoding. The
+# extra tint covers the lone below-threshold child that is named rather than pooled.
+TREE_GENUS_TINT_FRACTIONS = (0.0, 0.16, 0.32, 0.48, 0.64)
 TREE_POOLED_FILL = to_hex(BaseColors.get("grey", lighten=-0.55))
 TREE_POOLED_TEXT = to_hex(BaseColors.get("grey", lighten=-1.9))
 TREE_INK = to_hex(BaseColors.get("black"))
+
+
 # Composite overview: the left column stacks the design, assignment, descriptive Jaccards,
 # source attribution and LCA ladder; the taxonomic containment hierarchy takes the right
 # column. The strip beneath it carries only the bar-length key, while the source count
@@ -182,6 +197,24 @@ TREE_INK = to_hex(BaseColors.get("black"))
 # Every panel carries one line of title at body size, so each slot reserves a band for it. One
 # 5 pt line sets in a 2.4 mm ascender-to-descender box; 3.6 mm leaves the panel below it a
 # millimetre of air without opening a gap the eye reads as a break.
+@functools.cache
+def _text_extent_mm(text: str, point_size: float, linespacing: float) -> tuple[float, float]:
+    """Advance width and full stack height of ``text`` in mm, set in the manuscript font.
+
+    Measured through a renderer rather than a font table, because the layout a panel is solved
+    against has to be the layout matplotlib will draw: `TextPath` reports ink extents, which
+    run about 0.25 mm narrow at this size because they drop the side bearings, and a panel
+    solved against ink would seat its labels a quarter-millimetre off the edge it reserved.
+    """
+    with _manuscript_style():
+        fig = plt.figure(figsize=(1.0, 1.0))
+        artist = fig.text(0.0, 0.0, text, fontsize=point_size, linespacing=linespacing)
+        box = artist.get_window_extent(fig.canvas.get_renderer())
+        inches_per_mm, dpi = mm_to_inches(1.0), fig.dpi
+        plt.close(fig)
+    return box.width / dpi / inches_per_mm, box.height / dpi / inches_per_mm
+
+
 OVERVIEW_TITLE_MM = 3.6
 OVERVIEW_TREE_X = 0.405
 OVERVIEW_TREE_W = 0.585
@@ -190,38 +223,41 @@ OVERVIEW_TREE_W = 0.585
 OVERVIEW_STRIP_MM = 14.5
 # The tree's title band comes out of the canvas too, for the same reason as the strip: taking it
 # out of the tree box instead would make the disc height-bound again and shrink it by the very
-# millimetres the solved height just bought.
-OVERVIEW_HEIGHT_MM = OVERVIEW_TREE_W * DOUBLE_COLUMN_MM + OVERVIEW_STRIP_MM + OVERVIEW_TITLE_MM
+# millimetres the solved height just bought. The band also holds the one-line source funnel
+# text under the title: rim labels are fitted to the tree box, so the band above it is the
+# one place near the disc a label can never reach.
+TREE_FUNNEL_LINESPACING = 1.35
+TREE_FUNNEL_BELOW_MM = 0.8
+OVERVIEW_TREE_TITLE_MM = (
+    OVERVIEW_TITLE_MM
+    + _text_extent_mm("0", plot_settings.font_sizes["small"], TREE_FUNNEL_LINESPACING)[1]
+    + TREE_FUNNEL_BELOW_MM
+)
+OVERVIEW_HEIGHT_MM = OVERVIEW_TREE_W * DOUBLE_COLUMN_MM + OVERVIEW_STRIP_MM + OVERVIEW_TREE_TITLE_MM
 OVERVIEW_STRIP_FRACTION = OVERVIEW_STRIP_MM / OVERVIEW_HEIGHT_MM
 OVERVIEW_TREE_BOX = (
     OVERVIEW_TREE_X,
     OVERVIEW_STRIP_FRACTION,
     OVERVIEW_TREE_W,
-    1.0 - OVERVIEW_STRIP_FRACTION - OVERVIEW_TITLE_MM / OVERVIEW_HEIGHT_MM,
-)
-# The standalone Figure 5 legend carries the phylum colours and the non-phylogenetic
-# interpretation. The composite strip keeps only the outer bar-length key, clear of the
-# six o'clock rim labels.
-FIGURE5_LEGEND_HEIGHT_MM = 27.0
-FIGURE5_LEGEND_NOTE = (
-    "Species share a sector because they share the same displayed GTDB parent. "
-    "Sector order, width, and radial distance have no evolutionary meaning."
+    1.0 - OVERVIEW_STRIP_FRACTION - OVERVIEW_TREE_TITLE_MM / OVERVIEW_HEIGHT_MM,
 )
 FIGURES_PROVENANCE_NAME = "FIGURES_PROVENANCE.json"
+FIGURES_PROVENANCE_SCHEMA = "metaproteomics_figures/v2"
 FIGURE_SEARCH_ARMS = (PREDS_SEARCH_ARM, UHGP90_SEARCH_ARM, UHGP90_STANDARD_SEARCH_ARM)
 # Frames the composite is drawn from, written by ``taxonomy`` so ``redraw`` can rebuild the figure
 # without recomputing support and taxonomy.
 SUPPORTED_ROWS_NAME = "fig5_supported_rows.parquet"
 PEPTIDE_LCA_NAME = "fig5_peptide_lca.parquet"
 UHGP90_ASSIGNMENTS_STEM = "fig5_search_assignments_uhgp90"
+ATTRIBUTION_CONTROLS_NAME = "fig5_attribution_controls.csv"
+ATTRIBUTION_TIERS_NAME = "fig5_attribution_tiers.csv"
 FIGURE_OUTPUT_NAMES = (
     "fig5.pdf",
+    ATTRIBUTION_CONTROLS_NAME,
+    ATTRIBUTION_TIERS_NAME,
     "fig5.svg",
     "fig5.png",
     "fig5_preview.png",
-    "fig5_legend.pdf",
-    "fig5_legend.svg",
-    "fig5_legend.png",
     "species_by_sample_legend.pdf",
     "species_by_sample_legend.svg",
     "species_by_sample_legend.png",
@@ -244,15 +280,15 @@ FIGURE_OUTPUT_NAMES = (
     "prediction_conversion_nbt.svg",
     "prediction_conversion_nbt.png",
 )
-OVERVIEW_FUNNEL_ANCHOR = (OVERVIEW_TREE_X + 0.006, 0.966)
 OVERVIEW_KEY_BOX = (0.700, 0.974, 0.294, 0.024)
-# The three panels tile the WHOLE canvas height. The tree column spends 11.5 mm of its own on
-# the key strip, so the two columns still start and end on the same lines; the tree's share of
-# that height is just split between its disc and its keys.
+# The bottom strip holds the phylum key for the taxonomy disc and clearance for its
+# six-o'clock rim labels. Panel d keeps its own provenance annotations beside a smaller
+# donut, so neither key is detached from the plot it explains.
+OVERVIEW_PHYLUM_KEY_BOX = (0.590, 0.006, 0.404, 0.064)
+OVERVIEW_PHYLUM_KEY_COLUMNS = 3
 #
-# Only ONE of the three heights is a free choice, and the donut is not it: it is an equal-aspect
-# drawing, so once the column width is fixed its height follows from the wedge axis limits and
-# choosing it separately just buys an empty band. It is derived in `_overview_slots`.
+# Row c is a donut-with-labels beside a ladder. The donut and its five-row annotation list
+# share one panel box and one title.
 #
 # Row b's height is chosen for its panels' shape: each of the pair owns about 26 mm of axes
 # width, and the row's axes height matches it so both panels read as roughly square tiles.
@@ -273,16 +309,47 @@ OVERVIEW_TITLES = {
     "schematic": "Replicate design of the four arms",
     "assignment": "Search assignments",
     "similarity": "Replicate similarity",
-    "provenance": "Run-level supported-row sources",
+    "provenance": "Sources of identified rows",
     "specificity": "Taxonomic resolution reached",
-    "tree": "GTDB taxonomic containment (not phylogeny)",
+    "tree": "GTDB taxonomic containment",
 }
+OVERVIEW_PANEL_LETTERS = {
+    "schematic": "a",
+    "assignment": "b",
+    "similarity": "c",
+    "provenance": "d",
+    "specificity": "e",
+    "tree": "f",
+}
+OVERVIEW_PANEL_LETTER_INSET_MM = 1.0
+OVERVIEW_PANEL_TITLE_OFFSET_MM = 4.0
+
+
+# Panel b's fill key sits under its title, in the band above the row-b axes. Its height is
+# the measured two-line stack plus the gap that separates it from the axes below.
+ASSIGNMENT_KEY_LABELS = ("Catalogue entry", "Appended AlphaNovo entry")
+ASSIGNMENT_KEY_LINESPACING = 1.35
+ASSIGNMENT_KEY_SWATCH_MM = (2.4, 1.5)
+ASSIGNMENT_KEY_TEXT_GAP_MM = 0.8
+ASSIGNMENT_KEY_BELOW_MM = 1.2
+
+
+def _assignment_key_mm() -> float:
+    """Height of panel b's fill key in mm, measured from its two labels."""
+    _, height = _text_extent_mm(
+        "\n".join(ASSIGNMENT_KEY_LABELS), plot_settings.font_sizes["small"], ASSIGNMENT_KEY_LINESPACING
+    )
+    return height + ASSIGNMENT_KEY_BELOW_MM
+
+
 # Millimetres each panel draws outside its own axes, as (below, above). Every panel pays
-# its title from the band above; the two row-b axes start and end on the same lines.
+# its title from the band above; the two row-b axes start and end on the same lines, so
+# the similarity panel's band above carries panel b's key height too.
+OVERVIEW_ROW_B_TITLE_MM = OVERVIEW_TITLE_MM + _assignment_key_mm()
 OVERVIEW_LABEL_BAND_MM = {
     "schematic": (0.0, OVERVIEW_TITLE_MM),
-    "assignment": (8.5, OVERVIEW_TITLE_MM),
-    "similarity": (6.0, OVERVIEW_TITLE_MM),
+    "assignment": (8.5, OVERVIEW_ROW_B_TITLE_MM),
+    "similarity": (6.0, OVERVIEW_ROW_B_TITLE_MM),
     "specificity": (0.0, OVERVIEW_TITLE_MM),
 }
 # Renderer rounding allowed when checking a panel against its slot, in millimetres. A quarter
@@ -304,29 +371,16 @@ OVERVIEW_COLUMN_X = {
 # The left column's rows, top down. Explicit because row c's boxes are solved rather than
 # listed above, so the column's order can no longer be read off OVERVIEW_COLUMN_X.
 OVERVIEW_ROW_ORDER = ("schematic", "similarity", "specificity")
-# Row c's widths. The provenance panel is a donut and the specificity panel a ladder, so there
-# is no ring to match
-# between them any more: each takes a set width, and the pair has to fit the row's budget.
-# That budget is NOT a constant here -- see _row_c_limit, which derives it from where the
-# disc actually is. A literal was wrong twice, once per geometry change, and each time the
-# symptom was a rim label landing inside the ladder on the long-name fixture.
-#
-# The pair is sized to spend that budget: the donut takes the width its ring rewards most and
-# the ladder the rest, and the schematic's height above is what BUYS the budget, because a
-# deeper row-c top sits further from the disc's centre and the rim-label circle has curved
-# away. The donut's solved label spread must still clear the row's axes height; the slot
-# assert refuses the render when a label change spends that slack.
+# Row c may extend under the taxonomy tree only as far as the tree's rim labels allow, so
+# the provenance panel is the remainder after the ladder and the gap; its donut is sized so
+# that the widest of its direct labels still fits beside it in that remainder and the minor
+# labels still stack within its height.
 OVERVIEW_PROVENANCE_MM = 48.0
+OVERVIEW_PROVENANCE_DONUT_MM = 20.0
+OVERVIEW_PROVENANCE_LABEL_LINESPACING = 1.15
+OVERVIEW_PROVENANCE_LABEL_GAP_MM = 0.6
 OVERVIEW_DEPTH_MM = 35.0
-OVERVIEW_ROW_C_GAP_MM = 3.0
-# Row c is the one row wider than the others: it runs into the blank corner under the tree,
-# and the circle's left edge at row c's TOP is how far it may go. That bound tightens as the
-# row's top rises, which is why the schematic's height above is part of this row's geometry.
-#
-# The stop is not the circle itself but the tree's own rim labels, which reach further
-# down-left than the disc does; _row_c_limit uses the radius the widest rim label reaches, at
-# every angle, so it is conservative. Only ink can collide, and the boxes overlapping the
-# tree column's left edge is fine -- at the donut's own height the circle has curved away.
+OVERVIEW_ROW_C_GAP_MM = 2.0
 OVERVIEW_PROVENANCE_X = 0.000
 OVERVIEW_TITLE_X = 0.004
 OVERVIEW_TREE_TITLE_X = OVERVIEW_TREE_X
@@ -506,26 +560,21 @@ def _peptide_lca(
     return pd.concat([lca, unresolved], ignore_index=True).sort_values("norm").reset_index(drop=True)
 
 
-# The source ring is a partition. Rows matching more than one biological partition enter
-# ``shared`` rather than being assigned by precedence.
-SOURCE_BREAKDOWN = (
-    ("microbial", "Microbial"),
-    ("human", "Human"),
-    ("shared", "Shared"),
-    ("unmatched", "Unmatched"),
-    ("contaminant", "cRAP"),
-)
-SOURCE_START_ANGLE = 30.0
-SOURCE_RING_IDENTIFIED_INDEX = 4
-SOURCE_RING_UNIDENTIFIED_INDEX = 2
-SOURCE_RING_CONTAMINANT_GREY = 0.40
+# Panel d's slices are ``attribution.GROUPS``, each labelled directly. Microbial keeps the
+# tree's teal; the other shades are solved against the ring test, which holds every pair
+# thirty CIELAB units apart and every slice twenty from the neighbouring panels' colours.
+SOURCE_BREAKDOWN = GROUPS
 SOURCE_RING_COLORS = {
-    "microbial": to_hex(BaseColors.get(tuple(BasePalettes.get("qualitative", n=9)[SOURCE_RING_IDENTIFIED_INDEX]))),
-    "human": to_hex(BaseColors.get("red")),
-    "shared": to_hex(BaseColors.get("purple", lighten=0.1)),
-    "unmatched": to_hex(BaseColors.get(tuple(BasePalettes.get("qualitative", n=9)[SOURCE_RING_UNIDENTIFIED_INDEX]))),
-    "contaminant": to_hex(BaseColors.get("black", lighten=SOURCE_RING_CONTAMINANT_GREY)),
+    "microbial": to_hex(BaseColormaps.get("PuBuGn_r")(0.22)),
+    "phage": to_hex(BaseColormaps.get("YlGn_r")(0.35)),
+    "human": to_hex(BaseColormaps.get("BuPu_r")(0.1)),
+    "diet": to_hex(BaseColormaps.get("YlOrBr_r")(0.6)),
+    "fungi": to_hex(BaseColormaps.get("Reds_r")(0.72)),
+    "eukaryota": to_hex(BaseColormaps.get("RdPu_r")(0.47)),
+    "contaminant": to_hex(BaseColormaps.get("Greys_r")(0.23)),
+    "unmatched": to_hex(BaseColors.get("orange")),
 }
+assert set(SOURCE_RING_COLORS) == {key for key, _ in SOURCE_BREAKDOWN}
 
 
 def _fmt(n: float) -> str:
@@ -854,13 +903,42 @@ def _tree_label_scale(ax: mpl.axes.Axes, leaves: list[TaxonNode], label_pt: floa
 
 
 def _tree_phylum_colors(root: TaxonNode) -> dict[str, str]:
-    """Map each named phylum to its containment hue, in descending-count order."""
-    palette = BasePalettes.get("qualitative", n=max(TREE_PHYLUM_COLOR_INDICES) + 1)
+    """Map each named phylum to its cool containment hue, in descending-count order."""
     named = [node.name for node in root.children if not node.pooled]
-    return {
-        phylum: to_hex(palette[TREE_PHYLUM_COLOR_INDICES[index % len(TREE_PHYLUM_COLOR_INDICES)]])
-        for index, phylum in enumerate(named)
-    }
+    return {phylum: TREE_PHYLUM_COLORS[index % len(TREE_PHYLUM_COLORS)] for index, phylum in enumerate(named)}
+
+
+def _tree_tint_color(color: str, fraction: float) -> str:
+    """Mix a clade colour toward white without changing its hue family."""
+    assert fraction >= 0.0
+    assert fraction < 1.0
+    rgb = mpl.colors.to_rgb(color)
+    return to_hex(tuple(channel + (1.0 - channel) * fraction for channel in rgb))
+
+
+def _tree_node_colors(root: TaxonNode) -> dict[str, str]:
+    """Give each named genus a stable tint of its phylum hue.
+
+    Species inherit their genus tint, so the colour grouping crosses the genus-to-species
+    boundary. Pooled nodes stay grey and are intentionally absent from the returned mapping.
+    """
+    assert root.rank == "root"
+    assert len(TREE_GENUS_TINT_FRACTIONS) >= TREE_CAPS["genus"]
+    phylum_colors = _tree_phylum_colors(root)
+    colors: dict[str, str] = {}
+    for phylum in root.children:
+        if phylum.pooled:
+            continue
+        colors[phylum.key] = phylum_colors[phylum.name]
+        genera = sorted((node for node in phylum.children if not node.pooled), key=lambda node: node.name)
+        assert len(genera) <= len(TREE_GENUS_TINT_FRACTIONS)
+        for genus, fraction in zip(genera, TREE_GENUS_TINT_FRACTIONS[: len(genera)], strict=True):
+            shade = _tree_tint_color(phylum_colors[phylum.name], fraction)
+            colors[genus.key] = shade
+            colors.update({species.key: shade for species in genus.children if not species.pooled})
+    named_keys = {node.key for node in _walk_tree(root) if node.rank != "root" and not node.pooled}
+    assert colors.keys() == named_keys
+    return colors
 
 
 def _tree_scale_ticks(max_rows: int) -> list[float]:
@@ -1041,6 +1119,7 @@ def _tree_bar_key(
     """
     ticks = _tree_scale_ticks(max_rows)
     ax = fig.add_axes(_fit_key_box(fig, box, label_pt))
+    ax.set_gid("tree-bar-key")
     ax.set_xlim(0, 1)
     ax.set_ylim(0, 1)
     ax.set_xticks([])
@@ -1143,11 +1222,11 @@ def _draw_taxonomy_tree(
     """
     label_pt = plot_settings.font_sizes["small"] if label_pt is None else label_pt
     leaves = _tree_leaves(root)
-    colors = _tree_phylum_colors(root)
+    colors = _tree_node_colors(root)
     max_rows = max(leaf.n_rows for leaf in leaves)
 
     def color_of(node: TaxonNode) -> str:
-        return TREE_POOLED_FILL if node.pooled or node.phylum is None else colors[node.phylum]
+        return TREE_POOLED_FILL if node.pooled else colors[node.key]
 
     ax.set_rlim(0, 1.0)
     ax.set_axis_off()
@@ -1200,112 +1279,50 @@ def _tree_phylum_handles(root: TaxonNode) -> list[Patch]:
     return handles
 
 
-def _figure5_legend_figure(root: TaxonNode) -> mpl.figure.Figure:
-    """Build the standalone assignment, phylum and interpretation legend for Figure 5."""
-    label_pt = plot_settings.font_sizes["small"]
-    with _manuscript_style():
-        fig = plt.figure(figsize=publication_figure_size(DOUBLE_COLUMN_MM, FIGURE5_LEGEND_HEIGHT_MM))
-        assignment = [
-            Patch(facecolor=ASSIGNMENT_BASIS_FILL, edgecolor="none", label=ASSIGNMENT_LEGEND_LABELS[0]),
-            Patch(facecolor=ASSIGNMENT_ALPHANOVO_FILL, edgecolor="none", label=ASSIGNMENT_LEGEND_LABELS[1]),
-        ]
-        fig.legend(
-            handles=assignment,
-            loc="upper left",
-            bbox_to_anchor=(0.0, 1.0),
-            frameon=False,
-            fontsize=label_pt,
-            ncol=2,
-            title="AN+ assignment source",
-            title_fontsize=label_pt,
-        )
-        fig.legend(
-            handles=_tree_phylum_handles(root),
-            loc="lower left",
-            bbox_to_anchor=(0.0, 0.24),
-            frameon=False,
-            fontsize=label_pt,
-            ncol=3,
-            title="Phylum (run-level supported rows)",
-            title_fontsize=label_pt,
-        )
-        fig.text(
-            0.0,
-            0.02,
-            textwrap.fill(FIGURE5_LEGEND_NOTE, width=112),
-            ha="left",
-            va="bottom",
-            fontsize=label_pt,
-            color=TREE_INK,
-            linespacing=1.25,
-        )
-    return fig
-
-
-def _figure5_legend(root: TaxonNode, out_stem: Path) -> None:
-    """Export one standalone Figure 5 legend artifact family."""
-    fig = _figure5_legend_figure(root)
-    paths = export_matplotlib_publication_figure(fig, out_stem)
-    plt.close(fig)
-    for path in paths.values():
-        logger.info(f"Wrote {path}")
-
-
 def _source_funnel(pm: pd.DataFrame) -> dict[str, int]:
-    """Count run-level supported rows in the shared source-attribution partition."""
-    attribution = source_attribution(pm)
-    counts = {category: int(attribution.eq(category).sum()) for category, _ in SOURCE_BREAKDOWN}
-    counts["unmatched"] += int(attribution.eq("unsearchable").sum())
-    mapped = sum(counts[category] for category in ("microbial", "human", "contaminant", "shared"))
-    assert sum(counts.values()) == len(pm), "source attribution must partition every supported row"
-    return {"rows": len(pm), "mapped": mapped, **counts}
+    """Count identified rows per slice; ``tree`` is the rows the producer matched to UHGP-90, panel f's population."""
+    group = pm["tier"].map(TIER_GROUP)
+    assert group.notna().all(), "every identified row must carry an attribution tier"
+    counts = {key: int(group.eq(key).sum()) for key, _ in SOURCE_BREAKDOWN}
+    return {"rows": len(pm), "tree": int(pm["microbial"].sum()), **counts}
 
 
 def _share(count: int, total: int) -> str:
     """Format a share so a slice under 1% still reports a number rather than "0%".
 
     A tiny cRAP slice needs fractional-percent precision; rounding it to 0% would imply no
-    supported rows.
+    supported rows. Below a hundredth of a percent the exact value stops being readable as a
+    share, so it prints as a bound rather than in scientific notation.
 
     Example
     -------
     >>> from experiments.metaproteomics_explorations.figures import _share
-    >>> _share(2699353, 4255981), _share(716, 4255981)
-    ('63%', '0.017%')
+    >>> _share(2699353, 4255981), _share(716, 4255981), _share(1, 4255981)
+    ('63%', '0.017%', '<0.01%')
     """
     percent = 100.0 * count / total
-    return f"{percent:.0f}%" if percent >= 1.0 else f"{percent:.2g}%"
+    if percent >= 1.0:
+        return f"{percent:.0f}%"
+    return f"{percent:.2g}%" if percent >= 0.01 else "<0.01%"
 
 
-def _tree_source_funnel_text(  # noqa: PLR0913
-    fig: mpl.figure.Figure,
-    funnel: dict[str, int],
-    anchor: tuple[float, float],
-    label_pt: float,
-    ha: str = "right",
-    va: str = "bottom",
+def _tree_source_funnel_text(
+    fig: mpl.figure.Figure, funnel: dict[str, int], anchor: tuple[float, float], label_pt: float
 ) -> None:
-    """State the pooled prediction -> reference -> microbial counts the tree starts from.
+    """State the identified rows the tree's population is drawn from, hanging from ``anchor`` under the tree's title.
 
-    ``ha``/``va`` name the corner it hangs from. It is the narrowest of the tree's three text
-    blocks, which is why it gets a corner of the disc's bounding box while the two keys take
-    the furniture strip: solving the rim-label geometry leaves a corner clearing only a few
-    lines of body type, and the keys are wider than that.
+    The band above the tree box is the one place near the disc a rim label can never reach.
     """
-    mapped_share = 100.0 * funnel["mapped"] / funnel["rows"]
-    microbial_share = 100.0 * funnel["microbial"] / funnel["mapped"]
+    tree_share = 100.0 * funnel["tree"] / funnel["rows"]
     fig.text(
         anchor[0],
         anchor[1],
-        f"{_fmt(funnel['rows'])} supported rows\n"
-        f"{_fmt(funnel['mapped'])} mapped ({mapped_share:.0f}%)\n"
-        f"{_fmt(funnel['microbial'])} microbial-only ({microbial_share:.0f}%)",
-        ha=ha,
-        va=va,
-        multialignment=ha,
+        f"{_fmt(funnel['rows'])} identified rows · {_fmt(funnel['tree'])} microbial ({tree_share:.0f}%)",
+        ha="left",
+        va="top",
         fontsize=label_pt,
         color=TREE_POOLED_TEXT,
-        linespacing=1.35,
+        linespacing=TREE_FUNNEL_LINESPACING,
     )
 
 
@@ -1351,45 +1368,80 @@ def _drop_excluded_arms(pm: pd.DataFrame) -> pd.DataFrame:
     return pm.loc[keep].copy()
 
 
-def _restrict_to_run_level_supported(
+def _pooled_prediction_search_paths(output_root: Path, analysed: set[str]) -> dict[str, Path]:
+    """Validate the single-FASTA search and its complete pooled mzML cohort."""
+    search_root = output_root / POOLED_SUPPORT_SEARCH_RELATIVE
+    paths = {
+        "target_fasta": output_root / "verification" / "fasta" / f"{POOLED_SUPPORT_SPACE}.faa",
+        "manifest": search_root / f"{POOLED_SUPPORT_SPACE}.fp-manifest",
+        "workflow": search_root / f"{POOLED_SUPPORT_SPACE}.workflow",
+        "psm": search_root / EXPERIMENT_NAME / "psm.tsv",
+        "filter_log": search_root / EXPERIMENT_NAME / "filter.log",
+    }
+    missing = [path for path in paths.values() if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"pooled prediction search artifact missing: {missing[0]}")
+
+    records = [line.split("\t") for line in paths["manifest"].read_text(encoding="utf-8").splitlines() if line]
+    if any(len(record) != 4 or record[1] != EXPERIMENT_NAME or record[3] != "DDA" for record in records):
+        raise ValueError(f"{paths['manifest']}: expected one {EXPERIMENT_NAME!r} DDA experiment")
+    searched = [Path(record[0]).stem for record in records]
+    if len(searched) != len(set(searched)):
+        raise ValueError(f"{paths['manifest']}: duplicate mzML inputs")
+    if set(searched) != analysed:
+        raise ValueError(
+            f"pooled prediction search cohort differs from analysed runs: "
+            f"missing={sorted(analysed - set(searched))}, extra={sorted(set(searched) - analysed)}"
+        )
+
+    database_values = [
+        line.split("=", 1)[1]
+        for line in paths["workflow"].read_text(encoding="utf-8").splitlines()
+        if line.startswith("database.db-path=")
+    ]
+    if len(database_values) != 1:
+        raise ValueError(f"{paths['workflow']}: expected one database.db-path")
+    database = Path(database_values[0])
+    if not database.is_absolute():
+        database = search_root / database
+    if not database.is_file():
+        raise FileNotFoundError(f"pooled prediction search database missing: {database}")
+    paths["search_database"] = database
+    return paths
+
+
+def _restrict_to_pooled_search_supported(
     pm: pd.DataFrame,
     output_root: Path,
-    analysis_identity: dict,
 ) -> pd.DataFrame:
-    """Retain all rows whose normalized peptide was accepted in the same run of the support search.
+    """Retain rows whose normalized peptide the pooled search accepted.
 
     Acceptance counts whichever entry FragPipe credited: a predicted sequence that the catalogue
     also carries is credited to the catalogue entry, yet the prediction was confirmed all the same.
     """
-    searches = validated_run_searches(
-        output_root,
-        SUPPORT_SEARCH_ARM,
-        require_current_producer=False,
-        analysis_identity=analysis_identity,
-    )
-    analysed = set(pm["sample"].astype(str).unique())
-    missing = sorted(analysed - set(searches))
-    if missing:
-        raise ValueError(f"run-level peptide support is missing analysed runs: {missing}")
+    analysed = set(pm["sample"].astype(str))
+    psm_path = _pooled_prediction_search_paths(output_root, analysed)["psm"]
+    supported: set[str] = set()
+    for chunk in pd.read_csv(
+        psm_path,
+        sep="\t",
+        usecols=["Peptide", "Protein"],
+        chunksize=500_000,
+        dtype=str,
+    ):
+        accepted = chunk.loc[~chunk["Protein"].fillna("").str.startswith(DECOY_PREFIX), "Peptide"]
+        if accepted.isna().any():
+            raise ValueError(f"{psm_path}: accepted assignment has no peptide sequence")
+        supported.update(accepted.map(normalize_peptide_sequence))
+    if not supported:
+        raise ValueError("pooled search contains no accepted peptide")
 
-    pairs: set[tuple[str, str]] = set()
-    for run, search in searches.items():
-        for chunk in pd.read_csv(
-            search.psm_path,
-            sep="\t",
-            usecols=PSM_COLUMNS,
-            chunksize=500_000,
-            dtype=str,
-        ):
-            accepted = chunk.loc[~chunk["Protein"].fillna("").str.startswith(DECOY_PREFIX), "Peptide"]
-            pairs.update((run, normalize_peptide_sequence(peptide)) for peptide in accepted.dropna())
-    keep = pd.MultiIndex.from_arrays([pm["sample"].astype(str), pm["norm"]]).isin(pairs)
-    kept = pm.loc[keep]
+    kept = pm.loc[pm["norm"].isin(supported)]
     if kept.empty:
-        raise ValueError("no prediction row has run-level peptide support")
+        raise ValueError("no prediction row has pooled-search peptide support")
     logger.info(
-        f"run-level peptide support retained {len(kept):,} of {len(pm):,} prediction rows "
-        f"({len(kept) / len(pm):.1%}); every same normalized-peptide row in its run is retained"
+        f"pooled-search peptide support retained {len(kept):,} of {len(pm):,} prediction rows "
+        f"({len(kept) / len(pm):.1%}); every row carrying a supported normalized peptide is retained"
     )
     return kept.copy()
 
@@ -1403,7 +1455,7 @@ def _set_jaccard(left: set[str], right: set[str]) -> float:
 
 
 def _source_similarity_rows(pm: pd.DataFrame) -> pd.DataFrame:
-    """Calculate descriptive within-arm Jaccards of run-level supported peptide sets."""
+    """Calculate descriptive within-arm Jaccards of pooled-search-supported peptide sets."""
     all_peptides = pm.groupby("sample")["norm"].agg(set)
 
     rows: list[dict[str, object]] = []
@@ -1415,7 +1467,7 @@ def _source_similarity_rows(pm: pd.DataFrame) -> pd.DataFrame:
                     "group": group,
                     "sample_a": sample_a,
                     "sample_b": sample_b,
-                    "metric": "Run-level supported peptides",
+                    "metric": "Pooled-search-supported peptides",
                     "jaccard": _set_jaccard(all_peptides[sample_a], all_peptides[sample_b]),
                 }
             )
@@ -1468,7 +1520,7 @@ def _wrap_group_label(group: str) -> str:
 def _draw_source_similarity(ax: mpl.axes.Axes, similarity: pd.DataFrame) -> None:
     """Draw the descriptive within-arm Jaccard distributions into ``ax``."""
     group_order = [label for _, label in SIMILARITY_GROUPS]
-    data = similarity.loc[similarity["metric"] == "Run-level supported peptides"]
+    data = similarity.loc[similarity["metric"] == "Pooled-search-supported peptides"]
     sns.violinplot(
         data=data,
         x="group",
@@ -1544,7 +1596,6 @@ ASSIGNMENT_BAR_GAP = 0.26
 # sequences axis' tick labels.
 ASSIGNMENT_AXES_GAP = 0.2
 ASSIGNMENT_HEADROOM = 0.6
-ASSIGNMENT_LEGEND_LABELS = ("UHGP-90 catalogue entry", "Appended AlphaNovo entry")
 GROUP_CAPTION_Y = 0.98
 # Under each bar: whether the run's AlphaNovo sequences were appended; under each pair: the catalogue.
 ASSIGNMENT_TICK_LABELS = ("\u2212", "+")
@@ -1731,6 +1782,41 @@ def _compact_count(value: float, _position: float | None = None) -> str:
     return f"{value:g}"
 
 
+def _assignment_key(fig: mpl.figure.Figure, left: float, top: float, label_pt: float) -> None:
+    """Draw panel b's fill key under its title, one swatch and label per row.
+
+    Drawn from figure text and patches rather than a ``Legend`` so its height is the measured
+    label stack that ``OVERVIEW_LABEL_BAND_MM`` reserves for it, not a legend's padding.
+    """
+    swatch_w, swatch_h = ASSIGNMENT_KEY_SWATCH_MM
+    _, stack_mm = _text_extent_mm("\n".join(ASSIGNMENT_KEY_LABELS), label_pt, ASSIGNMENT_KEY_LINESPACING)
+    pitch = stack_mm / len(ASSIGNMENT_KEY_LABELS) / OVERVIEW_HEIGHT_MM
+    fills = (ASSIGNMENT_BASIS_FILL, ASSIGNMENT_ALPHANOVO_FILL)
+    for row, (label, fill) in enumerate(zip(ASSIGNMENT_KEY_LABELS, fills, strict=True)):
+        centre = top - (row + 0.5) * pitch
+        fig.patches.append(
+            mpl.patches.Rectangle(
+                (left, centre - 0.5 * swatch_h / OVERVIEW_HEIGHT_MM),
+                swatch_w / DOUBLE_COLUMN_MM,
+                swatch_h / OVERVIEW_HEIGHT_MM,
+                transform=fig.transFigure,
+                facecolor=fill,
+                edgecolor="none",
+                gid=f"assignment-key-swatch:{row}",
+            )
+        )
+        fig.text(
+            left + (swatch_w + ASSIGNMENT_KEY_TEXT_GAP_MM) / DOUBLE_COLUMN_MM,
+            centre,
+            label,
+            ha="left",
+            va="center",
+            fontsize=label_pt,
+            color=TREE_INK,
+            gid=f"assignment-key-label:{row}",
+        )
+
+
 def _draw_search_assignments(ax: mpl.axes.Axes, assignments: SearchAssignments) -> None:
     """Draw accepted spectra and normalized sequences for the UHGP-90 catalogue searched alone and
     with the run's AlphaNovo sequences appended; the appended share is the blue segment.
@@ -1820,38 +1906,37 @@ def _taxonomy_specificity_summary(lca: pd.DataFrame) -> pd.DataFrame:
 
 
 def _provenance_summary(funnel: dict[str, int]) -> pd.DataFrame:
-    """The provenance ring's wedges, shaped like the depth donut's were so both use one label machinery.
+    """Panel d's wedges in the depth donut's frame shape, so both use one label machinery.
 
-    Counts run to millions here where the depth summary's run to tens of thousands, so they are
-    abbreviated; and cRAP is 0.02%, so its share needs two significant figures rather than
-    the one decimal that would print it as 0.0%.
+    The major slice comes first; the minor slices follow smallest first, so drawn clockwise up
+    the left side their label stack reads largest at the top.
     """
-    counts = [funnel[key] for key, _ in SOURCE_BREAKDOWN]
+    present = sorted(
+        ((key, label) for key, label in SOURCE_BREAKDOWN if funnel[key] > 0), key=lambda item: funnel[item[0]]
+    )
+    drawn = [present[-1], *present[:-1]]
+    counts = [funnel[key] for key, _ in drawn]
     total = sum(counts)
     return pd.DataFrame(
         {
-            "deepest_lca_rank": [key for key, _ in SOURCE_BREAKDOWN],
+            "deepest_lca_rank": [key for key, _ in drawn],
             "n_peptides": counts,
             "percent": [100.0 * count / total for count in counts],
-            "display": [label for _, label in SOURCE_BREAKDOWN],
+            "display": [label for _, label in drawn],
             "count_text": [_fmt(count) for count in counts],
             "percent_text": [_share(count, total) for count in counts],
         }
     )
 
 
-def _resolution_ladder(summary: pd.DataFrame) -> pd.DataFrame:
-    """Turn the deepest-rank counts into the nested ladder they actually are.
+def _resolution_funnel(summary: pd.DataFrame) -> pd.DataFrame:
+    """Turn deepest-rank counts into cumulative tiers for the nested funnel.
 
-    ``_taxonomy_specificity_summary`` counts each peptide once, at the deepest rank its matched
-    genomes agree on. Those counts are exclusive, which a donut then draws as eight unrelated
-    categories -- but the ranks are not unrelated. A peptide pinned to a species is also pinned
-    to its genus, its family and its domain, so the categories NEST, and the reading a reader
-    wants is "how far down did it get".
-
-    So each row here is cumulative: the peptides resolved at least as deep as that rank. That
-    makes the series monotone by construction, deepest smallest, and the step between two rows
-    is exactly the count that stops in between.
+    ``_taxonomy_specificity_summary`` counts each peptide once, at the deepest rank its
+    matched genomes agree on. A peptide resolved to species is also resolved to every rank
+    above it, so each funnel tier is cumulative: the peptides resolved at least that deep.
+    The tiers are monotone by construction, and the change between adjacent tiers is exactly
+    the count that stops at the shallower rank.
 
     Returns
     -------
@@ -1861,393 +1946,40 @@ def _resolution_ladder(summary: pd.DataFrame) -> pd.DataFrame:
     Example
     -------
     >>> import pandas as pd
-    >>> from experiments.metaproteomics_explorations.figures import _resolution_ladder
+    >>> from experiments.metaproteomics_explorations.figures import _resolution_funnel
     >>> summary = pd.DataFrame(
     ...     {"deepest_lca_rank": ["species", "genus", "domain", "unresolved"], "n_peptides": [5, 3, 1, 1]}
     ... )
-    >>> ladder = _resolution_ladder(summary)
-    >>> list(zip(ladder["deepest_lca_rank"], ladder["resolved"], ladder["stops"], strict=True))
+    >>> funnel = _resolution_funnel(summary)
+    >>> list(zip(funnel["deepest_lca_rank"], funnel["resolved"], funnel["stops"], strict=True))
     [('domain', 9, 1), ('genus', 8, 3), ('species', 5, 5)]
     """
     counts = summary.set_index("deepest_lca_rank")["n_peptides"]
     total = int(counts.sum())
     deepest_first = [rank for rank in TAXONOMY_SPECIFICITY_RANKS if rank in counts.index]
     resolved = counts.reindex(deepest_first).fillna(0).astype(int).cumsum()
-    ladder = resolved.rename("resolved").reset_index().iloc[::-1].reset_index(drop=True)
-    ladder["stops"] = counts.reindex(ladder["deepest_lca_rank"]).to_numpy()
-    ladder["share"] = 100.0 * ladder["resolved"] / total
-    ladder["display"] = ladder["deepest_lca_rank"].str.capitalize()
-    return ladder
+    funnel = resolved.rename("resolved").reset_index().iloc[::-1].reset_index(drop=True)
+    funnel["stops"] = counts.reindex(funnel["deepest_lca_rank"]).to_numpy()
+    funnel["share"] = 100.0 * funnel["resolved"] / total
+    funnel["display"] = funnel["deepest_lca_rank"].str.capitalize()
+    return funnel
 
 
-# Labels sit in one straight column per side, each at its own wedge's height, joined to its
-# wedge by a leader from the rim: the column keeps the two labels of a side aligned, and the
-# leader carries the pointing whenever spreading moves a label off its wedge's height -- the
-# slivers, whose labels a straight column cannot leave where their wedges are. The column is
-# anchored well inside the ring's radius because its vertical spread is what sets this
-# panel's height.
-#
-# The labels stay STACKED over two lines. One line is half as tall and would shorten the
-# panel further, but it is also about twice as wide, and in the composite this panel shares a
-# row: solving the equal-aspect geometry, a one-line column needs roughly half the box width,
-# which leaves almost no ring. The spare width measured on the standalone panel does not
-# exist in the column layout, so height comes from the label spread instead, and is solved
-# rather than chosen.
-WEDGE_LABEL_RADIUS = 0.85
-# Where each side's label column sits, in ring radii. Far enough out that a label block's
-# inner edge never reaches the rim at any height, close enough that the column still reads
-# as belonging to the ring it annotates.
-WEDGE_LABEL_COLUMN_X = 1.12
-# Where a donut's first wedge starts, clockwise. Twelve o'clock unless a panel names its own.
-WEDGE_START_ANGLE = 90.0
-# The specificity ladder. One row per rank, and the row pitch is what sets the panel's
-# height: 3.1 mm holds one line of 5 pt type with a bar between the lines rather than on them.
-LADDER_ROW_MM = 3.1
-# A line for the denominator under the bars, which the artwork rules require wherever a rate
-# is plotted, plus the unresolved count that the ladder itself cannot show.
-LADDER_NOTE_MM = 3.4
-# Left to right inside the panel: rank names end here, bars run between these, and the shares
-# are right-aligned at 1.0 so they read as a column rather than tracking the bar ends.
-LADDER_LABEL_X = 0.24
-LADDER_BAR_X = 0.27
-LADDER_BAR_END = 0.86
-LADDER_BAR_H = 0.60
-# The 100% track. Pale enough that the bar reads as the figure and the track as its frame.
-LADDER_TRACK_FILL = to_hex(BaseColors.get("grey", lighten=0.72))
-# Bisection bounds and steps for solving a panel's width from a wanted ring. The bracket is
-# wide enough for any donut this composite draws; the steps take it to a micron.
-WEDGE_PANEL_SEARCH_MM = (10.0, 120.0)
-WEDGE_PANEL_SEARCH_STEPS = 32
-# Default panel width for a donut whose caller does not name one. Every caller in the
-# composite passes its own, since the provenance panel's width is solved.
-WEDGE_PANEL_MM = OVERVIEW_DEPTH_MM
-# The label stack is drawn at this linespacing, so it is also measured at it: solving the
-# column against the rcParams default and drawing 4% looser spends the difference out of the
-# clearance between two labels, which is the one gap that has none to give.
-WEDGE_LABEL_LINESPACING = 1.25
-# Two different clearances, because they hold off two different things. On x a label only has
-# to stop short of the page, so half a millimetre reads as a deliberate edge. On y it has to
-# stop short of the NEXT label, and two blocks 0.5 mm apart read as one eight-line paragraph:
-# the gap has to be wider than the leading inside a block, or the block stops being a unit.
-WEDGE_LABEL_EDGE_MM = 0.5
-WEDGE_LABEL_GAP_MM = 1.5
-# ``WEDGE_AXIS_LIMIT_X`` and ``WEDGE_LABEL_MIN_GAP`` used to be written here as 2.85 and 0.52.
-# Both are consequences of how wide and how tall the label text actually sets, so both are now
-# solved by ``_wedge_geometry``: the hand-set pair left the label columns 3 mm of slack each
-# and charged it to the ring, which drew 24 mm across in a 68 mm panel.
-#
-# The headroom is the limit the spread runs against -- large enough never to clamp, so a
-# crowded column grows the panel instead of being squeezed into it -- and the margin is the
-# clearance kept outside the outermost label's ink, in axis units.
-WEDGE_SPREAD_HEADROOM = 100.0
-WEDGE_AXIS_MARGIN = 0.03
-# Agreement tolerance between the solved wedge angles and matplotlib's, in degrees. Both walk
-# the same cumulative sum in floating point, so they differ by rounding, not by construction;
-# at the drawn radius this is under a nanometre and still catches a real divergence.
-WEDGE_ANGLE_TOLERANCE_DEG = 1e-3
-# Halo around a wedge label, in points. Enough to keep a leader off the glyphs without the
-# white block reading as a box; the label spacing already reserves more than this.
-WEDGE_LABEL_HALO_PT = 0.6
-# Where a leader leaves the ring, in ring radii; just outside the rim so it visibly starts
-# at the wedge without touching the wedge's own edge stroke.
-WEDGE_LABEL_ANCHOR_RADIUS = 1.02
-# Where a leader is walked around the rim rather than drawn straight, and how finely. The
-# knee sits between the ring and the label column; the tolerance is the slack allowed before
-# a chord counts as entering the ring, so a leader grazing the rim is not re-routed for
-# nothing.
-WEDGE_LEADER_KNEE = 1.04
-WEDGE_LEADER_STEPS = 24
-WEDGE_LEADER_TOLERANCE = 0.005
-WEDGE_LEADER_LINEWIDTH = 0.4
-WEDGE_LEADER_COLOR = BaseColors.get("grey", lighten=-1.65)
-
-
-def _wedge_label(row: object) -> str:
-    """Rank over its count and share, stacked so each label column stays narrow.
-
-    The bare rank, not the full ``...-level LCA`` label: every wedge is an LCA rank, so
-    the suffix only repeats what the caption already says. See WEDGE_LABEL_RADIUS for why
-    the stack stays two lines rather than one.
-    """
-    return f"{row.display}\n{row.count_text} ({row.percent_text})"
-
-
-@functools.cache
-def _text_extent_mm(text: str, point_size: float, linespacing: float) -> tuple[float, float]:
-    """Advance width and full stack height of ``text`` in mm, set in the manuscript font.
-
-    Measured through a renderer rather than a font table, because the layout a panel is solved
-    against has to be the layout matplotlib will draw: `TextPath` reports ink extents, which
-    run about 0.25 mm narrow at this size because they drop the side bearings, and a panel
-    solved against ink would seat its labels a quarter-millimetre off the edge it reserved.
-    """
-    with _manuscript_style():
-        fig = plt.figure(figsize=(1.0, 1.0))
-        artist = fig.text(0.0, 0.0, text, fontsize=point_size, linespacing=linespacing)
-        box = artist.get_window_extent(fig.canvas.get_renderer())
-        inches_per_mm, dpi = mm_to_inches(1.0), fig.dpi
-        plt.close(fig)
-    return box.width / dpi / inches_per_mm, box.height / dpi / inches_per_mm
-
-
-@dataclass(frozen=True)
-class WedgeGeometry:
-    """The donut's shape, solved from the labels it will draw. Axis units unless named ``_mm``."""
-
-    ring_mm: float
-    limit_x: float
-    limit_y: float
-    min_gap: float
-
-
-def _wedge_geometry(
-    summary: pd.DataFrame, panel_mm: float | None = None, start_angle: float = WEDGE_START_ANGLE
-) -> WedgeGeometry:
-    """Solve the ring against what its labels actually cost in width.
-
-    Labels sit in a straight column on each side, so the panel pays ``column + widest label``
-    per side and the ring takes what is left: a closed formula, not a fit. The column price is
-    charged in ring radii, which is what makes the ring the unknown.
-
-    Example
-    -------
-    >>> from experiments.metaproteomics_explorations.figures import _provenance_summary, _wedge_geometry
-    >>> funnel = {"microbial": 60, "unmatched": 20, "human": 14, "contaminant": 6}
-    >>> round(_wedge_geometry(_provenance_summary(funnel), 44.0).limit_x, 3)
-    1.964
-    """
-    panel_mm = WEDGE_PANEL_MM if panel_mm is None else panel_mm
-    extents = {
-        _wedge_label(row): _text_extent_mm(_wedge_label(row), BODY_PT, WEDGE_LABEL_LINESPACING)
-        for row in summary.itertuples(index=False)
-    }
-    widest = max(width for width, _ in extents.values())
-    tallest = max(height for _, height in extents.values())
-    half_mm = 0.5 * panel_mm
-    usable = half_mm - WEDGE_LABEL_EDGE_MM
-    ring_mm = (usable - widest) / WEDGE_LABEL_COLUMN_X
-    assert ring_mm > 0.0, (
-        f"the widest wedge label sets {widest:.1f} mm, leaving no ring inside the "
-        f"{panel_mm:.1f} mm panel; shorten the label or widen the column"
-    )
-    min_gap = (tallest + WEDGE_LABEL_GAP_MM) / ring_mm
-    return WedgeGeometry(
-        ring_mm=float(ring_mm),
-        limit_x=float(half_mm / ring_mm),
-        limit_y=float(_wedge_axis_limit_y(summary, min_gap, start_angle)),
-        min_gap=float(min_gap),
-    )
-
-
-def _spread_descending(values: list[float], min_gap: float, limit: float) -> list[float]:
-    """Push values apart, top-down, until consecutive ones differ by ``min_gap``.
-
-    ``values`` must be sorted descending. Spreading alone only ever moves labels downwards,
-    so a side whose wedges cluster near the top runs its last label off the bottom of the
-    axes -- which is what happens as soon as the wedge sizes change. The spread column is
-    therefore clamped inside ``+/-limit`` as one block, preserving both order and gaps, and
-    it moves only when it would otherwise overflow.
-    """
-    if not values:
-        return []
-    spread = list(values)
-    for index in range(1, len(spread)):
-        spread[index] = min(spread[index], spread[index - 1] - min_gap)
-    span = spread[0] - spread[-1]
-    assert span <= 2 * limit, (
-        f"{len(spread)} labels at a {min_gap} gap span {span:.2f} data units, more than the "
-        f"{2 * limit:.2f} this axes allows; reduce WEDGE_LABEL_MIN_GAP or grow the panel"
-    )
-    centre = 0.5 * (spread[0] + spread[-1])
-    shift = min(max(centre, -limit + span / 2), limit - span / 2) - centre
-    return [value + shift for value in spread]
-
-
-def _balance_label_sides(sides: dict[str, list[dict]], min_gap: float) -> None:
-    """Even out the two label columns, because the taller one alone sets the panel's height.
-
-    Assigning a label to the half of the ring its wedge sits in puts six of the depth
-    donut's eight labels on the left, and six stacked labels are taller than the ring they
-    annotate. Wedges nearest the vertical axis move across first: their leader has the least
-    horizontal distance to cover.
-
-    Balancing on COUNTS, not on how tall each column comes out. Measured both ways on both
-    donuts: counts give a worst label-to-wedge swing of 46 degrees on the depth donut and 64
-    on provenance, where stopping as soon as a column fits the ring gives 84 and 81. Letting
-    a column keep one more label spreads that column further, which moves its labels further
-    from the wedges they point at -- the opposite of the intent.
-    """
-    limit = (len(sides["left"]) + len(sides["right"]) + 1) // 2
-    for source, target in (("left", "right"), ("right", "left")):
-        while len(sides[source]) > limit:
-            movable = min(sides[source], key=lambda entry: abs(entry["x"]))
-            sides[source].remove(movable)
-            sides[target].append(movable)
-
-
-def _wedge_label_columns(
-    summary: pd.DataFrame, min_gap: float, start_angle: float = WEDGE_START_ANGLE
-) -> dict[str, list[dict]]:
-    """Assign every wedge label to a column and spread it vertically. Pure geometry.
-
-    Reproduces the pie's own construction (``startangle=90``, clockwise) rather than reading
-    the drawn wedges, so the panel's height can be solved before an axes exists. The composite
-    allocates the donut's slot from this and the donut then draws into exactly that slot.
-
-    Spreading only ever moves labels downwards, so a column left where it lands hangs from its
-    topmost wedge and reaches further below the ring than above it. On a symmetric axis that
-    asymmetry is paid for twice, so the column is shifted back towards the axis -- but only as
-    far as that actually buys height. Below the ring's own radius the panel's height is set by
-    the ring, so any further shift is free of charge and costs correspondence: it slides every
-    label away from the wedge it points at. Centring unconditionally is what collapsed the
-    provenance ring's four labels into an equatorial pair while the old depth donut's eight
-    wrapped the ring.
-    """
-    total = float(summary["n_peptides"].sum())
-    sides: dict[str, list[dict]] = {"right": [], "left": []}
-    start = start_angle
-    for row in summary.itertuples(index=False):
-        sweep = 360.0 * row.n_peptides / total
-        mid = np.deg2rad(start - sweep / 2.0)
-        start -= sweep
-        x, y = float(np.cos(mid)), float(np.sin(mid))
-        sides["right" if x >= 0 else "left"].append({"row": row, "x": x, "y": y})
-    _balance_label_sides(sides, min_gap)
-    for entries in sides.values():
-        entries.sort(key=lambda entry: -entry["y"])
-        spread = _spread_descending(
-            [entry["y"] * WEDGE_LABEL_RADIUS for entry in entries],
-            min_gap,
-            WEDGE_SPREAD_HEADROOM,
-        )
-        target = max(1.0, 0.5 * (spread[0] - spread[-1]))
-        shift = min(max(0.0, spread[0] - target), spread[-1] + target)
-        for entry, label_y in zip(entries, spread, strict=True):
-            entry["label_y"] = label_y - shift
-    for side, entries in sides.items():
-        for entry in entries:
-            # One straight column per side: every label shares the same |x|, so a side's two
-            # labels align with each other and adjacency joins each label to its wedge.
-            #
-            # Signed by the COLUMN the label ended up in, not by the wedge it points at.
-            # `_balance_label_sides` moves wedges across to even the two columns, and the text's
-            # alignment follows that column -- so signing from the wedge puts the anchor on one
-            # side and runs the string back across the ring.
-            entry["label_x"] = WEDGE_LABEL_COLUMN_X if side == "right" else -WEDGE_LABEL_COLUMN_X
-    return sides
-
-
-def _wedge_axis_limit_y(summary: pd.DataFrame, min_gap: float, start_angle: float = WEDGE_START_ANGLE) -> float:
-    """Half the donut's data range: the ring, or the taller label column when that is taller.
-
-    Measured from the spread the panel will actually draw, so the panel is never taller than
-    its own content. A constant here was 40% over what eight labels need and printed as a 5 mm
-    empty band above the ring -- on a tiled column that band is dead page, not margin.
-
-    Example
-    -------
-    >>> import pandas as pd
-    >>> from experiments.metaproteomics_explorations.figures import _wedge_axis_limit_y
-    >>> summary = pd.DataFrame({"deepest_lca_rank": ["species", "domain"], "n_peptides": [1, 1]})
-    >>> round(_wedge_axis_limit_y(summary, 0.52), 4)
-    1.03
-    """
-    columns = _wedge_label_columns(summary, min_gap, start_angle)
-    reach = max(abs(entry["label_y"]) for entries in columns.values() for entry in entries)
-    return max(1.0, reach + min_gap / 2.0) + WEDGE_AXIS_MARGIN
-
-
-def _segment_min_radius(start: tuple[float, float], end: tuple[float, float]) -> float:
-    """Closest the segment ``start``-``end`` comes to the origin, endpoints included."""
-    dx, dy = end[0] - start[0], end[1] - start[1]
-    length = dx * dx + dy * dy
-    ends = min(math.hypot(*start), math.hypot(*end))
-    if length == 0.0:
-        return ends
-    along = -(start[0] * dx + start[1] * dy) / length
-    if not 0.0 < along < 1.0:
-        return ends
-    return abs(start[0] * end[1] - end[0] * start[1]) / math.sqrt(length)
-
-
-def _leader_path(entry: dict) -> tuple[list[float], list[float]]:
-    """Points of one leader, routed so it never enters the ring it points at.
-
-    Straight where straight is safe. A chord between two points just outside the rim dips
-    INSIDE it once the angle it spans is wide enough -- ``cos`` of half the span times the
-    radius -- which is exactly what a sliver's label produces once spreading moves it away
-    from its wedge. Those are walked around the rim instead: an arc at the knee, then a hop
-    out to the label. Only the ones that need it, because arcing every leader makes each
-    cover the angle its label was spread through, and together they abut into what reads as
-    a second outline circle around the ring.
-    """
-    start = (WEDGE_LABEL_ANCHOR_RADIUS * entry["x"], WEDGE_LABEL_ANCHOR_RADIUS * entry["y"])
-    end = (entry["label_x"], entry["label_y"])
-    if _segment_min_radius(start, end) >= WEDGE_LABEL_ANCHOR_RADIUS - WEDGE_LEADER_TOLERANCE:
-        return [start[0], end[0]], [start[1], end[1]]
-    sweep = np.linspace(math.atan2(*start[::-1]), math.atan2(*end[::-1]), WEDGE_LEADER_STEPS)
-    return (
-        [*(WEDGE_LEADER_KNEE * np.cos(sweep)), end[0]],
-        [*(WEDGE_LEADER_KNEE * np.sin(sweep)), end[1]],
-    )
-
-
-def _draw_wedge_leader(ax: mpl.axes.Axes, entry: dict) -> None:
-    """Draw one leader, from the wedge's rim to its label's near edge, under every label."""
-    xs, ys = _leader_path(entry)
-    ax.plot(
-        xs,
-        ys,
-        color=WEDGE_LEADER_COLOR,
-        linewidth=WEDGE_LEADER_LINEWIDTH,
-        solid_capstyle="butt",
-        zorder=1,
-    )
-
-
-def _annotate_wedges(
-    ax: mpl.axes.Axes, summary: pd.DataFrame, geometry: WedgeGeometry, start_angle: float = WEDGE_START_ANGLE
-) -> None:
-    """Label every wedge outside the ring with its rank, count and share.
-
-    Labels replace the legend, so each one has to sit beside the wedge it describes: one
-    straight column per side, each label at its own wedge's height, spread apart only when
-    neighbouring wedges -- the slivers worst -- would put two labels on top of each other.
-    Spreading is what breaks adjacency, so a leader joins every label to its wedge's rim.
-
-    A spread label's leader can run diagonally across the band the other labels occupy, and
-    pushing the labels further out does not fix it -- the crossing is angular, not radial, so
-    it survives every column offset and only costs ring. Leaders are therefore drawn first
-    and every label carries an opaque halo over them.
-    """
-    for side, entries in _wedge_label_columns(summary, geometry.min_gap, start_angle).items():
-        anchor = "left" if side == "right" else "right"
-        for entry in entries:
-            _draw_wedge_leader(ax, entry)
-            ax.text(
-                entry["label_x"],
-                entry["label_y"],
-                _wedge_label(entry["row"]),
-                ha=anchor,
-                va="center",
-                multialignment=anchor,
-                linespacing=WEDGE_LABEL_LINESPACING,
-                fontsize=BODY_PT,
-                # The halo is the same device the tree's rank labels use, and it makes the
-                # guarantee unconditional: text is opaque and every leader is drawn beneath it.
-                bbox={"facecolor": "white", "edgecolor": "none", "pad": WEDGE_LABEL_HALO_PT},
-                zorder=3,
-            )
-    ax.set_xlim(-geometry.limit_x, geometry.limit_x)
-    ax.set_ylim(-geometry.limit_y, geometry.limit_y)
+# The specificity funnel. Each tier is one rank and narrows to the next rank's cumulative
+# share. The note beneath states the denominator. The rank column, the bars and the value
+# column are solved from the measured text so the widest bar never runs under a value.
+FUNNEL_ROW_MM = 3.1
+FUNNEL_NOTE_MM = 3.4
+FUNNEL_INSET_MM = 0.5
+FUNNEL_COLUMN_GAP_MM = 1.2
+FUNNEL_BAR_H = 0.58
 
 
 def _specificity_colors(summary: pd.DataFrame) -> list[str]:
-    """Fill per LCA-depth wedge: the sequential ramp over the ranks, grey for unresolved.
+    """Fill funnel tiers from the ordered cool depth ramp, grey for unresolved.
 
-    The ranks are an ordered ladder, so the ramp carries that order and the reader gets depth
-    from lightness alone. ``unresolved`` sits outside the ladder -- it is not shallower than
-    domain, it is absent -- so it takes the neutral instead of the ramp's pale end.
+    ``unresolved`` is absence rather than a shallower rank and therefore takes the neutral
+    instead of the ramp.
 
     Example
     -------
@@ -2255,154 +1987,348 @@ def _specificity_colors(summary: pd.DataFrame) -> list[str]:
     >>> from experiments.metaproteomics_explorations.figures import _specificity_colors
     >>> summary = pd.DataFrame({"deepest_lca_rank": ["species", "domain", "unresolved"]})
     >>> _specificity_colors(summary)
-    ['#5b006f', '#fdd4d0', '#d3d3d3']
+    ['#015443', '#e0daec', '#d3d3d3']
     """
     ramp = BaseColormaps.get(TAXONOMY_SPECIFICITY_CMAP)
     ranked = np.linspace(*TAXONOMY_SPECIFICITY_CLIP, len(summary) - 1)
     return [to_hex(ramp(value)) for value in ranked] + [to_hex(plot_settings.na_color)]
 
 
-def _assert_wedge_geometry(wedges: list, summary: pd.DataFrame, start_angle: float = WEDGE_START_ANGLE) -> None:
-    """Fail if the solved wedge angles disagree with the ones matplotlib drew.
+def _funnel_mm(summary: pd.DataFrame) -> float:
+    """Height the resolution funnel needs: one tier per rank plus its denominator note."""
+    return len(_resolution_funnel(summary)) * FUNNEL_ROW_MM + FUNNEL_NOTE_MM
 
-    ``_wedge_label_columns`` reproduces the pie's construction so the panel's height can be
-    solved before the pie exists. That is a duplicated assumption, and this is what stops it
-    from drifting into leaders that point at the wrong wedge.
+
+def _funnel_value_text(entry) -> str:  # noqa: ANN001
+    return f"{entry.share:.0f}% ({entry.resolved:,})"
+
+
+def _funnel_note(summary: pd.DataFrame) -> str:
+    return f"n = {int(summary['n_peptides'].sum()):,} distinct peptides"
+
+
+def _funnel_columns(funnel: pd.DataFrame, label_pt: float) -> tuple[float, float, float, float]:
+    """``(label_x, centre_x, max_width, value_x)`` as fractions of the ladder's axes width.
+
+    The rank column is as wide as its widest rank name and the value column as wide as its
+    widest value, both measured; the bars take what is left between them.
     """
-    total = float(summary["n_peptides"].sum())
-    start = start_angle
-    for wedge, rows in zip(wedges, summary["n_peptides"], strict=True):
-        sweep = 360.0 * rows / total
-        solved, drawn = start - sweep / 2.0, 0.5 * (wedge.theta1 + wedge.theta2)
-        start -= sweep
-        assert abs((solved - drawn + 180.0) % 360.0 - 180.0) < WEDGE_ANGLE_TOLERANCE_DEG, (
-            f"the solved wedge mid-angle {solved:.6f} deg disagrees with the drawn {drawn:.6f} deg; "
-            f"_wedge_label_columns no longer reproduces ax.pie's geometry"
-        )
+    entries = list(funnel.itertuples(index=False))
+    label_mm = max(_text_extent_mm(entry.display, label_pt, 1.0)[0] for entry in entries)
+    value_mm = max(_text_extent_mm(_funnel_value_text(entry), label_pt, 1.0)[0] for entry in entries)
+    bar_left = FUNNEL_INSET_MM + label_mm + FUNNEL_COLUMN_GAP_MM
+    bar_right = OVERVIEW_DEPTH_MM - FUNNEL_INSET_MM - value_mm - FUNNEL_COLUMN_GAP_MM
+    assert bar_right > bar_left, "the ladder's text columns leave no width for its bars"
+    return (
+        FUNNEL_INSET_MM / OVERVIEW_DEPTH_MM,
+        0.5 * (bar_left + bar_right) / OVERVIEW_DEPTH_MM,
+        (bar_right - bar_left) / OVERVIEW_DEPTH_MM,
+        1.0 - FUNNEL_INSET_MM / OVERVIEW_DEPTH_MM,
+    )
 
 
-def _ladder_mm(summary: pd.DataFrame) -> float:
-    """Height the resolution ladder needs: one row per rank plus its denominator note."""
-    return len(_resolution_ladder(summary)) * LADDER_ROW_MM + LADDER_NOTE_MM
-
-
-def _draw_resolution_ladder(ax: mpl.axes.Axes, summary: pd.DataFrame, label_pt: float) -> None:
-    """Draw taxonomic resolution as a nested ladder, shallowest rank at the top.
-
-    This was a donut, and a donut was the wrong shape for it. The deepest-rank counts are
-    exclusive, so a pie draws eight unrelated wedges -- but the ranks are a ladder: a peptide
-    pinned to a species is also pinned to its genus and its domain. Nothing in a ring says
-    that, and the reading a reader wants is how far down the peptides got.
-
-    Each bar is therefore cumulative, the peptides resolved at least that deep, so the series
-    is monotone by construction and each bar is a subset of the one above it. The staircase IS
-    the containment, and the step between two bars is the count that stops in between.
-
-    The pale track behind each bar is the denominator, drawn rather than stated: the domain bar
-    stopping short of it is the unresolved fraction, which is otherwise invisible in a ladder
-    that only shows what resolved.
-    """
-    ladder = _resolution_ladder(summary)
+def _draw_resolution_funnel(ax: mpl.axes.Axes, summary: pd.DataFrame, label_pt: float) -> None:
+    """Draw nested taxonomic resolution as a funnel, shallowest rank at the top."""
+    funnel = _resolution_funnel(summary)
     fills = dict(zip(summary["deepest_lca_rank"], _specificity_colors(summary), strict=True))
-    span = LADDER_BAR_END - LADDER_BAR_X
+    note_rows = FUNNEL_NOTE_MM / FUNNEL_ROW_MM
     ax.set_xlim(0.0, 1.0)
-    # The note lives inside the axes, so the data span is the rows PLUS its own height: one
-    # row of data is one row of millimetres, which is what keeps `_ladder_mm` and this in step.
-    note_rows = LADDER_NOTE_MM / LADDER_ROW_MM
-    ax.set_ylim(len(ladder) - 0.5 + note_rows, -0.5)
-    # Cleared, not just hidden: `set_axis_off` leaves the tick labels alive as text at their
-    # old positions, which is invisible on the page but real to anything that walks the
-    # figure's artists -- the collision check among them.
+    ax.set_ylim(len(funnel) - 0.5 + note_rows, -0.5)
     ax.set_xticks([])
     ax.set_yticks([])
     ax.set_axis_off()
-    for row, entry in enumerate(ladder.itertuples(index=False)):
+    entries = list(funnel.itertuples(index=False))
+    label_x, centre_x, max_width, value_x = _funnel_columns(funnel, label_pt)
+    widths = [max_width * entry.share / 100.0 for entry in entries]
+    for row, (entry, width) in enumerate(zip(entries, widths, strict=True)):
         ax.add_patch(
             mpl.patches.Rectangle(
-                (LADDER_BAR_X, row - 0.5 * LADDER_BAR_H),
-                span,
-                LADDER_BAR_H,
-                facecolor=LADDER_TRACK_FILL,
-                edgecolor="none",
-            )
-        )
-        ax.add_patch(
-            mpl.patches.Rectangle(
-                (LADDER_BAR_X, row - 0.5 * LADDER_BAR_H),
-                span * entry.share / 100.0,
-                LADDER_BAR_H,
+                (centre_x - 0.5 * width, row - 0.5 * FUNNEL_BAR_H),
+                width,
+                FUNNEL_BAR_H,
                 facecolor=fills[entry.deepest_lca_rank],
-                edgecolor="none",
+                edgecolor=BaseColors.get("white"),
+                linewidth=plot_settings.linewidths["small"],
             )
         )
-        ax.text(LADDER_LABEL_X, row, entry.display, ha="right", va="center", fontsize=label_pt, color=TREE_INK)
+        if row + 1 < len(entries):
+            next_width = widths[row + 1]
+            ax.add_patch(
+                mpl.patches.Polygon(
+                    [
+                        (centre_x - 0.5 * width, row + 0.5 * FUNNEL_BAR_H),
+                        (centre_x + 0.5 * width, row + 0.5 * FUNNEL_BAR_H),
+                        (centre_x + 0.5 * next_width, row + 1 - 0.5 * FUNNEL_BAR_H),
+                        (centre_x - 0.5 * next_width, row + 1 - 0.5 * FUNNEL_BAR_H),
+                    ],
+                    closed=True,
+                    facecolor=fills[entry.deepest_lca_rank],
+                    edgecolor="none",
+                )
+            )
         ax.text(
-            1.0,
+            label_x,
             row,
-            f"{entry.share:.0f}%",
+            entry.display,
+            ha="left",
+            va="center",
+            fontsize=label_pt,
+            color=TREE_INK,
+        )
+        ax.text(
+            value_x,
+            row,
+            _funnel_value_text(entry),
             ha="right",
             va="center",
             fontsize=label_pt,
             color=TREE_INK,
         )
-    total = int(summary["n_peptides"].sum())
-    stranded = total - int(ladder["resolved"].iloc[0])
+    note = _funnel_note(summary)
+    assert _text_extent_mm(note, label_pt, 1.0)[0] <= OVERVIEW_DEPTH_MM - 2 * FUNNEL_INSET_MM
     ax.text(
-        LADDER_BAR_X,
-        len(ladder) - 0.5 + 0.5 * note_rows,
-        f"of {total:,} distinct peptides; {stranded:,} ({100.0 * stranded / total:.1f}%) unresolved",
+        label_x,
+        len(funnel) - 0.5 + 0.5 * note_rows,
+        note,
         ha="left",
         va="center",
         fontsize=label_pt,
-        color=TREE_POOLED_TEXT,
+        color=TREE_INK,
     )
 
 
-def _draw_wedge_donut(
-    ax: mpl.axes.Axes,
-    summary: pd.DataFrame,
-    colors: list[str],
-    panel_mm: float,
-    start_angle: float = WEDGE_START_ANGLE,
-) -> None:
-    """Draw one labelled donut: wedges, then a leader and a haloed label for each.
+def _spread_provenance_labels(values: list[float], min_gap: float, limit: float) -> list[float]:
+    """Spread one side's label centres without changing their wedge order."""
+    assert min_gap > 0.0
+    assert limit > 0.0
+    if not values:
+        return []
+    spread = list(values)
+    for index in range(1, len(spread)):
+        spread[index] = min(spread[index], spread[index - 1] - min_gap)
+    span = spread[0] - spread[-1]
+    if span > 2.0 * limit:
+        assert (len(spread) - 1) * min_gap <= 2.0 * limit
+        top = 0.5 * (len(spread) - 1) * min_gap
+        return [top - index * min_gap for index in range(len(spread))]
+    centre = 0.5 * (spread[0] + spread[-1])
+    shift = min(max(centre, -limit + 0.5 * span), limit - 0.5 * span) - centre
+    return [value + shift for value in spread]
 
-    Shared by panels c and d. They differ only in what the wedges mean and how wide a panel
-    they get, and both are the same drawing solved against their own labels -- which is what
-    keeps the two rings the same size when they are handed panels sized to make them so.
+
+def _provenance_start_angle(summary: pd.DataFrame) -> float:
+    """Rotation that centres the minor slices on nine o'clock, the side their labels sit on.
+
+    The first row is the major slice and is labelled beneath the donut; the others are drawn
+    clockwise after it and take the left-side leaders, so they are centred on 180 degrees.
+
+    Example
+    -------
+    >>> import pandas as pd
+    >>> from experiments.metaproteomics_explorations.figures import _provenance_start_angle
+    >>> summary = pd.DataFrame({"n_peptides": [75, 10, 10, 5]})
+    >>> _provenance_start_angle(summary)
+    135.0
     """
-    wedges = ax.pie(
+    counts = summary["n_peptides"].to_numpy(dtype=float)
+    assert counts.argmax() == 0, "panel d labels its first slice beneath the donut; it must be the largest"
+    major_sweep = 360.0 * counts[0] / counts.sum()
+    minor_sweep = 360.0 - major_sweep
+    return (180.0 + 0.5 * minor_sweep + major_sweep) % 360.0
+
+
+OVERVIEW_PROVENANCE_FOOT_LEADER_MM = 1.6
+OVERVIEW_PROVENANCE_FOOT_GAP_MM = 0.3
+
+
+def _provenance_labels(summary: pd.DataFrame) -> list[str]:
+    """The major slice's label stacks its count under its name; the minor slices run on one line."""
+    rows = list(summary.itertuples(index=False))
+    major = f"{rows[0].display}\n{rows[0].count_text} ({rows[0].percent_text})"
+    return [major, *(f"{row.display} · {row.count_text} ({row.percent_text})" for row in rows[1:])]
+
+
+def _provenance_panel_mm(summary: pd.DataFrame, label_pt: float) -> float:
+    """Height panel d needs: the donut plus the major slice's label hanging beneath it."""
+    _, foot = _text_extent_mm(_provenance_labels(summary)[0], label_pt, OVERVIEW_PROVENANCE_LABEL_LINESPACING)
+    return OVERVIEW_PROVENANCE_DONUT_MM + OVERVIEW_PROVENANCE_FOOT_LEADER_MM + foot + OVERVIEW_PROVENANCE_FOOT_GAP_MM
+
+
+def _provenance_layout(summary: pd.DataFrame, label_pt: float) -> tuple[list[dict], dict, float]:
+    """Place a leader and label for every slice; return the minor entries, the major entry and the donut centre.
+
+    Minor slices are labelled to the left of the donut, stacked in wedge order with a leader
+    from each wedge's midpoint. The major slice is labelled beneath the donut with a vertical
+    leader from six o'clock, which its sweep always covers. Raises when a label would leave
+    the panel, so no slice is ever left to a key.
+    """
+    radius = 0.5 * OVERVIEW_PROVENANCE_DONUT_MM
+    rows = list(summary.itertuples(index=False))
+    labels = _provenance_labels(summary)
+    drawn = [_text_extent_mm(label, label_pt, OVERVIEW_PROVENANCE_LABEL_LINESPACING) for label in labels]
+    block_height = max(height for _, height in drawn[1:])
+    label_width = max(width for width, _ in drawn[1:])
+    panel_half_width = 0.5 * OVERVIEW_PROVENANCE_MM
+    label_x = -panel_half_width + label_width + 1.0
+    centre_x = label_x + radius + 1.2
+    if centre_x + radius >= panel_half_width:
+        raise RuntimeError("panel d's donut does not fit beside its minor-slice labels")
+    min_gap = block_height + OVERVIEW_PROVENANCE_LABEL_GAP_MM
+    limit = radius - 0.5 * block_height - 0.25
+    if (len(rows) - 2) * min_gap > 2.0 * limit:
+        raise RuntimeError("panel d cannot stack a direct label on every minor slice")
+    total = float(summary["n_peptides"].sum())
+    angle = _provenance_start_angle(summary)
+    minors: list[dict] = []
+    for row, label in zip(rows, labels, strict=True):
+        sweep = 360.0 * row.n_peptides / total
+        mid = math.radians(angle - 0.5 * sweep)
+        angle -= sweep
+        if row is rows[0]:
+            continue
+        minors.append({"row": row, "label": label, "x": math.cos(mid), "y": math.sin(mid)})
+    minors.reverse()
+    assert all(upper["y"] > lower["y"] for upper, lower in pairwise(minors))
+    natural = [radius * 0.85 * entry["y"] for entry in minors]
+    clamped = [min(max(value, -limit), limit) for value in natural]
+    for entry, label_y in zip(minors, _spread_provenance_labels(clamped, min_gap, limit), strict=True):
+        entry["label_y"] = label_y
+        entry["label_x"] = label_x
+        entry["knee_x"] = centre_x - radius - 0.7
+        entry["start"] = (centre_x + 1.02 * radius * entry["x"], 1.02 * radius * entry["y"])
+    foot_width, _ = drawn[0]
+    if centre_x + 0.5 * foot_width >= panel_half_width or centre_x - 0.5 * foot_width <= -panel_half_width:
+        raise RuntimeError("panel d's major-slice label does not fit beneath the donut")
+    major = {
+        "row": rows[0],
+        "label": labels[0],
+        "start": (centre_x, -1.02 * radius),
+        "end": (centre_x, -(radius + OVERVIEW_PROVENANCE_FOOT_LEADER_MM - 0.2)),
+        "label_x": centre_x,
+        "label_y": -(radius + OVERVIEW_PROVENANCE_FOOT_LEADER_MM),
+    }
+    return minors, major, centre_x
+
+
+def _draw_annotated_provenance(ax: mpl.axes.Axes, summary: pd.DataFrame, label_pt: float) -> None:
+    """Draw panel d: the donut, a left-side label per minor slice, the major slice labelled beneath."""
+    keys = summary["deepest_lca_rank"].tolist()
+    radius = 0.5 * OVERVIEW_PROVENANCE_DONUT_MM
+    panel_half_width = 0.5 * OVERVIEW_PROVENANCE_MM
+    minors, major, centre_x = _provenance_layout(summary, label_pt)
+    ax.pie(
         summary["n_peptides"],
-        colors=colors,
-        startangle=start_angle,
+        colors=[SOURCE_RING_COLORS[key] for key in keys],
+        startangle=_provenance_start_angle(summary),
         counterclock=False,
-        radius=1,
-        wedgeprops={"width": 0.42, "edgecolor": BaseColors.get("white"), "linewidth": 0.5},
+        radius=radius,
+        center=(centre_x, 0.0),
+        wedgeprops={"width": 0.42 * radius, "edgecolor": BaseColors.get("white"), "linewidth": 0.5},
+    )
+    leader_style = {
+        "color": TREE_POOLED_TEXT,
+        "linewidth": plot_settings.linewidths["small"],
+        "solid_capstyle": "butt",
+        "zorder": 1,
+    }
+    for entry in minors:
+        end_x = entry["label_x"] + 0.2
+        line = ax.plot(
+            [entry["start"][0], entry["knee_x"], end_x],
+            [entry["start"][1], entry["label_y"], entry["label_y"]],
+            **leader_style,
+        )[0]
+        line.set_gid(f"provenance-leader:{entry['row'].deepest_lca_rank}")
+        ax.text(
+            entry["label_x"],
+            entry["label_y"],
+            entry["label"],
+            ha="right",
+            va="center",
+            multialignment="right",
+            linespacing=OVERVIEW_PROVENANCE_LABEL_LINESPACING,
+            fontsize=label_pt,
+            color=TREE_INK,
+            gid=f"provenance-label:{entry['row'].deepest_lca_rank}",
+            zorder=2,
+        )
+    line = ax.plot(
+        [major["start"][0], major["end"][0]],
+        [major["start"][1], major["end"][1]],
+        **leader_style,
     )[0]
-    _assert_wedge_geometry(wedges, summary, start_angle)
+    line.set_gid(f"provenance-leader:{major['row'].deepest_lca_rank}")
+    ax.text(
+        major["label_x"],
+        major["label_y"],
+        major["label"],
+        ha="center",
+        va="top",
+        multialignment="center",
+        linespacing=OVERVIEW_PROVENANCE_LABEL_LINESPACING,
+        fontsize=label_pt,
+        color=TREE_INK,
+        gid=f"provenance-label:{major['row'].deepest_lca_rank}",
+        zorder=2,
+    )
+    ax.set_xlim(-panel_half_width, panel_half_width)
+    ax.set_ylim(radius - _provenance_panel_mm(summary, label_pt), radius)
     ax.set_aspect("equal")
-    _annotate_wedges(ax, summary, _wedge_geometry(summary, panel_mm, start_angle), start_angle)
+    ax.set_axis_off()
+    ax.set_gid("provenance-panel")
 
 
-def _matched_panel_mm(summary: pd.DataFrame, ring_mm: float, start_angle: float = WEDGE_START_ANGLE) -> float:
-    """Width the panel needs for ``summary`` to draw a ring of exactly ``ring_mm``.
-
-    A donut panel is sized from its wanted ring rather than tuned beside its neighbour. Two
-    donuts spread their labels through different angles, so the same width gives them
-    different rings, and a pair of constants that happen to match on one cohort will not
-    match on another.
-
-    Bisection because `_wedge_geometry` is itself a fixed point and has no inverse. It is
-    monotone in the width, which is what makes this well posed.
-    """
-    low, high = WEDGE_PANEL_SEARCH_MM
-    for _ in range(WEDGE_PANEL_SEARCH_STEPS):
-        middle = 0.5 * (low + high)
-        if _wedge_geometry(summary, middle, start_angle).ring_mm < ring_mm:
-            low = middle
-        else:
-            high = middle
-    return 0.5 * (low + high)
+def _draw_tree_phylum_key(
+    fig: mpl.figure.Figure,
+    root: TaxonNode,
+    label_pt: float,
+) -> mpl.axes.Axes:
+    """Draw the taxonomy disc's phylum colours in its reserved bottom strip."""
+    handles = _tree_phylum_handles(root)
+    assert len(handles) <= 2 * OVERVIEW_PHYLUM_KEY_COLUMNS
+    assert len(handles) > 0
+    rows = math.ceil(len(handles) / OVERVIEW_PHYLUM_KEY_COLUMNS)
+    ax = fig.add_axes(OVERVIEW_PHYLUM_KEY_BOX)
+    ax.set_xlim(0.0, 1.0)
+    ax.set_ylim(0.0, rows + 0.65)
+    ax.set_axis_off()
+    ax.text(
+        0.0,
+        rows + 0.42,
+        "Phylum",
+        ha="left",
+        va="center",
+        fontsize=label_pt,
+        color=TREE_INK,
+        gid="tree-phylum-key-title",
+    )
+    cell_width = 1.0 / OVERVIEW_PHYLUM_KEY_COLUMNS
+    for index, handle in enumerate(handles):
+        column = index % OVERVIEW_PHYLUM_KEY_COLUMNS
+        display_row = index // OVERVIEW_PHYLUM_KEY_COLUMNS
+        x = column * cell_width
+        y = rows - display_row - 0.5
+        ax.add_patch(
+            mpl.patches.Rectangle(
+                (x, y - 0.16),
+                0.025,
+                0.32,
+                facecolor=handle.get_facecolor(),
+                edgecolor="none",
+            )
+        )
+        ax.text(
+            x + 0.035,
+            y,
+            handle.get_label(),
+            ha="left",
+            va="center",
+            fontsize=label_pt,
+            color=TREE_INK,
+            gid=f"tree-phylum-key-label:{index}",
+        )
+    ax.set_gid("tree-phylum-key")
+    return ax
 
 
 @functools.cache
@@ -2420,7 +2346,7 @@ def _row_c_limit() -> float:
     -------
     >>> from experiments.metaproteomics_explorations.figures import _row_c_limit
     >>> round(_row_c_limit(), 3)
-    0.471
+    0.459
     """
     above_mm = OVERVIEW_SCHEMATIC_MM + sum(OVERVIEW_LABEL_BAND_MM["schematic"])
     above_mm += OVERVIEW_SIMILARITY_MM + sum(OVERVIEW_LABEL_BAND_MM["similarity"])
@@ -2502,19 +2428,10 @@ def _overview_slots(specificity: pd.DataFrame, provenance: pd.DataFrame) -> dict
     return slots
 
 
-def _donut_mm(summary: pd.DataFrame, panel_mm: float, start_angle: float = WEDGE_START_ANGLE) -> float:
-    """Height one labelled donut needs: its own spread label column, in millimetres."""
-    geometry = _wedge_geometry(summary, panel_mm, start_angle)
-    return 2.0 * geometry.limit_y * geometry.ring_mm
-
-
 def _ring_band_mm(specificity: pd.DataFrame, provenance: pd.DataFrame) -> float:
-    """Height of row c: whichever of its two panels needs more, the ladder or the donut."""
-    boxes = _row_c_boxes(specificity, provenance)
-    return max(
-        _ladder_mm(specificity),
-        _donut_mm(provenance, boxes["provenance"][1] * DOUBLE_COLUMN_MM, SOURCE_START_ANGLE),
-    )
+    """Height of row c: whichever of its two panels needs more."""
+    assert len(provenance) == len(SOURCE_BREAKDOWN)
+    return max(_funnel_mm(specificity), _provenance_panel_mm(provenance, plot_settings.font_sizes["small"]))
 
 
 def _ring_centre(slots: dict[str, tuple[float, float]]) -> float:
@@ -2552,7 +2469,7 @@ def _overview_column_boxes(
             left, width = row_c[panel] if panel in row_c else OVERVIEW_COLUMN_X[panel]
             box_bottom, box_height = bottom + below, height - below - above
             if panel == "specificity":
-                ladder = _ladder_mm(specificity) / OVERVIEW_HEIGHT_MM
+                ladder = _funnel_mm(specificity) / OVERVIEW_HEIGHT_MM
                 box_bottom, box_height = _ring_centre(slots) - 0.5 * ladder, ladder
             boxes[panel] = (left, box_bottom, width, box_height)
     return boxes
@@ -2563,7 +2480,7 @@ def _panel_titles(
     slots: dict[str, tuple[float, float]],
     row_c: dict[str, tuple[float, float]],
 ) -> None:
-    """Title every unlettered panel in the band its slot reserves."""
+    """Stamp each composite panel letter and title in reading order."""
     similarity_top = sum(slots["similarity"])
     specificity_top = sum(slots["specificity"])
     anchors = [
@@ -2575,15 +2492,32 @@ def _panel_titles(
         ("tree", OVERVIEW_TREE_TITLE_X, 1.0),
     ]
     drop = OVERVIEW_TITLE_DROP_MM / OVERVIEW_HEIGHT_MM
+    letter_inset = OVERVIEW_PANEL_LETTER_INSET_MM / DOUBLE_COLUMN_MM
+    title_offset = OVERVIEW_PANEL_TITLE_OFFSET_MM / DOUBLE_COLUMN_MM
     for name, x, top in anchors:
+        y = top - drop
+        letter = OVERVIEW_PANEL_LETTERS[name]
         fig.text(
-            x,
-            top - drop,
+            x + letter_inset,
+            y,
+            letter,
+            fontsize=plot_settings.panel_label["size"],
+            fontweight=plot_settings.panel_label["weight"],
+            style=plot_settings.panel_label["style"],
+            color=TREE_INK,
+            ha="left",
+            va="top",
+            gid=f"panel-letter:{letter}",
+        )
+        fig.text(
+            x + title_offset,
+            y,
             OVERVIEW_TITLES[name],
             fontsize=BODY_PT,
             color=TREE_INK,
             ha="left",
             va="top",
+            gid=f"panel-title:{name}",
         )
 
 
@@ -2782,23 +2716,33 @@ def _taxonomy_overview_figure(  # noqa: PLR0913
         _draw_design_schematic(drawn["schematic"], schematic_runs, label_pt)
         _draw_search_assignments(drawn["assignment"], assignments)
         _draw_source_similarity(drawn["similarity"], similarity)
-        _draw_resolution_ladder(drawn["specificity"], specificity, label_pt)
-        # The provenance donut, centred on the ladder's line so the pair reads as one comparison.
+        _draw_resolution_funnel(drawn["specificity"], specificity, label_pt)
+        # Panel d is self-contained: the smaller donut leaves room for direct labels.
         left, width = row_c["provenance"]
-        tall = _donut_mm(provenance, width * DOUBLE_COLUMN_MM, SOURCE_START_ANGLE) / OVERVIEW_HEIGHT_MM
-        provenance_ax = fig.add_axes((left, _ring_centre(slots) - 0.5 * tall, width, tall))
-        _draw_wedge_donut(
-            provenance_ax,
-            provenance,
-            [SOURCE_RING_COLORS[key] for key in provenance["deepest_lca_rank"]],
-            width * DOUBLE_COLUMN_MM,
-            SOURCE_START_ANGLE,
-        )
+        tall = _provenance_panel_mm(provenance, label_pt) / OVERVIEW_HEIGHT_MM
+        bottom = _ring_centre(slots) - 0.5 * tall
+        provenance_ax = fig.add_axes((left, bottom, width, tall))
+        _draw_annotated_provenance(provenance_ax, provenance, label_pt)
         tree_ax = fig.add_axes(OVERVIEW_TREE_BOX, projection="polar")
         max_rows = _draw_taxonomy_tree(tree_ax, root, _resolution_shares(micro), len(micro), label_pt)
         _tree_bar_key(fig, OVERVIEW_KEY_BOX, max_rows, label_pt)
-        _tree_source_funnel_text(fig, funnel, OVERVIEW_FUNNEL_ANCHOR, label_pt, ha="left", va="top")
+        _draw_tree_phylum_key(fig, root, label_pt)
+        _tree_source_funnel_text(
+            fig,
+            funnel,
+            (
+                OVERVIEW_TREE_TITLE_X + OVERVIEW_PANEL_TITLE_OFFSET_MM / DOUBLE_COLUMN_MM,
+                1.0 - OVERVIEW_TITLE_MM / OVERVIEW_HEIGHT_MM,
+            ),
+            label_pt,
+        )
         _panel_titles(fig, slots, row_c)
+        _assignment_key(
+            fig,
+            OVERVIEW_TITLE_X + OVERVIEW_PANEL_TITLE_OFFSET_MM / DOUBLE_COLUMN_MM,
+            sum(slots["similarity"]) - OVERVIEW_TITLE_MM / OVERVIEW_HEIGHT_MM,
+            label_pt,
+        )
         panel_slots = {**slots, "assignment": slots["similarity"]}
         _assert_slots_hold(fig, drawn, panel_slots)
     return fig
@@ -2810,7 +2754,7 @@ def _taxonomy_overview(
     lca: pd.DataFrame,
     out_stem: Path,
 ) -> None:
-    """Export the unlettered composite with descriptive replicate distributions."""
+    """Export the lettered composite with descriptive replicate distributions."""
     similarity = _source_similarity_rows(pm)
     fig = _taxonomy_overview_figure(
         _arm_run_counts(pm),
@@ -3402,6 +3346,25 @@ def _figure_search_inputs(
     return inputs
 
 
+def _pooled_prediction_search_inputs(output_root: Path, analysed: set[str]) -> dict[str, dict]:
+    """Bind the pooled search database, parameters, cohort, and accepted results."""
+    return {name: _file_identity(path) for name, path in _pooled_prediction_search_paths(output_root, analysed).items()}
+
+
+def _validate_pooled_prediction_search_inputs(
+    output_root: Path,
+    provenance_path: Path,
+    analysed: set[str],
+    recorded: object,
+    current: dict[str, dict] | None,
+) -> None:
+    """Require the recorded pooled search to equal its current file identities."""
+    if current is None:
+        current = _pooled_prediction_search_inputs(output_root, analysed)
+    if recorded != current:
+        raise ValueError(f"{provenance_path}: pooled prediction search inputs changed")
+
+
 def _write_figures_provenance(
     output_root: Path,
     root_provenance: dict,
@@ -3412,12 +3375,13 @@ def _write_figures_provenance(
     summary = output_root / "summary"
     outputs = {name: _file_identity(summary / name) for name in FIGURE_OUTPUT_NAMES}
     manifest = {
-        "schema": "metaproteomics_figures/v1",
+        "schema": FIGURES_PROVENANCE_SCHEMA,
         "producer_digest": _sha256(Path(__file__)),
         "root_provenance": _file_identity(output_root / "PROVENANCE.json"),
         "operating_point": root_provenance["selected_operating_point"],
         "lineage_metadata": _file_identity(output_root / "reference" / "genomes-all_metadata.tsv"),
         "dda_searches": _figure_search_inputs(output_root, analysed, analysis_identity),
+        "pooled_prediction_search": _pooled_prediction_search_inputs(output_root, analysed),
         "outputs": outputs,
     }
     _write_json_atomic(summary / FIGURES_PROVENANCE_NAME, manifest)
@@ -3429,13 +3393,14 @@ def validate_figures_provenance(
     *,
     analysis_identity: dict | None = None,
     dda_searches: dict[str, dict[str, dict]] | None = None,
+    pooled_prediction_search: dict[str, dict] | None = None,
 ) -> dict:
     """Validate the Figure 5 manifest and every input and output identity it binds."""
     path = output_root / "summary" / FIGURES_PROVENANCE_NAME
     if not path.is_file():
         raise FileNotFoundError(f"missing figure provenance: {path}; rerun figures")
     manifest = json.loads(path.read_text())
-    if manifest.get("schema") != "metaproteomics_figures/v1":
+    if manifest.get("schema") != FIGURES_PROVENANCE_SCHEMA:
         raise ValueError(f"unsupported figure provenance schema in {path}")
     if manifest.get("producer_digest") != _sha256(Path(__file__)):
         raise ValueError(f"{path}: figure producer code changed")
@@ -3449,6 +3414,13 @@ def validate_figures_provenance(
         dda_searches = _figure_search_inputs(output_root, analysed, analysis_identity)
     if dda_searches != recorded:
         raise ValueError(f"{path}: figure DDA completion payloads changed")
+    _validate_pooled_prediction_search_inputs(
+        output_root,
+        path,
+        analysed,
+        manifest.get("pooled_prediction_search"),
+        pooled_prediction_search,
+    )
     for identity in _frozen_file_identities(manifest):
         _validate_file_identity(identity, str(identity["path"]))
     return manifest
@@ -3489,6 +3461,7 @@ def _publish_figures_provenance(
         output_root,
         analysis_identity=analysis_identity,
         dda_searches=manifest["dda_searches"],
+        pooled_prediction_search=manifest["pooled_prediction_search"],
     )
     if prune_unprovenanced:
         _prune_unprovenanced_summary(output_root, root_provenance, manifest)
@@ -3620,7 +3593,12 @@ def taxonomy(
     )
     summary = output_root / "summary"
 
-    pm = _restrict_to_run_level_supported(_drop_excluded_arms(pm_all), output_root, analysis_identity)
+    pm = _restrict_to_pooled_search_supported(_drop_excluded_arms(pm_all), output_root)
+    hits = load_reference_hits(output_root)
+    pm["tier"] = attribute_rows(pm, hits)
+    tier_controls(pm, hits).to_csv(summary / ATTRIBUTION_CONTROLS_NAME, index=False)
+    tier_table(pm["tier"]).to_csv(summary / ATTRIBUTION_TIERS_NAME, index=False)
+    logger.info("attribution tiers: " + ", ".join(f"{key}={n:,}" for key, n in pm["tier"].value_counts().items()))
     microbial_norms = set(pm.loc[pm["microbial"], "norm"])
     lineages = _load_lineages(output_root / "reference" / "genomes-all_metadata.tsv")
     lca = _peptide_lca(
@@ -3658,10 +3636,12 @@ def redraw(
         help="Delete summary files not bound by root or figure provenance.",
     ),
 ) -> None:
-    """Redraw the Figure 5 composite and legend from the frames the last ``taxonomy`` run wrote.
+    """Redraw the Figure 5 composite from the frames the last ``taxonomy`` run wrote.
 
     Support filtering and taxonomy are not recomputed, so a layout change takes a minute instead
-    of a cluster job. The figure provenance is republished because the outputs change.
+    of a cluster job. The attribution tiers are recomputed from the stored reference scans, so
+    a change to the tier rules needs no rerun either. The figure provenance is republished
+    because the outputs change.
     """
     provenance = validate_frozen_root_provenance(output_root)
     analysis_identity = validated_analysis_identity(
@@ -3674,6 +3654,11 @@ def redraw(
     pm = pd.read_parquet(summary / SUPPORTED_ROWS_NAME)
     lca = pd.read_parquet(summary / PEPTIDE_LCA_NAME)
     assignments = _read_search_assignments(summary / f"{UHGP90_ASSIGNMENTS_STEM}.csv")
+    hits = load_reference_hits(output_root)
+    pm["tier"] = attribute_rows(pm, hits)
+    tier_controls(pm, hits).to_csv(summary / ATTRIBUTION_CONTROLS_NAME, index=False)
+    tier_table(pm["tier"]).to_csv(summary / ATTRIBUTION_TIERS_NAME, index=False)
+    pm.to_parquet(summary / SUPPORTED_ROWS_NAME, index=False)
     _draw_composite(pm, assignments, lca, summary)
     _publish_figures_provenance(
         output_root,
@@ -3685,11 +3670,9 @@ def redraw(
 
 
 def _draw_composite(pm: pd.DataFrame, assignments: SearchAssignments, lca: pd.DataFrame, summary: Path) -> TaxonNode:
-    """Draw the unlettered composite and its standalone legend; return the drawn taxonomy tree."""
+    """Draw the composite; return the drawn taxonomy tree."""
     _taxonomy_overview(pm, assignments, lca, summary / COMPOSITE_STEM)
-    root = _build_taxonomy_tree(_microbial_lineages(pm, lca))
-    _figure5_legend(root, summary / "fig5_legend")
-    return root
+    return _build_taxonomy_tree(_microbial_lineages(pm, lca))
 
 
 if __name__ == "__main__":
