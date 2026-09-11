@@ -1,5 +1,5 @@
 #!/bin/bash -l
-#SBATCH --job-name=mp_pooled_preds
+#SBATCH --job-name=mp_pooled_search
 #SBATCH --partition=p.hpcl94c
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=200G
@@ -7,12 +7,14 @@
 #SBATCH --output=logs/%x_%j.log
 set -euo pipefail
 
-# One pooled predictions-only search over the whole analysed cohort. build-fasta appends every
-# analysed run's filtered predictions to cRAP, add-decoys formats the target+decoy database,
-# manifest places every analysed mzML in one FragPipe experiment, and the headless FragPipe
-# run below writes verification/search/preds/<experiment>/psm.tsv, which figures.py reads as
-# the taxonomic peptide population's support. Per-run attribution survives through the
-# spectrum-file column of psm.tsv.
+# One pooled search over the whole analysed cohort. build-fasta appends every analysed run's
+# filtered predictions to the SPACE basis (uhgp90: UHGP-90 + human + cRAP), add-decoys formats
+# the target+decoy database, manifest places every analysed mzML in one FragPipe experiment, and
+# the headless FragPipe run below writes verification/search/<SPACE>/<experiment>/psm.tsv, which
+# figures.py reads as the taxonomic peptide population's support. Per-run attribution survives
+# through the spectrum-file column of psm.tsv. A sliced basis is split by MSFragger's own
+# msfragger_pep_split.py, which FragPipe drives when --config-python names an interpreter with
+# numpy and pandas; the repository's is passed.
 #
 # Set FROZEN_ANALYSIS=1 to search a fully validated root whose PROVENANCE.json was written by
 # an older cli.py; the root's artifacts are revalidated first.
@@ -34,7 +36,7 @@ export JAVA_HOME
 test -x "$JAVA_HOME/bin/java" || { echo "$JAVA_MODULE did not provide a usable JAVA_HOME" >&2; exit 1; }
 
 FRAGPIPE_ROOT=/fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe
-SPACE=preds
+SPACE="${SPACE:-uhgp90}"
 SEARCH_DIR="$OUTPUT_ROOT/verification/search/$SPACE"
 
 cd "$REPO"
@@ -48,8 +50,9 @@ $DDA manifest --space "$SPACE" --output-root "$OUTPUT_ROOT" --mzml-dir "$MZML_DI
 FRAGPIPE_HOME="$SEARCH_DIR/fragpipe_home"
 mkdir -p "$FRAGPIPE_HOME"
 export JAVA_OPTS="${JAVA_OPTS:-} -Duser.home=$FRAGPIPE_HOME"
+PYTHON_BIN="$(cd "$REPO" && uv run --no-sync python -c 'import sys; print(sys.executable)')"
 cd "$SEARCH_DIR"
-"$FRAGPIPE_ROOT/bin/fragpipe" --headless \
+"$FRAGPIPE_ROOT/bin/fragpipe" --headless --config-python "$PYTHON_BIN" \
   --workflow "$SEARCH_DIR/$SPACE.workflow" \
   --manifest "$SEARCH_DIR/$SPACE.fp-manifest" \
   --workdir "$SEARCH_DIR" \
