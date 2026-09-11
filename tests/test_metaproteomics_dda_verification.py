@@ -299,6 +299,53 @@ def test_per_run_slices_the_uhgp90_basis_and_searches_the_human_basis_whole(
     assert "--config-python" not in human_command
 
 
+def test_per_run_requires_explicit_opt_in_for_frozen_analysis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = "RUN_A"
+    predictions_dir = tmp_path / "predictions"
+    mzml_dir = tmp_path / "mzml"
+    _write_analysis_provenance(tmp_path, [run])
+    provenance_path = tmp_path / "PROVENANCE.json"
+    provenance = json.loads(provenance_path.read_text())
+    provenance["producer_digest"] = "0" * 64
+    provenance_path.write_text(json.dumps(provenance))
+    _write_run_inputs(tmp_path, predictions_dir, mzml_dir, run)
+    fragpipe_bin, _ = _install_fake_tools(monkeypatch, tmp_path)
+    _, runner = _fake_search_runner(fragpipe_bin)
+    monkeypatch.setattr(dda, "extend_fasta", _fake_extend)
+    monkeypatch.setattr(dda.subprocess, "run", runner)
+
+    with pytest.raises(ValueError, match="summary producer code changed"):
+        dda.per_run(
+            run=run,
+            space="preds",
+            output_root=tmp_path,
+            predictions_dir=predictions_dir,
+            mzml_dir=mzml_dir,
+            augmented=True,
+            frozen_analysis=False,
+            threads=2,
+            ram_gb=1,
+        )
+
+    dda.per_run(
+        run=run,
+        space="preds",
+        output_root=tmp_path,
+        predictions_dir=predictions_dir,
+        mzml_dir=mzml_dir,
+        augmented=True,
+        frozen_analysis=True,
+        threads=2,
+        ram_gb=1,
+    )
+
+    completion = tmp_path / "verification" / "perrun" / "preds" / run / "COMPLETE.json"
+    assert completion.is_file()
+
+
 def test_summarize_rejects_an_incomplete_run_cohort(tmp_path: Path) -> None:
     _write_analysis_provenance(tmp_path, ["RUN_A", "RUN_B"])
     (tmp_path / "verification" / "perrun" / "preds" / "RUN_A").mkdir(parents=True)

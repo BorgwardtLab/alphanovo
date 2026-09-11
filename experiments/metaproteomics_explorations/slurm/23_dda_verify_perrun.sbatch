@@ -37,6 +37,19 @@ case "$AUGMENTED" in
     exit 2
     ;;
 esac
+FROZEN_ANALYSIS="${FROZEN_ANALYSIS:-0}"
+case "$FROZEN_ANALYSIS" in
+  0)
+    FROZEN_ANALYSIS_FLAG="--no-frozen-analysis"
+    ;;
+  1)
+    FROZEN_ANALYSIS_FLAG="--frozen-analysis"
+    ;;
+  *)
+    echo "FROZEN_ANALYSIS must be 0 or 1, got $FROZEN_ANALYSIS" >&2
+    exit 2
+    ;;
+esac
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout, not a feature worktree}"
 # Choose a distinct root for each prediction set. The arm directories under
@@ -66,7 +79,7 @@ test -n "$RUN" || { echo "no run at index $SLURM_ARRAY_TASK_ID in analysis_runs.
 echo "task $SLURM_ARRAY_TASK_ID -> run $RUN ($ARM)"
 
 uv run --no-sync python -m experiments.metaproteomics_explorations.dda_verification per-run \
-  --run "$RUN" --space "$SPACE" "$AUGMENTED_FLAG" \
+  --run "$RUN" --space "$SPACE" "$AUGMENTED_FLAG" "$FROZEN_ANALYSIS_FLAG" \
   --output-root "$OUTPUT_ROOT" --predictions-dir "$PREDICTIONS_DIR" \
   --threads "$((SLURM_CPUS_PER_TASK * 2))" --ram-gb "$RAM_GB"
 

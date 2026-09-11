@@ -836,18 +836,26 @@ def per_run(  # noqa: PLR0913
         default=True,
         help="Append this run's de novo predictions. --no-augmented searches the basis alone.",
     ),
+    frozen_analysis: bool = typer.Option(  # noqa: FBT001
+        default=False,
+        help="Allow a fully validated frozen analysis root produced by an older cli.py.",
+    ),
     threads: int = 16,
     ram_gb: int = 8,
 ) -> None:
     """Run one input-bound search and publish completion only after PSM validation.
 
     Run-level peptide support retains every prediction row with the accepted normalized
-    peptide in this run.
+    peptide in this run. Frozen analysis roots require an explicit opt-in; their recorded
+    artifacts are revalidated before the search starts.
     """
     if threads < 1 or ram_gb < 1:
         raise typer.BadParameter("threads and ram-gb must both be positive")
     _space(space)
-    analysis_identity = validated_analysis_identity(output_root)
+    analysis_identity = validated_analysis_identity(
+        output_root,
+        require_current_producer=not frozen_analysis,
+    )
     if run not in _analysed_runs(output_root, analysis_identity=analysis_identity):
         raise typer.BadParameter(f"run is not in the complete filtered cohort: {run}")
     inputs = RunInputs(
