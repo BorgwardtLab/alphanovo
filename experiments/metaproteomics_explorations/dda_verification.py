@@ -278,8 +278,11 @@ def _extend_analysis_predictions(
             [str(path) for path in eligible_paths],
             background,
             output,
-            filters.min_score,
-            FilterOptions(use_anchor_bags=False, mass_equiv=filters.mass_equiv),
+            FilterOptions(
+                score_min=filters.min_score,
+                use_anchor_bags=False,
+                use_mass_equiv=filters.mass_equiv,
+            ),
             prefix="alphanovo",
         )
 
@@ -395,9 +398,9 @@ def build_fasta(
     )
     stats = result.stats
     logger.info(
-        f"{space}: rows={stats.total_rows:,} score_pass={stats.total_passed_score:,} "
-        f"unique={stats.unique_count:,} collapsed={stats.collapsed_count:,} "
-        f"exact={stats.exact_match:,} mass_equiv={stats.mass_equiv_match:,} appended={stats.appended:,}"
+        f"{space}: rows={stats.rows_total:,} score_pass={stats.rows_passed_score:,} "
+        f"unique={stats.peptide_count_unique:,} collapsed={stats.peptide_count_collapsed:,} "
+        f"exact={stats.match_exact:,} mass_equiv={stats.match_mass_equiv:,} appended={stats.appended:,}"
     )
     logger.info(f"Wrote {out_fasta} ({out_fasta.stat().st_size / 1e9:.2f} GB)")
 
@@ -757,8 +760,8 @@ def _generate_search_inputs(inputs: RunInputs) -> tuple[Path, Path, dict]:
             ),
         ).stats
         logger.info(
-            f"{inputs.run}: rows={stats.total_rows:,} score_pass={stats.total_passed_score:,} "
-            f"unique={stats.unique_count:,} appended={stats.appended:,}"
+            f"{inputs.run}: rows={stats.rows_total:,} score_pass={stats.rows_passed_score:,} "
+            f"unique={stats.peptide_count_unique:,} appended={stats.appended:,}"
         )
     else:
         shutil.copyfile(inputs.background, out_fasta)

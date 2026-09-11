@@ -49,15 +49,28 @@ from loguru import logger
 from alphanovo.cli import extend_fasta as extend_fasta_cli
 from alphanovo.utils import fasta_mapping
 from alphanovo.utils.anchor_bag_matcher import is_searchable_pattern
+from alphanovo.utils.data import (
+    PREDICTION_COLUMN_BAGS,
+    PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+    PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+    PREDICTION_COLUMN_SCORE,
+)
 from alphanovo.utils.figures.figure import create_figure, save_figure
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.manuscript import CLASS_COLORS, MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
 
 PREDICTION_SUFFIX = "_predictions.csv"
-PREDICTION_PEPTIDE_COLUMN = extend_fasta_cli.PREDICTION_COLUMNS[0]
-PREDICTION_BAG_COLUMN = extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS[-1]
-PREDICTION_MODIFIED_COLUMN = "peptide_prediction_detokenized"
-PREDICTION_REQUIRED_COLUMNS = frozenset({PREDICTION_MODIFIED_COLUMN, *extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS})
+PREDICTION_PEPTIDE_COLUMN = PREDICTION_COLUMN_PEPTIDE_UNMODIFIED
+PREDICTION_BAG_COLUMN = PREDICTION_COLUMN_BAGS
+PREDICTION_MODIFIED_COLUMN = PREDICTION_COLUMN_PEPTIDE_MODIFIED
+PREDICTION_REQUIRED_COLUMNS = frozenset(
+    {
+        PREDICTION_COLUMN_BAGS,
+        PREDICTION_COLUMN_PEPTIDE_MODIFIED,
+        PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+        PREDICTION_COLUMN_SCORE,
+    }
+)
 BAG_BRACKET_PATTERN = r"\[[^\]]*\]"
 RESIDUE_PATTERN = r"[A-Z]"
 PEPTIDE_SEQUENCE_PATTERN = RESIDUE_PATTERN + "+"
@@ -461,7 +474,13 @@ def _analysis_eligible_predictions(path: Path, min_length: int, min_resolved: in
     columns = PREDICTION_REQUIRED_COLUMNS
 
     frame = pd.read_csv(path, usecols=sorted(columns))
-    frame = frame.dropna(subset=extend_fasta_cli.PREDICTION_COLUMNS_WITH_BAGS)
+    frame = frame.dropna(
+        subset=[
+            PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
+            PREDICTION_COLUMN_SCORE,
+            PREDICTION_COLUMN_BAGS,
+        ]
+    )
     normalized = frame[PREDICTION_PEPTIDE_COLUMN].astype(str).map(normalize_peptide_sequence)
     eligible = normalized.str.fullmatch(PEPTIDE_SEQUENCE_PATTERN, na=False)
     eligible &= normalized.str.len() >= min_length
@@ -523,7 +542,11 @@ def load_predictions(
         raise FileNotFoundError(f"no *{PREDICTION_SUFFIX} under {predictions_dir}")
 
     frames: list[pd.DataFrame] = []
-    options = extend_fasta_cli.FilterOptions(use_anchor_bags=True, mass_equiv=True)
+    options = extend_fasta_cli.FilterOptions(
+        score_min=min_score,
+        use_anchor_bags=True,
+        use_mass_equiv=True,
+    )
     with TemporaryDirectory(prefix="metaproteomics-predictions-") as temporary_dir:
         temporary_root = Path(temporary_dir)
         for source in paths:
@@ -535,7 +558,6 @@ def load_predictions(
             )
             peptides, patterns, modified, _total, _passed_score, _kept = extend_fasta_cli._load_filtered_peptides(
                 staged,
-                min_score,
                 options,
             )
             staged.unlink()

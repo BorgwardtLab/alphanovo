@@ -101,10 +101,18 @@ def _fake_search_runner(fragpipe_bin: Path, *, fail_fragpipe: bool = False):
     return calls, run
 
 
-def _fake_extend(predictions, background, output, min_score, options, prefix):
-    del predictions, min_score, options, prefix
+def _fake_extend(predictions, background, output, options, prefix):
+    del predictions, options, prefix
     output.write_bytes(Path(background).read_bytes())
-    stats = SimpleNamespace(total_rows=1, total_passed_score=1, unique_count=1, appended=1)
+    stats = SimpleNamespace(
+        rows_total=1,
+        rows_passed_score=1,
+        peptide_count_unique=1,
+        peptide_count_collapsed=1,
+        match_exact=0,
+        match_mass_equiv=0,
+        appended=1,
+    )
     return SimpleNamespace(stats=stats)
 
 
