@@ -59,26 +59,32 @@ PROVENANCE.json       validated merge/fold lineage, layer order, cohort, and sum
 
 A root may reuse a release-specific `reference/` by symlink. Every manifest records
 the resolved file identities, so changing the symlink target invalidates downstream
-artifacts. Do not reuse `matches/`, `summary/`, or `verification/perrun/` across
-prediction sets.
+artifacts. Do not reuse `matches/`, `summary/`, `verification/perrun/`, or
+`verification/search/` across prediction sets.
 
 The upstream `summarize` command writes `summary/analysis_runs.csv` directly from
 the complete filtered match table. DDA searches cannot start from an unbound run
 list: the root `PROVENANCE.json` records its digest and row coverage.
 
-The publication analysis uses run-level peptide support. `dda_verification.py per-run`
-searches one run's spectra against that run's prediction CSV over the selected background.
-Run-level support for panels c–f comes from the `uhgp90` search: if FragPipe accepts a
-normalized peptide in that run, whichever entry it credits, the filter retains every
-prediction row with that normalized peptide in the run. The `preds` search feeds only the
-conversion supplement; it has no competing proteome, so its retained count is not a
-precision estimate.
+The publication taxonomic analysis uses cohort-pooled peptide support. `build-fasta`
+combines every provenance-bound prediction file after the score, length, and resolved-position
+filters into one `preds` FASTA over cRAP. `manifest` places every analysed mzML in one
+FragPipe experiment against that FASTA. If the pooled search accepts a normalized peptide
+assigned to an appended AlphaNovo entry, the filter retains every prediction row carrying
+that peptide, regardless of run. The predictions-only target rate is not a precision estimate.
 
 Panel b compares two provenance-bound UHGP-90 + human + cRAP searches over the same run
 cohort. `AN-` reads `uhgp90_standard`, which searches the catalogue alone. `AN+` reads
 `uhgp90`, which searches the same catalogue with that run's AlphaNovo sequences appended;
-`extend_fasta` screens those sequences against the catalogue first, so every appended entry
-is absent from it by construction. The panel reports accepted spectra and cohort-distinct
+`extend_fasta` screens those sequences against the catalogue first, and the `uhgp90` space
+adds a depth-two mass-equivalent screen (`screen-depth2` shards over the pooled appended set,
+`merge-depth2-screen`; `build-fasta` and `per-run` drop every entry the merged table reaches),
+so every appended entry is absent from the catalogue up to two composed substitutions by
+construction. Deamidation is not part of the screen: a D/E prediction whose catalogue entry
+reads N/Q stays appended and is attributed after the search. Every `uhgp90` search, pooled
+and per-run, runs without ProteinProphet and filters at PSM, ion and peptide level, so panel
+b and the pooled support behind panels d-f apply one FDR method. The panel reports accepted
+spectra and cohort-distinct
 I/L-normalized sequences for each search on separate y axes. AN+ stacks assignments to the
 catalogue and to appended entries; AN- rejects any appended assignment.
 
@@ -87,24 +93,34 @@ with `Spectrum File` when one is present, and rejects duplicate accepted identif
 none is present, it explicitly counts accepted rows. The comparison reports the two observed
 searches as-is. It computes no difference or inferential statistic.
 
-CLI summaries and Figure 5 use one source partition: `microbial`, `human`,
-`contaminant`, `shared`, `unmatched`, and `unsearchable`. A row matching two or more
-reference partitions is `shared`. Match routes are not source categories. The taxonomic
+CLI summaries use one source partition: `microbial`, `human`, `contaminant`, `shared`,
+`unmatched`, and `unsearchable`. A row matching two or more reference partitions is
+`shared`. Figure 5's panel d refines that partition into the attribution tiers of
+`attribution.py`: the searched catalogue by exact, anchor-bag, mass-equivalent and
+deamidated match, then UHGP-100, the Gut Phage Database, the diet and fungal proteomes,
+then UniRef100 split by NCBI superkingdom, then unmatched. The ring draws the tiers folded
+by origin into the slices of `attribution.GROUPS` (microbial, phage / viral, human, diet,
+fungal, other eukaryotic, cRAP, unmatched), largest first, every slice labelled directly;
+a row shared between UHGP-90 and human is drawn as microbial;
+`summary/fig5_attribution_tiers.csv` lists every tier with its group, rows and share, and
+`summary/fig5_attribution_controls.csv` repeats
+every tier on reversed peptide spellings with the tier order's sequential denominators. The taxonomic
 containment hierarchy uses exact and bag genome evidence. Displayed species share a
 sector when their displayed GTDB lineages share the same displayed genus; genus sectors
 are nested within their displayed phylum. Sector order, width, and radial distance are
-layout only. They do not encode abundance and have no evolutionary meaning. The outer
+layout only; the caption states this. They do not encode abundance. The outer
 log-count bars carry the quantitative encoding. A microbial row rescued only by mass
 remains in the distinct-peptide denominator as unresolved because a peptide-only mass hit
 supplies no genome assignment.
 
 ```
 summary/FIGURES_PROVENANCE.json      producer, root analysis, lineage, full validated DDA completion payloads, and output identities
-summary/fig5.pdf                    full-width unlettered composite: design, AN-/AN+ accepted spectra and sequences, descriptive Jaccards, source attribution, taxonomic resolution, taxonomic containment hierarchy
+summary/fig5.pdf                    full-width lettered composite: design, AN-/AN+ accepted spectra and sequences, descriptive Jaccards, source attribution, taxonomic resolution, taxonomic containment hierarchy
 summary/fig5.svg                    editable vector artwork
 summary/fig5.png                    600 dpi raster
 summary/fig5_preview.png            screen preview at 200 dpi
-summary/fig5_legend.*               standalone AN+ basis/appended and phylum legend with the non-phylogenetic sector interpretation
+summary/fig5_attribution_tiers.csv  panel d's tiers with the slice each is drawn in, rows and share
+summary/fig5_attribution_controls.csv  panel d's tiers with their reversed-spelling coincidence controls
 summary/species_by_sample_legend.*  standalone depth-fill and dot-size legend for both species-by-sample supplements
 summary/species_by_sample_nbt.*     supplement: distinct peptides per species per run, as a heatmap
 summary/species_by_sample_dots_nbt.*  the same matrix as dots: dot radius is log count, colour is phylum
@@ -126,13 +142,19 @@ threefold, so read a cell against that bar rather than across columns. The drawn
 pooled count, and each run's depth are root-specific and land in
 `summary/species_by_sample.csv`; `figures.py` logs the retained-row and per-rank resolution
 shares. Neither species panel embeds its depth or dot-size key. Use
-`species_by_sample_legend.{pdf,svg,png}` with either panel; the phylum key remains in
-`fig5_legend.*`. Figure provenance binds all three species legend files, so a missing
-or changed legend invalidates the figure family.
+`species_by_sample_legend.{pdf,svg,png}` with either panel. The Figure 5 composite carries
+its own keys: panel b's fill key under its title, the tree's bar-length and phylum keys.
+Figure provenance binds the species legend files, so a missing or changed legend invalidates
+the figure family.
 
-The composite has no scripted panel letters and embeds neither the assignment nor phylum
-legend. Use `fig5_legend.*` beside the Figure 5 family. Artwork uses 5 to 7 pt final-size
-type and is intended for two-column placement in the Springer Nature Overleaf template:
+The composite scripts panel letters `a` through `f` in reading order. Panel d directly
+annotates each minor source wedge to the left of its donut and the searched-catalogue wedge
+beneath it, panel e narrows cumulative resolution
+through a rank funnel, and the taxonomy disc keeps its bar-length and phylum keys. Cool hues
+carry workflow and taxonomy, warm orange is reserved for unmatched or unresolved material,
+and greys mark original-basis, cRAP, or pooled categories. Artwork uses 5 to 7 pt final-size
+type, with 8 pt bold panel labels, and is intended for two-column placement in the Springer
+Nature Overleaf template:
 
 ```latex
 \includegraphics[width=\textwidth]{fig5.pdf}
@@ -206,11 +228,21 @@ sort it the same way as the array worker, and derive the array range from the re
 run list. A fresh figure root requires three searches: predictions-only, the UHGP-90 + human
 + cRAP catalogue alone, and the same catalogue augmented with that run's AlphaNovo sequences.
 
+The taxonomic peptide population additionally requires one pooled `uhgp90` search: run
+`build-fasta --unscreened`, the `25_depth2_screen.sbatch` array and
+`26_depth2_screen_merge.sbatch`, then `24_dda_pooled_search.sbatch`, which runs
+`build-fasta` (screened), `add-decoys`, and `manifest` and passes the generated workflow and
+manifest to one headless FragPipe invocation. The per-run `uhgp90` arms read the same merged
+screen table, so submit them after the merge. The figure validates that the
+manifest contains exactly the provenance-bound mzML cohort and binds the pooled target
+FASTA, target-decoy database, workflow, manifest, `psm.tsv`, and `filter.log`.
+
 ```bash
 cd experiments/metaproteomics_explorations
 export REPO=/path/to/stable/alphanovo
 export OUTPUT_ROOT=/path/to/output_root
 export PREDICTIONS_DIR=/path/to/prediction_csvs
+export FROZEN_ANALYSIS=0  # set to 1 only when extending a fully validated frozen root
 
 mapfile -t RUNS < <(
   awk -F, 'NR > 1 { print $1 }' "$OUTPUT_ROOT/summary/analysis_runs.csv" |
@@ -243,8 +275,9 @@ printf 'DDA arrays: preds=%s human_standard=%s human=%s\n' \
 ```
 
 Wait for all three arrays to finish before running `figures.py`. The launcher accepts only
-`AUGMENTED=0|1`. It passes `--no-augmented` or `--augmented` to the same `per-run`
-transaction and checks the corresponding completion directory. `per-run` rebuilds stale
+`AUGMENTED=0|1` and `FROZEN_ANALYSIS=0|1`. The latter explicitly permits new DDA searches
+over an older, fully revalidated analysis root without relabelling its original producer.
+The launcher passes those choices to the same `per-run` transaction. `per-run` rebuilds stale
 directories, creates the database and configs, runs FragPipe once, validates `psm.tsv` and
 `filter.log`, then atomically publishes `COMPLETE.json`. The completion payload binds the
 prediction CSV, mzML, background FASTA, workflow, generated configs, available tool
@@ -258,6 +291,31 @@ the corresponding `COMPLETE.json` file. Recursive identity validation therefore 
 changes to nested generated inputs or DDA outputs even when `COMPLETE.json` itself is
 unchanged. Missing, extra, partial, or stale runs stop rendering.
 
+## Reference attribution scans
+
+Panel d's tiers beyond the searched catalogue come from `attribution.py scan`, one SLURM
+array task per reference file (`slurm/27_attribution_scan.sbatch`, `FILELIST` = one FASTA
+per line, `LABEL` = the tier key, `DEAMIDATION=1` for the catalogue re-scan). Hit tables land
+under `reference_extra/attribution/<label>/` and record the scanned file in `source_file`;
+`redraw` recomputes the tiers from them, so a tier-rule change needs no rerun. The Figure 5
+root (`/fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root`, readable by the
+b_mann, b_borgwardt, b_cox and b_borner groups) was scanned against:
+
+| label | scanned files | origin |
+| --- | --- | --- |
+| `catalogue_deamidation` | `verification/reference_uhgp90.faa` (the searched catalogue) | `reference/MANIFEST.json` |
+| `diet`, `fungi` | `reference_extra/diet.faa`, `reference_extra/fungi.faa` | `reference_extra/references.json` (UniProt reference proteomes, URLs and sha256) |
+| `gpd` | 2 chunks | GPD proteome, `pool-mann-borgwardt/alphanovo/metaproteomics/explorations/expanded_reference_benchmark/catalogs/gpd/` (`manifest.json`: EBI URL, sha256) |
+| `uhgp100` | 28 chunks | UHGP-100 v2.0.2, `.../catalogs/uhgp100/` (`manifest.json`: EBI URL, sha256) |
+| `uniref100` | 81 chunks | UniRef100, `.../catalogs/uniref100/` (`manifest.json`: source `pool-protein-databases/UNIPROT/uniref_fasta/uniref100.fasta.gz`, sha256) |
+
+The chunks are the 1.5 GB splits of those three catalogues under
+`/fs/pool/pool-mann-projects/Lebedev/dark/shared/beam10_window_bags_novel_blast/blastdb/chunks/`
+(`analysis_results/beam10_window_bags_novel_blast/split_fasta.py`); scanning the whole
+files gives the same tables. UniRef100 superkingdoms are resolved through
+`reference_extra/ncbi_taxonomy/nodes.dmp`, the NCBI taxdump shipped with FragPipe 23.1's
+metaproteomics tools.
+
 ## Local subcommands
 
 These commands default to `outputs/metaproteomics_explorations`, resolved from the
@@ -267,8 +325,9 @@ process working directory. Pass `--output-root` to read or write another root.
 uv run python experiments/metaproteomics_explorations/cli.py --help
 ```
 
-Build Figure 5 from the materialized outputs and the five per-run DDA arms, and remove
-summary files that neither `PROVENANCE.json` nor `FIGURES_PROVENANCE.json` binds:
+Regenerate the composite from the materialized outputs on a compute node and remove summary
+files that neither `PROVENANCE.json` nor `FIGURES_PROVENANCE.json` binds. This command
+performs experiment-scale provenance hashing and therefore belongs in an `sbatch` job:
 
 ```bash
 uv run python -m experiments.metaproteomics_explorations.figures taxonomy \
@@ -278,7 +337,7 @@ uv run python -m experiments.metaproteomics_explorations.figures taxonomy \
 `taxonomy` also writes the frames the composite is drawn from
 (`summary/fig5_supported_rows.parquet`, `summary/fig5_peptide_lca.parquet`, and the pooled
 `summary/fig5_search_assignments_uhgp90.csv`). After a layout-only change, redraw the
-composite and its legend from those frames without recomputing support or taxonomy:
+composite from those frames without recomputing support or taxonomy:
 
 ```bash
 uv run python -m experiments.metaproteomics_explorations.figures redraw \
@@ -293,3 +352,50 @@ uv run python -m experiments.metaproteomics_explorations.figures redraw \
   representative. A pattern is reported as `unsearchable` rather than unmatched when the
   automaton can seed on nothing in it: no contiguous anchor of 4 residues, and no spaced
   set of anchors totalling 4 with a longest run of 3 (`is_searchable_pattern`).
+
+## Isolated pooled FASTA-change comparison
+
+`pooled_comparison` compares one pooled UHGP-90 + human + cRAP search with the
+same pooled search augmented by the updated AlphaNovo FASTA construction. It
+does not relaunch per-run searches, replace existing figures, or change the
+mass-equivalence relation. Distinct overlapping predictions are retained and
+filtered independently; score, length, resolved-position eligibility, and the
+UHGP depth-two screen remain unchanged.
+
+Each launch reserves a new directory under the shared
+`/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/` pool. `LAUNCH.json`
+records `source_root`, `predictions_dir`, and `mzml_dir`; `SOURCE.json` records
+the pinned source snapshot and its digests. The saved SLURM scripts and
+`SUBMISSION.json` document the actual resources, dependencies, and job IDs.
+Never point this workflow at an existing search generation.
+
+The compute-node stages are:
+
+1. `preflight ROOT` validates the frozen upstream provenance, binds the complete
+   mzML cohort, and constructs one common catalogue basis.
+2. `build ROOT` generates the unscreened extended FASTA using the package API.
+3. `screen ROOT` screens candidates in one multi-CPU allocation with a bounded
+   process pool. Each worker is bound to one allocated logical CPU; the stage
+   records SMT siblings and observed worker peak memory.
+4. `search ROOT --augmented` and `search ROOT --no-augmented` run independently.
+   The latter needs only preflight; the former also needs the completed screen.
+5. `compare ROOT` waits for both search completions and writes
+   `comparison/COMPLETE.json` and `comparison/peptide_membership.tsv`.
+
+Invoke a stage with
+`python -m experiments.metaproteomics_explorations.pooled_comparison` from the
+pinned snapshot. Submit stages using `sbatch`, not on the login node. The source
+snapshot is separate from the working checkout so later edits cannot change queued
+jobs. Each stage exclusively creates its own directory and refuses a repeated
+invocation instead of deleting or reusing partial output.
+
+The two searches use identical FragPipe settings apart from the database path:
+one pooled experiment, the same cohort, eight database slices, mass calibration
+disabled, no ProteinProphet, and PSM/peptide/ion filtering at 1%. Each search owns
+its FASTA, decoys, private mzML copies, FragPipe home, temporary directory, and
+outputs. Existing source inputs and previous search results are never write targets.
+
+Comparison counts distinguish PSMs, spectra (run and scan, irrespective of charge),
+and distinct I/L-normalized peptides. It reports shared and search-specific
+sets. An appended-protein assignment is recorded separately and does not establish
+biological novelty; the two searches apply FDR filtering independently.

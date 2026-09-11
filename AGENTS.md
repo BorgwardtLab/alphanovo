@@ -189,6 +189,9 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 The sizes and bands below come from the target journal's artwork requirements:
 https://www.nature.com/nature/for-authors/final-submission
+- **Large-artifact provenance validation belongs on compute nodes.** Submit it with `sbatch`; never hash
+  experiment-scale FASTAs, mzMLs, PSM tables, or nested completion manifests on a login node. If figure
+  generation performs that validation in-process, submit the complete figure command to a compute node.
 
 - **The artwork bands are hard limits.** All text 5–7 pt, strokes 0.25–1 pt, width ≤183 mm, height ≤170 mm,
   300 dpi. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
@@ -224,9 +227,13 @@ https://www.nature.com/nature/for-authors/final-submission
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panels are never lettered.** Figure scripts emit one panel per file with no `a`/`b`/`c`/`d` label:
-  lettering is applied by hand during assembly, and a script that stamps its own letters produces an
-  artifact that has to be taken apart before it can be used.
+- **Iterate in place on canonical figure artifacts.** Regenerate the documented filenames in
+  the existing output root. Do not create alternate figure stems, debug image names, or
+  scratch figure directories unless the user explicitly requests them. Remove temporary
+  visual probes before yielding.
+- **Standalone panels are never lettered; composites stamp letters in code.** A panel script
+  emits no `a`/`b`/`c` label because its order can change. The composite owns final reading
+  order and must stamp its complete letter sequence reproducibly.
 - **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.
