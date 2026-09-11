@@ -357,12 +357,16 @@ def build_reference(
 
 
 @app.command("build-fasta")
-def build_fasta(
+def build_fasta(  # noqa: PLR0913
     space: str = typer.Option("uhgp90", help=f"Search space to build; one of {sorted(SEARCH_SPACES)}."),
     output_root: Path = DEFAULT_OUTPUT_ROOT,
     predictions_dir: Path = DEFAULT_PREDICTIONS_DIR,
     min_score: float = MIN_SCORE,
     min_resolved: int = MIN_RESOLVED,
+    frozen_analysis: bool = typer.Option(  # noqa: FBT001
+        default=False,
+        help="Allow a fully validated frozen analysis root produced by an older cli.py.",
+    ),
 ) -> None:
     """Append the cohort's novel predictions to a pooled search background.
 
@@ -374,7 +378,10 @@ def build_fasta(
     if not background.is_file():
         raise typer.BadParameter(f"background FASTA missing: {background}")
 
-    runs = _analysed_runs(output_root)
+    runs = _analysed_runs(
+        output_root,
+        analysis_identity=validated_analysis_identity(output_root, require_current_producer=not frozen_analysis),
+    )
     predictions = [predictions_dir / f"{run}_predictions.csv" for run in runs]
     missing = [str(path) for path in predictions if not path.is_file()]
     if missing:
@@ -437,6 +444,10 @@ def manifest(
     space: str = typer.Option("uhgp90", help=f"Search space to search; one of {sorted(SEARCH_SPACES)}."),
     output_root: Path = DEFAULT_OUTPUT_ROOT,
     mzml_dir: Path = DEFAULT_MZML_DIR,
+    frozen_analysis: bool = typer.Option(  # noqa: FBT001
+        default=False,
+        help="Allow a fully validated frozen analysis root produced by an older cli.py.",
+    ),
 ) -> None:
     """Write the FragPipe manifest over every analysed run, plus the search workflow."""
     definition = _space(space)
@@ -447,7 +458,10 @@ def manifest(
     if not fasta.is_file():
         raise typer.BadParameter(f"target+decoy FASTA not found, run add-decoys first: {fasta}")
 
-    runs = _analysed_runs(output_root)
+    runs = _analysed_runs(
+        output_root,
+        analysis_identity=validated_analysis_identity(output_root, require_current_producer=not frozen_analysis),
+    )
     mzml_paths = [mzml_dir / f"{run}.mzML" for run in runs]
     missing = [str(path) for path in mzml_paths if not path.is_file()]
     if missing:
