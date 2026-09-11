@@ -89,11 +89,12 @@ COMPOSITE_STEM = "fig5"
 
 
 RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
-# Every figure uses run-level peptide support from the ``preds`` search. An accepted
-# normalized peptide retains all prediction rows carrying that peptide in its run.
 PREDS_SEARCH_ARM = "preds"
-HUMAN_SEARCH_ARM = "human"
-HUMAN_STANDARD_SEARCH_ARM = "human_standard"
+UHGP90_SEARCH_ARM = "uhgp90"
+UHGP90_STANDARD_SEARCH_ARM = "uhgp90_standard"
+# The search whose accepted peptides define run-level support for the prediction rows of panels
+# c-f, so that every panel of the figure describes one search.
+SUPPORT_SEARCH_ARM = UHGP90_SEARCH_ARM
 SPECTRUM_IDENTIFIER_COLUMNS = ("Spectrum", "Spectrum ID", "Scan", "Scan Number")
 TREE_RANKS = ["phylum", "genus", "species"]
 TAXONOMY_SPECIFICITY_RANKS = ["species", "genus", "family", "order", "class", "phylum", "domain"]
@@ -207,7 +208,12 @@ FIGURE5_LEGEND_NOTE = (
     "Sector order, width, and radial distance have no evolutionary meaning."
 )
 FIGURES_PROVENANCE_NAME = "FIGURES_PROVENANCE.json"
-FIGURE_SEARCH_ARMS = (PREDS_SEARCH_ARM, HUMAN_SEARCH_ARM, HUMAN_STANDARD_SEARCH_ARM)
+FIGURE_SEARCH_ARMS = (PREDS_SEARCH_ARM, UHGP90_SEARCH_ARM, UHGP90_STANDARD_SEARCH_ARM)
+# Frames the composite is drawn from, written by ``taxonomy`` so ``redraw`` can rebuild the figure
+# without recomputing support and taxonomy.
+SUPPORTED_ROWS_NAME = "fig5_supported_rows.parquet"
+PEPTIDE_LCA_NAME = "fig5_peptide_lca.parquet"
+UHGP90_ASSIGNMENTS_STEM = "fig5_search_assignments_uhgp90"
 FIGURE_OUTPUT_NAMES = (
     "fig5.pdf",
     "fig5.svg",
@@ -219,8 +225,10 @@ FIGURE_OUTPUT_NAMES = (
     "species_by_sample_legend.pdf",
     "species_by_sample_legend.svg",
     "species_by_sample_legend.png",
-    "fig5_search_assignments.csv",
-    "fig5_search_assignments_by_run.csv",
+    f"{UHGP90_ASSIGNMENTS_STEM}.csv",
+    f"{UHGP90_ASSIGNMENTS_STEM}_by_run.csv",
+    SUPPORTED_ROWS_NAME,
+    PEPTIDE_LCA_NAME,
     "species_by_sample.csv",
     "species_by_sample.png",
     "species_by_sample_nbt.pdf",
@@ -273,7 +281,7 @@ OVERVIEW_TITLES = {
 # its title from the band above; the two row-b axes start and end on the same lines.
 OVERVIEW_LABEL_BAND_MM = {
     "schematic": (0.0, OVERVIEW_TITLE_MM),
-    "assignment": (6.0, OVERVIEW_TITLE_MM),
+    "assignment": (8.5, OVERVIEW_TITLE_MM),
     "similarity": (6.0, OVERVIEW_TITLE_MM),
     "specificity": (0.0, OVERVIEW_TITLE_MM),
 }
@@ -507,7 +515,7 @@ SOURCE_BREAKDOWN = (
     ("unmatched", "Unmatched"),
     ("contaminant", "cRAP"),
 )
-SOURCE_START_ANGLE = 60.0
+SOURCE_START_ANGLE = 30.0
 SOURCE_RING_IDENTIFIED_INDEX = 4
 SOURCE_RING_UNIDENTIFIED_INDEX = 2
 SOURCE_RING_CONTAMINANT_GREY = 0.40
@@ -1348,10 +1356,14 @@ def _restrict_to_run_level_supported(
     output_root: Path,
     analysis_identity: dict,
 ) -> pd.DataFrame:
-    """Retain all rows whose normalized peptide has accepted support in the same run."""
+    """Retain all rows whose normalized peptide was accepted in the same run of the support search.
+
+    Acceptance counts whichever entry FragPipe credited: a predicted sequence that the catalogue
+    also carries is credited to the catalogue entry, yet the prediction was confirmed all the same.
+    """
     searches = validated_run_searches(
         output_root,
-        PREDS_SEARCH_ARM,
+        SUPPORT_SEARCH_ARM,
         require_current_producer=False,
         analysis_identity=analysis_identity,
     )
@@ -1369,7 +1381,7 @@ def _restrict_to_run_level_supported(
             chunksize=500_000,
             dtype=str,
         ):
-            accepted = chunk.loc[chunk["Protein"].fillna("").str.startswith(PREDICTION_TAG), "Peptide"]
+            accepted = chunk.loc[~chunk["Protein"].fillna("").str.startswith(DECOY_PREFIX), "Peptide"]
             pairs.update((run, normalize_peptide_sequence(peptide)) for peptide in accepted.dropna())
     keep = pd.MultiIndex.from_arrays([pm["sample"].astype(str), pm["norm"]]).isin(pairs)
     kept = pm.loc[keep]
@@ -1527,9 +1539,17 @@ def _draw_source_similarity(ax: mpl.axes.Axes, similarity: pd.DataFrame) -> None
 ASSIGNMENT_ALPHANOVO_FILL = to_hex(BASELINE_COLORS["AlphaNovo"])
 ASSIGNMENT_BASIS_FILL = to_hex(BaseColors.get("grey", lighten=-0.9))
 ASSIGNMENT_BAR_WIDTH = 0.64
-ASSIGNMENT_HEADROOM = 0.82
-ASSIGNMENT_LEGEND_LABELS = ("Original human+cRAP basis", "Appended AlphaNovo entry")
-AN_LABEL_GAP = -0.15
+ASSIGNMENT_BAR_GAP = 0.26
+# Fraction of the slot width left between the spectra and sequences axes; it holds the
+# sequences axis' tick labels.
+ASSIGNMENT_AXES_GAP = 0.2
+ASSIGNMENT_HEADROOM = 0.6
+ASSIGNMENT_LEGEND_LABELS = ("UHGP-90 catalogue entry", "Appended AlphaNovo entry")
+GROUP_CAPTION_Y = 0.98
+# Under each bar: whether the run's AlphaNovo sequences were appended; under each pair: the catalogue.
+ASSIGNMENT_TICK_LABELS = ("\u2212", "+")
+ASSIGNMENT_PAIR_LABEL = "UHGP-90"
+ASSIGNMENT_PAIR_LABEL_PAD = 11.0
 
 
 @dataclass(frozen=True)
@@ -1587,8 +1607,12 @@ def _run_assignment_counts(
     run: str,
     arm: str,
     psm_path: Path,
+    standard_arm: str = UHGP90_STANDARD_SEARCH_ARM,
 ) -> tuple[dict[str, str | int], dict[str, set[str]]]:
-    """Count one run's accepted spectra and normalized sequences."""
+    """Count one run's accepted spectra and normalized sequences.
+
+    ``standard_arm`` names the AN- search of the pair; it must hold no appended entry.
+    """
     identifier = _spectrum_identifier_column(psm_path)
     if identifier is None:
         logger.warning(f"{psm_path}: no stable spectrum identifier column; counting accepted rows as spectra")
@@ -1605,7 +1629,7 @@ def _run_assignment_counts(
         if accepted["Peptide"].isna().any() or accepted["Peptide"].eq("").any():
             raise ValueError(f"{psm_path}: accepted assignment has no peptide sequence")
         is_appended = accepted["Protein"].str.startswith(PREDICTION_TAG)
-        if arm == HUMAN_STANDARD_SEARCH_ARM and bool(is_appended.any()):
+        if arm == standard_arm and bool(is_appended.any()):
             raise ValueError(f"{psm_path}: AN- contains an appended AlphaNovo assignment")
         decoy += int(is_decoy.sum())
         for appended, source in ((False, "basis"), (True, "appended")):
@@ -1618,7 +1642,7 @@ def _run_assignment_counts(
     row = {
         "sample": run,
         "search_arm": arm,
-        "arm": "AN-" if arm == HUMAN_STANDARD_SEARCH_ARM else "AN+",
+        "arm": "AN-" if arm == standard_arm else "AN+",
         "basis_spectra": spectra["basis"],
         "appended_spectra": spectra["appended"],
         "accepted_spectra": accepted_spectra,
@@ -1655,13 +1679,15 @@ def _search_assignment_comparison(
     output_root: Path,
     analysed: set[str],
     analysis_identity: dict,
+    standard_arm: str = UHGP90_STANDARD_SEARCH_ARM,
+    augmented_arm: str = UHGP90_SEARCH_ARM,
 ) -> tuple[SearchAssignments, pd.DataFrame]:
-    """Load the complete provenance-bound AN- and AN+ cohorts and count both."""
+    """Load the complete provenance-bound AN- and AN+ cohorts of one basis and count both."""
     rows: list[dict[str, object]] = []
     cohort_sequences: dict[str, dict[str, set[str]]] = {
-        arm: {"basis": set(), "appended": set()} for arm in (HUMAN_STANDARD_SEARCH_ARM, HUMAN_SEARCH_ARM)
+        arm: {"basis": set(), "appended": set()} for arm in (standard_arm, augmented_arm)
     }
-    for arm in (HUMAN_STANDARD_SEARCH_ARM, HUMAN_SEARCH_ARM):
+    for arm in (standard_arm, augmented_arm):
         searches = validated_run_searches(
             output_root,
             arm,
@@ -1675,22 +1701,14 @@ def _search_assignment_comparison(
                 f"missing={sorted(analysed - searched)}, extra={sorted(searched - analysed)}"
             )
         for run, search in searches.items():
-            row, sequences = _run_assignment_counts(run, arm, search.psm_path)
+            row, sequences = _run_assignment_counts(run, arm, search.psm_path, standard_arm)
             rows.append(row)
             for source in ("basis", "appended"):
                 cohort_sequences[arm][source].update(sequences[source])
     per_run = pd.DataFrame(rows).sort_values(["search_arm", "sample"]).reset_index(drop=True)
     comparison = SearchAssignments(
-        an_minus=_arm_assignment_counts(
-            per_run,
-            HUMAN_STANDARD_SEARCH_ARM,
-            cohort_sequences[HUMAN_STANDARD_SEARCH_ARM],
-        ),
-        an_plus=_arm_assignment_counts(
-            per_run,
-            HUMAN_SEARCH_ARM,
-            cohort_sequences[HUMAN_SEARCH_ARM],
-        ),
+        an_minus=_arm_assignment_counts(per_run, standard_arm, cohort_sequences[standard_arm]),
+        an_plus=_arm_assignment_counts(per_run, augmented_arm, cohort_sequences[augmented_arm]),
     )
     if comparison.an_minus.spectra.appended or comparison.an_minus.sequences.appended:
         raise ValueError("AN- must contain zero appended AlphaNovo assignments")
@@ -1714,23 +1732,25 @@ def _compact_count(value: float, _position: float | None = None) -> str:
 
 
 def _draw_search_assignments(ax: mpl.axes.Axes, assignments: SearchAssignments) -> None:
-    """Draw descriptive AN- and AN+ spectra and normalized-sequence counts."""
-    arms = (("AN-", assignments.an_minus), ("AN+", assignments.an_plus))
-    groups = (("Spectra", "spectra", (0.0, 0.9)), ("Sequences", "sequences", (2.5, 3.4)))
-    positions: list[float] = []
-    tick_labels: list[str] = []
-    totals: list[int] = []
-    for caption, field_name, group_positions in groups:
-        for (arm_label, arm), position in zip(arms, group_positions, strict=True):
+    """Draw accepted spectra and normalized sequences for the UHGP-90 catalogue searched alone and
+    with the run's AlphaNovo sequences appended; the appended share is the blue segment.
+
+    Spectra outnumber sequences several-fold, so each measure gets its own y axis: on one shared
+    axis the near-doubling of sequences would be a sliver beside the spectrum bars. ``ax`` is the
+    slot the caller placed; it becomes the spectra axis and the sequences axis is set beside it.
+    """
+    step = ASSIGNMENT_BAR_WIDTH + ASSIGNMENT_BAR_GAP
+    width = (1.0 - ASSIGNMENT_AXES_GAP) / 2
+    box = ax.get_position()
+    ax.set_position((box.x0, box.y0, box.width * width, box.height))
+    sequences_ax = ax.inset_axes((1.0 + ASSIGNMENT_AXES_GAP / width, 0.0, 1.0, 1.0))
+    positions = (0.0, step)
+    for axis, caption, field_name in ((ax, "Spectra", "spectra"), (sequences_ax, "Sequences", "sequences")):
+        totals: list[int] = []
+        for position, arm in zip(positions, (assignments.an_minus, assignments.an_plus), strict=True):
             partition = getattr(arm, field_name)
-            ax.bar(
-                position,
-                partition.basis,
-                width=ASSIGNMENT_BAR_WIDTH,
-                color=ASSIGNMENT_BASIS_FILL,
-                zorder=2,
-            )
-            ax.bar(
+            axis.bar(position, partition.basis, width=ASSIGNMENT_BAR_WIDTH, color=ASSIGNMENT_BASIS_FILL, zorder=2)
+            axis.bar(
                 position,
                 partition.appended,
                 bottom=partition.basis,
@@ -1738,42 +1758,44 @@ def _draw_search_assignments(ax: mpl.axes.Axes, assignments: SearchAssignments) 
                 color=ASSIGNMENT_ALPHANOVO_FILL,
                 zorder=2,
             )
-            ax.text(
+            axis.text(
                 position,
                 partition.total,
                 _compact_count(partition.total),
                 ha="center",
                 va="bottom",
+                rotation=90,
                 fontsize=plot_settings.font_sizes["small"],
             )
-            positions.append(position)
-            tick_labels.append(arm_label)
             totals.append(partition.total)
-        ax.text(
-            sum(group_positions) / len(group_positions),
-            AN_LABEL_GAP,
+        axis.text(
+            step / 2,
+            GROUP_CAPTION_Y,
             caption,
-            transform=ax.get_xaxis_transform(),
+            transform=axis.get_xaxis_transform(),
             ha="center",
             va="top",
             clip_on=False,
         )
-    ax.set_xlim(-0.55, 3.95)
-    ax.set_ylim(0, max(totals) / ASSIGNMENT_HEADROOM)
-    ax.set_xticks(positions, tick_labels)
-    ax.yaxis.set_major_locator(mticker.MaxNLocator(nbins=3, integer=True))
-    ax.yaxis.set_major_formatter(mticker.FuncFormatter(_compact_count))
-    label_axes(ax, xlabel="", ylabel="Accepted count")
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    ax.tick_params(length=2.5, pad=2)
-    ax.grid(
-        axis="y",
-        color=BaseColors.get("grey", lighten=0.2),
-        linewidth=plot_settings.linewidths["small"],
-        zorder=0,
-    )
-    ax.set_axisbelow(True)
+        axis.set_xlim(-ASSIGNMENT_BAR_WIDTH, step + ASSIGNMENT_BAR_WIDTH)
+        axis.set_ylim(0, max(totals) / ASSIGNMENT_HEADROOM)
+        axis.set_xticks(list(positions), list(ASSIGNMENT_TICK_LABELS), minor=True)
+        axis.set_xticks([step / 2], [ASSIGNMENT_PAIR_LABEL])
+        axis.yaxis.set_major_locator(mticker.MaxNLocator(nbins=3, integer=True))
+        axis.yaxis.set_major_formatter(mticker.FuncFormatter(_compact_count))
+        label_axes(axis, xlabel="", ylabel="Accepted count" if axis is ax else "")
+        axis.spines["top"].set_visible(False)
+        axis.spines["right"].set_visible(False)
+        axis.tick_params(length=2.5, pad=2)
+        axis.tick_params(axis="x", which="minor", length=2.5, pad=2)
+        axis.tick_params(axis="x", which="major", length=0, pad=ASSIGNMENT_PAIR_LABEL_PAD)
+        axis.grid(
+            axis="y",
+            color=BaseColors.get("grey", lighten=0.2),
+            linewidth=plot_settings.linewidths["small"],
+            zorder=0,
+        )
+        axis.set_axisbelow(True)
 
 
 def _taxonomy_specificity_summary(lca: pd.DataFrame) -> pd.DataFrame:
@@ -3231,11 +3253,11 @@ def _species_by_sample_legend(
 # the share with accepted run-level peptide support. The rate is descriptive, not precision.
 #
 # The two arms have different denominators. The preds arm appends every score-passing
-# prediction over cRAP; the human arm appends the floor-passing predictions not explained by
-# the human+cRAP basis.
+# prediction over cRAP; the uhgp90 arm appends the floor-passing predictions not explained by
+# the UHGP-90 + human + cRAP catalogue.
 CONVERSION_ARMS = (
-    ("preds", "All predictions\nover cRAP"),
-    ("human", "Novel predictions\nover human+cRAP"),
+    (PREDS_SEARCH_ARM, "All predictions\nover cRAP"),
+    (UHGP90_SEARCH_ARM, "Novel predictions\nover UHGP-90"),
 )
 CONVERSION_BAR_WIDTH = 0.5
 CONVERSION_PANEL_MM = (plot_settings.preset_sizes["0.4"], 44.0)
@@ -3473,6 +3495,94 @@ def _publish_figures_provenance(
     logger.info(f"Wrote {output_root / 'summary' / FIGURES_PROVENANCE_NAME}")
 
 
+def _pooled_assignment_table(assignments: SearchAssignments, standard_arm: str, augmented_arm: str) -> pd.DataFrame:
+    """Tabulate the pooled AN- and AN+ counts; ``_read_search_assignments`` is its inverse."""
+    rows = []
+    for label, search_arm, arm_counts in (
+        ("AN-", standard_arm, assignments.an_minus),
+        ("AN+", augmented_arm, assignments.an_plus),
+    ):
+        rows.append(
+            {
+                "arm": label,
+                "search_arm": search_arm,
+                "basis_spectra": arm_counts.spectra.basis,
+                "appended_spectra": arm_counts.spectra.appended,
+                "accepted_spectra": arm_counts.spectra.total,
+                "basis_sequences": arm_counts.sequences.basis,
+                "appended_sequences": arm_counts.sequences.appended,
+                "distinct_normalized_sequences": arm_counts.sequences.total,
+            }
+        )
+    return pd.DataFrame(rows)
+
+
+def _read_search_assignments(path: Path) -> SearchAssignments:
+    """Load pooled AN- and AN+ counts from a table written by ``_pooled_assignment_table``."""
+    table = pd.read_csv(path).set_index("arm")
+
+    def arm(label: str) -> SearchArmAssignments:
+        row = table.loc[label]
+        return SearchArmAssignments(
+            spectra=AssignmentPartition(basis=int(row["basis_spectra"]), appended=int(row["appended_spectra"])),
+            sequences=AssignmentPartition(basis=int(row["basis_sequences"]), appended=int(row["appended_sequences"])),
+        )
+
+    return SearchAssignments(an_minus=arm("AN-"), an_plus=arm("AN+"))
+
+
+def _write_search_assignment_tables(  # noqa: PLR0913
+    output_root: Path,
+    analysed: set[str],
+    analysis_identity: dict,
+    standard_arm: str,
+    augmented_arm: str,
+    stem: str,
+) -> SearchAssignments:
+    """Write the pooled and per-run AN-/AN+ assignment tables for one basis."""
+    assignments, assignments_by_run = _search_assignment_comparison(
+        output_root,
+        analysed,
+        analysis_identity,
+        standard_arm,
+        augmented_arm,
+    )
+    summary = output_root / "summary"
+    assignments_by_run.to_csv(summary / f"{stem}_by_run.csv", index=False)
+    _pooled_assignment_table(assignments, standard_arm, augmented_arm).to_csv(summary / f"{stem}.csv", index=False)
+    logger.info(f"Wrote {summary / f'{stem}.csv'}")
+    return assignments
+
+
+@app.command("search-assignments")
+def search_assignments(
+    space: str = typer.Option(
+        ..., help="Search space whose <space>_standard (AN-) and <space> (AN+) arms are counted."
+    ),
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+) -> None:
+    """Write fig5_search_assignments-style AN-/AN+ tables for one complete per-run basis.
+
+    Counts the completed ``<space>_standard`` and ``<space>`` cohorts the same way Figure 5
+    counts the UHGP-90 basis, into ``summary/fig5_search_assignments_<space>{,_by_run}.csv``.
+    """
+    provenance = validate_frozen_root_provenance(output_root)
+    analysis_identity = validated_analysis_identity(
+        output_root,
+        require_current_producer=False,
+        frozen_provenance=provenance,
+    )
+    analysed = set(_recorded_analysis_runs(provenance)["sample"].astype(str))
+    _write_search_assignment_tables(
+        output_root,
+        analysed,
+        analysis_identity,
+        f"{space}_standard",
+        space,
+        f"fig5_search_assignments_{space}",
+    )
+
+
 @app.command()
 def taxonomy(
     output_root: Path = DEFAULT_OUTPUT_ROOT,
@@ -3500,28 +3610,15 @@ def taxonomy(
         raise ValueError(f"microbial taxonomy contains unsupported match paths: {sorted(microbial_methods)}")
 
     analysed = set(analysis_runs["sample"].astype(str))
-    assignments, assignments_by_run = _search_assignment_comparison(output_root, analysed, analysis_identity)
+    assignments = _write_search_assignment_tables(
+        output_root,
+        analysed,
+        analysis_identity,
+        UHGP90_STANDARD_SEARCH_ARM,
+        UHGP90_SEARCH_ARM,
+        UHGP90_ASSIGNMENTS_STEM,
+    )
     summary = output_root / "summary"
-    assignments_by_run.to_csv(summary / "fig5_search_assignments_by_run.csv", index=False)
-    pooled_rows = []
-    for label, search_arm, arm_counts in (
-        ("AN-", HUMAN_STANDARD_SEARCH_ARM, assignments.an_minus),
-        ("AN+", HUMAN_SEARCH_ARM, assignments.an_plus),
-    ):
-        pooled_rows.append(
-            {
-                "arm": label,
-                "search_arm": search_arm,
-                "basis_spectra": arm_counts.spectra.basis,
-                "appended_spectra": arm_counts.spectra.appended,
-                "accepted_spectra": arm_counts.spectra.total,
-                "basis_sequences": arm_counts.sequences.basis,
-                "appended_sequences": arm_counts.sequences.appended,
-                "distinct_normalized_sequences": arm_counts.sequences.total,
-            }
-        )
-    pd.DataFrame(pooled_rows).to_csv(summary / "fig5_search_assignments.csv", index=False)
-    logger.info(f"Wrote {summary / 'fig5_search_assignments.csv'}")
 
     pm = _restrict_to_run_level_supported(_drop_excluded_arms(pm_all), output_root, analysis_identity)
     microbial_norms = set(pm.loc[pm["microbial"], "norm"])
@@ -3534,12 +3631,11 @@ def taxonomy(
     )
     resolved = {rank: int(lca[rank].notna().sum()) for rank in TREE_RANKS}
     logger.info("peptides resolved per rank: " + ", ".join(f"{rank}={n:,}" for rank, n in resolved.items()))
+    pm.to_parquet(summary / SUPPORTED_ROWS_NAME, index=False)
+    lca.to_parquet(summary / PEPTIDE_LCA_NAME, index=False)
 
-    _taxonomy_overview(pm, assignments, lca, summary / COMPOSITE_STEM)
+    root = _draw_composite(pm, assignments, lca, summary)
     per_sample = pm.loc[pm["microbial"], ["sample", "norm"]].merge(lca, on="norm", how="left", validate="m:1")
-    micro_lineages = _microbial_lineages(pm, lca)
-    root = _build_taxonomy_tree(micro_lineages)
-    _figure5_legend(root, summary / "fig5_legend")
     species_data = _species_by_sample_matrix(per_sample)
     _species_by_sample(per_sample, root, summary / "species_by_sample.png", species_data=species_data)
     _species_dotplot(per_sample, root, summary / "species_by_sample_dots.png", species_data=species_data)
@@ -3552,6 +3648,48 @@ def taxonomy(
         analysis_identity,
         prune_unprovenanced=prune_unprovenanced,
     )
+
+
+@app.command()
+def redraw(
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+    prune_unprovenanced: bool = typer.Option(  # noqa: FBT001
+        default=False,
+        help="Delete summary files not bound by root or figure provenance.",
+    ),
+) -> None:
+    """Redraw the Figure 5 composite and legend from the frames the last ``taxonomy`` run wrote.
+
+    Support filtering and taxonomy are not recomputed, so a layout change takes a minute instead
+    of a cluster job. The figure provenance is republished because the outputs change.
+    """
+    provenance = validate_frozen_root_provenance(output_root)
+    analysis_identity = validated_analysis_identity(
+        output_root,
+        require_current_producer=False,
+        frozen_provenance=provenance,
+    )
+    analysed = set(_recorded_analysis_runs(provenance)["sample"].astype(str))
+    summary = output_root / "summary"
+    pm = pd.read_parquet(summary / SUPPORTED_ROWS_NAME)
+    lca = pd.read_parquet(summary / PEPTIDE_LCA_NAME)
+    assignments = _read_search_assignments(summary / f"{UHGP90_ASSIGNMENTS_STEM}.csv")
+    _draw_composite(pm, assignments, lca, summary)
+    _publish_figures_provenance(
+        output_root,
+        provenance,
+        analysed,
+        analysis_identity,
+        prune_unprovenanced=prune_unprovenanced,
+    )
+
+
+def _draw_composite(pm: pd.DataFrame, assignments: SearchAssignments, lca: pd.DataFrame, summary: Path) -> TaxonNode:
+    """Draw the unlettered composite and its standalone legend; return the drawn taxonomy tree."""
+    _taxonomy_overview(pm, assignments, lca, summary / COMPOSITE_STEM)
+    root = _build_taxonomy_tree(_microbial_lineages(pm, lca))
+    _figure5_legend(root, summary / "fig5_legend")
+    return root
 
 
 if __name__ == "__main__":

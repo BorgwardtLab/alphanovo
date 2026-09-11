@@ -43,6 +43,7 @@ import os
 import re
 import shutil
 import subprocess
+import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -100,14 +101,11 @@ SUPPORT_SEMANTICS = "run-level peptide support retains all same normalized-pepti
 #
 # Slices: Duong et al. 2024 split their UHGP database into 8. Splitting is an implementation
 # detail for bounding MSFragger's fragment index, not a scientific parameter -- the chunks are
-# searched separately and merged, so results are identical either way. FragPipe 22 headless
-# refuses to write fragger_*.params for this database regardless of the configured slice count
-# (fails identically at 1 and at 8) and regardless of --ram (fails at 160 and 320), even though
-# its own --dry-run plans the same commands validly and exits 0 -- the fault is in its Java-side
-# slicing wrapper. `msfragger_pep_split.py`, MSFragger's own standalone splitter, works: it runs
-# one MSFragger JVM per slice sequentially, so peak memory is bounded by one slice, not by all of
-# them at once. It is invoked directly (uhgp90.workflow's slice-db key is therefore unused; the
-# manifest command still writes it for FragPipe's dry-run/param-generation path).
+# searched separately and merged, so results are identical either way. The pooled 58-file
+# search could not get FragPipe 22 headless to write fragger_*.params for this database; the
+# per-run path does not hit that: with one run per experiment and `--config-python` set,
+# FragPipe drives `msfragger_pep_split.py` itself, running one MSFragger JVM per slice
+# sequentially, so peak memory is bounded by one slice rather than the whole catalogue.
 #
 # Calibration: MSFragger's OWN mass-calibration pre-pass runs before any split and needs a
 # near-full-scale search over the WHOLE database to sample calibration data, so splitting does
@@ -733,6 +731,10 @@ def _run_fragpipe(inputs: RunInputs, workflow_path: Path, manifest_path: Path) -
         "--threads",
         str(inputs.threads),
     ]
+    if inputs.definition["slices"] > 1:
+        # FragPipe drives MSFragger's database split through msfragger_pep_split.py, which
+        # needs a Python with numpy and pandas; this interpreter has both.
+        command.extend(["--config-python", sys.executable])
     subprocess.run(command, cwd=run_dir, env=environment, check=True)  # noqa: S603
 
 
@@ -777,7 +779,7 @@ def _generate_search_inputs(inputs: RunInputs) -> tuple[Path, Path, dict]:
     manifest_path.write_text(f"{mzml_link}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
     overrides = {
         "database.db-path": str(decoys[-1]),
-        "msfragger.misc.slice-db": "1",
+        "msfragger.misc.slice-db": str(definition["slices"]),
         "msfragger.calibrate_mass": str(definition["calibrate_mass"]),
     }
     workflow = WORKFLOW_TEMPLATE.read_text(encoding="utf-8")

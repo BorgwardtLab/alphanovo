@@ -68,15 +68,19 @@ list: the root `PROVENANCE.json` records its digest and row coverage.
 
 The publication analysis uses run-level peptide support. `dda_verification.py per-run`
 searches one run's spectra against that run's prediction CSV over the selected background.
-If FragPipe accepts a normalized peptide in that run, the filter retains every prediction
-row with that normalized peptide in the run. The `preds` search has no competing proteome,
-so the retained count is not a precision estimate.
+Run-level support for panels c–f comes from the `uhgp90` search: if FragPipe accepts a
+normalized peptide in that run, whichever entry it credits, the filter retains every
+prediction row with that normalized peptide in the run. The `preds` search feeds only the
+conversion supplement; it has no competing proteome, so its retained count is not a
+precision estimate.
 
-Panel b compares two provenance-bound human+cRAP searches over the same run cohort. `AN-`
-reads `human_standard`, which searches the basis alone. `AN+` reads `human`, which searches
-the same basis with that run's AlphaNovo sequences appended. The panel reports accepted
-spectra and cohort-distinct I/L-normalized sequences for each search. AN+ stacks assignments
-to the original basis and appended entries; AN- rejects any appended assignment.
+Panel b compares two provenance-bound UHGP-90 + human + cRAP searches over the same run
+cohort. `AN-` reads `uhgp90_standard`, which searches the catalogue alone. `AN+` reads
+`uhgp90`, which searches the same catalogue with that run's AlphaNovo sequences appended;
+`extend_fasta` screens those sequences against the catalogue first, so every appended entry
+is absent from it by construction. The panel reports accepted spectra and cohort-distinct
+I/L-normalized sequences for each search on separate y axes. AN+ stacks assignments to the
+catalogue and to appended entries; AN- rejects any appended assignment.
 
 For spectra, the reader uses `Spectrum`, `Spectrum ID`, `Scan`, or `Scan Number` together
 with `Spectrum File` when one is present, and rejects duplicate accepted identifiers. If
@@ -199,8 +203,8 @@ arm as `0-(N_SHARDS-1)%BAG_ARRAY_CONCURRENCY`; the worker has no fixed array ran
 Run upstream `summarize` first and wait for it to publish `PROVENANCE.json` and the
 provenance-bound `summary/analysis_runs.csv`. At submission time, read that exact cohort,
 sort it the same way as the array worker, and derive the array range from the resulting
-run list. A fresh figure root requires three searches: predictions-only, the human+cRAP
-basis alone, and the same basis augmented with that run's AlphaNovo sequences.
+run list. A fresh figure root requires three searches: predictions-only, the UHGP-90 + human
++ cRAP catalogue alone, and the same catalogue augmented with that run's AlphaNovo sequences.
 
 ```bash
 cd experiments/metaproteomics_explorations
@@ -263,12 +267,22 @@ process working directory. Pass `--output-root` to read or write another root.
 uv run python experiments/metaproteomics_explorations/cli.py --help
 ```
 
-Regenerate the composite from the materialized outputs and remove summary files that
-neither `PROVENANCE.json` nor `FIGURES_PROVENANCE.json` binds:
+Build Figure 5 from the materialized outputs and the five per-run DDA arms, and remove
+summary files that neither `PROVENANCE.json` nor `FIGURES_PROVENANCE.json` binds:
 
 ```bash
-uv run python -m experiments.metaproteomics_explorations.figures \
+uv run python -m experiments.metaproteomics_explorations.figures taxonomy \
   --output-root /path/to/output-root --prune-unprovenanced
+```
+
+`taxonomy` also writes the frames the composite is drawn from
+(`summary/fig5_supported_rows.parquet`, `summary/fig5_peptide_lca.parquet`, and the pooled
+`summary/fig5_search_assignments_uhgp90.csv`). After a layout-only change, redraw the
+composite and its legend from those frames without recomputing support or taxonomy:
+
+```bash
+uv run python -m experiments.metaproteomics_explorations.figures redraw \
+  --output-root /path/to/output-root
 ```
 
 

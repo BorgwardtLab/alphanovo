@@ -146,8 +146,8 @@ def test_search_assignment_comparison_counts_both_arms_and_distinct_normalized_s
     _bind_searches(
         monkeypatch,
         {
-            figures.HUMAN_STANDARD_SEARCH_ARM: standard,
-            figures.HUMAN_SEARCH_ARM: augmented,
+            figures.UHGP90_STANDARD_SEARCH_ARM: standard,
+            figures.UHGP90_SEARCH_ARM: augmented,
         },
     )
 
@@ -179,8 +179,8 @@ def test_search_assignment_comparison_rejects_duplicate_accepted_spectra(
     _bind_searches(
         monkeypatch,
         {
-            figures.HUMAN_STANDARD_SEARCH_ARM: {"run_a": standard},
-            figures.HUMAN_SEARCH_ARM: {"run_a": augmented},
+            figures.UHGP90_STANDARD_SEARCH_ARM: {"run_a": standard},
+            figures.UHGP90_SEARCH_ARM: {"run_a": augmented},
         },
     )
 
@@ -194,8 +194,8 @@ def test_search_assignment_comparison_falls_back_to_accepted_rows_without_identi
 ) -> None:
     paths = {}
     for arm, appended in (
-        (figures.HUMAN_STANDARD_SEARCH_ARM, []),
-        (figures.HUMAN_SEARCH_ARM, ["NOVELPEPK"]),
+        (figures.UHGP90_STANDARD_SEARCH_ARM, []),
+        (figures.UHGP90_SEARCH_ARM, ["NOVELPEPK"]),
     ):
         psm = _write_perrun_psm(tmp_path / arm / "psm.tsv", "run_a", appended, ["HOSTPEPK"])
         frame = pd.read_csv(psm, sep="\t").drop(columns="Spectrum")
@@ -220,8 +220,8 @@ def test_search_assignment_comparison_rejects_appended_assignment_in_an_minus(
     _bind_searches(
         monkeypatch,
         {
-            figures.HUMAN_STANDARD_SEARCH_ARM: {"run_a": standard},
-            figures.HUMAN_SEARCH_ARM: {"run_a": augmented},
+            figures.UHGP90_STANDARD_SEARCH_ARM: {"run_a": standard},
+            figures.UHGP90_SEARCH_ARM: {"run_a": augmented},
         },
     )
 
@@ -229,14 +229,14 @@ def test_search_assignment_comparison_rejects_appended_assignment_in_an_minus(
         figures._search_assignment_comparison(tmp_path, {"run_a"}, _ANALYSIS_IDENTITY)
 
 
-@pytest.mark.parametrize("bad_arm", [figures.HUMAN_STANDARD_SEARCH_ARM, figures.HUMAN_SEARCH_ARM])
+@pytest.mark.parametrize("bad_arm", [figures.UHGP90_STANDARD_SEARCH_ARM, figures.UHGP90_SEARCH_ARM])
 def test_search_assignment_comparison_validates_each_complete_cohort(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
     bad_arm: str,
 ) -> None:
     paths_by_arm = {}
-    for arm in (figures.HUMAN_STANDARD_SEARCH_ARM, figures.HUMAN_SEARCH_ARM):
+    for arm in (figures.UHGP90_STANDARD_SEARCH_ARM, figures.UHGP90_SEARCH_ARM):
         psm = _write_perrun_psm(tmp_path / arm / "psm.tsv", "run_a", [], ["HOSTPEPK"])
         paths_by_arm[arm] = {"run_a": psm}
     paths_by_arm[bad_arm] = {}
@@ -246,23 +246,32 @@ def test_search_assignment_comparison_validates_each_complete_cohort(
         figures._search_assignment_comparison(tmp_path, {"run_a"}, _ANALYSIS_IDENTITY)
 
 
+def test_pooled_assignment_table_round_trips_through_its_reader(tmp_path: Path) -> None:
+    path = tmp_path / "assignments.csv"
+    figures._pooled_assignment_table(_ASSIGNMENTS, "uhgp90_standard", "uhgp90").to_csv(path, index=False)
+
+    assert figures._read_search_assignments(path) == _ASSIGNMENTS
+
+
 def test_run_level_support_retains_all_same_peptide_rows_in_that_run(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    run_a = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "RUN_A", ["PEPTIDEAK"], ["CONTAMPEPK"])
+    run_a = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "RUN_A", ["PEPTIDEAK"], ["CATAGPEPK"])
     run_b = _write_perrun_psm(tmp_path / "run_b" / "psm.tsv", "RUN_B", ["SHAREDPEPK"], [])
-    _bind_searches(monkeypatch, {figures.PREDS_SEARCH_ARM: {"RUN_A": run_a, "RUN_B": run_b}})
+    _bind_searches(monkeypatch, {figures.SUPPORT_SEARCH_ARM: {"RUN_A": run_a, "RUN_B": run_b}})
     predictions = pd.DataFrame(
         {
-            "sample": ["RUN_A", "RUN_A", "RUN_A", "RUN_B", "RUN_B"],
-            "norm": ["PEPTIDEAK", "PEPTIDEAK", "CONTAMPEPK", "SHAREDPEPK", "PEPTIDEAK"],
+            "sample": ["RUN_A", "RUN_A", "RUN_A", "RUN_B", "RUN_B", "RUN_B"],
+            "norm": ["PEPTIDEAK", "PEPTIDEAK", "CATAGPEPK", "SHAREDPEPK", "PEPTIDEAK", "CATAGPEPK"],
         }
     )
 
     kept = figures._restrict_to_run_level_supported(predictions, tmp_path, _ANALYSIS_IDENTITY)
 
-    assert list(kept.index) == [0, 1, 3]
+    # A predicted peptide credited to a catalogue entry is supported all the same; support does
+    # not cross runs.
+    assert list(kept.index) == [0, 1, 2, 3]
 
 
 def test_run_level_support_requires_every_analysed_run(
@@ -270,7 +279,7 @@ def test_run_level_support_requires_every_analysed_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     run_a = _write_perrun_psm(tmp_path / "run_a" / "psm.tsv", "RUN_A", ["PEPTIDEAK"], [])
-    _bind_searches(monkeypatch, {figures.PREDS_SEARCH_ARM: {"RUN_A": run_a}})
+    _bind_searches(monkeypatch, {figures.SUPPORT_SEARCH_ARM: {"RUN_A": run_a}})
     predictions = pd.DataFrame({"sample": ["RUN_A", "RUN_B"], "norm": ["PEPTIDEAK", "OTHERPEPK"]})
 
     with pytest.raises(ValueError, match="RUN_B"):
@@ -682,19 +691,22 @@ def test_replicate_panel_is_descriptive_without_p_values_or_stars() -> None:
     plt.close(fig)
 
 
-def test_assignment_panel_draws_an_labels_under_both_descriptive_groups() -> None:
+def test_assignment_panel_gives_each_measure_its_own_axis() -> None:
     fig, ax = plt.subplots()
     figures._draw_search_assignments(ax, _ASSIGNMENTS)
 
-    assert [tick.get_text() for tick in ax.get_xticklabels()] == ["AN-", "AN+", "AN-", "AN+"]
-    captions = {text.get_text(): text for text in ax.texts if text.get_text() in {"Spectra", "Sequences"}}
-    assert set(captions) == {"Spectra", "Sequences"}
-    assert {text.get_position()[1] for text in captions.values()} == {figures.AN_LABEL_GAP}
-    assert pytest.approx(-0.15) == figures.AN_LABEL_GAP
-    assert figures.AN_LABEL_GAP < -0.115
-    bar_centres = {round(patch.get_x() + patch.get_width() / 2, 6) for patch in ax.patches}
-    assert len(bar_centres) == 4
-    assert ax.get_legend() is None
+    axes = [ax, *ax.child_axes]
+    assert len(axes) == 2
+    captions = [text.get_text() for axis in axes for text in axis.texts if text.get_text() in {"Spectra", "Sequences"}]
+    assert captions == ["Spectra", "Sequences"]
+    for axis in axes:
+        assert [tick.get_text() for tick in axis.get_xticklabels()] == [figures.ASSIGNMENT_PAIR_LABEL]
+        assert [tick.get_text() for tick in axis.get_xticklabels(minor=True)] == list(figures.ASSIGNMENT_TICK_LABELS)
+        assert len({round(patch.get_x() + patch.get_width() / 2, 6) for patch in axis.patches}) == 2
+        assert axis.get_legend() is None
+    # Separate scales: the sequences axis tops out far below the spectra axis.
+    assert axes[1].get_ylim()[1] < axes[0].get_ylim()[1]
+    assert axes[0].get_position().x1 < axes[1].get_position().x0
     plt.close(fig)
 
 
@@ -831,7 +843,7 @@ def test_figure_provenance_binds_outputs_and_prunes_unbound_summary_files(
         _ANALYSIS_IDENTITY,
         prune_unprovenanced=False,
     )
-    assert len(fixture.search_identities) == 3
+    assert len(fixture.search_identities) == len(figures.FIGURE_SEARCH_ARMS)
     assert all(identity is _ANALYSIS_IDENTITY for identity in fixture.search_identities)
     assert fixture.identity_calls == []
     manifest = figures.validate_figures_provenance(tmp_path, analysis_identity=_ANALYSIS_IDENTITY)
@@ -847,7 +859,7 @@ def test_figure_provenance_binds_outputs_and_prunes_unbound_summary_files(
     assert manifest["dda_searches"] == {arm: {"run_a": fixture.completions[arm]} for arm in figures.FIGURE_SEARCH_ARMS}
     assert figures.validate_figures_provenance(tmp_path) == manifest
     assert fixture.identity_calls == [tmp_path]
-    assert len(fixture.search_identities) == 9
+    assert len(fixture.search_identities) == 3 * len(figures.FIGURE_SEARCH_ARMS)
     assert all(identity is _ANALYSIS_IDENTITY for identity in fixture.search_identities)
 
 

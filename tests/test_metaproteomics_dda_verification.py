@@ -253,6 +253,52 @@ def test_per_run_completes_standard_and_augmented_human_arms(
     assert extend_calls == 1
 
 
+def test_per_run_slices_the_uhgp90_basis_and_searches_the_human_basis_whole(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = "RUN_A"
+    predictions_dir = tmp_path / "predictions"
+    mzml_dir = tmp_path / "mzml"
+    _write_analysis_provenance(tmp_path, [run])
+    _write_run_inputs(tmp_path, predictions_dir, mzml_dir, run)
+    verification = tmp_path / "verification"
+    verification.mkdir()
+    (verification / "reference_uhgp90.faa").write_text(">MGYG-HGC\nGUTPEPTIDEK\n>sp|HUMAN\nHOSTPEPK\n")
+    (verification / "reference_human.faa").write_text(">sp|HUMAN\nHOSTPEPK\n")
+    fragpipe_bin, _ = _install_fake_tools(monkeypatch, tmp_path)
+    _, runner = _fake_search_runner(fragpipe_bin)
+    fragpipe_commands: list[list[str]] = []
+
+    def recording_runner(command: list[str], **kwargs):
+        if Path(command[0]) == fragpipe_bin:
+            fragpipe_commands.append(command)
+        return runner(command, **kwargs)
+
+    monkeypatch.setattr(dda, "extend_fasta", _fake_extend)
+    monkeypatch.setattr(dda.subprocess, "run", recording_runner)
+    for space in ("uhgp90", "human"):
+        dda.per_run(
+            run=run,
+            space=space,
+            output_root=tmp_path,
+            predictions_dir=predictions_dir,
+            mzml_dir=mzml_dir,
+            augmented=False,
+            threads=2,
+            ram_gb=1,
+        )
+
+    uhgp90_workflow = (verification / "perrun" / "uhgp90_standard" / run / "uhgp90_standard.workflow").read_text()
+    human_workflow = (verification / "perrun" / "human_standard" / run / "human_standard.workflow").read_text()
+    assert f"msfragger.misc.slice-db={dda.SEARCH_SPACES['uhgp90']['slices']}" in uhgp90_workflow
+    assert "msfragger.misc.slice-db=1" in human_workflow
+    assert uhgp90_workflow.count("msfragger.misc.slice-db=") == 1
+    uhgp90_command, human_command = fragpipe_commands
+    assert uhgp90_command[uhgp90_command.index("--config-python") + 1] == dda.sys.executable
+    assert "--config-python" not in human_command
+
+
 def test_summarize_rejects_an_incomplete_run_cohort(tmp_path: Path) -> None:
     _write_analysis_provenance(tmp_path, ["RUN_A", "RUN_B"])
     (tmp_path / "verification" / "perrun" / "preds" / "RUN_A").mkdir(parents=True)
