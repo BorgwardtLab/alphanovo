@@ -8,7 +8,10 @@
 set -euo pipefail
 
 # One pooled search over the whole analysed cohort. build-fasta appends every analysed run's
-# filtered predictions to the SPACE basis (uhgp90: UHGP-90 + human + cRAP), add-decoys formats
+# filtered predictions to the SPACE basis (uhgp90: UHGP-90 + human + cRAP) and, for a space
+# with a depth-two screen, drops the appended entries the merged screen table reaches; run
+# `build-fasta --unscreened`, 25_depth2_screen.sbatch and 26_depth2_screen_merge.sbatch
+# first or build-fasta fails on the missing table. add-decoys formats
 # the target+decoy database, manifest places every analysed mzML in one FragPipe experiment, and
 # the headless FragPipe run below writes verification/search/<SPACE>/<experiment>/psm.tsv, which
 # figures.py reads as the taxonomic peptide population's support. Per-run attribution survives

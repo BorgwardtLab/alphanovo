@@ -9,8 +9,20 @@ own level instead: UHGP-90 v2.0.2, 13,811,247 protein sequences, plus human and 
 
 The reference is extended with the cohort's own novel de novo peptides by
 ``alphanovo.cli.extend_fasta`` with mass-equivalent filtering on and anchor bags off, so a
-peptide is appended only when neither it nor any mass-equivalent variant is already a
-subsequence of the reference.
+peptide is appended only when neither it nor any single-substitution mass-equivalent
+variant is already a subsequence of the reference. The ``uhgp90`` space additionally
+screens the appended entries at substitution depth two: ``screen-depth2`` shards the pooled
+appended set, composes two swap-table substitutions per peptide and scans the basis with one
+Aho-Corasick automaton per shard, ``merge-depth2-screen`` joins the shards into one table,
+and ``build-fasta`` and ``per-run`` drop every appended entry that table reaches. Deamidation
+is deliberately not part of the screen: a D/E prediction whose reference reads N/Q is a real
+deamidated peptidoform the search has no variable modification for, so it stays appended and
+is attributed after the search instead.
+
+Protein-level FDR is switched off for the ``uhgp90`` space. ProteinProphet cannot process
+the millions of appended plus catalogue entries of the pooled database, and the analysis
+reads peptide-level support anyway, so Philosopher filters at PSM, ion and peptide level
+with no protein inference in every ``uhgp90`` search, pooled and per-run alike.
 
 Per-run searches bind one prediction CSV and one mzML input to one search directory.
 Run-level peptide support retains every prediction row carrying an accepted normalized
@@ -31,6 +43,8 @@ Commands:
 
   build-reference   concatenate the full UHGP-90 + human + cRAP partitions
   build-fasta       append the cohort's novel predictions to a chosen background
+  screen-depth2     one shard of the depth-two mass-equivalent screen of the appended entries
+  merge-depth2-screen  join the shards into the screen table build-fasta and per-run apply
   add-decoys        philosopher target+decoy formatting
   manifest          FragPipe manifest over every analysed run, plus the workflow
   per-run           execute one input-bound run search and atomically publish completion
@@ -51,12 +65,14 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from uuid import uuid4
 
+import ahocorasick
 import pandas as pd
 import typer
 from loguru import logger
 
 from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, extend_fasta
 from alphanovo.utils.logging import configure_logging
+from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
@@ -119,22 +135,46 @@ SUPPORT_SEMANTICS = "run-level peptide support retains all same normalized-pepti
 #
 # Mass equivalence filters which predictions enter a search database. It is unnecessary over
 # the cRAP-only ``preds`` background and retained for the larger ``uhgp90`` and ``human``
-# backgrounds. Figure 5 does not turn this filter into a peptide-class or gain calculation.
+# backgrounds. ``mass_equiv_depth`` is the number of composed substitutions the screen
+# reaches: extend_fasta itself applies one, and the ``uhgp90`` space adds the sharded
+# depth-two screen so its appended entries obey the same equivalence rule the analysis
+# uses when it attributes accepted peptides. Figure 5 does not turn this filter into a
+# peptide-class or gain calculation.
+#
+# ``protein_level_fdr`` controls ProteinProphet and the protein-level terms of Philosopher's
+# filter. The pooled ``uhgp90`` database holds millions of one-peptide appended entries, and
+# ProteinProphet's protein.xml over it cannot be parsed back by the filter; every ``uhgp90``
+# search therefore filters at PSM, ion and peptide level only, so the pooled search and the
+# per-run panel-b searches apply one FDR method.
 SEARCH_SPACES = {
     "uhgp90": {
         "background": "verification/reference_uhgp90.faa",
         "slices": 8,
         "mass_equiv": True,
+        "mass_equiv_depth": 2,
         "calibrate_mass": 0,
+        "protein_level_fdr": False,
     },
-    "preds": {"background": "reference/contaminant.faa", "slices": 1, "mass_equiv": False, "calibrate_mass": 2},
+    "preds": {
+        "background": "reference/contaminant.faa",
+        "slices": 1,
+        "mass_equiv": False,
+        "mass_equiv_depth": 0,
+        "calibrate_mass": 2,
+        "protein_level_fdr": True,
+    },
     "human": {
         "background": "verification/reference_human.faa",
         "slices": 1,
         "mass_equiv": True,
+        "mass_equiv_depth": 1,
         "calibrate_mass": 2,
+        "protein_level_fdr": True,
     },
 }
+# Philosopher's filter without a protein.xml: the PSM, peptide and ion thresholds are its
+# defaults, spelled out so the workflow states the FDR method it applies.
+PEPTIDE_LEVEL_FILTER = "--psm 0.01 --pep 0.01 --ion 0.01"
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -299,6 +339,175 @@ def _per_run_dir(output_root: Path, space: str, run: str) -> Path:
     return output_root / "verification" / "perrun" / space / run
 
 
+def _workflow_overrides(definition: dict, fasta: Path) -> dict[str, str]:
+    """FragPipe workflow keys a search space replaces in the default template."""
+    overrides = {
+        "database.db-path": str(fasta),
+        "msfragger.misc.slice-db": str(definition["slices"]),
+        "msfragger.calibrate_mass": str(definition["calibrate_mass"]),
+    }
+    if not definition["protein_level_fdr"]:
+        overrides["protein-prophet.run-protein-prophet"] = "false"
+        overrides["phi-report.dont-use-prot-proph-file"] = "true"
+        overrides["phi-report.filter"] = PEPTIDE_LEVEL_FILTER
+    return overrides
+
+
+def _write_workflow(definition: dict, fasta: Path, destination: Path) -> dict[str, str]:
+    overrides = _workflow_overrides(definition, fasta)
+    workflow = WORKFLOW_TEMPLATE.read_text(encoding="utf-8")
+    lines = [line for line in workflow.splitlines() if line.split("=", 1)[0] not in overrides]
+    lines.extend(f"{key}={value}" for key, value in overrides.items())
+    destination.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return overrides
+
+
+def _screen_path(output_root: Path, space: str) -> Path:
+    """The merged depth-two screen table of a search space's pooled appended entries."""
+    return output_root / "verification" / "fasta" / f"{space}.depth2_screen.parquet"
+
+
+def _screen_shard_path(output_root: Path, space: str, shard: int, shards: int) -> Path:
+    return output_root / "verification" / "fasta" / f"{space}.depth2_screen" / f"shard_{shard}_of_{shards}.parquet"
+
+
+def _read_fasta_entries(path: Path) -> Iterator[tuple[str, str]]:
+    """Stream ``(header, sequence)`` pairs; the header keeps everything after ``>``."""
+    with path.open("r", encoding="utf-8") as handle:
+        header: str | None = None
+        chunks: list[str] = []
+        for line in handle:
+            if line.startswith(">"):
+                if header is not None:
+                    yield header, "".join(chunks)
+                header, chunks = line[1:].rstrip("\n"), []
+            else:
+                chunks.append(line.strip())
+        if header is not None:
+            yield header, "".join(chunks)
+
+
+def _appended_peptides(fasta: Path) -> list[str]:
+    """Normalized sequences of the appended entries, in file order and without duplicates."""
+    seen: dict[str, None] = {}
+    for header, sequence in _read_fasta_entries(fasta):
+        if header.startswith(PREDICTION_TAG):
+            seen.setdefault(normalize_peptide_sequence(sequence), None)
+    return list(seen)
+
+
+def _depth2_patterns(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> dict[str, int]:
+    """Every sequence within two swap-table substitutions of ``peptide``, keyed to its depth."""
+    patterns = {peptide: 0}
+    first = generate_variants(peptide, swap_table)
+    for variant in first:
+        patterns.setdefault(variant, 1)
+    for variant in first:
+        for second in generate_variants(variant, swap_table):
+            patterns.setdefault(second, 2)
+    return patterns
+
+
+def _screen_automaton(peptides: list[str]) -> ahocorasick.Automaton:
+    """One automaton over the depth-two families of every peptide and of its reversal.
+
+    Each pattern carries the ``(peptide index, direction, depth)`` triples that generate it;
+    direction 0 is the peptide, 1 its reversed control.
+    """
+    swap_table = build_swap_table()
+    items: dict[str, list[tuple[int, int, int]]] = {}
+    for index, peptide in enumerate(peptides):
+        directions = [(0, peptide)]
+        if peptide[::-1] != peptide:
+            directions.append((1, peptide[::-1]))
+        for direction, sequence in directions:
+            for pattern, depth in _depth2_patterns(sequence, swap_table).items():
+                items.setdefault(pattern, []).append((index, direction, depth))
+    automaton = ahocorasick.Automaton()
+    for pattern, owners in items.items():
+        automaton.add_word(pattern, owners)
+    automaton.make_automaton()
+    logger.info(f"{len(items):,} patterns for {len(peptides):,} peptides")
+    return automaton
+
+
+def _screen_peptides(peptides: list[str], background: Path) -> pd.DataFrame:
+    """Scan the background once for every peptide's depth-two family, forward and reversed.
+
+    The reversed peptide is the control: it has the same composition and the same family
+    size, so its hit rate measures how often the family reaches the background by chance.
+    Returns one row per peptide with the shallowest depth at which each direction hit and
+    the first background entry reached.
+    """
+    automaton = _screen_automaton(peptides)
+    logger.info(f"Scanning {background} for {len(peptides):,} peptides")
+    hit_depth: list[list[int | None]] = [[None, None] for _ in peptides]
+    hit_example: list[list[str | None]] = [[None, None] for _ in peptides]
+    for scanned, (header, sequence) in enumerate(_read_fasta_entries(background), start=1):
+        for _, owners in automaton.iter(normalize_peptide_sequence(sequence)):
+            for index, direction, depth in owners:
+                current = hit_depth[index][direction]
+                if current is None or depth < current:
+                    hit_depth[index][direction] = depth
+                    hit_example[index][direction] = header.split()[0]
+        if scanned % 1_000_000 == 0:
+            forward = sum(depths[0] is not None for depths in hit_depth)
+            logger.info(f"{scanned:,} background entries scanned, {forward:,} peptides reached")
+    return pd.DataFrame(
+        {
+            "peptide": peptides,
+            "hit": [depths[0] is not None for depths in hit_depth],
+            "depth": pd.array([depths[0] for depths in hit_depth], dtype="Int64"),
+            "example": [examples[0] for examples in hit_example],
+            "reversed_hit": [depths[1] is not None for depths in hit_depth],
+            "reversed_depth": pd.array([depths[1] for depths in hit_depth], dtype="Int64"),
+            "reversed_example": [examples[1] for examples in hit_example],
+        }
+    )
+
+
+def _load_screen(output_root: Path, space: str) -> pd.DataFrame:
+    path = _screen_path(output_root, space)
+    if not path.is_file():
+        raise typer.BadParameter(f"depth-two screen missing, run screen-depth2 and merge-depth2-screen first: {path}")
+    return pd.read_parquet(path)
+
+
+def _apply_depth2_screen(fasta: Path, screen: pd.DataFrame, background: Path) -> tuple[int, int]:
+    """Drop the appended entries the depth-two screen reaches; return how many were kept and dropped.
+
+    The merged screen covers the pooled appended set. A per-run build appends entries the
+    pooled build did not, because extend_fasta collapses and matches candidates over the
+    rows it is given, so those entries are screened here against the background with the
+    same depth-two families and their result is written beside the FASTA. Every appended
+    entry that remains is therefore absent from the background at depth two, whichever
+    table screened it.
+    """
+    reached = dict(zip(screen["peptide"], screen["hit"], strict=True))
+    uncovered = [peptide for peptide in _appended_peptides(fasta) if peptide not in reached]
+    if uncovered:
+        logger.info(f"{len(uncovered):,} appended entries lie outside the pooled screen; screening them now")
+        extra = _screen_peptides(uncovered, background)
+        extra.to_parquet(fasta.with_suffix(".depth2_screen_extra.parquet"))
+        reached.update(zip(extra["peptide"], extra["hit"], strict=True))
+    kept = dropped = 0
+    temporary = fasta.with_name(f".{fasta.name}.{os.getpid()}.screened")
+    try:
+        with temporary.open("w", encoding="utf-8") as handle:
+            for header, sequence in _read_fasta_entries(fasta):
+                if header.startswith(PREDICTION_TAG):
+                    if reached[normalize_peptide_sequence(sequence)]:
+                        dropped += 1
+                        continue
+                    kept += 1
+                handle.write(f">{header}\n{sequence}\n")
+        temporary.replace(fasta)
+    finally:
+        temporary.unlink(missing_ok=True)
+    logger.info(f"Depth-two screen dropped {dropped:,} appended entries, {kept:,} remain in {fasta}")
+    return kept, dropped
+
+
 REFERENCE_BASES = {
     "uhgp90": (REFERENCE_PARTITIONS, "reference_uhgp90.faa"),
     "human": (HUMAN_BASIS_PARTITIONS, "reference_human.faa"),
@@ -367,8 +576,16 @@ def build_fasta(  # noqa: PLR0913
         default=False,
         help="Allow a fully validated frozen analysis root produced by an older cli.py.",
     ),
+    unscreened: bool = typer.Option(  # noqa: FBT001
+        default=False,
+        help="Stop after extend_fasta's own screen; the input screen-depth2 shards read.",
+    ),
 ) -> None:
     """Append the cohort's novel predictions to a pooled search background.
+
+    A space with a depth-two screen is built twice: once ``--unscreened`` to give
+    ``screen-depth2`` its appended set, then again after ``merge-depth2-screen`` so the
+    FASTA the search reads carries only entries the merged screen does not reach.
 
     This legacy pooled builder cannot establish run-level support. The per-run completion
     pipeline is the required path for summaries.
@@ -409,7 +626,86 @@ def build_fasta(  # noqa: PLR0913
         f"unique={stats.peptide_count_unique:,} collapsed={stats.peptide_count_collapsed:,} "
         f"exact={stats.match_exact:,} mass_equiv={stats.match_mass_equiv:,} appended={stats.appended:,}"
     )
+    if definition["mass_equiv_depth"] == 2 and not unscreened:
+        _apply_depth2_screen(out_fasta, _load_screen(output_root, space), background)
     logger.info(f"Wrote {out_fasta} ({out_fasta.stat().st_size / 1e9:.2f} GB)")
+
+
+@app.command("screen-depth2")
+def screen_depth2(
+    space: str = typer.Option("uhgp90", help="Search space whose pooled appended entries are screened."),
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+    shard: int = typer.Option(..., help="Zero-based shard index."),
+    shards: int = typer.Option(..., help="Number of shards the appended set is cut into."),
+) -> None:
+    """Scan the background for one shard of the appended entries at substitution depth two.
+
+    Reads the appended entries of the unscreened pooled FASTA ``build-fasta --unscreened``
+    wrote, takes every ``shards``-th peptide starting at ``shard``, and writes one table with
+    the forward and reversed-control hits of that shard. The pooled appended set is a superset
+    of every per-run appended set over the same background and filters, so the merged table
+    also screens the per-run searches.
+    """
+    definition = _space(space)
+    if definition["mass_equiv_depth"] != 2:
+        raise typer.BadParameter(f"search space {space!r} does not use a depth-two screen")
+    if not 0 <= shard < shards:
+        raise typer.BadParameter(f"shard must lie in [0, {shards}), got {shard}")
+    fasta = _fasta_for(output_root, space)
+    if not fasta.is_file():
+        raise typer.BadParameter(f"pooled FASTA missing, run build-fasta --unscreened first: {fasta}")
+    destination = _screen_shard_path(output_root, space, shard, shards)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    configure_logging(destination.with_suffix(".log"))
+
+    peptides = _appended_peptides(fasta)
+    mine = peptides[shard::shards]
+    logger.info(f"Shard {shard}/{shards}: {len(mine):,} of {len(peptides):,} appended peptides")
+    table = _screen_peptides(mine, output_root / definition["background"])
+    table["shard"] = shard
+    table["shards"] = shards
+    temporary = destination.with_name(f".{destination.name}.tmp")
+    table.to_parquet(temporary)
+    temporary.replace(destination)
+    logger.info(
+        f"Wrote {destination}: forward hits {int(table['hit'].sum()):,} "
+        f"({table['hit'].mean():.2%}), reversed hits {int(table['reversed_hit'].sum()):,} "
+        f"({table['reversed_hit'].mean():.2%})"
+    )
+
+
+@app.command("merge-depth2-screen")
+def merge_depth2_screen(
+    space: str = typer.Option("uhgp90", help="Search space whose screen shards are merged."),
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
+    shards: int = typer.Option(..., help="Number of shards screen-depth2 was run with."),
+) -> None:
+    """Join every shard of the depth-two screen into the table build-fasta and per-run apply."""
+    _space(space)
+    fasta = _fasta_for(output_root, space)
+    paths = [_screen_shard_path(output_root, space, shard, shards) for shard in range(shards)]
+    missing = [path for path in paths if not path.is_file()]
+    if missing:
+        raise typer.BadParameter(f"{len(missing)} screen shards missing, first: {missing[0]}")
+    table = pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
+    peptides = _appended_peptides(fasta)
+    if sorted(table["peptide"]) != sorted(peptides):
+        raise RuntimeError(f"screen shards do not cover exactly the appended entries of {fasta}")
+    if bool((table["depth"] < 2).any()):
+        shallow = table.loc[table["depth"] < 2]
+        raise RuntimeError(
+            f"{len(shallow):,} appended entries reach the background within one substitution; "
+            f"the pooled FASTA is not the product of extend_fasta's own screen (first: {shallow.iloc[0].to_dict()})"
+        )
+    destination = _screen_path(output_root, space)
+    temporary = destination.with_name(f".{destination.name}.tmp")
+    table.drop(columns=["shard", "shards"]).to_parquet(temporary)
+    temporary.replace(destination)
+    logger.info(
+        f"Wrote {destination}: {len(table):,} appended peptides, forward hits {int(table['hit'].sum()):,} "
+        f"({table['hit'].mean():.2%}), reversed hits {int(table['reversed_hit'].sum()):,} "
+        f"({table['reversed_hit'].mean():.2%})"
+    )
 
 
 @app.command("add-decoys")
@@ -478,21 +774,11 @@ def manifest(
         encoding="utf-8",
     )
 
-    overrides = {
-        "database.db-path": str(fasta),
-        "msfragger.misc.slice-db": str(definition["slices"]),
-        "msfragger.calibrate_mass": str(definition["calibrate_mass"]),
-    }
-    workflow = WORKFLOW_TEMPLATE.read_text(encoding="utf-8")
-    lines = [line for line in workflow.splitlines() if line.split("=", 1)[0] not in overrides]
-    lines.extend(f"{key}={value}" for key, value in overrides.items())
     workflow_path = run_dir / f"{space}.workflow"
-    workflow_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    overrides = _write_workflow(definition, fasta, workflow_path)
 
     logger.info(f"Wrote {manifest_path} ({len(runs)} runs)")
-    logger.info(
-        f"Wrote {workflow_path} (slice-db={definition['slices']}, calibrate_mass={definition['calibrate_mass']})"
-    )
+    logger.info(f"Wrote {workflow_path} with overrides {overrides}")
 
 
 def _tool_record(path: Path, version: str | None) -> dict:
@@ -507,6 +793,8 @@ def _expected_filters(definition: dict) -> dict:
         "min_resolved": MIN_RESOLVED,
         "use_anchor_bags": False,
         "mass_equiv": definition["mass_equiv"],
+        "mass_equiv_depth": definition["mass_equiv_depth"],
+        "protein_level_fdr": definition["protein_level_fdr"],
     }
 
 
@@ -547,6 +835,11 @@ class RunInputs:
     def run_dir(self) -> Path:
         return _per_run_dir(self.output_root, self.arm, self.run)
 
+    @property
+    def screened(self) -> bool:
+        """Whether this search's appended entries pass through the depth-two screen."""
+        return self.augmented and self.definition["mass_equiv_depth"] == 2
+
 
 def _run_source_identity(inputs: RunInputs, analysis_identity: dict) -> dict:
     fragpipe_version = FRAGPIPE_ROOT.parent.name if FRAGPIPE_ROOT.name.lower() == "fragpipe" else FRAGPIPE_ROOT.name
@@ -558,6 +851,14 @@ def _run_source_identity(inputs: RunInputs, analysis_identity: dict) -> dict:
     tools["msfragger"] = _tool_record(msfragger[-1], msfragger[-1].stem) if msfragger else None
     java = shutil.which("java")
     tools["java"] = _tool_record(Path(java), os.environ.get("JAVA_VERSION")) if java else None
+    files = {
+        "prediction_csv": _file_identity(inputs.predictions),
+        "mzml": _file_identity(inputs.mzml),
+        "background_fasta": _file_identity(inputs.background),
+        "workflow_template": _file_identity(WORKFLOW_TEMPLATE),
+    }
+    if inputs.screened:
+        files["depth2_screen"] = _file_identity(_screen_path(inputs.output_root, inputs.space))
     return {
         "run": inputs.run,
         "space": inputs.space,
@@ -566,12 +867,7 @@ def _run_source_identity(inputs: RunInputs, analysis_identity: dict) -> dict:
         "execution": {"threads": inputs.threads, "ram_gb": inputs.ram_gb},
         "filters": _expected_filters(inputs.definition),
         "analysis": analysis_identity,
-        "files": {
-            "prediction_csv": _file_identity(inputs.predictions),
-            "mzml": _file_identity(inputs.mzml),
-            "background_fasta": _file_identity(inputs.background),
-            "workflow_template": _file_identity(WORKFLOW_TEMPLATE),
-        },
+        "files": files,
         "tools": tools,
         "tool_metadata_limitations": [
             "FragPipe and Philosopher versions are inferred from installed paths.",
@@ -777,6 +1073,8 @@ def _generate_search_inputs(inputs: RunInputs) -> tuple[Path, Path, dict]:
             f"{inputs.run}: rows={stats.rows_total:,} score_pass={stats.rows_passed_score:,} "
             f"unique={stats.peptide_count_unique:,} appended={stats.appended:,}"
         )
+        if inputs.screened:
+            _apply_depth2_screen(out_fasta, _load_screen(inputs.output_root, inputs.space), inputs.background)
     else:
         shutil.copyfile(inputs.background, out_fasta)
 
@@ -794,16 +1092,8 @@ def _generate_search_inputs(inputs: RunInputs) -> tuple[Path, Path, dict]:
     mzml_link.symlink_to(inputs.mzml)
     manifest_path = run_dir / f"{arm}.fp-manifest"
     manifest_path.write_text(f"{mzml_link}\t{EXPERIMENT_NAME}\t\tDDA\n", encoding="utf-8")
-    overrides = {
-        "database.db-path": str(decoys[-1]),
-        "msfragger.misc.slice-db": str(definition["slices"]),
-        "msfragger.calibrate_mass": str(definition["calibrate_mass"]),
-    }
-    workflow = WORKFLOW_TEMPLATE.read_text(encoding="utf-8")
-    lines = [line for line in workflow.splitlines() if line.split("=", 1)[0] not in overrides]
-    lines.extend(f"{key}={value}" for key, value in overrides.items())
     workflow_path = run_dir / f"{arm}.workflow"
-    workflow_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    _write_workflow(definition, decoys[-1], workflow_path)
     generated = {
         "search_fasta": _file_identity(out_fasta),
         "target_decoy_fasta": _file_identity(decoys[-1]),

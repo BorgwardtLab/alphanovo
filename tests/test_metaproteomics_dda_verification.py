@@ -101,14 +101,13 @@ def _fake_search_runner(fragpipe_bin: Path, *, fail_fragpipe: bool = False):
     return calls, run
 
 
-def _fake_extend(predictions, background, output, options, prefix):
+def _fake_extend(predictions, backgrounds, output, options, prefix):
     del predictions, options, prefix
-    output.write_bytes(Path(background).read_bytes())
+    output.write_bytes(b"".join(path.read_bytes() for path in backgrounds))
     stats = SimpleNamespace(
         rows_total=1,
         rows_passed_score=1,
         peptide_count_unique=1,
-        peptide_count_collapsed=1,
         match_exact=0,
         match_mass_equiv=0,
         appended=1,
@@ -302,56 +301,13 @@ def test_per_run_slices_the_uhgp90_basis_and_searches_the_human_basis_whole(
     assert f"msfragger.misc.slice-db={dda.SEARCH_SPACES['uhgp90']['slices']}" in uhgp90_workflow
     assert "msfragger.misc.slice-db=1" in human_workflow
     assert uhgp90_workflow.count("msfragger.misc.slice-db=") == 1
+    assert "protein-prophet.run-protein-prophet=false" in uhgp90_workflow
+    assert f"phi-report.filter={dda.PEPTIDE_LEVEL_FILTER}" in uhgp90_workflow
+    assert "protein-prophet.run-protein-prophet=false" not in human_workflow
+    assert "phi-report.filter=" not in human_workflow
     uhgp90_command, human_command = fragpipe_commands
     assert uhgp90_command[uhgp90_command.index("--config-python") + 1] == dda.sys.executable
     assert "--config-python" not in human_command
-
-
-def test_per_run_requires_explicit_opt_in_for_frozen_analysis(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    run = "RUN_A"
-    predictions_dir = tmp_path / "predictions"
-    mzml_dir = tmp_path / "mzml"
-    _write_analysis_provenance(tmp_path, [run])
-    provenance_path = tmp_path / "PROVENANCE.json"
-    provenance = json.loads(provenance_path.read_text())
-    provenance["producer_digest"] = "0" * 64
-    provenance_path.write_text(json.dumps(provenance))
-    _write_run_inputs(tmp_path, predictions_dir, mzml_dir, run)
-    fragpipe_bin, _ = _install_fake_tools(monkeypatch, tmp_path)
-    _, runner = _fake_search_runner(fragpipe_bin)
-    monkeypatch.setattr(dda, "extend_fasta", _fake_extend)
-    monkeypatch.setattr(dda.subprocess, "run", runner)
-
-    with pytest.raises(ValueError, match="summary producer code changed"):
-        dda.per_run(
-            run=run,
-            space="preds",
-            output_root=tmp_path,
-            predictions_dir=predictions_dir,
-            mzml_dir=mzml_dir,
-            augmented=True,
-            frozen_analysis=False,
-            threads=2,
-            ram_gb=1,
-        )
-
-    dda.per_run(
-        run=run,
-        space="preds",
-        output_root=tmp_path,
-        predictions_dir=predictions_dir,
-        mzml_dir=mzml_dir,
-        augmented=True,
-        frozen_analysis=True,
-        threads=2,
-        ram_gb=1,
-    )
-
-    completion = tmp_path / "verification" / "perrun" / "preds" / run / "COMPLETE.json"
-    assert completion.is_file()
 
 
 def test_summarize_rejects_an_incomplete_run_cohort(tmp_path: Path) -> None:
@@ -551,3 +507,78 @@ def test_public_reader_accepts_a_frozen_producer_only_when_explicit(
         dda.validated_run_searches(tmp_path, "preds")
     searches = dda.validated_run_searches(tmp_path, "preds", require_current_producer=False)
     assert set(searches) == {"RUN_A"}
+
+
+def test_per_run_requires_explicit_opt_in_for_frozen_analysis(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run = "RUN_A"
+    predictions_dir = tmp_path / "predictions"
+    mzml_dir = tmp_path / "mzml"
+    _write_analysis_provenance(tmp_path, [run])
+    provenance_path = tmp_path / "PROVENANCE.json"
+    provenance = json.loads(provenance_path.read_text())
+    provenance["producer_digest"] = "0" * 64
+    provenance_path.write_text(json.dumps(provenance))
+    _write_run_inputs(tmp_path, predictions_dir, mzml_dir, run)
+    fragpipe_bin, _ = _install_fake_tools(monkeypatch, tmp_path)
+    _, runner = _fake_search_runner(fragpipe_bin)
+    monkeypatch.setattr(dda, "extend_fasta", _fake_extend)
+    monkeypatch.setattr(dda.subprocess, "run", runner)
+
+    with pytest.raises(ValueError, match="summary producer code changed"):
+        dda.per_run(
+            run=run,
+            space="preds",
+            output_root=tmp_path,
+            predictions_dir=predictions_dir,
+            mzml_dir=mzml_dir,
+            augmented=True,
+            frozen_analysis=False,
+            threads=2,
+            ram_gb=1,
+        )
+
+    dda.per_run(
+        run=run,
+        space="preds",
+        output_root=tmp_path,
+        predictions_dir=predictions_dir,
+        mzml_dir=mzml_dir,
+        augmented=True,
+        frozen_analysis=True,
+        threads=2,
+        ram_gb=1,
+    )
+
+    completion = tmp_path / "verification" / "perrun" / "preds" / run / "COMPLETE.json"
+    assert completion.is_file()
+
+
+def test_depth2_screen_reaches_two_substitutions_and_drops_only_reached_entries(tmp_path: Path) -> None:
+    # N and GG share a mass, so AAGGAAGGK reaches AANAANK only after two substitutions.
+    background = tmp_path / "background.faa"
+    background.write_text(">MGYG-A gut protein\nMKAANAANKR\n>sp|HUMAN\nHOSTPEPK\n")
+    fasta = tmp_path / "uhgp90.faa"
+    fasta.write_text(
+        f">MGYG-A gut protein\nMKAANAANKR\n>{dda.PREDICTION_TAG}_1|x\nAAGGAAGGK\n>{dda.PREDICTION_TAG}_2|x\nWWWWWWK\n"
+    )
+
+    screen = dda._screen_peptides(dda._appended_peptides(fasta), background)
+
+    assert screen.set_index("peptide").loc["AAGGAAGGK", ["hit", "depth", "example"]].tolist() == [True, 2, "MGYG-A"]
+    assert not screen.set_index("peptide").loc["WWWWWWK", "hit"]
+
+    kept, dropped = dda._apply_depth2_screen(fasta, screen, background)
+
+    assert (kept, dropped) == (1, 1)
+    entries = dict(dda._read_fasta_entries(fasta))
+    assert set(entries.values()) == {"MKAANAANKR", "WWWWWWK"}
+
+    # An entry outside the pooled screen is screened against the background on the spot.
+    per_run = tmp_path / "per_run.faa"
+    per_run.write_text(f">{dda.PREDICTION_TAG}_3|x\nHOSTPEPK\n>{dda.PREDICTION_TAG}_4|x\nQQQQQQK\n")
+    assert dda._apply_depth2_screen(per_run, screen, background) == (1, 1)
+    extra = pd.read_parquet(per_run.with_suffix(".depth2_screen_extra.parquet")).set_index("peptide")
+    assert extra["hit"].to_dict() == {"HOSTPEPK": True, "QQQQQQK": False}
