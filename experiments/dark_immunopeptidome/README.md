@@ -1,77 +1,74 @@
-# Dark immunopeptidome figures
+# Figure 6: noncanonical peptides in MPNST cell lines
 
-Figures HL1 and HL2, redrawn from the deposited workbook instead of the Illustrator
-originals. Every number on the page comes from a sheet of that workbook, so a panel
-that disagrees with the paper is a bug in this code rather than a mystery.
+Reproduce the Figure 6 used in `manuscripts/nature_biotech/build/sn-article.pdf`.
+The PDF preserves panels a–k, including the supplied EpiScan schematic and
+ILWPVEITL DIA evidence.
 
-## Where things live
+## Build
 
-The repository holds only code. The workbook and everything rendered from it sit on
-the group share at
-`/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/dark_immunopeptidome`:
+From the repository root, with Ghostscript:
+
+```bash
+uv sync --locked --extra dev --extra dark-immunopeptidome
+uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.dark_immunopeptidome.render
+```
+
+The output is
+`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/figure_6.pdf`.
+Use `--output-dir` to render elsewhere. To make the 300 dpi PNG proof:
+
+```bash
+gs -q -dSAFER -dBATCH -dNOPAUSE -sDEVICE=png16m -r300 \
+  -sOutputFile=/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/figure_6.png \
+  /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/figure_6.pdf
+```
+
+## Data and provenance
+
+All small inputs and provenance are under
+`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/`:
 
 | Path | Contents |
 | --- | --- |
-| `Source Data-1.xlsx` | The deposited workbook, one sheet per panel |
-| `artifacts/hl*.pdf`, `artifacts/hl*.png` | The 13 individual panels, unlettered |
-| `artifacts/figure_hl*.pdf`, `artifacts/figure_hl*.png` | The assembled lettered sheets |
-| `artifacts/dark_library_selection.csv` | The 1,705-row screen table behind HL2c-e |
-| `DARK_ElledgeLab/` | Plate DIA-NN output. No panel reads it yet |
+| `inputs/` | Original EpiScan workbook, screen-selection tables, cytometry traces, schematic, GENCODE ORFs, contaminant FASTAs and WGS matches |
+| `inputs/fonts/` | Exact Arimo Regular/Bold faces and Fontconfig configuration used by both renderers |
+| `inputs/evidence/` | Selected DIA-NN report row, extracted fragments and chromatograms, and extraction receipt |
+| `provenance/files.json` | Original locations and SHA-256 hashes of the copied files |
+| `provenance/upstream.json` | Exact locations, sizes and hashes of the 12 existing search/prediction inputs |
+| `provenance/methods.md` | Population definitions, annotation and screen rules, and panel-specific provenance |
+| `provenance/derivations.tar.gz` | Historical source scripts for the frozen upstream tables and DIA extraction, with source hashes in `derivations.json` |
+| `provenance/figure_6.pdf` | Preserved manuscript figure used for exact comparison |
+| `provenance/reproduction.json` | Verified PDF/table equality and runtime/font versions |
+| `outputs/` | Figure, ten derived CSV tables, and the plot/schematic layers used for PDF assembly |
 
-## Rendering
+The large existing inputs remain at their original locations under
+`/fs/pool/pool-mann-projects/Lebedev/dark/`: the report, FASTA and manifest in
+`HumanP1/mpnst_beam10_window_bags/`, eight prediction CSVs in
+`HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10/`, and
+`shared/beam10_window_bags_merged/source_matches.csv`. They are read in place;
+the figure package does not duplicate those datasets. No figure input or
+runtime script is loaded from a home directory. The shared package has
+`b_borgwardt` read/write access, and the upstream inputs have read access.
+
+## Reproduction check
+
+The reference PDF has SHA-256
+`3b735c7f588fc4636641672ebe92dc6efd3baf8a8153055894385913091d6614`.
+The rebuilt PDF must compare equal:
 
 ```bash
-uv sync --extra dev --extra dark-immunopeptidome
+cmp /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/provenance/figure_6.pdf \
+    /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/figure_6.pdf
 ```
 
-`openpyxl` (reads the workbook) and `scipy` (paired-sample stats) live behind the
-`dark-immunopeptidome` extra, not `dev`. No other script in the repo declares them.
+`render.py` loads the archived fonts directly; no font installation is required.
+It is the only figure entry point. `mpnst_dia.py` and `phase1_orfs.py`
+derive the MPNST populations and ORF matches; `data.py` reads the retained
+screen and cytometry data; `figure6.py`, `logo.py` and `evidence.py` draw the
+panels. No generated figure or dataset belongs in Git.
+
+The existing scientific checks run with:
 
 ```bash
-uv run python -m experiments.dark_immunopeptidome.panels
-uv run python -m experiments.dark_immunopeptidome.composite
+uv run --locked --extra dev --extra dark-immunopeptidome pytest tests/unit/test_figure6.py tests/unit/test_phase1_orfs.py
 ```
-
-Both read and write the share. Point them somewhere else with `--source-data` and
-`--output-dir`.
-
-The first command writes one PDF per panel at its final printed size, plus a 300 dpi
-PNG proof. The second builds each sheet as a single matplotlib figure, re-drawing the
-panels into it through the same renderer callables the tiles use, so a panel on a sheet
-and its own file are the same drawing rather than a copy that can drift. Panel letters
-are stamped by `draw_panel_label` and tagged with a GID, then validators run after the
-draw and raise on a text outside the 5-7 pt band or a letter that overlaps its panel.
-
-This follows the benchmark figure's approach in
-`experiments/benchmark/compositing/render_fig2.py`. Its helpers live in
-`alphanovo/utils/figures/{layout,bands}.py` on the unmerged benchmark branch, so the
-equivalents here are named to match and can be swapped for the shared ones once it
-lands.
-
-## Sheets
-
-| Sheet | Size | Use |
-| --- | --- | --- |
-| `figure_hl1` | 180 x 102 mm | Manuscript figure. `render_sheet` checks the envelope |
-| `figure_hl2` | 144 x 84 mm | Manuscript figure. `render_sheet` checks the envelope |
-| `figure_hl_all` | 180 x 189 mm | Every panel on one sheet, for review |
-
-`figure_hl_all` is 180 x 189 mm, which violates the manuscript artwork limit of
-183 x 170 mm. HL1 and HL2 both letter through `e`, so on the combined sheet the
-letters read `HL1a` to `HL2e`. Without the prefix, two different panels would both
-be `c`.
-
-## Gaps
-
-Three things to know before quoting these panels.
-
-- HL2 `a`, `b` and `f` are missing. All three need per-event cytometry data, and the
-  workbook has peptide-level tables only. I left them out rather than approximate them.
-- Panel letters render at regular weight, not bold. Only the Arimo variable font is
-  installed here, and matplotlib treats a variable font as one weight-400 face without
-  reaching its weight axis. Asking for bold gives back regular. The two renders are
-  byte-identical, which is how I found it. Bold the letters during assembly, or install
-  the static Arimo faces. The same silent fallback hits every bold request in the repo.
-- The source data does not record the binder cut. `BINDER_LOG2FC_THRESHOLD = 0.3`
-  reproduces the published counts: 131 binders, splitting 78/28/21 across the 9-, 10-
-  and 11-mers plus four 8-mers.

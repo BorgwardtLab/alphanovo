@@ -13,21 +13,13 @@ from matplotlib.patches import PathPatch
 from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
 
-from alphanovo.utils.figures.colors import BaseColors
+from experiments.dark_immunopeptidome import data
 from experiments.dark_immunopeptidome.data import AMINO_ACIDS
 
+# Residue chemistry, so the colours are the manuscript's rather than the house palette's,
+# and the C-terminal panel and these logos read off one definition.
 AA_COLORS = {
-    amino_acid: color
-    for residues, color in (
-        ("AFILMVWY", BaseColors.get("grey", lighten=-0.55)),
-        ("NQST", BaseColors.get("green", lighten=-0.15)),
-        ("HKR", BaseColors.get("blue")),
-        ("DE", BaseColors.get("red")),
-        ("C", BaseColors.get("yellow", lighten=-0.35)),
-        ("G", BaseColors.get("orange")),
-        ("P", BaseColors.get("orange", lighten=-0.4)),
-    )
-    for amino_acid in residues
+    residue: data.RESIDUE_CLASS_HEX[residue_class] for residue, residue_class in data.RESIDUE_CLASS_BY_RESIDUE.items()
 }
 
 # Glyphs thinner than this are invisible at 5-7 pt but still cost vector nodes.
