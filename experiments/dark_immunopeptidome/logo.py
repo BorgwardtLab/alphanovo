@@ -1,8 +1,6 @@
-"""Sequence-logo drawing for the motif panel of Figure HL2.
+"""Draw the information logos of Figure 6 with scaled glyph outlines.
 
-Glyphs come from scaled text outlines rather than a dedicated logo library, so the panel
-takes its font and line weights from the same settings as every other panel in the family
-and adds no dependency.
+Stretched residue glyphs are paths; the plot labels remain editable text.
 """
 
 import numpy as np
@@ -16,13 +14,11 @@ from matplotlib.transforms import Affine2D
 from experiments.dark_immunopeptidome import data
 from experiments.dark_immunopeptidome.data import AMINO_ACIDS
 
-# Residue chemistry, so the colours are the manuscript's rather than the house palette's,
-# and the C-terminal panel and these logos read off one definition.
 AA_COLORS = {
     residue: data.RESIDUE_CLASS_HEX[residue_class] for residue, residue_class in data.RESIDUE_CLASS_BY_RESIDUE.items()
 }
 
-# Glyphs thinner than this are invisible at 5-7 pt but still cost vector nodes.
+# Omit glyphs too small to distinguish in the printed figure.
 MIN_GLYPH_BITS = 0.02
 GLYPH_WIDTH = 0.88
 
@@ -32,9 +28,8 @@ _GLYPH_FONT = FontProperties(family="sans-serif", weight="bold")
 def information_matrix(peptides: list[str]) -> pd.DataFrame:
     """Shannon information heights for a set of equal-length peptides.
 
-    Each letter's height is ``p * (log2(20) - H)``, the convention used
-    elsewhere in the project, so a column's total height is the position's
-    information content in bits.
+    Each letter has height ``p * (log2(20) - H)``; the column sums to
+    the position's information content in bits.
 
     Parameters
     ----------
@@ -73,7 +68,7 @@ def information_matrix(peptides: list[str]) -> pd.DataFrame:
     return pd.DataFrame(heights, index=range(1, length + 1), columns=list(AMINO_ACIDS))
 
 
-def _draw_glyph(ax: plt.Axes, letter: str, rect: tuple[float, float, float, float], color: tuple) -> None:
+def _draw_glyph(ax: plt.Axes, letter: str, rect: tuple[float, float, float, float], color: str) -> None:
     """Render one amino-acid letter stretched to fill ``rect`` = (x, y, width, height)."""
     x, y, width, height = rect
     path = TextPath((0, 0), letter, size=1, prop=_GLYPH_FONT)
@@ -82,7 +77,7 @@ def _draw_glyph(ax: plt.Axes, letter: str, rect: tuple[float, float, float, floa
     ax.add_patch(PathPatch(transform.transform_path(path), facecolor=color, edgecolor="none", linewidth=0))
 
 
-def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> float:
+def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> None:
     """Stack amino-acid glyphs per position, tallest on top.
 
     Parameters
@@ -91,13 +86,7 @@ def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> float:
         Target axes.
     info : pandas.DataFrame
         Output of :func:`information_matrix`.
-
-    Returns
-    -------
-    float
-        The tallest stack in bits, for setting a shared y limit.
     """
-    tallest = 0.0
     for position, row in info.iterrows():
         cumulative = 0.0
         for amino_acid in row.sort_values().index:
@@ -107,6 +96,4 @@ def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> float:
             rect = (position - GLYPH_WIDTH / 2, cumulative, GLYPH_WIDTH, height)
             _draw_glyph(ax, str(amino_acid), rect, AA_COLORS[amino_acid])
             cumulative += height
-        tallest = max(tallest, cumulative)
     ax.set_xlim(0.5, len(info) + 0.5)
-    return tallest

@@ -71,7 +71,6 @@ dark-immunopeptidome = [
     "openpyxl",
     "scipy",
     "cairosvg",
-    "defusedxml",
     "pypdf",
 ]
 

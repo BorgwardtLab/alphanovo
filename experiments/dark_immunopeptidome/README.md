@@ -30,7 +30,7 @@ All small inputs and provenance are under
 
 | Path | Contents |
 | --- | --- |
-| `inputs/` | Original EpiScan workbook, screen-selection tables, cytometry traces, schematic, GENCODE ORFs, contaminant FASTAs and WGS matches |
+| `inputs/` | EpiScan workbook, screen-selection tables, cytometry traces, final editable schematic, GENCODE ORFs, contaminant FASTAs and WGS matches |
 | `inputs/fonts/` | Exact Arimo Regular/Bold faces and Fontconfig configuration used by both renderers |
 | `inputs/evidence/` | Selected DIA-NN report row, extracted fragments and chromatograms, and extraction receipt |
 | `provenance/files.json` | Original locations and SHA-256 hashes of the copied files |
@@ -38,7 +38,11 @@ All small inputs and provenance are under
 | `provenance/methods.md` | Population definitions, annotation and screen rules, and panel-specific provenance |
 | `provenance/derivations.tar.gz` | Historical source scripts for the frozen upstream tables and DIA extraction, with source hashes in `derivations.json` |
 | `provenance/figure_6.pdf` | Preserved manuscript figure used for exact comparison |
+| `provenance/schematic.json` | Original SVG, final SVG hash and the committed styling procedure |
 | `provenance/reproduction.json` | Verified PDF/table equality and runtime/font versions |
+| `provenance/code.json` | Published revision and hashes of the runtime source files |
+| `provenance/access.json` | Effective group permissions and directory traversal checks |
+| `HISTORY.md` | Changes, reasons and validation from this migration |
 | `outputs/` | Figure, ten derived CSV tables, and the plot/schematic layers used for PDF assembly |
 
 The large existing inputs remain at their original locations under
@@ -46,9 +50,10 @@ The large existing inputs remain at their original locations under
 `HumanP1/mpnst_beam10_window_bags/`, eight prediction CSVs in
 `HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10/`, and
 `shared/beam10_window_bags_merged/source_matches.csv`. They are read in place;
-the figure package does not duplicate those datasets. Figure inputs come from the pool share, and all runtime code comes from
-the checkout or its declared dependencies; no private analysis folder is needed. The shared package has
-`b_borgwardt` read/write access, and the upstream inputs have read access.
+the figure package does not duplicate those datasets. All figure inputs come from
+the pool share; runtime code comes from the checkout and declared dependencies.
+The shared package and the 12 upstream files have `b_borgwardt:rwx`; parent
+directories provide traversal. No home-directory permission change is needed.
 
 ## Reproduction check
 
@@ -62,6 +67,8 @@ cmp /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/provenance/figure_6.pdf 
 ```
 
 `render.py` loads the archived fonts directly; no font installation is required.
+It converts the final editable `inputs/fig6_schematic.svg` to PDF. The original
+artwork and its styling history are retained under `provenance/`.
 It is the only figure entry point. `mpnst_dia.py` and `phase1_orfs.py`
 derive the MPNST populations and ORF matches; `data.py` reads the retained
 screen and cytometry data; `figure6.py`, `logo.py` and `evidence.py` draw the
@@ -72,3 +79,5 @@ The existing scientific checks run with:
 ```bash
 uv run --locked --extra dev --extra dark-immunopeptidome pytest tests/unit/test_figure6.py tests/unit/test_phase1_orfs.py
 ```
+
+[HISTORY.md](HISTORY.md) records the migration and full-code audit.

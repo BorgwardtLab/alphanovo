@@ -171,7 +171,6 @@ dependencies = [
 [package.optional-dependencies]
 dark-immunopeptidome = [
     { name = "cairosvg" },
-    { name = "defusedxml" },
     { name = "openpyxl" },
     { name = "pypdf" },
     { name = "scipy" },
@@ -208,7 +207,6 @@ requires-dist = [
     { name = "comet-ml", specifier = ">=3.54.2" },
     { name = "commitizen", marker = "extra == 'dev'" },
     { name = "datasets" },
-    { name = "defusedxml", marker = "extra == 'dark-immunopeptidome'" },
     { name = "depthcharge-ms", specifier = "==0.2.3" },
     { name = "flash-attn", marker = "extra == 'flash'", specifier = ">=2.7.0" },
     { name = "gputil" },

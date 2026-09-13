@@ -48,15 +48,12 @@ TRACED_FLOW = {
         "fractions": {"- Library": "2.4%", "+ Library": "11.7%"},
         "gates": (3.213, 3.689),
         "decades": (1, 5),
-        "replicates": "n = 2 per condition",
     },
     "pulsed": {
         "path": INPUTS_DIR / "fig6_flow_pulsed_traced.tsv",
         "order": ("Untreated", "ABL1 intORF (ILWPVEITL)"),
-        "fractions": {},
         "gates": (3.744, 4.51),
         "decades": (1, 7),
-        "replicates": "n = 3 per condition",
     },
 }
 

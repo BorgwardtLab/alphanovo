@@ -17,7 +17,6 @@ from matplotlib.colors import to_hex, to_rgb
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
-from matplotlib.text import Text
 from matplotlib.ticker import FuncFormatter, MaxNLocator
 from matplotlib.transforms import Bbox
 
@@ -56,7 +55,6 @@ def population_tables(matrix: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]
                 }
             )
     responses = {}
-    sizes = None
     for name, mask in populations.items():
         frame = matrix.loc[mask]
         totals = (
@@ -153,8 +151,8 @@ def annotate_variants(matrix: pd.DataFrame, detected: pd.DataFrame) -> pd.DataFr
     matrix : pandas.DataFrame
         Output of :func:`experiments.dark_immunopeptidome.mpnst_dia.detection_matrix`.
     detected : pandas.DataFrame
-        ``detected_matches.csv`` of ``experiments/dark_immunopeptidome/variant_proteome.py``: one row per
-        peptide and line in which the peptide was detected and a single variant of that line spells it.
+        Shared ``inputs/detected_matches.csv``: peptide/line pairs with a detection
+        and a matching single genomic variant in that cell line.
 
     Returns
     -------
@@ -287,11 +285,6 @@ def _legend(ax: Axes, handles: list, loc: str, **kwargs: object) -> Legend:
     )
 
 
-def _note(ax: Axes, x: float, y: float, text: str, **kwargs: object) -> Text:
-    """Add a compact scientific annotation in axes coordinates."""
-    return ax.text(x, y, text, transform=ax.transAxes, fontsize=SMALL, **kwargs)
-
-
 def _flow(ax: Axes, name: str) -> None:
     """Overlay the unchanged peak-normalized manuscript traces."""
     curves, spec = data.traced_flow(name)
@@ -379,14 +372,15 @@ def _display_category(category: str) -> str:
     )
 
 
-def _category_color(category: str) -> str:
-    return NOVEL_BLUE if category == mpnst_dia.NOVEL else BLUE
-
-
 def _draw_classes(fig: Figure, classes: pd.DataFrame) -> Axes:
     ax = _axes(fig, (64, 129, 27, 26))
     y = np.arange(len(classes))[::-1]
-    ax.barh(y, classes["count"], height=0.65, color=[_category_color(category) for category in classes.category])
+    ax.barh(
+        y,
+        classes["count"],
+        height=0.65,
+        color=[NOVEL_BLUE if category == mpnst_dia.NOVEL else BLUE for category in classes.category],
+    )
     ax.set_yticks(y, [_display_category(category) for category in classes.category])
     top = classes["count"].max()
     ax.set(xlim=(0, top * 1.25), xlabel="peptides")
@@ -418,9 +412,7 @@ def _draw_cterm(fig: Figure, classes: pd.DataFrame) -> None:
     ax.set(xlim=(low, high), ylim=(low, high), xlabel="canonical log₂FC", ylabel="noncanonical log₂FC")
     ax.xaxis.set_major_locator(MaxNLocator(4))
     ax.yaxis.set_major_locator(MaxNLocator(4))
-    # The bubbles hug the diagonal, so no corner inside the square holds a six-row key
-    # without pushing the data together: the class key sits beside the axes and the size
-    # key takes the empty lower-right corner.
+    # Put the class legend outside the axes to keep the diagonal data visible.
     class_handles = [
         Line2D([], [], marker="s", ls="none", ms=2.5, color=RESIDUE_CLASS_COLORS[name], label=f"{name} (n={n:,})")
         for name, n in zip(classes.index, classes["detections"], strict=True)
@@ -467,12 +459,10 @@ def _draw_screen(fig: Figure, screen: pd.DataFrame) -> None:
     binder = screen.is_binder
     for mask, color in ((~binder, MUTED), (binder, BLUE)):
         ax.scatter(screen.loc[mask, "rank"], screen.loc[mask, "weighted_log2fc"], s=3, c=[color], linewidths=0)
-    # The screen table round-trips through CSV, where an empty peptidein label comes back as NaN.
-    peptidein = screen.peptidein.fillna("")
+    peptidein = screen.peptidein
     named = screen[peptidein.ne("") | screen.peptide.eq(EXAMPLE_PEPTIDE)].sort_values("rank")
     labels = peptidein[named.index].where(named.peptide.ne(EXAMPLE_PEPTIDE), "ABL1 intORF")
     _rings(ax, named["rank"], named.weighted_log2fc)
-    # One label column in the empty upper half of the panel, one row per named peptide.
     for i, (row, label) in enumerate(zip(named.itertuples(), labels, strict=True)):
         ax.annotate(
             f"{row.peptide}  {label}",
@@ -492,9 +482,8 @@ def _draw_screen(fig: Figure, screen: pd.DataFrame) -> None:
             },
         )
     ax.axhline(0, c=BLUE, lw=LW["small"], ls=":")
-    if binder.any() and (~binder).any():
-        boundary = (screen.loc[binder, "rank"].max() + screen.loc[~binder, "rank"].min()) / 2
-        ax.axvline(boundary, c=BLUE, lw=LW["small"], ls=":")
+    boundary = (screen.loc[binder, "rank"].max() + screen.loc[~binder, "rank"].min()) / 2
+    ax.axvline(boundary, c=BLUE, lw=LW["small"], ls=":")
     ax.set(
         xlim=(-len(screen) * 0.02, len(screen) * 1.02),
         ylim=_limits(screen.weighted_log2fc.to_numpy()),
@@ -503,7 +492,16 @@ def _draw_screen(fig: Figure, screen: pd.DataFrame) -> None:
         xlabel="peptide rank",
         ylabel="weighted log₂FC",
     )
-    _note(ax, 0.97, 0.95, f"{int(binder.sum())}/{len(screen)} binders", ha="right", va="top", color=BLUE)
+    ax.text(
+        0.97,
+        0.95,
+        f"{int(binder.sum())}/{len(screen)} binders",
+        transform=ax.transAxes,
+        fontsize=SMALL,
+        ha="right",
+        va="top",
+        color=BLUE,
+    )
     _title(ax, TITLES["g"])
     ax = _axes(fig, (103, 40, 29, 29))
     for mask, color in ((~binder, MUTED), (binder, BLUE)):
@@ -515,8 +513,7 @@ def _draw_screen(fig: Figure, screen: pd.DataFrame) -> None:
         xlim=limits, ylim=limits, xticks=[-2, 0, 2, 4], yticks=[-2, 0, 2, 4], xlabel="replicate 1", ylabel="replicate 2"
     )
     _rings(ax, named.replicate_1, named.replicate_2)
-    # Sequences only, right-aligned beside the points at their own height, in the same top-down
-    # order as g; connectors then run nearly horizontally and stay clear of one another.
+    # Preserve the rank-panel label order so the connectors do not cross.
     for i, row in enumerate(named.itertuples()):
         ax.annotate(
             row.peptide,
@@ -544,11 +541,12 @@ def _draw_screen(fig: Figure, screen: pd.DataFrame) -> None:
 
 def _draw_motifs(fig: Figure, motifs: dict[int, list[str]]) -> list[Axes]:
     """Three narrow logos on the last row; the row label names the allele once."""
-    ceiling = max(information_matrix(p).sum(axis=1).max() for p in motifs.values()) * 1.05
+    matrices = {length: information_matrix(peptides) for length, peptides in motifs.items()}
+    ceiling = max(info.sum(axis=1).max() for info in matrices.values()) * 1.05
     axes = []
-    for (length, peptides), x in zip(motifs.items(), (106, 132, 158), strict=True):
+    for (length, info), x in zip(matrices.items(), (106, 132, 158), strict=True):
         ax = _axes(fig, (x, 6, 19, 21), boxed=False)
-        draw_logo(ax, information_matrix(peptides))
+        draw_logo(ax, info)
         ax.set(ylim=(0, ceiling), xticks=range(1 if length % 2 else 2, length + 1, 2), xlabel="position")
         if length == 9:
             ax.set_ylabel("bits")
@@ -726,10 +724,9 @@ def _render_sheet(  # noqa: PLR0913
     motifs: dict[int, list[str]],
     evidence: Callable[[Figure], None],
 ) -> None:
-    """Draw the lettered sheet and its schematic placement for the assembly step.
+    """Draw the lettered sheet and record the schematic placement.
 
-    ``evidence`` draws panel k (the ILWPVEITL DIA evidence) onto the figure; it lives with the
-    figure build because it renders data that sits beside the trustability figure.
+    The evidence callback adds panel k before measuring the last row.
     """
     fig = plt.figure(figsize=(SIZE[0] / MM, SIZE[1] / MM), dpi=300)
     count_axes = _draw_counts(fig, counts, totals)
@@ -782,9 +779,3 @@ def _render_sheet(  # noqa: PLR0913
         int(screen.is_binder.sum()),
         {k: len(v) for k, v in motifs.items()},
     )
-
-
-def _export_tables(output_dir: Path, **tables: pd.DataFrame) -> None:
-    """Write every derived table beside the figure, named after its keyword."""
-    for name, table in tables.items():
-        table.to_csv(output_dir / f"{name}.csv", index=False)

@@ -1,11 +1,4 @@
-"""Match peptides to the GENCODE phase-1 Ribo-seq ORFs and summarise recovery by evidence tier.
-
-The catalogue is the 7,264-ORF release that Deutsch et al. (Nature 2026) searched against two
-PeptideAtlas builds; its FASTA headers carry their per-ORF evidence label (``peptide_support``).
-A peptide recovers an ORF when its I/L-normalised sequence is a substring of the ORF exactly or
-after at most ``MAX_SUBSTITUTIONS`` mass-equivalent substitutions, and neither the peptide nor a
-variant at that depth is a substring of a canonical protein or contaminant.
-"""
+"""Match peptides to GENCODE phase-1 Ribo-seq ORFs and summarize recovery by evidence tier."""
 
 import bisect
 import re
@@ -116,13 +109,16 @@ def canonical_index(reference_fasta: Path = mpnst_dia.EXTENDED_FASTA_PATH) -> Su
 def match_peptides(
     peptides: set[str], orfs: pd.DataFrame, canonical: SubstringIndex, max_substitutions: int = MAX_SUBSTITUTIONS
 ) -> pd.DataFrame:
-    """Peptide-ORF pairs recovered by the rule in the module docstring.
+    """Match I/L-normalized peptides to ORFs within the mass-equivalent substitution depth.
+
+    Exclude exact canonical matches and ORF matches with a canonical explanation
+    at the same substitution depth.
 
     Returns
     -------
     pandas.DataFrame
-        Columns ``peptide``, ``orf_spelling`` (the substring found in the ORF), ``substitutions``
-        and the ORF columns of ``orfs``.
+        Columns ``peptide``, ``orf_spelling`` (the substring found in the ORF),
+        ``substitutions`` and the ORF columns of ``orfs``.
     """
     swaps = build_swap_table()
     index = SubstringIndex(orfs["sequence"].tolist())
@@ -130,10 +126,11 @@ def match_peptides(
     for peptide in sorted(peptides):
         if peptide in canonical:
             continue
-        spelling, depth = (peptide, 0) if peptide in index else (None, None)
+        spelling = peptide if peptide in index else None
+        depth = 0
         seen, frontier = {peptide}, {peptide}
-        while spelling is None and (depth or 0) < max_substitutions:
-            depth = (depth or 0) + 1
+        while spelling is None and depth < max_substitutions:
+            depth += 1
             frontier = set().union(*(generate_variants(v, swaps) for v in frontier)) - seen
             seen |= frontier
             in_orf = sorted(v for v in frontier if v in index)

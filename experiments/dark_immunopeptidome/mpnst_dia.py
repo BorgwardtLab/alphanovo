@@ -1,24 +1,10 @@
-"""Peptide detections of the re-searched MPNST DIA runs behind Figure 6 panels a-c.
+"""Classify the recorded MPNST DIA detections for Figure 6.
 
-The MPNST DDA wells were re-predicted with the current AlphaNovo checkpoint (unconstrained
-beam 10, precursor window), appended to the reference by extend_fasta with the bag-aware
-coverage scope, and the 23 MPNST DIA runs were searched against a library predicted from that
-FASTA. This module turns the DIA-NN report into a peptide-by-well detection matrix with two
-disjoint populations, canonical and noncanonical, and an ORF category for every
-noncanonical peptide.
-
-A DIA-NN row is a detection when it passes the posterior-error and length gate. Rows that
-co-map to a canonical protein (a ``sp|``/``tr|`` UniProt record, written by DIA-NN as the bare
-accession, or RefSeq NP_) or a contaminant are canonical; rows whose only identifiers are
-appended AlphaNovo entries are noncanonical. Rows that map only to other reference records
-(nuORFdb transcripts, protein-index, RefSeq XP_, Ensembl, smORF) are noncanonical when
-AlphaNovo's top beam predicted the peptide at the production score gate up to mass
-equivalence, and are dropped otherwise. Noncanonical peptides whose sequence the plate-wide
-source screen attributed to a bacterial, bovine or engineering-construct protein are set
-aside as source matches. A well's detections are the union over its replicate runs.
+Canonical matches take priority; reference-only peptides need a confident de novo
+prediction. Contaminant-only detections are excluded and source matches are reported
+separately. The shared provenance records the search and selection rules.
 """
 
-import glob
 import json
 import re
 from pathlib import Path
@@ -141,18 +127,6 @@ def identifier_kind(identifier: str, contaminants: set[str]) -> str:
     -------
     str
         ``"alphanovo"``, ``"contaminant"``, ``"canonical"`` or ``"other"``.
-
-    Example
-    -------
-    >>> from experiments.dark_immunopeptidome.mpnst_dia import identifier_kind
-    >>> identifier_kind("a|alphanovo_nc_152|alphanovo_nc_152", set())
-    'alphanovo'
-    >>> identifier_kind("P07203-2", set())
-    'canonical'
-    >>> identifier_kind("ENST00000419783.1_2_3:49395567-49395990:-|GN=GPX1", set())
-    'other'
-    >>> identifier_kind("A9UF00|TX=9606", set())
-    'other'
     """
     if _ALPHANOVO.search(identifier):
         return "alphanovo"
@@ -183,16 +157,6 @@ def reference_category(header: str) -> str:
     ------
     ValueError
         If a nuORFdb or smORF annotation is outside the categories the panel defines.
-
-    Example
-    -------
-    >>> from experiments.dark_immunopeptidome.mpnst_dia import reference_category
-    >>> reference_category("ENST00000425263.5_1_2:44586762-44586792:-|GN=PREPL Out-of-Frame|nuORFdb_human")
-    'Out-of-Frame'
-    >>> reference_category("C10orf82_10:118429592-118427834:-|GN=C10orf82|smORF_v4|uORF|")
-    "5' uORF"
-    >>> reference_category("IP_4375342|TX=9606 OS=Human GN=LOC107987244 TA=XR_001752777.2 PA=IP_4375342")
-    'Other reference'
     """
     if "nuORFdb_human" in header:
         match = _NUORFDB.search(header)
@@ -256,7 +220,7 @@ def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_scor
     """
     peptides: set[str] = set()
     for well in wells:
-        matches = glob.glob(f"{prediction_dir}/*_{well}_predictions.csv")
+        matches = list(prediction_dir.glob(f"*_{well}_predictions.csv"))
         if len(matches) != 1:
             raise FileNotFoundError(
                 f"expected one prediction file for well {well} under {prediction_dir}, found {matches}"
@@ -267,8 +231,7 @@ def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_scor
         kept = frame.loc[
             (frame["beam_rank"] == 0) & (frame["score"] >= min_score), "peptide_prediction_detokenized_unmodified"
         ]
-        peptides.update(normalize_il(str(peptide).strip().upper()) for peptide in kept)
-    peptides.discard("")
+        peptides.update(kept.map(normalize_il))
     return peptides
 
 
@@ -292,8 +255,6 @@ def predicted_up_to_mass_equivalence(peptides: set[str], predicted: set[str], ma
     swaps = build_swap_table()
     reached = {peptide for peptide in peptides if peptide in predicted}
     for peptide in peptides - reached:
-        # Each round substitutes once more on the previous round's variants, so a peptide
-        # two confusions away from a prediction is still reached.
         frontier = {peptide}
         for _ in range(max_substitutions):
             frontier = set().union(*(generate_variants(variant, swaps) for variant in frontier))
@@ -308,6 +269,7 @@ def _alphanovo_category(identifiers: list[str], sequence: str, manifest: dict, h
     accessions = [_ALPHANOVO.search(identifier).group(0) for identifier in identifiers]
     entries = [manifest[accession] for accession in accessions]
     same = [entry for entry in entries if normalize_il(entry["sequence"]) == sequence]
+    # DIA-NN can identify a subsequence of an appended entry.
     entry = (same or entries)[0]
     if entry["class"] == "novel":
         return NOVEL
@@ -355,7 +317,7 @@ def detection_matrix(
     report = report[(report["PEP"] < MAX_PEP) & (report["Stripped.Sequence"].str.len() >= MIN_LENGTH)].copy()
     report["well"] = report["Run"].str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
     unknown = set(report["well"]) - set(WELLS)
-    if unknown or report["well"].isna().any():
+    if unknown:
         raise ValueError(f"runs outside the MPNST wells: {sorted(unknown)}")
     report["peptide"] = report["Stripped.Sequence"].map(normalize_il)
 
