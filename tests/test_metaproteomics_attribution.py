@@ -30,7 +30,7 @@ def _hits() -> attribution.ReferenceHits:
     reversed_ = {label: set() for label in forward}
     reversed_["uniref100"] = {"NONEK"}
     kingdoms = {"BACTK": {"bacteria"}, "MIXEDK": {"bacteria", "eukaryota"}, "PLANTK": {"eukaryota"}}
-    deamidated_sources = {"DEAMK": {"human"}, "FINEK": {"microbial", "contaminant"}}
+    deamidated_sources = {"DEAMK": {"human"}, "FINEK": {"microbial", "human"}}
     return attribution.ReferenceHits(forward, reversed_, kingdoms, deamidated_sources)
 
 
@@ -41,8 +41,8 @@ def test_rows_take_the_first_tier_that_reaches_them() -> None:
         "EXACTK": "microbial",
         "BAGK": "microbial",
         "MASSK": "shared",
-        "DEAMK": "human_deamidated",
-        "FINEK": "shared_deamidated",
+        "DEAMK": "human",
+        "FINEK": "shared",
         "PHAGEK": "uhgp100",
         "PLANTK": "diet",
         "BACTK": "uniref100_bacteria",
@@ -66,8 +66,7 @@ def test_tier_table_lists_every_tier_with_its_group_and_share() -> None:
     table = attribution.tier_table(attribution.attribute_rows(frame, hits)).set_index("tier")
     assert table.index.tolist() == [key for key, _ in attribution.TIERS]
     assert table["rows"].sum() == len(frame)
-    assert table.loc["human_deamidated", ["group", "rows"]].tolist() == ["human", 1]
-    assert table.loc["shared_deamidated", ["group", "rows"]].tolist() == ["microbial", 1]
+    assert table.loc["shared", ["group", "rows"]].tolist() == ["microbial", 2]
     assert table.loc["uniref100_several", ["group", "rows"]].tolist() == ["microbial", 1]
     assert table.loc["gpd", "rows"] == 0
     assert table["share"].sum() == pytest.approx(1.0)

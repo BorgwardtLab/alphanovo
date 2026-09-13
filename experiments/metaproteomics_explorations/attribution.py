@@ -150,30 +150,16 @@ def scan(
     )
 
 
-if __name__ == "__main__":
-    app()
-
-
-NCBI_NODES = Path("/fs/pool/pool-mann-projects/Lebedev/tools/fragpipe-23.1/tools/metaproteomics/nodes.dmp")
 _TAXID = re.compile(r"\bTaxID=(\d+)")
 SUPERKINGDOMS = {2: "bacteria", 2157: "archaea", 2759: "eukaryota", 10239: "viruses"}
-# Attribution is a precedence: a peptide takes the first tier that reaches it. The searched
-# catalogue comes first, split by source the way the producer splits it; an exact, anchor-bag
-# or mass-equivalent match is one match and keeps its source, and a deamidated reading of a
-# catalogue sequence takes the source of the entries it reads. The references the search does
-# not index follow, from the same catalogue at finer clustering outward to UniRef100, whose
-# slices are its superkingdoms so that no reference and no kingdom is folded into an "other"
-# slice.
-CATALOGUE_SOURCES = ("microbial", "human", "shared", "contaminant")
-CATALOGUE_LABELS = {
-    "microbial": "UHGP-90",
-    "human": "Human",
-    "shared": "UHGP-90 and human",
-    "contaminant": "cRAP",
-}
+# A row takes the first tier that reaches it: the searched catalogue by source (exact,
+# anchor-bag, mass-equivalent and deamidated matches alike), then the references the search
+# does not index, then UniRef100 by superkingdom.
 TIERS = (
-    *((source, CATALOGUE_LABELS[source]) for source in CATALOGUE_SOURCES),
-    *((f"{source}_deamidated", f"{CATALOGUE_LABELS[source]}, deamidated") for source in CATALOGUE_SOURCES),
+    ("microbial", "UHGP-90"),
+    ("human", "Human"),
+    ("shared", "UHGP-90 and human"),
+    ("contaminant", "cRAP"),
     ("uhgp100", "UHGP-100"),
     ("gpd", "GPD phage"),
     ("diet", "Diet proteomes"),
@@ -187,14 +173,9 @@ TIERS = (
     ("unmatched", "Unmatched"),
 )
 REFERENCE_TIERS = ("uhgp100", "gpd", "diet", "fungi")
-# The ring draws the tiers folded by origin. The catalogue's own sources keep their names
-# whatever route reached them, except that a row shared between UHGP-90 and human is drawn
-# as microbial: a microbial protein explains it and the human match is the coincidence.
-# UHGP-100 and the bacterial, archaeal and unclassified UniRef100 entries join the microbial
-# slice, the Gut Phage Database and viral UniRef100 entries form
-# the phage slice, and eukaryotic UniRef100 entries that are neither diet nor fungal proteomes
-# are their own slice. UniRef100 matches spanning several superkingdoms are a convention:
-# they are counted with the microbial slice, and the tier table keeps them apart.
+# Panel d folds the tiers by origin. A row shared between UHGP-90 and human is microbial: a
+# microbial protein explains it. UniRef100 matches spanning several superkingdoms, or
+# without one, are counted as microbial by convention; the tier table keeps them apart.
 GROUPS = (
     ("microbial", "Microbial"),
     ("phage", "Phage / viral"),
@@ -206,10 +187,10 @@ GROUPS = (
     ("unmatched", "Unmatched"),
 )
 TIER_GROUP = {
-    **{source: source for source in CATALOGUE_SOURCES},
-    **{f"{source}_deamidated": source for source in CATALOGUE_SOURCES},
+    "microbial": "microbial",
+    "human": "human",
     "shared": "microbial",
-    "shared_deamidated": "microbial",
+    "contaminant": "contaminant",
     "uhgp100": "microbial",
     "gpd": "phage",
     "diet": "diet",
@@ -224,14 +205,13 @@ TIER_GROUP = {
 }
 assert set(TIER_GROUP) == {key for key, _ in TIERS}
 assert set(TIER_GROUP.values()) == {key for key, _ in GROUPS}
-# Header namespaces of the pooled search catalogue: UHGP-90 entries carry MGYG genome ids,
-# human entries UniProt accessions, and cRAP entries a bare UniProt entry name.
-_HUMAN_HEADER = re.compile(r"^(sp|tr)\|")
-_MICROBIAL_HEADER = re.compile(r"^MGYG")
 
 
 def catalogue_source(header: str) -> str:
-    """Name the catalogue source a header belongs to.
+    """Name the catalogue partition a header belongs to.
+
+    UHGP-90 entries carry MGYG genome ids, human entries UniProt accessions, cRAP entries a
+    bare entry name.
 
     Example
     -------
@@ -243,19 +223,15 @@ def catalogue_source(header: str) -> str:
     >>> catalogue_source("KKA1_ECOLX")
     'contaminant'
     """
-    if _MICROBIAL_HEADER.match(header):
+    if header.startswith("MGYG"):
         return "microbial"
-    if _HUMAN_HEADER.match(header):
+    if header.startswith(("sp|", "tr|")):
         return "human"
     return "contaminant"
 
 
 def tier_table(tier: pd.Series) -> pd.DataFrame:
-    """Rows and share per attribution tier, with the ring group each tier is drawn in.
-
-    Every tier is listed, empty ones included, so the table states the partition the ring
-    folds rather than only the tiers that happened to be reached.
-    """
+    """Rows and share per tier, every tier listed so the table states the whole partition."""
     counts = tier.value_counts()
     rows = [int(counts.get(key, 0)) for key, _ in TIERS]
     total = sum(rows)
@@ -278,33 +254,28 @@ def _hit_tables(output_root: Path, label: str) -> pd.DataFrame:
     return pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
 
 
-def _superkingdom_lookup() -> dict[int, str]:
-    """Map every NCBI taxid to its superkingdom slice, or ``unclassified`` when it has none."""
+def _superkingdom_lookup(nodes: Path) -> dict[int, str]:
+    """Map every taxid of an NCBI ``nodes.dmp`` to its superkingdom, or ``unclassified``."""
     parent: dict[int, int] = {}
-    with NCBI_NODES.open("r", encoding="utf-8") as handle:
+    with nodes.open("r", encoding="utf-8") as handle:
         for line in handle:
             fields = line.split("\t|\t")
             parent[int(fields[0])] = int(fields[1])
     resolved: dict[int, str] = {}
-
-    def resolve(taxid: int) -> str:
+    for taxid in parent:
         chain = []
         current = taxid
-        while current not in resolved and current not in SUPERKINGDOMS and parent.get(current, current) != current:
+        while current not in resolved and current not in SUPERKINGDOMS and parent[current] != current:
             chain.append(current)
             current = parent[current]
         label = SUPERKINGDOMS.get(current) or resolved.get(current, "unclassified")
         for node in chain:
             resolved[node] = label
-        return label
-
-    for taxid in parent:
-        resolve(taxid)
     return resolved
 
 
-def _uniref_superkingdoms(hits: pd.DataFrame) -> dict[str, set[str]]:
-    lookup = _superkingdom_lookup()
+def _uniref_superkingdoms(hits: pd.DataFrame, nodes: Path) -> dict[str, set[str]]:
+    lookup = _superkingdom_lookup(nodes)
     taxids = hits["header"].str.extract(_TAXID)[0]
     if taxids.isna().any():
         raise ValueError(f"{int(taxids.isna().sum()):,} UniRef100 headers carry no TaxID")
@@ -316,8 +287,8 @@ def _uniref_superkingdoms(hits: pd.DataFrame) -> dict[str, set[str]]:
 class ReferenceHits:
     """What each reference scan reached.
 
-    Forward and reversed-control peptides per reference, the superkingdoms of each UniRef100
-    hit, and the catalogue sources each deamidated reading of a catalogue sequence comes from.
+    Forward and reversed-control peptides per scan, the superkingdoms of each UniRef100 hit,
+    and the catalogue partitions each deamidated reading comes from.
     """
 
     forward: dict[str, set[str]]
@@ -342,27 +313,21 @@ def load_reference_hits(output_root: Path) -> ReferenceHits:
         forward[label] = set(hits.loc[~hits["reversed"], "peptide"])
         reversed_[label] = set(hits.loc[hits["reversed"], "peptide"])
         if label == "uniref100":
-            uniref_kingdoms = _uniref_superkingdoms(hits.loc[~hits["reversed"]])
+            nodes = output_root / "reference_extra" / "ncbi_taxonomy" / "nodes.dmp"
+            uniref_kingdoms = _uniref_superkingdoms(hits.loc[~hits["reversed"]], nodes)
     return ReferenceHits(forward, reversed_, uniref_kingdoms, deamidated_sources)
 
 
-def _deamidated_tier(sources: set[str]) -> str:
-    source = next(iter(sources)) if len(sources) == 1 else "shared"
-    return f"{source}_deamidated"
-
-
-def _uniref_tier(kingdoms: set[str]) -> str:
-    if len(kingdoms) > 1:
-        return "uniref100_several"
-    return f"uniref100_{next(iter(kingdoms))}"
+def _single_or(options: set[str], several: str) -> str:
+    return next(iter(options)) if len(options) == 1 else several
 
 
 def attribute_rows(pm: pd.DataFrame, hits: ReferenceHits) -> pd.Series:
-    """Assign every supported prediction row to the first tier of :data:`TIERS` that reaches it.
+    """Assign every row to the first tier of :data:`TIERS` that reaches it.
 
-    The producer's own attribution decides the searched-catalogue tiers: exact, anchor-bag and
-    mass-equivalent matches all keep their source partition. Rows the producer left unmatched
-    go to the deamidated catalogue reading, then to the references in precedence order.
+    Exact, anchor-bag and mass-equivalent matches keep the producer's source partition; a
+    deamidated reading takes the partition of the catalogue entries it reads; the rest go to
+    the references in precedence order.
     """
     tier = source_attribution(pm).rename("tier")
     matched = pm["matched_by"].isin(["exact", "bag", "mass"])
@@ -371,20 +336,24 @@ def attribute_rows(pm: pd.DataFrame, hits: ReferenceHits) -> pd.Series:
     unmatched = tier.eq("unmatched")
     norm = pm["norm"]
     deamidated = unmatched & norm.isin(hits.forward["catalogue_deamidation"])
-    tier.loc[deamidated] = norm.loc[deamidated].map(lambda peptide: _deamidated_tier(hits.deamidated_sources[peptide]))
+    tier.loc[deamidated] = norm.loc[deamidated].map(
+        lambda peptide: _single_or(hits.deamidated_sources[peptide], "shared")
+    )
     unmatched &= ~deamidated
     for key in REFERENCE_TIERS:
         reached = unmatched & norm.isin(hits.forward[key])
         tier.loc[reached] = key
         unmatched &= ~reached
     uniref = unmatched & norm.isin(hits.forward["uniref100"])
-    tier.loc[uniref] = norm.loc[uniref].map(lambda peptide: _uniref_tier(hits.uniref_kingdoms[peptide]))
+    tier.loc[uniref] = norm.loc[uniref].map(
+        lambda peptide: f"uniref100_{_single_or(hits.uniref_kingdoms[peptide], 'several')}"
+    )
     assert set(tier) <= {key for key, _ in TIERS}
     return tier
 
 
 def tier_controls(pm: pd.DataFrame, hits: ReferenceHits) -> pd.DataFrame:
-    """Per reference scan, the peptides it was offered, the peptides it reached, and the reversed control.
+    """Per reference scan, the peptides offered, the peptides reached, and the reversed control.
 
     The scans are offered the peptides the producer left unmatched, each one those no earlier
     scan reached, so forward and reversed rates share one denominator per scan.
@@ -397,3 +366,7 @@ def tier_controls(pm: pd.DataFrame, hits: ReferenceHits) -> pd.DataFrame:
         rows.append({"tier": key, "offered": len(offered), "reached": len(reached), "reversed_reached": len(control)})
         offered -= reached
     return pd.DataFrame(rows)
+
+
+if __name__ == "__main__":
+    app()
