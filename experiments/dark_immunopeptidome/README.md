@@ -46,8 +46,8 @@ The large existing inputs remain at their original locations under
 `HumanP1/mpnst_beam10_window_bags/`, eight prediction CSVs in
 `HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10/`, and
 `shared/beam10_window_bags_merged/source_matches.csv`. They are read in place;
-the figure package does not duplicate those datasets. No figure input or
-runtime script is loaded from a home directory. The shared package has
+the figure package does not duplicate those datasets. Figure inputs come from the pool share, and all runtime code comes from
+the checkout or its declared dependencies; no private analysis folder is needed. The shared package has
 `b_borgwardt` read/write access, and the upstream inputs have read access.
 
 ## Reproduction check
