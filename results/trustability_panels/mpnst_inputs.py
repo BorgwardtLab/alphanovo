@@ -7,12 +7,11 @@ import pyarrow.compute as pc
 import pyarrow.dataset as ds
 from loguru import logger
 
-TRACK_DIR = Path("/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/mpnst_beam10_window_bags")
+TRACK_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/mpnst_beam10_window_bags")
 DEFAULT_REPORT = TRACK_DIR / "search_mpnst_dia_files_diann/report.parquet"
 DEFAULT_SPECLIB = TRACK_DIR / "speclib.parquet"
 DEFAULT_MANIFEST = TRACK_DIR / "extended.extend_manifest.json"
-DATA_ROOT = Path("/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure")
-DEFAULT_DETECTIONS = DATA_ROOT / "mpnst_detections.csv"
+DEFAULT_DETECTIONS = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/mpnst_detections.csv")
 OUT_DIR = Path(__file__).resolve().parent
 
 WELL_LINES = {

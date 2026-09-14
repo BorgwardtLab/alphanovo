@@ -15,13 +15,11 @@ from alphabase.spectral_library.flat import SpecLibFlat
 from alphadia.raw_data.alpharaw_wrapper import Thermo
 from loguru import logger
 from peptdeep.pretrained_models import ModelManager
-from peptdeep.settings import global_settings
 from src.slicer import SpectrumSlicer
 
 PANEL_ROOT = Path(__file__).resolve().parent
 DEFAULT_WORK = PANEL_ROOT / "dia_agreement_work"
-DEFAULT_RAW_DIR = Path("/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/DIA/raw")
-global_settings["PEPTDEEP_HOME"] = "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/peptdeep"
+DEFAULT_RAW_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DIA/raw")
 FRAG_KINDS = ["b", "y", "b_modloss", "y_modloss", "b_H2O", "y_H2O", "b_NH3", "y_NH3"]
 app = typer.Typer(add_completion=False)
 

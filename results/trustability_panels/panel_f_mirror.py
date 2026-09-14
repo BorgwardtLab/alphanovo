@@ -14,7 +14,7 @@ from mpnst_inputs import DEFAULT_MANIFEST, DEFAULT_SPECLIB, WELL_LINES
 
 OUT_DIR = Path(__file__).resolve().parent
 PREDICTION_DIR = Path(
-    "/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10"
+    "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10"
 )
 ION_COLUMNS = ("b_z1", "b_z2", "y_z1", "y_z2")
 app = typer.Typer(add_completion=False)

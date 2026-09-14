@@ -1,5 +1,5 @@
 {
-  "observed_source": "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_all.parquet",
+  "observed_source": "results/trustability_panels/dia_agreement_work/observed_all.parquet",
   "rule": "bond i covered by observed b_i or y_(nAA-i), any fragment charge; coverage = covered / (nAA - 1)",
   "population": "PEP < 0.01 and stripped length >= 9 (Figure 6 detection gate; no q-value cut); population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical (origins alphanovo and folded) -> appended; Source match and peptides absent from the matrix excluded; each precursor sliced in its best-PEP run",
   "precursors": {

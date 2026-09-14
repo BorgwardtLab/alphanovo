@@ -1,7 +1,7 @@
 {
-  "report": "/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/mpnst_beam10_window_bags/search_mpnst_dia_files_diann/report.parquet",
-  "detections": "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/mpnst_detections.csv",
-  "speclib": "/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/mpnst_beam10_window_bags/speclib.parquet",
+  "report": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/mpnst_beam10_window_bags/search_mpnst_dia_files_diann/report.parquet",
+  "detections": "/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/mpnst_detections.csv",
+  "speclib": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/mpnst_beam10_window_bags/speclib.parquet",
   "acceptance_rule": "PEP < 0.01 and stripped length >= 9 (Figure 6 detection gate; no q-value cut); population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical (origins alphanovo and folded) -> appended; Source match and peptides absent from the matrix excluded",
   "pep_max_exclusive": 0.01,
   "min_length": 9,

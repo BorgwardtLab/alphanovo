@@ -9,7 +9,7 @@ uv run --frozen --extra dev --with pymupdf==1.28.2 python results/trustability_p
 ```
 
 Install the Arimo fonts from
-`/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/fonts/` through the system font
+`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/inputs/fonts/` through the system font
 manager if Arimo is not already installed. DejaVu Sans is supplied by Matplotlib.
 
 The outputs are `results/trustability_panels/trustability_figure.pdf` and
@@ -19,51 +19,46 @@ panel from its tables without importing the manuscript or an archived figure.
 
 ## Data and access
 
-The input snapshots, raw-reader code and runtime are in
-`/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/`:
+The producers read the existing files under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
 
-- `tables/`: copies of the committed panel tables and receipts.
-- `mpnst_detections.csv`: the Figure 6 population, including reference-resolved predictions.
-- `dia_agreement_work/`: accepted precursors, search report, predicted grids and all 23 raw slices.
-- `alphadia_validate/`: the required `notebooks/src` modules from
-  MannLabs/alphadia-validate revision `a36f0fc15f777165229b241faa527d2e335b8f68`.
-- `peptdeep/pretrained_models/` and `dotnet/`: prediction weights and the Thermo reader runtime.
-- `article.pdf` and `figure.pdf`: the captured article and its Figure 3 artwork.
+- `JBMR/`: 18 screened search reports and their 18 entrapment receipts.
+- `HumanP1/mpnst_beam10_window_bags/`: the MPNST report, spectral library and extension manifest.
+- `HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10/`: the C7 DDA prediction HDF.
+- `HumanP1/DIA/raw/`: the 23 MPNST DIA raw files.
+- `fig6_mpnst/outputs/mpnst_detections.csv`: the Figure 6 population table.
 
-The upstream reports, spectral library, extension manifest, DDA predictions and DIA raw
-files are copied under `/fs/pool/pool-mann-borgwardt/Lebedev/dark/`. Every required file is
-listed in `inputs.sha256`, including the shared snapshots:
+These 64 scientific inputs are listed in `inputs.sha256`:
 
 ```bash
 sha256sum --check results/trustability_panels/inputs.sha256
 ```
 
-`setfacl -R -m g:b_borgwardt:rwx` was applied to these inputs. Their parent directories
-also grant `b_borgwardt:rwx`; effective access was checked with `getfacl`.
+`setfacl -R -m g:b_borgwardt:rwx` was applied to these existing files and the ACLs
+were checked. Their parent directories within `Lebedev` also grant `b_borgwardt:rwx`.
 
 ## Regenerate the tables
 
+From the repository root:
+
 ```bash
 D=results/trustability_panels
-S=/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure
 uv run --frozen python "$D/panel_bcde_calibration.py"
 uv run --frozen python "$D/panel_hj_rt_cv.py"
 uv run --frozen python "$D/panel_i_fragment_agreement.py" prep
-cp "$S"/dia_agreement_work/observed_part_*.parquet "$D/dia_agreement_work/"
-uv run --frozen python "$D/panel_i_fragment_agreement.py" merge
-uv run --frozen python "$D/panel_g_sequence_coverage.py"
 uv run --frozen python "$D/panel_f_mirror.py"
 ```
 
-`prep` regenerates the accepted precursor list and library predictions from the shared
-report and detection matrix. The copy above reuses the archived raw slices. To regenerate
-those slices and panel f's DIA traces from raw files, use the separate Python 3.11
-environment pinned in `raw_requirements.txt`. From the repository root, after `prep`:
+`prep` writes intermediate tables to the ignored `dia_agreement_work/` directory.
+Raw slicing uses Python 3.11 with the dependencies pinned in `raw_requirements.txt`
+and AlphaPeptDeep's standard pretrained models. It also needs the `notebooks/src`
+slicer from MannLabs/alphadia-validate at revision
+`a36f0fc15f777165229b241faa527d2e335b8f68`:
 
 ```bash
-export TMPDIR=/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/tmp
-export PYTHONPATH=/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/alphadia_validate
-export DOTNET_ROOT=/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dotnet
+git clone --no-checkout https://github.com/MannLabs/alphadia-validate.git data/alphadia-validate
+git -C data/alphadia-validate checkout a36f0fc15f777165229b241faa527d2e335b8f68
+export PYTHONPATH="$PWD/data/alphadia-validate/notebooks"
+export DOTNET_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
 export PYTHONNET_RUNTIME=coreclr
 export ALPHARAW_DOTNET_RUNTIME=coreclr
 sbatch --partition=p.hpcl8 --cpus-per-task=8 --mem=24G --time=00:45:00 --array=0-22%4 \
@@ -72,13 +67,20 @@ sbatch --partition=p.hpcl8 --cpus-per-task=8 --mem=24G --time=00:45:00 \
   --wrap='uv run --no-project --python 3.11 --with-requirements results/trustability_panels/raw_requirements.txt python results/trustability_panels/dia_evidence.py exemplar'
 ```
 
-Use a short temporary-directory path: Python multiprocessing uses Unix sockets with a
-limited path length. After the jobs finish, rerun `merge` and `panel_g_sequence_coverage.py`,
-then render the figure. Prediction runs in the main process to avoid a Thermo runtime
-hang during worker shutdown.
-The slicer uses 30 ppm, predicted fragment intensity >0.01 and
-b/y ions; the precursor is evaluated in its best-PEP run. Panel f retains the manuscript's
-AESPIKPSW 2+ exemplar in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`.
+Use a short writable temporary directory for Python multiprocessing's Unix sockets.
+The .NET runtime above is the existing shared installation. Prediction runs in the
+main process to avoid a Thermo runtime hang during worker shutdown.
+After the jobs finish:
+
+```bash
+uv run --frozen python "$D/panel_i_fragment_agreement.py" merge
+uv run --frozen python "$D/panel_g_sequence_coverage.py"
+uv run --frozen --extra dev --with pymupdf==1.28.2 python "$D/trustability_figure.py"
+```
+
+The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor
+is evaluated in its best-PEP run. Panel f retains the manuscript's AESPIKPSW 2+ exemplar
+in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`.
 
 ## Populations and summaries
 

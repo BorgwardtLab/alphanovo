@@ -1,8 +1,8 @@
 {
   "sequence": "AESPIKPSW",
   "charge": 2,
-  "report": "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/mini_report.parquet",
-  "raw": "/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/DIA/raw/20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7.raw",
+  "report": "results/trustability_panels/dia_agreement_work/mini_report.parquet",
+  "raw": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DIA/raw/20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7.raw",
   "raw_name": "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7",
   "fdr": 0.00022657739464193583,
   "rt_window_min": [
