@@ -6,10 +6,7 @@ from pathlib import Path
 import pandas as pd
 import typer
 from loguru import logger
-from mpnst_inputs import ACCEPTANCE_RULE
-
-PANEL_ROOT = Path(__file__).resolve().parent
-DEFAULT_WORK = PANEL_ROOT / "dia_agreement_work"
+from mpnst_inputs import ACCEPTANCE_RULE, DEFAULT_WORK, OUT_DIR
 
 app = typer.Typer(add_completion=False)
 
@@ -17,7 +14,7 @@ app = typer.Typer(add_completion=False)
 @app.command()
 def main(
     work: Path = typer.Option(DEFAULT_WORK, help="Work directory of panel_i_fragment_agreement.py."),
-    out_dir: Path = typer.Option(PANEL_ROOT, help="Destination for the coverage table."),
+    out_dir: Path = typer.Option(OUT_DIR, help="Destination for the coverage table."),
 ) -> None:
     """Write per-precursor sequence coverage, canonical and appended."""
     out_dir.mkdir(parents=True, exist_ok=True)

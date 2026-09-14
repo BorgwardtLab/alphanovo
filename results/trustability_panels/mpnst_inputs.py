@@ -12,7 +12,8 @@ DEFAULT_REPORT = TRACK_DIR / "search_mpnst_dia_files_diann/report.parquet"
 DEFAULT_SPECLIB = TRACK_DIR / "speclib.parquet"
 DEFAULT_MANIFEST = TRACK_DIR / "extended.extend_manifest.json"
 DEFAULT_DETECTIONS = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/mpnst_detections.csv")
-OUT_DIR = Path(__file__).resolve().parent
+OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
+DEFAULT_WORK = Path("data/trustability_panels/dia_agreement_work")
 
 WELL_LINES = {
     "C7": "90-8TL",

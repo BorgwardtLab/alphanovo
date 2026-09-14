@@ -1,4 +1,4 @@
-"""Render manuscript Figure 3 from the panel tables beside this script."""
+"""Render manuscript Figure 3 from shared entrapment and MPNST panel tables."""
 
 import json
 from io import BytesIO
@@ -21,7 +21,8 @@ from scipy.stats import gaussian_kde
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
 
-PANEL_DIR = Path(__file__).resolve().parent
+MPNST_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
+ENTRAPMENT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment")
 DPI = 600
 PAGE_W_MM, PAGE_H_MM = 183.0, 170.0
 TILE_W_MM, TILE_H_MM = 109.0, 20.0
@@ -96,7 +97,7 @@ def panel_bcde_calibration(
     _square_percent_axes(ax)
 
 
-def panel_h_rt(ax: plt.Axes) -> None:
+def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
     """Observed retention time against the library prediction in the MPNST HLA-I runs.
 
     The x axis is the AlphaPeptDeep value the search library carries, not the report's
@@ -107,7 +108,7 @@ def panel_h_rt(ax: plt.Axes) -> None:
     what ``panel_hj_rt_cv.py`` writes. The canonical side is a count density because at this
     size its points would bury the novel ones.
     """
-    peptides = pd.read_csv(PANEL_DIR / "panel_h_rt.csv.gz").dropna(subset=["library_rt"])
+    peptides = pd.read_csv(data_dir / "panel_h_rt.csv.gz").dropna(subset=["library_rt"])
     canonical = peptides[peptides.side == "canonical"]
     novel = peptides[peptides.side == "appended"]
 
@@ -202,7 +203,7 @@ def _sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> N
             )
 
 
-def panel_f_mirror(ax: plt.Axes) -> None:
+def panel_f_mirror(ax: plt.Axes, data_dir: Path) -> None:
     """Measured against library-predicted MS2 for the exemplar non-canonical-ORF peptide.
 
     The measured peaks come from the DDA spectrum AlphaNovo sequenced the peptide from; the
@@ -211,8 +212,8 @@ def panel_f_mirror(ax: plt.Axes) -> None:
     figure 1f (Nature Biotechnology 44, 1168-1177): peaks coloured by ion series, mirrored
     about a dashed baseline, every measured peak labelled.
     """
-    table = pd.read_csv(PANEL_DIR / "panel_f_mirror.csv")
-    receipt = json.loads((PANEL_DIR / "panel_f_mirror_receipt.json").read_text())
+    table = pd.read_csv(data_dir / "panel_f_mirror.csv")
+    receipt = json.loads((data_dir / "panel_f_mirror_receipt.json").read_text())
     measured = table[table.source == "measured"]
     predicted = table[table.source == "predicted"]
 
@@ -273,9 +274,9 @@ def _parse_fragment_label(label: str) -> tuple[str, int, int]:
     return series, int(number), int(charge)
 
 
-def panel_f_ppm(ax: plt.Axes, fragments_csv: str, xlim: tuple[float, float]) -> None:
+def panel_f_ppm(ax: plt.Axes, data_dir: Path, xlim: tuple[float, float]) -> None:
     """Per-fragment mass error at the XIC apex, alphaDIA figure 3g bottom strip."""
-    fragments = pd.read_csv(PANEL_DIR / fragments_csv)
+    fragments = pd.read_csv(data_dir / "panel_f_dia_fragments.csv")
     for label, mz, ppm in zip(fragments.fragment, fragments.library_mz, fragments.apex_ppm, strict=True):
         series, _, _ = _parse_fragment_label(label)
         ax.plot([mz], [ppm], "o", color=SERIES_COLORS[series], markersize=2.0)
@@ -290,14 +291,14 @@ def panel_f_ppm(ax: plt.Axes, fragments_csv: str, xlim: tuple[float, float]) -> 
     _despine(ax)
 
 
-def panel_f_xic(ax: plt.Axes, xic_csv: str, *, legend: bool = False) -> None:
+def panel_f_xic(ax: plt.Axes, data_dir: Path, *, legend: bool = False) -> None:
     """Fragment elution profiles from the DIA raw, alphaDIA figure 3f: one colour per fragment, ramped in m/z order.
 
     The legend hangs off the right edge of the axes and lists the fragments in the same m/z
     order as the ramp, one entry per trace.
     """
-    xic = pd.read_csv(PANEL_DIR / xic_csv)
-    fragments = pd.read_csv(PANEL_DIR / xic_csv.replace("_dia_xic.csv", "_dia_fragments.csv"))
+    xic = pd.read_csv(data_dir / "panel_f_dia_xic.csv")
+    fragments = pd.read_csv(data_dir / "panel_f_dia_fragments.csv")
     mz = dict(zip(fragments.fragment, fragments.library_mz, strict=True))
     ordered = sorted(xic.columns[1:], key=mz.__getitem__)
     handles = []
@@ -329,7 +330,7 @@ def panel_f_xic(ax: plt.Axes, xic_csv: str, *, legend: bool = False) -> None:
         )
 
 
-def panel_i_fragment_agreement(ax: plt.Axes) -> None:
+def panel_i_fragment_agreement(ax: plt.Axes, data_dir: Path) -> None:
     """Measured-versus-library fragment intensity agreement per accepted precursor.
 
     The measured side is the XIC-integrated fragment intensity sliced from the DIA raw of
@@ -337,7 +338,7 @@ def panel_i_fragment_agreement(ax: plt.Axes) -> None:
     the same population as the retention-time panel. The curve is a Gaussian KDE reflected
     about r = 1, where the mass concentrates, so the boundary does not smear the peak outward.
     """
-    table = pd.read_csv(PANEL_DIR / "panel_i_fragment_agreement.csv.gz")
+    table = pd.read_csv(data_dir / "panel_i_fragment_agreement.csv.gz")
     grid = np.linspace(0, 1, 200)
     for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "additional")):
         values = table.loc[table.side == side, "pearson"].dropna().to_numpy()
@@ -357,13 +358,13 @@ def panel_i_fragment_agreement(ax: plt.Axes) -> None:
     ax.tick_params(labelsize=SMALL)
 
 
-def panel_j_cv(ax: plt.Axes) -> None:
+def panel_j_cv(ax: plt.Axes, data_dir: Path) -> None:
     """Quantification CV across repeat injections of each MPNST well.
 
     Styled after alphaDIA figure 2j: violin with an inner quartile box, percent ticks, the
     median and n stated above each violin.
     """
-    table = pd.read_csv(PANEL_DIR / "panel_j_cv.csv.gz")
+    table = pd.read_csv(data_dir / "panel_j_cv.csv.gz")
     groups = [table.loc[table.side == side, "cv_pct"].dropna().to_numpy() for side in ("canonical", "appended")]
     parts = ax.violinplot(groups, showmedians=False, showextrema=False, widths=0.7)
     for body, color in zip(parts["bodies"], (MUTED, BLUE), strict=True):
@@ -396,7 +397,7 @@ def panel_j_cv(ax: plt.Axes) -> None:
     ax.tick_params(labelsize=SMALL)
 
 
-def panel_g_sequence_coverage(ax: plt.Axes) -> None:
+def panel_g_sequence_coverage(ax: plt.Axes, data_dir: Path) -> None:
     """Sequence coverage of every accepted precursor, from the DIA raw slices.
 
     The metric is alphabase's ``sequence_coverage``: the share of the nAA - 1 cleavage
@@ -404,7 +405,7 @@ def panel_g_sequence_coverage(ax: plt.Axes) -> None:
     so the distribution is drawn as a histogram in 10% bins, each side normalised to its own
     precursor count.
     """
-    table = pd.read_csv(PANEL_DIR / "panel_g_sequence_coverage.csv.gz")
+    table = pd.read_csv(data_dir / "panel_g_sequence_coverage.csv.gz")
     edges = np.linspace(0, 1, 11)
     for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "additional")):
         values = table.loc[table.side == side, "coverage"].to_numpy()
@@ -563,11 +564,15 @@ def _pdf(fig: plt.Figure) -> pymupdf.Document:
     return pymupdf.open(stream=buffer.getvalue(), filetype="pdf")
 
 
-def main(out_dir: Path = typer.Option(PANEL_DIR)) -> None:  # noqa: PLR0915
+def main(  # noqa: PLR0915
+    calibration: Path = typer.Option(ENTRAPMENT_DIR / "analysis/panel_bcde_calibration.csv"),
+    mpnst_dir: Path = typer.Option(MPNST_DIR),
+    out_dir: Path = typer.Option(ENTRAPMENT_DIR / "figures"),
+) -> None:
     """Write trustability_figure.pdf and its PNG preview."""
     plt.rcdefaults()
     out_dir.mkdir(parents=True, exist_ok=True)
-    sweep = pd.read_csv(PANEL_DIR / "panel_bcde_calibration.csv")
+    sweep = pd.read_csv(calibration)
     fig = plt.figure(figsize=(PAGE_W_MM / 25.4, PAGE_H_MM / 25.4))
     grid = fig.add_gridspec(
         7,
@@ -663,7 +668,7 @@ def main(out_dir: Path = typer.Option(PANEL_DIR)) -> None:  # noqa: PLR0915
     ):
         x0, top, x1, bottom = extent
         ax = column.add_axes([(x0 - 336.0) / width, 1 - bottom / height, (x1 - x0) / width, (bottom - top) / height])
-        draw(ax)
+        draw(ax, mpnst_dir)
         ax.set_title(title, fontsize=SMALL, color=INK)
         column.text(
             (351.9 - 336.0) / width,
@@ -691,11 +696,11 @@ def main(out_dir: Path = typer.Option(PANEL_DIR)) -> None:  # noqa: PLR0915
         wspace=0.34,
     )
     mirror = evidence.add_subplot(grid[0, 0])
-    panel_f_mirror(mirror)
+    panel_f_mirror(mirror, mpnst_dir)
     mirror.set_xlabel("")
     mirror.tick_params(labelbottom=False)
-    panel_f_ppm(evidence.add_subplot(grid[1, 0]), "panel_f_dia_fragments.csv", mirror.get_xlim())
-    panel_f_xic(evidence.add_subplot(grid[:, 1]), "panel_f_dia_xic.csv", legend=True)
+    panel_f_ppm(evidence.add_subplot(grid[1, 0]), mpnst_dir, mirror.get_xlim())
+    panel_f_xic(evidence.add_subplot(grid[:, 1]), mpnst_dir, legend=True)
     page.draw_rect(pymupdf.Rect(30.0, 346.5, 336.0, page.rect.y1), color=None, fill=(1, 1, 1))
     page.show_pdf_page(pymupdf.Rect(50.0, 346.5, 319.0, 481.9), _pdf(evidence), 0)
     doc.save(out_dir / "trustability_figure.pdf", garbage=3, deflate=True)

@@ -195,7 +195,7 @@ def test_final_reports_use_the_generation_and_shared_depth(tmp_path, monkeypatch
     workflow._run_fdp_reports(tmp_path, "fresh")
 
     assert stack.call_args.kwargs == {
-        "jbmr_root": tmp_path,
+        "output_root": tmp_path,
         "out_csv": tmp_path / "fresh_fdp_stack.csv",
         "panel_glob": "fresh_*",
         "min_length": 9,
@@ -237,6 +237,9 @@ def test_final_report_depends_on_every_analysis_job(tmp_path, monkeypatch) -> No
 
 
 def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
+    sources = tmp_path / "sources"
+    sources.mkdir()
+    outputs = tmp_path / "outputs"
     contaminant_fasta = tmp_path / "contaminants.fasta"
     contaminant_fasta.write_text(">sp|P15636|API_ACHLY\nPEPTIDEK\n")
     proteome_dir = tmp_path / "proteomes"
@@ -258,7 +261,8 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
     monkeypatch.setattr(workflow, "validate_static_inputs", Mock())
 
     workflow.run(
-        jbmr_root=tmp_path,
+        output_root=outputs,
+        jbmr_root=sources,
         proteome_dir=proteome_dir,
         contaminant_fastas=[contaminant_fasta],
         dataset="jbmr",
@@ -266,8 +270,10 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
         panel_prefix="fresh",
     )
 
-    assert executor.submit.call_args.args[0] is workflow._run_generation
-    assert not any(path.is_dir() for _, _, path in workflow.output_specs(tmp_path, "fresh"))
-    launch = json.loads((tmp_path / "fresh_launch.json").read_text())
+    assert executor.submit.call_args.args[:3] == (workflow._run_generation, outputs, sources)
+    assert list(sources.iterdir()) == []
+    assert all(call.args[2] == sources for call in workflow.validate_foreign_panel_inputs.call_args_list)
+    assert not any(path.is_dir() for _, _, path in workflow.output_specs(outputs, "fresh"))
+    launch = json.loads((outputs / "fresh_launch.json").read_text())
     assert launch["coordinator_job_id"] == "501"
     assert launch["mass_equiv_max_substitutions"] == MASS_EQUIV_MAX_SUBSTITUTIONS

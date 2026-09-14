@@ -11,13 +11,13 @@ from mpnst_inputs import (
     DEFAULT_DETECTIONS,
     DEFAULT_REPORT,
     DEFAULT_SPECLIB,
+    DEFAULT_WORK,
+    OUT_DIR,
     load_report,
     normalize_il,
     predicted_grids,
 )
 
-PANEL_ROOT = Path(__file__).resolve().parent
-DEFAULT_WORK = PANEL_ROOT / "dia_agreement_work"
 MIN_SHARED_FRAGMENTS = 4
 app = typer.Typer(add_completion=False)
 
@@ -54,7 +54,7 @@ def prep(
 @app.command()
 def merge(
     work: Path = typer.Option(DEFAULT_WORK),
-    out_dir: Path = typer.Option(PANEL_ROOT),
+    out_dir: Path = typer.Option(OUT_DIR),
 ) -> None:
     """Combine the parts, correlate b/y no-loss against the library, write the panel CSV."""
     out_dir.mkdir(parents=True, exist_ok=True)

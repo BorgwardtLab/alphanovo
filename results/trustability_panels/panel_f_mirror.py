@@ -10,9 +10,8 @@ import pyarrow.dataset as ds
 import typer
 from alphabase.io.hdf import HDF_File
 from loguru import logger
-from mpnst_inputs import DEFAULT_MANIFEST, DEFAULT_SPECLIB, WELL_LINES
+from mpnst_inputs import DEFAULT_MANIFEST, DEFAULT_SPECLIB, DEFAULT_WORK, OUT_DIR, WELL_LINES
 
-OUT_DIR = Path(__file__).resolve().parent
 PREDICTION_DIR = Path(
     "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10"
 )
@@ -97,7 +96,7 @@ def main(  # noqa: PLR0913
     speclib: Path = typer.Option(DEFAULT_SPECLIB),
     manifest: Path = typer.Option(DEFAULT_MANIFEST),
     prediction_dir: Path = typer.Option(PREDICTION_DIR),
-    work: Path = typer.Option(OUT_DIR / "dia_agreement_work"),
+    work: Path = typer.Option(DEFAULT_WORK),
     out_dir: Path = typer.Option(OUT_DIR),
 ) -> None:
     """Write panel_f_mirror.csv and panel_f_mirror_receipt.json for the exemplar."""

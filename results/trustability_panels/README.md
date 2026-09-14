@@ -2,7 +2,7 @@
 
 `trustability_figure.py` renders the figure in
 `manuscripts/nature_biotech/build/sn-article.pdf` (page 7, captured 2026-09-14).
-The panel tables are committed beside the renderer. From the repository root:
+The panel tables and figure are stored on the shared filesystem. From the repository root:
 
 ```bash
 uv run --frozen --extra dev --with pymupdf==1.28.2 python results/trustability_panels/trustability_figure.py
@@ -12,14 +12,19 @@ Install the Arimo fonts from
 `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/inputs/fonts/` through the system font
 manager if Arimo is not already installed. DejaVu Sans is supplied by Matplotlib.
 
-The outputs are `results/trustability_panels/trustability_figure.pdf` and
-`results/trustability_panels/trustability_figure.png`; `--out-dir` changes their directory.
+The renderer reads `panel_bcde_calibration.csv` from
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/` and the MPNST panel tables
+and mirror receipt from `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/`.
+`--calibration` selects a different calibration CSV; `--mpnst-dir` selects the MPNST tables.
+It writes `trustability_figure.pdf` and `trustability_figure.png` to
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/figures/`; `--out-dir` changes that directory.
+Generated CSVs, receipts and figures are excluded from Git.
 The renderer preserves the article's layout, fonts and PDF placement. It draws every
 panel from its tables without importing the manuscript or an archived figure.
 
 ## Data and access
 
-The producers read the existing files under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
+The producers retain the existing source locations under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
 
 - `JBMR/`: 18 screened search reports and their 18 entrapment receipts.
 - `HumanP1/mpnst_beam10_window_bags/`: the MPNST report, spectral library and extension manifest.
@@ -48,7 +53,8 @@ uv run --frozen python "$D/panel_i_fragment_agreement.py" prep
 uv run --frozen python "$D/panel_f_mirror.py"
 ```
 
-`prep` writes intermediate tables to the ignored `dia_agreement_work/` directory.
+`prep` writes intermediate tables to the ignored `data/trustability_panels/dia_agreement_work/` directory.
+The panel producers write to the shared directories above; each accepts `--out-dir`.
 Raw slicing uses Python 3.11 with the dependencies pinned in `raw_requirements.txt`
 and AlphaPeptDeep's standard pretrained models. It also needs the `notebooks/src`
 slicer from MannLabs/alphadia-validate at revision
@@ -91,8 +97,10 @@ Foreign entrapment ratios are measured after filtering (0.954–1.067); shuffled
 one. The paired estimator ranks by PEP. Panels d/e additionally require PEP ≤0.01 at
 every q-value threshold. At q≤0.01 the combined estimates are 1.28%/0.89% before and
 0.48%/0.12% after that filter, with 88.03% pooled retention. Regenerating these curves
-reads the archived reports; launching `experiments.jbmr_entrapment.workflow` creates a
-new experiment and does not reproduce those searches.
+reads the archived reports in their existing location. The independent
+`experiments.jbmr_entrapment.workflow` writes new experiments under
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`; those searches are separate from
+the archived manuscript calibration.
 
 Panels f–j use the Figure 6 MPNST search
 `dark/HumanP1/mpnst_beam10_window_bags/`, replacing the older HumanP1 search.
@@ -124,4 +132,5 @@ The regenerated PDF matched the captured Figure 3 with zero differing pixels at 
 and 600 dpi, both before and after the article's pdfLaTeX inclusion step. The regenerated
 calibration, RT, CV, coverage, fragment-correlation, mirror and DIA exemplar tables matched
 exactly. All 23 raw DIA slices also matched the archived values exactly (429,105 fragment
-measurements). The focused entrapment, mass-equivalence and DIA-report tests passed (19 tests).
+measurements). The entrapment workflow, mass-equivalence and DIA-report checks passed (41 tests),
+including separate source and output roots.

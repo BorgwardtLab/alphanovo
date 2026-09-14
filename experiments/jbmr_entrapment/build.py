@@ -26,6 +26,7 @@ SCORE_BINS = 40
 MAX_SHUFFLE_FILTER_ATTEMPTS = 20
 UNIVERSE_MATCH_DIRECTION = "target_prediction_to_candidate"
 DEFAULT_JBMR_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
+DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR")
 DEFAULT_PROTEOME_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr")
 CONTAMINANT_DIR = Path(__file__).resolve().parent / "contaminants"
 DEFAULT_CONTAMINANT_FASTAS = (CONTAMINANT_DIR / "crap_ccp.fasta", CONTAMINANT_DIR / "haogroup_universal.fasta")

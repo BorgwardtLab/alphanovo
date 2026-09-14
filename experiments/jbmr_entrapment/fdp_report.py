@@ -26,7 +26,7 @@ from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_ma
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.jbmr_entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
-    DEFAULT_JBMR_ROOT,
+    DEFAULT_OUTPUT_ROOT,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     load_contaminant_records,
 )
@@ -39,9 +39,9 @@ REPORT_COLUMNS = [
 app = typer.Typer(add_completion=False)
 
 
-def _panels(jbmr_root: Path, panel_glob: str) -> list[tuple[dict, Path]]:
+def _panels(output_root: Path, panel_glob: str) -> list[tuple[dict, Path]]:
     found = []
-    for receipt_path in sorted(jbmr_root.glob(f"*/{panel_glob}/entrapment_sets.json")):
+    for receipt_path in sorted(output_root.glob(f"*/{panel_glob}/entrapment_sets.json")):
         receipt = json.loads(receipt_path.read_text())
         reports = sorted(receipt_path.parent.glob("search_*_diann/report.parquet"))
         if not reports:
@@ -49,7 +49,7 @@ def _panels(jbmr_root: Path, panel_glob: str) -> list[tuple[dict, Path]]:
             continue
         found.append((receipt, reports[0]))
     if not found:
-        raise ValueError(f"No searched panels under {jbmr_root} matching {panel_glob}")
+        raise ValueError(f"No searched panels under {output_root} matching {panel_glob}")
     return found
 
 
@@ -104,7 +104,7 @@ def _hits(report_path: Path, min_length: int) -> pd.DataFrame:
 
 @app.command("stack")
 def stack(  # noqa: PLR0913
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
+    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
     out_csv: Path = typer.Option(Path("fdp_stack.csv"), help="Destination for the per-panel rows."),
     panel_glob: str = typer.Option("entrapment_*", help="Panel directory pattern under each target."),
     min_length: int = typer.Option(9),
@@ -120,7 +120,7 @@ def stack(  # noqa: PLR0913
     contaminants = load_contaminant_records(DEFAULT_CONTAMINANT_FASTAS)
     rows = []
 
-    for receipt, report_path in _panels(jbmr_root, panel_glob):
+    for receipt, report_path in _panels(output_root, panel_glob):
         target_name = receipt["target"]
         target_panel, entrap_panel = _panel_sides(receipt, min_length)
         contaminated_target = find_mass_equivalent_matches(

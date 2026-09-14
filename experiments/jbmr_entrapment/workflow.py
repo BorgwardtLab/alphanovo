@@ -25,6 +25,7 @@ from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.jbmr_entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_JBMR_ROOT,
+    DEFAULT_OUTPUT_ROOT,
     DEFAULT_PROTEOME_DIR,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     _filter_options,
@@ -55,12 +56,12 @@ PANEL_BUILD_MEM_GB = 64
 app = typer.Typer(add_completion=False)
 
 
-def _result_path(jbmr_root: Path, panel_prefix: str) -> Path:
-    return jbmr_root / f"{panel_prefix}_fdp_stack.csv"
+def _result_path(output_root: Path, panel_prefix: str) -> Path:
+    return output_root / f"{panel_prefix}_fdp_stack.csv"
 
 
 def output_specs(
-    jbmr_root: Path,
+    output_root: Path,
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
     *,
     include_shuffled: bool = DEFAULT_INCLUDE_SHUFFLED,
@@ -69,7 +70,7 @@ def output_specs(
 
     Parameters
     ----------
-    jbmr_root : pathlib.Path
+    output_root : pathlib.Path
         Root of the JBMR experiment outputs.
     panel_prefix : str
         Directory prefix of the panel under each target, so a rebuilt panel generation is
@@ -84,32 +85,35 @@ def output_specs(
     """
     specs: list[tuple[str, str, Path]] = []
     for target, entrap in PAIRS:
-        specs.append((target, entrap, jbmr_root / target / f"{panel_prefix}_{entrap}"))
+        specs.append((target, entrap, output_root / target / f"{panel_prefix}_{entrap}"))
         if include_shuffled:
-            specs.append((target, "shuffled", jbmr_root / target / f"{panel_prefix}_shuffled"))
+            specs.append((target, "shuffled", output_root / target / f"{panel_prefix}_shuffled"))
     return specs
 
 
-def build_all_panels(
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+def build_all_panels(  # noqa: PLR0913
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
     contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
     *,
+    jbmr_root: Path = DEFAULT_JBMR_ROOT,
     include_shuffled: bool = DEFAULT_INCLUDE_SHUFFLED,
 ) -> list[Path]:
     """Build every panel of a fresh generation.
 
     Parameters
     ----------
-    jbmr_root : pathlib.Path
-        Root containing species predictions and experiment outputs.
+    output_root : pathlib.Path
+        Destination for the entrapment panel directories.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
     contaminant_fastas : Sequence[pathlib.Path]
         Contaminant FASTAs screened against during panel filtering.
     panel_prefix : str
         Directory prefix identifying this panel generation.
+    jbmr_root : pathlib.Path
+        Existing root containing each species' prediction CSV.
     include_shuffled : bool
         Also build each target's shuffled-entrapment control.
 
@@ -118,7 +122,7 @@ def build_all_panels(
     list[pathlib.Path]
         Newly built panel directories in submission order.
     """
-    specs = output_specs(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
+    specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
     existing = [output_dir for _, _, output_dir in specs if output_dir.exists()]
     if existing:
         raise FileExistsError(f"Panel generation already exists: {', '.join(map(str, existing))}")
@@ -262,7 +266,7 @@ def validate_output(target: str, entrap: str, output_dir: Path) -> dict[str, obj
 
 
 def validate_all(
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
     *,
     include_shuffled: bool = DEFAULT_INCLUDE_SHUFFLED,
@@ -271,7 +275,7 @@ def validate_all(
 
     Parameters
     ----------
-    jbmr_root : pathlib.Path
+    output_root : pathlib.Path
         Root of the JBMR experiment outputs.
     panel_prefix : str
         Directory prefix identifying the panel generation.
@@ -285,7 +289,7 @@ def validate_all(
     """
     receipts = [
         validate_output(target, entrap, path)
-        for target, entrap, path in output_specs(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
+        for target, entrap, path in output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
     ]
     logger.info("Validated {} entrapment outputs.", len(receipts))
     return receipts
@@ -315,7 +319,7 @@ def _compose_workflow_config(
 
 
 def compose_workflow_configs(
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    output_root: Path = DEFAULT_OUTPUT_ROOT,
     dataset: str = DEFAULT_DATASET,
     cpu_partition: str = "p.hpcl93",
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
@@ -326,7 +330,7 @@ def compose_workflow_configs(
 
     Parameters
     ----------
-    jbmr_root : pathlib.Path
+    output_root : pathlib.Path
         Root of the JBMR experiment outputs.
     dataset : str
         JBMR panel dataset profile. Species metadata is composed separately.
@@ -343,7 +347,7 @@ def compose_workflow_configs(
         Output directories and resolved Hydra configurations.
     """
     configs: list[tuple[Path, DictConfig]] = []
-    specs = output_specs(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
+    specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
     for target, _, output_dir in specs:
         config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
         validate_selected_steps(config, select_steps(config))
@@ -354,7 +358,7 @@ def compose_workflow_configs(
 
 @app.command("validate")
 def validate_command(
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
+    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
     dataset: str = typer.Option(DEFAULT_DATASET),
     cpu_partition: str = typer.Option("p.hpcl93"),
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
@@ -363,9 +367,9 @@ def validate_command(
     ),
 ) -> None:
     """Validate receipts, FASTAs, and all DIA-NN preflight inputs."""
-    validate_all(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
+    validate_all(output_root, panel_prefix, include_shuffled=include_shuffled)
     compose_workflow_configs(
-        jbmr_root,
+        output_root,
         dataset,
         cpu_partition,
         panel_prefix,
@@ -373,11 +377,11 @@ def validate_command(
     )
 
 
-def _run_fdp_reports(jbmr_root: Path, panel_prefix: str) -> None:
-    stack_path = _result_path(jbmr_root, panel_prefix)
+def _run_fdp_reports(output_root: Path, panel_prefix: str) -> None:
+    stack_path = _result_path(output_root, panel_prefix)
     panel_glob = f"{panel_prefix}_*"
     stack(
-        jbmr_root=jbmr_root,
+        output_root=output_root,
         out_csv=stack_path,
         panel_glob=panel_glob,
         min_length=9,
@@ -391,17 +395,17 @@ def _run_fdp_reports(jbmr_root: Path, panel_prefix: str) -> None:
 def _submit_fdp_reports(
     config: DictConfig,
     dependencies: tuple[str, ...],
-    jbmr_root: Path,
+    output_root: Path,
     panel_prefix: str,
 ) -> str:
     launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis.launcher, resolve=True))
     launcher.name = "jbmr-fdp-report"
-    launcher.submitit_folder = str(jbmr_root / f"{panel_prefix}_fdp_logs" / "%j")
+    launcher.submitit_folder = str(output_root / f"{panel_prefix}_fdp_logs" / "%j")
     launcher.timeout_min = 360
     launcher.cpus_per_task = 4
     launcher.mem_gb = 32
     executor = submitit_executor(launcher, dependencies)
-    job = executor.submit(_run_fdp_reports, jbmr_root, panel_prefix)
+    job = executor.submit(_run_fdp_reports, output_root, panel_prefix)
     job_id = str(job.job_id).split("_", maxsplit=1)[0]
     logger.info("Submitted final FDP reports as SLURM job {}.", job_id)
     return job_id
@@ -409,7 +413,7 @@ def _submit_fdp_reports(
 
 def _submit_workflows_and_reports(
     configs: list[tuple[Path, DictConfig]],
-    jbmr_root: Path,
+    output_root: Path,
     panel_prefix: str,
 ) -> Path:
     existing = [output_dir for output_dir, _ in configs if (output_dir / "dia_search_submission.json").exists()]
@@ -425,16 +429,16 @@ def _submit_workflows_and_reports(
     report_job_id = _submit_fdp_reports(
         configs[0][1],
         tuple(analysis_job_ids),
-        jbmr_root,
+        output_root,
         panel_prefix,
     )
-    receipt_path = jbmr_root / f"{panel_prefix}_submissions.json"
+    receipt_path = output_root / f"{panel_prefix}_submissions.json"
     payload = {
         "panel_prefix": panel_prefix,
         "mass_equiv_max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
         "workflows": submissions,
         "fdp_report_job_id": report_job_id,
-        "result": str(_result_path(jbmr_root, panel_prefix)),
+        "result": str(_result_path(output_root, panel_prefix)),
     }
     receipt_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     logger.info("Wrote experiment submission receipt to {}.", receipt_path)
@@ -442,6 +446,7 @@ def _submit_workflows_and_reports(
 
 
 def _run_generation(  # noqa: PLR0913
+    output_root: Path,
     jbmr_root: Path,
     proteome_dir: Path,
     contaminant_fastas: Sequence[Path],
@@ -451,21 +456,29 @@ def _run_generation(  # noqa: PLR0913
     *,
     include_shuffled: bool,
 ) -> None:
-    build_all_panels(jbmr_root, proteome_dir, contaminant_fastas, panel_prefix, include_shuffled=include_shuffled)
-    validate_all(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
+    build_all_panels(
+        output_root,
+        proteome_dir,
+        contaminant_fastas,
+        panel_prefix,
+        jbmr_root=jbmr_root,
+        include_shuffled=include_shuffled,
+    )
+    validate_all(output_root, panel_prefix, include_shuffled=include_shuffled)
     configs = compose_workflow_configs(
-        jbmr_root,
+        output_root,
         dataset,
         cpu_partition,
         panel_prefix,
         include_shuffled=include_shuffled,
     )
-    _submit_workflows_and_reports(configs, jbmr_root, panel_prefix)
+    _submit_workflows_and_reports(configs, output_root, panel_prefix)
 
 
 @app.command()
 def run(  # noqa: PLR0913
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
+    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT, help="Destination for entrapment outputs."),
+    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT, help="Existing JBMR prediction inputs."),
     proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
     contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
     dataset: str = typer.Option(DEFAULT_DATASET),
@@ -476,13 +489,13 @@ def run(  # noqa: PLR0913
     ),
 ) -> None:
     """Build all panels, submit every search, and schedule the final FDP tables."""
-    specs = output_specs(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
+    specs = output_specs(output_root, panel_prefix, include_shuffled=include_shuffled)
     existing_panels = [output_dir for _, _, output_dir in specs if output_dir.exists()]
-    receipt_path = jbmr_root / f"{panel_prefix}_submissions.json"
-    launch_path = jbmr_root / f"{panel_prefix}_launch.json"
+    receipt_path = output_root / f"{panel_prefix}_submissions.json"
+    launch_path = output_root / f"{panel_prefix}_launch.json"
     existing = [
         path
-        for path in (*existing_panels, _result_path(jbmr_root, panel_prefix), receipt_path, launch_path)
+        for path in (*existing_panels, _result_path(output_root, panel_prefix), receipt_path, launch_path)
         if path.exists()
     ]
     if existing:
@@ -501,16 +514,18 @@ def run(  # noqa: PLR0913
         validate_static_inputs(config, select_steps(config))
         configs.append(config)
 
+    output_root.mkdir(parents=True, exist_ok=True)
     config = configs[0]
     launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis.launcher, resolve=True))
     launcher.name = "jbmr-build-submit"
-    launcher.submitit_folder = str(jbmr_root / f"{panel_prefix}_coordinator_logs" / "%j")
+    launcher.submitit_folder = str(output_root / f"{panel_prefix}_coordinator_logs" / "%j")
     launcher.timeout_min = 1440
     launcher.cpus_per_task = PANEL_BUILD_CPUS
     launcher.mem_gb = PANEL_BUILD_MEM_GB
     executor = submitit_executor(launcher)
     job = executor.submit(
         _run_generation,
+        output_root,
         jbmr_root,
         proteome_dir,
         tuple(contaminant_fastas),
@@ -526,7 +541,7 @@ def run(  # noqa: PLR0913
         "panel_prefix": panel_prefix,
         "mass_equiv_max_substitutions": MASS_EQUIV_MAX_SUBSTITUTIONS,
         "submission_receipt": str(receipt_path),
-        "result": str(_result_path(jbmr_root, panel_prefix)),
+        "result": str(_result_path(output_root, panel_prefix)),
     }
     launch_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     logger.info("Submitted fire-and-forget coordinator as SLURM job {}; receipt: {}.", job_id, launch_path)
@@ -549,7 +564,7 @@ def _archive_submission_manifest(output_dir: Path) -> None:
 
 @app.command("resubmit-incomplete")
 def resubmit_incomplete(
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
+    output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
     dataset: str = typer.Option(DEFAULT_DATASET),
     cpu_partition: str = typer.Option("p.hpcl93"),
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
@@ -558,9 +573,9 @@ def resubmit_incomplete(
     ),
 ) -> None:
     """Resubmit incomplete workflows from their earliest safe restart stage."""
-    validate_all(jbmr_root, panel_prefix, include_shuffled=include_shuffled)
+    validate_all(output_root, panel_prefix, include_shuffled=include_shuffled)
     configs = compose_workflow_configs(
-        jbmr_root,
+        output_root,
         dataset,
         cpu_partition,
         panel_prefix,
@@ -595,14 +610,14 @@ def resubmit_incomplete(
     report_job_id = _submit_fdp_reports(
         configs[0][1],
         tuple(analysis_job_ids),
-        jbmr_root,
+        output_root,
         panel_prefix,
     )
-    receipt_path = jbmr_root / f"{panel_prefix}_resubmissions.json"
+    receipt_path = output_root / f"{panel_prefix}_resubmissions.json"
     payload = {
         "workflows": submissions,
         "fdp_report_job_id": report_job_id,
-        "result": str(_result_path(jbmr_root, panel_prefix)),
+        "result": str(_result_path(output_root, panel_prefix)),
     }
     receipt_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
     logger.info("Resubmitted {} incomplete workflows; receipt: {}.", len(submissions), receipt_path)

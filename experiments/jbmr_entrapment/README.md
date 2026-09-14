@@ -25,8 +25,14 @@ otherwise absorb its spectra and be counted as false discovery.
 | --- | --- |
 | Reference proteomes | `./fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. Accessions and the record counts at capture are in `contaminants/proteomes.tsv`; UniProt releases change the counts. |
 | Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, committed here and screened against at panel build. `haogroup_universal` explains most contaminant matches — including the Achromobacter Lys-C whose autolysis products dominate unscreened panels; cRAP alone is close to a subset of it. |
-| Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. |
+| Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. The existing default is `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`; these source files stay in place. |
 | Spectra | Per-species DIA raw paths selected from the single `config/dia_search/dataset/jbmr.yaml` profile. Existing prediction CSVs make the HDF inputs unnecessary for this rerun. |
+
+The entrapment workflow has its own output root:
+`/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`. `--jbmr-root` selects prediction
+inputs; `--output-root` selects where new panel FASTAs, spectral libraries, searches,
+logs and FDP reports are written. Reference proteomes and raw spectra retain their
+existing locations. The workflow uses the general FASTA-extension and DIA-search code.
 
 ## Running it
 
@@ -37,7 +43,7 @@ uv run python -m experiments.jbmr_entrapment.workflow run
 ```
 
 The command immediately submits a CPU coordinator and writes
-`<jbmr-root>/entrapment_launch.json` with its job ID. The coordinator:
+`<output-root>/entrapment_launch.json` with its job ID. The coordinator:
 
 1. builds nine fresh target-specific foreign-proteome panels with two composed
    mass-equivalent substitutions;
@@ -45,7 +51,7 @@ The command immediately submits a CPU coordinator and writes
 3. submits the independent `speclib -> search -> analysis` chains; and
 4. submits one final job with an `afterok` dependency on every analysis job.
 
-The final job writes `entrapment_fdp_stack.csv` under the JBMR root. Its job ID and the
+The final job writes `entrapment_fdp_stack.csv` under the output root. Its job ID and the
 complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
 locale from the shared runner, so no shell environment setup is required.
 

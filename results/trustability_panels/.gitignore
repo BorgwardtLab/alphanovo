@@ -1,2 +1,6 @@
-trustability_figure.png
+*.csv
+*.csv.gz
+*_receipt.json
+*.pdf
+*.png
 dia_agreement_work/
