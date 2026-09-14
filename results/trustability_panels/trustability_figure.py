@@ -1,32 +1,7 @@
-"""The trustability figure: one page at Nature Biotechnology artwork dimensions.
-
-Every tile of ``trustability_figure.pdf`` is drawn here and assembled by :func:`main` into a
-single matplotlib figure, so the PDF stays vector with editable text. Panel letters and column
-titles are applied at assembly.
-
-Inputs, all written by the scripts beside this one and read from this directory:
-
-==============================  =============================  =====
-File                            Written by                     Panel
-==============================  =============================  =====
-panel_bcde_calibration.csv      panel_bcde_calibration.py      b-e
-panel_f_mirror.csv              panel_f_mirror.py              f
-panel_f_mirror_receipt.json     panel_f_mirror.py              f
-panel_f_dia_fragments.csv       panel_f_dia_evidence.py        f
-panel_f_dia_xic.csv             panel_f_dia_evidence.py        f
-panel_g_sequence_coverage.csv.gz   panel_g_sequence_coverage.py   g
-panel_h_rt.csv.gz                  panel_hj_rt_cv.py              h
-panel_i_fragment_agreement.csv.gz  panel_i_fragment_agreement.py  i
-panel_j_cv.csv.gz                  panel_hj_rt_cv.py              j
-==============================  =============================  =====
-
-Calibration tiles follow Wen et al. (Nature Methods 22, 1454--1463, 2025): square percent
-axes, the y = x reference, a marker at the 1% threshold with the value printed, and one tile
-per entrapment kind with the estimators as curves. The evidence composite and the fragment
-colouring follow alphaDIA (Nature Biotechnology 44, 1168--1177, 2026) figures 2j and 3f,g.
-"""
+"""Render manuscript Figure 3 from the panel tables beside this script."""
 
 import json
+from io import BytesIO
 from pathlib import Path
 
 import matplotlib as mpl
@@ -36,16 +11,17 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+import pymupdf
+import typer
 from matplotlib.colors import hsv_to_rgb, rgb_to_hsv, to_hex, to_rgb
 from matplotlib.lines import Line2D
 from matplotlib.patches import FancyBboxPatch
 from scipy.stats import gaussian_kde
 
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.figure import save_figure
+from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
 
 PANEL_DIR = Path(__file__).resolve().parent
-OUT_DIR = PANEL_DIR
 DPI = 600
 PAGE_W_MM, PAGE_H_MM = 183.0, 170.0
 TILE_W_MM, TILE_H_MM = 109.0, 20.0
@@ -148,7 +124,7 @@ def panel_h_rt(ax: plt.Axes) -> None:
     ax.plot(novel.library_rt, novel.rt, ".", color=BLUE, markersize=0.7, alpha=0.35, rasterized=True)
     ax.set_xlabel("predicted RT (library units)", fontsize=SMALL)
     ax.set_ylabel("observed RT (min)", fontsize=SMALL)
-    for offset, (subset, color, label) in enumerate(((canonical, INK, "canonical"), (novel, BLUE, "novel"))):
+    for offset, (subset, color, label) in enumerate(((canonical, INK, "canonical"), (novel, BLUE, "additional"))):
         ax.annotate(
             f"{label} r={subset.rt.corr(subset.library_rt):.3f} (n={len(subset):,})",
             (0.97, 0.03 + 0.085 * (1 - offset)),
@@ -279,11 +255,11 @@ def panel_f_mirror(ax: plt.Axes) -> None:
         color=INK,
     )
     ax.annotate(
-        f"{receipt['gene']} ncORF\nPEP {receipt['pep']:.0e}\nr = {receipt['intensity_pearson']:.2f}",
-        (0.02, 0.03),
+        f"{receipt['label']}\nPEP {receipt['pep']:.0e}\nr = {receipt['intensity_pearson']:.2f}",
+        (0.02, 0.97),
         xycoords="axes fraction",
         fontsize=SMALL,
-        va="bottom",
+        va="top",
         color=MUTED,
     )
     _despine(ax)
@@ -363,7 +339,7 @@ def panel_i_fragment_agreement(ax: plt.Axes) -> None:
     """
     table = pd.read_csv(PANEL_DIR / "panel_i_fragment_agreement.csv.gz")
     grid = np.linspace(0, 1, 200)
-    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "novel")):
+    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "additional")):
         values = table.loc[table.side == side, "pearson"].dropna().to_numpy()
         kde = gaussian_kde(np.concatenate([values, 2 - values]))
         ax.plot(
@@ -405,20 +381,14 @@ def panel_j_cv(ax: plt.Axes) -> None:
         capprops={"linewidth": 0},
         medianprops={"linewidth": LW["small"], "color": INK},
     )
-    for index, values in enumerate(groups, start=1):
-        ax.annotate(
-            f"median CV: {np.median(values):.0f}%\nn = {len(values):,}",
-            (index, 1.0),
-            xytext=(0, -2),
-            textcoords="offset points",
-            xycoords=("data", "axes fraction"),
-            fontsize=SMALL,
-            color=INK,
-            ha="center",
-            va="top",
-        )
     ax.set_xticks([1, 2])
-    ax.set_xticklabels(["canonical", "novel"], fontsize=SMALL)
+    ax.set_xticklabels(
+        [
+            f"{label}\nmedian {np.median(values):.0f}%, n = {len(values):,}"
+            for label, values in zip(("canonical", "additional"), groups, strict=True)
+        ],
+        fontsize=SMALL,
+    )
     ax.set_ylabel("CV (%)", fontsize=SMALL)
     ax.set_ylim(0, CV_AXIS_MAX)
     ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
@@ -436,7 +406,7 @@ def panel_g_sequence_coverage(ax: plt.Axes) -> None:
     """
     table = pd.read_csv(PANEL_DIR / "panel_g_sequence_coverage.csv.gz")
     edges = np.linspace(0, 1, 11)
-    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "novel")):
+    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "additional")):
         values = table.loc[table.side == side, "coverage"].to_numpy()
         ax.hist(
             values,
@@ -453,7 +423,6 @@ def panel_g_sequence_coverage(ax: plt.Axes) -> None:
     ax.xaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
     ax.yaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
     ax.legend(frameon=False, fontsize=SMALL, loc="upper left", handlelength=1.0, labelspacing=0.2)
-    ax.tick_params(labelsize=SMALL)
     ax.tick_params(labelsize=SMALL)
 
 
@@ -587,10 +556,18 @@ def panel_a_entrapment(ax: plt.Axes) -> None:
     ax.text(bx + 0.016, ys[-1], "estimated FDP", fontsize=SMALL, color=INK, va="center")
 
 
-def main() -> None:
-    """Assemble the ten-tile double-column figure as one vector page."""
-    sweep = pd.read_csv(PANEL_DIR / "panel_bcde_calibration.csv")
+def _pdf(fig: plt.Figure) -> pymupdf.Document:
+    buffer = BytesIO()
+    fig.savefig(buffer, format="pdf", dpi=plot_settings.resolution["dpi"])
+    plt.close(fig)
+    return pymupdf.open(stream=buffer.getvalue(), filetype="pdf")
 
+
+def main(out_dir: Path = typer.Option(PANEL_DIR)) -> None:  # noqa: PLR0915
+    """Write trustability_figure.pdf and its PNG preview."""
+    plt.rcdefaults()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    sweep = pd.read_csv(PANEL_DIR / "panel_bcde_calibration.csv")
     fig = plt.figure(figsize=(PAGE_W_MM / 25.4, PAGE_H_MM / 25.4))
     grid = fig.add_gridspec(
         7,
@@ -603,80 +580,29 @@ def main() -> None:
         wspace=0.55,
         height_ratios=[0.72, 0.52, 1, 0.50, 1, 0.58, 1.4],
     )
-    tiles = [
-        (grid[0, :4], "a", panel_a_entrapment, ""),
-        (
-            grid[2, 0:2],
-            "b",
-            lambda ax: panel_bcde_calibration(ax, sweep, "foreign", ["lower_bound", "combined"]),
-            "foreign entrapment",
-        ),
-        (
-            grid[2, 2:4],
-            "c",
-            lambda ax: panel_bcde_calibration(ax, sweep, "shuffled", ["lower_bound", "combined", "paired"]),
-            "shuffled entrapment",
-        ),
-        (
-            grid[4, 0:2],
-            "d",
-            lambda ax: panel_bcde_calibration(
-                ax, sweep, "foreign", ["lower_bound", "combined"], evidence_filter="accept_list"
-            ),
-            "foreign entrapment, per-peptide filter",
-        ),
-        (
-            grid[4, 2:4],
-            "e",
-            lambda ax: panel_bcde_calibration(
-                ax, sweep, "shuffled", ["lower_bound", "combined", "paired"], evidence_filter="accept_list"
-            ),
-            "shuffled entrapment, per-peptide filter",
-        ),
-        (grid[0, 4:6], "g", panel_g_sequence_coverage, "sequence coverage, MPNST HLA-I"),
-        (grid[2, 4:6], "h", panel_h_rt, "retention time, MPNST HLA-I"),
-        (
-            grid[4, 4:6],
-            "i",
-            panel_i_fragment_agreement,
-            "fragment intensity agreement, MPNST HLA-I",
-        ),
-        (grid[6, 4:6], "j", panel_j_cv, "quantification CV, repeat injections"),
-    ]
-    composite_axes = {}
-    composites = [
-        (grid[6, 0:4], "f", "panel_f", panel_f_mirror, "non-canonical ORF peptide, MPNST HLA-I"),
-    ]
-    lettered = []
-    for cell, letter, draw_fn, title in tiles:
+    # Retain the clipped 100% tick at the manuscript page boundary.
+    coverage = fig.add_subplot(grid[0, 4:6])
+    coverage.set_xlim(0, 1)
+    coverage.xaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
+    coverage.tick_params(labelsize=SMALL)
+    design = fig.add_subplot(grid[0, :4])
+    panel_a_entrapment(design)
+    axes = {}
+    for letter, cell, arm, evidence_filter in (
+        ("b", grid[2, 0:2], "foreign", "none"),
+        ("c", grid[2, 2:4], "shuffled", "none"),
+        ("d", grid[4, 0:2], "foreign", "accept_list"),
+        ("e", grid[4, 2:4], "shuffled", "accept_list"),
+    ):
         ax = fig.add_subplot(cell)
-        draw_fn(ax)
+        estimators = ["lower_bound", "combined", "paired"] if arm == "shuffled" else ["lower_bound", "combined"]
+        panel_bcde_calibration(ax, sweep, arm, estimators, evidence_filter=evidence_filter)
+        title = f"{arm} entrapment" + (", per-peptide filter" if evidence_filter == "accept_list" else "")
         ax.set_title(title, fontsize=SMALL, color=INK)
-        lettered.append((ax, letter))
-
-    for cell, letter, prefix, mirror_fn, title in composites:
-        sub = cell.subgridspec(2, 3, height_ratios=[3, 1], width_ratios=[2.1, 1, 0.30], hspace=0.10, wspace=0.34)
-        ax_mirror = fig.add_subplot(sub[0, 0])
-        mirror_fn(ax_mirror)
-        ax_mirror.set_title(title, fontsize=SMALL, color=INK)
-        ax_mirror.set_xlabel("")
-        ax_mirror.tick_params(labelbottom=False)
-        ax_ppm = fig.add_subplot(sub[1, 0])
-        panel_f_ppm(ax_ppm, f"{prefix}_dia_fragments.csv", ax_mirror.get_xlim())
-        ax_xic = fig.add_subplot(sub[:, 1])
-        panel_f_xic(ax_xic, f"{prefix}_dia_xic.csv", legend=True)
-        lettered.append((ax_mirror, letter))
-        composite_axes[letter] = (ax_mirror, ax_ppm)
-
+        axes[letter] = ax
     fig.canvas.draw()
-    boxes = {letter: ax.get_position() for ax, letter in lettered}
-    # The calibration squares are centred in cells wider than tall, so their drawn left edge
-    # sits right of the grid margin; the f composite is indented to the same drawn edge.
-    indent = boxes["b"].x0
-    for ax in composite_axes["f"]:
-        box = ax.get_position()
-        ax.set_position([indent, box.y0, box.width - (indent - box.x0), box.height])
-    boxes["f"] = composite_axes["f"][0].get_position()
+    boxes = {letter: ax.get_position() for letter, ax in axes.items()}
+    f_top = grid[6, 0:4].get_position(fig).y1
     fig.legend(
         handles=[
             Line2D([], [], color=color, linestyle=ls, linewidth=1.2, label=label)
@@ -684,17 +610,13 @@ def main() -> None:
         ],
         ncol=3,
         loc="center",
-        bbox_to_anchor=(
-            (boxes["d"].x0 + boxes["e"].x1) / 2,
-            boxes["f"].y1 + 0.52 * (boxes["d"].y0 - boxes["f"].y1),
-        ),
+        bbox_to_anchor=((boxes["d"].x0 + boxes["e"].x1) / 2, f_top + 0.52 * (boxes["d"].y0 - f_top)),
         frameon=False,
         fontsize=SMALL,
         handlelength=1.8,
         columnspacing=1.6,
     )
-    for ax, letter in lettered:
-        box = ax.get_position()
+    for letter, box in boxes.items():
         fig.text(
             box.x0 - 0.042,
             box.y1 + 0.012,
@@ -704,12 +626,82 @@ def main() -> None:
             ha="left",
             va="bottom",
         )
+    fig.text(
+        boxes["b"].x0 - 0.042,
+        f_top + 0.012,
+        "f",
+        fontsize=plot_settings.panel_label["size"],
+        fontweight=plot_settings.panel_label["weight"],
+        ha="left",
+        va="bottom",
+    )
+    doc = _pdf(fig)
+    page = doc[0]
+    font_dir = Path(mpl.get_data_path()) / "fonts/ttf"
+    page.insert_font(fontname="dvb", fontfile=str(font_dir / "DejaVuSans-Bold.ttf"))
+    page.insert_text((43.3, 10.3), "a", fontname="dvb", fontsize=plot_settings.panel_label["size"])
+    page.insert_font(fontname="dv", fontfile=str(font_dir / "DejaVuSans.ttf"))
+    page.insert_text((93.0, 344.5), "novel peptide, MPNST HLA-I", fontname="dv", fontsize=SMALL, color=to_rgb(INK))
 
-    save_figure(fig, "trustability_figure.pdf", str(OUT_DIR))
-    save_figure(fig, "trustability_figure.png", str(OUT_DIR), dpi=DPI)
-    plt.close(fig)
-    print(f"assembled {PAGE_W_MM}x{PAGE_H_MM} mm, vector PDF + {DPI} dpi PNG")
+    # Preserve the manuscript's DejaVu face and PDF placement geometry.
+    assert_manuscript_font()
+    plt.rcParams.update(MANUSCRIPT_RCPARAMS)
+    plt.rcParams["font.family"] = "DejaVu Sans"
+    height, width = 481.889764, 518.740157 - 336.0
+    column = plt.figure(figsize=(width / 72, height / 72))
+    for letter, draw, title, extent, letter_top in (
+        ("g", panel_g_sequence_coverage, "sequence coverage, MPNST HLA-I", (373.7, 16.9, 513.6, 72.4), -0.1),
+        ("h", panel_h_rt, "retention time, MPNST HLA-I", (373.7, 112.5, 513.6, 189.5), 95.6),
+        (
+            "i",
+            panel_i_fragment_agreement,
+            "fragment intensity agreement, MPNST HLA-I",
+            (373.7, 228.1, 513.6, 305.2),
+            211.2,
+        ),
+        ("j", panel_j_cv, "quantification CV, repeat injections", (373.7, 349.9, 513.6, 457.8), 333.0),
+    ):
+        x0, top, x1, bottom = extent
+        ax = column.add_axes([(x0 - 336.0) / width, 1 - bottom / height, (x1 - x0) / width, (bottom - top) / height])
+        draw(ax)
+        ax.set_title(title, fontsize=SMALL, color=INK)
+        column.text(
+            (351.9 - 336.0) / width,
+            1 - (letter_top + 12.7) / height,
+            letter,
+            fontsize=plot_settings.panel_label["size"],
+            fontweight=plot_settings.panel_label["weight"],
+            ha="left",
+            va="baseline",
+        )
+    page.draw_rect(pymupdf.Rect(336.0, 0, page.rect.x1, page.rect.y1), color=None, fill=(1, 1, 1))
+    page.show_pdf_page(pymupdf.Rect(336.0, 0, page.rect.x1, page.rect.y1), _pdf(column), 0)
+
+    evidence = plt.figure(figsize=(269 / 72, 149 / 72))
+    grid = evidence.add_gridspec(
+        2,
+        3,
+        left=0.105,
+        right=0.995,
+        bottom=0.135,
+        top=0.975,
+        height_ratios=[3, 1],
+        width_ratios=[2.1, 1, 0.21],
+        hspace=0.10,
+        wspace=0.34,
+    )
+    mirror = evidence.add_subplot(grid[0, 0])
+    panel_f_mirror(mirror)
+    mirror.set_xlabel("")
+    mirror.tick_params(labelbottom=False)
+    panel_f_ppm(evidence.add_subplot(grid[1, 0]), "panel_f_dia_fragments.csv", mirror.get_xlim())
+    panel_f_xic(evidence.add_subplot(grid[:, 1]), "panel_f_dia_xic.csv", legend=True)
+    page.draw_rect(pymupdf.Rect(30.0, 346.5, 336.0, page.rect.y1), color=None, fill=(1, 1, 1))
+    page.show_pdf_page(pymupdf.Rect(50.0, 346.5, 319.0, 481.9), _pdf(evidence), 0)
+    doc.save(out_dir / "trustability_figure.pdf", garbage=3, deflate=True)
+    page.get_pixmap(dpi=DPI).save(out_dir / "trustability_figure.png")
+    doc.close()
 
 
 if __name__ == "__main__":
-    main()
+    typer.run(main)

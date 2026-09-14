@@ -1,31 +1,33 @@
 {
-  "cohort": "hla_exemplar",
-  "sequence": "AESPLKPSW",
+  "sequence": "AESPIKPSW",
   "charge": 2,
-  "report": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_search/DIA_results/report.parquet",
-  "raw": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DIA/raw/20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C8.raw",
-  "raw_name": "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C8",
-  "fdr": 2.3386342036246788e-06,
+  "report": "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/mini_report.parquet",
+  "raw": "/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/DIA/raw/20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7.raw",
+  "raw_name": "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7",
+  "fdr": 0.00022657739464193583,
   "rt_window_min": [
-    8.715,
-    8.873
+    8.831,
+    8.969
   ],
-  "mass_tolerance_ppm": 30,
   "dense_slice_shape": [
     2,
     14,
     1,
     2,
-    7
+    6
+  ],
+  "ion_kinds_kept": [
+    "b",
+    "y"
   ],
   "ppm_reduction": "intensity-weighted over the observation and scan axes",
-  "predicted_side": "AlphaPeptDeep, predicted by the alphadia-validate loader",
+  "predicted_side": "AlphaPeptDeep, predicted by dia_evidence.py",
   "observed_side": "XIC-integrated fragment intensity",
   "n_library_fragments": 14,
   "n_fragments_with_signal": 14,
-  "mirror_pearson": 0.978,
+  "mirror_pearson": 0.9721,
   "ppm_range": [
-    -1.49,
-    6.06
+    -0.6,
+    8.57
   ]
 }

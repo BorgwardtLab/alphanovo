@@ -32,7 +32,7 @@ from loguru import logger
 from alphanovo.utils.entrapment import classify_entrapment_proteins, combined_fdp, lower_bound_fdp, paired_fdp
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
-JBMR_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
+JBMR_ROOT = Path("/fs/pool/pool-mann-borgwardt/Lebedev/dark/JBMR")
 OUT_DIR = Path(__file__).resolve().parent
 DEFAULT_PANEL_PREFIX = "screened"
 MIN_LENGTH = 9

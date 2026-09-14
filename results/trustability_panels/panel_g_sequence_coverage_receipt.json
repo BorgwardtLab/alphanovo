@@ -1,17 +1,19 @@
 {
-  "observed_source": "/fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/results/trustability_panels/dia_agreement_work/observed_all.parquet",
+  "observed_source": "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_all.parquet",
   "rule": "bond i covered by observed b_i or y_(nAA-i), any fragment charge; coverage = covered / (nAA - 1)",
-  "population": "every accepted precursor (q <= 0.01 and PEP <= 0.01), sliced in its best-PEP run",
+  "population": "PEP < 0.01 and stripped length >= 9 (Figure 6 detection gate; no q-value cut); population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical (origins alphanovo and folded) -> appended; Source match and peptides absent from the matrix excluded; each precursor sliced in its best-PEP run",
   "precursors": {
     "canonical": {
-      "n": 23923,
+      "n": 30589,
       "median_coverage": 0.875,
-      "full_coverage_fraction": 0.3505
+      "full_coverage_fraction": 0.3492,
+      "zero_coverage_fraction": 0.0
     },
     "appended": {
-      "n": 4525,
+      "n": 889,
       "median_coverage": 0.875,
-      "full_coverage_fraction": 0.257
+      "full_coverage_fraction": 0.2913,
+      "zero_coverage_fraction": 0.0
     }
   }
 }

@@ -1,9 +1,11 @@
 {
-  "report": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/diann_search/DIA_results/report.parquet",
-  "fasta": "/fs/pool/pool-mann-projects/Lebedev/dark/shared/fasta/combined_human_reference_extended.fasta",
-  "orf_table": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/dark_proteome/step06_mapping/dark_explained_by_riboseq.tsv",
-  "prediction_root": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_old",
-  "speclib": "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/speclib/combined_human_reference_extended_speclib_no_hlafilter_alphanovo.tsv",
+  "report": "/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/mpnst_beam10_window_bags/search_mpnst_dia_files_diann/report.parquet",
+  "detections": "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/mpnst_detections.csv",
+  "speclib": "/fs/pool/pool-mann-borgwardt/Lebedev/dark/HumanP1/mpnst_beam10_window_bags/speclib.parquet",
+  "acceptance_rule": "PEP < 0.01 and stripped length >= 9 (Figure 6 detection gate; no q-value cut); population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical (origins alphanovo and folded) -> appended; Source match and peptides absent from the matrix excluded",
+  "pep_max_exclusive": 0.01,
+  "min_length": 9,
+  "min_replicates_for_cv": 3,
   "wells": {
     "C7": "90-8TL",
     "C8": "90-8TL +IFN",
@@ -14,10 +16,6 @@
     "D1": "88-3T",
     "D2": "88-3T +IFN"
   },
-  "q_value_max": 0.01,
-  "accept_pep_max": 0.01,
-  "prediction_score_min": 0.9,
-  "min_replicates_for_cv": 3,
   "runs": [
     "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C10",
     "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C7",
@@ -44,10 +42,16 @@
     "20251203-203836-457300-20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C12"
   ],
   "counts": {
-    "precursor_rows": 132388,
-    "appended_peptides": 4521,
-    "canonical_peptides": 23865,
-    "cv_rows": 24969,
-    "exemplar_candidates": 4
+    "precursor_rows": 148729,
+    "appended_rows": 4887,
+    "canonical_rows": 143842,
+    "appended_peptides": 825,
+    "folded_peptides": 60,
+    "canonical_peptides": 27403,
+    "rt_rows": 31478,
+    "rt_rows_with_library_rt": 31478,
+    "cv_rows": 30157,
+    "cv_rows_appended": 874,
+    "cv_rows_canonical": 29283
   }
 }

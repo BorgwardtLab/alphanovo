@@ -1,30 +1,72 @@
 {
+  "acceptance_rule": "PEP < 0.01 and stripped length >= 9 (Figure 6 detection gate; no q-value cut); population from the Figure 6 detection matrix: Canonical -> canonical, Noncanonical (origins alphanovo and folded) -> appended; Source match and peptides absent from the matrix excluded",
   "measured_side": "XIC-integrated fragment intensity from the DIA raw (alphadia-validate slicing)",
-  "predicted_side": "search library RelativeIntensity (b/y noloss z1-2; the library carries nothing else)",
-  "frag_kinds_sliced": [
-    "b",
-    "y",
-    "b_modloss",
-    "y_modloss",
-    "b_H2O",
-    "y_H2O",
-    "b_NH3",
-    "y_NH3"
-  ],
+  "predicted_side": "search library Relative.Intensity (b/y noloss; the library carries nothing else)",
   "min_shared_fragments": 4,
   "precursor_rule": "each accepted precursor once, in its best-PEP run",
+  "parts": [
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_0.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_1.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_10.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_11.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_12.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_13.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_14.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_15.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_16.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_17.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_18.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_19.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_2.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_20.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_21.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_22.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_3.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_4.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_5.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_6.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_7.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_8.parquet",
+    "/fs/pool/pool-mann-borgwardt/Lebedev/trustability_figure/dia_agreement_work/observed_part_9.parquet"
+  ],
+  "runs_sliced": [
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C10",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C7",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C8",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C9",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_D1_20251129114026",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_D2_20251129120102",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C10",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C11",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C12",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C8",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C9",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_D1",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_D2",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_C10",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_C11",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_C12",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_C7",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_C8",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_C9",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_D1",
+    "20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_3_D2",
+    "20251203-203836-457300-20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_1_C12"
+  ],
+  "runs_missing": [],
   "measured_rows_by_kind": {
-    "b": 206111,
-    "y": 182725
+    "b": 229867,
+    "y": 199238
   },
   "precursors": {
     "canonical": {
-      "n": 23923,
-      "median_pearson": 0.797
+      "n": 30585,
+      "median_pearson": 0.7592
     },
     "appended": {
-      "n": 4525,
-      "median_pearson": 0.821
+      "n": 889,
+      "median_pearson": 0.8285
     }
   }
 }
