@@ -204,23 +204,19 @@ def _sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> N
 
 
 def panel_f_mirror(ax: plt.Axes, data_dir: Path) -> None:
-    """Measured against library-predicted MS2 for the exemplar non-canonical-ORF peptide.
-
-    The measured peaks come from the DDA spectrum AlphaNovo sequenced the peptide from; the
-    predicted intensities are the ones the search library carried, so both halves are the
-    artefacts the pipeline produced rather than a fresh prediction. Styled after alphaDIA
-    figure 1f (Nature Biotechnology 44, 1168-1177): peaks coloured by ion series, mirrored
-    about a dashed baseline, every measured peak labelled.
-    """
-    table = pd.read_csv(data_dir / "panel_f_mirror.csv")
-    receipt = json.loads((data_dir / "panel_f_mirror_receipt.json").read_text())
-    measured = table[table.source == "measured"]
-    predicted = table[table.source == "predicted"]
+    """DIA XIC-integrated fragment intensities against AlphaPeptDeep predictions."""
+    measured = pd.read_csv(data_dir / "panel_f_dia_fragments.csv").rename(
+        columns={"library_mz": "mz", "observed_intensity": "intensity"}
+    )
+    measured[["series", "number", "charge"]] = pd.DataFrame(
+        [_parse_fragment_label(label) for label in measured.fragment], index=measured.index
+    )
+    receipt = json.loads((data_dir / "panel_f_dia_evidence_receipt.json").read_text())
 
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
-    for frame, sign in ((measured, 1), (predicted, -1)):
-        for series, group in frame.groupby("series"):
-            ax.vlines(group.mz, 0, sign * group.intensity, colors=SERIES_COLORS[series], linewidth=LW["medium"])
+    for column, sign in (("intensity", 1), ("predicted_intensity", -1)):
+        for series, group in measured.groupby("series"):
+            ax.vlines(group.mz, 0, sign * group[column], colors=SERIES_COLORS[series], linewidth=LW["medium"])
     placed: list[tuple[float, float]] = []
     label_width, label_height = 46.0, 0.15
     for peak in measured.sort_values("mz").itertuples():
@@ -240,12 +236,12 @@ def panel_f_mirror(ax: plt.Axes, data_dir: Path) -> None:
         )
     _sequence_coverage(ax, receipt["sequence"], measured)
     ax.set_ylim(-1.4, 2.0)
-    ax.set_xlim(0, 1.08 * table.mz.max())
+    ax.set_xlim(0, 1.08 * measured.mz.max())
     ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
     ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"], fontsize=SMALL)
     ax.set_xlabel("$m/z$", fontsize=SMALL)
     ax.set_ylabel("Intensity (a.u.)", fontsize=SMALL)
-    ax.annotate("Observed", (0.98, 0.97), xycoords="axes fraction", fontsize=SMALL, ha="right", va="top", color=INK)
+    ax.annotate("Observed DIA", (0.98, 0.97), xycoords="axes fraction", fontsize=SMALL, ha="right", va="top", color=INK)
     ax.annotate(
         "AlphaPeptDeep predicted",
         (0.98, 0.03),
@@ -256,7 +252,7 @@ def panel_f_mirror(ax: plt.Axes, data_dir: Path) -> None:
         color=INK,
     )
     ax.annotate(
-        f"{receipt['label']}\nPEP {receipt['pep']:.0e}\nr = {receipt['intensity_pearson']:.2f}",
+        f"novel peptide\nPEP {receipt['pep']:.0e}\nr = {receipt['mirror_pearson']:.2f}",
         (0.02, 0.97),
         xycoords="axes fraction",
         fontsize=SMALL,

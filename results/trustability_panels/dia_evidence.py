@@ -119,6 +119,10 @@ def exemplar(  # noqa: PLR0913
 ) -> None:
     """Fragment XICs, apex mass errors and integrated intensities of one precursor."""
     out_dir.mkdir(parents=True, exist_ok=True)
+    accepted = pd.read_parquet(work / "accepted.parquet")
+    identification = accepted[
+        (accepted.sequence == sequence) & (accepted.charge == charge) & (accepted.Run == run)
+    ].iloc[0]
     precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")
     hits = precursor_df[
         (precursor_df.sequence == sequence) & (precursor_df.charge == charge) & (precursor_df.raw_name == run)
@@ -174,6 +178,7 @@ def exemplar(  # noqa: PLR0913
         "raw": str(raw_dir / f"{run}.raw"),
         "raw_name": run,
         "fdr": float(entry.fdr),
+        "pep": float(identification.PEP),
         "rt_window_min": [round(float(entry.rt_start) / 60, 3), round(float(entry.rt_stop) / 60, 3)],
         "dense_slice_shape": [int(v) for v in spectrum_slice.shape],
         "ion_kinds_kept": ["b", "y"],

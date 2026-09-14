@@ -1,7 +1,7 @@
 # Manuscript Figure 3
 
 `trustability_figure.py` renders the figure in
-`manuscripts/nature_biotech/build/sn-article.pdf` (page 7, captured 2026-09-14).
+`manuscripts/nature_biotech/build/sn-article.pdf`, with panel f using DIA evidence throughout.
 The panel tables and figure are stored on the shared filesystem. From the repository root:
 
 ```bash
@@ -14,7 +14,7 @@ manager if Arimo is not already installed. DejaVu Sans is supplied by Matplotlib
 
 The renderer reads `panel_bcde_calibration.csv` from
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis/` and the MPNST panel tables
-and mirror receipt from `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/`.
+and DIA exemplar receipt from `/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs/`.
 `--calibration` selects a different calibration CSV; `--mpnst-dir` selects the MPNST tables.
 It writes `trustability_figure.pdf` and `trustability_figure.png` to
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/figures/`; `--out-dir` changes that directory.
@@ -28,11 +28,10 @@ The producers retain the existing source locations under `/fs/pool/pool-mann-pro
 
 - `JBMR/`: 18 screened search reports and their 18 entrapment receipts.
 - `HumanP1/mpnst_beam10_window_bags/`: the MPNST report, spectral library and extension manifest.
-- `HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10/`: the C7 DDA prediction HDF.
 - `HumanP1/DIA/raw/`: the 23 MPNST DIA raw files.
 - `fig6_mpnst/outputs/mpnst_detections.csv`: the Figure 6 population table.
 
-These 64 scientific inputs are listed in `inputs.sha256`:
+These 63 scientific inputs are listed in `inputs.sha256`:
 
 ```bash
 sha256sum --check results/trustability_panels/inputs.sha256
@@ -50,7 +49,6 @@ D=results/trustability_panels
 uv run --frozen python "$D/panel_bcde_calibration.py"
 uv run --frozen python "$D/panel_hj_rt_cv.py"
 uv run --frozen python "$D/panel_i_fragment_agreement.py" prep
-uv run --frozen python "$D/panel_f_mirror.py"
 ```
 
 `prep` writes intermediate tables to the ignored `data/trustability_panels/dia_agreement_work/` directory.
@@ -119,18 +117,21 @@ contains 825 peptides, including 60 reference-resolved predictions.
 Panel h uses median observed RT across accepted runs, compared with the library prediction
 for the best-PEP spelling. Panels g/i use the best-PEP run. Panel i requires at least four
 shared fragments, excluding four canonical precursors from the g/h population. Panel j
-requires three positive quantities per precursor and well. These details qualify the
-article caption's collective description of g–i as 889/30,589 precursors in their best run.
+requires three positive quantities per precursor and well.
 
-Panel f's mirror compares the selected DDA spectrum with the search library (r=0.634);
-its mass-error and co-elution plots come from the DIA raw file. The article identifies
-AESPIKPSW as a novel peptide; the older AESPLKPSW/FNDC3B annotation is not retained.
+Panel f reads `panel_f_dia_fragments.csv`, `panel_f_dia_xic.csv` and
+`panel_f_dia_evidence_receipt.json`, all written by `dia_evidence.py exemplar`.
+Its mirror compares normalized XIC-integrated DIA fragment intensities with the
+AlphaPeptDeep predictions used for that extraction (r=0.9721). The mass-error strip,
+co-elution plots and PEP refer to the same DIA identification. AESPIKPSW remains
+the manuscript's novel-peptide exemplar. No DDA file is needed to reproduce the figure.
 
 ## Verification
 
-The regenerated PDF matched the captured Figure 3 with zero differing pixels at 300
-and 600 dpi, both before and after the article's pdfLaTeX inclusion step. The regenerated
-calibration, RT, CV, coverage, fragment-correlation, mirror and DIA exemplar tables matched
-exactly. All 23 raw DIA slices also matched the archived values exactly (429,105 fragment
-measurements). The entrapment workflow, mass-equivalence and DIA-report checks passed (41 tests),
-including separate source and output roots.
+The DIA exemplar was regenerated from the raw file: fragment and XIC tables match the
+existing DIA extraction exactly, and the mirror intensities agree with the integrated
+chromatograms. The correlation is 0.9721 across 14 fragments; the PEP is 0.0002279265.
+At 300 and 600 dpi, only the mirror changes from the previous figure. The rebuilt article
+and an independently pdfLaTeX-included renderer output match with zero differing pixels.
+All 41 focused entrapment, mass-equivalence and DIA-report tests pass. Effective
+`b_borgwardt:rwx` ACLs were verified on the 63 existing scientific inputs and 13 shared artifacts.
