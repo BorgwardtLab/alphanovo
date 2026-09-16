@@ -54,6 +54,10 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 ## SLURM jobs
 
+- Poll jobs submitted in the current session while they run. Check GPU utilization,
+  per-process VRAM, CPU use, and inference throughput; use measured evidence to
+  right-size subsequent submissions or adjust only this session's jobs. For MIG,
+  distinguish parent-card telemetry from slice-specific measurements.
 - Never cancel or modify jobs you did not submit.
 - Only cancel jobs that you explicitly started in the current session.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
@@ -99,6 +103,12 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Use Typer for new package CLIs and experiment entry points. Do not add new argparse-based CLIs; migrate existing CLI surfaces to Typer when refactoring them.
 
 ## Benchmarking baselines
+
+For RNoVA, retain the native internal path-quality filter used for PTM discovery,
+but score all raw stage-five peptide predictions without final peptide FDR
+filtering. Do not publish RNoVA empirical-FDR metrics; native confidence remains
+available for precision–recall diagnostics. Open-PTM candidate changes must use
+discovery evidence, not benchmark reference labels, and have recorded provenance.
 
 When benchmarking against baseline / competitor models, run each baseline with the
 inference settings recommended by its paper or repository (beam width, decoding mode,
@@ -202,6 +212,15 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 The sizes and bands below come from the target journal's artwork requirements:
 https://www.nature.com/nature/for-authors/final-submission
 
+- **Publish final figures to shared storage.** Final PDFs, PNGs, and their companion files belong in the
+  configured shared `figure_data` directory. Use worktree `outputs/` only for figure staging. The PTM
+  holdout family currently publishes to
+  `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/ptm_holdout/`.
+
+- **Every published figure must have an identifiable producer.** Keep a producer map and regeneration
+  commands with the shared deliverables, including their required inputs. Do not publish orphan figures
+  or claim that an image-only download is a self-contained reproduction bundle.
+
 - **Figure 2 is always published in place.** Render directly to its configured shared directory,
   overwriting `fig2.pdf`, `fig2.png`, and companion outputs. Never create versioned or
   alternate-named Figure 2 artifacts.
@@ -247,12 +266,6 @@ https://www.nature.com/nature/for-authors/final-submission
   helpers and `draw_panel_label`, which exists for exactly that moment. The composite is an
   additional artifact layered on the panels, never a replacement for them — the individual files
   remain the source of record, and a lettered composite must be reproducible from them.
-- **Every figure carries its own legend.** A panel must be readable on its own, so render the key
-  inside the figure rather than shipping it as a separate artifact the reader has to find. Keep it
-  out of the data area — a horizontal strip above or below the axes — and keep it cheap:
-  `borderpad=0`, no frame, `ncol` wide enough that the strip stays one or two rows. Take the
-  colours, markers and display names from `panel_style` as always, so the key is identical in every
-  figure it appears in. Do not also emit a standalone legend file; one key per figure, in it.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour

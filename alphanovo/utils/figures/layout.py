@@ -202,8 +202,7 @@ def set_text_bottom(fig: Figure, text: Text, y: float) -> None:
 def draw_panel_label(fig: Figure, label: str, x: float, y: float, *, gid: str | None = None) -> Text:
     """Stamp one panel label at a point-space position, in the panel-label style.
 
-    Panel labels are the one element allowed above the 7 pt text ceiling, and the
-    style comes from :data:`~alphanovo.utils.figures.defaults.plot_settings` so every
+    The style comes from :data:`~alphanovo.utils.figures.defaults.plot_settings` so every
     lettered figure in a paper letters the same way. Panel scripts do not letter
     themselves: this is for the assembly step, which is the only place that knows how the
     panels were finally ordered.
@@ -231,7 +230,7 @@ def draw_panel_label(fig: Figure, label: str, x: float, y: float, *, gid: str | 
     >>> fig = plt.figure(figsize=(2.0, 1.0))
     >>> label = draw_panel_label(fig, "a", 2.0, 70.0, gid="panel-label-a")
     >>> label.get_fontsize(), label.get_gid()
-    (8.0, 'panel-label-a')
+    (7.0, 'panel-label-a')
     >>> plt.close(fig)
     """
     page_width_pt, page_height_pt = page_size_pt(fig)

@@ -21,6 +21,7 @@ spectrum count, so a swing on a 400-spectrum stratum is never mistaken for one o
     uv run python -m experiments.benchmark.ptm_holdout_panels --out-dir outputs/supplementary_figures/ptm_holdout_v083
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Literal
 
@@ -34,6 +35,7 @@ import pandas as pd
 import typer
 from loguru import logger
 from matplotlib.container import ErrorbarContainer
+from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 from matplotlib.text import Text
@@ -132,8 +134,8 @@ def decoder_capability(model_key: str, modification: str) -> DecoderCapability:
 #: here. FDR and AUC are deliberately absent -- they are the only metrics that would need a
 #: trustworthy per-spectrum confidence, and they are not published.
 METRICS: dict[str, tuple[str, str]] = {
-    "pep_recall": ("Peptide recall", "exact peptides / labelled spectra"),
-    "pep_precision": ("Peptide precision", "exact peptides / predicted spectra"),
+    "pep_recall": ("Peptide recall", "mass-matched peptides / labelled spectra"),
+    "pep_precision": ("Peptide precision", "mass-matched peptides / predicted spectra"),
 }
 
 _FAMILY_TITLE = {
@@ -851,9 +853,8 @@ def coverage_labels(
     suffix means something when it appears.
 
     A missing error bar is easier to miss still, and worse: the marker is drawn either way, so a
-    model with no interval reads as a model whose interval is too small to see. RNoVA emits no
-    peptide-level confidence, so it has no PSM table and no bootstrap rows, and
-    :func:`_interval_arms` returns None for it. Saying so in the key is the difference between an
+    model with no interval reads as a model whose interval is too small to see. When bootstrap
+    rows are absent, :func:`_interval_arms` returns None. Saying so in the key distinguishes an
     absent measurement and a precise one.
 
     Parameters
@@ -894,30 +895,86 @@ def panel_legend_entries(
     keys: list[str],
     intervals: pd.DataFrame | None = None,
 ) -> tuple[list[Patch | Line2D], list[str]]:
-    """Return ordered model swatches and decoder-capability glyphs with matching labels."""
+    """Return ordered model swatches and coverage labels."""
     ordered = [key for key in MODEL_ORDER if key in set(keys)]
-    capability_handles, capability_labels = capability_legend_entries()
-    handles = model_dot_handles(ordered) + capability_handles
-    labels = coverage_labels(frame, ordered, frame.stratum.nunique(), intervals) + capability_labels
-    return handles, labels
+    return model_dot_handles(ordered), coverage_labels(frame, ordered, frame.stratum.nunique(), intervals)
+
+
+def _fit_legend(
+    fig: plt.Figure,
+    handles: Sequence[Patch | Line2D],
+    labels: list[str],
+    columns: Sequence[int],
+    title: str = "",
+) -> Legend:
+    """Choose the first supplied column count that fits the figure width."""
+    for count in columns:
+        legend = fig.legend(
+            handles,
+            labels,
+            loc="lower left",
+            bbox_to_anchor=(0, 0),
+            ncol=count,
+            title=title,
+            title_fontsize=plot_settings.legend["title_size"],
+            frameon=False,
+            borderpad=0.0,
+            labelspacing=0.2,
+            columnspacing=1.2,
+            handleheight=0.6,
+        )
+        fig.canvas.draw()
+        if legend.get_window_extent().width <= fig.bbox.width:
+            return legend
+        legend.remove()
+    raise ValueError("legend does not fit the canvas")
+
+
+def draw_panel_legends(
+    fig: plt.Figure,
+    frame: pd.DataFrame,
+    keys: list[str],
+    intervals: pd.DataFrame | None = None,
+    bottom_pt: float = 0.0,
+) -> float:
+    """Draw separate model and support keys and return their measured height in points."""
+    model_handles, model_labels = panel_legend_entries(frame, keys, intervals)
+    support_handles, support_labels = capability_legend_entries()
+    support = _fit_legend(fig, support_handles, support_labels, (3, 1), title="Support type")
+    model = _fit_legend(fig, model_handles, model_labels, range(min(len(model_handles), 5), 0, -1))
+    model_box = model.get_window_extent()
+    width_pt, height_pt = fig.get_size_inches() * POINTS_PER_INCH
+    gap_pt = plot_settings.font_sizes["small"]
+    support_box = support.get_window_extent()
+    model_width, model_height = model_box.size / fig.dpi * POINTS_PER_INCH
+    support_width, support_height = support_box.size / fig.dpi * POINTS_PER_INCH
+    if support_width > width_pt:
+        raise ValueError("support legend does not fit the canvas")
+    if model_width + gap_pt + support_width <= width_pt:
+        left_pt = (width_pt - model_width - gap_pt - support_width) / 2
+        model.set_bbox_to_anchor((left_pt / width_pt, bottom_pt / height_pt))
+        support.set_bbox_to_anchor(((left_pt + model_width + gap_pt) / width_pt, bottom_pt / height_pt))
+        return max(model_height, support_height)
+    support.set_bbox_to_anchor(((width_pt - support_width) / (2 * width_pt), bottom_pt / height_pt))
+    model.set_bbox_to_anchor(
+        ((width_pt - model_width) / (2 * width_pt), (bottom_pt + support_height + gap_pt) / height_pt)
+    )
+    return model_height + support_height + gap_pt
 
 
 def validate_legend_height(fig: plt.Figure, reserved_height_pt: float) -> None:
-    """Raise when a figure's sole legend exceeds its reserved vertical band."""
-    if len(fig.legends) != 1:
-        raise ValueError(f"expected one figure legend, found {len(fig.legends)}")
-    if reserved_height_pt <= 0:
-        raise ValueError("reserved legend height must be positive")
-    renderer = fig.canvas.get_renderer()
-    legend_height_pt = fig.legends[0].get_window_extent(renderer).height / fig.dpi * POINTS_PER_INCH
-    if legend_height_pt > reserved_height_pt:
-        raise ValueError(f"legend needs {legend_height_pt:.1f} pt but only {reserved_height_pt:.1f} pt is reserved")
-    legend_box = fig.legends[0].get_window_extent(renderer)
-    if legend_box.x0 < -0.5 or legend_box.x1 > fig.bbox.width + 0.5:
-        raise ValueError(
-            f"legend leaves the canvas horizontally: {legend_box.x0:.1f}..{legend_box.x1:.1f} "
-            f"outside 0..{fig.bbox.width:.1f}"
-        )
+    """Reject legend groups that overflow their reserved band or overlap each other."""
+    if not fig.legends or reserved_height_pt <= 0:
+        raise ValueError("legends and a positive reserved band are required")
+    boxes = [legend.get_window_extent(fig.canvas.get_renderer()) for legend in fig.legends]
+    height_pt = (max(box.y1 for box in boxes) - min(box.y0 for box in boxes)) / fig.dpi * POINTS_PER_INCH
+    if height_pt > reserved_height_pt + 0.01:
+        raise ValueError(f"legends need {height_pt:.1f} pt but only {reserved_height_pt:.1f} pt is reserved")
+    for index, box in enumerate(boxes):
+        if box.x0 < -0.5 or box.x1 > fig.bbox.width + 0.5:
+            raise ValueError("legend leaves the canvas horizontally")
+        if any(box.overlaps(other) for other in boxes[index + 1 :]):
+            raise ValueError("legend groups overlap")
 
 
 def add_legend(  # noqa: PLR0913 - figure, data, keys, intervals and both reservations are independent
@@ -958,21 +1015,8 @@ def add_legend(  # noqa: PLR0913 - figure, data, keys, intervals and both reserv
         Loaded bootstrap intervals, forwarded to :func:`coverage_labels` so a model drawn
         without whiskers is named as such rather than reading as a precise one.
     """
-    handles, labels = panel_legend_entries(frame, keys, intervals)
-    legend = fig.legend(
-        handles,
-        labels,
-        loc="lower center",
-        bbox_to_anchor=(0.5, 0.0),
-        frameon=False,
-        ncol=min(len(handles), 5),
-        borderpad=0.0,
-        labelspacing=0.2,
-        columnspacing=1.2,
-        handleheight=0.6,
-    )
-    fig.canvas.draw()
-    strip = legend.get_window_extent(fig.canvas.get_renderer()).height / fig.bbox.height
+    height_pt = draw_panel_legends(fig, frame, keys, intervals)
+    strip = height_pt / (fig.get_figheight() * POINTS_PER_INCH)
     fig.tight_layout(rect=(reserve_left, strip + _LEGEND_GAP + reserve_below, 1.0, 1.0))
 
 
@@ -1055,7 +1099,7 @@ def render(
                         fig,
                         out_dir,
                         f"ptm_holdout_v083_{family}_{metric}{suffix}",
-                        savefig_kwargs={"bbox_inches": None},
+                        savefig_kwargs={"bbox_inches": fig.bbox_inches},
                     )
                 )
                 plt.close(fig)

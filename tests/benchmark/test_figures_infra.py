@@ -106,11 +106,15 @@ def test_strokes_stay_inside_natures_printable_band():
 
 
 def test_text_sizes_respect_natures_floor_and_ceiling():
-    # Nature: 8 pt bold upright panel labels, every other text 5-7 pt.
-    sizes = [*plot_settings.font_sizes.values(), *plot_settings.axes.values(), *plot_settings.legend.values()]
+    sizes = [
+        *plot_settings.font_sizes.values(),
+        *plot_settings.axes.values(),
+        *plot_settings.legend.values(),
+        plot_settings.panel_label["size"],
+    ]
 
     assert all(5 <= size <= 7 for size in sizes)
-    assert plot_settings.panel_label == {"size": 8, "weight": "bold", "style": "normal"}
+    assert plot_settings.panel_label == {"size": plot_settings.font_sizes["large"], "weight": "bold", "style": "normal"}
 
 
 def test_vector_text_stays_editable_sans_serif():

@@ -45,8 +45,7 @@ class PlotSettings:
         self.font_sizes = {"small": 5, "medium": 6, "large": 7}
         self.axes = {"title_size": 7, "label_size": 6, "tick_size": 6}
         self.legend = {"font_size": 6, "title_size": 6}
-        # The one element allowed above the 7 pt ceiling.
-        self.panel_label = {"size": 8, "weight": "bold", "style": "normal"}
+        self.panel_label = {"size": self.font_sizes["large"], "weight": "bold", "style": "normal"}
         self.marker_sizes = {"small": 5, "medium": 10, "large": 15}
         self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83}
         self.highlight_colors = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}

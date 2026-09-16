@@ -40,6 +40,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     coverage_labels,
     draw_metric,
     draw_metric_performance,
+    draw_panel_legends,
     load_intervals,
     load_panel_data,
     measure_text_height_pt,
@@ -47,7 +48,6 @@ from experiments.benchmark.ptm_holdout_panels import (
     measure_tick_overhang_pt,
     model_dot_handles,
     ordered_strata,
-    panel_legend_entries,
     stratum_labels,
     validate_legend_height,
 )
@@ -67,7 +67,8 @@ PAGE_W_PT = 183.0 / 25.4 * POINTS_PER_INCH
 #: names whose length depends on the data, so `measure_tick_band_pt` derives it at draw time. A
 #: first attempt pinned it at 78 pt and the page came to 187 mm against a 170 mm ceiling.
 RIGHT_PT = 6.0
-TOP_PT = 14.0
+#: Titles have their own measured band; only a stroke-width clearance remains at the page edge.
+TOP_PT = plot_settings.linewidths["large"]
 #: Bounds on the plot height per row, which is DERIVED from what the measured bands leave over.
 #: The upper bound keeps a 3-row page from stretching into absurdly tall axes; the lower bound is
 #: where a 0-1 axis stops being readable, and the run should fail loudly rather than emit a
@@ -373,19 +374,19 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
         ordered = [key for key in MODEL_ORDER if key in plotted]
         handles = model_dot_handles(ordered)
         labels = coverage_labels(legend_frame, ordered, legend_frame.stratum.nunique(), intervals)
+        fig.legend(
+            handles,
+            labels,
+            loc="lower center",
+            bbox_to_anchor=(0.5, (BOTTOM_PT - 4.0) / page_h_pt),
+            frameon=False,
+            ncol=min(len(handles), 6),
+            borderpad=0.0,
+            labelspacing=0.2,
+            handleheight=0.6,
+        )
     else:
-        handles, labels = panel_legend_entries(legend_frame, list(plotted), intervals)
-    fig.legend(
-        handles,
-        labels,
-        loc="lower center",
-        bbox_to_anchor=(0.5, (BOTTOM_PT - 4.0) / page_h_pt),
-        frameon=False,
-        ncol=min(len(handles), 6),
-        borderpad=0.0,
-        labelspacing=0.2,
-        handleheight=0.6,
-    )
+        draw_panel_legends(fig, legend_frame, list(plotted), intervals, bottom_pt=BOTTOM_PT - 4.0)
     fig.text(
         0.5,
         3.0 / page_h_pt,
@@ -489,7 +490,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
 
         out_dir.mkdir(parents=True, exist_ok=True)
         suffix = "" if len(pages) == 1 else f"_part{number}"
-        written = save_figure_formats(fig, out_dir, f"{stem}{suffix}", savefig_kwargs={"bbox_inches": None})
+        written = save_figure_formats(fig, out_dir, f"{stem}{suffix}", savefig_kwargs={"bbox_inches": fig.bbox_inches})
         plt.close(fig)
         logger.info(
             f"composited {len(indices)} rows, {sum(len(rows[index][1]) for index in indices)} strata, "
