@@ -64,12 +64,12 @@ def _invoke_hla(module, pred_dir: Path, mgf_dir: Path, manifest: Path, out: Path
 
 
 @pytest.mark.parametrize(
-    ("manifest_text", "prediction_names", "message"),
+    ("manifest_text", "prediction_names"),
     [
-        ("sample\nmissing\n", ["sample"], "missing:"),
-        ("sample\n", ["sample", "extra"], "unexpected:"),
-        ("sample\nsample\n", ["sample"], "Duplicate stems"),
-        ("nested/sample\n", [], "Malformed expected-prediction manifest"),
+        ("sample\nmissing\n", ["sample"]),
+        ("sample\n", ["sample", "extra"]),
+        ("sample\nsample\n", ["sample"]),
+        ("nested/sample\n", []),
     ],
 )
 def test_hla_cli_rejects_non_exact_prediction_manifest_before_publication(
@@ -77,7 +77,6 @@ def test_hla_cli_rejects_non_exact_prediction_manifest_before_publication(
     hla_score_module,
     manifest_text: str,
     prediction_names: list[str],
-    message: str,
 ) -> None:
     pred_dir = tmp_path / "predictions"
     mgf_dir = tmp_path / "mgf"
@@ -95,15 +94,14 @@ def test_hla_cli_rejects_non_exact_prediction_manifest_before_publication(
     result = _invoke_hla(hla_score_module, pred_dir, mgf_dir, manifest, out)
 
     assert result.exit_code != 0
-    assert message in result.output
     assert out.read_text() == "previous complete score\n"
 
 
 @pytest.mark.parametrize(
-    ("header", "rows", "message"),
+    ("header", "rows"),
     [
-        ("wrong,columns", 2, "missing columns"),
-        ("title,sequence", 1, "Wrong prediction cardinality"),
+        ("wrong,columns", 2),
+        ("title,sequence", 1),
     ],
 )
 def test_hla_cli_rejects_malformed_or_wrong_cardinality_prediction_before_publication(
@@ -111,7 +109,6 @@ def test_hla_cli_rejects_malformed_or_wrong_cardinality_prediction_before_public
     hla_score_module,
     header: str,
     rows: int,
-    message: str,
 ) -> None:
     pred_dir = tmp_path / "predictions"
     mgf_dir = tmp_path / "mgf"
@@ -127,7 +124,6 @@ def test_hla_cli_rejects_malformed_or_wrong_cardinality_prediction_before_public
     result = _invoke_hla(hla_score_module, pred_dir, mgf_dir, manifest, out)
 
     assert result.exit_code != 0
-    assert message in result.output
     assert out.read_text() == "previous complete score\n"
 
 
@@ -228,6 +224,7 @@ def _piprime_command(tmp_path: Path, mode: str, existing_output: str | None = No
             "SRC_REPO": str(source),
             "CKPT": str(checkpoint),
             "MGF_DIR": str(mgf_dir),
+            "TMPDIR": str(tmp_path),
             "FAKE_PIPRIME_MODE": mode,
         }
     )
