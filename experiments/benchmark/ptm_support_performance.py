@@ -18,11 +18,13 @@ import typer
 from loguru import logger
 from matplotlib.lines import Line2D
 from matplotlib.text import Text
+from matplotlib.ticker import LogFormatter
 from scipy.stats import spearmanr
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.labels import compact_count
+from alphanovo.utils.figures.layout import POINTS_PER_INCH
 from experiments.benchmark.ptm_holdout_panels import (
     DEFAULT_MIN_PSMS,
     HEAD_TO_HEAD,
@@ -45,7 +47,7 @@ DEFAULT_CELL_ROOT = Path(
 DEFAULT_OUT = Path("outputs/supplementary_figures/ptm_support_performance")
 DEFAULT_TRAINING_SUPPORT = DEFAULT_OUT / "ptm_training_support.csv"
 RELATIONSHIP_HEIGHT_IN = 2.75
-THREE_D_WIDTH_IN = plot_settings.preset_sizes["0.75"] / 25.4
+THREE_D_WIDTH_IN = plot_settings.preset_sizes["0.5"] / 25.4
 THREE_D_HEIGHT_IN = 3.9
 SUPPORT_DIMENSIONS = (
     ("training_psms", "training PSMs containing modification (log scale)"),
@@ -181,6 +183,7 @@ def _draw_relationships(
         test = indexed_statistics.loc[column]
         ax.set_title(f"Spearman $\\rho$ = {test.spearman_rho:.2f}; Holm $P$ = {test.p_value_holm:.1e}")
         ax.set_xscale("log")
+        ax.xaxis.set_major_formatter(LogFormatter(base=10, labelOnlyBase=True))
         ax.set_xlabel(xlabel)
         ax.set_ylim(0.0, 1.0)
         ax.grid(color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
@@ -220,6 +223,7 @@ def _draw_three_dimensional(data: pd.DataFrame, model: str, metric: str) -> plt.
         depthshade=False,
     )
     ax.set_xlabel("training PSMs (log scale)", labelpad=6)
+    ax.set_ylabel("unique sequences (log scale)", labelpad=ax.xaxis.labelpad)
     x_ticks, x_labels = _decade_ticks(data.training_psms)
     y_ticks, y_labels = _decade_ticks(data.training_unique_sequences)
     ax.set_xticks(x_ticks, x_labels)
@@ -229,16 +233,7 @@ def _draw_three_dimensional(data: pd.DataFrame, model: str, metric: str) -> plt.
     ax.view_init(elev=24, azim=-56)
     ax.set_position([0.03, 0.15, 0.84, 0.78])
     ax.legend(handles=[_model_handle(model)], loc="upper left", frameon=False, borderpad=0.0)
-    fig.text(
-        0.76,
-        0.08,
-        "unique sequences (log scale)",
-        rotation=35,
-        ha="center",
-        va="center",
-        fontsize=plot_settings.axes["label_size"],
-    )
-    fig.text(
+    metric_label = fig.text(
         0.965,
         0.52,
         zlabel,
@@ -247,6 +242,27 @@ def _draw_three_dimensional(data: pd.DataFrame, model: str, metric: str) -> plt.
         va="center",
         fontsize=plot_settings.axes["label_size"],
     )
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    clearance_px = plot_settings.linewidths["large"] * fig.dpi / POINTS_PER_INCH
+    text_boxes = [
+        text.get_window_extent(renderer) for text in fig.findobj(Text) if text.get_visible() and text.get_text()
+    ]
+    bottom_px = min(box.y0 for box in text_boxes) - clearance_px
+    height_px = max(box.y1 for box in text_boxes) + clearance_px - bottom_px
+    axis_box = ax.get_window_extent(renderer).frozen()
+    metric_y_px = metric_label.get_position()[1] * fig.bbox.height
+    # Compact the measured label bands while preserving physical axes and projection geometry.
+    fig.set_figheight(height_px / fig.dpi)
+    ax.set_position(
+        [
+            axis_box.x0 / fig.bbox.width,
+            (axis_box.y0 - bottom_px) / height_px,
+            axis_box.width / fig.bbox.width,
+            axis_box.height / height_px,
+        ]
+    )
+    metric_label.set_y((metric_y_px - bottom_px) / height_px)
     return fig
 
 
@@ -278,7 +294,7 @@ def render(  # noqa: PLR0913 - run, metrics, support census, selection and desti
         relationship_fig,
         out_dir,
         f"{stem}_relationships",
-        savefig_kwargs={"bbox_inches": None},
+        savefig_kwargs={"bbox_inches": relationship_fig.bbox_inches},
     )
     plt.close(relationship_fig)
 
@@ -290,7 +306,7 @@ def render(  # noqa: PLR0913 - run, metrics, support census, selection and desti
         three_d_fig,
         out_dir,
         f"{stem}_3d",
-        savefig_kwargs={"bbox_inches": None},
+        savefig_kwargs={"bbox_inches": three_d_fig.bbox_inches},
     )
     plt.close(three_d_fig)
 

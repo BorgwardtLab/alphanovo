@@ -237,16 +237,15 @@ def validate_tick_label_sizes(fig: Figure, size_pt: float = MIN_FONT_PT) -> None
 def validate_text_sizes(texts: list[Text], *, panel_label_gid_prefix: str | None = None) -> None:
     """Raise unless every text sits in the manuscript 5-7 pt band.
 
-    Panel labels are the one element allowed above the 7 pt ceiling, so texts tagged
-    with ``panel_label_gid_prefix`` are held to the panel-label size exactly instead.
+    Texts tagged with ``panel_label_gid_prefix`` must also match the shared
+    panel-label size.
 
     Parameters
     ----------
     texts : list of matplotlib.text.Text
         Texts to check.
     panel_label_gid_prefix : str, optional
-        GID prefix marking panel labels. Without it every text is held to 5-7 pt, which
-        a lettered composite fails.
+        GID prefix marking panel labels that must match the shared panel-label size.
 
     Raises
     ------
@@ -258,8 +257,9 @@ def validate_text_sizes(texts: list[Text], *, panel_label_gid_prefix: str | None
     -------
     >>> import matplotlib.pyplot as plt
     >>> from alphanovo.utils.figures.bands import validate_text_sizes
+    >>> from alphanovo.utils.figures.defaults import plot_settings
     >>> fig = plt.figure()
-    >>> label = fig.text(0.0, 1.0, "a", fontsize=8)
+    >>> label = fig.text(0.0, 1.0, "a", fontsize=plot_settings.panel_label["size"])
     >>> label.set_gid("panel-label-a")
     >>> validate_text_sizes([label], panel_label_gid_prefix="panel-label-")
     >>> plt.close(fig)
@@ -269,10 +269,8 @@ def validate_text_sizes(texts: list[Text], *, panel_label_gid_prefix: str | None
         font_size = float(text.get_fontsize())
         gid = text.get_gid()
         is_panel_label = bool(panel_label_gid_prefix and gid and gid.startswith(panel_label_gid_prefix))
-        valid = (
-            np.isclose(font_size, plot_settings.panel_label["size"])
-            if is_panel_label
-            else MIN_FONT_PT <= font_size <= MAX_FONT_PT
+        valid = MIN_FONT_PT <= font_size <= MAX_FONT_PT and (
+            not is_panel_label or np.isclose(font_size, plot_settings.panel_label["size"])
         )
         if not valid:
             bad_sizes.append((text.get_text(), font_size))

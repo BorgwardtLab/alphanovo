@@ -27,17 +27,18 @@ from loguru import logger
 from matplotlib.text import Text
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
-from alphanovo.utils.figures.defaults import MAX_FIGURE_HEIGHT_MM
+from alphanovo.utils.figures.defaults import MAX_FIGURE_HEIGHT_MM, plot_settings
 from alphanovo.utils.figures.layout import POINTS_PER_INCH, add_axes_pt
+from experiments.benchmark.ptm_holdout_composite import measure_title_band_pt
 from experiments.benchmark.ptm_holdout_panels import (
     DEFAULT_MIN_PSMS,
     METRICS,
     draw_metric_horizontal,
+    draw_panel_legends,
     load_intervals,
     load_panel_data,
     measure_name_column_pt,
     ordered_strata,
-    panel_legend_entries,
     stratum_labels,
     validate_legend_height,
 )
@@ -62,7 +63,6 @@ ROW_PITCH_PT = 7.4
 
 COLUMN_GAP_PT = 16.0
 RIGHT_PT = 8.0
-TOP_PT = 20.0
 #: The model and capability key must clear the x label above and page edge below. The reserved
 #: band is large enough for the wrapped key and is checked against the rendered artist below.
 LEGEND_H_PT = 26.0
@@ -95,17 +95,18 @@ def rows(
     # Rows are a fixed pitch, so how many fit a page is arithmetic, not a guess. Chunk to that and
     # emit numbered parts rather than raising: a family that outgrows one page is expected once the
     # display floor drops, and silently dropping its tail would be worse than a second file.
+    columns = list(METRICS)
+    top_pt = measure_title_band_pt([METRICS[name][0] for name in columns]) + plot_settings.linewidths["large"]
     ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * POINTS_PER_INCH
-    per_page = int((ceiling_pt - TOP_PT - LEGEND_H_PT - BOTTOM_PT) // ROW_PITCH_PT)
+    per_page = int((ceiling_pt - top_pt - LEGEND_H_PT - BOTTOM_PT) // ROW_PITCH_PT)
     pages = [strata[index : index + per_page] for index in range(0, len(strata), per_page)]
 
-    columns = list(METRICS)
     name_w_pt = measure_name_column_pt(stratum_labels(frame, strata)) + NAME_GAP_PT
     axis_w_pt = (PAGE_W_PT - name_w_pt - RIGHT_PT - COLUMN_GAP_PT * (len(columns) - 1)) / len(columns)
 
     for page, page_strata in enumerate(pages, start=1):
         plot_h_pt = len(page_strata) * ROW_PITCH_PT
-        page_h_pt = TOP_PT + plot_h_pt + LEGEND_H_PT + BOTTOM_PT
+        page_h_pt = top_pt + plot_h_pt + LEGEND_H_PT + BOTTOM_PT
         fig = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, page_h_pt / POINTS_PER_INCH))
         plotted: set[str] = set()
 
@@ -122,18 +123,7 @@ def rows(
             if column:
                 ax.set_yticklabels([])
         legend_frame = frame[frame.stratum.isin(page_strata)]
-        handles, labels = panel_legend_entries(legend_frame, list(plotted), intervals)
-        fig.legend(
-            handles,
-            labels,
-            loc="lower center",
-            bbox_to_anchor=(0.5, 2.0 / page_h_pt),
-            frameon=False,
-            ncol=min(len(handles), 6),
-            borderpad=0.0,
-            labelspacing=0.2,
-            handleheight=0.6,
-        )
+        draw_panel_legends(fig, legend_frame, list(plotted), intervals, bottom_pt=2.0)
 
         fig.canvas.draw()
         validate_stroke_widths(fig)
@@ -143,7 +133,7 @@ def rows(
         out_dir.mkdir(parents=True, exist_ok=True)
         suffix = "" if len(pages) == 1 else f"_part{page}"
         written = save_figure_formats(
-            fig, out_dir, f"ptm_holdout_v083_rows_{family}{suffix}", savefig_kwargs={"bbox_inches": None}
+            fig, out_dir, f"ptm_holdout_v083_rows_{family}{suffix}", savefig_kwargs={"bbox_inches": fig.bbox_inches}
         )
         plt.close(fig)
         logger.info(
