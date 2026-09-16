@@ -72,16 +72,18 @@ fi
 source "$VENV/bin/activate"
 # Upstream ships `n_beams: 5 # No beam search`; stage a private copy so SRC_REPO stays pristine
 # and concurrent jobs cannot race on its config.
-REPO_COPY=$(mktemp -d)/pi-PrimeNovo
-cp -a "$SRC_REPO" "$REPO_COPY"
-trap 'rm -rf "$(dirname "$REPO_COPY")"' EXIT
+task_dir=$(mktemp -d) || exit 1
+trap 'rm -rf -- "$task_dir"' EXIT
+REPO_COPY="$task_dir/pi-PrimeNovo"
+cp -a "$SRC_REPO" "$REPO_COPY" || exit 1
 sed -i -E "s/^n_beams: .*/n_beams: ${BEAMS}  # benchmark: paper-recommended CTC beam width/" "$REPO_COPY/PrimeNovo/config.yaml"
 grep -q "^n_beams: ${BEAMS}\b" "$REPO_COPY/PrimeNovo/config.yaml" || { echo "FATAL: n_beams != $BEAMS"; exit 1; }
 echo "config: $(grep '^n_beams:' "$REPO_COPY/PrimeNovo/config.yaml")"
 
 # PrimeNovo has no --output: it always writes ./denovo.tsv into the cwd, so each species needs its
 # own working directory or concurrent jobs would clobber one another.
-work=$(mktemp -d)
+work="$task_dir/work"
+mkdir "$work" || exit 1
 rc=0
 ( cd "$work" && PYTHONPATH="$REPO_COPY" python -m PrimeNovo.PrimeNovo --mode=denovo --peak_path="$MGF" --model="$CKPT" ) || rc=$?
 candidate="$work/denovo.tsv"
@@ -114,5 +116,4 @@ else
   fi
   [ -z "$part" ] || rm -f "$part"
 fi
-rm -rf "$work"
 exit $rc
