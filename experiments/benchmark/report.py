@@ -28,7 +28,6 @@ from experiments.benchmark.gallery_data import BootstrapEvidence, aggregate_data
 from experiments.benchmark.gallery_figures import POOLED_REGIME
 from experiments.benchmark.plotting import FIGURE_FORMATS, HEADLINE_CELLS, PR_COMPARISON_CELLS, ordered_models
 from experiments.benchmark.pr_reporting import (
-    UNSWEEPABLE_PR_MODELS,
     PrBootstrapConfig,
     PrCurveRequirements,
     PrCurveSettings,
@@ -38,8 +37,8 @@ from experiments.benchmark.pr_reporting import (
 )
 from experiments.benchmark.registry import DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import HEADLINE_METRICS as METRICS
-from experiments.benchmark.score import STRUCTURALLY_UNAVAILABLE
 from experiments.benchmark.staging import bench_root, normalize_species
+from external_model_evals._common import publishes_fdr
 
 CFG = Path("experiments/benchmark/config")
 _PR_CURVE_SETTINGS = PrCurveSettings(n_points=400, bootstrap=PrBootstrapConfig())
@@ -65,7 +64,7 @@ METRIC_LABELS = {
 # reader never has to hunt for it among the baselines.
 ALPHANOVO = "AlphaNovo"
 
-MetricStatus = Literal["observed", "missing", "not_applicable"]
+MetricStatus = Literal["observed", "missing", "not_applicable", "not_evaluated"]
 
 
 CLEAVAGE_COVERAGE_DEFINITION = (
@@ -259,15 +258,16 @@ def metric_status(model: str, metric: str, value: float, *, applicable: bool = T
     -------
     MetricStatus
         ``"observed"`` when an applicable value is present,
-        ``"not_applicable"`` for an invalid checkpoint/cell pair or a
-        structurally unavailable model/metric pair, and ``"missing"`` otherwise.
+        ``"not_applicable"`` for an invalid checkpoint/cell pair,
+        ``"not_evaluated"`` for a metric excluded by publication policy, and
+        ``"missing"`` otherwise.
     """
     if not applicable:
         return "not_applicable"
+    if metric == "fdr_recall" and not publishes_fdr(model_name=model):
+        return "not_evaluated"
     if pd.notna(value):
         return "observed"
-    if (model, metric) in STRUCTURALLY_UNAVAILABLE:
-        return "not_applicable"
     return "missing"
 
 
@@ -295,10 +295,12 @@ def merge_expected_results(grid: pd.DataFrame, real: pd.DataFrame) -> pd.DataFra
         if metric not in table:
             table[metric] = np.nan
         table.loc[~table["applicable"], metric] = np.nan
-        table[f"status_{metric}"] = [
+        statuses = [
             metric_status(row.model, metric, getattr(row, metric), applicable=row.applicable)
             for row in table.itertuples()
         ]
+        table[f"status_{metric}"] = statuses
+        table.loc[pd.Series(statuses, index=table.index).eq("not_evaluated"), metric] = np.nan
     return table
 
 
@@ -336,6 +338,8 @@ def _reconcile_direct_interval(
         raise ValueError(f"direct bootstrap interval is outside benchmark grid: {'/'.join(direct_key)}")
     if metric not in METRICS:
         raise ValueError(f"unknown direct bootstrap metric: {metric}")
+    if metric == "fdr_recall" and not publishes_fdr(model_name=identity[0]):
+        return
     point, low, high = float(raw_point), float(raw_low), float(raw_high)
     if not np.isfinite((point, low, high)).all() or not low <= point <= high:
         raise ValueError(f"invalid direct bootstrap interval: {'/'.join(direct_key)}")
@@ -404,11 +408,27 @@ def _exclude_bootstrap_metrics(evidence: BootstrapEvidence, excluded: Sequence[s
     unknown = excluded_metrics.difference(METRICS)
     if unknown:
         raise ValueError(f"unknown excluded bootstrap metrics: {sorted(unknown)}")
-    if not excluded_metrics:
+    if not excluded_metrics and evidence.direct.empty and not evidence.replicates:
         return evidence
+    if evidence.direct.empty:
+        direct = evidence.direct.copy()
+    else:
+        direct_keep = ~evidence.direct["metric"].isin(excluded_metrics)
+        direct_keep &= pd.Series(
+            [
+                metric != "fdr_recall" or publishes_fdr(model_name=str(model))
+                for model, metric in evidence.direct[["model", "metric"]].itertuples(index=False, name=None)
+            ],
+            index=evidence.direct.index,
+        )
+        direct = evidence.direct.loc[direct_keep].copy()
     return BootstrapEvidence(
-        direct=evidence.direct.loc[~evidence.direct["metric"].isin(excluded_metrics)].copy(),
-        replicates={key: values for key, values in evidence.replicates.items() if key[-1] not in excluded_metrics},
+        direct=direct,
+        replicates={
+            key: values
+            for key, values in evidence.replicates.items()
+            if key[-1] not in excluded_metrics and (key[-1] != "fdr_recall" or publishes_fdr(model_name=str(key[-2])))
+        },
         provenance=evidence.provenance.copy(),
     )
 
@@ -1572,11 +1592,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
     expected_pr_species = {cell: set(counts) for cell, counts in expected_pr_counts.items()}
     configured_models = load_models(CFG / "models.yaml")
     expected_pr_models = {
-        cell: [
-            name
-            for name, model in configured_models.items()
-            if model.applies_to(cell) and name not in UNSWEEPABLE_PR_MODELS
-        ]
+        cell: [name for name, model in configured_models.items() if model.applies_to(cell)]
         for cell in PR_COMPARISON_CELLS
     }
     frames = load_cell_pr_curves(
@@ -1603,13 +1619,13 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     "question": "How does peptide precision change as each model predicts a larger share of test spectra?",
                     "takeaway": "Casanovo-style coverage separates confidence ranking from attainable recall across paired "
                     "source and maximal-de-leaked datasets.",
-                    "interpretation": "Coverage is the number of finite-confidence predictions retained at a threshold divided by "
+                    "interpretation": "Coverage is the number of scored predictions retained at a threshold divided by "
                     "every spectrum in the panel's MGF files. Peptide precision is the correct retained predictions "
                     "divided by all retained predictions. Tied scores enter together. Shading is a 95% pointwise "
                     "interval from 5,000 bootstrap resamples drawn within species.",
-                    "caveat": "A curve ending below 100% means the completed model export lacks a finite peptide-level score "
+                    "caveat": "A curve ending below 100% means the completed model export lacks a non-NaN ranking score "
                     "for some spectra. Nine-species v2 uses its balanced source cell because no v2 cell is named "
-                    "leaked. RNoVA is excluded because it defines no peptide-level confidence.",
+                    "leaked. RNoVA uses summed native token Q-scores, not native target-decoy calibration.",
                     "alt": "Square peptide precision-coverage panels pairing source and maximal-de-leaked datasets, one "
                     "stack per dataset version, with shared zero-to-one axes.",
                     "section": "main",
@@ -1638,7 +1654,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     "95% pointwise interval from 5,000 bootstrap resamples drawn within species.",
                     "caveat": "Every plotted export is atomic, marked observed, and bounded by exact per-species MGF spectrum "
                     "counts. Nine-species v2 uses its balanced source cell because no v2 cell is named leaked. RNoVA "
-                    "is excluded because it defines no peptide-level confidence; no token-score aggregation was invented.",
+                    "uses summed native token Q-scores, not native target-decoy calibration.",
                     "alt": "Square precision-recall panels pairing source and maximal-de-leaked datasets, one stack per "
                     "dataset version, with shared percentage axes and one model legend.",
                     "section": "main",
@@ -1687,9 +1703,9 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                 "takeaway": "Recall at FDR is substantially less complete than peptide recall, so its evidence base "
                 "is reported explicitly instead of being folded into a universal model ranking.",
                 "interpretation": "The categorical matrix separates missing exports, partial species coverage, complete results, "
-                "and models for which the metric is structurally unavailable.",
-                "caveat": "RNoVA emits token-level scores rather than the peptide-level confidence required by this "
-                "metric; those cells are marked — rather than assigned a numeric value.",
+                "and non-applicable model/dataset pairs.",
+                "caveat": "RNoVA retains native target-decoy filtering for internal discovery, but final peptide FDR "
+                "is not evaluated for the shared benchmark; its exclusion is policy, not missing output.",
                 "alt": "Categorical matrix of recall-at-FDR result availability by model and benchmark dataset.",
                 "section": "supplement",
                 "dataset": None,
@@ -1742,12 +1758,24 @@ def _models_for(table: pd.DataFrame, intervals: pd.DataFrame) -> list[str]:
     return ordered_models(models)
 
 
+def _published_interval_rows(intervals: pd.DataFrame) -> pd.DataFrame:
+    if intervals.empty or not {"model", "metric"}.issubset(intervals):
+        return intervals
+    keep = [
+        metric != "fdr_recall" or publishes_fdr(model_name=str(model))
+        for model, metric in intervals[["model", "metric"]].itertuples(index=False, name=None)
+    ]
+    return intervals.loc[keep]
+
+
 def _metric_status_html(rows: pd.DataFrame, metric: str) -> str:
     if rows.empty:
         return '<span class="state missing">No result</span>'
     status_column = f"status_{metric}"
     if status_column in rows:
         statuses = rows[status_column].dropna().astype(str)
+        if not statuses.empty and statuses.eq("not_evaluated").all():
+            return '<span class="state not-evaluated">Not evaluated by policy</span>'
         if not statuses.empty and statuses.eq("not_applicable").all():
             return '<span class="state not-applicable">Not applicable</span>'
         if statuses.eq("observed").any():
@@ -1767,6 +1795,7 @@ def _interval_html(row: object, *, include_coverage: bool) -> str:
 
 def _results_table_html(table: pd.DataFrame, aggregate_intervals: pd.DataFrame, cell: str) -> str:
     """Render aggregate point estimates, confidence intervals, and coverage."""
+    aggregate_intervals = _published_interval_rows(aggregate_intervals)
     table_rows = table[table["dataset"].eq(cell)] if "dataset" in table else table.iloc[0:0]
     interval_rows = (
         aggregate_intervals[aggregate_intervals["dataset"].eq(cell)]
@@ -1805,6 +1834,7 @@ def _species_table_html(
     species: str,
 ) -> str:
     """Render direct species point estimates and confidence intervals."""
+    direct_intervals = _published_interval_rows(direct_intervals)
     table_rows = (
         table[table["dataset"].eq(cell) & table["species"].eq(species)]
         if {"dataset", "species"}.issubset(table)
@@ -1904,12 +1934,30 @@ def _appendix_value(value: object, column: str) -> str:
     return html.escape(str(value))
 
 
+def _source_contains_unpublished_fdr(csv_path: Path) -> bool:
+    if not csv_path.exists():
+        return False
+    try:
+        identities = pd.read_csv(csv_path, usecols=["model", "metric"])
+    except (OSError, UnicodeDecodeError, ValueError, pd.errors.ParserError):
+        return True
+    return any(
+        metric == "fdr_recall" and not publishes_fdr(model_name=str(model))
+        for model, metric in identities[["model", "metric"]].itertuples(index=False, name=None)
+    )
+
+
+def _withheld_source_notice() -> str:
+    return '<span class="state not-evaluated">Source withheld: regenerate under the current publication policy</span>'
+
+
 def _bootstrap_appendix_html(
     direct_intervals: pd.DataFrame,
     summary_path: Path | None,
     bundle_prefixes: Sequence[Path],
 ) -> str:
-    """Render every validated direct bootstrap row and every source link."""
+    """Render validated direct rows and links to policy-safe sources."""
+    direct_intervals = _published_interval_rows(direct_intervals)
     columns = (
         "dataset",
         "species",
@@ -1942,12 +1990,19 @@ def _bootstrap_appendix_html(
     )
     if summary_path is None:
         summary_link = '<span class="state missing">Consolidated summary CSV not supplied</span>'
+    elif _source_contains_unpublished_fdr(summary_path):
+        summary_link = _withheld_source_notice()
     else:
         summary_href = summary_path.resolve().as_posix()
         summary_link = f'<a href="{html.escape(summary_href)}"><code>{html.escape(summary_href)}</code></a>'
     bundle_links = []
     for supplied_prefix in bundle_prefixes:
         prefix = Path(supplied_prefix).with_suffix("")
+        if _source_contains_unpublished_fdr(prefix.with_suffix(".csv")):
+            bundle_links.append(
+                f'<li class="bundle-source"><span>{html.escape(prefix.name)}</span>{_withheld_source_notice()}</li>'
+            )
+            continue
         assets = []
         for suffix in (".csv", ".npz", ".json"):
             asset = prefix.with_suffix(suffix).resolve().as_posix()
@@ -2061,8 +2116,8 @@ def render_html(  # noqa: PLR0913 - validated gallery inputs remain independentl
     bootstrap_prefixes: Sequence[Path] | None = None,
 ) -> str:
     """Render an exhaustive dataset-to-species engineering gallery."""
-    direct = direct_intervals if direct_intervals is not None else pd.DataFrame()
-    aggregates = aggregate_intervals if aggregate_intervals is not None else pd.DataFrame()
+    direct = _published_interval_rows(direct_intervals if direct_intervals is not None else pd.DataFrame())
+    aggregates = _published_interval_rows(aggregate_intervals if aggregate_intervals is not None else pd.DataFrame())
     availability = pr_availability if pr_availability is not None else pd.DataFrame()
     species_mapping = dataset_species or {}
     prefixes = bootstrap_prefixes or ()
@@ -2143,6 +2198,7 @@ def render_html(  # noqa: PLR0913 - validated gallery inputs remain independentl
     n_observed = int(statuses.eq("observed").sum())
     n_missing = int(statuses.eq("missing").sum())
     n_not_applicable = int(statuses.eq("not_applicable").sum())
+    n_not_evaluated = int(statuses.eq("not_evaluated").sum())
     appendix_html = _bootstrap_appendix_html(direct, bootstrap_summary_path, prefixes)
 
     css = f"""
@@ -2175,7 +2231,7 @@ def render_html(  # noqa: PLR0913 - validated gallery inputs remain independentl
     .measure span:nth-child(2){{width:27%;background:var(--good)}}.measure span:nth-child(3){{width:15%;background:var(--warn)}}
     section.block{{margin:0 0 76px;scroll-margin-top:25px}}
     .section-kicker{{margin-bottom:8px}}.section-note{{max-width:860px;margin:-10px 0 24px;color:#b8c0ce}}
-    .status-grid{{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-bottom:22px}}
+    .status-grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:22px}}
     .status-card{{padding:22px;background:var(--card);border:1px solid var(--line);border-radius:3px}}
     .status-card strong{{display:block;color:var(--head);font:700 28px/1 Georgia,serif}}
     .status-card span{{display:block;margin-top:8px;color:#b8c0ce;font-size:12px}}
@@ -2203,7 +2259,7 @@ def render_html(  # noqa: PLR0913 - validated gallery inputs remain independentl
     th:first-child{{position:sticky;left:0;background:var(--card);text-align:left}}thead th{{color:var(--frost)}}tbody th{{color:var(--head)}}
     tr.alpha{{background:rgba(136,192,208,.12)}}.uncertainty{{font-variant-numeric:tabular-nums}}
     .coverage{{display:block;color:var(--warn)}}.state{{font-weight:650}}.missing{{color:var(--bad)}}
-    .not-applicable{{color:#b8c0ce}}.unavailable{{color:var(--warn)}}
+    .not-applicable{{color:#b8c0ce}}.not-evaluated,.unavailable{{color:var(--warn)}}
     .pr-status{{display:block;text-align:left}}.pr-status small{{display:block;color:#b8c0ce;white-space:normal}}
     .bootstrap-sources{{padding:20px;background:var(--card);border-left:3px solid var(--frost)}}
     .bootstrap-sources ol{{columns:2;column-gap:30px}}.bundle-source{{break-inside:avoid;margin-bottom:12px}}
@@ -2250,9 +2306,10 @@ document.addEventListener("error", (event) => {{
       <div class="status-grid">
         <div class="status-card"><strong>{n_observed:,}</strong><span>Observed metric values</span></div>
         <div class="status-card"><strong>{n_missing:,}</strong><span>No-result metric entries</span></div>
+        <div class="status-card"><strong>{n_not_evaluated:,}</strong><span>Not-evaluated metric entries</span></div>
         <div class="status-card"><strong>{n_not_applicable:,}</strong><span>Not-applicable metric entries</span></div>
       </div>
-      <div class="key"><span><b>No result</b> export or metric absent</span><span><b>Not applicable</b> structurally unavailable</span><span><b>n/N partial</b> incomplete species coverage</span></div>
+      <div class="key"><span><b>No result</b> export or metric absent</span><span><b>Not evaluated by policy</b> deliberately excluded metric</span><span><b>Not applicable</b> structurally unavailable</span><span><b>n/N partial</b> incomplete species coverage</span></div>
       <h3>Precision-recall availability</h3>
       {_pr_availability_html(availability, datasets)}
     </section>
@@ -2353,7 +2410,7 @@ def load_pooled_regime_evidence(regime_root: Path, dataset: str, regimes: Sequen
         raise FileNotFoundError(
             "missing pooled regime bootstrap bundles: " + ", ".join(str(prefix) for prefix in absent)
         )
-    direct = load_bootstrap_evidence(prefixes).direct
+    direct = _exclude_bootstrap_metrics(load_bootstrap_evidence(prefixes), ()).direct
     loaded = set(direct["species"])
     if loaded != set(regimes):
         raise ValueError(

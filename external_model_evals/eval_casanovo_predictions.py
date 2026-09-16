@@ -408,18 +408,13 @@ def _load_casanovo_predictions_helper(pred_path: str) -> LoadedPredictions | Non
     if not raw_predictions:
         return None
 
-    sequences, mods, mod_sites, parse_failed = extract_aa_sequence_and_mod_details(
-        raw_predictions, preserve_prediction_nterm_mods=True
-    )
+    sequences, mods, mod_sites, _parse_failed = extract_aa_sequence_and_mod_details(raw_predictions, prediction=True)
 
     confidence_scores, confidence_index_addressed = _align_confidence_scores(df, alignment, pred_path)
     pairable = len(confidence_scores) == len(sequences) and confidence_index_addressed == index_addressed
     conf_tensor = None
     if confidence_scores and pairable:
         conf_tensor = torch.tensor(confidence_scores, dtype=torch.float32)
-        for i, failed in enumerate(parse_failed):
-            if failed:
-                conf_tensor[i] = float("nan")
     elif confidence_scores:
         logger.warning(
             f"Discarding confidence scores from {pred_path}: {len(confidence_scores)} scores "

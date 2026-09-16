@@ -1,7 +1,5 @@
 """Content-addressed provenance for resumable RNoVA artifacts."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os
@@ -18,7 +16,13 @@ RUNTIME_SCHEMA_VERSION = 1
 CACHE_SCHEMA_VERSION = 2
 IMPLEMENTATION_ARTIFACTS = tuple(
     Path(__file__).resolve().with_name(name)
-    for name in ("rnova_resumable.sbatch", "rnova_finalize.sbatch", "rnova_chunk.py", "rnova_cache.py")
+    for name in (
+        "rnova_resumable.sbatch",
+        "rnova_finalize.sbatch",
+        "rnova_chunk.py",
+        "rnova_cache.py",
+        "rnova_candidates.py",
+    )
 )
 
 
@@ -146,6 +150,8 @@ def _pin_value(
         "artifacts": {
             "staged_sha256": _sha256(staged),
             "candidate_sha256": _sha256(candidate),
+            "filled_sha256": _sha256(candidate.with_name("filled_peptides.csv")),
+            "candidate_evidence_sha256": _sha256(candidate.with_name("candidate_evidence.json")),
         },
     }
 

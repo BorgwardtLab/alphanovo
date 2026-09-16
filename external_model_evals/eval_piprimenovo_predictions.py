@@ -168,17 +168,11 @@ def _load_piprimenovo_predictions_helper(pred_path: str) -> LoadedPredictions | 
     raw_sequences, conf_scores, index_addressed = process_piprimenovo_predictions(pred_path)
     if not raw_sequences:
         return None
-    normalised_sequences: list[str] = [seq.replace("]-", "").replace("]", "").replace("[", "") for seq in raw_sequences]
-    sequences, mods, mod_sites, parse_failed = extract_aa_sequence_and_mod_details(
-        normalised_sequences, preserve_prediction_nterm_mods=True
-    )
+    sequences, mods, mod_sites, _parse_failed = extract_aa_sequence_and_mod_details(raw_sequences, prediction=True)
 
     conf_tensor = None
     if conf_scores and len(conf_scores) == len(sequences):
         conf_tensor = torch.tensor(conf_scores, dtype=torch.float32)
-        for i, failed in enumerate(parse_failed):
-            if failed:
-                conf_tensor[i] = float("nan")
 
     return LoadedPredictions(
         sequences=sequences,

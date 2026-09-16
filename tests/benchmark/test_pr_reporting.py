@@ -362,7 +362,7 @@ def test_unobserved_model_dataset_is_not_reported_as_missing_export(tmp_path):
     }
 
 
-def test_only_finite_scores_enter_species_sweep(tmp_path):
+def test_infinite_native_scores_enter_species_sweep_but_nan_stays_in_denominator(tmp_path):
     psm = tmp_path / "psm"
     psm.mkdir()
     pd.DataFrame(
@@ -376,8 +376,24 @@ def test_only_finite_scores_enter_species_sweep(tmp_path):
     catalog = pr_reporting.load_species_pr_curves(tmp_path, {"cell": ["species_a"]}, ["Model"])
 
     curve = catalog.curves["cell"]["species_a"]["Model"]
-    assert np.isfinite(curve.to_numpy()).all()
+    assert curve.attrs["n_scored"] == 4
+    assert curve["threshold"].min() == -np.inf
+    assert curve["threshold"].max() == np.inf
     assert curve["recall"].max() == pytest.approx(2 / 5)
+
+
+def test_bottom_infinite_tie_is_complete_in_curve_and_bootstrap():
+    frame = pd.DataFrame({"is_correct": [True, False], "score": [-np.inf, -np.inf]})
+    recall, precision, thresholds = pr_reporting.pr_curve(frame, total=3)
+    assert thresholds.tolist() == [-np.inf]
+    assert recall.tolist() == pytest.approx([1 / 3])
+    assert precision.tolist() == pytest.approx([1 / 2])
+    hits, kept = pr_reporting._bootstrap_ranked_counts(
+        [(frame, 3)], np.array([-np.inf]), pr_reporting.PrBootstrapConfig(num_replicates=2000), "bottom-tie"
+    )
+    assert kept.mean() == pytest.approx(2, abs=0.1)
+    assert hits.mean() == pytest.approx(1, abs=0.1)
+    assert (kept <= 3).all()
 
 
 def test_precursor_penalized_psm_ranks_below_every_mass_valid_psm(tmp_path):

@@ -14,7 +14,6 @@ sidecars bind the published CSV to every prediction, scoring input, and the
 effective AlphaNovo alphabet; consumers reject missing or stale provenance.
 """
 
-import ast
 import hashlib
 import json
 import os
@@ -24,16 +23,15 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import pandas as pd
-import torch
 import typer
 from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils.metrics import mass_peptide_match
 from experiments.benchmark.registry import DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import hdf_keeps_all_spectra, metrics_inputs
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract
+from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
+from external_model_evals.external_model_helpers import psm_rows
 
 CFG = Path("experiments/benchmark/config")
 
@@ -49,14 +47,6 @@ PSM_STATUSES_WITH_ARTIFACT = frozenset({"observed", "correctness_only"})
 PSM_PROVENANCE_SCHEMA_VERSION = 1
 
 _EXT = {"mztab": ".mztab", "csv": ".csv", "tsv": ".tsv"}
-
-
-@dataclass(frozen=True)
-class _PsmStatusPayload:
-    status: str
-    detail: str
-    inputs: dict[str, object]
-    out_csv: Path | None
 
 
 @dataclass(frozen=True)
@@ -102,8 +92,10 @@ def _alphabet_identity(model: ModelSpec, cell: DatasetCell) -> dict[str, object]
     if model.kind != "alphanovo":
         return None
     contract = model.alphabet_contract_for(cell.key)
-    contract_path = None if contract is None else Path(contract)
-    alphabet = Alphabet() if contract_path is None else load_alphabet_contract(contract_path)
+    if contract is None:
+        raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
+    contract_path = Path(contract)
+    alphabet = load_alphabet_contract(contract_path)
     effective_contract = {
         "tokens": alphabet.tokens,
         "tok_to_idx": alphabet.tok_to_idx,
@@ -111,7 +103,7 @@ def _alphabet_identity(model: ModelSpec, cell: DatasetCell) -> dict[str, object]
     }
     encoded = json.dumps(effective_contract, sort_keys=True, separators=(",", ":")).encode()
     return {
-        "contract_file": None if contract_path is None else _file_identity(contract_path),
+        "contract_file": _file_identity(contract_path),
         "effective_sha256": hashlib.sha256(encoded).hexdigest(),
     }
 
@@ -139,22 +131,25 @@ def psm_inputs(model: ModelSpec, cell: DatasetCell, pred_dir: Path) -> dict[str,
     }
 
 
-def _write_status_payload(
+def _write_status(  # noqa: PLR0913 - Persist the export status and its input/artifact identities.
     root: Path,
     model: ModelSpec,
     cell: DatasetCell,
-    status_payload: _PsmStatusPayload,
+    status: str,
+    detail: str,
+    inputs: dict[str, object],
+    out_csv: Path | None,
 ) -> None:
     path = psm_status_path(root, model.name, cell.key)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {
         "schema_version": PSM_PROVENANCE_SCHEMA_VERSION,
-        "status": status_payload.status,
+        "status": status,
         "model": model.name,
         "cell": cell.key,
-        "detail": status_payload.detail,
-        "inputs": status_payload.inputs,
-        "artifact": None if status_payload.out_csv is None else _file_identity(status_payload.out_csv),
+        "detail": detail,
+        "inputs": inputs,
+        "artifact": None if out_csv is None else _file_identity(out_csv),
     }
     temporary: Path | None = None
     try:
@@ -175,23 +170,6 @@ def _write_status_payload(
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-
-
-def _write_status(  # noqa: PLR0913 - Compatibility boundary for scalar status fields.
-    root: Path,
-    model: ModelSpec,
-    cell: DatasetCell,
-    status: str,
-    detail: str,
-    inputs: dict[str, object],
-    out_csv: Path | None,
-) -> None:
-    _write_status_payload(
-        root,
-        model,
-        cell,
-        _PsmStatusPayload(status=status, detail=detail, inputs=inputs, out_csv=out_csv),
-    )
 
 
 def _status_metadata_error(payload: dict[str, object], context: _PsmStatusContext) -> str | None:
@@ -359,19 +337,26 @@ def publish_psm_frame(
     return out_csv
 
 
-def _token_masses(alphabet: Alphabet, tokens: list[int]) -> list[float]:
-    """Decode a token-index list to amino-acid masses."""
-    tensor = torch.tensor(tokens, dtype=torch.long)
-    processed = alphabet.remove_special_tokens(tensor)
-    return [alphabet.idx_to_mass[int(idx.item())] for idx in processed]
+def _alphanovo_target_hdf(hdf_dir: Path, species_name: str) -> Path:
+    matches = [
+        path for path in hdf_dir.glob("*.hdf") if normalize_species(path.name) == normalize_species(species_name)
+    ]
+    if len(matches) != 1:
+        raise ValueError(f"expected one AlphaNovo target HDF for {species_name!r}, found {len(matches)}")
+    return matches[0]
 
 
-def export_alphanovo(pred_dir: Path, out_csv: Path, alphabet: Alphabet | None = None) -> None:
+def export_alphanovo(
+    pred_dir: Path,
+    hdf_dir: Path,
+    out_csv: Path,
+    alphabet: Alphabet,
+) -> None:
     """Build the per-PSM table for AlphaNovo's own prediction CSVs.
 
-    AlphaNovo writes ``truth`` and ``peptide_prediction`` as token-index lists
-    plus a ``score``, so correctness is recomputed here with the same NOVOR
-    mass-matching primitive as the headline peptide metric.
+    AlphaNovo writes ``peptide_prediction`` as token-index lists plus a score.
+    The paired references come from the original HDF annotations, never the
+    lossy saved ``truth`` token IDs.
 
     Only the best beam is kept. Inference emits one row per beam, so counting
     every row would inflate the PSM count ``n_beams``-fold and average
@@ -381,41 +366,34 @@ def export_alphanovo(pred_dir: Path, out_csv: Path, alphabet: Alphabet | None = 
     ----------
     pred_dir : Path
         Directory holding one subdirectory per species.
+    hdf_dir : Path
+        Directory holding the authoritative reference HDF for each species.
     out_csv : Path
         Destination CSV with columns ``species``, ``is_correct``, and ``score``.
-    alphabet : alphanovo.tokenizers.Alphabet, optional
-        Ordered alphabet that encoded the saved token IDs. Defaults to the
-        historical AlphaNovo alphabet.
+    alphabet : alphanovo.tokenizers.Alphabet
+        Ordered alphabet that encoded the saved token IDs.
     """
-    alphabet = Alphabet() if alphabet is None else alphabet
     rows: list[pd.DataFrame] = []
     for sub in sorted(p for p in pred_dir.iterdir() if p.is_dir()):
         csv = sub / f"{sub.name}_predictions.csv"
         if not csv.exists():
             logger.warning(f"AlphaNovo: no predictions CSV in {sub}")
             continue
-        frame = pd.read_csv(csv)
-        if "beam_rank" in frame.columns:
-            n_before = len(frame)
-            frame = frame[frame["beam_rank"] == 0].reset_index(drop=True)
-            if n_before != len(frame):
-                logger.info(f"{sub.name}: kept {len(frame)} best-beam rows of {n_before}")
-        frame = frame[["truth", "peptide_prediction", "score"]]
-        correct = [
-            mass_peptide_match(
-                _token_masses(alphabet, ast.literal_eval(r.truth)),
-                _token_masses(alphabet, ast.literal_eval(r.peptide_prediction)),
-            )
-            for r in frame.itertuples()
-        ]
+        pair = prepare_alphanovo_pair(
+            csv,
+            _alphanovo_target_hdf(Path(hdf_dir), sub.name),
+            alphabet,
+        )
         rows.append(
             pd.DataFrame(
-                {
-                    "species": normalize_species(sub.name),
-                    "is_correct": correct,
-                    "score": frame["score"].to_numpy(),
-                }
-            )
+                psm_rows(
+                    normalize_species(sub.name),
+                    pair.predictions,
+                    pair.targets,
+                    pair.confidence,
+                    pair.alphabet,
+                )
+            )[[*PSM_COLS]]
         )
     if not rows:
         raise ValueError(f"no AlphaNovo predictions under {pred_dir}")
@@ -445,12 +423,9 @@ def export_competitor(model: ModelSpec, cell: DatasetCell, pred_dir: Path, out_c
     -------
     str
         ``observed`` when a swept table was written. ``correctness_only`` when the model has
-        no peptide-level confidence and therefore cannot be curved — RNoVA is the known case:
-        it emits semicolon-delimited per-token scores, which ``external_model_evals``
-        deliberately refuses to treat as a peptide confidence. That is an upstream decision,
-        not a gap to paper over with an invented aggregation, so the curve is skipped while
-        the per-spectrum correctness it *can* support is still written. ``unsweepable`` when
-        even that is unavailable.
+        no usable ranking score: the curve is skipped while per-spectrum correctness
+        is still written. RNoVA's dedicated adapter supplies summed native Q-scores.
+        ``unsweepable`` when even correctness is unavailable.
 
     Raises
     ------
@@ -544,9 +519,13 @@ def main(model_name: str, cell_key: str, runtag: str = "20260628") -> None:
 
     status = "observed"
     if model.kind == "alphanovo":
+        if cell.hdf_dir is None:
+            raise ValueError(f"{model.name} x {cell.key} requires HDF references for PSM export")
         contract = model.alphabet_contract_for(cell.key)
-        alphabet = load_alphabet_contract(Path(contract)) if contract is not None else None
-        export_alphanovo(pred_dir, out_csv, alphabet)
+        if contract is None:
+            raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
+        alphabet = load_alphabet_contract(Path(contract))
+        export_alphanovo(pred_dir, Path(cell.hdf_dir), out_csv, alphabet)
     else:
         status = export_competitor(model, cell, pred_dir, out_csv)
 

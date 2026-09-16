@@ -16,25 +16,28 @@ import typer
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.metrics import MassPrecisionRecallBatched, recall_at_fdr
+from alphanovo.utils.metrics import MassPrecisionRecallBatched, PeptideMassView, recall_at_fdr
 from experiments.benchmark.models.competitor_runner import output_ext
 from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
-from experiments.benchmark.score import hdf_keeps_all_spectra
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract
+from experiments.benchmark.score import hdf_keeps_all_spectra, scoring_implementation_identity
+from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir, temporary_sibling
+from external_model_evals._common import publishes_fdr
 from external_model_evals.eval_casanovo_predictions import _load_casanovo_predictions_helper
 from external_model_evals.eval_instanovo_predictions import _load_instanovo_predictions_helper
 from external_model_evals.eval_piprimenovo_predictions import _load_piprimenovo_predictions_helper
+from external_model_evals.eval_rnova_predictions import load_rnova_predictions
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
     PreparedGroundTruth,
     prepare_file_pair,
     prepare_ground_truth,
+    prepare_hdf_ground_truth,
 )
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision", "fdr_recall")
 _REQUIRED_ARRAYS = {"pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target"}
-CACHE_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 6
 CFG = Path("experiments/benchmark/config")
 
 
@@ -122,6 +125,8 @@ def _competitor_loader(score_sub: str, prediction_column: str | None) -> Callabl
         return partial(_load_instanovo_predictions_helper, instanovo_column=prediction_column)
     if score_sub == "piprimenovo":
         return _load_piprimenovo_predictions_helper
+    if score_sub == "rnova":
+        return load_rnova_predictions
     raise ValueError(f"unsupported score_sub: {score_sub}")
 
 
@@ -136,8 +141,9 @@ def _cache_arrays(
         raise ValueError("predictions and targets must have the same row count")
 
     matcher = MassPrecisionRecallBatched(alphabet=alphabet)
-    pred_masses = [[alphabet.idx_to_mass[token] for token in row] for row in pred_rows]
-    target_masses = [[alphabet.idx_to_mass[token] for token in row] for row in target_rows]
+    mass_view = PeptideMassView(alphabet)
+    pred_masses = [mass_view(row) for row in pred_rows]
+    target_masses = [mass_view(row) for row in target_rows]
     aa_matches = np.fromiter(
         (matcher._novor_match(target, pred) for target, pred in zip(target_masses, pred_masses, strict=True)),
         dtype=np.int32,
@@ -176,6 +182,31 @@ def _write_cache(path: Path, arrays: dict[str, np.ndarray], metadata: dict[str, 
         json_tmp.unlink(missing_ok=True)
 
 
+def _validate_cache_input(
+    metadata: dict[str, object],
+    label: str,
+    path_field: str,
+    digest_field: str,
+    *,
+    required: bool,
+) -> None:
+    recorded_path = metadata[path_field]
+    recorded_digest = metadata[digest_field]
+    if recorded_path is None or recorded_digest is None:
+        if recorded_path is not None or recorded_digest is not None:
+            raise ValueError(f"cache {label} input path and digest must either both be set or both be null")
+        if required:
+            raise ValueError(f"cache is missing required {label} input provenance")
+        return
+    if not isinstance(recorded_path, str) or not Path(recorded_path).is_absolute():
+        raise ValueError(f"cache {label} input path is not an absolute path")
+    path = Path(recorded_path)
+    if not path.is_file():
+        raise ValueError(f"cache {label} input is missing after cache build: {path}")
+    if not isinstance(recorded_digest, str) or _sha256(path) != recorded_digest:
+        raise ValueError(f"cache {label} input changed after cache build: {path}")
+
+
 def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
     metadata = json.loads(path.with_suffix(".json").read_text())
     if metadata.get("cache_npz_sha256") != _sha256(path):
@@ -189,20 +220,49 @@ def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
         raise ValueError("cache row count does not match its metadata")
     required_metadata = {
         "cache_schema_version",
+        "model_kind",
         "model",
         "dataset",
         "species",
         "n_spectra",
         "prediction_sha256",
+        "prediction_path",
         "target_sha256",
+        "target_mgf_path",
+        "target_hdf_sha256",
+        "target_hdf_path",
+        "alphabet_contract_sha256",
+        "alphabet_contract_path",
         "target_row_sha256",
         "confidence_available",
         "cache_npz_sha256",
+        "scoring_implementation_sha256",
     }
     if not required_metadata.issubset(metadata):
         raise ValueError(f"cache metadata is missing: {sorted(required_metadata.difference(metadata))}")
     if metadata["cache_schema_version"] != CACHE_SCHEMA_VERSION:
         raise ValueError(f"cache schema version {metadata['cache_schema_version']} != required {CACHE_SCHEMA_VERSION}")
+    if metadata["scoring_implementation_sha256"] != scoring_implementation_identity():
+        raise ValueError("cache scoring implementation is stale")
+    model_kind = metadata["model_kind"]
+    if model_kind not in {"alphanovo", "competitor"}:
+        raise ValueError(f"cache has invalid model_kind: {model_kind!r}")
+    _validate_cache_input(metadata, "prediction", "prediction_path", "prediction_sha256", required=True)
+    _validate_cache_input(metadata, "target MGF", "target_mgf_path", "target_sha256", required=True)
+    _validate_cache_input(
+        metadata,
+        "target HDF",
+        "target_hdf_path",
+        "target_hdf_sha256",
+        required=model_kind == "alphanovo",
+    )
+    _validate_cache_input(
+        metadata,
+        "alphabet contract",
+        "alphabet_contract_path",
+        "alphabet_contract_sha256",
+        required=model_kind == "alphanovo",
+    )
     if bool(metadata["confidence_available"]) != ("confidence" in arrays):
         raise ValueError("cache confidence metadata does not match its arrays")
     return arrays, metadata
@@ -232,41 +292,42 @@ def build_cache(  # noqa: PLR0913
     kind = model_kind or ("alphanovo" if model == "AlphaNovo" else "competitor")
     if alphabet_contract is not None and kind != "alphanovo":
         raise ValueError("alphabet_contract is supported only for AlphaNovo caches")
+    if kind == "alphanovo" and alphabet_contract is None:
+        raise ValueError("AlphaNovo caches require the saved alphabet contract")
     if kind == "alphanovo" and target_hdf is None:
         raise ValueError("AlphaNovo caches require target_hdf to recover target row order")
-    alphabet = load_alphabet_contract(Path(alphabet_contract)) if alphabet_contract is not None else Alphabet()
+    prediction_alphabet = (
+        load_alphabet_contract(Path(alphabet_contract)) if alphabet_contract is not None else Alphabet()
+    )
     if prepared is None:
-        prepared = prepare_ground_truth(
-            str(target_mgf),
-            accept_malformed_pyroglu=accept_malformed_pyroglu,
-            target_hdf=target_hdf,
-        )
+        if kind == "alphanovo":
+            assert target_hdf is not None
+            prepared = prepare_hdf_ground_truth(target_hdf)
+        else:
+            prepared = prepare_ground_truth(
+                str(target_mgf),
+                accept_malformed_pyroglu=accept_malformed_pyroglu,
+                target_hdf=target_hdf,
+            )
     if kind == "alphanovo":
         assert target_hdf is not None
-        predictions, targets, confidence = _alphanovo_inputs(prediction_path, target_hdf)
+        pair = prepare_alphanovo_pair(prediction_path, target_hdf, prediction_alphabet, prepared)
+        predictions, targets, confidence = pair.predictions, pair.targets, pair.confidence
+        alphabet = pair.alphabet
         target_rows = _token_rows(alphabet, targets)
-        expected_tokens = [
-            alphabet.encode(sequence, mods, mod_sites)
-            for sequence, mods, mod_sites in zip(
-                prepared.sequence,
-                prepared.mods,
-                prepared.mod_sites,
-                strict=True,
-            )
-        ]
-        expected_rows = _token_rows(alphabet, expected_tokens)
-        if _canonical_rows(alphabet, target_rows) != _canonical_rows(alphabet, expected_rows):
-            raise ValueError("cache alignment: prediction targets do not match the target MGF row order")
+        expected_rows = target_rows
     elif kind == "competitor":
         if score_sub is None:
             raise ValueError("competitor caches require score_sub")
         loader = _competitor_loader(score_sub, prediction_column)
-        predictions, targets, _prec_mz, _charge, confidence = prepare_file_pair(
+        pair = prepare_file_pair(
             str(prediction_path),
             str(target_mgf),
             loader,
             prepared=prepared,
         )
+        predictions, targets, confidence = pair.predictions, pair.targets, pair.confidence
+        alphabet = pair.alphabet
         target_rows = _token_rows(alphabet, targets)
         expected_rows = target_rows
     else:
@@ -277,16 +338,22 @@ def build_cache(  # noqa: PLR0913
     arrays = _cache_arrays(predictions, target_rows, confidence, alphabet)
     metadata = {
         "cache_schema_version": CACHE_SCHEMA_VERSION,
+        "model_kind": kind,
         "model": model,
         "dataset": dataset,
         "species": species,
         "n_spectra": len(target_rows),
+        "prediction_path": str(prediction_path.resolve()),
         "prediction_sha256": _sha256(prediction_path),
+        "target_mgf_path": str(target_mgf.resolve()),
         "target_sha256": _sha256(target_mgf),
         "target_row_sha256": target_row_sha256,
         "confidence_available": confidence is not None,
+        "alphabet_contract_path": str(Path(alphabet_contract).resolve()) if alphabet_contract is not None else None,
         "alphabet_contract_sha256": _sha256(Path(alphabet_contract)) if alphabet_contract is not None else None,
+        "target_hdf_path": str(target_hdf.resolve()) if target_hdf is not None else None,
         "target_hdf_sha256": _sha256(target_hdf) if target_hdf is not None else None,
+        "scoring_implementation_sha256": scoring_implementation_identity(),
     }
     _write_cache(output_path, arrays, metadata)
     _load_cache(output_path)
@@ -349,6 +416,8 @@ def build_registered_cache(
         raise FileNotFoundError(f"missing prediction file: {prediction}")
     output = root / "bootstrap" / "cache" / "model_stats" / model.name / cell.key / f"{species}.npz"
     contract = model.alphabet_contract_for(cell.key)
+    if model.kind == "alphanovo" and contract is None:
+        raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
     target_hdf = None
     if cell.hdf_dir is not None:
         target_hdf = _species_path(list(Path(cell.hdf_dir).glob("*.hdf")), species, f"{cell.key} HDF")
@@ -479,6 +548,8 @@ def _reduce(
     arrays: dict[str, np.ndarray],
     weights: np.ndarray,
     order: np.ndarray | None = None,
+    *,
+    include_fdr: bool = True,
 ) -> dict[str, float]:
     """Reduce one weighted draw to the race metrics.
 
@@ -504,7 +575,7 @@ def _reduce(
         "aa_recall": matched_aa / target_aa if target_aa else float("nan"),
         "aa_precision": 1.0 if predicted_peptides == 0 else matched_aa / predicted_aa,
     }
-    if "confidence" in arrays:
+    if include_fdr and "confidence" in arrays:
         values["fdr_recall"] = _fdr_recall(arrays, weights, order=order, denominator=total)
     return values
 
@@ -610,17 +681,23 @@ def _bootstrap_replicates(  # noqa: PLR0913 - one draw stream needs every axis n
     only because exact-N weights give all models a common denominator; see
     :func:`_weight_chunks`.
     """
+    include_fdr = {model: publishes_fdr(model_name=model) for model in caches}
     # Hoisted out of the replicate loop: multiplicity weights never reorder rows, so
     # one sort per model serves all ``num_replicates`` FDR sweeps.
     orders = {
         model: np.argsort(-arrays["confidence"], kind="stable")
         for model, (arrays, _) in caches.items()
-        if "confidence" in arrays
+        if "confidence" in arrays and include_fdr[model]
     }
     # The direct point estimate is the degenerate all-ones draw, so it shares the
     # replicate kernel exactly and the two cannot drift apart.
     points = {
-        model: _reduce(arrays, np.ones(n_spectra, dtype=np.int64), orders.get(model))
+        model: _reduce(
+            arrays,
+            np.ones(n_spectra, dtype=np.int64),
+            orders.get(model),
+            include_fdr=include_fdr[model],
+        )
         for model, (arrays, _) in caches.items()
     }
     replicates = {
@@ -633,7 +710,12 @@ def _bootstrap_replicates(  # noqa: PLR0913 - one draw stream needs every axis n
     for chunk in _weight_chunks(n_spectra, num_replicates, seed, chunk_size):
         for weights in chunk:
             for model, (arrays, _metadata) in caches.items():
-                values = _reduce(arrays, weights, orders.get(model))
+                values = _reduce(
+                    arrays,
+                    weights,
+                    orders.get(model),
+                    include_fdr=include_fdr[model],
+                )
                 if not np.isfinite(np.fromiter(values.values(), dtype=float)).all():
                     raise ValueError(f"non-finite bootstrap metric for {model} at replicate {replicate_index}")
                 for metric, value in values.items():

@@ -20,15 +20,15 @@ from alphanovo.utils.data import result_artifacts_complete
 from experiments.benchmark.aggregate import build_master_table, write_master
 from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
-    HEADLINE_METRICS,
     SEQ_KEY,
-    STRUCTURALLY_UNAVAILABLE,
     metrics_artifact_status,
     metrics_inputs,
     publish_metrics_artifact,
+    published_headline_metrics,
     score_competitor,
     to_long,
 )
+from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, species_metrics_artifact_status
 from experiments.benchmark.staging import (
     bench_root,
     metrics_path,
@@ -44,8 +44,21 @@ _TENSOR = re.compile(r"tensor\(\s*([-+0-9.eE]+)\s*\)")
 def _alphanovo_cell_csv(pred_dir: Path, cell: DatasetCell, model: ModelSpec) -> Path | None:
     """Build and attest AlphaNovo cell metrics from complete species artifacts."""
     inputs = metrics_inputs(model, cell, pred_dir)
+    if cell.hdf_dir is None:
+        return None
+    contract = model.alphabet_contract_for(cell.key)
+    if contract is None:
+        raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
+    alphabet = load_alphabet_contract(Path(contract))
+    source_hdfs = {
+        normalize_species(path.name): path for path in cell.hdf_dir.glob("*.hdf") if not path.name.startswith(".")
+    }
     rows = []
-    for sub in _complete_alphanovo_species(pred_dir, cell).values():
+    for species, sub in _complete_alphanovo_species(pred_dir, cell).items():
+        valid, reason = species_metrics_artifact_status(sub, source_hdfs[species], alphabet)
+        if not valid:
+            logger.warning("Rejecting unattested AlphaNovo species metrics: {}", reason)
+            return None
         series = pd.read_csv(sub / f"{sub.name}_metrics.csv", index_col=0)["value"]
 
         def parse(value: object) -> float:
@@ -336,11 +349,7 @@ def _metric_artifact_issues(metrics: pd.DataFrame, model: ModelSpec, cell: Datas
         for row in finite[["species", "metric"]].itertuples(index=False)
         if pd.notna(row.species) and pd.notna(row.metric)
     }
-    required = {
-        metric_name: metric
-        for metric_name, metric in HEADLINE_METRICS.items()
-        if (model.name, metric_name) not in STRUCTURALLY_UNAVAILABLE
-    }
+    required = published_headline_metrics(model)
     missing_metrics = [
         f"{species}/{metric_name}"
         for species in sorted(expected)

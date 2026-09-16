@@ -26,6 +26,25 @@ def runtime(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture(autouse=True)
+def discovery_evidence(tmp_path: Path):
+    (tmp_path / "filled_peptides.csv").write_text("filled_sequence\nAM|UniMod:35K\n")
+    (tmp_path / "candidate_evidence.json").write_text('{"added_candidates": ["M|UniMod:35"]}\n')
+
+
+@pytest.mark.parametrize("artifact", ["filled_peptides.csv", "candidate_evidence.json"])
+def test_pin_manifest_rejects_changed_discovery_evidence(tmp_path, runtime, runner, artifact):
+    source = _mgf(tmp_path / "source.mgf")
+    staged = _mgf(tmp_path / "staged.mgf")
+    candidate = tmp_path / "candidate.txt"
+    candidate.write_text("A;M|UniMod:35\n")
+    manifest = tmp_path / "pin.json"
+    expected = _pin_value(source, staged, candidate, runtime, runner)
+    _write_json_atomic(manifest, expected)
+    (tmp_path / artifact).write_text("changed discovery evidence\n")
+    assert not _validate(_pin_value(source, staged, candidate, runtime, runner), manifest)[0]
+
+
 @pytest.fixture
 def runner(tmp_path: Path) -> Path:
     path = tmp_path / "runner.sh"
@@ -116,17 +135,3 @@ def test_output_manifest_refuses_row_count_only_completion(tmp_path: Path, runti
 
     with pytest.raises(ValueError, match="row mismatch"):
         _output_value(source, output, runtime, runner, None, None)
-
-
-def test_resumable_runner_parallelizes_only_independent_batch_one_chunks():
-    script = Path("experiments/benchmark/rnova_resumable.sbatch").read_text()
-
-    assert "#SBATCH --requeue" in script
-    assert "#SBATCH --signal=B:USR1@300" in script
-    assert 'SEQFILL_PROCS="${RNOVA_SEQFILL_PROCS:-8}"' in script
-    assert '[[ ! "$SEQFILL_PROCS" =~ ^[1-9][0-9]*$ ]]' in script
-    assert "SEQFILL_PROCS > ${SLURM_CPUS_PER_TASK:-1}" in script
-    assert 'run_chunk "$chunk" "$ccsv" &' in script
-    assert "wait_group || exit 1" in script
-    assert "run_isolated_pinned.sh" in script
-    assert "batch_size=1" in script

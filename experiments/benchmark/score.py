@@ -21,6 +21,13 @@ from loguru import logger
 from alphanovo.tokenizers import Alphabet
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from experiments.benchmark.staging import normalize_species, temporary_sibling
+from external_model_evals._common import (
+    FDR_METRIC_NAME,
+    published_metric_names,
+    publishes_fdr,
+)
+from external_model_evals.eval_rnova_predictions import CONFIDENCE_POLICY as RNOVA_CONFIDENCE_POLICY
+from external_model_evals.peptide import prediction_modification_masses
 
 LONG_COLS = ["model", "dataset", "species", "metric", "value"]
 
@@ -34,19 +41,66 @@ HEADLINE_METRICS = {
     "fdr_recall": "test/mass_recall_at_fdr_recall",
 }
 
-# The metric objects behind HEADLINE_METRICS, which are the only ones the suite
-# publishes. Naming them lets the scorer skip the eleven it never reads: the
-# full set runs at 102 spectra/s and `test/mass_auc` alone is 70% of that,
-# because it re-derives every peptide match at each of twenty curve points.
-PUBLISHED_METRIC_NAMES = (
-    "test/mass_precision_recall_batched",
-    "test/mass_recall_at_fdr",
-)
-STRUCTURALLY_UNAVAILABLE = {("RNoVA", "fdr_recall")}
+
+def published_headline_metrics(model: ModelSpec) -> dict[str, str]:
+    """Return required flattened headline metrics for one model.
+
+    Parameters
+    ----------
+    model : ModelSpec
+        Registered model and its scoring adapter.
+
+    Returns
+    -------
+    dict[str, str]
+        Concise report names mapped to flattened scorer metric names.
+    """
+    if publishes_fdr(model_name=model.name, score_sub=model.score_sub):
+        return HEADLINE_METRICS
+    return {name: metric for name, metric in HEADLINE_METRICS.items() if name != "fdr_recall"}
+
 
 SEQ_KEY = "library/precursor_df/sequence"
 METRICS_PROVENANCE_SCHEMA_VERSION = 3
 SCORING_SCHEMA_VERSION = "benchmark-metrics-v3"
+
+
+@cache
+def scoring_implementation_identity() -> str:
+    """Fingerprint the code and local ontology used to interpret saved peptides.
+
+    Returns
+    -------
+    str
+        SHA-256 of the parser, adapters, token conversion and metric sources,
+        including the local named-modification masses.
+    """
+    root = Path(__file__).resolve().parents[2]
+    paths = (
+        "experiments/benchmark/aggregate_suite.py",
+        "experiments/benchmark/bootstrap_metrics.py",
+        "experiments/benchmark/export_psm.py",
+        "experiments/benchmark/score.py",
+        "experiments/benchmark/score_alphanovo_subset.py",
+        "experiments/benchmark/score_cell.py",
+        "external_model_evals/peptide.py",
+        "external_model_evals/_common.py",
+        "external_model_evals/external_model_helpers.py",
+        "external_model_evals/eval_casanovo_predictions.py",
+        "external_model_evals/eval_instanovo_predictions.py",
+        "external_model_evals/eval_piprimenovo_predictions.py",
+        "external_model_evals/eval_rnova_predictions.py",
+        "alphanovo/utils/converters/modification_parser.py",
+        "alphanovo/tokenizers/tokenizers.py",
+        "alphanovo/tokenizers/converters.py",
+        "alphanovo/utils/metrics.py",
+    )
+    digest = hashlib.sha256()
+    for relative in paths:
+        digest.update(relative.encode())
+        digest.update((root / relative).read_bytes())
+    digest.update(json.dumps(prediction_modification_masses(), sort_keys=True).encode())
+    return digest.hexdigest()
 
 
 def metrics_provenance_path(metrics_csv: Path) -> Path:
@@ -226,8 +280,10 @@ def _model_provenance(model: ModelSpec, cell: DatasetCell) -> object:
         payload["source_root"] = model.source_root_for(cell.key)
         payload["source_revision"] = model.source_revision_for(cell.key)
         contract = model.alphabet_contract_for(cell.key)
+        if contract is None:
+            raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
         payload["alphabet_contract"] = contract
-        payload["alphabet_contract_sha256"] = _sha256(Path(contract)) if contract is not None else None
+        payload["alphabet_contract_sha256"] = _sha256(Path(contract))
         payload["multi_objective"] = model.uses_multi_objective_for(cell.key)
     return _json_safe(payload)
 
@@ -271,12 +327,14 @@ def metrics_inputs(
         "schema_version": METRICS_PROVENANCE_SCHEMA_VERSION,
         "scoring_schema_version": SCORING_SCHEMA_VERSION,
         "scoring_alphabet_sha256": scoring_alphabet_identity(),
-        "scoring_metric_names": sorted(PUBLISHED_METRIC_NAMES),
+        "scoring_implementation_sha256": scoring_implementation_identity(),
+        "scoring_metric_names": sorted(published_metric_names(model_name=model.name, score_sub=model.score_sub)),
         "model": _model_provenance(model, cell),
         "cell": _json_safe(asdict(cell)),
         "scoring": {
             "subcommand": model.score_sub,
             "prediction_column": model.prediction_column,
+            "confidence_policy": RNOVA_CONFIDENCE_POLICY if model.score_sub == "rnova" else None,
             "accept_malformed_pyroglu": accept_malformed_pyroglu,
         },
         "prediction_root": str(prediction_root.resolve()),
@@ -446,7 +504,7 @@ def hdf_keeps_all_spectra(cell: DatasetCell) -> bool:
     return True
 
 
-_SCALAR_WRAPPER = re.compile(r"(?:tensor|np\.(?:float|int)(?:16|32|64))\(\s*([-+0-9.eE]+)\s*\)")
+_SCALAR_WRAPPER = re.compile(r"(?:tensor|np\.(?:float|int)(?:16|32|64))\(\s*([-+]?(?:[0-9.eE+-]+|inf|nan))\s*\)")
 
 
 def _coerce_float(raw: object) -> float | None:
@@ -465,6 +523,23 @@ def _coerce_float(raw: object) -> float | None:
         return None
 
 
+def _parse_metric_dict(raw: str) -> dict[str, object]:
+    """Parse metric scalars without executing their serialized expressions."""
+    node = ast.parse(_SCALAR_WRAPPER.sub(r"\1", raw), mode="eval").body
+    if not isinstance(node, ast.Dict):
+        raise TypeError("Expected a metric dictionary")
+    values = node.values  # noqa: PD011 -- ast.Dict stores its value nodes here.
+    for index, value in enumerate(values):
+        operand = value.operand if isinstance(value, ast.UnaryOp) else value
+        if isinstance(operand, ast.Name) and operand.id in ("inf", "nan"):
+            literal = ast.Constant(value=float(operand.id))
+            if isinstance(value, ast.UnaryOp):
+                value.operand = literal
+            else:
+                values[index] = literal
+    return ast.literal_eval(node)
+
+
 def _flatten_metric(metric: str, raw: object) -> dict[str, float]:
     """Flatten one metric cell into ``{flat_name: float}``.
 
@@ -474,9 +549,10 @@ def _flatten_metric(metric: str, raw: object) -> dict[str, float]:
     Flattening both with a ``_`` join puts them on identical metric names so
     the master table is apples-to-apples.
 
-    When a cell looks like a dict (starts with ``{``) but cannot be parsed by
-    ``ast.literal_eval``, the cell is dropped and a WARNING is emitted via
-    loguru identifying the metric name and raw value so data loss is visible.
+    Non-finite scalar values are normalized before safe literal parsing.
+    When a cell looks like a dict (starts with ``{``) but cannot be parsed,
+    the cell is dropped and a WARNING is emitted via loguru identifying the
+    metric name and raw value so data loss is visible.
 
     Parameters
     ----------
@@ -494,8 +570,8 @@ def _flatten_metric(metric: str, raw: object) -> dict[str, float]:
     s = str(raw).strip()
     if s.startswith("{"):
         try:
-            parsed = ast.literal_eval(_SCALAR_WRAPPER.sub(r"\1", s))
-        except (ValueError, SyntaxError):
+            parsed = _parse_metric_dict(s)
+        except (TypeError, ValueError, SyntaxError):
             logger.warning(f"Dropping unparseable metric cell: metric={metric!r}, value={raw!r}")
             return {}
         out: dict[str, float] = {}
@@ -637,6 +713,11 @@ def to_long(metrics_csv: Path, model: ModelSpec, cell: DatasetCell) -> pd.DataFr
     for record in df.to_dict("records"):
         species = record[species_col]
         for metric in metric_cols:
+            if metric == FDR_METRIC_NAME and not publishes_fdr(
+                model_name=model.name,
+                score_sub=model.score_sub,
+            ):
+                continue
             for flat_name, flat_value in _flatten_metric(metric, record[metric]).items():
                 rows.append(
                     {

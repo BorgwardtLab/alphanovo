@@ -1,10 +1,9 @@
 # Verified values to reconcile into experiments/benchmark/config/models.yaml (RNoVA).
-# RNovA is NOT a single-file CLI: RNovA.sh runs a 6-stage directory pipeline
-# (decoy gen -> PathSearcher -> FDR1 -> clustering/top-k PTM -> SeqFiller -> FDR2).
-# It consumes a directory of .mgf and writes intermediates beside each input.
-# The canonical runner validates the environment-owned checkpoint pair, stages
-# one input into a private directory, and atomically publishes the requested CSV.
+# The canonical runner pins discovery on one isolated input, retaining native
+# stage-one path-quality filtering and the evidence-derived candidate vocabulary.
+# It attests the environment-owned runtime before discovery and decoding, then
+# atomically publishes all raw stage-five rows without final peptide FDR filtering.
 run_cmd: "bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}"
 output_format: csv
-score_sub: instanovo
-prediction_column: sequence
+score_sub: rnova
+prediction_column: null

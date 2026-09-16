@@ -32,7 +32,6 @@ AvailabilityStatus = Literal[
     "not_evaluated",
 ]
 _AVAILABILITY_COLUMNS = ["dataset", "species", "model", "status", "detail"]
-UNSWEEPABLE_PR_MODELS = frozenset({"RNoVA"})
 
 
 _REQUIRED_COLUMNS = {"species", "is_correct", "score"}
@@ -230,9 +229,9 @@ def _ranked_curve(
         raise ValueError("n_points must be positive")
 
     scores = pd.to_numeric(frame["score"], errors="coerce").to_numpy(dtype=float)
-    finite = np.isfinite(scores)
-    correct = frame["is_correct"].to_numpy(dtype=bool)[finite]
-    score = scores[finite]
+    scored = ~np.isnan(scores)
+    correct = frame["is_correct"].to_numpy(dtype=bool)[scored]
+    score = scores[scored]
     n_scored = len(score)
     denominator = len(frame) if total is None else total
     if denominator < n_scored:
@@ -270,7 +269,7 @@ def pr_curve(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sweep peptide precision and recall without splitting tied scores.
 
-    ``total`` is the full spectrum denominator. Rows without a finite measured
+    ``total`` is the full spectrum denominator. Rows without a non-NaN measured
     score remain in that denominator but do not enter the confidence sweep. If
     the number of observed tie groups exceeds ``n_points``, operating points
     are sampled uniformly over those ranked groups while always retaining the
@@ -287,7 +286,7 @@ def precision_coverage_curve(
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Sweep peptide precision and Casanovo-style spectrum coverage.
 
-    Coverage is the number of finite-confidence predictions retained at a
+    Coverage is the number of non-NaN-confidence predictions retained at a
     threshold divided by ``total``, the number of spectra in the test set.
     Consequently, a model without a scored prediction for every spectrum ends
     below 100% coverage. Tied scores always enter together.
@@ -545,13 +544,10 @@ def _curve_frame(
     total: int | None = None,
 ) -> pd.DataFrame | None:
     scores = pd.to_numeric(frame["score"], errors="coerce")
-    finite = np.isfinite(scores.to_numpy(dtype=float))
-    scored = frame.loc[finite].copy()
-    scored["score"] = scores.loc[finite]
-    if scored.empty or scored["score"].nunique() < 2:
+    if scores.nunique() < 2:
         return None
     denominator = len(frame) if total is None else total
-    recall, coverage, precision, thresholds = _ranked_curve(scored, n_points, denominator)
+    recall, coverage, precision, thresholds = _ranked_curve(frame, n_points, denominator)
     curve = pd.DataFrame(
         {
             "recall": recall,
@@ -560,7 +556,7 @@ def _curve_frame(
             "threshold": thresholds,
         }
     )
-    curve.attrs["n_scored"] = len(scored)
+    curve.attrs["n_scored"] = int(scores.notna().sum())
     curve.attrs["n_predictions"] = len(frame)
     curve.attrs["n_total"] = denominator
     return curve
@@ -643,9 +639,9 @@ def _bootstrap_ranked_counts(
             raise ValueError("precision bootstrap stratum has an invalid spectrum denominator")
 
         scores = pd.to_numeric(stratum["score"], errors="coerce").to_numpy(dtype=float)
-        finite = np.isfinite(scores)
-        score = scores[finite]
-        correct = stratum["is_correct"].to_numpy(dtype=bool)[finite]
+        scored = ~np.isnan(scores)
+        score = scores[scored]
+        correct = stratum["is_correct"].to_numpy(dtype=bool)[scored]
         membership = np.searchsorted(thresholds, score, side="right")
         retained = membership > 0
         category = membership[retained] - 1
@@ -912,7 +908,7 @@ def _species_model_curves(
                     species,
                     model,
                     "insufficient_variation",
-                    "fewer than two distinct finite measured scores",
+                    "fewer than two distinct non-NaN measured scores",
                 )
             )
             continue
@@ -932,7 +928,7 @@ def _species_model_curves(
                 species,
                 model,
                 "observed",
-                f"{curve.attrs['n_scored']} finite scores from {len(species_frame)} PSMs",
+                f"{curve.attrs['n_scored']} non-NaN scores from {len(species_frame)} PSMs",
             )
         )
     return curves, availability

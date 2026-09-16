@@ -8,6 +8,71 @@ Suite root (`$BENCH`): `/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/s
 Predictions `$BENCH/predictions/<Model>/<cell>/<species>.<ext>`, metrics `$BENCH/metrics/`, logs `$BENCH/logs/`.
 Cells: `five_deleaked`, `five_leaked`, and `nine_species`.
 
+## Prediction chemistry and scoring
+
+Competitor inference runs without reference-sequence annotation. A decoder's limited PTM
+vocabulary restricts what it can predict, not which reference peptides are passed through its
+tokenizer. The curated HDF still defines the spectrum denominator for every model.
+
+`external_model_evals/peptide.py` parses saved predictions independently of AlphaNovo's training
+vocabulary. It resolves numeric, parenthesized, named and UniMod tags using local modification
+masses. Known rounded masses retain the scorer's existing resolution tolerance; unrecognized
+numeric deltas keep their mass. Terminal pyro-Glu is represented as a replacement of the first
+residue, so leading ammonia-loss notation and residue-attached notation score identically.
+Multiple modifications on a residue contribute their combined mass rather than overwriting
+one another.
+
+`PreparedGroundTruth` holds the original annotation fields and spectrum identities, not
+pre-tokenized targets. `prepare_file_pair` constructs a shared evaluation alphabet from both
+reference annotations and prediction annotations, then encodes both sides. Stacked reference
+modifications are summed at their declared site; unresolved or inconsistent reference chemistry
+raises rather than disappearing as `<unk>`. The alphabet preserves the base token IDs and adds
+reference-only and prediction-only masses. Metrics, per-spectrum correctness and bootstrap
+statistics must use that same alphabet. Wide prediction exports
+include both mass lists; appended token IDs are local to a prediction file, not neural-model
+token IDs. Truly unresolvable predictions carry an emitted, non-special token with NaN mass.
+They count as incorrect predictions with their original confidence; missing predictions remain
+empty. The existing NOVOR tolerances and HDF target rows are unchanged.
+
+AlphaNovo's saved prediction IDs are interpreted with the exact saved alphabet contract and
+remapped into this evaluation alphabet. Its saved `truth` tokens are not the scoring reference:
+the original HDF annotations are, with best-beam predictions aligned to every HDF spectrum.
+An emitted native `<unk>` remains an unresolved error, not a removable formatting token. No
+training vocabulary, inference output, reference row or NOVOR tolerance is changed by rescoring.
+
+Scoring provenance includes the parser, adapter and metric code plus the local named-mass table.
+Bootstrap caches also validate this identity. A parsing change requires rescoring and rebuilding
+bootstrap caches before aggregating or rendering publication results.
+
+The initial `audit_tokenization.py` compares frozen before/after source trees against the same saved
+predictions, checks input hashes and target-row identities, and writes only under repository
+`outputs/`. Its `run-species` command handles one registered species; `aggregate` requires all
+species and reports equal-weight species means. `audit_tokenization.sbatch` runs the species
+comparison as a bounded CPU array. The audit does not replace the shared suite's published
+metrics or figures. That initial audit exposed an asymmetric reference bug: Carbamyl was retained
+in predictions but dropped from pre-tokenized references. Its initial "after" metrics are diagnostic
+only, not corrected benchmark results.
+
+`audit_scoring.py` is the symmetric follow-up. It scores AlphaNovo and all applicable competitors,
+regenerates and hashes legacy arrays under the frozen original scorer (including AlphaNovo),
+cross-checks the original competitor point estimates, and independently reconstructs every
+reference mass row from the original annotations and the local AlphaBase mass tables, bypassing
+the scoring tokenizer. It rejects any lost reference mass, different model denominator, changed
+native AlphaNovo prediction mass, changed input/source snapshot, or disagreement between the
+annotation-derived correctness and cached correctness. Changed rows retain both HDF and source
+indices for reliable inspection; HDF row numbers must not be used directly as raw CSV row numbers.
+
+The follow-up emits separate equal-species `macro_summary.csv` and spectrum-pooled
+`pooled_summary.csv`; pooled recall at 5% empirical FDR uses one global confidence threshold.
+Macro peptide-recall deltas also include paired within-species spectrum-bootstrap intervals;
+these condition on the tested species and are not intervals over unseen species. The
+`outputs/scoring_audit/model_tokenizers.md` artifact inventories inference vocabularies and output
+formats separately from evaluation-parser capabilities. All audit outputs remain local until
+an explicit publication refresh.
+
+Alternative-sequence attribution from the entrapment workflow is not part of this chemical
+normalization or the benchmark correctness criterion.
+
 `nine_species` is the re-released nine-species benchmark (Wen & Noble, *Scientific Data* 11:1207,
 2024, doi:10.1038/s41597-024-04068-4), which corrects the 2017 original by splitting at the species
 level with peptide-level overlaps removed. It is the only nine-species benchmark this suite reports,
@@ -488,8 +553,65 @@ uses the official v0.8.3 Arrow validation split instead.
 
 ## RNoVA
 
+### Scoring and candidate-retention remediation
+
+Mass-based scoring folds generic N- and C-terminal delta tokens into the adjacent
+residue before NOVOR alignment. Terminal modifications therefore do not add amino
+acids to the denominator. Metrics, PSM mass arrays, and bootstrap arrays share
+this view; saved token identities and
+reference chemical annotations are unchanged. A mass-equivalent call is not proof
+of the correct PTM chemistry or localization. Existing scoring fingerprints change,
+so previous metrics and bootstrap caches require regeneration before publication.
+
+Both RNoVA whole-file and resumable runners retain supported named residue tokens
+observed in stage-four `filled_peptides.csv`, including recognized oxidation. The
+author-defined base vocabulary and numeric top-three candidates are preserved;
+no reference modifications are supplied to inference. `rnova_candidates.py`
+checks exact SeqFiller formula-table support and candidate capacity. Each pin keeps
+the filled discovery CSV and `candidate_evidence.json`; their content hashes and
+the helper's implementation hash invalidate earlier pins. Existing predictions
+remain historical results until a separately labelled, same-hardware rerun validates
+the change. Candidate retention is not an established accuracy improvement yet.
+
+RNoVA's dedicated `rnova` scoring adapter ranks saved target sequences by the sum
+of native, unnormalized SeqFiller Q-scores, following its decoder's
+[sequence-direction selection convention](https://github.com/zqq66/RNovA_SeqFiller_Inference/blob/8196c1abac19713f66c0bfe2595e2cc1f702069b/data/environment_greedy.py#L182).
+The [paper's Supplementary Notes 1.2 and 2](https://media.springernature.com/original/springer-static/esm/art:10.1038%2Fs41587-026-03116-1/MediaObjects/41587_2026_3116_MOESM1_ESM.pdf)
+describe these outputs as expected-future-reward Q-values, not probabilities.
+The adapter sums serialized decimals before float64 conversion to preserve ties;
+negative values remain signed, `-inf` is a bottom-ranking tie, and NaN is reserved
+for an absent prediction. No length normalization or held-out-label tuning is used.
+Native `title` values are potentially duplicated SCANS labels: CSV order is preserved,
+and exact row-count alignment against the MGF is required.
+
+RNoVA retains its native target-decoy filtering in stages 1--3 because that internal
+discovery FDR selects paths used to construct the stage-four candidate vocabulary.
+The benchmark does not run or substitute a final peptide-level FDR for RNoVA.
+Its summed Q-score is not cross-spectrum calibrated: it remains in PSM exports and
+precision-recall diagnostics, but cannot produce a shared `fdr_recall` point estimate
+or bootstrap replicate. Reports mark that metric as not evaluated by policy rather
+than missing or structurally unsupported. Historical RNoVA FDR fields are filtered
+from long tables, master tables, bootstrap evidence, and reports. Scoring provenance
+records `native_token_q_score_sum`, the per-model metric policy, and the adapter
+fingerprint; historical scoreless metrics and PSM tables must be regenerated before
+publication.
+
+The row-count-only `rerun_rnova_b1.sbatch` and `rerun_rnova_b1_packed.sbatch`
+launchers are retired. Use `rnova_resumable.sbatch` for the same `cell|species`
+manifest with content-attested pins and chunks, or `rnova_packed.py` for bounded
+stage-five workers under one validated full-input pin. The registry runner delegates
+runtime validation to the pinned runner before discovery and before stage five.
+The separate HLA launchers still use their native pipeline; their setup patches
+remain required.
+
+Scoring and RNoVA cache identities hash implementation sources, including launcher
+files. Even behavior-preserving cleanup changes those identities. Existing shared
+predictions, caches and figures are retained, not silently re-attested. A subsequent
+scoring or publication run must rebuild stale derived artifacts against the current
+sources, or use the archived source snapshot matching its recorded hashes.
+
 - **Env** `rnova`, py 3.11. **Ckpt** environment-owned (`models.yaml` records `null`): weights come from Zenodo 18352464 (`RNovA_Checkpoint.zip`, ~498 MB, CC-BY-4.0), symlinked into `envs/rnova/RNovA`; the canonical runner validates that pinned runtime manifest before inference.
-- **Cmd** `model_runners/rnova/run.sh {mgf} {out}` → `run_isolated.sh {mgf} {out}` → `RNovA.sh <in_dir> useunimod=false k=3` (suite) / `k=0` (HLA). The resumable path uses `run_isolated_pinned.sh` and `rnova_resumable.sbatch` to persist the same stage-4 candidate vocabulary across chunks.
+- **Cmd** `model_runners/rnova/run.sh {mgf} {out}` → `run_isolated.sh {mgf} {out}` → `run_isolated_pinned.sh whole`: pin stages 1--4 on the full MGF, then publish the raw stage-five SeqFiller target CSV with the pinned candidate vocabulary. The resumable path uses `run_isolated_pinned.sh` and `rnova_resumable.sbatch` to reuse that same stage-four vocabulary across chunks. Neither path runs the unused stage-six final FDR script.
 - **Drivers** `model_runners/rnova/run.sh`, `envs/rnova/run_isolated.sh`, `envs/rnova/run_isolated_pinned.sh`, `rnova_resumable.sbatch`, `competitor_runner.py`, `envs/rnova/hla/{rnova_hla.sbatch,run_one_hla.sh}`, `$BENCH/rnova_b1_oversub.sh`
 - **Settings** per-species: gpu:1, 80G, 48 h. Oversubscribed rerun: gpu:4, 64 cpus, 460G, 24 h, `NGPU=4 PPG=3` → 36 slots, `--array=0-2%3`, `--exclude=hpcl9101`. HLA: `p.hpcl91` gpu:h100:1, 180G, 48 h, `PACK=6` procs/GPU (measured ~10.5 GB each; README says ~12 GB — `PACK=7` OOMs at 73.8/80 GB), `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, 4× OOM-retry. flash-attn built from source (`TORCH_CUDA_ARCH_LIST=9.0`, `MAX_JOBS=4`; allowed to fail).
 - **Pins** `torch==2.7.1` + `triton==3.3.1` (flash-attn built against it); `setuptools==80.9.0` on the **conda** side (a pypi pin hard-conflicts with conda's 82.0.1); `protobuf==6.31.1`; **numpy deliberately unpinned** — upstream pins `numpy==2.3.0` but `workflow.py` needs numba, which caps `numpy<2.3` → unsatisfiable.
@@ -521,6 +643,33 @@ uses the official v0.8.3 Arrow validation split instead.
 
 ## Bootstrap uncertainty
 
+### PTM reference-annotation repair
+
+The PTM builder uses full modified-residue mass equivalence only for stratum
+assignment. It must not substitute a modification name on an unchanged backbone:
+E-derived and Q-derived pyro-Glu have the same modified-residue mass but different
+mass deltas. Original row annotations are preserved during materialization.
+
+The derived PTM holdout references also contain internal-M shifts that the upstream
+Sage importer named `Met->Hse@M^Any_C-term`. The original search specified an
+unrestricted M mass shift; the importer chose the terminal-only name using mass,
+residue, and UniMod-ID ordering without enforcing terminal context. For the approved
+repair, internal instances retain their recorded site and the explicit annotation
+`MassShift:-29.992806@M`, without claiming Hse or Met→Thr chemical identity.
+
+`repair_ptm_references.py` stages source-attested, annotation-only changes to the
+derived Arrow/HDF references before publication. Original inference MGFs, saved
+predictions, alphabet contracts, spectra, precursors, and row order stay unchanged.
+The repair manifest records old/new annotations and file hashes; the historical
+MGF `SEQ` labels are not authoritative scoring references. No spectra are excluded.
+
+Native saved truth is a diagnostic, not the scoring target. Its historical unknown
+tokens retain their position/count during the saved-contract check. An additional
+equivalence check permits fully resolved saved tokens to match numeric reference
+annotations only when token counts and each position's mass agree at the persisted
+alphabet's precision. Unknown tokens cannot supply evidence for that mass check.
+All scored references still come from the strictly validated original/repaired HDF.
+
 - **Scope**: every model in the canonical `five_deleaked` (82,993 spectra)
   and `five_leaked` (355,245 spectra) cells. Per-species bundles live under
   `$BENCH/bootstrap/results/spectrum`; spectrum-pooled cell bundles live under
@@ -547,8 +696,8 @@ uses the official v0.8.3 Arrow validation split instead.
 - **Statistics**: peptide recall, peptide precision, amino-acid recall,
   amino-acid precision and recall at 5% FDR; each bundle stores the direct
   point estimate, bootstrap mean and standard deviation, and the 2.5th/97.5th
-  percentile interval. RNoVA exports no confidence, so its FDR statistic is
-  absent rather than imputed.
+  percentile interval. RNoVA omits the final recall-at-FDR statistic by policy;
+  its native Q-score confidence remains available for precision-recall diagnostics.
 - **Alignment**: cache schema 4 treats each cell's HDF rows as the shared
   target and denominator. When HDF and raw MGF counts agree, source-row
   alignment is positional and the canonical HDF peptide fields replace any MGF
@@ -602,6 +751,17 @@ uses the official v0.8.3 Arrow validation split instead.
   narrows it. The residual bias is not quantified.
 
 ---
+
+## Publication race pages
+
+Species/stratum races preserve one global row order and paginate when their
+height would exceed `plot_settings.max_figure_height_mm`. The report's stack
+exporter emits `_stackN` PDF/PNG pairs, each with its own legend, metric
+denominator, row range, and explicitly cell-wide availability context. Point
+estimates and confidence intervals are partitioned together; no strata are
+omitted. When refreshing a previously unpaginated atlas, retire its superseded
+unsuffixed pair only after validating the new pages and report links, then
+rebuild the compositing bundle.
 
 ## Supporting tool envs
 

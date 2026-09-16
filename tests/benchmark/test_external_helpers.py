@@ -10,6 +10,7 @@ is right-padded, and one from a title-addressed export is scattered onto the
 spectra its titles name.
 """
 
+import json
 import math
 
 import h5py
@@ -20,19 +21,25 @@ import torch
 
 import external_model_evals.external_model_helpers as external_helpers
 from external_model_evals.eval_casanovo_predictions import _load_casanovo_predictions_helper
-from external_model_evals.eval_instanovo_predictions import load_instanovo_predictions
+from external_model_evals.eval_instanovo_predictions import (
+    _load_instanovo_predictions_helper,
+    load_instanovo_predictions,
+)
 from external_model_evals.eval_piprimenovo_predictions import (
     _load_piprimenovo_predictions_helper,
     process_piprimenovo_predictions,
 )
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
+    PreparedGroundTruth,
     SpectrumKeys,
     _load_ground_truth,
     _resolve_mgf_path,
+    encode_reference_annotations,
     extract_aa_sequence_and_mod_details,
     extract_species_name,
     prepare_file_pair,
+    prepare_hdf_ground_truth,
     process_file_pair,
 )
 
@@ -106,6 +113,18 @@ _REPEATED_TITLE_MGF = _THREE_TITLED_MGF.replace("scan=22", "scan=11").replace("s
 _REPEAT_A = ("controllerType=0 controllerNumber=1 scan=11", 2, 500.25)
 _REPEAT_B = ("controllerType=0 controllerNumber=1 scan=11", 2, 400.2)
 _REPEAT_C = ("controllerType=0 controllerNumber=1 scan=11", 3, 650.5)
+
+
+def _prepared_reference(sequence: str, mods: str, sites: str) -> PreparedGroundTruth:
+    return PreparedGroundTruth(
+        sequence=[sequence],
+        mods=[mods],
+        mod_sites=[sites],
+        charge=torch.tensor([2], dtype=torch.int32),
+        precursor_mz=torch.tensor([500.0]),
+        source_row_excluded=torch.tensor([False]),
+        retained_source_rows=torch.tensor([0]),
+    )
 
 
 def _named_loader(sequences, spectra, confidence=None):
@@ -221,15 +240,13 @@ def test_prepare_file_pair_pads_trailing_shortfall_from_index_addressed_export(t
             index_addressed=True,
         )
 
-    predictions, targets, _prec_mz, _charge, confidence = prepare_file_pair(
-        "pred.csv", str(mgf_path), index_addressed_loader
-    )
+    pair = prepare_file_pair("pred.csv", str(mgf_path), index_addressed_loader)
 
-    assert predictions.shape[0] == 2
-    assert targets.shape[0] == 2
-    assert confidence is not None
-    assert confidence[0].item() == pytest.approx(0.75)
-    assert math.isnan(confidence[1].item())
+    assert pair.predictions.shape[0] == 2
+    assert pair.targets.shape[0] == 2
+    assert pair.confidence is not None
+    assert pair.confidence[0].item() == pytest.approx(0.75)
+    assert math.isnan(pair.confidence[1].item())
 
 
 def test_extract_aa_sequence_flags_malformed_nterm_shift_without_raising():
@@ -281,7 +298,7 @@ END IONS
     assert prepared.source_row_excluded.tolist() == [False, True, False]
     assert prepared.precursor_mz.tolist() == pytest.approx([500.25, 650.5])
     assert prepared.charge.tolist() == [2, 3]
-    assert len(prepared.tokens) == len(prepared.sequence)
+    assert len(prepared.mods) == len(prepared.sequence)
 
 
 def test_prepare_ground_truth_uses_hdf_targets_when_mgf_parser_rejects_a_row(tmp_path):
@@ -301,26 +318,6 @@ def test_prepare_ground_truth_uses_hdf_targets_when_mgf_parser_rejects_a_row(tmp
     assert prepared.sequence == ["PEPTIDE", "PEPTIDE"]
     assert prepared.retained_source_rows.tolist() == [0, 1]
     assert prepared.source_row_excluded.tolist() == [False, False]
-
-
-def test_prepare_file_pair_uses_the_shared_ground_truth_contract(tmp_path, monkeypatch):
-    mgf_path = tmp_path / "targets.mgf"
-    mgf_path.write_text(_TINY_MGF)
-    prepared = external_helpers.prepare_ground_truth(str(mgf_path))
-    monkeypatch.setattr(external_helpers, "prepare_ground_truth", lambda *_args, **_kwargs: prepared)
-
-    def loader(_path):
-        return LoadedPredictions(
-            sequences=["PEPTIDE", "PEPTIDE"],
-            mods=["", ""],
-            mod_sites=["", ""],
-            confidence=None,
-            index_addressed=False,
-        )
-
-    _predictions, targets, *_rest = prepare_file_pair("pred.csv", "unused.mgf", loader)
-
-    assert len(targets) == len(prepared.sequence)
 
 
 def test_export_prediction_folder_uses_hdf_denominator(tmp_path):
@@ -381,19 +378,17 @@ def test_prepare_file_pair_returns_aligned_metric_inputs(tmp_path):
             index_addressed=False,
         )
 
-    predictions, targets, precursor_mz, precursor_charge, confidence = prepare_file_pair(
+    pair = prepare_file_pair(
         "pred.csv",
         str(mgf_path),
         loader,
     )
 
-    assert predictions.shape[0] == 1
-    assert targets.shape[0] == 1
-    assert precursor_mz is not None
-    assert precursor_mz.shape == (1,)
-    assert precursor_charge is not None
-    assert precursor_charge.shape == (1,)
-    assert confidence is None
+    assert pair.predictions.shape[0] == 1
+    assert pair.targets.shape[0] == 1
+    assert pair.precursor_mz.shape == (1,)
+    assert pair.charge.shape == (1,)
+    assert pair.confidence is None
 
 
 def test_export_prediction_folder_uses_headline_mass_matching_semantics(tmp_path, monkeypatch):
@@ -457,15 +452,15 @@ def test_prepare_file_pair_aligns_reversed_complete_title_export(tmp_path):
         confidence=torch.tensor([0.3, 0.2, 0.1]),
     )
 
-    predictions, targets, _precursor_mz, _charge, confidence = prepare_file_pair(
+    pair = prepare_file_pair(
         "pred.mztab",
         str(mgf_path),
         lambda _path: loaded,
     )
 
-    assert torch.equal(predictions, targets)
-    assert confidence is not None
-    assert confidence.tolist() == pytest.approx([0.1, 0.2, 0.3])
+    assert torch.equal(pair.predictions, pair.targets)
+    assert pair.confidence is not None
+    assert pair.confidence.tolist() == pytest.approx([0.1, 0.2, 0.3])
 
 
 def test_reconcile_places_predictions_on_the_spectra_they_name(tmp_path):
@@ -590,17 +585,15 @@ def test_prepare_file_pair_scores_a_title_addressed_mztab_end_to_end(tmp_path):
         "controllerType=0 controllerNumber=1 scan=33\n"
     )
 
-    predictions, targets, _prec_mz, _charge, confidence = prepare_file_pair(
-        str(mztab_path), str(mgf_path), _load_casanovo_predictions_helper
-    )
+    pair = prepare_file_pair(str(mztab_path), str(mgf_path), _load_casanovo_predictions_helper)
 
     expected = external_helpers.tokenize_sequences(["PEPTIDE", "", "ILPAIR"], [""] * 3, [""] * 3)
-    assert torch.equal(predictions, expected)
-    assert targets.shape[0] == 3
-    assert confidence is not None
-    assert confidence[0].item() == pytest.approx(0.91)
-    assert math.isnan(confidence[1].item())
-    assert confidence[2].item() == pytest.approx(0.42)
+    assert torch.equal(pair.predictions, expected)
+    assert pair.targets.shape[0] == 3
+    assert pair.confidence is not None
+    assert pair.confidence[0].item() == pytest.approx(0.91)
+    assert math.isnan(pair.confidence[1].item())
+    assert pair.confidence[2].item() == pytest.approx(0.42)
 
 
 def test_piprimenovo_missing_scan_has_nan_confidence(tmp_path):
@@ -620,6 +613,124 @@ def test_piprimenovo_missing_scan_has_nan_confidence(tmp_path):
     assert index_addressed
 
 
+@pytest.fixture
+def prediction_export(tmp_path):
+    def write(model, sequence):
+        path = tmp_path / "predictions.tsv"
+        if model == "casanovo":
+            path.write_text(
+                "PSH\tsequence\tPSM_ID\taccession\tunique\tdatabase\tdatabase_version\tsearch_engine\t"
+                "search_engine_score[1]\tspectra_ref\n"
+                f"PSM\t{sequence}\t0\tnull\tnull\tnull\tnull\tCasanovo\t0.9\tms_run[1]:index=0\n"
+            )
+            loader = _load_casanovo_predictions_helper
+        elif model == "piprimenovo":
+            path.write_text(f"label\tprediction\tscore\nIndex=0,SourceFile=species\t{sequence}\t0.9\n")
+            loader = _load_piprimenovo_predictions_helper
+        else:
+            pd.DataFrame({"predictions": [sequence], "score": [0.9]}).to_csv(path, index=False)
+
+            def loader(value):
+                return _load_instanovo_predictions_helper(value, "predictions")
+
+        return path, loader
+
+    return write
+
+
+@pytest.mark.parametrize(
+    ("model", "sequence"),
+    [
+        ("casanovo", "[Gln->pyro-Glu]-QPEPTIDE"),
+        ("piprimenovo", "[-17.027]QPEPTIDE"),
+        ("instanovo", "-17.027QPEPTIDE"),
+    ],
+)
+def test_prediction_pyroglu_matches_residue_bound_ground_truth(tmp_path, prediction_export, model, sequence):
+    path, loader = prediction_export(model, sequence)
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=Q-17.027PEPTIDE\nEND IONS\n")
+    pair = prepare_file_pair(str(path), str(mgf), loader)
+    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    assert rows[0]["is_correct"]
+    assert json.loads(rows[0]["pred_masses"]) == pytest.approx(json.loads(rows[0]["target_masses"]), abs=0.001)
+    metrics = external_helpers.calculate_metrics(
+        pair.predictions,
+        pair.targets,
+        pair.alphabet,
+        metric_names={"test/mass_precision_recall_batched"},
+    )
+    assert metrics["test/mass_precision_recall_batched"]["pep_precision"] == pytest.approx(1.0)
+    assert metrics["test/mass_precision_recall_batched"]["pep_recall"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize("model", ["casanovo", "piprimenovo", "instanovo"])
+@pytest.mark.parametrize(
+    ("sequence", "target", "shift_site", "shift"),
+    [
+        ("PEPT[+57.023]IDE", "PEPTIDE", 3, 57.023),
+        ("[-17.027]APEPTIDE", "APEPTIDE", 0, -17.027),
+        ("[+43.006-17.027]KPEPTIDE", "KPEPTIDE", 0, 25.979),
+    ],
+)
+def test_prediction_unknown_masses_remain_emitted_errors(
+    tmp_path, prediction_export, model, sequence, target, shift_site, shift
+):
+    path, loader = prediction_export(model, sequence)
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text(f"BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ={target}\nEND IONS\n")
+    pair = prepare_file_pair(str(path), str(mgf), loader)
+    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    row = rows[0]
+    pred_masses = json.loads(row["pred_masses"])
+    target_masses = json.loads(row["target_masses"])
+    output = tmp_path / "psm.csv"
+    pd.DataFrame(rows).to_csv(output, index=False)
+    exported = pd.read_csv(output).iloc[0]
+    assert json.loads(exported["pred_masses"]) == pred_masses
+    assert json.loads(exported["target_masses"]) == target_masses
+    assert row["emitted"]
+    assert not row["is_correct"]
+    assert pair.alphabet.unk_idx not in row["pred_sequences"]
+    assert sum(pred_masses) - sum(target_masses) == pytest.approx(shift)
+    expected_mass = shift + target_masses[shift_site]
+    assert pred_masses[shift_site] == pytest.approx(expected_mass)
+    metrics = external_helpers.calculate_metrics(
+        pair.predictions,
+        pair.targets,
+        pair.alphabet,
+        metric_names={"test/mass_precision_recall_batched"},
+    )["test/mass_precision_recall_batched"]
+    assert metrics["pep_precision"] == pytest.approx(0.0)
+    assert metrics["pep_recall"] == pytest.approx(0.0)
+    if shift_site:
+        assert metrics["aa_recall"] == pytest.approx(3 / 7)
+
+
+@pytest.mark.parametrize("model", ["casanovo", "piprimenovo", "instanovo"])
+def test_malformed_prediction_keeps_confidence_and_precision_denominator(tmp_path, prediction_export, model):
+    path, loader = prediction_export(model, "PEP[unclosed")
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=PEPTIDE\nEND IONS\n")
+    pair = prepare_file_pair(str(path), str(mgf), loader)
+    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    assert rows[0]["emitted"]
+    assert not rows[0]["is_correct"]
+    assert rows[0]["score"] == pytest.approx(0.9)
+    assert json.loads(rows[0]["pred_masses"]) == [None]
+    output = tmp_path / "psm.csv"
+    pd.DataFrame(rows).to_csv(output, index=False)
+    assert json.loads(pd.read_csv(output).iloc[0]["pred_masses"]) == [None]
+    metrics = external_helpers.calculate_metrics(
+        pair.predictions,
+        pair.targets,
+        pair.alphabet,
+        metric_names={"test/mass_precision_recall_batched"},
+    )["test/mass_precision_recall_batched"]
+    assert metrics["pep_precision"] == pytest.approx(0.0)
+    assert metrics["aa_recall"] == pytest.approx(0.0)
+
+
 def test_piprimenovo_preserves_author_composite_terminal_token(tmp_path):
     predictions = tmp_path / "predictions.tsv"
     predictions.write_text("label\tprediction\tscore\nIndex=0,SourceFile=species\t[+43.006-17.027]KPEPTIDE\t0.9\n")
@@ -628,31 +739,25 @@ def test_piprimenovo_preserves_author_composite_terminal_token(tmp_path):
 
     assert loaded is not None
     assert loaded.sequences == ["KPEPTIDE"]
-    assert loaded.mods == ["Carbamyl+Ammonia-loss@Any_N-term"]
+    assert loaded.mods == ["MassShift:+25.979000@Any_N-term"]
     assert loaded.mod_sites == ["0"]
     assert loaded.confidence is not None
     assert loaded.confidence.tolist() == pytest.approx([0.9])
-    tokenized = external_helpers.tokenize_sequences(loaded.sequences, loaded.mods, loaded.mod_sites)
-    alphabet = external_helpers.Alphabet()
+    alphabet = external_helpers.evaluation_alphabet(loaded.mods)
+    tokenized = external_helpers.tokenize_sequences(loaded.sequences, loaded.mods, loaded.mod_sites, alphabet=alphabet)
     peptide_tokens = alphabet.remove_special_tokens(tokenized[0])
-    assert peptide_tokens[0].item() == alphabet.unk_idx
+    assert alphabet.idx_to_mass[peptide_tokens[0].item()] == pytest.approx(25.979)
+    assert alphabet.unk_idx not in peptide_tokens
     assert len(peptide_tokens) == len("KPEPTIDE") + 1
 
 
-def test_prediction_terminal_token_preservation_is_opt_in():
-    """Opt-in keeps the author token; strict resolves the alphabet's site-anchored name.
-
-    ``Ammonia-loss@C^Any_N-term`` is in the model alphabet, so the strict path now
-    scores the residue instead of discarding the whole prediction. The opt-in path
-    still has to keep the author's site-free token, which the alphabet cannot
-    represent, rather than silently relabelling it.
-    """
+def test_prediction_terminal_token_canonicalization_leaves_ground_truth_unchanged():
     strict_sequences, strict_mods, strict_sites, strict_failed = extract_aa_sequence_and_mod_details(
         ["-17.027CPEPTIDE"]
     )
     prediction_sequences, prediction_mods, prediction_sites, prediction_failed = extract_aa_sequence_and_mod_details(
         ["-17.027CPEPTIDE"],
-        preserve_prediction_nterm_mods=True,
+        prediction=True,
     )
 
     assert strict_sequences == ["CPEPTIDE"]
@@ -660,8 +765,8 @@ def test_prediction_terminal_token_preservation_is_opt_in():
     assert strict_sites == ["0"]
     assert strict_failed == [False]
     assert prediction_sequences == ["CPEPTIDE"]
-    assert prediction_mods == ["Ammonia-loss@Any_N-term"]
-    assert prediction_sites == ["0"]
+    assert prediction_mods == ["Ammonia-loss@C^Any_N-term"]
+    assert prediction_sites == ["1"]
     assert prediction_failed == [False]
 
 
@@ -676,13 +781,13 @@ def test_prediction_terminal_token_rescues_unrepresentable_site():
     )
     prediction_sequences, prediction_mods, prediction_sites, prediction_failed = extract_aa_sequence_and_mod_details(
         ["-17.027APEPTIDE"],
-        preserve_prediction_nterm_mods=True,
+        prediction=True,
     )
 
     assert strict_sequences == [""]
     assert strict_failed == [True]
     assert prediction_sequences == ["APEPTIDE"]
-    assert prediction_mods == ["Ammonia-loss@Any_N-term"]
+    assert prediction_mods == ["MassShift:-17.027000@Any_N-term"]
     assert prediction_sites == ["0"]
     assert prediction_failed == [False]
 
@@ -690,10 +795,156 @@ def test_prediction_terminal_token_rescues_unrepresentable_site():
 def test_prediction_terminal_token_accepts_hyphen_delimiter():
     sequences, mods, sites, failed = extract_aa_sequence_and_mod_details(
         ["-17.027-CPEPTIDE"],
-        preserve_prediction_nterm_mods=True,
+        prediction=True,
     )
 
     assert sequences == ["CPEPTIDE"]
-    assert mods == ["Ammonia-loss@Any_N-term"]
-    assert sites == ["0"]
+    assert mods == ["Ammonia-loss@C^Any_N-term"]
+    assert sites == ["1"]
     assert failed == [False]
+
+
+def test_prepare_hdf_ground_truth_keeps_the_authoritative_full_denominator(tmp_path):
+    hdf_path = tmp_path / "targets.hdf"
+    with h5py.File(hdf_path, "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        precursor.create_dataset("sequence", data=np.asarray([b"PEPTIDE", b"HNSYTCEATHK"]))
+        precursor.create_dataset("mods", data=np.asarray([b"", b"Carbamyl@Any_N-term;Carbamidomethyl@C"]))
+        precursor.create_dataset("mod_sites", data=np.asarray([b"", b"0;6"]))
+        precursor.create_dataset("precursor_mz", data=np.asarray([500.0, 600.0]))
+        precursor.create_dataset("charge", data=np.asarray([2, 3]))
+
+    prepared = prepare_hdf_ground_truth(hdf_path)
+
+    assert prepared.sequence == ["PEPTIDE", "HNSYTCEATHK"]
+    assert prepared.mods == ["", "Carbamyl@Any_N-term;Carbamidomethyl@C"]
+    assert prepared.source_row_excluded.tolist() == [False, False]
+    assert prepared.retained_source_rows.tolist() == [0, 1]
+
+
+def test_hdf_carbamyl_targets_and_predictions_use_one_mass_alphabet(tmp_path):
+    sequence = "HNSYTCEATHK"
+    mgf_path = tmp_path / "targets.mgf"
+    mgf_path.write_text(
+        "".join(f"BEGIN IONS\nPEPMASS={500 + index}\nCHARGE=2+\nSEQ={sequence}\nEND IONS\n" for index in range(3))
+    )
+    hdf_path = tmp_path / "targets.hdf"
+    with h5py.File(hdf_path, "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        precursor.create_dataset("sequence", data=np.asarray([sequence.encode()] * 3))
+        precursor.create_dataset(
+            "mods",
+            data=np.asarray([b"Carbamyl@Any_N-term;Carbamidomethyl@C"] * 3),
+        )
+        precursor.create_dataset("mod_sites", data=np.asarray([b"0;6"] * 3))
+        precursor.create_dataset("precursor_mz", data=np.asarray([500.0, 501.0, 502.0]))
+        precursor.create_dataset("charge", data=np.asarray([2, 2, 2]))
+    predictions = tmp_path / "predictions.mztab"
+    predictions.write_text(
+        "PSH\tsequence\tPSM_ID\taccession\tunique\tdatabase\tdatabase_version\tsearch_engine\t"
+        "search_engine_score[1]\tspectra_ref\n"
+        "PSM\t[UNIMOD:5]-HNSYTC[UNIMOD:4]EATHK\t0\tnull\tnull\tnull\tnull\tCasanovo\t0.9\t"
+        "ms_run[1]:index=0\n"
+        "PSM\tHNSYTC[UNIMOD:4]EATHK\t1\tnull\tnull\tnull\tnull\tCasanovo\t0.8\t"
+        "ms_run[1]:index=1\n"
+    )
+
+    pair = prepare_file_pair(
+        str(predictions),
+        str(mgf_path),
+        _load_casanovo_predictions_helper,
+        target_hdf=hdf_path,
+    )
+    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+
+    assert [row["is_correct"] for row in rows] == [True, False, False]
+    assert [row["emitted"] for row in rows] == [True, True, False]
+    assert pair.alphabet.unk_idx not in pair.targets
+    for row in rows:
+        target_masses = json.loads(row["target_masses"])
+        histidine_mass = pair.alphabet.idx_to_mass[pair.alphabet.tok_to_idx["H"]]
+        assert target_masses[0] == pytest.approx(histidine_mass + 43.0058, abs=1e-4)
+        assert len(target_masses) == len(sequence)
+
+
+def test_prepare_ground_truth_retains_oov_reference_for_shared_encoding(tmp_path):
+    mgf_path = tmp_path / "targets.mgf"
+    mgf_path.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=+43.006PEPTIDE\nEND IONS\n")
+
+    prepared = external_helpers.prepare_ground_truth(str(mgf_path))
+    expected, alphabet = encode_reference_annotations(prepared)
+
+    assert prepared.mods == ["Carbamyl@Any_N-term"]
+    assert alphabet.unk_idx not in expected
+
+
+def test_unknown_prediction_residue_fails_instead_of_becoming_an_empty_match():
+    prepared = _prepared_reference("PEPTIDE", "", "")
+
+    def loader(_path):
+        return LoadedPredictions(
+            sequences=["Z"],
+            mods=[""],
+            mod_sites=[""],
+            confidence=None,
+            index_addressed=True,
+        )
+
+    with pytest.raises(ValueError, match="Predictions encoded as unknown"):
+        prepare_file_pair("pred.csv", "unused.mgf", loader, prepared=prepared)
+
+
+def test_stacked_reference_modifications_match_one_prediction_site():
+    prepared = _prepared_reference(
+        "MPEPTIDE",
+        "Oxidation@M;Carbamyl@M",
+        "1;1",
+    )
+    sequence, mods, sites, failed = extract_aa_sequence_and_mod_details(
+        ["M[UNIMOD:35][UNIMOD:5]PEPTIDE"],
+        prediction=True,
+    )
+
+    def loader(_path):
+        return LoadedPredictions(
+            sequences=sequence,
+            mods=mods,
+            mod_sites=sites,
+            confidence=None,
+            index_addressed=True,
+        )
+
+    pair = prepare_file_pair("pred.csv", "unused.mgf", loader, prepared=prepared)
+
+    assert failed == [False]
+    assert torch.equal(pair.predictions, pair.targets)
+    peptide_tokens = pair.alphabet.remove_special_tokens(pair.targets[0])
+    assert len(peptide_tokens) == len("MPEPTIDE")
+
+
+def test_reference_only_local_modification_is_mass_preserved():
+    prepared = _prepared_reference("AC", "CoenzymeA@C", "2")
+
+    targets, alphabet = encode_reference_annotations(prepared)
+
+    peptide_tokens = alphabet.remove_special_tokens(targets[0])
+    masses = [alphabet.idx_to_mass[token.item()] for token in peptide_tokens]
+    assert alphabet.unk_idx not in peptide_tokens
+    assert masses[1] - alphabet.idx_to_mass[alphabet.tok_to_idx["C"]] == pytest.approx(765.0996, abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("sequence", "mods", "sites", "message"),
+    [
+        ("MPEPTIDE", "Oxidation@M", "", "modification/site count"),
+        ("APEPTIDE", "Oxidation@M", "1", "residue M"),
+        ("MPEPTIDE", "Oxidation@M", "99", "outside"),
+        ("PEPTIDE", "NotARealModification@P", "1", "Unresolved"),
+        ("PEPTIDE", "Unresolved@Any_N-term", "0", "Nonfinite"),
+    ],
+)
+def test_invalid_reference_annotations_fail_loudly(sequence, mods, sites, message):
+    prepared = _prepared_reference(sequence, mods, sites)
+
+    with pytest.raises(ValueError, match=message):
+        encode_reference_annotations(prepared)

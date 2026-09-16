@@ -12,6 +12,7 @@ from external_model_evals.eval_instanovo_predictions import DEFAULT_MGF_DIR as I
 from external_model_evals.eval_instanovo_predictions import run as run_instanovo
 from external_model_evals.eval_piprimenovo_predictions import DEFAULT_MGF_DIR as PIPRIMENOVO_MGF_DIR
 from external_model_evals.eval_piprimenovo_predictions import run as run_piprimenovo
+from external_model_evals.eval_rnova_predictions import run as run_rnova
 
 app = typer.Typer(help="Utilities for evaluating external sequencing models.")
 
@@ -197,6 +198,72 @@ def piprimenovo(  # noqa: PLR0913
         accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     run_piprimenovo(config)
+
+
+@app.command()
+def rnova(  # noqa: PLR0913
+    pred_dir: Path = typer.Argument(..., help="Directory with native RNoVA CSV predictions"),
+    mgf_dir: Path = typer.Option(..., "--mgf-dir", help="Directory with ground-truth MGF files"),
+    hdf_dir: Path | None = typer.Option(None, "--hdf-dir", help="Directory with HDF rows defining the denominator"),
+    output: Path = typer.Option(..., "--output", help="Destination CSV for the computed metrics"),
+    *,
+    export_tokenized_only: bool = typer.Option(default=False, help="Only export tokenized predictions"),
+    export_tokenized_with_metrics: bool = typer.Option(default=False, help="Export tokenized predictions and metrics"),
+    output_tokenized: Path | None = typer.Option(None, "--output-tokenized", help="Destination tokenized CSV"),
+    log_level: str = typer.Option("INFO", "--log-level", help="Logging level", case_sensitive=False),
+    accept_malformed_pyroglu: bool = typer.Option(
+        default=False, help="Accept malformed pyro-Glu targets retained by the cell's HDF"
+    ),
+) -> None:
+    """Evaluate RNoVA using summed native token Q-scores.
+
+    Shared empirical FDR uses ground-truth matches and is distinct from
+    RNoVA's native target-decoy FDR procedure.
+
+    Parameters
+    ----------
+    pred_dir : Path
+        Directory containing native RNoVA prediction CSVs.
+    mgf_dir : Path
+        Directory containing ground-truth MGF files.
+    hdf_dir : Path | None
+        Optional directory with HDF rows defining the evaluation denominator.
+    output : Path
+        Destination CSV for metrics, unused when exporting tokenized data only.
+    export_tokenized_only : bool
+        Export tokenized predictions and skip metric calculation.
+    export_tokenized_with_metrics : bool
+        Export tokenized predictions alongside metrics.
+    output_tokenized : Path | None
+        Destination CSV required when either tokenized export option is enabled.
+    log_level : str
+        Logging verbosity.
+    accept_malformed_pyroglu : bool
+        Accept malformed pyro-Glu targets retained by the cell's HDF.
+
+    Returns
+    -------
+    None
+        Write the requested metrics and tokenized prediction CSVs.
+    """
+    tokenized_path = _validate_tokenized_options(
+        export_tokenized_only=export_tokenized_only,
+        export_tokenized_with_metrics=export_tokenized_with_metrics,
+        output_tokenized=output_tokenized,
+    )
+    run_rnova(
+        EvalRunConfig(
+            pred_dir=str(pred_dir),
+            mgf_dir=str(mgf_dir),
+            output=str(output),
+            hdf_dir=str(hdf_dir) if hdf_dir is not None else None,
+            export_tokenized_only=export_tokenized_only,
+            export_tokenized_with_metrics=export_tokenized_with_metrics,
+            output_tokenized=tokenized_path,
+            log_level=log_level,
+            accept_malformed_pyroglu=accept_malformed_pyroglu,
+        )
+    )
 
 
 if __name__ == "__main__":

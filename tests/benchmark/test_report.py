@@ -63,12 +63,28 @@ def test_non_applicable_cell_discards_stale_observed_value():
     assert table.loc[0, "status_pep_recall"] == "not_applicable"
 
 
-def test_rnova_fdr_is_structurally_unavailable():
-    assert metric_status("RNoVA", "fdr_recall", np.nan) == "not_applicable"
+def test_rnova_fdr_is_not_evaluated_by_policy():
+    assert metric_status("RNoVA", "fdr_recall", np.nan) == "not_evaluated"
 
 
-def test_observed_value_takes_precedence_over_structural_status():
-    assert metric_status("RNoVA", "fdr_recall", 0.4) == "observed"
+def test_rnova_stale_observed_fdr_is_rejected_by_policy():
+    assert metric_status("RNoVA", "fdr_recall", 0.4) == "not_evaluated"
+
+
+def test_merge_discards_stale_rnova_fdr_value():
+    grid = _grid().assign(model="RNoVA")
+    real = grid.assign(fdr_recall=0.4)
+
+    table = merge_expected_results(grid, real)
+
+    assert pd.isna(table.loc[0, "fdr_recall"])
+    assert table.loc[0, "status_fdr_recall"] == "not_evaluated"
+
+
+def test_policy_exclusion_is_named_explicitly_in_report_tables():
+    rows = pd.DataFrame([{"status_fdr_recall": "not_evaluated"}])
+
+    assert "Not evaluated by policy" in report._metric_status_html(rows, "fdr_recall")
 
 
 def test_merge_adds_metric_statuses_without_placeholder_columns():
@@ -146,6 +162,29 @@ def test_direct_bootstrap_interval_rejects_stale_point_against_current_master():
         reconcile_direct_intervals(table, direct)
 
 
+def test_direct_bootstrap_interval_cannot_restore_rnova_fdr():
+    grid = _grid().assign(model="RNoVA")
+    table = merge_expected_results(grid, grid.assign(fdr_recall=0.4))
+    direct = pd.DataFrame(
+        [
+            {
+                "model": "RNoVA",
+                "dataset": "five_deleaked",
+                "species": "a",
+                "metric": "fdr_recall",
+                "point": 0.4,
+                "ci_low": 0.3,
+                "ci_high": 0.5,
+            }
+        ]
+    )
+
+    reconciled = reconcile_direct_intervals(table, direct)
+
+    assert pd.isna(reconciled.loc[0, "fdr_recall"])
+    assert reconciled.loc[0, "status_fdr_recall"] == "not_evaluated"
+
+
 def test_exclude_bootstrap_metrics_removes_direct_and_replicate_evidence():
     direct = pd.DataFrame(
         [
@@ -169,6 +208,35 @@ def test_exclude_bootstrap_metrics_removes_direct_and_replicate_evidence():
     pd.testing.assert_frame_equal(filtered.provenance, evidence.provenance)
     with pytest.raises(ValueError, match="unknown excluded bootstrap metrics"):
         report._exclude_bootstrap_metrics(evidence, ["not_a_metric"])
+
+
+def test_bootstrap_evidence_filter_drops_only_rnova_fdr():
+    evidence = BootstrapEvidence(
+        direct=pd.DataFrame(
+            [
+                {"model": "RNoVA", "metric": "pep_recall"},
+                {"model": "RNoVA", "metric": "fdr_recall"},
+                {"model": "Casanovo", "metric": "fdr_recall"},
+            ]
+        ),
+        replicates={
+            ("cell", "species", "RNoVA", "pep_recall"): np.array([0.4]),
+            ("cell", "species", "RNoVA", "fdr_recall"): np.array([0.2]),
+            ("cell", "species", "Casanovo", "fdr_recall"): np.array([0.3]),
+        },
+        provenance=pd.DataFrame(),
+    )
+
+    filtered = report._exclude_bootstrap_metrics(evidence, [])
+
+    assert filtered.direct[["model", "metric"]].to_dict("records") == [
+        {"model": "RNoVA", "metric": "pep_recall"},
+        {"model": "Casanovo", "metric": "fdr_recall"},
+    ]
+    assert list(filtered.replicates) == [
+        ("cell", "species", "RNoVA", "pep_recall"),
+        ("cell", "species", "Casanovo", "fdr_recall"),
+    ]
 
 
 def test_expected_grid_reconstructs_observed_and_missing_species(tmp_path):
@@ -435,10 +503,12 @@ def test_species_race_catalog_contains_every_metric_and_headline_dataset(tmp_pat
                 for metric in METRICS:
                     unavailable = model == "RNoVA" and metric == "fdr_recall"
                     row[metric] = np.nan if unavailable else 0.5 + 0.02 * species_index
-                    row[f"status_{metric}"] = "not_applicable" if unavailable else "observed"
+                    row[f"status_{metric}"] = "not_evaluated" if unavailable else "observed"
                 rows.append(row)
 
-    records = build_species_race_records(pd.DataFrame(rows), tmp_path)
+    table = pd.DataFrame(rows)
+    report._publish_panel_shared(table, None, None)
+    records = build_species_race_records(table, tmp_path)
 
     expected = {
         f"race-{metric.replace('_', '-')}-{cell.replace('_', '-')}" for metric in METRICS for cell in HEADLINE_CELLS
@@ -447,6 +517,49 @@ def test_species_race_catalog_contains_every_metric_and_headline_dataset(tmp_pat
     assert len(records) == len(METRICS) * len(HEADLINE_CELLS)
     assert {record.section for record in records} == {"race"}
     assert "benchmark-landscape" not in {record.slug for record in records}
+
+
+def test_species_race_stack_export_numbers_paths_and_preserves_record_metadata(tmp_path, monkeypatch):
+    figures = [object(), object(), object()]
+
+    def export_record(_figure, output_dir, **fields):
+        filename = fields["filename"]
+        return SimpleNamespace(
+            **fields,
+            paths={"pdf": output_dir / f"{filename}.pdf", "png": output_dir / f"{filename}.png"},
+        )
+
+    monkeypatch.setattr(report, "_export_record", export_record)
+    task = (
+        lambda: figures,
+        (),
+        tmp_path,
+        {
+            "filename": "ptm_holdout_race_pep_recall",
+            "slug": "race-pep-recall-ptm-holdout",
+            "title": "PTM holdout peptide recall race",
+            "section": "race",
+            "dataset": "ptm_holdout",
+            "species": None,
+            "metric": "pep_recall",
+            "variant": "race",
+        },
+    )
+
+    records, _ = report._panel_export_task(task)
+
+    assert [record.filename for record in records] == [
+        "ptm_holdout_race_pep_recall_stack1",
+        "ptm_holdout_race_pep_recall_stack2",
+        "ptm_holdout_race_pep_recall_stack3",
+    ]
+    assert [record.slug for record in records] == [
+        "race-pep-recall-ptm-holdout-stack1",
+        "race-pep-recall-ptm-holdout-stack2",
+        "race-pep-recall-ptm-holdout-stack3",
+    ]
+    assert all(record.dataset == "ptm_holdout" and record.metric == "pep_recall" for record in records)
+    assert [record.paths["pdf"].name for record in records] == [f"{record.filename}.pdf" for record in records]
 
 
 @pytest.fixture
@@ -1006,6 +1119,73 @@ def test_dataset_and_species_tables_render_all_direct_intervals(report_inputs):
     assert "No result" in page
 
 
+def test_report_renderers_exclude_stale_rnova_fdr_intervals_but_keep_other_models(tmp_path):
+    table = pd.DataFrame(
+        [
+            {
+                "model": "RNoVA",
+                "dataset": "cell",
+                "species": "species_a",
+                "fdr_recall": np.nan,
+                "status_fdr_recall": "not_evaluated",
+            },
+            {
+                "model": "Casanovo",
+                "dataset": "cell",
+                "species": "species_a",
+                "fdr_recall": 0.7,
+                "status_fdr_recall": "observed",
+            },
+        ]
+    )
+    intervals = pd.DataFrame(
+        [
+            {
+                "dataset": "cell",
+                "species": "species_a",
+                "model": model,
+                "metric": "fdr_recall",
+                "point": point,
+                "bootstrap_mean": point,
+                "bootstrap_std": 0.02,
+                "ci_low": point - 0.1,
+                "ci_high": point + 0.1,
+                "n_spectra": 10,
+                "n_observed": 1,
+                "n_expected": 1,
+                "num_replicates": 20,
+                "seed": 7,
+            }
+            for model, point in (("RNoVA", 0.2), ("Casanovo", 0.7))
+        ]
+    )
+
+    aggregate = report._results_table_html(table, intervals, "cell")
+    species = report._species_table_html(table, intervals, "cell", "species_a")
+    appendix = report._bootstrap_appendix_html(intervals, None, [])
+    page = report.render_html(
+        table,
+        "run",
+        tmp_path,
+        [],
+        direct_intervals=intervals,
+        aggregate_intervals=intervals,
+        dataset_species={"cell": ["species_a"]},
+        report_path=tmp_path / "report.html",
+    )
+
+    stale = "0.200 [0.100, 0.300]"
+    safe = "0.700 [0.600, 0.800]"
+    assert all(stale not in rendered for rendered in (aggregate, species, page))
+    assert all(safe in rendered for rendered in (aggregate, species, page))
+    assert all("Not evaluated by policy" in rendered for rendered in (aggregate, species))
+    assert appendix.count('class="bootstrap-row"') == 1
+    assert ">RNoVA<" not in appendix
+    assert "<td>0.200</td>" not in appendix
+    assert ">Casanovo<" in appendix
+    assert "<td>0.700</td>" in appendix
+
+
 def test_overview_renders_model_by_dataset_pr_availability_matrix(report_inputs):
     page = _render_report(report_inputs)
 
@@ -1082,6 +1262,32 @@ def test_bootstrap_appendix_links_summary_and_all_46_group_bundles(report_inputs
     for prefix in report_inputs.bundle_prefixes:
         for suffix in (".csv", ".npz", ".json"):
             assert prefix.with_suffix(suffix).resolve().as_posix() in appendix
+
+
+def test_bootstrap_appendix_withholds_policy_stale_rnova_fdr_sources(report_inputs):
+    stale_prefix, safe_prefix = report_inputs.bundle_prefixes[:2]
+    stale_prefix.parent.mkdir(parents=True, exist_ok=True)
+    stale_rows = pd.DataFrame([{"model": "RNoVA", "metric": "fdr_recall", "point": 0.2}])
+    safe_rows = pd.DataFrame([{"model": "AlphaNovo", "metric": "pep_recall", "point": 0.4}])
+    stale_rows.to_csv(report_inputs.summary_path, index=False)
+    stale_rows.to_csv(stale_prefix.with_suffix(".csv"), index=False)
+    safe_rows.to_csv(safe_prefix.with_suffix(".csv"), index=False)
+    np.savez(stale_prefix.with_suffix(".npz"), RNoVA__fdr_recall=np.array([0.2]))
+    np.savez(safe_prefix.with_suffix(".npz"), AlphaNovo__pep_recall=np.array([0.4]))
+    stale_prefix.with_suffix(".json").write_text(json.dumps({"replicate_keys": ["RNoVA__fdr_recall"]}))
+    safe_prefix.with_suffix(".json").write_text(json.dumps({"replicate_keys": ["AlphaNovo__pep_recall"]}))
+
+    appendix = report._bootstrap_appendix_html(
+        report_inputs.direct,
+        report_inputs.summary_path,
+        [stale_prefix, safe_prefix],
+    )
+
+    assert report_inputs.summary_path.resolve().as_posix() not in appendix
+    for suffix in (".csv", ".npz", ".json"):
+        assert stale_prefix.with_suffix(suffix).resolve().as_posix() not in appendix
+        assert safe_prefix.with_suffix(suffix).resolve().as_posix() in appendix
+    assert appendix.count("Source withheld: regenerate under the current publication policy") == 2
 
 
 def test_render_html_is_an_exhaustive_gallery_without_editorial_primary_copy(report_inputs):

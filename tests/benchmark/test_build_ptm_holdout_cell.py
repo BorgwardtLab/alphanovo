@@ -15,15 +15,16 @@ from experiments.benchmark.build_ptm_holdout_cell import (
     MODIFICATION_TOKENS,
     SLUG_PATTERN,
     UNMEASURABLE_TOKENS,
+    _write_mgf,
     allocate_cap,
     canonical_token,
     parse_row_tokens,
     plan_strata,
     reindex_spectra,
-    rewritten_mods,
     stratum_slug,
     stratum_tokens,
 )
+from experiments.benchmark.scoring_validation import annotation_masses
 from experiments.benchmark.staging import normalize_species
 
 
@@ -123,13 +124,55 @@ class TestIsobaricEquivalence:
             assert representative not in MODIFICATION_TOKENS
 
     def test_isobaric_rows_join_one_stratum(self, holdout_table: pa.Table) -> None:
-        strata, display, canonical = plan_strata(holdout_table)
+        strata, display, references = plan_strata(holdout_table)
         assert stratum_slug("GlyGly@K") not in strata
         assert stratum_slug("Acetyl@Protein_N-term") not in strata
         gg_rows = {row for group in strata["gg_k"].values() for row in group}
         assert gg_rows == {1, 2}
         assert display["gg_k"] == "GG@K"
-        assert canonical.column("mods").to_pylist()[1] == "GG@K"
+        assert references.column("mods").to_pylist()[1:4] == [
+            "GlyGly@K",
+            "GG@K",
+            "Acetyl@Protein_N-term",
+        ]
+
+    def test_cross_residue_isobars_share_a_stratum_without_changing_reference_mass(self, tmp_path) -> None:
+        references = pa.table(
+            {
+                "sequence": ["EPEPTIDE", "QPEPTIDE"],
+                "mods": [
+                    "Glu->pyro-Glu@E^Any_N-term",
+                    "Gln->pyro-Glu@Q^Any_N-term",
+                ],
+                "mod_sites": ["1", "1"],
+                "metadata_project_name": ["project_e", "project_q"],
+                "charge": [2, 3],
+                "precursor_mz": [456.203272966621, 304.471274133288],
+                "rt": [0.0, 0.0],
+                "mzs": [[100.0], [200.0]],
+                "intensities": [[10.0], [20.0]],
+            }
+        )
+
+        strata, display, planned = plan_strata(references)
+
+        slug = "gln_pyro_glu_q_any_n_term"
+        assert {row for group in strata[slug].values() for row in group} == {0, 1}
+        assert display[slug] == "Gln->pyro-Glu@Q^Any_N-term"
+        assert planned.column("mods").to_pylist() == references.column("mods").to_pylist()
+        assert planned.column("mod_sites").to_pylist() == ["1", "1"]
+        for row in planned.to_pylist():
+            neutral_mass = sum(annotation_masses(row["sequence"], row["mods"], row["mod_sites"])) + 18.010565
+            assert neutral_mass == pytest.approx(910.391993, abs=0.00001)
+            assert neutral_mass / row["charge"] + 1.007276466621 == pytest.approx(row["precursor_mz"], abs=0.00001)
+
+        mgf_path = tmp_path / "pyro.mgf"
+        _write_mgf(planned, mgf_path, slug)
+        spectra = mgf_path.read_text().split("END IONS")
+        assert "PEPMASS=456.203272966621\n" in spectra[0]
+        assert "SEQ=E-18.011PEPTIDE\n" in spectra[0]
+        assert "PEPMASS=304.471274133288\n" in spectra[1]
+        assert "SEQ=Q-17.027PEPTIDE\n" in spectra[1]
 
     def test_a_deamidation_only_psm_reaches_no_stratum(self, holdout_table: pa.Table) -> None:
         strata, _, _ = plan_strata(holdout_table)
@@ -153,10 +196,10 @@ class TestStratification:
         strata, _, _ = plan_strata(holdout_table)
         assert set(strata["gg_k"]) == {("akimov_2018", 2), ("akimov_2018", 3)}
 
-    def test_canonical_table_preserves_site_order(self, holdout_table: pa.Table) -> None:
-        _, _, canonical = plan_strata(holdout_table)
-        assert canonical.column("mods").to_pylist()[0] == "Oxidation@M;Carbamidomethyl@C;Phospho@S"
-        assert canonical.column("mod_sites").to_pylist()[0] == "1;2;0"
+    def test_reference_table_preserves_modification_and_site_order(self, holdout_table: pa.Table) -> None:
+        _, _, references = plan_strata(holdout_table)
+        assert references.column("mods").to_pylist() == holdout_table.column("mods").to_pylist()
+        assert references.column("mod_sites").to_pylist() == holdout_table.column("mod_sites").to_pylist()
 
 
 class TestRowValidation:
@@ -186,7 +229,7 @@ class TestRowValidation:
 
     def test_round_trip_preserves_pairs(self) -> None:
         pairs = parse_row_tokens("Oxidation@M;GlyGly@K", "1;3", "MPKPEPTIDE")
-        assert rewritten_mods(pairs) == ("Oxidation@M;GG@K", "1;3")
+        assert pairs == [("Oxidation@M", 1), ("GlyGly@K", 3)]
 
 
 def _rng(seed: int) -> random.Random:

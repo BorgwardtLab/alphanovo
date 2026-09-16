@@ -29,142 +29,6 @@ DEFAULT_MGF_DIR = "/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/n
 DEFAULT_INSTANOVO_COLUMN = "transformer_predictions"
 
 
-def _extract_nterm_modifications(seq: str, ptm_map: dict) -> tuple[str, str]:
-    """Extract N-terminal modifications from sequence."""
-    nterm_prefix = ""
-
-    for nterm_mod in ["[UNIMOD:1]", "[UNIMOD:5]", "[UNIMOD:385]"]:
-        if seq.startswith(nterm_mod):
-            nterm_prefix += ptm_map[nterm_mod]
-            seq = seq[len(nterm_mod) :]
-
-    return nterm_prefix, seq
-
-
-def _process_unimod_modification(seq: str, i: int, ptm_map: dict) -> tuple[str, int, bool]:
-    """Process a UNIMOD modification at position i.
-
-    Returns
-    -------
-    tuple[str, int, bool]
-        (processed_token, new_index, was_unknown) where was_unknown is True when
-        the modification was not in ptm_map and was silently dropped.
-    """
-    closing_bracket = seq.find("]", i)
-
-    if closing_bracket == -1:
-        return seq[i], i + 1, False
-
-    mod = seq[i : closing_bracket + 1]
-
-    if mod in ptm_map:
-        return ptm_map[mod], closing_bracket + 1, False
-
-    logger.warning(f"Unknown modification: {mod} in sequence {seq}")
-    return seq[i], i + 1, True
-
-
-def _process_residue_modifications(seq: str, ptm_map: dict) -> tuple[str, int]:
-    """Process residue modifications in the sequence.
-
-    Returns
-    -------
-    tuple[str, int]
-        (converted_sequence, n_unknown_mods) where n_unknown_mods counts
-        modifications that were not in ptm_map and were silently dropped.
-    """
-    converted_seq = ""
-    n_unknown_mods = 0
-    i = 0
-
-    while i < len(seq):
-        if i < len(seq) - 10 and seq[i + 1 :].startswith("[UNIMOD:"):
-            processed_mod, new_i, was_unknown = _process_unimod_modification(seq, i, ptm_map)
-            converted_seq += processed_mod
-            if was_unknown:
-                n_unknown_mods += 1
-            i = new_i
-        else:
-            converted_seq += seq[i]
-            i += 1
-
-    return converted_seq, n_unknown_mods
-
-
-def _convert_single_sequence(seq: str, ptm_map: dict) -> tuple[str, int]:
-    """Convert a single sequence from InstaNovo to Casanovo format.
-
-    Returns
-    -------
-    tuple[str, int]
-        (converted_sequence, n_unknown_mods) where n_unknown_mods counts
-        modifications that were not in ptm_map and were silently dropped.
-    """
-    if not seq or pd.isna(seq):
-        return "", 0
-
-    nterm_prefix, seq = _extract_nterm_modifications(seq, ptm_map)
-
-    converted_seq, n_unknown_mods = _process_residue_modifications(seq, ptm_map)
-
-    return nterm_prefix + converted_seq, n_unknown_mods
-
-
-def convert_instanovo_to_casanovo_format(
-    sequences: list[str],
-) -> tuple[list[str], dict[str, int]]:
-    """Convert InstaNovo PTM format to the format expected by ModificationParser.
-
-    Modifications not present in the built-in PTM map are silently dropped from
-    the output sequence; the returned stats dict surfaces how many predictions
-    were affected so callers can log or act on the information.
-
-    Parameters
-    ----------
-    sequences : list[str]
-        List of InstaNovo-formatted sequences
-
-    Returns
-    -------
-    tuple[list[str], dict[str, int]]
-        A pair of (converted_sequences, stats) where stats contains:
-        - ``n_predictions_altered``: number of sequences that had at least one
-          unknown modification dropped.
-        - ``n_unknown_mod_occurrences``: total number of unknown-mod occurrences
-          across all sequences.
-    """
-    ptm_map = {
-        "C[UNIMOD:4]": "C+57.021",
-        "M[UNIMOD:35]": "M+15.995",
-        "N[UNIMOD:7]": "N+0.984",
-        "Q[UNIMOD:7]": "Q+0.984",
-        "[UNIMOD:1]": "+42.011",
-        "[UNIMOD:5]": "+43.006",
-        "[UNIMOD:385]": "-17.027",
-        "S[UNIMOD:21]": "S+79.966",
-        "T[UNIMOD:21]": "T+79.966",
-        "Y[UNIMOD:21]": "Y+79.966",
-    }
-
-    converted_sequences = []
-    n_predictions_altered = 0
-    n_unknown_mod_occurrences = 0
-
-    for seq in sequences:
-        converted_seq, n_unknown = _convert_single_sequence(seq, ptm_map)
-        converted_sequences.append(converted_seq)
-        if n_unknown > 0:
-            n_predictions_altered += 1
-            n_unknown_mod_occurrences += n_unknown
-
-    stats = {
-        "n_predictions_altered": n_predictions_altered,
-        "n_unknown_mod_occurrences": n_unknown_mod_occurrences,
-    }
-
-    return converted_sequences, stats
-
-
 def load_instanovo_predictions(csv_path: str, prediction_column: str) -> list[str]:
     """Load peptide sequences from InstaNovo csv file.
 
@@ -192,7 +56,7 @@ def load_instanovo_predictions(csv_path: str, prediction_column: str) -> list[st
         raise KeyError(
             f"Column '{prediction_column}' not found in {csv_path}; available columns: {df.columns.tolist()}"
         )
-    return df[prediction_column].tolist()
+    return df[prediction_column].fillna("").astype(str).tolist()
 
 
 def _try_load_column(csv_path: str, column: str) -> list | None:
@@ -387,8 +251,8 @@ def _calculate_peptide_confidence(pred_path: str, num_sequences: int) -> torch.T
     Tries, in order: token-level log-probability lists (InstaNovo
     ``token_log_probs``), a peptide-level summed log-probability
     (``log_probs``), and a peptide-level probability (``score`` for ContraNovo /
-    RefineNovo). Returns ``None`` when no usable score column is present (e.g.
-    RNoVA's per-token ``score`` strings), in which case the caller still reports
+    RefineNovo). RNoVA's Q-scores use a dedicated adapter. Returns ``None`` when
+    no usable scalar score column is present, in which case the caller still reports
     the unbatched precision/recall because those metrics fall back to counting
     every prediction when confidence is absent.
     """
@@ -429,21 +293,9 @@ def _load_instanovo_predictions_helper(pred_path: str, instanovo_column: str) ->
     if not raw_predictions:
         return None
 
-    converted_predictions, ptm_stats = convert_instanovo_to_casanovo_format(raw_predictions)
-    if ptm_stats["n_predictions_altered"] > 0:
-        logger.warning(
-            f"{pred_path}: {ptm_stats['n_predictions_altered']} predictions had unknown PTMs dropped"
-            f" ({ptm_stats['n_unknown_mod_occurrences']} total occurrences)"
-        )
-    sequences, mods, mod_sites, parse_failed = extract_aa_sequence_and_mod_details(
-        converted_predictions, preserve_prediction_nterm_mods=True
-    )
+    sequences, mods, mod_sites, _parse_failed = extract_aa_sequence_and_mod_details(raw_predictions, prediction=True)
 
     conf_tensor = _calculate_peptide_confidence(pred_path, len(sequences))
-    if conf_tensor is not None:
-        for i, failed in enumerate(parse_failed):
-            if failed:
-                conf_tensor[i] = float("nan")
 
     return LoadedPredictions(
         sequences=sequences,

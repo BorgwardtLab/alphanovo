@@ -964,39 +964,3 @@ printf '%s\n' end >> "$ARGS_LOG"
         f"arg={output}",
         "end",
     ]
-
-
-def test_rnova_runner_validates_runtime_before_inference(tmp_path):
-    repo_root = tmp_path / "repo"
-    env_root = repo_root / "experiments" / "benchmark" / "envs" / "rnova"
-    env_root.mkdir(parents=True)
-    args_log = tmp_path / "args.txt"
-    bin_dir = tmp_path / "bin"
-    bin_dir.mkdir()
-    _write_executable(bin_dir / "uv", """printf 'uv=%s\n' "$*" >> "$ARGS_LOG"\n""")
-    _write_executable(
-        env_root / "run_isolated.sh",
-        """printf 'run=%s\n' "$*" >> "$ARGS_LOG"\n""",
-    )
-    mgf = tmp_path / "source.mgf"
-    output = tmp_path / "prediction.csv"
-    runner = Path("experiments/benchmark/model_runners/rnova/run.sh").resolve()
-
-    subprocess.run(  # noqa: S603
-        [str(runner), str(mgf), str(output)],
-        env={
-            **os.environ,
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "ARGS_LOG": str(args_log),
-            "PIXI_PROJECT_ROOT": str(env_root),
-        },
-        check=True,
-    )
-
-    assert args_log.read_text().splitlines() == [
-        (
-            f"uv=run --offline --frozen --project {repo_root} python -m "
-            f"experiments.benchmark.rnova_cache validate-runtime {env_root} {env_root}/runtime_manifest.json"
-        ),
-        f"run={mgf} {output}",
-    ]

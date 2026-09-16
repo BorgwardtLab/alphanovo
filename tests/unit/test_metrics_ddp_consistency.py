@@ -66,7 +66,20 @@ def _mass_window_inputs() -> dict[str, torch.Tensor | None]:
 
 
 def _pr_batched_inputs() -> dict[str, torch.Tensor | None]:
-    return {**_seq_inputs(), "prec_mz": None, "prec_charge": None, "conf": None}
+    _, targets = BatchConverter(alphabet)(
+        {
+            "sequence": [*_TARGETS, "SHQTGIQASEDVK"],
+            "mods": [*[""] * len(_TARGETS), "Acetyl@Any_N-term"],
+            "mod_sites": [*[""] * len(_TARGETS), "0"],
+        }
+    )
+    return {
+        "preds": _encode([*_PREDS, "EHQTGLQASEDVK"]),
+        "targets": targets,
+        "prec_mz": None,
+        "prec_charge": None,
+        "conf": None,
+    }
 
 
 @dataclass(frozen=True)

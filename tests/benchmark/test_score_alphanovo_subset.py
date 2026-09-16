@@ -1,15 +1,41 @@
 import json
+from pathlib import Path
 
+import h5py
+import numpy as np
 import pandas as pd
 import pytest
 
+from alphanovo.constants import MODIFICATIONS
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import result_artifacts_complete
+from experiments.benchmark import score_alphanovo_subset
 from experiments.benchmark.score_alphanovo_subset import (
     load_alphabet_contract,
     score_prediction_directory,
     score_prediction_species,
 )
+
+
+def _write_hdf(
+    path: Path,
+    sequences: list[str],
+    *,
+    mods: list[str] | None = None,
+    mod_sites: list[str] | None = None,
+) -> None:
+    mods = [""] * len(sequences) if mods is None else mods
+    mod_sites = [""] * len(sequences) if mod_sites is None else mod_sites
+    assert len(sequences) == len(mods)
+    assert len(sequences) == len(mod_sites)
+    with h5py.File(path, "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        precursor.create_dataset("sequence", data=np.asarray([value.encode() for value in sequences]))
+        precursor.create_dataset("mods", data=np.asarray([value.encode() for value in mods]))
+        precursor.create_dataset("mod_sites", data=np.asarray([value.encode() for value in mod_sites]))
+        precursor.create_dataset("precursor_mz", data=np.asarray([100.0] * len(sequences)))
+        precursor.create_dataset("charge", data=np.asarray([1] * len(sequences)))
+        precursor.create_dataset("spec_idx", data=np.zeros(len(sequences), dtype=np.int64))
 
 
 def test_score_prediction_directory_recomputes_metrics_from_best_beam(tmp_path):
@@ -29,8 +55,11 @@ def test_score_prediction_directory_recomputes_metrics_from_best_beam(tmp_path):
             "beam_rank": [0, 1, 0, 1, 0, 1],
         }
     ).to_csv(species_dir / "species_predictions.csv", index=False)
+    hdf_dir = tmp_path / "hdf"
+    hdf_dir.mkdir()
+    _write_hdf(hdf_dir / "species.hdf", ["AD"] * 3)
 
-    summary = score_prediction_directory(tmp_path / "predictions")
+    summary = score_prediction_directory(tmp_path / "predictions", hdf_dir, alphabet)
 
     metrics_path = species_dir / "species_metrics.csv"
     metrics = pd.read_csv(metrics_path, index_col=0)["value"]
@@ -58,13 +87,43 @@ def test_score_prediction_species_scores_only_requested_directory(tmp_path):
         }
     ).to_csv(prediction_path, index=False)
     prediction_inode = prediction_path.stat().st_ino
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["AD"] * 3)
 
-    count = score_prediction_species(species_dir)
+    count = score_prediction_species(species_dir, target_hdf, alphabet)
 
     assert count == 3
     assert (species_dir / "species_metrics.csv").is_file()
     assert result_artifacts_complete(species_dir, "species", expected_predictions=3)
     assert prediction_path.stat().st_ino == prediction_inode
+    assert (species_dir / "species_metrics.csv.provenance.json").is_file()
+
+
+def test_score_prediction_species_provenance_invalidates_when_hdf_changes(tmp_path):
+    alphabet = Alphabet()
+    sequence = [alphabet.cls_idx, alphabet.tok_to_idx["A"], alphabet.eos_idx]
+    species_dir = tmp_path / "species"
+    species_dir.mkdir()
+    pd.DataFrame(
+        {
+            "truth": [sequence],
+            "peptide_prediction": [sequence],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(species_dir / "species_predictions.csv", index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["A"])
+
+    score_prediction_species(species_dir, target_hdf, alphabet)
+    assert score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)[0]
+    with h5py.File(target_hdf, "r+") as handle:
+        handle["library/precursor_df/precursor_mz"][0] = 101.0
+
+    valid, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
+    assert not valid
+    assert "stale" in reason
 
 
 def test_score_prediction_species_uses_persisted_alphabet_contract(tmp_path):
@@ -86,27 +145,35 @@ def test_score_prediction_species_uses_persisted_alphabet_contract(tmp_path):
         )
     )
     loaded = load_alphabet_contract(contract)
-    sequence = [
+    prediction = [
         loaded.cls_idx,
         loaded.tok_to_idx["[Custom@Any_N-term]"],
         loaded.tok_to_idx["A"],
         loaded.eos_idx,
     ]
+    saved_truth = loaded.encode("A", "MassShift:+42.000000@Any_N-term", "0")
     species_dir = tmp_path / "species"
     species_dir.mkdir()
     pd.DataFrame(
         {
-            "truth": [sequence] * 3,
+            "truth": [saved_truth] * 3,
             "prec_charge": [2] * 3,
-            "prec_mz": [loaded.get_sequence_mass(sequence, 2)] * 3,
-            "peptide_prediction": [sequence] * 3,
+            "prec_mz": [loaded.get_sequence_mass(prediction, 2)] * 3,
+            "peptide_prediction": [prediction] * 3,
             "score": [0.9, 0.8, 0.7],
             "spec_idx": [0, 1, 2],
             "beam_rank": [0, 0, 0],
         }
     ).to_csv(species_dir / "species_predictions.csv", index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(
+        target_hdf,
+        ["A"] * 3,
+        mods=["MassShift:+42.000000@Any_N-term"] * 3,
+        mod_sites=["0"] * 3,
+    )
 
-    count = score_prediction_species(species_dir, loaded)
+    count = score_prediction_species(species_dir, target_hdf, loaded)
 
     metrics = pd.read_csv(species_dir / "species_metrics.csv", index_col=0)["value"]
     assert count == 3
@@ -129,3 +196,203 @@ def test_alphabet_contract_rejects_inconsistent_tokens(tmp_path):
 
     with pytest.raises(ValueError, match="tokens"):
         load_alphabet_contract(contract)
+
+
+def test_prepare_alphanovo_pair_rejects_contract_mass_change_for_named_token(tmp_path):
+    modifications = dict(MODIFICATIONS)
+    modifications["[Oxidation@M]"] = 99.0
+    prediction_alphabet = Alphabet(modifications=modifications)
+    oxidized = prediction_alphabet.encode("M", "Oxidation@M", "1")
+    prediction_path = tmp_path / "species_predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [prediction_alphabet.encode("M", "", "")],
+            "peptide_prediction": [oxidized],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["M"])
+
+    with pytest.raises(ValueError, match="mass differs from the evaluation ontology"):
+        score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, prediction_alphabet)
+
+
+@pytest.mark.parametrize(
+    "saved_truth",
+    [
+        pytest.param(lambda alphabet: alphabet.encode("D", "", ""), id="wrong-reference"),
+        pytest.param(lambda alphabet: [alphabet.cls_idx, 999, alphabet.eos_idx], id="out-of-range-token"),
+    ],
+)
+def test_prepare_alphanovo_pair_rejects_inconsistent_saved_truth(tmp_path, saved_truth):
+    alphabet = Alphabet()
+    alanine = alphabet.encode("A", "", "")
+    prediction_path = tmp_path / "species_predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [saved_truth(alphabet)],
+            "peptide_prediction": [alanine],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["A"])
+
+    with pytest.raises(ValueError, match="saved truth"):
+        score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+
+
+def test_prepare_alphanovo_pair_accepts_mass_equivalent_saved_truth_alias(tmp_path):
+    alphabet = Alphabet()
+    saved_truth = alphabet.encode("A", "Acetyl@Any_N-term", "0")
+    prediction_path = tmp_path / "species_predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [saved_truth],
+            "peptide_prediction": [alphabet.encode("A", "", "")],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(
+        target_hdf,
+        ["A"],
+        mods=["Acetyl@Protein_N-term"],
+        mod_sites=["0"],
+    )
+
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+
+    assert len(pair.targets) == 1
+
+
+def test_saved_truth_diagnostic_preserves_legacy_pyroglu_encoding_only_as_a_check(tmp_path):
+    alphabet = Alphabet()
+    sequence = "QVHPDTGISSK"
+    modification = "Gln->pyro-Glu@Q^Any_N-term"
+    legacy_saved_truth = alphabet.encode(sequence, modification, "0")
+    canonical_prediction = alphabet.encode(sequence, modification, "1")
+    prediction_path = tmp_path / "species_predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [legacy_saved_truth],
+            "peptide_prediction": [canonical_prediction],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(
+        target_hdf,
+        [sequence],
+        mods=[modification],
+        mod_sites=["0"],
+    )
+
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+    metrics = score_alphanovo_subset.compute_prediction_metrics(pair)
+
+    assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(1.0)
+
+
+def test_saved_truth_diagnostic_accepts_mass_preserving_unnamed_reference(tmp_path):
+    alphabet = Alphabet()
+    saved_truth = alphabet.encode("AMA", "Met->Hse@M^Any_C-term", "2")
+    prediction_path = tmp_path / "species_predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [saved_truth],
+            "peptide_prediction": [saved_truth],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    original_predictions = prediction_path.read_bytes()
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["AMA"], mods=["MassShift:-29.992806@M"], mod_sites=["2"])
+
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+
+    target_masses = [
+        pair.alphabet.idx_to_mass[token]
+        for token in pair.targets[0].tolist()
+        if token not in pair.alphabet.special_indices
+    ]
+    assert target_masses == pytest.approx([71.0371, 101.0477, 71.0371], rel=0, abs=1e-6)
+    assert prediction_path.read_bytes() == original_predictions
+    metrics = score_alphanovo_subset.compute_prediction_metrics(pair)
+    assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(1.0)
+
+
+@pytest.mark.parametrize(
+    ("sequence", "shift", "saved_truth"),
+    [
+        pytest.param(
+            "AMA",
+            "-29.992606",
+            lambda alphabet: alphabet.encode("AMA", "Met->Hse@M^Any_C-term", "2"),
+            id="mass-difference-inside-peptide-matching-tolerance",
+        ),
+        pytest.param(
+            "MMA",
+            "-29.992806",
+            lambda alphabet: alphabet.encode("MMA", "Met->Hse@M^Any_C-term", "1"),
+            id="same-total-mass-at-different-sites",
+        ),
+        pytest.param(
+            "AMA",
+            "-29.992806",
+            lambda alphabet: alphabet.encode("AM", "Met->Hse@M^Any_C-term", "2"),
+            id="different-token-count",
+        ),
+        pytest.param(
+            "AMA",
+            "-29.992806",
+            lambda alphabet: [alphabet.tok_to_idx["A"], alphabet.tok_to_idx["A"]],
+            id="omitted-unknown-reference-residue",
+        ),
+        pytest.param(
+            "AMA",
+            "-29.992806",
+            lambda alphabet: [alphabet.unk_idx, alphabet.tok_to_idx["A"], alphabet.tok_to_idx["A"]],
+            id="misplaced-unknown-reference-residue",
+        ),
+        pytest.param(
+            "AMA",
+            "-29.992806",
+            lambda alphabet: [
+                alphabet.tok_to_idx["A"],
+                alphabet.unk_idx,
+                alphabet.tok_to_idx["T"],
+                alphabet.tok_to_idx["A"],
+            ],
+            id="unknown-cannot-be-dropped-for-mass-comparison",
+        ),
+    ],
+)
+def test_saved_truth_diagnostic_rejects_inconsistent_unnamed_reference(tmp_path, sequence, shift, saved_truth):
+    alphabet = Alphabet()
+    prediction_path = tmp_path / "species_predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [saved_truth(alphabet)],
+            "peptide_prediction": [alphabet.encode(sequence, "", "")],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, [sequence], mods=[f"MassShift:{shift}@M"], mod_sites=["2"])
+
+    with pytest.raises(ValueError, match="saved truth"):
+        score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)

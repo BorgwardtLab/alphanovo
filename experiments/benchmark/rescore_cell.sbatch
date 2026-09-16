@@ -1,16 +1,9 @@
 #!/bin/bash
 # Rescore every competitor of one cell in a single pass, one array task per cell.
 #
-# Why this and not `rescore.sbatch`: that driver is per (model, cell) and calls `score_competitor`,
-# which shells out to the `external_model_evals` CLI and computes the tool's FULL metric set --
-# seventeen metrics including `test/mass_auc`, which re-derives every peptide match at twenty curve
-# points. Measured on the 2026-08-20 allow-list rescore: 1 h+ per nine_species task and two
-# OUT_OF_MEMORY kills at 32 G (PiHelixNovo2/five_leaked peaked at 28.6 G).
-#
-# `score_cell.score_cell` is the path the suite actually publishes from. It restricts to
-# `PUBLISHED_METRIC_NAMES` and parses each species' ground truth ONCE for all models instead of
-# once per model, so a cell costs one parse rather than eleven. It emits the same two-column schema
-# the published metrics carry, and writes the per-PSM tables in the same pass.
+# `score_cell.score_cell` uses each model's published metric policy and shares one ground-truth
+# parse per species across competitors. It writes metrics and per-PSM tables together, avoiding
+# the repeated target parsing of per-model submissions through `rescore.sbatch`.
 #SBATCH --job-name=rescore_cell
 #SBATCH --partition=p.hpcl94c
 #SBATCH --qos=normal

@@ -49,6 +49,9 @@ ATLAS_MAX_ROWS = 3
 # and the leader annotations on the right: at "0.5" the labels kept their point size while
 # the canvas halved, and ran 5.9 pt off the left edge and 22.7 pt off the right.
 RACE_WIDTH_PRESET = "1"
+_RACE_ROW_HEIGHT_IN = 0.32
+_RACE_FIXED_HEIGHT_IN = 2.0
+_RACE_HEADER_LINE_HEIGHT_IN = 0.22
 _FIVE_SPECIES_CONTEXT_ORDER = (
     "n_crassa",
     "monodelphis_domestica",
@@ -241,8 +244,9 @@ def availability_header(
     Returns
     -------
     tuple[str, set[str]]
-        Header text for partial, missing, and structurally unavailable models,
-        plus the models with at least one observed species value.
+        Header text for partial, missing, policy-excluded, and structurally
+        unavailable models, plus the models with at least one observed species
+        value.
     """
     _require_metric_columns(table, metric)
     rows = table[table["dataset"].eq(cell)]
@@ -251,7 +255,13 @@ def availability_header(
     observed_models: set[str] = set()
     partial = []
     missing = []
+    not_evaluated = []
     not_applicable = []
+    unavailable = {
+        "missing": missing,
+        "not_evaluated": not_evaluated,
+        "not_applicable": not_applicable,
+    }
 
     for model in ordered_models(rows["model"]):
         model_rows = rows[rows["model"].eq(model)]
@@ -268,16 +278,18 @@ def availability_header(
             continue
         if observed:
             partial.append(f"{_label(model)} {observed}/{total} species")
-        elif total and model_rows[f"status_{metric}"].eq("not_applicable").all():
-            not_applicable.append(_label(model))
         else:
-            missing.append(_label(model))
+            statuses = model_rows[f"status_{metric}"].dropna().unique()
+            status = statuses[0] if total and len(statuses) == 1 else "missing"
+            unavailable.get(status, missing).append(_label(model))
 
     lines = []
     if partial:
         lines.append(f"Partial · {', '.join(partial)}")
     if missing:
         lines.append(f"No result · {', '.join(missing)}")
+    if not_evaluated:
+        lines.append(f"Not evaluated by policy · {', '.join(not_evaluated)}")
     if not_applicable:
         lines.append(f"Not applicable · {', '.join(not_applicable)}")
     return "\n".join(lines), observed_models
@@ -298,13 +310,162 @@ def _default_species_race_order(table: pd.DataFrame, cell: str) -> list[str]:
     return ordered
 
 
+def _race_scale() -> float:
+    return plot_settings.preset_sizes[RACE_WIDTH_PRESET] / plot_settings.preset_sizes["double"]
+
+
+def _race_height(n_rows: int, header: str) -> float:
+    content_height = (
+        _RACE_ROW_HEIGHT_IN * n_rows + _RACE_FIXED_HEIGHT_IN + _RACE_HEADER_LINE_HEIGHT_IN * header.count("\n")
+    )
+    return max(3.0, content_height) * _race_scale()
+
+
+def _race_page_capacity(header: str) -> int:
+    available = (
+        plot_settings.max_figure_height_mm / 25.4 / _race_scale()
+        - _RACE_FIXED_HEIGHT_IN
+        - _RACE_HEADER_LINE_HEIGHT_IN * header.count("\n")
+    )
+    capacity = int(np.floor(available / _RACE_ROW_HEIGHT_IN))
+    if capacity < 1:
+        raise ValueError("species-race header leaves no room below the configured figure-height ceiling")
+    return capacity
+
+
+def _race_axis_label(metric: str) -> str:
+    denominators = {
+        "pep_recall": "matched peptides / reference spectra",
+        "pep_precision": "matched peptides / emitted predictions",
+        "aa_recall": "matched amino acids / reference amino acids",
+        "aa_precision": "matched amino acids / emitted amino acids",
+        "fdr_recall": "matched peptides / reference spectra",
+    }
+    denominator = denominators.get(metric)
+    return _label(metric) if denominator is None else f"{_label(metric)} ({denominator})"
+
+
+def _race_page_header(  # noqa: PLR0913 - range and page context are independently meaningful
+    availability: str,
+    cell: str,
+    start: int,
+    stop: int,
+    total: int,
+    page: int,
+    n_pages: int,
+) -> str:
+    row_label = "Strata" if cell == "ptm_holdout" else "Species"
+    lines = [f"{row_label} {start + 1}-{stop} of {total} · page {page}/{n_pages}"]
+    availability_lines = availability.splitlines()
+    if cell == "ptm_holdout":
+        availability_lines = [line.replace(" species", " strata") for line in availability_lines]
+    lines.extend(f"Cell-wide availability · {line}" for line in availability_lines)
+    return "\n".join(lines)
+
+
+def _plot_species_race_page(  # noqa: PLR0913 - every page retains its whole-cell context
+    rows: pd.DataFrame,
+    metric: str,
+    cell: str,
+    species: Sequence[str],
+    intervals: pd.DataFrame | None,
+    header: str,
+    models: Sequence[str],
+) -> Figure:
+    page_rows = rows[rows["species"].isin(species)]
+    width = plot_settings.preset_sizes[RACE_WIDTH_PRESET] / 25.4
+    fig, axm = create_figure(figsize=(width, _race_height(len(species), header)))
+    ax = axm.next()
+    y_by_species = {name: index for index, name in enumerate(species)}
+
+    for name in species:
+        observed = page_rows[
+            page_rows["species"].eq(name) & page_rows[f"status_{metric}"].eq("observed") & page_rows[metric].notna()
+        ]
+        if observed.empty:
+            continue
+        values = observed[metric].to_numpy(dtype=float)
+        y = y_by_species[name]
+        ax.hlines(
+            y,
+            float(values.min()),
+            float(values.max()),
+            color=_NEUTRAL_FILL,
+            linewidth=plot_settings.linewidths["large"],
+            zorder=1,
+        )
+        best = float(values.max())
+        ax.scatter(
+            best,
+            y,
+            s=45,
+            facecolor="none",
+            edgecolor="#2e3440",
+            linewidth=0.6,
+            zorder=4,
+        )
+
+    if intervals is not None:
+        interval_rows = intervals[
+            intervals["dataset"].eq(cell) & intervals["metric"].eq(metric) & intervals["species"].isin(species)
+        ]
+        observed_keys = set(
+            page_rows.loc[page_rows[f"status_{metric}"].eq("observed"), ["model", "species"]].itertuples(
+                index=False, name=None
+            )
+        )
+        for interval in interval_rows.itertuples(index=False):
+            if (interval.model, interval.species) not in observed_keys:
+                continue
+            ax.hlines(
+                y_by_species[interval.species],
+                interval.ci_low,
+                interval.ci_high,
+                color=BASELINE_COLORS.get(interval.model, plot_settings.na_color),
+                linewidth=plot_settings.linewidths["medium"],
+                zorder=2,
+            )
+
+    for model in models:
+        observed = page_rows[
+            page_rows["model"].eq(model) & page_rows[f"status_{metric}"].eq("observed") & page_rows[metric].notna()
+        ]
+        ax.scatter(
+            observed[metric],
+            observed["species"].map(y_by_species),
+            s=_model_mark_size(model),
+            color=BASELINE_COLORS.get(model, plot_settings.na_color),
+            edgecolor="black" if model == "AlphaNovo" else "white",
+            linewidth=0.45,
+            zorder=5 if model == "AlphaNovo" else 3,
+        )
+
+    ax.set_xlim(0, 1)
+    ax.set_xlabel(_race_axis_label(metric))
+    ax.set_yticks(range(len(species)), [_label(name) for name in species])
+    _italicize_yticks(ax)
+    ax.set_ylim(len(species) - 0.5, -0.5)
+    ax.set_title(_label(cell).replace("\n", " · "), loc="left")
+    ax.grid(axis="x", alpha=0.2)
+    add_shared_model_legend(fig, models, ncol=max(1, min(5, len(models))))
+    if header:
+        fig.suptitle(
+            header,
+            x=0.01,
+            ha="left",
+            color=_NEUTRAL_EDGE,
+            fontsize=plot_settings.font_sizes["small"],
+        )
+    return fig
+
+
 def plot_species_race(
     table: pd.DataFrame,
     metric: str,
     cell: str,
     species_order: Sequence[str] | None = None,
     intervals: pd.DataFrame | None = None,
-) -> Figure:
+) -> Figure | list[Figure]:
     """Plot a head-to-head model race for every species in one dataset cell.
 
     Parameters
@@ -324,9 +485,10 @@ def plot_species_race(
 
     Returns
     -------
-    Figure
+    Figure or list of Figure
         Species rows with finite observed model marks, leader rings, and a
-        neutral header for unavailable or partial model results.
+        neutral header for unavailable or partial model results. Cells that
+        exceed the configured journal height are returned as ordered pages.
 
     Raises
     ------
@@ -342,80 +504,26 @@ def plot_species_race(
 
     header, observed_models = availability_header(table, metric, cell)
     models = ordered_models(observed_models)
-    # RACE_WIDTH_PRESET mirrors ATLAS_WIDTH_PRESET. The race height is computed from the
-    # species count rather than from the width, so scaling the width alone would distort
-    # the panel; both are scaled by the same factor to hold the aspect ratio.
-    race_scale = plot_settings.preset_sizes[RACE_WIDTH_PRESET] / plot_settings.preset_sizes["double"]
-    width = plot_settings.preset_sizes[RACE_WIDTH_PRESET] / 25.4
-    height = (max(3.0, 0.32 * len(species) + 2.0 + 0.22 * header.count("\n"))) * race_scale
-    fig, axm = create_figure(figsize=(width, height))
-    ax = axm.next()
-    y_by_species = {name: index for index, name in enumerate(species)}
+    if len(species) <= _race_page_capacity(header):
+        return _plot_species_race_page(rows, metric, cell, species, intervals, header, models)
 
-    for name in species:
-        observed = rows[rows["species"].eq(name) & rows[f"status_{metric}"].eq("observed") & rows[metric].notna()]
-        if observed.empty:
-            continue
-        values = observed[metric].to_numpy(dtype=float)
-        y = y_by_species[name]
-        ax.hlines(y, float(values.min()), float(values.max()), color=_NEUTRAL_FILL, linewidth=1.4, zorder=1)
-        best = float(values.max())
-        ax.scatter(
-            best,
-            y,
-            s=45,
-            facecolor="none",
-            edgecolor="#2e3440",
-            linewidth=0.6,
-            zorder=4,
-        )
-
-    if intervals is not None:
-        interval_rows = intervals[intervals["dataset"].eq(cell) & intervals["metric"].eq(metric)]
-        observed_keys = set(
-            rows.loc[rows[f"status_{metric}"].eq("observed"), ["model", "species"]].itertuples(index=False, name=None)
-        )
-        for interval in interval_rows.itertuples(index=False):
-            if (interval.model, interval.species) not in observed_keys:
-                continue
-            ax.hlines(
-                y_by_species[interval.species],
-                interval.ci_low,
-                interval.ci_high,
-                color=BASELINE_COLORS.get(interval.model, plot_settings.na_color),
-                linewidth=1.2,
-                zorder=2,
-            )
-
-    for model in models:
-        observed = rows[rows["model"].eq(model) & rows[f"status_{metric}"].eq("observed") & rows[metric].notna()]
-        ax.scatter(
-            observed[metric],
-            observed["species"].map(y_by_species),
-            s=_model_mark_size(model),
-            color=BASELINE_COLORS.get(model, plot_settings.na_color),
-            edgecolor="black" if model == "AlphaNovo" else "white",
-            linewidth=0.45,
-            zorder=5 if model == "AlphaNovo" else 3,
-        )
-
-    ax.set_xlim(0, 1)
-    ax.set_xlabel(_label(metric))
-    ax.set_yticks(range(len(species)), [_label(name) for name in species])
-    _italicize_yticks(ax)
-    ax.set_ylim(len(species) - 0.5, -0.5)
-    ax.set_title(_label(cell).replace("\n", " · "), loc="left")
-    ax.grid(axis="x", alpha=0.2)
-    add_shared_model_legend(fig, models, ncol=max(1, min(5, len(models))))
-    if header:
-        fig.suptitle(
+    scoped_header = _race_page_header(header, cell, 0, 0, len(species), 0, 0)
+    per_page = _race_page_capacity(scoped_header)
+    pages = [species[start : start + per_page] for start in range(0, len(species), per_page)]
+    figures = []
+    for page_index, page_species in enumerate(pages, start=1):
+        start = (page_index - 1) * per_page
+        page_header = _race_page_header(
             header,
-            x=0.01,
-            ha="left",
-            color=_NEUTRAL_EDGE,
-            fontsize=plot_settings.font_sizes["small"],
+            cell,
+            start,
+            start + len(page_species),
+            len(species),
+            page_index,
+            len(pages),
         )
-    return fig
+        figures.append(_plot_species_race_page(rows, metric, cell, page_species, intervals, page_header, models))
+    return figures
 
 
 def _digest_class(row: pd.Series) -> str | None:
@@ -981,8 +1089,12 @@ def _plot_atlas_stack(  # noqa: PLR0913 - one stack needs every axis of its pare
             ax.set_ylabel(_label("pep_precision"))
         ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
         ax.yaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
-        if index // ncols == nrows - 1 and index % ncols < ncols - 1:
-            ax.get_xticklabels()[-1].set_visible(False)
+        if index // ncols == nrows - 1:
+            endpoint_label = ax.get_xticklabels()[-1]
+            if index % ncols < ncols - 1:
+                endpoint_label.set_visible(False)
+            else:
+                endpoint_label.set_horizontalalignment("right")
         ax.grid(alpha=0.2)
 
     for ax in axes[len(panels) :]:
@@ -1148,6 +1260,8 @@ def _availability(rows: pd.DataFrame, metric: str) -> tuple[str, int, int]:
         return "partial", observed, total
     if rows[f"status_{metric}"].eq("not_applicable").all():
         return "not_applicable", 0, total
+    if rows[f"status_{metric}"].eq("not_evaluated").all():
+        return "not_evaluated", 0, total
     return "missing", 0, total
 
 
@@ -1171,7 +1285,7 @@ def plot_availability_matrix(table: pd.DataFrame, metric: str = "pep_recall") ->
     present_cells = set(table["dataset"])
     cells = [cell for cell in HEADLINE_CELLS if cell in present_cells]
     cells.extend(sorted(present_cells.difference(cells)))
-    categories = {"missing": 0, "partial": 1, "observed": 2, "not_applicable": 3}
+    categories = {"missing": 0, "partial": 1, "observed": 2, "not_evaluated": 3, "not_applicable": 4}
     values = np.zeros((len(models), len(cells)), dtype=int)
     annotations = np.empty((len(models), len(cells)), dtype=object)
 
@@ -1186,18 +1300,20 @@ def plot_availability_matrix(table: pd.DataFrame, metric: str = "pep_recall") ->
                 annotations[row_index, column_index] = ""
             elif status == "not_applicable":
                 annotations[row_index, column_index] = "—"
+            elif status == "not_evaluated":
+                annotations[row_index, column_index] = "\N{LOZENGE}"
             else:
                 annotations[row_index, column_index] = "\N{MULTIPLICATION SIGN}"
 
     cmap = ListedColormap(
-        [plot_settings.na_color, "#ebcb8b", "#88c0d0", "#b8bec9"],
+        [plot_settings.na_color, "#ebcb8b", "#88c0d0", "#b48ead", "#b8bec9"],
         name="benchmark_availability",
     )
     width = plot_settings.preset_sizes["double"] / 25.4
     height = max(2.0, 0.22 * len(models) + 1.0)
     fig, axm = create_figure(figsize=(width, height))
     ax = axm.next()
-    ax.imshow(values, cmap=cmap, vmin=-0.5, vmax=3.5, aspect="auto")
+    ax.imshow(values, cmap=cmap, vmin=-0.5, vmax=4.5, aspect="auto")
     for row_index in range(len(models)):
         for column_index in range(len(cells)):
             ax.text(
@@ -1213,14 +1329,18 @@ def plot_availability_matrix(table: pd.DataFrame, metric: str = "pep_recall") ->
     ax.set_yticks(range(len(models)), [_label(model) for model in models])
     ax.set_title(f"{_label(metric)} availability")
     handles = [
-        Patch(facecolor=cmap(categories[status]), edgecolor="none", label=_label(status))
-        for status in ("observed", "partial", "missing", "not_applicable")
+        Patch(
+            facecolor=cmap(categories[status]),
+            edgecolor="none",
+            label="Not evaluated by policy" if status == "not_evaluated" else _label(status),
+        )
+        for status in ("observed", "partial", "missing", "not_evaluated", "not_applicable")
     ]
     fig.legend(
         handles=handles,
         loc="outside lower center",
         frameon=False,
-        ncol=4,
+        ncol=5,
         fontsize=plot_settings.legend["font_size"],
     )
     return fig

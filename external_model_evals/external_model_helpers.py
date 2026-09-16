@@ -5,6 +5,7 @@ This module contains common functionality used by both Casanovo and InstaNovo pr
 """
 
 import glob
+import json
 import mmap
 import os
 import re
@@ -23,7 +24,13 @@ from loguru import logger
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
-from alphanovo.utils.metrics import mass_peptide_match
+from alphanovo.utils.metrics import PeptideMassView, mass_peptide_match
+from external_model_evals.peptide import (
+    UNRESOLVED_MODIFICATION,
+    _canonicalize_reference_row,
+    evaluation_alphabet,
+    parse_prediction,
+)
 
 _PRECURSOR_MZ_TOLERANCE = 1e-3
 GroundTruthKey = tuple[str, str, str, int, float]
@@ -35,8 +42,6 @@ class PreparedGroundTruth:
 
     Attributes
     ----------
-    tokens : torch.Tensor
-        Tokenized accepted peptide sequences.
     sequence, mods, mod_sites : list[str]
         Exact parsed peptide fields for accepted source rows.
     charge : torch.Tensor
@@ -50,7 +55,6 @@ class PreparedGroundTruth:
         Original zero-based MGF row indices retained in the denominator.
     """
 
-    tokens: torch.Tensor
     sequence: list[str]
     mods: list[str]
     mod_sites: list[str]
@@ -58,6 +62,30 @@ class PreparedGroundTruth:
     precursor_mz: torch.Tensor
     source_row_excluded: torch.Tensor
     retained_source_rows: torch.Tensor
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedFilePair:
+    """Aligned metric inputs and the evaluation alphabet defining their tokens.
+
+    Attributes
+    ----------
+    predictions, targets : torch.Tensor
+        Tokenized predictions and ground truth on the retained source rows.
+    precursor_mz, charge : torch.Tensor
+        Aligned precursor metadata.
+    confidence : torch.Tensor or None
+        Aligned model confidence, when available.
+    alphabet : Alphabet
+        Shared token semantics, including prediction-only mass shifts.
+    """
+
+    predictions: torch.Tensor
+    targets: torch.Tensor
+    precursor_mz: torch.Tensor
+    charge: torch.Tensor
+    confidence: torch.Tensor | None
+    alphabet: Alphabet
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,28 +144,6 @@ class LoadedPredictions:
     confidence: torch.Tensor | None
     index_addressed: bool
     source_spectra: SpectrumKeys | None = None
-
-
-def _extract_precursor_mz(params: dict) -> float:
-    """Extract precursor m/z from spectrum parameters."""
-    if "pepmass" not in params:
-        return 0.0
-
-    pepmass = params["pepmass"]
-    if isinstance(pepmass, (list, tuple)):
-        return float(pepmass[0])
-    return float(pepmass)
-
-
-def _extract_precursor_charge(params: dict) -> int:
-    """Extract precursor charge from spectrum parameters."""
-    if "charge" not in params:
-        return 1
-
-    charge = params["charge"]
-    if isinstance(charge, (list, tuple)):
-        return int(charge[0])
-    return int(charge)
 
 
 _MGF_HEADER_FIELD = re.compile(rb"^(BEGIN IONS|PEPMASS=|CHARGE=|SEQ=)([^\r\n]*)", re.MULTILINE)
@@ -212,35 +218,13 @@ def extract_spectrum_info(
     return sequences, prec_mz, prec_charge
 
 
-_PREDICTION_NTERM_MODS = (
-    ("+43.006-17.027", "Carbamyl+Ammonia-loss@Any_N-term"),
-    ("-17.027", "Ammonia-loss@Any_N-term"),
-)
-
-
-def _split_prediction_nterm_mods(sequence: str) -> tuple[str, list[str]]:
-    """Remove author-vocabulary terminal tokens that the shared alphabet cannot represent."""
-    mods: list[str] = []
-    for _ in range(3):
-        for token, name in _PREDICTION_NTERM_MODS:
-            if sequence.startswith(token):
-                sequence = sequence.removeprefix(token)
-                if sequence.startswith("-") and sequence[1:2].isalpha():
-                    sequence = sequence[1:]
-                mods.append(name)
-                break
-        else:
-            break
-    return sequence, mods
-
-
 def extract_aa_sequence_and_mod_details(
     sequences: list[str],
     *,
     accept_malformed_pyroglu: bool = False,
-    preserve_prediction_nterm_mods: bool = False,
+    prediction: bool = False,
 ) -> tuple[list[str], list[str], list[str], list[bool]]:
-    """Process raw peptide sequences using ModificationParser.
+    """Parse raw peptides using the ground-truth or prediction vocabulary.
 
     Parameters
     ----------
@@ -249,11 +233,10 @@ def extract_aa_sequence_and_mod_details(
     accept_malformed_pyroglu : bool, optional
         Forwarded to :meth:`ModificationParser.parse_modifications` to accept
         malformed N-terminal pyro-Glu encodings. Defaults to False.
-    preserve_prediction_nterm_mods : bool, optional
-        Preserve model-vocabulary ammonia-loss and composite terminal tokens as
-        unknown modification tokens instead of discarding the entire predicted
-        amino-acid sequence. Keep False for ground truth so its accepted rows
-        remain identical to the curated HDF contract.
+    prediction : bool, optional
+        Parse the model vocabulary with mass-preserving modification semantics.
+        Malformed predictions retain an unresolved token so they remain emitted
+        errors. Ground truth keeps the strict curated parsing contract.
 
     Returns
     -------
@@ -267,17 +250,13 @@ def extract_aa_sequence_and_mod_details(
     parse_failed = []
 
     for raw_sequence in sequences:
-        sequence = raw_sequence
-        prediction_nterm_mods: list[str] = []
-        if preserve_prediction_nterm_mods:
-            sequence, prediction_nterm_mods = _split_prediction_nterm_mods(sequence)
         try:
-            aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(
-                sequence, accept_malformed_pyroglu=accept_malformed_pyroglu
-            )
-            if prediction_nterm_mods:
-                mods = [*prediction_nterm_mods, *mods]
-                mod_sites = [*(0 for _ in prediction_nterm_mods), *mod_sites]
+            if prediction:
+                aa_sequence, mods, mod_sites = parse_prediction(raw_sequence)
+            else:
+                aa_sequence, mods, mod_sites, _ = ModificationParser.parse_modifications(
+                    raw_sequence, accept_malformed_pyroglu=accept_malformed_pyroglu
+                )
 
             processed_sequences.append(aa_sequence)
             processed_mods.append(";".join(mods) if mods else "")
@@ -287,15 +266,17 @@ def extract_aa_sequence_and_mod_details(
         except ValueError as error:
             logger.error(f"Error processing sequence {raw_sequence}: {error}")
             processed_sequences.append("")
-            processed_mods.append("")
-            processed_mod_sites.append("")
+            processed_mods.append(UNRESOLVED_MODIFICATION if prediction else "")
+            processed_mod_sites.append("0" if prediction else "")
             parse_failed.append(True)
             continue
 
     return processed_sequences, processed_mods, processed_mod_sites, parse_failed
 
 
-def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[str]) -> torch.Tensor:
+def tokenize_sequences(
+    sequences: list[str], mods: list[str], mod_sites: list[str], alphabet: Alphabet | None = None
+) -> torch.Tensor:
     """Tokenize processed sequences.
 
     Parameters
@@ -306,6 +287,8 @@ def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[st
         List of modifications (semicolon-separated)
     mod_sites : list[str]
         List of modification sites (semicolon-separated)
+    alphabet : Alphabet, optional
+        Token semantics for predictions; defaults to the ground-truth alphabet.
 
     Returns
     -------
@@ -314,11 +297,66 @@ def tokenize_sequences(sequences: list[str], mods: list[str], mod_sites: list[st
     """
     batch = {"sequence": sequences, "mods": mods, "mod_sites": mod_sites}
 
-    alphabet = Alphabet()
+    if alphabet is None:
+        alphabet = Alphabet()
     batch_converter = BatchConverter(alphabet)
 
     _, tokenized = batch_converter.process_batch(batch)
     return tokenized
+
+
+def encode_reference_annotations(
+    prepared: PreparedGroundTruth,
+    *additional_modifications: Sequence[str],
+) -> tuple[torch.Tensor, Alphabet]:
+    """Strictly encode prepared references with one mass-preserving alphabet.
+
+    Parameters
+    ----------
+    prepared : PreparedGroundTruth
+        Reference peptide strings and their modification annotations.
+    *additional_modifications : collections.abc.Sequence[str]
+        Prediction-side annotation collections to include in the shared alphabet.
+
+    Returns
+    -------
+    tuple[torch.Tensor, Alphabet]
+        Encoded references and the alphabet defining both reference and additional
+        prediction annotations.
+
+    Raises
+    ------
+    ValueError
+        If reference fields differ in length, an annotation does not match its
+        declared site/residue, or any reference would encode as unknown.
+    """
+    n_references = len(prepared.sequence)
+    if len(prepared.mods) != n_references or len(prepared.mod_sites) != n_references:
+        raise ValueError(
+            "Prepared reference field lengths differ: "
+            f"sequence={n_references}, mods={len(prepared.mods)}, mod_sites={len(prepared.mod_sites)}"
+        )
+
+    canonical_mods: list[str] = []
+    canonical_sites: list[str] = []
+    for sequence, modifications, mod_sites in zip(
+        prepared.sequence,
+        prepared.mods,
+        prepared.mod_sites,
+        strict=True,
+    ):
+        row_mods, row_sites = _canonicalize_reference_row(sequence, modifications, mod_sites)
+        canonical_mods.append(row_mods)
+        canonical_sites.append(row_sites)
+
+    alphabet = evaluation_alphabet(canonical_mods, *additional_modifications)
+    tokens = tokenize_sequences(prepared.sequence, canonical_mods, canonical_sites, alphabet=alphabet)
+    unknown_rows = torch.where((tokens == alphabet.unk_idx).any(dim=1))[0].tolist()
+    if unknown_rows:
+        raise ValueError(f"Reference annotations encoded as unknown on rows {unknown_rows[:10]}")
+    assert tokens.shape[0] == n_references
+    assert len(canonical_mods) == len(canonical_sites)
+    return tokens, alphabet
 
 
 def _filter_valid_metrics(
@@ -417,11 +455,9 @@ def calculate_metrics(  # noqa: PLR0913 # Too many arguments
     conf : torch.Tensor | None, optional
         Peptide-level confidence scores. Defaults to None.
     metric_names : Collection[str], optional
-        Restrict the computation to these metric keys. The full set costs 102
-        spectra/s, of which ``test/mass_auc`` alone is 70%: it samples a
-        20-point precision-recall curve, recomputing every peptide match at
-        each threshold. A caller publishing a few metrics should name them and
-        skip the rest. Defaults to computing every metric.
+        Restrict computation to these metric keys. This avoids evaluating
+        unused metrics, especially mass AUC, which recomputes peptide matches
+        at each threshold. Defaults to computing every metric.
 
     Returns
     -------
@@ -541,7 +577,6 @@ def prepare_ground_truth(
         assert charge is not None
 
     prepared = PreparedGroundTruth(
-        tokens=tokenize_sequences(accepted_sequence, accepted_mods, accepted_mod_sites),
         sequence=accepted_sequence,
         mods=accepted_mods,
         mod_sites=accepted_mod_sites,
@@ -615,6 +650,47 @@ def _hdf_ground_truth_fields(
         )
 
 
+def prepare_hdf_ground_truth(target_hdf: Path) -> PreparedGroundTruth:
+    """Load the authoritative full reference denominator from an HDF.
+
+    Parameters
+    ----------
+    target_hdf : pathlib.Path
+        AlphaBase spectral-library HDF containing ``library/precursor_df``.
+
+    Returns
+    -------
+    PreparedGroundTruth
+        Every HDF row, with its exact sequence/modification annotations and no
+        excluded source rows.
+
+    Raises
+    ------
+    ValueError
+        If required HDF columns differ in length.
+    """
+    target_hdf = Path(target_hdf)
+    sequence, mods, mod_sites, charge, precursor_mz = _hdf_ground_truth_fields(target_hdf)
+    n_references = len(sequence)
+    if len(mods) != n_references or len(mod_sites) != n_references:
+        raise ValueError(f"target HDF peptide fields differ in length: {target_hdf}")
+    if charge.shape != (n_references,) or precursor_mz.shape != (n_references,):
+        raise ValueError(f"target HDF precursor fields differ in length: {target_hdf}")
+
+    prepared = PreparedGroundTruth(
+        sequence=sequence,
+        mods=mods,
+        mod_sites=mod_sites,
+        charge=charge,
+        precursor_mz=precursor_mz,
+        source_row_excluded=torch.zeros(n_references, dtype=torch.bool),
+        retained_source_rows=torch.arange(n_references, dtype=torch.long),
+    )
+    assert prepared.retained_source_rows.shape == (n_references,)
+    assert len(prepared.mods) == n_references
+    return prepared
+
+
 def _retained_hdf_indices(
     mgf_keys: list[GroundTruthKey],
     hdf_keys: list[GroundTruthKey],
@@ -653,7 +729,6 @@ def _select_prepared_ground_truth(
     source_row_excluded = torch.ones_like(prepared.source_row_excluded)
     source_row_excluded[source_rows] = False
     return PreparedGroundTruth(
-        tokens=prepared.tokens[retained_indices],
         sequence=_select_indices(prepared.sequence, retained_indices),
         mods=_select_indices(prepared.mods, retained_indices),
         mod_sites=_select_indices(prepared.mod_sites, retained_indices),
@@ -695,16 +770,7 @@ def align_ground_truth_to_hdf(prepared: PreparedGroundTruth, target_hdf: Path) -
     )
     source_row_count = len(prepared.source_row_excluded)
     if len(hdf_keys) == source_row_count:
-        return PreparedGroundTruth(
-            tokens=tokenize_sequences(hdf_sequence, hdf_mods, hdf_mod_sites),
-            sequence=hdf_sequence,
-            mods=hdf_mods,
-            mod_sites=hdf_mod_sites,
-            charge=hdf_charge,
-            precursor_mz=hdf_precursor_mz,
-            source_row_excluded=torch.zeros(source_row_count, dtype=torch.bool),
-            retained_source_rows=torch.arange(source_row_count, dtype=torch.long),
-        )
+        return prepare_hdf_ground_truth(target_hdf)
     if prepared.charge.shape != (len(prepared.sequence),):
         raise ValueError("parsed MGF has no complete precursor-charge column for HDF alignment")
     if prepared.precursor_mz.shape != (len(prepared.sequence),):
@@ -1142,7 +1208,7 @@ def prepare_file_pair(  # noqa: PLR0913
     accept_malformed_pyroglu: bool = False,
     prepared: PreparedGroundTruth | None = None,
     target_hdf: Path | None = None,
-) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor | None, torch.Tensor | None, torch.Tensor | None]:
+) -> PreparedFilePair:
     """Load, align, filter, and tokenize one prediction/ground-truth pair.
 
     Parameters
@@ -1165,9 +1231,8 @@ def prepare_file_pair(  # noqa: PLR0913
 
     Returns
     -------
-    tuple
-        Prediction tokens, target tokens, precursor m/z, precursor charge and
-        optional confidence, all aligned to the retained source rows.
+    PreparedFilePair
+        Metric inputs aligned to retained source rows and their shared alphabet.
 
     Raises
     ------
@@ -1201,12 +1266,18 @@ def prepare_file_pair(  # noqa: PLR0913
             confidence=_select_tensor(loaded.confidence, keep),
         )
 
-    return (
-        tokenize_sequences(loaded.sequences, loaded.mods, loaded.mod_sites),
-        prepared.tokens,
-        prepared.precursor_mz,
-        prepared.charge,
-        loaded.confidence,
+    targets, alphabet = encode_reference_annotations(prepared, loaded.mods)
+    predictions = tokenize_sequences(loaded.sequences, loaded.mods, loaded.mod_sites, alphabet=alphabet)
+    unknown_prediction_rows = torch.where((predictions == alphabet.unk_idx).any(dim=1))[0].tolist()
+    if unknown_prediction_rows:
+        raise ValueError(f"Predictions encoded as unknown on rows {unknown_prediction_rows[:10]}")
+    return PreparedFilePair(
+        predictions=predictions,
+        targets=targets,
+        precursor_mz=prepared.precursor_mz,
+        charge=prepared.charge,
+        confidence=loaded.confidence,
+        alphabet=alphabet,
     )
 
 
@@ -1237,23 +1308,25 @@ def psm_rows(
     Returns
     -------
     list[dict]
-        One row per spectrum: species, both token lists, peptide correctness, whether the
-        model emitted a peptide at all, and the score when available.
+        One row per spectrum: species, token lists and JSON mass arrays, peptide
+        correctness, whether the model emitted a peptide, and any available score.
+        An unresolved predicted mass is serialized as JSON null.
     """
     n_spectra = len(predictions)
     assert len(targets) == n_spectra
     assert confidence is None or len(confidence) == n_spectra
-    pred_rows = alphabet.remove_special_tokens(predictions)
-    target_rows = alphabet.remove_special_tokens(targets)
+    mass_view = PeptideMassView(alphabet)
 
     rows: list[dict[str, Any]] = []
     for index in range(n_spectra):
-        pred_masses = [alphabet.idx_to_mass[token] for token in pred_rows[index].tolist()]
-        target_masses = [alphabet.idx_to_mass[token] for token in target_rows[index].tolist()]
+        pred_masses = mass_view(predictions[index].tolist())
+        target_masses = mass_view(targets[index].tolist())
         row: dict[str, Any] = {
             "species": species_name,
             "pred_sequences": predictions[index].tolist(),
             "mgf_sequences": targets[index].tolist(),
+            "pred_masses": json.dumps([mass if np.isfinite(mass) else None for mass in pred_masses], allow_nan=False),
+            "target_masses": json.dumps(target_masses, allow_nan=False),
             "is_correct": mass_peptide_match(target_masses, pred_masses),
             # The precision denominator's membership test, recorded per spectrum.
             # ``MassPrecisionRecall.aa_pep_matching`` counts a prediction only when
@@ -1271,13 +1344,14 @@ def psm_rows(
     return rows
 
 
-def process_file_pair(
+def process_file_pair(  # noqa: PLR0913
     pred_path: str,
     mgf_path: str,
     load_predictions_func: Callable[[str], LoadedPredictions | None],
     *,
     accept_malformed_pyroglu: bool = False,
     target_hdf: Path | None = None,
+    metric_names: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Process and calculate metrics for a pair of prediction and MGF files.
 
@@ -1293,6 +1367,8 @@ def process_file_pair(
         in the file it read.
     target_hdf : pathlib.Path, optional
         HDF whose retained rows define the evaluation denominator.
+    metric_names : Collection[str], optional
+        Metric objects to evaluate; None evaluates the full metric set.
 
     Returns
     -------
@@ -1317,14 +1393,22 @@ def process_file_pair(
     excluded too. The paired prediction rows are filtered at the same source
     positions, so every model uses the HDF-defined denominator.
     """
-    predictions, targets, prec_mz, prec_charge, confidence = prepare_file_pair(
+    pair = prepare_file_pair(
         pred_path,
         mgf_path,
         load_predictions_func,
         accept_malformed_pyroglu=accept_malformed_pyroglu,
         target_hdf=target_hdf,
     )
-    return calculate_metrics(predictions, targets, Alphabet(), prec_mz, prec_charge, confidence)
+    return calculate_metrics(
+        pair.predictions,
+        pair.targets,
+        pair.alphabet,
+        pair.precursor_mz,
+        pair.charge,
+        pair.confidence,
+        metric_names=metric_names,
+    )
 
 
 def extract_species_name(filename: str) -> str:
@@ -1444,14 +1528,14 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
         logger.info(f"Processing {species_name} for export...")
 
         target_hdf = _resolve_hdf_path(species_name, hdf_dir, pred_path) if hdf_dir is not None else None
-        predictions, targets, _precursor_mz, _charge, confidence = prepare_file_pair(
+        pair = prepare_file_pair(
             pred_path,
             mgf_path,
             load_predictions_func,
             accept_malformed_pyroglu=accept_malformed_pyroglu,
             target_hdf=target_hdf,
         )
-        all_export_data.extend(psm_rows(species_name, predictions, targets, confidence, Alphabet()))
+        all_export_data.extend(psm_rows(species_name, pair.predictions, pair.targets, pair.confidence, pair.alphabet))
 
     if all_export_data:
         df = pd.DataFrame(all_export_data)
@@ -1470,6 +1554,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
     *,
     accept_malformed_pyroglu: bool = False,
     hdf_dir: str | None = None,
+    metric_names: Collection[str] | None = None,
 ) -> None:
     """Process all prediction files in a folder and create a CSV summary.
 
@@ -1481,6 +1566,8 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
         Directory containing ground truth MGF files
     hdf_dir : str, optional
         Directory containing HDF files whose rows define the denominator.
+    metric_names : Collection[str], optional
+        Metric objects to evaluate; None evaluates the full metric set.
     output_csv : str
         Path to output CSV file
     file_extension : str
@@ -1510,6 +1597,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
             load_predictions_func,
             accept_malformed_pyroglu=accept_malformed_pyroglu,
             target_hdf=target_hdf,
+            metric_names=metric_names,
         )
         metrics["species"] = species_name
         results.append(metrics)
