@@ -106,6 +106,7 @@ def test_bar_exports_use_the_curve_model_set_for_each_cell(monkeypatch: pytest.M
             "PiHelixNovo2",
             "RefineNovo",
             "ModaNovo",
+            "RNoVA",
         ),
         nine_species_panels.DELEAKED_CELL: (
             "AlphaNovo",
@@ -175,5 +176,5 @@ def test_bar_exports_use_the_curve_model_set_for_each_cell(monkeypatch: pytest.M
         assert direct_models == table_models == set(expected[dataset])
     assert set(legend_models) == set().union(*map(set, expected.values()))
     assert set(legend_statuses) == {"missing"}
-    assert {"InstaNovo", "PiHelixNovo", "RNoVA"}.isdisjoint(legend_models)
-    assert {"InstaNovo+", "PiHelixNovo2"} <= set(legend_models)
+    assert {"InstaNovo", "PiHelixNovo"}.isdisjoint(legend_models)
+    assert {"InstaNovo+", "PiHelixNovo2", "RNoVA"} <= set(legend_models)

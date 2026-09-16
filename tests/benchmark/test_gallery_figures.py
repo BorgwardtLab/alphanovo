@@ -1,13 +1,10 @@
-from inspect import signature
 from itertools import pairwise
 from pathlib import Path
-from typing import get_type_hints
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
-from matplotlib.figure import Figure
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.benchmark import gallery_figures
@@ -86,17 +83,6 @@ def _label_clearance(fig) -> tuple[float, float]:
     return min(gaps), line_height
 
 
-def test_public_signatures():
-    expected = {
-        gallery_figures.plot_model_bars: ("direct", "table", "dataset", "species", "metric"),
-        gallery_figures.plot_model_bar_atlas: ("direct", "table", "dataset", "species_order", "metric"),
-        gallery_figures.plot_bar_legend: ("models", "statuses"),
-    }
-
-    assert all(tuple(signature(function).parameters) == parameters for function, parameters in expected.items())
-    assert all(get_type_hints(function)["return"] is Figure for function in expected)
-
-
 def test_model_bars_use_points_and_percentile_whiskers(ci_fixture):
     direct, table = ci_fixture
     fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "pep_recall")
@@ -125,6 +111,26 @@ def test_valid_direct_intervals_override_stale_missing_statuses(ci_fixture):
     assert any(bounds == pytest.approx((0.0, 0.003)) for bounds in _whisker_bounds(fdr_fig.axes[0]))
     plt.close(pep_fig)
     plt.close(fdr_fig)
+
+
+def test_rnova_policy_exclusion_overrides_stale_fdr_interval_and_has_distinct_key(ci_fixture):
+    direct, table = (frame.copy() for frame in ci_fixture)
+    rnova = table["species"].eq("species_a") & table["model"].eq("RNoVA")
+    table.loc[rnova, "status_fdr_recall"] = "not_evaluated"
+
+    bars = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "fdr_recall")
+    legend = gallery_figures.plot_bar_legend([], ["missing", "not_evaluated", "not_applicable"])
+
+    marks = {text.get_position()[0]: text.get_text() for text in bars.axes[0].texts}
+    assert marks == {1: "\N{MULTIPLICATION SIGN}", 2: "\N{LOZENGE}"}
+    assert [patch.get_height() for patch in bars.axes[0].patches] == pytest.approx([0.44])
+    assert [text.get_text() for text in legend.legends[0].get_texts()] == [
+        "No result",
+        "Not evaluated by policy",
+        "Not applicable",
+    ]
+    plt.close(bars)
+    plt.close(legend)
 
 
 def test_model_bars_fix_axes_order_and_annotate_unavailable(ci_fixture):

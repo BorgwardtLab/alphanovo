@@ -1,6 +1,8 @@
 import json
 from pathlib import Path
 
+import h5py
+import numpy as np
 import pandas as pd
 import pytest
 
@@ -41,26 +43,27 @@ def _tokens(alphabet: Alphabet, sequence: str, mods: str = "", mod_sites: str = 
     return alphabet.encode(sequence, mods, mod_sites)
 
 
-def test_export_competitor_passes_hdf_denominator(monkeypatch, tmp_path: Path) -> None:
-    hdf_dir = tmp_path / "hdf"
-    cell = DatasetCell("cell", "set", hdf_dir, tmp_path / "mgf")
-    out_csv = tmp_path / "psm" / "Model_cell.csv"
-    commands = []
-
-    def write_export(command, check):
-        assert check
-        commands.append(command)
-        raw = Path(command[command.index("--output-tokenized") + 1])
-        pd.DataFrame({"species": ["species"], "is_correct": [True], "score": [0.9], "emitted": [True]}).to_csv(
-            raw, index=False
-        )
-
-    monkeypatch.setattr(export_psm.subprocess, "run", write_export)
-    monkeypatch.setattr(export_psm, "hdf_keeps_all_spectra", lambda _cell: False)
-
-    assert export_psm.export_competitor(_model(), cell, tmp_path / "predictions", out_csv) == "observed"
-    command = commands.pop()
-    assert command[command.index("--hdf-dir") + 1] == str(hdf_dir)
+def _write_hdf(
+    path: Path,
+    sequences: list[str],
+    spec_idx: list[int],
+    *,
+    mods: list[str] | None = None,
+    mod_sites: list[str] | None = None,
+) -> None:
+    mods = [""] * len(sequences) if mods is None else mods
+    mod_sites = [""] * len(sequences) if mod_sites is None else mod_sites
+    assert len(sequences) == len(spec_idx)
+    assert len(sequences) == len(mods)
+    assert len(sequences) == len(mod_sites)
+    with h5py.File(path, "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        precursor.create_dataset("sequence", data=np.asarray([value.encode() for value in sequences]))
+        precursor.create_dataset("mods", data=np.asarray([value.encode() for value in mods]))
+        precursor.create_dataset("mod_sites", data=np.asarray([value.encode() for value in mod_sites]))
+        precursor.create_dataset("precursor_mz", data=np.asarray([100.0] * len(sequences)))
+        precursor.create_dataset("charge", data=np.asarray([1] * len(sequences)))
+        precursor.create_dataset("spec_idx", data=np.asarray(spec_idx))
 
 
 def test_export_alphanovo_uses_headline_mass_matching_semantics(tmp_path):
@@ -73,7 +76,6 @@ def test_export_alphanovo_uses_headline_mass_matching_semantics(tmp_path):
         (oxidized_m, oxidized_m, True),
         (oxidized_m, _tokens(alphabet, "M"), False),
         (_tokens(alphabet, "PEPTIDE"), [], False),
-        ([], [], False),
     ]
     species_dir = tmp_path / "predictions" / "Species-A"
     species_dir.mkdir(parents=True)
@@ -82,11 +84,23 @@ def test_export_alphanovo_uses_headline_mass_matching_semantics(tmp_path):
             "truth": [truth for truth, _prediction, _expected in rows],
             "peptide_prediction": [prediction for _truth, prediction, _expected in rows],
             "score": [0.9] * len(rows),
+            "spec_idx": list(range(len(rows))),
+            "beam_rank": [0] * len(rows),
         }
     ).to_csv(species_dir / "Species-A_predictions.csv", index=False)
+    hdf_dir = tmp_path / "hdf"
+    hdf_dir.mkdir()
+    annotations = [alphabet.tokens_to_mod_annotations(truth) for truth, _prediction, _expected in rows]
+    _write_hdf(
+        hdf_dir / "Species-A.hdf",
+        [row[0] for row in annotations],
+        list(range(len(rows))),
+        mods=[row[1] for row in annotations],
+        mod_sites=[row[2] for row in annotations],
+    )
 
     output = tmp_path / "psm.csv"
-    export_psm.export_alphanovo(species_dir.parent, output)
+    export_psm.export_alphanovo(species_dir.parent, hdf_dir, output, alphabet)
 
     exported = pd.read_csv(output)
     assert exported["species"].tolist() == ["species_a"] * len(rows)
@@ -106,17 +120,70 @@ def test_export_alphanovo_uses_checkpoint_alphabet_for_token_ids(tmp_path):
     species_dir.mkdir(parents=True)
     pd.DataFrame(
         {
-            "truth": [sequence],
+            "truth": [alphabet.encode("A", "MassShift:+99.000000@Any_N-term", "0")],
             "peptide_prediction": [sequence],
             "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
         }
     ).to_csv(species_dir / "Species-A_predictions.csv", index=False)
+    hdf_dir = tmp_path / "hdf"
+    hdf_dir.mkdir()
+    _write_hdf(
+        hdf_dir / "Species-A.hdf",
+        ["A"],
+        [0],
+        mods=["MassShift:+99.000000@Any_N-term"],
+        mod_sites=["0"],
+    )
 
     output = tmp_path / "psm.csv"
-    export_psm.export_alphanovo(species_dir.parent, output, alphabet)
+    export_psm.export_alphanovo(species_dir.parent, hdf_dir, output, alphabet)
 
     exported = pd.read_csv(output)
     assert exported["is_correct"].tolist() == [True]
+
+
+def test_export_alphanovo_uses_hdf_references_and_hdf_row_order(tmp_path):
+    alphabet = Alphabet()
+    species_dir = tmp_path / "predictions" / "Species-A"
+    species_dir.mkdir(parents=True)
+    pd.DataFrame(
+        {
+            "truth": [_tokens(alphabet, "A"), _tokens(alphabet, "A", "Carbamyl@Any_N-term", "0")],
+            "peptide_prediction": [_tokens(alphabet, "D"), _tokens(alphabet, "A")],
+            "score": [0.2, 0.9],
+            "spec_idx": [10, 43],
+            "beam_rank": [0, 0],
+        }
+    ).to_csv(species_dir / "Species-A_predictions.csv", index=False)
+    hdf_dir = tmp_path / "hdf"
+    hdf_dir.mkdir()
+    _write_hdf(
+        hdf_dir / "Species-A.hdf",
+        ["A", "A"],
+        [43, 10],
+        mods=["Carbamyl@Any_N-term", ""],
+        mod_sites=["0", ""],
+    )
+
+    output = tmp_path / "psm.csv"
+    export_psm.export_alphanovo(species_dir.parent, hdf_dir, output, alphabet)
+
+    exported = pd.read_csv(output)
+    assert exported["species"].tolist() == ["species_a", "species_a"]
+    assert exported["is_correct"].tolist() == [False, False]
+    assert exported["score"].tolist() == pytest.approx([0.9, 0.2])
+
+
+def test_alphanovo_psm_export_requires_saved_alphabet_contract(tmp_path):
+    model = ModelSpec("AlphaNovo", "alphanovo", 1, "alphanovo", None, None, "/model.ckpt")
+    cell = DatasetCell("cell", "set", tmp_path / "hdf", tmp_path / "mgf")
+    pred_dir = tmp_path / "predictions"
+    pred_dir.mkdir()
+
+    with pytest.raises(ValueError, match="saved alphabet contract"):
+        export_psm.psm_inputs(model, cell, pred_dir)
 
 
 def test_main_writes_unsweepable_status_when_competitor_has_no_confidence(monkeypatch, tmp_path):

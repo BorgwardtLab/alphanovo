@@ -242,6 +242,116 @@ def test_species_race_uses_expected_species_rows_and_only_finite_marks(real_only
         for segment in collection.get_segments()
     ]
     assert any(np.allclose(segment[:, 0], [0.5, 0.6]) for segment in segments)
+    assert "reference spectra" in ax.get_xlabel()
+    plt.close(fig)
+
+
+def test_species_race_splits_75_ordered_strata_into_aligned_journal_pages():
+    species_order = [f"stratum_{index:02d}_with_a_long_annotation_label" for index in range(74, -1, -1)]
+    rows = []
+    intervals = []
+    for source_index, species in enumerate(reversed(species_order)):
+        for model, value in (("AlphaNovo", 0.6), ("Casanovo", 0.3)):
+            observed = model == "AlphaNovo" or source_index < 35
+            rows.append(
+                {
+                    "model": model,
+                    "dataset": "ptm_holdout",
+                    "species": species,
+                    "pep_recall": value if observed else np.nan,
+                    "status_pep_recall": "observed" if observed else "missing",
+                }
+            )
+        rows.append(
+            {
+                "model": "ModaNovo",
+                "dataset": "ptm_holdout",
+                "species": species,
+                "pep_recall": np.nan,
+                "status_pep_recall": "missing",
+            }
+        )
+        intervals.append(
+            {
+                "model": "AlphaNovo",
+                "dataset": "ptm_holdout",
+                "species": species,
+                "metric": "pep_recall",
+                "ci_low": 0.10 + source_index / 1000,
+                "ci_high": 0.105 + source_index / 1000,
+            }
+        )
+
+    figures = publication_figures.plot_species_race(
+        pd.DataFrame(rows),
+        "pep_recall",
+        "ptm_holdout",
+        species_order=species_order,
+        intervals=pd.DataFrame(intervals),
+    )
+    assert isinstance(figures, list)
+    try:
+        plotted_species = []
+        for page_index, figure in enumerate(figures, start=1):
+            assert figure.get_size_inches()[1] * 25.4 <= plot_settings.max_figure_height_mm
+            assert [text.get_text() for text in figure.legends[0].get_texts()] == ["AlphaNovo", "Casanovo"]
+            assert any(f"page {page_index}/{len(figures)}" in text.get_text() for text in figure.texts)
+            assert any(
+                "Cell-wide availability · Partial · Casanovo 35/75 strata" in text.get_text() for text in figure.texts
+            )
+            ax = figure.axes[0]
+            page_labels = [tick.get_text().replace(" ", "_") for tick in ax.get_yticklabels()]
+            plotted_species.extend(page_labels)
+            expected_intervals = {
+                species: (0.10 + int(species.split("_")[1]) / 1000, 0.105 + int(species.split("_")[1]) / 1000)
+                for species in page_labels
+            }
+            interval_segments = [
+                tuple(segment[:, 0])
+                for collection in ax.collections
+                if hasattr(collection, "get_segments")
+                for segment in collection.get_segments()
+                if max(segment[:, 0]) < 0.3
+            ]
+            assert sorted(interval_segments) == pytest.approx(sorted(expected_intervals.values()))
+            assert all(
+                max(collection.get_linewidths()) <= plot_settings.linewidths["large"]
+                for collection in ax.collections
+                if hasattr(collection, "get_linewidths") and len(collection.get_linewidths())
+            )
+        assert plotted_species == species_order
+        assert len(plotted_species) == len(set(plotted_species)) == 75
+    finally:
+        for figure in figures:
+            plt.close(figure)
+
+
+def test_species_race_rejects_duplicate_explicit_order(real_only_table: pd.DataFrame):
+    with pytest.raises(ValueError, match="each expected species exactly once"):
+        publication_figures.plot_species_race(
+            real_only_table,
+            "pep_recall",
+            "five_deleaked",
+            species_order=("a_species", "a_species", "c_species"),
+        )
+
+
+def test_species_race_precision_names_emitted_prediction_denominator():
+    table = pd.DataFrame(
+        [
+            {
+                "model": "AlphaNovo",
+                "dataset": "cell",
+                "species": "species",
+                "pep_precision": 0.5,
+                "status_pep_precision": "observed",
+            }
+        ]
+    )
+
+    fig = publication_figures.plot_species_race(table, "pep_precision", "cell")
+
+    assert "emitted predictions" in fig.axes[0].get_xlabel()
     plt.close(fig)
 
 
@@ -252,7 +362,7 @@ def test_species_race_reports_missingness_once_in_header_and_legend_is_observed_
             ("AlphaNovo", 3, "missing"),
             ("Casanovo", 1, "missing"),
             ("ModaNovo", 0, "missing"),
-            ("RNoVA", 0, "not_applicable"),
+            ("RNoVA", 0, "not_evaluated"),
         ):
             observed = species_index < n_observed
             rows.append(
@@ -271,7 +381,7 @@ def test_species_race_reports_missingness_once_in_header_and_legend_is_observed_
     header, observed_models = publication_figures.availability_header(table, "fdr_recall", "five_deleaked")
     fig = publication_figures.plot_species_race(table, "fdr_recall", "five_deleaked")
 
-    assert header == ("Partial · Casanovo 1/3 species\nNo result · ModaNovo\nNot applicable · RNoVA")
+    assert header == ("Partial · Casanovo 1/3 species\nNo result · ModaNovo\nNot evaluated by policy · RNoVA")
     assert observed_models == {"AlphaNovo", "Casanovo"}
     assert any(text.get_text() == header for text in fig.texts)
     assert [text.get_text() for text in fig.legends[0].get_texts()] == ["AlphaNovo", "Casanovo"]
@@ -488,7 +598,8 @@ def test_species_precision_panels_group_species_and_share_full_percentage_axes(b
     plt.close(figures[0])
 
 
-def test_nine_species_precision_recall_uses_one_three_by_three_atlas():
+@pytest.mark.parametrize("builder", [plot_species_precision_coverage_panel, plot_species_precision_recall_panel])
+def test_nine_species_precision_uses_one_three_by_three_atlas(builder):
     curve = pd.DataFrame(
         {
             "recall": [0.5, 0.25],
@@ -501,17 +612,31 @@ def test_nine_species_precision_recall_uses_one_three_by_three_atlas():
     species_order = [f"species_{index}" for index in range(9)]
     frames = {species: {"AlphaNovo": curve.copy()} for species in species_order}
 
-    figures = plot_species_precision_recall_panel(frames, "nine_species", species_order)
+    figures = builder(frames, "nine_species", species_order)
     try:
         assert len(figures) == 1
-        axes = [ax for ax in figures[0].axes if ax.get_visible()]
+        fig = figures[0]
+        fig.set_dpi(plot_settings.resolution["dpi"])
+        fig.canvas.draw()
+        axes = [ax for ax in fig.axes if ax.get_visible()]
         assert len(axes) == 9
         assert len({round(ax.get_position().x0, 6) for ax in axes}) == 3
         assert len({round(ax.get_position().y0, 6) for ax in axes}) == 3
-        assert len(figures[0].legends) == 1
-        assert [text.get_text() for text in figures[0].legends[0].get_texts()] == ["AlphaNovo"]
+        assert len(fig.legends) == 1
+        assert [text.get_text() for text in fig.legends[0].get_texts()] == ["AlphaNovo"]
         assert all("100%" not in {label.get_text() for label in ax.get_xticklabels()} for ax in axes[-3:-1])
-        assert figures[0].get_size_inches()[1] * 25.4 <= plot_settings.max_figure_height_mm
+        assert axes[-1].get_xticklabels()[-1].get_text() == "100%"
+        assert fig.get_size_inches()[0] * 72 == pytest.approx(259)
+        assert fig.get_size_inches()[1] * 25.4 <= plot_settings.max_figure_height_mm
+        renderer = fig.canvas.get_renderer()
+        for ax in axes:
+            assert ax.get_position().width * fig.get_size_inches()[0] * 72 == pytest.approx(67)
+            assert ax.get_xlim() == pytest.approx((0.0, 1.0))
+            assert ax.get_ylim() == pytest.approx((0.0, 1.0))
+            for label in ax.get_xticklabels():
+                bounds = label.get_window_extent(renderer)
+                assert fig.bbox.x0 <= bounds.x0 < bounds.x1 <= fig.bbox.x1
+                assert fig.bbox.y0 <= bounds.y0 < bounds.y1 <= fig.bbox.y1
     finally:
         for figure in figures:
             plt.close(figure)
@@ -627,6 +752,32 @@ def test_availability_matrix_is_categorical_and_discloses_partial_coverage(real_
     assert any(text.get_text() == "1/3" for text in ax.texts)
     assert any(text.get_text() == "\N{MULTIPLICATION SIGN}" for text in ax.texts)
     assert ax.images[0].get_cmap().name == "benchmark_availability"
+    plt.close(fig)
+
+
+def test_availability_matrix_distinguishes_policy_exclusion_from_missing_and_not_applicable():
+    table = pd.DataFrame(
+        [
+            {
+                "model": "RNoVA",
+                "dataset": "five_deleaked",
+                "species": "species_a",
+                "fdr_recall": np.nan,
+                "status_fdr_recall": "not_evaluated",
+            }
+        ]
+    )
+
+    fig = plot_availability_matrix(table, metric="fdr_recall")
+
+    assert [text.get_text() for text in fig.axes[0].texts] == ["\N{LOZENGE}"]
+    assert [text.get_text() for text in fig.legends[0].get_texts()] == [
+        "observed",
+        "Partial coverage",
+        "No result",
+        "Not evaluated by policy",
+        "Not applicable",
+    ]
     plt.close(fig)
 
 

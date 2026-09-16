@@ -19,13 +19,14 @@ Three properties the rest of the suite silently depends on:
   ``TITLE=Index=N,SourceFile=X`` convention, ``.`` RNoVA's title-dot-split fallback. The slug is
   also a fixed point of :func:`experiments.benchmark.staging.normalize_species`, which every read
   path applies, so the on-disk name and the name in ``master_table.csv`` are the same string.
-* **Isobaric tokens merge here, and the merge map is the alphabet's own.**
+* **Isobaric tokens share strata here, and the merge map is the alphabet's own.**
   ``Alphabet.mass_equivalences`` collapses every exactly-isobaric token (4 dp) onto one
   representative and ``Alphabet._decode_to_mass_equivalent`` already applies it at scoring time,
   so a builder that split them would emit two strata the scorer cannot tell apart —
   ``Pro->(2S,4R)-4-fluoroproline`` and ``Pro->(2S,4S)-4fluoroproline`` are one measurement, not two.
-  Deriving the merges from that map rather than a hand-written list is what keeps the two from
-  drifting when the alphabet changes.
+  The source annotation itself remains unchanged because isobaric full-residue tokens can name
+  different base residues. Deriving the grouping from that map rather than a hand-written list is
+  what keeps the builder and scorer from drifting when the alphabet changes.
 * **A token isobaric with a bare residue owns no stratum at all.** Deamidation of asparagine *is*
   aspartate to within 1e-5 Da, so "Deamidated@N recall" would be aspartate recall — unanswerable
   for every model, not just AlphaNovo. Those tokens stay in the MGF, because the PSM is real, but
@@ -93,9 +94,9 @@ UNMEASURABLE_TOKENS: dict[str, str] = {
     if representative not in MODIFICATION_TOKENS
 }
 
-#: The subset that merges one modification into another. This is the only map that may rewrite the
-#: ``mods`` column: rewriting an unmeasurable token would put a bare residue letter such as ``D``
-#: where a modification name belongs, and the MGF writer would then fail to resolve it.
+#: The subset that groups one modification with another on the stratum axis. It must never rewrite
+#: the reference annotation: equivalent full-residue masses may have different base residues and
+#: therefore different mass shifts when the MGF sequence is rendered.
 ISOBARIC_MERGES: dict[str, str] = {
     token: representative for token, representative in _EQUIVALENCES.items() if representative in MODIFICATION_TOKENS
 }
@@ -148,7 +149,7 @@ def stratum_slug(token: str) -> str:
 
 
 def parse_row_tokens(mods: str, mod_sites: str, sequence: str) -> list[tuple[str, int]]:
-    """Return this PSM's ``(token, site)`` pairs with isobaric tokens collapsed, validating them.
+    """Return this PSM's original ``(token, site)`` pairs after validating them.
 
     An unmeasurable token keeps its own name here: the PSM still exists, the MGF must still carry
     the modification, and the scorer collapses it onto the residue itself. Only the *stratum axis*
@@ -176,18 +177,18 @@ def parse_row_tokens(mods: str, mod_sites: str, sequence: str) -> list[tuple[str
         if site in seen:
             raise ValueError(f"{sequence!r}: two modifications share site {site}")
         seen.add(site)
-        resolved.append((ISOBARIC_MERGES.get(token, token), site))
+        resolved.append((token, site))
     return resolved
 
 
 def stratum_tokens(pairs: list[tuple[str, int]]) -> set[str]:
     """Return the strata this PSM belongs to, dropping tokens that are not measurable."""
-    return {token for token, _ in pairs if canonical_token(token) is not None}
-
-
-def rewritten_mods(pairs: list[tuple[str, int]]) -> tuple[str, str]:
-    """Re-emit ``(mods, mod_sites)`` from canonicalized pairs, preserving order."""
-    return ";".join(token for token, _ in pairs), ";".join(str(site) for _, site in pairs)
+    strata = set()
+    for token, _ in pairs:
+        representative = canonical_token(token)
+        if representative is not None:
+            strata.add(representative)
+    return strata
 
 
 def allocate_cap(
@@ -322,11 +323,11 @@ def load_source(source: Path) -> pa.Table:
 def plan_strata(
     table: pa.Table,
 ) -> tuple[dict[str, dict[tuple[str, int], list[int]]], dict[str, str], pa.Table]:
-    """Assign every PSM to each stratum it belongs to, and canonicalize its modification column.
+    """Assign every PSM to each stratum it belongs to without changing its reference chemistry.
 
     Returns the stratum -> (project, charge) -> row-index map, the stratum -> display-token map
-    that figure tick labels read, and the table with ``mods`` and ``mod_sites`` collapsed onto the
-    alphabet's isobaric representatives.
+    that figure tick labels read, and the original table whose modification annotations are used
+    to materialize Arrow, HDF and MGF references.
     """
     sequences = table.column("sequence").to_pylist()
     mods = table.column("mods").to_pylist()
@@ -335,28 +336,20 @@ def plan_strata(
     charges = table.column("charge").to_pylist()
 
     strata: dict[str, dict[tuple[str, int], list[int]]] = defaultdict(lambda: defaultdict(list))
-    new_mods: list[str] = []
-    new_sites: list[str] = []
     display: dict[str, str] = {}
     for row in range(table.num_rows):
         pairs = parse_row_tokens(mods[row], mod_sites[row], sequences[row])
-        joined_mods, joined_sites = rewritten_mods(pairs)
-        new_mods.append(joined_mods)
-        new_sites.append(joined_sites)
         group = (projects[row], int(charges[row]))
         for token in stratum_tokens(pairs):
             slug = stratum_slug(token)
             display[slug] = token
             strata[slug][group].append(row)
 
-    canonical = table.set_column(
-        table.schema.get_field_index("mods"), "mods", pa.array(new_mods, type=pa.string())
-    ).set_column(table.schema.get_field_index("mod_sites"), "mod_sites", pa.array(new_sites, type=pa.string()))
     logger.info(
         f"planned {len(strata)} strata over {table.num_rows:,} PSMs; "
         f"{len(UNMEASURABLE_TOKENS)} tokens excluded as mass-identical to a bare residue"
     )
-    return dict(strata), display, canonical
+    return dict(strata), display, table
 
 
 @app.command()
@@ -379,13 +372,13 @@ def build(  # noqa: PLR0913 - each build knob stays an explicit CLI option
         shutil.rmtree(output_root)
 
     table = load_source(source)
-    strata, display, canonical = plan_strata(table)
+    strata, display, references = plan_strata(table)
 
     staging = output_root.with_name(output_root.name + ".building")
     if staging.exists():
         shutil.rmtree(staging)
     try:
-        manifest, totals = _materialize(canonical, strata, display, staging, cap=cap, min_psms=min_psms, seed=seed)
+        manifest, totals = _materialize(references, strata, display, staging, cap=cap, min_psms=min_psms, seed=seed)
         payload = {
             "schema_version": 1,
             "source": str(source),
@@ -413,7 +406,7 @@ def build(  # noqa: PLR0913 - each build knob stays an explicit CLI option
 
 
 def _materialize(  # noqa: PLR0913 - one stratum is identified by its data, plan and every build knob
-    canonical: pa.Table,
+    references: pa.Table,
     strata: dict[str, dict[tuple[str, int], list[int]]],
     display: dict[str, str],
     staging: Path,
@@ -426,7 +419,7 @@ def _materialize(  # noqa: PLR0913 - one stratum is identified by its data, plan
     for subdirectory in ("arrow", "hdf", "mgf"):
         (staging / subdirectory).mkdir(parents=True)
 
-    projects_column = canonical.column("metadata_project_name").to_pylist()
+    projects_column = references.column("metadata_project_name").to_pylist()
     manifest: list[dict] = []
     totals: dict[str, int] = {}
     for slug in sorted(strata):
@@ -448,7 +441,7 @@ def _materialize(  # noqa: PLR0913 - one stratum is identified by its data, plan
             "projects": dict(available_mix.most_common()),
         }
         if built:
-            subset = reindex_spectra(canonical.take(pa.array(drawn, type=pa.int64())))
+            subset = reindex_spectra(references.take(pa.array(drawn, type=pa.int64())))
             _write_arrow(subset, staging / "arrow" / slug)
             mgf_path = staging / "mgf" / f"{slug}.mgf"
             _write_mgf(subset, mgf_path, slug)

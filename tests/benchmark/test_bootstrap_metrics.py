@@ -6,6 +6,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
 from experiments.benchmark import bootstrap_metrics, gallery_data
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from external_model_evals import external_model_helpers
@@ -28,19 +29,47 @@ def _write_cache(
         aa_target=np.array([2, 2, 1], dtype=np.int16),
         confidence=confidence,
     )
+    prediction_path = path.with_suffix(".predictions.csv")
+    target_mgf = path.with_suffix(".targets.mgf")
+    prediction_path.write_text(f"prediction-{model}\n")
+    target_mgf.write_text("target\n")
     path.with_suffix(".json").write_text(
         json.dumps(
             {
                 "cache_schema_version": bootstrap_metrics.CACHE_SCHEMA_VERSION,
+                "scoring_implementation_sha256": bootstrap_metrics.scoring_implementation_identity(),
+                "model_kind": "competitor",
                 "model": model,
                 "dataset": "cell",
                 "species": "species",
                 "n_spectra": 3,
-                "prediction_sha256": f"prediction-{model}",
-                "target_sha256": "target",
+                "prediction_path": str(prediction_path.resolve()),
+                "prediction_sha256": bootstrap_metrics._sha256(prediction_path),
+                "target_mgf_path": str(target_mgf.resolve()),
+                "target_sha256": bootstrap_metrics._sha256(target_mgf),
+                "target_hdf_path": None,
+                "target_hdf_sha256": None,
+                "alphabet_contract_path": None,
+                "alphabet_contract_sha256": None,
                 "target_row_sha256": row_hash,
                 "cache_npz_sha256": bootstrap_metrics._sha256(path),
                 "confidence_available": True,
+            }
+        )
+    )
+    return path
+
+
+def _write_default_alphabet_contract(path: Path) -> Path:
+    alphabet = bootstrap_metrics.Alphabet()
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "amino_acids": AMINO_ACIDS,
+                "modifications": MODIFICATIONS,
+                "smiles_equivalences": SMILES_EQUIVALENCES,
+                "tokens": alphabet.tokens,
             }
         )
     )
@@ -51,13 +80,20 @@ def _write_target_hdf(
     path: Path,
     rows: list[tuple[str, float, int]],
     spec_idx: list[int],
+    *,
+    mods: list[str] | None = None,
+    mod_sites: list[str] | None = None,
 ) -> None:
     assert len(spec_idx) == len(rows)
+    mods = [""] * len(rows) if mods is None else mods
+    mod_sites = [""] * len(rows) if mod_sites is None else mod_sites
+    assert len(mods) == len(rows)
+    assert len(mod_sites) == len(rows)
     with h5py.File(path, "w") as handle:
         precursor = handle.create_group("library/precursor_df")
         precursor.create_dataset("sequence", data=np.asarray([row[0].encode() for row in rows]))
-        precursor.create_dataset("mods", data=np.asarray([b""] * len(rows)))
-        precursor.create_dataset("mod_sites", data=np.asarray([b""] * len(rows)))
+        precursor.create_dataset("mods", data=np.asarray([value.encode() for value in mods]))
+        precursor.create_dataset("mod_sites", data=np.asarray([value.encode() for value in mod_sites]))
         precursor.create_dataset("precursor_mz", data=np.asarray([row[1] for row in rows]))
         precursor.create_dataset("charge", data=np.asarray([row[2] for row in rows]))
         precursor.create_dataset("spec_idx", data=np.asarray(spec_idx))
@@ -193,6 +229,21 @@ def test_bootstrap_fdr_point_and_replicates_match_direct_selector(tmp_path: Path
         assert archive["A__fdr_recall"] == pytest.approx(expected_replicates)
 
 
+def test_rnova_bootstrap_omits_shared_fdr_point_and_replicates(tmp_path: Path):
+    cache = _write_cache(tmp_path / "rnova.npz", "RNoVA")
+
+    summary = bootstrap_metrics.bootstrap_group(
+        [cache],
+        tmp_path / "rnova-bootstrap",
+        num_replicates=4,
+        seed=12,
+    )
+
+    assert set(summary["metric"]) == set(bootstrap_metrics.RACE_METRICS) - {"fdr_recall"}
+    with np.load(tmp_path / "rnova-bootstrap.npz") as archive:
+        assert not any(key.endswith("__fdr_recall") for key in archive.files)
+
+
 def test_competitor_cache_parses_target_mgf_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     prediction_path = tmp_path / "predictions.csv"
     prediction_path.write_text("unused\n")
@@ -231,6 +282,37 @@ def test_competitor_cache_parses_target_mgf_once(tmp_path: Path, monkeypatch: py
     assert parse_calls == 1
 
 
+def test_alphanovo_cache_requires_saved_alphabet_contract(tmp_path: Path):
+    alphabet = bootstrap_metrics.Alphabet()
+    tokens = alphabet.encode("A", "", "")
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [tokens],
+            "peptide_prediction": [tokens],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_mgf = tmp_path / "targets.mgf"
+    target_mgf.write_text("unused\n")
+    target_hdf = tmp_path / "targets.hdf"
+    _write_target_hdf(target_hdf, [("A", 100.0, 1)], [0])
+
+    with pytest.raises(ValueError, match="saved alphabet contract"):
+        bootstrap_metrics.build_cache(
+            prediction_path,
+            target_mgf,
+            tmp_path / "cache.npz",
+            model="AlphaNovo",
+            dataset="cell",
+            species="species",
+            model_kind="alphanovo",
+            target_hdf=target_hdf,
+        )
+
+
 def test_registered_caches_align_every_model_to_the_hdf_spectrum_subset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -266,6 +348,7 @@ def test_registered_caches_align_every_model_to_the_hdf_spectrum_subset(
         dataset="cell",
         species="species",
         model_kind="alphanovo",
+        alphabet_contract=_write_default_alphabet_contract(tmp_path / "alphabet.json"),
         target_hdf=target_hdf,
     )
 
@@ -410,6 +493,7 @@ def test_alphanovo_cache_uses_hdf_row_order_for_nonmonotonic_spectrum_ids(tmp_pa
         dataset="cell",
         species="species",
         model_kind="alphanovo",
+        alphabet_contract=_write_default_alphabet_contract(tmp_path / "alphabet.json"),
         target_hdf=target_hdf,
     )
 
@@ -453,6 +537,7 @@ def test_alphanovo_cache_uses_positional_order_for_legacy_zero_hdf_indices(tmp_p
         dataset="cell",
         species="species",
         model_kind="alphanovo",
+        alphabet_contract=_write_default_alphabet_contract(tmp_path / "alphabet.json"),
         target_hdf=target_hdf,
     )
 
@@ -477,6 +562,173 @@ def test_alphanovo_cache_rejects_nonpositional_legacy_zero_hdf_indices(tmp_path:
 
     with pytest.raises(ValueError, match="predictions are not indexed as contiguous HDF rows"):
         bootstrap_metrics._alphanovo_inputs(prediction_path, target_hdf)
+
+
+def test_alphanovo_cache_scores_hdf_reference_annotation_not_lossy_saved_truth(tmp_path: Path):
+    alphabet = bootstrap_metrics.Alphabet()
+    unmodified = alphabet.encode("A", "", "")
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [alphabet.encode("A", "Carbamyl@Any_N-term", "0")],
+            "peptide_prediction": [unmodified],
+            "score": [0.9],
+            "spec_idx": [43],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "targets.hdf"
+    _write_target_hdf(
+        target_hdf,
+        [("A", 114.0, 1)],
+        [43],
+        mods=["Carbamyl@Any_N-term"],
+        mod_sites=["0"],
+    )
+    target_mgf = tmp_path / "targets.mgf"
+    target_mgf.write_text("BEGIN IONS\nPEPMASS=114.0\nCHARGE=1+\nSEQ=A\nEND IONS\n")
+
+    output = tmp_path / "cache.npz"
+    bootstrap_metrics.build_cache(
+        prediction_path,
+        target_mgf,
+        output,
+        model="AlphaNovo",
+        dataset="cell",
+        species="species",
+        model_kind="alphanovo",
+        alphabet_contract=_write_default_alphabet_contract(tmp_path / "alphabet.json"),
+        target_hdf=target_hdf,
+    )
+
+    arrays, metadata = bootstrap_metrics._load_cache(output)
+    assert arrays["pep_match"].tolist() == [0]
+    assert arrays["aa_target"].tolist() == [1]
+    assert metadata["n_spectra"] == 1
+
+
+def test_alphanovo_cache_reloads_hdf_annotations_from_mgf_subset_preparation(tmp_path: Path):
+    alphabet = bootstrap_metrics.Alphabet()
+    unmodified = alphabet.encode("A", "", "")
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [alphabet.encode("A", "Carbamyl@Any_N-term", "0")],
+            "peptide_prediction": [unmodified],
+            "score": [0.9],
+            "spec_idx": [43],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "targets.hdf"
+    _write_target_hdf(
+        target_hdf,
+        [("A", 114.0, 1)],
+        [43],
+        mods=["Carbamyl@Any_N-term"],
+        mod_sites=["0"],
+    )
+    target_mgf = tmp_path / "targets.mgf"
+    target_mgf.write_text("BEGIN IONS\nPEPMASS=114.0\nCHARGE=1+\nSEQ=A\nEND IONS\n")
+    mgf_subset = external_model_helpers.PreparedGroundTruth(
+        sequence=["A"],
+        mods=[""],
+        mod_sites=[""],
+        charge=bootstrap_metrics.torch.tensor([1], dtype=bootstrap_metrics.torch.int32),
+        precursor_mz=bootstrap_metrics.torch.tensor([114.0]),
+        source_row_excluded=bootstrap_metrics.torch.tensor([True, False]),
+        retained_source_rows=bootstrap_metrics.torch.tensor([1]),
+    )
+
+    output = tmp_path / "cache.npz"
+    bootstrap_metrics.build_cache(
+        prediction_path,
+        target_mgf,
+        output,
+        model="AlphaNovo",
+        dataset="cell",
+        species="species",
+        model_kind="alphanovo",
+        alphabet_contract=_write_default_alphabet_contract(tmp_path / "alphabet.json"),
+        target_hdf=target_hdf,
+        prepared=mgf_subset,
+    )
+
+    arrays, metadata = bootstrap_metrics._load_cache(output)
+    assert arrays["pep_match"].tolist() == [0]
+    assert arrays["aa_target"].tolist() == [1]
+    assert metadata["n_spectra"] == 1
+
+
+def test_alphanovo_cache_aligns_wrong_empty_and_unknown_predictions_to_hdf_ids(tmp_path: Path):
+    alphabet = bootstrap_metrics.Alphabet()
+    wrong = alphabet.encode("E", "", "")
+    unknown = [alphabet.cls_idx, alphabet.unk_idx, alphabet.eos_idx]
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [alphabet.encode("A", "", "")] * 3,
+            "peptide_prediction": [wrong, [], unknown],
+            "score": [0.3, 0.1, 0.2],
+            "spec_idx": [30, 20, 10],
+            "beam_rank": [0, 0, 0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "targets.hdf"
+    _write_target_hdf(target_hdf, [("A", 100.0, 1)] * 3, [20, 10, 30])
+    target_mgf = tmp_path / "targets.mgf"
+    target_mgf.write_text("BEGIN IONS\nPEPMASS=100.0\nCHARGE=1+\nSEQ=A\nEND IONS\n" * 3)
+
+    output = tmp_path / "cache.npz"
+    bootstrap_metrics.build_cache(
+        prediction_path,
+        target_mgf,
+        output,
+        model="AlphaNovo",
+        dataset="cell",
+        species="species",
+        model_kind="alphanovo",
+        alphabet_contract=_write_default_alphabet_contract(tmp_path / "alphabet.json"),
+        target_hdf=target_hdf,
+    )
+
+    arrays, _metadata = bootstrap_metrics._load_cache(output)
+    assert arrays["pep_match"].tolist() == [0, 0, 0]
+    assert arrays["pred_nonempty"].tolist() == [0, 1, 1]
+    assert arrays["aa_predicted"].tolist() == [0, 1, 1]
+    assert arrays["confidence"].tolist() == pytest.approx([0.1, 0.2, 0.3])
+
+
+def test_alphanovo_cache_rejects_prediction_subset_of_hdf_denominator(tmp_path: Path):
+    alphabet = bootstrap_metrics.Alphabet()
+    tokens = alphabet.encode("A", "", "")
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [tokens],
+            "peptide_prediction": [tokens],
+            "score": [0.9],
+            "spec_idx": [10],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "targets.hdf"
+    _write_target_hdf(target_hdf, [("A", 100.0, 1), ("A", 100.0, 1)], [10, 20])
+    target_mgf = tmp_path / "targets.mgf"
+    target_mgf.write_text("BEGIN IONS\nPEPMASS=100.0\nCHARGE=1+\nSEQ=A\nEND IONS\n" * 2)
+
+    with pytest.raises(ValueError, match="one best-beam prediction per HDF spectrum"):
+        bootstrap_metrics.build_cache(
+            prediction_path,
+            target_mgf,
+            tmp_path / "cache.npz",
+            model="AlphaNovo",
+            dataset="cell",
+            species="species",
+            model_kind="alphanovo",
+            alphabet_contract=_write_default_alphabet_contract(tmp_path / "alphabet.json"),
+            target_hdf=target_hdf,
+        )
 
 
 def test_registered_cache_resolves_prediction_mgf_and_alphabet(
@@ -530,6 +782,23 @@ def test_registered_cache_resolves_prediction_mgf_and_alphabet(
             },
         )
     ]
+
+
+def test_registered_alphanovo_cache_requires_saved_alphabet_contract(tmp_path: Path):
+    mgf_dir = tmp_path / "mgf"
+    hdf_dir = tmp_path / "hdf"
+    mgf_dir.mkdir()
+    hdf_dir.mkdir()
+    (mgf_dir / "Species-A.mgf").touch()
+    (hdf_dir / "Species-A.hdf").touch()
+    prediction_dir = tmp_path / "predictions" / "AlphaNovo" / "cell" / "Species-A"
+    prediction_dir.mkdir(parents=True)
+    (prediction_dir / "Species-A_predictions.csv").touch()
+    model = ModelSpec("AlphaNovo", "alphanovo", 1, "alphanovo", None, None, "/model.ckpt")
+    cell = DatasetCell("cell", "set", hdf_dir, mgf_dir)
+
+    with pytest.raises(ValueError, match="saved alphabet contract"):
+        bootstrap_metrics.build_registered_cache(model, cell, tmp_path, "species_a")
 
 
 def test_registered_cache_group_reuses_one_ground_truth_parse(
@@ -631,6 +900,62 @@ def test_cache_schema_change_invalidates_old_cache(tmp_path: Path):
         bootstrap_metrics._load_cache(cache)
 
 
+def test_parser_change_invalidates_bootstrap_cache(tmp_path: Path, monkeypatch):
+    cache = _write_cache(tmp_path / "old.npz", "A")
+    monkeypatch.setattr(bootstrap_metrics, "scoring_implementation_identity", lambda: "changed-parser")
+
+    with pytest.raises(ValueError, match="scoring implementation is stale"):
+        bootstrap_metrics._load_cache(cache)
+
+
+@pytest.mark.parametrize("input_field", ["prediction_path", "target_mgf_path"])
+def test_load_cache_rejects_changed_raw_input(tmp_path: Path, input_field: str):
+    cache = _write_cache(tmp_path / "cache.npz", "A")
+    metadata = json.loads(cache.with_suffix(".json").read_text())
+    Path(metadata[input_field]).write_text("changed after cache build\n")
+
+    with pytest.raises(ValueError, match="input changed after cache build"):
+        bootstrap_metrics._load_cache(cache)
+
+
+@pytest.mark.parametrize("input_field", ["target_hdf_path", "alphabet_contract_path"])
+def test_load_alphanovo_cache_rejects_changed_hdf_or_contract(tmp_path: Path, input_field: str):
+    alphabet = bootstrap_metrics.Alphabet()
+    tokens = alphabet.encode("A", "", "")
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [tokens],
+            "peptide_prediction": [tokens],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_mgf = tmp_path / "targets.mgf"
+    target_mgf.write_text("unused\n")
+    target_hdf = tmp_path / "targets.hdf"
+    _write_target_hdf(target_hdf, [("A", 100.0, 1)], [0])
+    contract = _write_default_alphabet_contract(tmp_path / "alphabet.json")
+    cache = tmp_path / "cache.npz"
+    bootstrap_metrics.build_cache(
+        prediction_path,
+        target_mgf,
+        cache,
+        model="AlphaNovo",
+        dataset="cell",
+        species="species",
+        model_kind="alphanovo",
+        alphabet_contract=contract,
+        target_hdf=target_hdf,
+    )
+    metadata = json.loads(cache.with_suffix(".json").read_text())
+    Path(metadata[input_field]).write_bytes(b"changed after cache build\n")
+
+    with pytest.raises(ValueError, match="input changed after cache build"):
+        bootstrap_metrics._load_cache(cache)
+
+
 def test_bootstrap_rejects_misaligned_caches(tmp_path: Path):
     first = _write_cache(tmp_path / "a.npz", "A", row_hash="a")
     second = _write_cache(tmp_path / "b.npz", "B", row_hash="b")
@@ -668,16 +993,28 @@ def _write_species_cache(path: Path, model: str, species: str, pep_match: list[i
         aa_predicted=np.ones(len(matches), dtype=np.int16),
         aa_target=np.ones(len(matches), dtype=np.int16),
     )
+    prediction_path = path.with_suffix(".predictions.csv")
+    target_mgf = path.with_suffix(".targets.mgf")
+    prediction_path.write_text(f"prediction-{model}-{species}\n")
+    target_mgf.write_text(f"target-{species}\n")
     path.with_suffix(".json").write_text(
         json.dumps(
             {
                 "cache_schema_version": bootstrap_metrics.CACHE_SCHEMA_VERSION,
+                "scoring_implementation_sha256": bootstrap_metrics.scoring_implementation_identity(),
+                "model_kind": "competitor",
                 "model": model,
                 "dataset": "cell",
                 "species": species,
                 "n_spectra": len(matches),
-                "prediction_sha256": f"prediction-{model}-{species}",
-                "target_sha256": f"target-{species}",
+                "prediction_path": str(prediction_path.resolve()),
+                "prediction_sha256": bootstrap_metrics._sha256(prediction_path),
+                "target_mgf_path": str(target_mgf.resolve()),
+                "target_sha256": bootstrap_metrics._sha256(target_mgf),
+                "target_hdf_path": None,
+                "target_hdf_sha256": None,
+                "alphabet_contract_path": None,
+                "alphabet_contract_sha256": None,
                 "target_row_sha256": f"rows-{species}",
                 "cache_npz_sha256": bootstrap_metrics._sha256(path),
                 "confidence_available": False,

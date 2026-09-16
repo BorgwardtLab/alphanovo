@@ -22,7 +22,6 @@ from experiments.benchmark.plotting import (
     ordered_models,
 )
 from experiments.benchmark.pr_reporting import (
-    UNSWEEPABLE_PR_MODELS,
     PrBootstrapConfig,
     PrCurveCatalog,
     PrCurveRequirements,
@@ -212,13 +211,10 @@ def _cell_counts(root: Path) -> dict[str, dict[str, int]]:
 
 
 def _curve_models(models: dict[str, ModelSpec]) -> dict[str, list[str]]:
-    eligible = [
-        name
-        for name in models
-        if name.casefold() not in MAIN_FIGURE_EXCLUDED_MODEL_KEYS and name not in UNSWEEPABLE_PR_MODELS
-    ]
+    eligible = [name for name in models if name.casefold() not in MAIN_FIGURE_EXCLUDED_MODEL_KEYS]
     source = [name for name in eligible if models[name].applies_to(SOURCE_CELL)]
-    return {SOURCE_CELL: source, DELEAKED_CELL: eligible}
+    frozen = [name for name in eligible if name in _FROZEN_DELEAKED_STATUS_SHA256]
+    return {SOURCE_CELL: source, DELEAKED_CELL: frozen}
 
 
 def _load_curve_catalog(

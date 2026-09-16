@@ -10,7 +10,6 @@ from matplotlib.figure import Figure
 from experiments.benchmark.gallery_figures import regime_of
 from experiments.benchmark.plotting import PR_COMPARISON_CELLS, export_figure_bundle
 from experiments.benchmark.pr_reporting import (
-    UNSWEEPABLE_PR_MODELS,
     PrBootstrapConfig,
     PrCurveCatalog,
     PrCurveRequirements,
@@ -40,7 +39,7 @@ _REGIME_ORDER = tuple(_REGIME_LABELS)
 
 
 def _expected_models(models: dict[str, ModelSpec], cell: str) -> list[str]:
-    return [name for name, model in models.items() if model.applies_to(cell) and name not in UNSWEEPABLE_PR_MODELS]
+    return [name for name, model in models.items() if model.applies_to(cell)]
 
 
 def _cell_root(source_root: Path, maximal_root: Path | None, cell: str) -> Path:

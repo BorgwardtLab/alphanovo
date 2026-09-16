@@ -67,8 +67,16 @@ CFG = Path("experiments/benchmark/config")
 model = load_models(CFG / "models.yaml")["AlphaNovo"]
 cell = load_datasets(CFG / "datasets.yaml")["ptm_holdout"]
 contract = model.alphabet_contract_for(cell.key)
-alphabet = load_alphabet_contract(contract) if contract is not None else None
-counts = score_prediction_directory(prediction_dir(bench_root("20260628"), "AlphaNovo", cell.key), alphabet)
+if contract is None:
+    raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
+alphabet = load_alphabet_contract(contract)
+if cell.hdf_dir is None:
+    raise ValueError(f"{model.name}/{cell.key} requires HDF references for scoring")
+counts = score_prediction_directory(
+    prediction_dir(bench_root("20260628"), "AlphaNovo", cell.key),
+    cell.hdf_dir,
+    alphabet,
+)
 print(f"AlphaNovo per-species metrics: {len(counts)} strata, {sum(counts.values()):,} spectra")
 PY
 

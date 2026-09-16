@@ -23,13 +23,6 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 echo "smoke work dir: $WORK"
 
-# Build a small subset MGF: first N spectra, verbatim (order preserved).
-awk -v n="$N" '
-  /^BEGIN IONS/{c++}
-  c<=n{print}
-  /^END IONS/ && c>=n{exit}' "$SRC_MGF" > "$WORK/subset.mgf"
-GOT=$(grep -c '^BEGIN IONS' "$WORK/subset.mgf")
-
 PIN_DIR="$WORK/pin"
 
 pixi_call() {  # forwards to run_isolated_pinned.sh inside the pixi env

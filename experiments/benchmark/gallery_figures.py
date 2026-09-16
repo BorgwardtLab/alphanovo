@@ -160,10 +160,12 @@ def _availability(
     statuses: _StatusLookup,
     intervals: _IntervalLookup,
 ) -> tuple[str, tuple[float, float, float] | None]:
+    status = statuses.get((species, model), "missing")
+    if status == "not_evaluated":
+        return status, None
     interval = intervals.get((species, model))
     if interval is not None:
         return "observed", interval
-    status = statuses.get((species, model), "missing")
     if status != "not_applicable":
         status = "missing"
     return status, None
@@ -752,11 +754,14 @@ def _regime_intervals(
     resolved: dict[str, tuple[float, float, float]] = {}
     fallbacks: dict[str, str] = {}
     for model in models:
+        member_states = {_availability(species, model, statuses, intervals)[0] for species in group_species}
+        if member_states == {"not_evaluated"}:
+            fallbacks[model] = "not_evaluated"
+            continue
         interval = source.get((key, model))
         if interval is not None:
             resolved[model] = interval
             continue
-        member_states = {_availability(species, model, statuses, intervals)[0] for species in group_species}
         fallbacks[model] = "not_applicable" if member_states == {"not_applicable"} else "missing"
     return resolved, fallbacks
 

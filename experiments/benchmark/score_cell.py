@@ -27,18 +27,17 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.tokenizers import Alphabet
 from experiments.benchmark.bootstrap_metrics import _competitor_loader
 from experiments.benchmark.export_psm import psm_inputs, publish_psm_frame
 from experiments.benchmark.models.competitor_runner import output_ext
 from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
-    PUBLISHED_METRIC_NAMES,
     hdf_keeps_all_spectra,
     metrics_inputs,
     publish_metrics_artifact,
 )
 from experiments.benchmark.staging import bench_root, metrics_path, prediction_dir, temporary_sibling
+from external_model_evals._common import published_metric_names
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
     calculate_metrics,
@@ -126,7 +125,6 @@ def score_species(  # noqa: PLR0913
     models = load_models(CFG / "models.yaml")
     cell = load_datasets(CFG / "datasets.yaml")[cell_key]
     root = bench_root(runtag)
-    alphabet = Alphabet()
 
     started = time.perf_counter()
     prepared = prepare_ground_truth(
@@ -134,7 +132,7 @@ def score_species(  # noqa: PLR0913
         accept_malformed_pyroglu=accept_malformed_pyroglu,
         target_hdf=_target_hdf(cell, species_name),
     )
-    n_spectra = len(prepared.tokens)
+    n_spectra = len(prepared.sequence)
     assert n_spectra > 0, f"{cell_key}/{species_name}: ground truth is empty"
     parsed_at = time.perf_counter()
     logger.info(f"{cell_key}/{species_name}: parsed {n_spectra} spectra in {parsed_at - started:.1f}s")
@@ -146,23 +144,23 @@ def score_species(  # noqa: PLR0913
             logger.warning(f"{model.name}/{cell_key}/{species_name}: no prediction file, skipping")
             continue
         model_started = time.perf_counter()
-        predictions, targets, prec_mz, prec_charge, confidence = prepare_file_pair(
+        pair = prepare_file_pair(
             str(prediction),
             mgf_path,
             _loader(model),
             prepared=prepared,
         )
-        assert len(predictions) == n_spectra
+        assert len(pair.predictions) == n_spectra
         metrics[model.name] = calculate_metrics(
-            predictions,
-            targets,
-            alphabet,
-            prec_mz,
-            prec_charge,
-            confidence,
-            metric_names=PUBLISHED_METRIC_NAMES,
+            pair.predictions,
+            pair.targets,
+            pair.alphabet,
+            pair.precursor_mz,
+            pair.charge,
+            pair.confidence,
+            metric_names=published_metric_names(model_name=model.name, score_sub=model.score_sub),
         )
-        rows = psm_rows(species_name, predictions, targets, confidence, alphabet)
+        rows = psm_rows(species_name, pair.predictions, pair.targets, pair.confidence, pair.alphabet)
         pd.DataFrame(rows).to_csv(Path(shard_dir) / f"{model.name}.{species_name}.psm.csv", index=False)
         logger.info(f"{cell_key}/{species_name}/{model.name}: scored in {time.perf_counter() - model_started:.1f}s")
 

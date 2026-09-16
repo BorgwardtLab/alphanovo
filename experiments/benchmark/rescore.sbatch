@@ -60,9 +60,13 @@ root = bench_root("20260628")
 
 predictions = prediction_dir(root, model.name, cell.key)
 if model.kind == "alphanovo":
+    if cell.hdf_dir is None:
+        raise ValueError(f"{model.name}/{cell.key} requires HDF references for scoring")
     contract = model.alphabet_contract_for(cell.key)
-    alphabet = load_alphabet_contract(contract) if contract is not None else None
-    counts = score_prediction_directory(predictions, alphabet)
+    if contract is None:
+        raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
+    alphabet = load_alphabet_contract(contract)
+    counts = score_prediction_directory(predictions, cell.hdf_dir, alphabet)
     print(f"per-species metrics -> {sum(counts.values())} spectra", flush=True)
 else:
     out = metrics_path(root, f"{model.name}_{cell.key}")

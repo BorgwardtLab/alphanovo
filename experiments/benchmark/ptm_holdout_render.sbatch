@@ -1,16 +1,9 @@
 #!/bin/bash
 # Aggregate the suite and render the PTM-holdout supplementary panels.
 #
-# Split out from `ptm_holdout_finalize.sbatch` after that job's aggregate step proved unusable:
-# `aggregate_suite --no-aggregate-only` refreshes a stale metrics artifact by calling
-# `score_competitor`, which shells out to the `external_model_evals` CLI and computes the full
-# 17-metric set. Measured 2026-08-21: four artifacts in 2.5 h, i.e. ~18 h for the ~15 pairs my
-# models.yaml edit invalidated. `score_cell` does the same work restricted to
-# `PUBLISHED_METRIC_NAMES` with one ground-truth parse per species, in 7-28 min per whole cell.
-#
-# So the competitor metrics must already be fresh when this runs. All that is left for
-# `--no-aggregate-only` here is rebuilding the AlphaNovo per-cell CSVs, which only collates
-# per-species artifacts and is fast.
+# Refresh competitor metrics with `score_cell` before rendering. It applies each model's
+# publication policy with one ground-truth parse per species across competitors. Keeping the
+# metrics fresh avoids triggering per-model rescoring inside `aggregate_suite`.
 #SBATCH --job-name=ptm_render
 #SBATCH --partition=p.hpcl94c
 #SBATCH --qos=normal

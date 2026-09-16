@@ -73,18 +73,17 @@ _cleanup() {
   for d in "${_CLEANUP_DIRS[@]:-}"; do [ -n "$d" ] && rm -rf "$d"; done
 }
 trap _cleanup EXIT
-mktemp_tracked() {
+mktemp_tracked() {  # <destination_variable>; call directly so registration stays in this shell
   local d
   d="$(mktemp -d)" || die "mktemp failed"
   _CLEANUP_DIRS+=("$d")
-  printf '%s' "$d"
+  printf -v "$1" '%s' "$d"
 }
 
 # Inject a SCANS=<index> line for every spectrum that lacks one, numbering spectra by
 # file order (the metaptcm MGFs carry neither SCANS nor a dotted TITLE, so read_mgf's
 # fallback crashes without this). Idempotent: spectra that already have SCANS pass
-# through unchanged. Identical to run_isolated.sh's awk, so a whole-file run and this
-# path assign the same SCANS to the same spectrum.
+# through unchanged. Whole-file and chunked paths use these same assigned SCANS.
 inject_scans() {  # <src_mgf> <dst_mgf>
   awk 'BEGIN{n=0}
        /^BEGIN IONS/{n++; s=0; print; next}
@@ -129,7 +128,7 @@ cmd_pin() {  # <species.mgf> <pin_dir>
   inject_scans "$mgf" "$staged_tmp"
   mv -f "$staged_tmp" "$staged" || { rm -f "$staged_tmp"; die "cannot publish staged MGF"; }
 
-  local work; work="$(mktemp_tracked)"
+  local work; mktemp_tracked work
   local in_dir="$work/in"
   local decoy_dir="$in_dir/decoy_mgf"
   mkdir -p "$decoy_dir" || die "cannot create work dirs"
@@ -154,6 +153,7 @@ cmd_pin() {  # <species.mgf> <pin_dir>
   if [ "$(wc -l < "$filtered")" -le 1 ]; then
     echo "pin: no paths satisfy 1% FDR; using base-residue vocabulary"
     topk_ptm=""
+    printf 'filled_sequence\n' > "$in_dir/filled_peptides.csv" || die "cannot record empty discovery"
   else
     set -o pipefail
     local workflow_args=(--topk-ptm "$TOPK_PTM")
@@ -166,11 +166,15 @@ cmd_pin() {  # <species.mgf> <pin_dir>
     [ "$rc" -eq 0 ] || die "stage 4 (workflow.py) failed (rc=$rc)"
   fi
 
-  # Persist the full candidate string byte-for-byte. An empty top-k yields a trailing
-  # ';' (Inference_Sequence.py drops the empty token); printf keeps it, and the sbatch
-  # passes this FILE (not the string) to seqfill so ';|[]' never hit the shell.
+  # Known named residues are omitted by upstream's numeric top-k extraction.
+  # Preserve that numeric list, but retain named residues already found in discovery.
+  cp "$in_dir/filled_peptides.csv" "$pin_dir/filled_peptides.csv" || die "cannot preserve filled discovery"
   local cand_tmp="$pin_dir/.candidate.txt.partial.$$"
-  printf '%s\n' "${CANDIDATE_PREFIX};${topk_ptm}" > "$cand_tmp" || { rm -f "$cand_tmp"; die "cannot write candidate file"; }
+  uv run --offline --frozen --project "$REPO_ROOT" \
+    python -m experiments.benchmark.rnova_candidates \
+    "${CANDIDATE_PREFIX};${topk_ptm}" "$pin_dir/filled_peptides.csv" \
+    "$SEQFILLER_DIR/utils/AA_PTM_Mol_Formula" "$cand_tmp" "$pin_dir/candidate_evidence.json" \
+    || die "candidate retention failed"
   mv -f "$cand_tmp" "$cand" || { rm -f "$cand_tmp"; die "cannot publish candidate file"; }
   cache write-pin "$mgf" "$staged" "$cand" "$RUNTIME_MANIFEST" "$RUNNER" "$manifest" \
     || die "cannot write pin provenance manifest"
@@ -202,7 +206,7 @@ cmd_seqfill() {  # <chunk.mgf> <out.csv> <candidate_file>
   local n_cand; n_cand=$(printf '%s' "$cand" | tr ';' '\n' | grep -c .)
   [ "$n_cand" -le "$MAX_CANDIDATES" ] \
     || die "candidate vocabulary has $n_cand entries, over SeqFiller's knapsack ceiling of $MAX_CANDIDATES; lower TOPK_PTM"
-  local work; work="$(mktemp_tracked)"
+  local work; mktemp_tracked work
   local stem; stem="$(basename "$chunk" .mgf)"
   cp "$chunk" "$work/$stem.mgf" || die "cannot stage chunk"
 
@@ -231,7 +235,7 @@ cmd_seqfill() {  # <chunk.mgf> <out.csv> <candidate_file>
 cmd_whole() {  # <species.mgf> <out.csv> [pin_dir]
   local mgf="$1" out="$2" pin_dir="${3:-}"
   if [ -z "$pin_dir" ]; then
-    pin_dir="$(mktemp_tracked)"
+    mktemp_tracked pin_dir
   fi
   cmd_pin "$mgf" "$pin_dir"
   cmd_seqfill "$pin_dir/staged.mgf" "$out" "$pin_dir/candidate.txt"

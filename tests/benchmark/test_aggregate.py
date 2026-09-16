@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
+from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import Results
 from experiments.benchmark import aggregate_suite, score
 from experiments.benchmark.aggregate import build_master_table
@@ -159,6 +160,22 @@ def _alphanovo_model(name: str = "AlphaNovo") -> ModelSpec:
     )
 
 
+def _write_alphabet_contract(path: Path) -> Path:
+    alphabet = Alphabet(amino_acids=["A"], modifications={}, smiles_equivalences={})
+    path.write_text(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "amino_acids": ["A"],
+                "modifications": {},
+                "smiles_equivalences": {},
+                "tokens": alphabet.tokens,
+            }
+        )
+    )
+    return path
+
+
 def _cell(key: str, mgf_dir: Path) -> DatasetCell:
     return DatasetCell(key=key, species_set="five", hdf_dir=None, mgf_dir=mgf_dir)
 
@@ -197,6 +214,7 @@ def test_metrics_provenance_uses_cell_checkpoint_without_serializing_overrides(t
     assert payload["model"]["alphabet_contract"] == str(contract)
     assert payload["model"]["alphabet_contract_sha256"] == hashlib.sha256(contract.read_bytes()).hexdigest()
     assert payload["model"]["multi_objective"] is True
+    assert payload["scoring_implementation_sha256"] == score.scoring_implementation_identity()
     assert "source_root_overrides" not in payload["model"]
     assert "source_revision_overrides" not in payload["model"]
     assert "alphabet_contract_overrides" not in payload["model"]
@@ -503,6 +521,34 @@ def test_strict_aggregation_rejects_torn_alphanovo_species(tmp_path, monkeypatch
         aggregate_suite.main("test", aggregate_only=True, require_complete=True)
 
 
+def test_alphanovo_cell_csv_rejects_unattested_species_metrics(tmp_path):
+    mgf_dir = tmp_path / "mgf"
+    mgf_dir.mkdir()
+    (mgf_dir / "Homo.mgf").touch()
+    hdf_dir = tmp_path / "hdf"
+    cell = DatasetCell("cell", "five", hdf_dir, mgf_dir)
+    contract = _write_alphabet_contract(tmp_path / "alphabet.json")
+    model = replace(_alphanovo_model(), alphabet_contract_overrides=(("cell", str(contract)),))
+    pred_dir = prediction_dir(tmp_path, model.name, cell.key)
+    _write_alphanovo_source(hdf_dir, "Homo")
+    _write_complete_alphanovo_result(pred_dir, "Homo")
+
+    assert aggregate_suite._alphanovo_cell_csv(pred_dir, cell, model) is None
+
+
+def test_alphanovo_cell_csv_requires_saved_alphabet_contract(tmp_path):
+    mgf_dir = tmp_path / "mgf"
+    mgf_dir.mkdir()
+    hdf_dir = tmp_path / "hdf"
+    cell = DatasetCell("cell", "five", hdf_dir, mgf_dir)
+    model = _alphanovo_model()
+    pred_dir = prediction_dir(tmp_path, model.name, cell.key)
+    pred_dir.mkdir(parents=True)
+
+    with pytest.raises(ValueError, match="saved alphabet contract"):
+        aggregate_suite._alphanovo_cell_csv(pred_dir, cell, model)
+
+
 def _strict_aggregation_case(tmp_path: Path) -> tuple[ModelSpec, DatasetCell]:
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
@@ -599,7 +645,7 @@ def test_strict_aggregation_rejects_duplicate_normalized_metric_keys(tmp_path, m
         aggregate_suite.main("test", aggregate_only=True, require_complete=True)
 
 
-def test_rnova_fdr_metric_is_structurally_unavailable(tmp_path):
+def test_rnova_does_not_require_fdr_metric_for_complete_aggregation(tmp_path):
     model, cell = _strict_aggregation_case(tmp_path)
     model = ModelSpec(
         name="RNoVA",
@@ -618,7 +664,8 @@ def test_rnova_fdr_metric_is_structurally_unavailable(tmp_path):
 
     metrics = aggregate_suite.to_long(metrics_csv, model, cell)
 
-    assert aggregate_suite._metric_artifact_issues(metrics, model, cell) == []
+    issues = aggregate_suite._metric_artifact_issues(metrics, model, cell)
+    assert issues == []
 
 
 def test_prediction_and_target_changes_invalidate_attested_metrics(tmp_path):

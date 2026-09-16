@@ -210,49 +210,14 @@ models:
     kind: competitor
     tier: 3
     output_format: csv
-    score_sub: instanovo
+    score_sub: rnova
     env: rnova
-    prediction_column: sequence
+    prediction_column: null
     checkpoint: null
-    # Gated per stratum on ptm_holdout, no longer excluded from the cell. The binding constraint is
-    # real but per-stratum: stage 4 builds its n-gram null from the paths that survive the stage-1
-    # 1% FDR, and raises unless EVERY n-gram length 6-15 has a non-empty pool
-    # (envs/rnova/RNovA/src/null_background_ngram.py:142-145, reached from RNovA/workflow.py:33,
-    # which pins min_ngram=6, max_ngram=15). The in-tree note at
-    # envs/rnova/smoke_pin_vs_chunk.sh:40-42 puts that floor at "a few hundred spectra"; the
-    # 2,000-spectrum figure this comment used to carry was an assumption, never measured. Measured
-    # on this cell, one stratum per job on a full H100 (jobs 5754485, 5754506; bulk run 5754535),
-    # reading the retained count from FDR stage 1 and the k from the raise:
-    #   336 spectra (glc_ta_succinamide_any_n_term)  75 paths  raises at k=14
-    #   432 spectra (dileu4plex_s)                  129 paths  raises at k=10
-    #   456 spectra (trimethyl_k)                    69 paths  raises at k=11
-    #   458 spectra (glc_ta_any_n_term)              82 paths  raises at k=13
-    #   487 spectra (pro_2s_1_3_thiazolidine_...)   161 paths  null built, CSV complete
-    #   570 spectra (cysteinyl_c)                   533 paths  null built, CSV complete
-    # min_spectra is therefore 487, the smallest count measured to complete: 54 of the 58 strata
-    # clear it, and the four above are never dispatched. The earlier blanket exclusion rejected a
-    # 25-stratum "deepest data only" subset as score-biased; at the measured floor the eligible set
-    # spans 487-5,000 spectra, so it is no longer a deep-data subset.
-    #
-    # min_spectra is a NECESSARY pre-filter, NOT a sufficient condition, and must not be raised to
-    # make it one. A pool for length k exists only if some surviving path has at least k
-    # mass-difference nodes, and the loop demands k=6..15, so what stage 4 actually requires is ONE
-    # 1%-FDR-surviving path of >=15 nodes. Spectrum count and retained count are both only
-    # correlates of that. Two counter-examples measured on this cell:
-    #   mtraq_k    5,000 spectra, retained   37/18, raises at k=7  (pool held a single k=6 gram)
-    #   glc_ta_k   1,152 spectra, retained 2,492/500, raises at k=14 (500 paths, none >=14 nodes)
-    # (logs/rnova_ptm_5754535_4.{out:21,err:1-12} and logs/rnova_ptm_mig2_5755414_2.*). Eight strata
-    # above the floor failed this way. Predicting them would require running stages 1-3, which is
-    # the GPU work the floor exists to avoid, so they are discarded at runtime instead: the task
-    # fails loudly at the raise, publishes no CSV, and the arm's coverage is whatever completed.
-    # Never lower the floor, raise it to chase these, special-case a stratum, or relax the raise.
-    #
-    # RNoVA stays out of every score-dependent metric regardless (pr_reporting.UNSWEEPABLE_PR_MODELS).
-    # Placement, not an env problem: this env is torch 2.7.1+cu126, whose gencode list includes
-    # sm_90, so it is unaffected by the sm_86-only cu117 corruption that hit the pi-HelixNovo pair.
-    # It does need a WHOLE card: `--gres=gpu:1` matched a 9.75 GiB MIG slice on hpcl9102 and
-    # PathSearcher died with a loud CUDA OOM, so runs use `--gres=gpu:h100:1`
-    # (same rule as reinference.sbatch:35-39).
+    # Discovery needs filtered paths spanning every native n-gram length. The dispatch floor
+    # avoids some sparse inputs but cannot guarantee discovery: failures publish no predictions.
+    # See PROVENANCE.md and envs/rnova/smoke_pin_vs_chunk.sh for the discovery/chunking contract.
+    # Native summed token Q-scores support PR diagnostics, not published empirical-FDR metrics.
     applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
     min_spectra: 487
     run_cmd: bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}

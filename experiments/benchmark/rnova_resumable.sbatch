@@ -12,10 +12,10 @@
 #SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/rnovares_%A_%a.out
 #SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/rnovares_%A_%a.err
 #
-# Resumable RNoVA runner. Same per-(cell,species) contract and batch_size=1
-# guarantee as rerun_rnova_b1.sbatch, but big species are split into fixed-size
-# MGF chunks so requeue loses only in-flight chunks. Completed artifacts persist
-# on GPFS and are reused only after content/runtime/candidate validation.
+# Resumable RNoVA runner. Pin discovery once per (cell,species), then decode
+# batch_size=1 in fixed-size MGF chunks so requeue loses only in-flight chunks.
+# Completed artifacts persist on GPFS and are reused only after
+# content/runtime/candidate validation.
 #
 # Usage: sbatch --array=0-N%K rnova_resumable.sbatch <manifest> [chunk_size]
 #   manifest: one "<cell>|<species>" per line.
