@@ -85,3 +85,23 @@ the average over the list.
 D_radiodurans shares predictions with its acquisition batch-mate G_tundricola that neither
 proteome contains. It also shows a high rate of unresolved `<unk>` residues in its predictions,
 so its FDP is an upper bound on material that may be physically present in the sample.
+
+## DDA entrapment of the FragPipe workflow
+
+`dda.py` searches the same panels with MSFragger, Percolator and Philosopher on the DDA run each
+target's candidates were predicted from, using the metaproteome searches' workflow with
+ProteinProphet off and PSM, ion and peptide FDR filtering. Philosopher's filter is rerun at
+every level of a fixed FDR grid, and the same estimators are read per level, with the
+per-peptide filter at Percolator probability ≥ 0.99 standing in for PEP ≤ 0.01.
+
+```bash
+uv run python -m experiments.jbmr_entrapment.dda prepare --cluster hpcl10 --panel-prefix screened
+uv run python -m experiments.jbmr_entrapment.dda analyze --panel-prefix screened
+uv run python -m experiments.jbmr_entrapment.dda panels
+```
+
+`prepare` writes `<output-root>/<target>/dda_<prefix>_<donor>/` with the panel FASTA and
+receipt, the mzML symlink, the FragPipe workflow, manifest and sbatch script, and submits the
+job through the cluster's login node; the run directory reproduces the search on its own.
+`analyze` writes `dda_qsweep.csv` under the output root, and `panels` renders the four
+calibration tiles in the Figure 3b-e style through `alphanovo/utils/figures/calibration.py`.
