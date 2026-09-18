@@ -8,7 +8,7 @@ from unittest.mock import Mock
 import pytest
 from omegaconf import OmegaConf
 
-from alphanovo.utils.entrapment import combined_fdp
+from alphanovo.utils.entrapment import combined_fdp, panel_sides
 from experiments.jbmr_entrapment import workflow
 from experiments.jbmr_entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
@@ -21,7 +21,6 @@ from experiments.jbmr_entrapment.build import (
     build_filter_reference,
     load_contaminant_records,
 )
-from experiments.jbmr_entrapment.fdp_report import _panel_sides
 from experiments.jbmr_entrapment.workflow import (
     _assert_filter_options,
     _assert_universe_screen,
@@ -176,7 +175,7 @@ def test_score_matching_ignores_candidate_iteration_order() -> None:
 def test_fdp_sides_apply_the_minimum_length() -> None:
     receipt = {"T_A": ["PEPTIDEEK", "SHORTK"], "E_A": ["AGGGGGGGK", "AGGGK"]}
 
-    target, entrap = _panel_sides(receipt, min_length=9)
+    target, entrap = panel_sides(receipt, min_length=9)
 
     assert target == {"PEPTIDEEK"}
     assert entrap == {"AGGGGGGGK"}

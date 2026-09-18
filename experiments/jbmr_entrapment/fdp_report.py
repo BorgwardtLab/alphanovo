@@ -21,9 +21,8 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.dia_report import read_diann_report
-from alphanovo.utils.entrapment import classify_entrapment_proteins, combined_fdp, paired_fdp
+from alphanovo.utils.entrapment import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.jbmr_entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
@@ -53,53 +52,9 @@ def _panels(output_root: Path, panel_glob: str) -> list[tuple[dict, Path]]:
     return found
 
 
-def _panel_sides(receipt: dict, min_length: int) -> tuple[set[str], set[str]]:
-    """Target and entrapment additions of a panel, at or above the minimum length."""
-    target = {p for p in (normalize_peptide_sequence(x) for x in receipt["T_A"]) if len(p) >= min_length}
-    entrap = {p for p in (normalize_peptide_sequence(x) for x in receipt["E_A"]) if len(p) >= min_length}
-    return target, entrap
-
-
-def _paired_fdp_from_pairs(  # noqa: PLR0913
-    receipt: dict,
-    targets: set[str],
-    entraps: set[str],
-    target_hits: set[str],
-    entrap_hits: set[str],
-    best_pep: pd.Series,
-) -> float:
-    """Evaluate the paired estimator over the pairs surviving the stage's screens.
-
-    Ranking uses PEP rather than the q-value: q-values tie in blocks at the reported
-    grid, which would silently drop the "entrapment outranks its pair" term.
-    """
-    without_target = 0
-    over_target = 0
-    for raw_target, raw_entrap in receipt["pairs"]:
-        target_peptide = normalize_peptide_sequence(raw_target)
-        entrap_peptide = normalize_peptide_sequence(raw_entrap)
-        if target_peptide not in targets or entrap_peptide not in entraps:
-            continue
-        if entrap_peptide not in entrap_hits:
-            continue
-        if target_peptide not in target_hits:
-            without_target += 1
-        elif best_pep[entrap_peptide] < best_pep[target_peptide]:
-            over_target += 1
-    return paired_fdp(len(target_hits), len(entrap_hits), without_target, over_target)
-
-
 def _hits(report_path: Path, min_length: int) -> pd.DataFrame:
     frame, _ = read_diann_report(report_path, REPORT_COLUMNS, fdr_columns=("Q.Value",))
-    frame = frame[frame["Stripped.Sequence"].str.len() >= min_length]
-    sides = frame["Protein.Ids"].map(classify_entrapment_proteins)
-    frame = frame.assign(
-        entrap=[s[0] for s in sides],
-        novel=[s[1] for s in sides],
-        reference=[s[2] for s in sides],
-        peptide=frame["Stripped.Sequence"].map(normalize_peptide_sequence),
-    )
-    return frame[(frame.entrap | frame.novel) & ~frame.reference]
+    return flag_entrapment_hits(frame, frame["Protein.Ids"], frame["Stripped.Sequence"], min_length)
 
 
 @app.command("stack")
@@ -122,7 +77,8 @@ def stack(  # noqa: PLR0913
 
     for receipt, report_path in _panels(output_root, panel_glob):
         target_name = receipt["target"]
-        target_panel, entrap_panel = _panel_sides(receipt, min_length)
+        target_panel, entrap_panel = panel_sides(receipt, min_length)
+        pairs = panel_pairs(receipt, min_length)
         contaminated_target = find_mass_equivalent_matches(
             target_panel,
             contaminants,
@@ -145,7 +101,7 @@ def stack(  # noqa: PLR0913
         frame = _hits(report_path, min_length)
         frame = frame[frame["Q.Value"] <= q_value]
         accepted = frame[frame["PEP"] <= pep]
-        baseline = len(set(frame.loc[frame.novel, "peptide"]) & target_panel)
+        baseline = len(set(frame.loc[frame.is_novel, "peptide"]) & target_panel)
 
         stages = (
             ("panel", frame, target_panel, entrap_panel),
@@ -153,24 +109,22 @@ def stack(  # noqa: PLR0913
             ("accept_list", accepted, target_panel - contaminated_target, entrap_panel - contaminated_entrap),
         )
         for stage, subset, targets, entraps in stages:
-            best_pep = subset.groupby("peptide")["PEP"].min()
-            target_hits = set(subset.loc[subset.novel, "peptide"]) & targets
-            entrap_hits = set(subset.loc[subset.entrap, "peptide"]) & entraps
+            # A pair whose member left the panel at this stage is not scored.
+            surviving = None if pairs is None else [(t, e) for t, e in pairs if t in targets and e in entraps]
+            estimate = estimate_panel(subset, targets, entraps, surviving, "PEP", higher_is_better=False)
             row = {
                 "target": target_name,
                 "donor": receipt["entrap"],
                 "stage": stage,
                 "T": len(targets),
                 "E": len(entraps),
-                "hits": len(target_hits),
-                "false_hits": len(entrap_hits),
-                "FDP": combined_fdp(len(target_hits), len(entrap_hits), len(entraps) / len(targets)),
-                "yield_pct": 100 * len(target_hits) / max(baseline, 1),
+                "hits": estimate["N_T"],
+                "false_hits": estimate["N_E"],
+                "FDP": estimate["combined"],
+                "yield_pct": 100 * estimate["N_T"] / max(baseline, 1),
             }
-            if "pairs" in receipt:
-                row["paired_FDP"] = _paired_fdp_from_pairs(
-                    receipt, targets, entraps, target_hits, entrap_hits, best_pep
-                )
+            if pairs is not None:
+                row["paired_FDP"] = estimate["paired"]
             rows.append(row)
         logger.info(
             "{}: contaminant-screened target={} entrapment={}",

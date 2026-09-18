@@ -18,6 +18,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import FancyBboxPatch
 from scipy.stats import gaussian_kde
 
+from alphanovo.utils.figures.calibration import ESTIMATOR_STYLE, calibration_tile
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
 
@@ -40,61 +41,13 @@ RED = "#9E0142"
 
 ORANGE = "#EE6445"
 
-ESTIMATORS = {
-    "lower_bound": (ORANGE, ":", "lower bound"),
-    "combined": (BLUE, "-", "combined"),
-    "paired": (TEAL, "--", "paired"),
-}
-
 CV_AXIS_MAX = 100.0
-
-CALIBRATION_AXIS_MAX = 2.0
 
 SMALL = plot_settings.font_sizes["small"]
 
 LW = plot_settings.linewidths
 
 SERIES_COLORS = {"b": BLUE, "y": ORANGE}
-
-
-def _square_percent_axes(ax: plt.Axes) -> None:
-    ax.set_box_aspect(1)
-    ax.set_xlim(0, CALIBRATION_AXIS_MAX)
-    ax.set_ylim(0, CALIBRATION_AXIS_MAX)
-    ax.set_xticks([0, CALIBRATION_AXIS_MAX / 2, CALIBRATION_AXIS_MAX])
-    ax.set_yticks([0, CALIBRATION_AXIS_MAX / 2, CALIBRATION_AXIS_MAX])
-    ax.xaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.set_xlabel("FDR threshold", fontsize=SMALL)
-    ax.set_ylabel("estimated FDP", fontsize=SMALL)
-    ax.tick_params(labelsize=SMALL)
-
-
-def panel_bcde_calibration(
-    ax: plt.Axes, sweep: pd.DataFrame, arm: str, estimators: list[str], evidence_filter: str = "none"
-) -> None:
-    subset = sweep[(sweep.evidence_filter == evidence_filter) & (sweep.q_cut <= 0.1) & (sweep.arm == arm)]
-    ax.plot(
-        [0, CALIBRATION_AXIS_MAX], [0, CALIBRATION_AXIS_MAX], color=INK, linestyle="--", linewidth=LW["small"], zorder=2
-    )
-    ax.axvline(1.0, color=MUTED, linestyle=":", linewidth=LW["small"], zorder=1)
-    values = []
-    for estimator in estimators:
-        color, ls, _ = ESTIMATORS[estimator]
-        mean = subset.groupby("q_cut")[estimator].mean()
-        at_working = mean.loc[min(mean.index, key=lambda q: abs(q - 0.01))]
-        ax.plot(mean.index * 100, mean.values, color=color, linestyle=ls, linewidth=LW["large"], zorder=3)
-        values.append((at_working, color))
-    for row, (at_working, color) in enumerate(sorted(values)):
-        ax.annotate(
-            f"{at_working:.2f}% at 1%",
-            (0.15, 0.92 - 0.105 * row),
-            xycoords="axes fraction",
-            ha="left",
-            fontsize=SMALL,
-            color=color,
-        )
-    _square_percent_axes(ax)
 
 
 def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
@@ -597,7 +550,7 @@ def main(  # noqa: PLR0915
     ):
         ax = fig.add_subplot(cell)
         estimators = ["lower_bound", "combined", "paired"] if arm == "shuffled" else ["lower_bound", "combined"]
-        panel_bcde_calibration(ax, sweep, arm, estimators, evidence_filter=evidence_filter)
+        calibration_tile(ax, sweep, arm, estimators, evidence_filter, "q_cut")
         title = f"{arm} entrapment" + (", per-peptide filter" if evidence_filter == "accept_list" else "")
         ax.set_title(title, fontsize=SMALL, color=INK)
         axes[letter] = ax
@@ -607,7 +560,7 @@ def main(  # noqa: PLR0915
     fig.legend(
         handles=[
             Line2D([], [], color=color, linestyle=ls, linewidth=1.2, label=label)
-            for color, ls, label in ESTIMATORS.values()
+            for color, ls, label in ESTIMATOR_STYLE.values()
         ],
         ncol=3,
         loc="center",

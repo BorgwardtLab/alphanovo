@@ -29,8 +29,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.entrapment import classify_entrapment_proteins, combined_fdp, lower_bound_fdp, paired_fdp
-from alphanovo.utils.peptides import normalize_peptide_sequence
+from alphanovo.utils.entrapment import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 
 JBMR_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis")
@@ -52,24 +51,7 @@ def _load_panel(run_dir: Path) -> tuple[dict, pd.DataFrame] | None:
         raise ValueError(f"Expected one DIA-NN report in {run_dir}, found {len(reports)}")
     receipt = json.loads(receipt_path.read_text())
     frame = pd.read_parquet(reports[0], columns=COLUMNS)
-    frame = frame[frame["Stripped.Sequence"].str.len() >= MIN_LENGTH]
-    sides = frame["Protein.Ids"].map(classify_entrapment_proteins)
-    frame = frame.assign(
-        is_entrap=[side[0] for side in sides],
-        is_novel=[side[1] for side in sides],
-        is_reference=[side[2] for side in sides],
-        peptide=frame["Stripped.Sequence"].map(normalize_peptide_sequence),
-    )
-    return receipt, frame[(frame.is_entrap | frame.is_novel) & ~frame.is_reference]
-
-
-def _best_pep(frame: pd.DataFrame, side: str) -> dict[str, float]:
-    subset = frame[frame[side]]
-    return subset.groupby("peptide")["PEP"].min().to_dict()
-
-
-def _panel_side(receipt: dict, key: str) -> set[str]:
-    return {p for p in map(normalize_peptide_sequence, receipt[key]) if len(p) >= MIN_LENGTH}
+    return receipt, flag_entrapment_hits(frame, frame["Protein.Ids"], frame["Stripped.Sequence"], MIN_LENGTH)
 
 
 def sweep_panel(run_dir: Path, panel_prefix: str) -> list[dict]:
@@ -79,70 +61,28 @@ def sweep_panel(run_dir: Path, panel_prefix: str) -> list[dict]:
         logger.warning("No searched panel in {}", run_dir)
         return []
     receipt, frame = loaded
-
-    target_panel = _panel_side(receipt, "T_A")
-    is_shuffled = receipt["entrap"] == "shuffled"
-    pairs = (
-        [
-            (normalize_peptide_sequence(t), normalize_peptide_sequence(e))
-            for t, e in receipt["pairs"]
-            if len(normalize_peptide_sequence(t)) >= MIN_LENGTH
-        ]
-        if is_shuffled
-        else []
-    )
-
-    def estimate(  # noqa: PLR0913
-        accepted: pd.DataFrame,
-        q_cut: float,
-        pep_cut: float | None,
-        evidence_filter: str,
-        arm: str,
-        entrap_panel: set[str],
-    ) -> dict:
-        ratio = len(entrap_panel) / len(target_panel)
-        target_pep = {p: v for p, v in _best_pep(accepted, "is_novel").items() if p in target_panel}
-        entrap_pep = {p: v for p, v in _best_pep(accepted, "is_entrap").items() if p in entrap_panel}
-        n_target = len(target_pep)
-        n_entrap = len(entrap_pep)
-        without_target = over_target = None
-        paired = None
-        if is_shuffled:
-            without_target = over_target = 0
-            for target_peptide, entrap_peptide in pairs:
-                if entrap_peptide not in entrap_pep:
-                    continue
-                if target_peptide not in target_pep:
-                    without_target += 1
-                elif entrap_pep[entrap_peptide] < target_pep[target_peptide]:
-                    over_target += 1
-            paired = paired_fdp(n_target, n_entrap, without_target, over_target)
-        return {
-            "panel_prefix": panel_prefix,
-            "target": receipt["target"],
-            "donor": receipt["entrap"],
-            "arm": arm,
-            "evidence_filter": evidence_filter,
-            "q_cut": q_cut,
-            "pep_cut": pep_cut,
-            "r": ratio,
-            "N_T": n_target,
-            "N_E": n_entrap,
-            "lower_bound": lower_bound_fdp(n_target, n_entrap),
-            "combined": combined_fdp(n_target, n_entrap, ratio),
-            "paired": paired,
-            "N_E_without_T": without_target,
-            "N_E_over_T": over_target,
-        }
-
-    arm = "shuffled" if is_shuffled else "foreign"
-    entrap_panel = _panel_side(receipt, "E_A")
+    target_panel, entrap_panel = panel_sides(receipt, MIN_LENGTH)
+    pairs = panel_pairs(receipt, MIN_LENGTH)
+    arm = "shuffled" if receipt["entrap"] == "shuffled" else "foreign"
     rows = []
     for q_cut in sorted(set(Q_GRID)):
         accepted = frame[frame["Q.Value"] <= q_cut]
-        filtered = accepted[accepted["PEP"] <= ACCEPT_PEP]
-        rows.append(estimate(accepted, q_cut, None, "none", arm, entrap_panel))
-        rows.append(estimate(filtered, q_cut, ACCEPT_PEP, "accept_list", arm, entrap_panel))
+        for evidence_filter, pep_cut, subset in (
+            ("none", None, accepted),
+            ("accept_list", ACCEPT_PEP, accepted[accepted["PEP"] <= ACCEPT_PEP]),
+        ):
+            rows.append(
+                {
+                    "panel_prefix": panel_prefix,
+                    "target": receipt["target"],
+                    "donor": receipt["entrap"],
+                    "arm": arm,
+                    "evidence_filter": evidence_filter,
+                    "q_cut": q_cut,
+                    "pep_cut": pep_cut,
+                    **estimate_panel(subset, target_panel, entrap_panel, pairs, "PEP", higher_is_better=False),
+                }
+            )
     logger.info("Swept {} ({} rows, {} arm)", run_dir.name, len(rows), arm)
     return rows
 
