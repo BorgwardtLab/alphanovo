@@ -26,13 +26,13 @@ Two modes are supported:
 
 ``hla``
     Reference proteins are filtered by HLA/MHC binding prediction and spectra are predicted with
-    the HLA peptdeep models. AlphaNovo peptides skip the binding filter and are included on length.
+    the HLA peptdeep models. AlphaNovo peptides skip the binding filter and are included intact on
+    length, with optional AN-only leading-methionine excision.
 
 ``tryptic``
-    The whole extended FASTA (reference proteins and the appended AlphaNovo peptide entries) is
-    tryptically digested together and spectra are predicted with the generic peptdeep models. Each
-    AlphaNovo entry is a single-peptide "protein", so its intact sequence survives when it has no
-    more than ``missed_cleavages`` internal cleavage sites, matching the established DIA-NN behaviour.
+    Only reference proteins are tryptically digested. AlphaNovo additions are included intact,
+    regardless of internal cleavage sites, with optional AN-only leading-methionine excision.
+    Spectra are predicted with the generic peptdeep models.
 
 Standalone script — submitted as a SLURM GPU job by dia_search.py.
 """
@@ -48,6 +48,7 @@ from peptdeep.hla.hla_utils import load_prot_df
 from peptdeep.pretrained_models import ModelManager
 from peptdeep.protein.fasta import PredictSpecLibFasta
 from peptdeep.spec_lib.translate import translate_to_tsv
+from peptide_inputs import alphanovo_peptide_sequences, prepare_tryptic_library
 
 app = typer.Typer(add_completion=False)
 
@@ -129,8 +130,10 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
     charge_min: int,
     charge_max: int,
     device: str,
+    *,
+    an_met_excision: bool = False,
 ) -> None:
-    """Generate an HLA spectral library with a binding filter on reference proteins."""
+    """Filter reference proteins by HLA binding and add intact AN peptides with optional M loss."""
     logger.info("Step 1: Processing reference proteins with binding filter...")
     temp_ref_fasta = output_dir / "temp_reference_only.fasta"
     with open(temp_ref_fasta, "w") as f:
@@ -155,20 +158,21 @@ def _build_hla_speclib(  # noqa: PLR0913, PLR0915
 
     temp_ref_fasta.unlink()
 
-    logger.info("Step 3: Processing AlphaNovo peptides (no binding filter)...")
+    logger.info("Step 3: Processing intact AlphaNovo peptides (no digestion or binding filter)...")
     alphanovo_peptides = []
     for entry in alphanovo_entries:
-        seq = entry["sequence"]
-        if min_len <= len(seq) <= max_len:
-            alphanovo_peptides.append(
-                {
-                    "sequence": seq,
-                    "nAA": len(seq),
-                    "start_pos": 0,
-                    "stop_pos": len(seq),
-                    "HLA_prob_pred": 1.0,
-                }
+        alphanovo_peptides.extend(
+            {
+                "sequence": seq,
+                "nAA": len(seq),
+                "start_pos": 0,
+                "stop_pos": len(seq),
+                "HLA_prob_pred": 1.0,
+            }
+            for seq in alphanovo_peptide_sequences(
+                entry["sequence"], min_len=min_len, max_len=max_len, an_met_excision=an_met_excision
             )
+        )
 
     alphanovo_df = pd.DataFrame(alphanovo_peptides)
     logger.info(f"  AlphaNovo peptides in length range ({min_len}-{max_len}aa): {len(alphanovo_df):,}")
@@ -243,14 +247,14 @@ def _build_tryptic_speclib(  # noqa: PLR0913
     var_mods: list[str],
     max_var_mods: int,
     device: str,
+    *,
+    an_met_excision: bool = False,
 ) -> None:
-    """Generate a tryptic spectral library by digesting the whole extended FASTA.
+    """Digest reference proteins natively and add intact AlphaNovo peptides.
 
-    Reference proteins and the appended AlphaNovo peptide entries are digested together in a single
-    peptdeep pass, matching the established DIA-NN behaviour (``--cut K*,R*``): each AlphaNovo entry
-    is a single-peptide "protein", so its intact sequence is kept whenever it has no more than
-    ``missed_cleavages`` internal cleavage sites, and is otherwise represented by its tryptic
-    fragments.
+    Internal cleavage sites never fragment or exclude AlphaNovo additions. Optional leading-M
+    excision adds one alternative per AN entry; reference digestion and modification rules are
+    unchanged.
     """
     logger.info("Step 1: Loading generic spectral prediction models...")
     model_mgr = ModelManager(device=device)
@@ -272,9 +276,13 @@ def _build_tryptic_speclib(  # noqa: PLR0913
         max_var_mod_num=max_var_mods,
     )
 
-    logger.info("Step 2: Digesting extended FASTA ({}, <= {} missed cleavages)...", protease, missed_cleavages)
-    speclib.import_and_process_fasta(fasta_files=[str(fasta)])
-    logger.info("  Tryptic precursors: {:,}", len(speclib.precursor_df))
+    logger.info(
+        "Step 2: Digesting reference proteins ({}, <= {} missed cleavages) and adding intact AlphaNovo peptides...",
+        protease,
+        missed_cleavages,
+    )
+    prepare_tryptic_library(speclib, fasta, min_len=min_len, max_len=max_len, an_met_excision=an_met_excision)
+    logger.info("  Reference + AlphaNovo precursors: {:,}", len(speclib.precursor_df))
 
     logger.info("Step 3: Predicting RT/CCS/MS2 for {:,} precursors...", len(speclib.precursor_df))
     speclib.predict_all()
@@ -299,7 +307,7 @@ def main(  # noqa: PLR0913
         None, help="[hla] Custom binding model weights (e.g. mouse MHC). Default: human HLA pretrained"
     ),
     protease: str = typer.Option("trypsin", help="[tryptic] Protease used to digest reference proteins"),
-    missed_cleavages: int = typer.Option(1, help="[tryptic] Maximum missed cleavages"),
+    missed_cleavages: int = typer.Option(1, help="[tryptic] Maximum missed cleavages for reference proteins"),
     var_mods: str = typer.Option(
         "Oxidation@M,Acetyl@Protein_N-term", help="[tryptic] Comma-separated peptdeep variable modifications"
     ),
@@ -308,9 +316,14 @@ def main(  # noqa: PLR0913
     max_len: int = typer.Option(14, help="Maximum peptide length"),
     charge_min: int = typer.Option(1, help="Minimum charge state"),
     charge_max: int = typer.Option(3, help="Maximum charge state"),
+    *,
+    an_met_excision: bool = typer.Option(
+        default=False,
+        help="Add one leading-methionine-loss alternative for AlphaNovo peptides only; never re-digest AN additions",
+    ),
     device: str = typer.Option("cuda", help="Device for model inference"),
 ) -> None:
-    """Generate a DIA spectral library from an extended FASTA."""
+    """Generate a DIA library with reference-only digestion and intact AlphaNovo additions."""
     if mode not in ("hla", "tryptic"):
         raise typer.BadParameter(f"mode must be 'hla' or 'tryptic', got {mode!r}")
 
@@ -323,6 +336,7 @@ def main(  # noqa: PLR0913
     logger.info(f"  Output: {output_dir / output_name}")
     logger.info(f"  Peptide length: {min_len}-{max_len}")
     logger.info(f"  Charge range: {charge_min}-{charge_max}")
+    logger.info(f"  AlphaNovo-only methionine excision: {an_met_excision}")
     logger.info(f"  Device: {device}")
 
     if mode == "hla":
@@ -344,6 +358,7 @@ def main(  # noqa: PLR0913
             charge_min,
             charge_max,
             device,
+            an_met_excision=an_met_excision,
         )
     else:
         parsed_var_mods = [mod.strip() for mod in var_mods.split(",") if mod.strip()]
@@ -363,6 +378,7 @@ def main(  # noqa: PLR0913
             parsed_var_mods,
             max_var_mods,
             device,
+            an_met_excision=an_met_excision,
         )
 
 

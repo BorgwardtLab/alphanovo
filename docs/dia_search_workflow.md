@@ -127,9 +127,15 @@ hyperthreaded allocation. Note that `--hint=multithread` does not lift this bind
 The `speclib.mode` setting selects library generation and DIA-NN digestion behavior:
 
 - `hla` selects reference peptides with an MHC binding classifier, predicts spectra with the HLA peptdeep models, and uses a non-specific 20-residue DIA-NN cut with the Cysteinyl modification.
-- `tryptic` digests the extended FASTA with trypsin, predicts spectra with the generic peptdeep models, and enables fixed carbamidomethyl, N-terminal methionine excision, and the configured variable modifications.
+- `tryptic` digests canonical/reference proteins with trypsin and predicts spectra with the generic peptdeep models. Reference missed-cleavage, N-terminal methionine-excision, modification and charge/m/z rules remain unchanged.
 
-Each AlphaNovo FASTA entry is a single-peptide protein. In tryptic mode its intact sequence is retained when it has at most `speclib.missed_cleavages` internal cleavage sites; otherwise its tryptic fragments are represented.
+AlphaNovo FASTA additions are peptide inputs in both modes: they are never re-digested, and internal K/R sites do not fragment or exclude an otherwise eligible AN peptide. The existing FASTA prediction filtering and representative selection are unchanged.
+
+`speclib.an_met_excision=false` is the default. Set it to `true`, or pass `--an-met-excision` to the standalone generator, to add an alternative lacking exactly one leading M while retaining the intact candidate. `--no-an-met-excision` disables this AN-only alternative. Each candidate must independently satisfy the length and precursor m/z limits; the toggle never changes canonical/reference M excision or other digestion settings.
+
+Tryptic AN additions retain their existing terminal-modification eligibility. Reference and AN evidence stay separate through modification expansion; only identical processed peptidoform/charge candidates merge, preserving all source associations without giving a reference protein an AN-only terminal modification.
+
+Apply this change through a new spectral library and DIA search generation. Existing reports and published results are not rewritten.
 
 For HLA mode, CAM-to-CG/GC variants are part of mass-equivalence matching. `filter.mass_equiv=false` disables all mass-equivalent matching.
 
@@ -145,9 +151,9 @@ The workflow isolates .NET CLI state in a mode-`0700`, per-user directory below 
 
 ## Spectral-library environment
 
-[`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py) is a self-contained PEP 723 script. It pins Python 3.11 and declares `peptdeep[hla]`, CUDA PyTorch, pandas, Typer, and Loguru independently of the repository's Python 3.13 environment.
+[`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py) is an isolated PEP 723 entry point with a sibling `peptide_inputs.py` helper. It pins Python 3.11 and declares `peptdeep[hla]`, CUDA PyTorch, pandas, Typer, and Loguru independently of the repository's Python 3.13 environment; it does not require installing the `alphanovo` package.
 
-The `speclib` stage launches it with `uv run --script`. The first run provisions the environment; later runs reuse uv's cache. Both HLA and tryptic modes require a GPU for peptdeep prediction.
+The `speclib` stage launches it with `uv run --script`. The first run provisions the environment; later runs reuse uv's cache. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 

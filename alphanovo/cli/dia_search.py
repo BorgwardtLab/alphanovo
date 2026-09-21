@@ -578,7 +578,7 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
 
 
 def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
-    """Run the PEP 723 spectral-library generator."""
+    """Generate a library with reference-only digestion and intact AlphaNovo additions."""
     script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
     command = [
         "uv",
@@ -609,6 +609,7 @@ def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
         str(config.speclib.charge_min),
         "--charge-max",
         str(config.speclib.charge_max),
+        "--an-met-excision" if config.speclib.an_met_excision else "--no-an-met-excision",
     ]
     if config.speclib.binding_model is not None:
         command.extend(("--binding-model", str(config.speclib.binding_model)))
