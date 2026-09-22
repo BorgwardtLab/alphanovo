@@ -5,7 +5,7 @@ from pathlib import Path
 import pandas as pd
 from alphabase.protein.fasta import SpecLibFasta
 
-from scripts.dia_search.peptide_inputs import alphanovo_peptide_sequences, prepare_tryptic_library
+from scripts.dia_search.peptide_inputs import prepare_tryptic_library
 
 PRECURSOR_KEYS = ["sequence", "mods", "mod_sites", "charge"]
 
@@ -57,16 +57,15 @@ def test_canonical_precursors_equal_native_with_and_without_an(tmp_path: Path) -
     assert set(expected["charge"]) == {2, 3}
 
     for fasta in (reference_fasta, mixed_fasta):
-        for excision in (False, True):
-            actual = _library(**settings)
-            prepare_tryptic_library(actual, fasta, min_len=5, max_len=30, an_met_excision=excision)
-            reference_rows = actual.precursor_df["protein_idxes"].map(
-                lambda value: bool({"0", "1"}.intersection(value.split(";")))
-            )
-            pd.testing.assert_frame_equal(_precursors(actual.precursor_df.loc[reference_rows]), expected)
+        actual = _library(**settings)
+        prepare_tryptic_library(actual, fasta, min_len=5, max_len=30)
+        reference_rows = actual.precursor_df["protein_idxes"].map(
+            lambda value: bool({"0", "1"}.intersection(value.split(";")))
+        )
+        pd.testing.assert_frame_equal(_precursors(actual.precursor_df.loc[reference_rows]), expected)
 
 
-def test_an_internal_cleavage_sites_stay_intact_and_m_loss_is_single(tmp_path: Path) -> None:
+def test_an_internal_cleavage_sites_and_leading_methionines_stay_intact(tmp_path: Path) -> None:
     sequence = "MMACDKPEPTIRKAAAAK"
     fasta = _fasta(tmp_path, "an.fasta", [("a|alphanovo_1|alphanovo_1", sequence)])
     intact = _library()
@@ -74,21 +73,8 @@ def test_an_internal_cleavage_sites_stay_intact_and_m_loss_is_single(tmp_path: P
     assert set(intact.precursor_df["sequence"]) == {sequence}
     assert set(intact.precursor_df["charge"]) == {2, 3}
 
-    excised = _library()
-    prepare_tryptic_library(excised, fasta, min_len=5, max_len=30, an_met_excision=True)
-    assert set(excised.precursor_df["sequence"]) == {sequence, sequence[1:]}
-    assert set(excised.precursor_df["protein_idxes"]) == {"0"}
-    for candidate in (sequence, sequence[1:]):
-        mods = excised.precursor_df.loc[excised.precursor_df["sequence"] == candidate, "mods"]
-        assert mods.str.contains("Acetyl@Protein_N-term", regex=False).any()
-
-
-def test_candidate_length_bounds_are_independent_for_single_m_loss() -> None:
-    assert list(alphanovo_peptide_sequences("MPEPTID", min_len=7, max_len=8, an_met_excision=True)) == ["MPEPTID"]
-    assert list(alphanovo_peptide_sequences("MMPEPTIDE", min_len=7, max_len=8, an_met_excision=True)) == ["MPEPTIDE"]
-    assert list(alphanovo_peptide_sequences("MPEPTIDE", min_len=7, max_len=8)) == ["MPEPTIDE"]
-    assert list(alphanovo_peptide_sequences("PEPTID", min_len=7, max_len=8, an_met_excision=True)) == []
-    assert list(alphanovo_peptide_sequences("MMPEPTIDEKQ", min_len=7, max_len=8, an_met_excision=True)) == []
+    assert set(intact.precursor_df["protein_idxes"]) == {"0"}
+    assert intact.precursor_df["mods"].str.contains("Acetyl@Protein_N-term", regex=False).any()
 
 
 def test_shared_sources_merge_after_modification_expansion(tmp_path: Path) -> None:
@@ -143,10 +129,6 @@ def test_an_only_length_and_mz_exclusions_do_not_restore_candidates(tmp_path: Pa
     prepare_tryptic_library(outside_length, fasta, min_len=8, max_len=8)
     assert outside_length.precursor_df.empty
 
-    rescued = _library()
-    prepare_tryptic_library(rescued, fasta, min_len=8, max_len=8, an_met_excision=True)
-    assert set(rescued.precursor_df["sequence"]) == {"PEPTIDEK"}
-
     outside_mz = _library(precursor_mz_min=10000.0, precursor_mz_max=11000.0)
-    prepare_tryptic_library(outside_mz, fasta, min_len=7, max_len=8, an_met_excision=True)
+    prepare_tryptic_library(outside_mz, fasta, min_len=7, max_len=9)
     assert outside_mz.precursor_df.empty

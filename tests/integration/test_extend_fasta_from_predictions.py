@@ -541,6 +541,82 @@ def test_extend_fasta_copies_gzipped_input_fasta(tmp_path):
     assert next(iter(novel_entries.values())) == "NEWPEP"
 
 
+@pytest.fixture
+def multiple_reference_inputs(tmp_path: Path):
+    reference = tmp_path / "reference.fasta"
+    reference.write_text(">sp|REF|REFERENCE description\nAAAAAKGGGGGR")
+    crap = tmp_path / "crap.fasta.gz"
+    with gzip.open(crap, "wt", encoding="utf-8") as handle:
+        handle.write(">sp|CRAP|CONTAMINANT description\nCCCCCKDDDDDR")
+    ccp = tmp_path / "ccp.fasta"
+    ccp.write_text(">sp|CCP|CONTAMINANT description\nEEEEEKFFFFFR\n")
+    predictions = tmp_path / "predictions.csv"
+    peptides = ["AAAAAK", "CCCCCK", "EEEEEK", "PEPTIDEK", "MPEPTIDEK"]
+    pd.DataFrame({"peptide_prediction_detokenized_unmodified": peptides, "score": [0.95] * len(peptides)}).to_csv(
+        predictions, index=False
+    )
+    return predictions, [reference, crap, ccp], tmp_path / "extended.fasta"
+
+
+def test_multiple_references_filter_and_preserve_all_sources(multiple_reference_inputs) -> None:
+    predictions, references, output = multiple_reference_inputs
+    result = runner.invoke(
+        app,
+        [
+            "--predictions",
+            str(predictions),
+            *(arg for path in references for arg in ("--fasta", str(path))),
+            "--output-fasta",
+            str(output),
+            "--score-min",
+            "0.9",
+            "--no-use-anchor-bags",
+            "--no-mass-equiv",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    entries = read_fasta_entries(output)
+    assert list(entries.items())[:3] == [
+        ("sp|REF|REFERENCE description", "AAAAAKGGGGGR"),
+        ("sp|CRAP|CONTAMINANT description", "CCCCCKDDDDDR"),
+        ("sp|CCP|CONTAMINANT description", "EEEEEKFFFFFR"),
+    ]
+    assert [sequence for header, sequence in entries.items() if header.startswith("a|alphanovo_")] == [
+        "PEPTIDEK",
+        "MPEPTIDEK",
+    ]
+
+
+@pytest.mark.parametrize("bad_reference", ["missing", "invalid", "conflicting_id"])
+def test_bad_additional_reference_does_not_overwrite_output(
+    multiple_reference_inputs, tmp_path: Path, bad_reference: str
+) -> None:
+    predictions, references, output = multiple_reference_inputs
+    extra = tmp_path / "extra.fasta"
+    if bad_reference == "invalid":
+        extra.write_text("not a FASTA\n")
+    elif bad_reference == "conflicting_id":
+        extra.write_text(">sp|REF|REFERENCE conflicting sequence\nMPEPTIDEK\n")
+    output.write_text(">existing\nPEPTIDEK\n")
+    result = runner.invoke(
+        app,
+        [
+            "--predictions",
+            str(predictions),
+            "--fasta",
+            str(references[0]),
+            "--fasta",
+            str(extra),
+            "--output-fasta",
+            str(output),
+            "--score-min",
+            "0.9",
+        ],
+    )
+    assert result.exit_code == 1
+    assert output.read_text() == ">existing\nPEPTIDEK\n"
+
+
 class TestPerformAnchorBagSearch:
     """Tests for _perform_anchor_bag_search with unsearchable tracking."""
 

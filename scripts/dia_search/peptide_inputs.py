@@ -1,6 +1,5 @@
 """Prepare native spectral-library inputs without digesting AlphaNovo peptides."""
 
-from collections.abc import Iterator
 from pathlib import Path
 
 import pandas as pd
@@ -8,34 +7,18 @@ from alphabase.constants._const import CONST_FILE_FOLDER
 from alphabase.protein.fasta import SpecLibFasta, load_all_proteins
 
 
-def alphanovo_peptide_sequences(
-    sequence: str, *, min_len: int, max_len: int, an_met_excision: bool = False
-) -> Iterator[str]:
-    """Yield length-eligible intact AlphaNovo peptides and optional single-M loss.
-
-    Parameters
-    ----------
-    sequence : str
-        The undigested AlphaNovo FASTA sequence.
-    min_len, max_len : int
-        Inclusive peptide-length bounds, applied independently to each candidate.
-    an_met_excision : bool, optional
-        Also consider removal of exactly one leading methionine. The intact
-        candidate is retained whenever it is eligible.
-
-    Yields
-    ------
-    str
-        Intact sequence first, followed by the eligible single-M-loss sequence.
-    """
-    if min_len <= len(sequence) <= max_len:
-        yield sequence
-    if an_met_excision and sequence.startswith("M") and min_len <= len(sequence) - 1 <= max_len:
-        yield sequence[1:]
-
-
 def _merge_duplicate_precursors(precursors: pd.DataFrame) -> None:
-    """Union source evidence only after source-specific modification expansion."""
+    """Merge identical peptidoform/charge rows in place, retaining all sources.
+
+    Reference digestion and intact AlphaNovo inputs can produce the same
+    precursor. Combine their semicolon-separated protein indices only when the
+    sequence, modifications, sites, charge, decoy status, and labeling channel
+    agree. Terminal eligibility is the union of the contributing rows.
+
+    This runs after modification expansion: an AN-only acetylated precursor
+    must not acquire a reference source that produced only the unmodified form.
+    Distinct sequences, including substring predictions, are never merged.
+    """
     keys = ["sequence", "mods", "mod_sites", "charge"]
     keys.extend(column for column in ("decoy", "labeling_channel") if column in precursors)
     duplicate_mask = precursors.duplicated(keys, keep=False)
@@ -59,7 +42,6 @@ def prepare_tryptic_library(
     *,
     min_len: int,
     max_len: int,
-    an_met_excision: bool = False,
 ) -> None:
     """Populate a library with native reference digestion and intact AN peptides.
 
@@ -74,9 +56,6 @@ def prepare_tryptic_library(
     min_len, max_len : int
         Inclusive AlphaNovo candidate-length bounds. Reference digestion uses the
         existing library settings without alteration.
-    an_met_excision : bool, optional
-        Include one-leading-M-loss AlphaNovo alternatives alongside intact peptides.
-        Does not affect native reference N-terminal methionine handling.
 
     Notes
     -----
@@ -86,6 +65,10 @@ def prepare_tryptic_library(
     alone cannot confer AlphaNovo terminal modifications on reference sources.
     Only coincident processed precursors are merged, with exact source-index union.
     AlphaNovo ``miss_cleavage`` is blank because these entries are not digested.
+
+    Reference and contaminant proteins must be present in the extended FASTA.
+    ``include_contaminants`` adds AlphaBase's bundled database only; it does not
+    load the curated contaminant FASTAs used by the JBMR screening workflow.
     """
     fasta_files = [str(fasta)]
     if speclib.include_contaminants:
@@ -115,9 +98,8 @@ def prepare_tryptic_library(
         speclib.protein_df = pd.concat([speclib.protein_df, an_proteins], ignore_index=True)
         sources_by_sequence = {}
         for protein_idx, protein in enumerate(alphanovo, start=offset):
-            for sequence in alphanovo_peptide_sequences(
-                protein["sequence"], min_len=min_len, max_len=max_len, an_met_excision=an_met_excision
-            ):
+            sequence = protein["sequence"]
+            if min_len <= len(sequence) <= max_len:
                 sources_by_sequence.setdefault(sequence, []).append(str(protein_idx))
         an_peptides = pd.DataFrame(
             {

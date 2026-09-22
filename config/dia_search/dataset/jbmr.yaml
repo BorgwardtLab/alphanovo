@@ -26,7 +26,8 @@ jbmr:
 
 paths:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
-  reference_fasta: /fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr/${jbmr.species}_${jbmr.accessions.${jbmr.species}}.fasta
+  reference_fastas:
+    - /fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr/${jbmr.species}_${jbmr.accessions.${jbmr.species}}.fasta
   hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${jbmr.species}/hdf
   predictions:
     - ${paths.output_dir}/predictions/*_predictions.csv

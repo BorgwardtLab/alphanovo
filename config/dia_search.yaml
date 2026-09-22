@@ -75,9 +75,6 @@ workflow:
 inference:
   hydra_overrides: []
 
-speclib:
-  an_met_excision: false
-
 diann:
   qvalue: 0.01
   mass_acc: 0

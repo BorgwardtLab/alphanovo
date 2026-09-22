@@ -179,7 +179,7 @@ def _format_samples(samples: set[str] | None) -> str:
 
 
 def _append_to_fasta(
-    input_fasta_path: Path,
+    input_fasta_paths: list[Path],
     output_fasta_path: Path,
     peptides: list[str],
     peptide_to_samples: dict[str, set[str]] | None = None,
@@ -189,9 +189,8 @@ def _append_to_fasta(
 
     Parameters
     ----------
-    input_fasta_path : pathlib.Path
-        Path to the source FASTA that will be copied as the prefix of the
-        output file.
+    input_fasta_paths : list[pathlib.Path]
+        Source FASTAs copied in order before the new peptides.
     output_fasta_path : pathlib.Path
         Destination FASTA file to (re)write.
     peptides : list[str]
@@ -202,16 +201,16 @@ def _append_to_fasta(
     prefix : str
         Prefix for the FASTA header identifiers (default: "alphanovo").
     """
-    if str(input_fasta_path).lower().endswith(".gz"):
-        with gzip.open(input_fasta_path, "rt", encoding="utf-8") as handle:
-            input_text = handle.read()
-    else:
-        input_text = input_fasta_path.read_text(encoding="utf-8")
-    if peptides and not input_text.endswith("\n"):
-        input_text += "\n"
-
     with output_fasta_path.open("w", encoding="utf-8") as handle:
-        handle.write(input_text)
+        for input_fasta_path in input_fasta_paths:
+            if str(input_fasta_path).lower().endswith(".gz"):
+                with gzip.open(input_fasta_path, "rt", encoding="utf-8") as source:
+                    input_text = source.read()
+            else:
+                input_text = input_fasta_path.read_text(encoding="utf-8")
+            handle.write(input_text)
+            if not input_text.endswith("\n"):
+                handle.write("\n")
         for idx, peptide in enumerate(peptides, start=1):
             samples = peptide_to_samples.get(peptide) if peptide_to_samples else None
             samples_str = _format_samples(samples)
@@ -531,19 +530,20 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
 
 def extend_fasta(
     prediction_patterns: Iterable[str],
-    input_fasta_path: Path,
+    input_fasta_paths: list[Path],
     output_fasta_path: Path,
     options: FilterOptions,
     prefix: str = "alphanovo",
 ) -> FilterResult:
-    """Extend a reference FASTA with filtered novel peptide predictions.
+    """Combine reference FASTAs and append filtered novel peptide predictions.
 
     Parameters
     ----------
     prediction_patterns : Iterable[str]
         Prediction CSV paths or glob patterns.
-    input_fasta_path : pathlib.Path
-        Existing reference FASTA.
+    input_fasta_paths : list[pathlib.Path]
+        Reference FASTAs, including any contaminant databases, in output order.
+        Plain and gzip-compressed inputs can be mixed.
     output_fasta_path : pathlib.Path
         Destination for the augmented FASTA.
     options : FilterOptions
@@ -559,23 +559,36 @@ def extend_fasta(
     Raises
     ------
     FileNotFoundError
-        If the reference FASTA does not exist.
+        If any reference FASTA does not exist.
     ValueError
-        If no prediction files resolve or the FASTA is invalid.
+        If no prediction files resolve, no references are given, a FASTA is
+        invalid, references disagree on a protein ID's sequence, or the output
+        would overwrite an input.
     """
     prediction_paths = resolve_prediction_paths(prediction_patterns)
     if not prediction_paths:
         raise ValueError("No prediction files matched the supplied paths or glob patterns.")
-    if not input_fasta_path.is_file():
-        raise FileNotFoundError(f"Reference FASTA not found: {input_fasta_path}")
+    if not input_fasta_paths:
+        raise ValueError("At least one reference FASTA is required.")
+    reference: dict[str, str] = {}
+    for input_fasta_path in input_fasta_paths:
+        if not input_fasta_path.is_file():
+            raise FileNotFoundError(f"Reference FASTA not found: {input_fasta_path}")
+        if output_fasta_path.resolve() == input_fasta_path.resolve() or (
+            output_fasta_path.exists() and output_fasta_path.samefile(input_fasta_path)
+        ):
+            raise ValueError(f"Output FASTA must not overwrite a reference: {input_fasta_path}")
+        is_valid, validation_message = validate_fasta_format(input_fasta_path)
+        if not is_valid:
+            raise ValueError(f"Reference FASTA validation failed for {input_fasta_path}: {validation_message}")
+        for protein_id, sequence in parse_fasta(input_fasta_path).items():
+            if protein_id in reference and reference[protein_id] != sequence:
+                raise ValueError(f"Conflicting sequences for protein ID {protein_id!r} in {input_fasta_path}")
+            reference[protein_id] = sequence
 
-    is_valid, validation_message = validate_fasta_format(input_fasta_path)
-    if not is_valid:
-        raise ValueError(f"Reference FASTA validation failed: {validation_message}")
-
-    result = filter_novel_peptides(prediction_paths, parse_fasta(input_fasta_path), options)
+    result = filter_novel_peptides(prediction_paths, reference, options)
     _append_to_fasta(
-        input_fasta_path,
+        input_fasta_paths,
         output_fasta_path,
         result.novel_peptides,
         result.peptide_to_samples,
@@ -594,7 +607,10 @@ def main(  # noqa: PLR0913
         help="Paths or glob patterns to predictions.csv files. Repeat the flag for "
         "multiple files, or pass a single quoted glob pattern.",
     ),
-    fasta: Path = typer.Option(..., help="Reference FASTA file to extend."),
+    fasta: list[Path] = typer.Option(
+        ...,
+        help="Reference FASTA files to combine and extend. Repeat for multiple references or contaminant databases.",
+    ),
     output_fasta: Path = typer.Option(..., help="Destination FASTA file with appended peptides."),
     score_min: float = typer.Option(..., help="Minimum prediction score to consider."),
     use_anchor_bags: bool = typer.Option(  # noqa: FBT001
@@ -645,7 +661,9 @@ def main(  # noqa: PLR0913
     )
 
     try:
-        result = extend_fasta(predictions, fasta.resolve(), output_fasta_path, options, prefix=prefix)
+        result = extend_fasta(
+            predictions, [path.resolve() for path in fasta], output_fasta_path, options, prefix=prefix
+        )
     except (FileNotFoundError, ValueError) as error:
         logger.error(str(error))
         raise typer.Exit(code=1) from error

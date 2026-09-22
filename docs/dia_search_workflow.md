@@ -122,6 +122,35 @@ The search launcher sets `setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs 
 hyperthreaded allocation. Note that `--hint=multithread` does not lift this binding and
 `srun --threads-per-core` is rejected when it exceeds the job allocation.
 
+## Reference and contaminant FASTAs
+
+The extension CLI accepts repeated `--fasta` options. Supply the reference proteome and both contaminant databases directly; no manual merge is needed:
+
+```bash
+uv run python -m alphanovo.cli.extend_fasta \
+  --predictions predictions.csv \
+  --fasta reference.fasta \
+  --fasta crap.fasta \
+  --fasta ccp.fasta.gz \
+  --output-fasta extended.fasta \
+  --score-min 0.9
+```
+
+All supplied references participate in exact, anchor-bag, and mass-equivalence matching according to the selected filtering options. Their original records are copied in input order to one plain-text extended FASTA before novel AlphaNovo peptides are appended. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for the same protein ID across files are rejected instead of silently dropping a reference; the output must not overwrite an input.
+
+In the Hydra workflow, `paths.reference_fastas` is a list, replacing the former scalar `paths.reference_fasta`:
+
+```bash
+uv run python scripts/dia_search.py \
+  dia_search/dataset=lab_cohort_tryptic \
+  workflow.from_stage=extend_fasta \
+  'paths.reference_fastas=[reference.fasta,crap.fasta,ccp.fasta.gz]'
+```
+
+Dataset defaults still include only their existing reference FASTA; contaminants are not added implicitly. When supplied here, contaminant proteins reach library generation as reference proteins: tryptic mode digests them, and HLA mode applies the reference binding filter.
+
+This is distinct from JBMR panel screening, which already reads `crap_ccp.fasta` and `haogroup_universal.fasta` separately as filter-only references. It is also distinct from AlphaBase's `include_contaminants` flag: that flag adds AlphaBase's bundled `contaminants.fasta`, not either curated database. Library generation does not enable that flag.
+
 ## Search modes
 
 The `speclib.mode` setting selects library generation and DIA-NN digestion behavior:
@@ -133,7 +162,7 @@ AlphaNovo FASTA additions are peptide inputs in both modes: they are never re-di
 
 FASTA extension retains distinct normalized predictions even when one is contained in another. For example, novel predictions `PEPTIDEK` and `MPEPTIDEK` are both retained. Exact duplicate sequences (including I/L-equivalent predictions) still merge, with sample IDs combined only for that same peptide. Score, coverage, and reference-matching rules remain unchanged, but each peptide is filtered independently: a reference match or unsearchable anchor-bag pattern for the shorter prediction does not remove the longer one.
 
-`speclib.an_met_excision=false` is the default. Set it to `true`, or pass `--an-met-excision` to the standalone generator, to add an alternative lacking exactly one leading M while retaining the intact candidate. `--no-an-met-excision` disables this AN-only alternative. Each candidate must independently satisfy the length and precursor m/z limits; the toggle never changes canonical/reference M excision or other digestion settings.
+Leading methionines are retained in AlphaNovo peptides; there is no AN methionine-excision option. Existing peptide-length and precursor m/z limits still apply, without shortening an out-of-range prediction to make it eligible. Reference-protein methionine handling is unchanged.
 
 Tryptic AN additions retain their existing terminal-modification eligibility. Reference and AN evidence stay separate through modification expansion; only identical processed peptidoform/charge candidates merge, preserving all source associations without giving a reference protein an AN-only terminal modification.
 
@@ -155,7 +184,7 @@ The workflow isolates .NET CLI state in a mode-`0700`, per-user directory below 
 
 [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py) is an isolated PEP 723 entry point with a sibling `peptide_inputs.py` helper. It pins Python 3.11 and declares `peptdeep[hla]`, CUDA PyTorch, pandas, Typer, and Loguru independently of the repository's Python 3.13 environment; it does not require installing the `alphanovo` package.
 
-The `speclib` stage launches it with `uv run --script`. The first run provisions the environment; later runs reuse uv's cache. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
+The `speclib` stage launches it with `uv run --python 3.11 --script`, explicitly selecting the script's interpreter rather than the repository's `.python-version`. The first run provisions the environment; later runs reuse uv's cache. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
