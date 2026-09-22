@@ -34,9 +34,8 @@ from alphanovo.utils.data import (
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import (
-    build_swap_table,
-    generate_modified_mass_equivalent_variants,
-    generate_variants,
+    MassEquivalentSearchOptions,
+    find_mass_equivalent_matches,
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
@@ -115,6 +114,11 @@ class FilterOptions:
         Search partial sequence anchor bags against the reference FASTA.
     use_mass_equiv : bool
         Exclude peptides with a mass-equivalent reference sequence.
+    mass_equiv_max_substitutions : int
+        Substitutions that may be composed when generating mass-equivalent
+        variants. Two reaches reference peptides differing by two independent
+        confusions, such as doubly deamidated peptidoforms; every further level
+        multiplies the variant count by roughly an order of magnitude.
     require_full_coverage : bool
         Require predictions without unresolved anchor bags.
     remove_precursor_penalty : bool
@@ -124,6 +128,7 @@ class FilterOptions:
     score_min: float
     use_anchor_bags: bool = True
     use_mass_equiv: bool = True
+    mass_equiv_max_substitutions: int = 2
     require_full_coverage: bool = False
     remove_precursor_penalty: bool = False
 
@@ -390,63 +395,6 @@ def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, st
     return {pep: bag for pep, bag in zip(peptides, bags, strict=True) if bag and bag != "nan"}
 
 
-def _find_mass_equivalent_matches(
-    peptides: set[str],
-    fasta: dict[str, str],
-    peptide_to_modified: dict[str, set[str]] | None = None,
-) -> set[str]:
-    """Find peptides whose mass-equivalent variants exist in the FASTA.
-
-    Generates two kinds of variants:
-
-    1. Swap-table variants such as GV/A and deamidation equivalences.
-    2. Carbamidomethyl-to-CG/GC variants, because carbamidomethyl has the same
-       nominal mass as glycine. These are generated only when modified peptide
-       strings are available.
-
-    Parameters
-    ----------
-    peptides : set[str]
-        Original peptide sequences to check.
-    fasta : dict[str, str]
-        Parsed FASTA as ``{header: sequence}`` mapping.
-    peptide_to_modified : dict[str, set[str]] | None
-        Mapping from unmodified peptides to modified prediction strings.
-
-    Returns
-    -------
-    set[str]
-        Original peptides that are explained by a mass-equivalent FASTA hit.
-    """
-    swap_table = build_swap_table()
-
-    variant_to_peptides: dict[str, set[str]] = {}
-    for peptide in peptides:
-        for variant in generate_variants(normalize_peptide_sequence(peptide), swap_table):
-            variant_to_peptides.setdefault(variant, set()).add(peptide)
-
-    if peptide_to_modified:
-        for peptide in peptides:
-            for modified in peptide_to_modified.get(peptide, ()):
-                for variant in generate_modified_mass_equivalent_variants(modified):
-                    variant_to_peptides.setdefault(normalize_peptide_sequence(variant), set()).add(peptide)
-
-    if not variant_to_peptides:
-        return set()
-
-    all_variants = list(variant_to_peptides)
-    logger.info(f"Searching {len(all_variants):,} mass-equivalent variants against FASTA (Aho-Corasick)")
-    not_found, _, _ = peptide_search(all_variants, fasta, normalizer=normalize_peptide_sequence)
-    found_variants = set(all_variants) - not_found
-
-    removed: set[str] = set()
-    for variant in found_variants:
-        removed.update(variant_to_peptides[variant])
-    if removed:
-        logger.info(f"Mass-equivalent variant match removed: {len(removed):,}")
-    return removed
-
-
 def filter_novel_peptides(
     prediction_paths: list[Path],
     fasta: dict[str, str],
@@ -511,10 +459,13 @@ def filter_novel_peptides(
 
     mass_equiv_candidates = not_found_exact - found_bag - unsearchable
     found_mass_equiv = (
-        _find_mass_equivalent_matches(
+        find_mass_equivalent_matches(
             mass_equiv_candidates,
             fasta,
             peptide_to_modified=data.peptide_to_modified,
+            options=MassEquivalentSearchOptions(
+                max_substitutions=options.mass_equiv_max_substitutions,
+            ),
         )
         if options.use_mass_equiv
         else set()
@@ -664,6 +615,12 @@ def main(  # noqa: PLR0913
         default=True,
         help="Remove peptides whose mass-equivalent variant is a subsequence of the reference FASTA.",
     ),
+    mass_equiv_max_substitutions: int = typer.Option(
+        2,
+        help="Substitutions composed per mass-equivalent variant. Two catches reference peptides differing "
+        "by two confusions, such as doubly deamidated peptidoforms; each further level multiplies the "
+        "variant count by roughly an order of magnitude.",
+    ),
     remove_precursor_penalty: bool = typer.Option(  # noqa: FBT001
         default=False,
         help="Add +1 to negative scores before filtering (removes the precursor-mass mismatch penalty). "
@@ -682,6 +639,7 @@ def main(  # noqa: PLR0913
         score_min=score_min,
         use_anchor_bags=use_anchor_bags,
         use_mass_equiv=mass_equiv,
+        mass_equiv_max_substitutions=mass_equiv_max_substitutions,
         require_full_coverage=require_full_coverage,
         remove_precursor_penalty=remove_precursor_penalty,
     )

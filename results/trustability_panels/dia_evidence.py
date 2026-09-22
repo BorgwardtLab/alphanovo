@@ -1,0 +1,200 @@
+"""Slice raw DIA evidence for manuscript panels f, g and i with alphadia-validate."""
+
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import typer
+from alphabase.peptide.fragment import get_charged_frag_types
+from alphabase.peptide.precursor import hash_precursor_df
+from alphabase.psm_reader import psm_reader_provider
+from alphabase.psm_reader.dia_psm_reader import register_readers
+from alphabase.spectral_library.base import SpecLibBase
+from alphabase.spectral_library.flat import SpecLibFlat
+from alphadia.raw_data.alpharaw_wrapper import Thermo
+from loguru import logger
+from mpnst_inputs import DEFAULT_WORK, OUT_DIR
+from peptdeep.pretrained_models import ModelManager
+from src.slicer import SpectrumSlicer
+
+DEFAULT_RAW_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DIA/raw")
+FRAG_KINDS = ["b", "y", "b_modloss", "y_modloss", "b_H2O", "y_H2O", "b_NH3", "y_NH3"]
+app = typer.Typer(add_completion=False)
+
+
+def _parse_label(label: str) -> tuple[str, int, int]:
+    """Split the toolkit's ``b2(+1)`` / ``b_H2O2(+1)`` label into kind, number, charge."""
+    body, charge = label[:-1].split("(+")
+    kind = body.rstrip("0123456789")
+    number = body[len(kind) :]
+    return kind, int(number), int(charge)
+
+
+def load_dia(report: Path, raw: Path) -> tuple[pd.DataFrame, SpectrumSlicer]:
+    """Load one DIA run and predict its fragment grid without spawning prediction workers."""
+    data = Thermo(str(raw))
+    nce = float(data.spectrum_df.nce.max())
+    register_readers()
+    reader = psm_reader_provider.get_reader(
+        "diann", modification_mapping={"Phospho@S": "S(Phospho)", "Phospho@T": "T(Phospho)", "Phospho@Y": "Y(Phospho)"}
+    )
+    precursors = reader.import_file(str(report))
+    precursors = precursors[precursors.raw_name == raw.stem].copy()
+    precursors["instrument"] = "Orbitrap"
+    precursors["nce"] = nce
+    precursors = hash_precursor_df(precursors)
+    precursors[["rt", "rt_start", "rt_stop"]] *= 60
+    model = ModelManager(device="cpu")
+    model.instrument = "Orbitrap"
+    model.nce = nce
+    # Spawned prediction workers import the Thermo runtime and hang during pool shutdown.
+    prediction = model.predict_all(precursors.copy(), multiprocessing=False)
+    library = SpecLibBase(charged_frag_types=get_charged_frag_types(FRAG_KINDS, 2))
+    library._precursor_df = prediction["precursor_df"]
+    library._fragment_mz_df = prediction["fragment_mz_df"]
+    library._fragment_intensity_df = prediction["fragment_intensity_df"]
+    flat = SpecLibFlat()
+    flat.parse_base_library(library)
+    precursors[["mods", "mod_sites"]] = precursors[["mods", "mod_sites"]].replace("", np.nan)
+    return precursors, SpectrumSlicer(flat, precursors, data)
+
+
+@app.command("slice")
+def slice_runs(
+    part: int = typer.Option(...),
+    n_parts: int = typer.Option(...),
+    raw_dir: Path = typer.Option(DEFAULT_RAW_DIR),
+    work: Path = typer.Option(DEFAULT_WORK),
+) -> None:
+    """Slice the accepted precursors of every ``part``-th run and write a partial table."""
+    best = pd.read_parquet(work / "accepted.parquet")
+    runs = sorted(best.Run.unique())[part::n_parts]
+
+    frames = []
+    for run, wanted in best[best.Run.isin(runs)].groupby("Run"):
+        precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")
+        keys = set(zip(wanted.sequence, wanted.charge, strict=True))
+        entries = precursor_df[
+            [(s, c) in keys for s, c in zip(precursor_df.sequence, precursor_df.charge, strict=True)]
+        ].drop_duplicates(["sequence", "charge"])
+        sliced = 0
+        for entry in entries.itertuples():
+            _, _, spectrum_slice, labels = slicer.get_by_hash(entry.mod_seq_charge_hash, raw_name=entry.raw_name)
+            area = spectrum_slice[0].sum(axis=(1, 2, 3))
+            keep = area > 0
+            if not keep.any():
+                continue
+            parsed = [_parse_label(label) for label in np.asarray(labels)[keep]]
+            frames.append(
+                pd.DataFrame(
+                    {
+                        "run": run,
+                        "sequence": entry.sequence,
+                        "precursor_charge": int(entry.charge),
+                        "kind": [kind for kind, _, _ in parsed],
+                        "number": [number for _, number, _ in parsed],
+                        "fragment_charge": [charge for _, _, charge in parsed],
+                        "measured": area[keep] / area[keep].max(),
+                    }
+                )
+            )
+            sliced += 1
+        logger.info("{}: {} of {} precursors sliced", run, sliced, len(wanted))
+        del precursor_df, slicer
+
+    out = pd.concat(frames, ignore_index=True) if frames else pd.DataFrame()
+    out.to_parquet(work / f"observed_part_{part}.parquet")
+    logger.info("part {}: {} fragment rows", part, len(out))
+
+
+@app.command()
+def exemplar(  # noqa: PLR0913
+    run: str = typer.Option("20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7"),
+    sequence: str = typer.Option("AESPIKPSW"),
+    charge: int = typer.Option(2),
+    raw_dir: Path = typer.Option(DEFAULT_RAW_DIR),
+    work: Path = typer.Option(DEFAULT_WORK),
+    out_dir: Path = typer.Option(OUT_DIR),
+) -> None:
+    """Fragment XICs, apex mass errors and integrated intensities of one precursor."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    accepted = pd.read_parquet(work / "accepted.parquet")
+    identification = accepted[
+        (accepted.sequence == sequence) & (accepted.charge == charge) & (accepted.Run == run)
+    ].iloc[0]
+    precursor_df, slicer = load_dia(work / "mini_report.parquet", raw_dir / f"{run}.raw")
+    hits = precursor_df[
+        (precursor_df.sequence == sequence) & (precursor_df.charge == charge) & (precursor_df.raw_name == run)
+    ]
+    if hits.empty:
+        raise SystemExit(f"{sequence} {charge}+ not in {run}")
+    entry = hits.sort_values("fdr").iloc[0]
+    mz_library, intensity_library, spectrum_slice, labels = slicer.get_by_hash(
+        entry.mod_seq_charge_hash, raw_name=entry.raw_name
+    )
+    labels = list(np.asarray(labels))
+    keep = [index for index, label in enumerate(labels) if _parse_label(label)[0] in ("b", "y")]
+
+    intensity = spectrum_slice[0].sum(axis=(1, 2))
+    weights = spectrum_slice[0]
+    with np.errstate(invalid="ignore", divide="ignore"):
+        ppm = np.where(
+            weights.sum(axis=(1, 2)) > 0,
+            (spectrum_slice[1] * weights).sum(axis=(1, 2)) / weights.sum(axis=(1, 2)),
+            np.nan,
+        )
+    rt_axis = np.linspace(entry.rt_start, entry.rt_stop, intensity.shape[1]) / 60.0
+
+    xic = pd.DataFrame(intensity[keep].T, columns=[labels[index] for index in keep])
+    xic.insert(0, "rt_min", rt_axis)
+    xic.to_csv(out_dir / "panel_f_dia_xic.csv", index=False)
+    rows = []
+    for index in keep:
+        trace = intensity[index]
+        if trace.max() <= 0:
+            continue
+        apex = int(trace.argmax())
+        rows.append(
+            {
+                "fragment": labels[index],
+                "library_mz": float(mz_library[index]),
+                "predicted_intensity": float(intensity_library[index]),
+                "apex_rt_min": float(rt_axis[apex]),
+                "apex_intensity": float(trace[apex]),
+                "apex_ppm": float(ppm[index, apex]),
+                "xic_area": float(trace.sum()),
+            }
+        )
+    fragments = pd.DataFrame(rows)
+    fragments["observed_intensity"] = fragments.xic_area / fragments.xic_area.max()
+    fragments.to_csv(out_dir / "panel_f_dia_fragments.csv", index=False)
+    matched = fragments[fragments.predicted_intensity > 0]
+    mirror_r = float(matched.observed_intensity.corr(matched.predicted_intensity)) if len(matched) > 2 else None
+    receipt = {
+        "sequence": sequence,
+        "charge": charge,
+        "report": str(work / "mini_report.parquet"),
+        "raw": str(raw_dir / f"{run}.raw"),
+        "raw_name": run,
+        "fdr": float(entry.fdr),
+        "pep": float(identification.PEP),
+        "rt_window_min": [round(float(entry.rt_start) / 60, 3), round(float(entry.rt_stop) / 60, 3)],
+        "dense_slice_shape": [int(v) for v in spectrum_slice.shape],
+        "ion_kinds_kept": ["b", "y"],
+        "ppm_reduction": "intensity-weighted over the observation and scan axes",
+        "predicted_side": "AlphaPeptDeep, predicted by dia_evidence.py",
+        "observed_side": "XIC-integrated fragment intensity",
+        "n_library_fragments": len(keep),
+        "n_fragments_with_signal": len(fragments),
+        "mirror_pearson": round(mirror_r, 4) if mirror_r is not None else None,
+        "ppm_range": [round(float(fragments.apex_ppm.min()), 2), round(float(fragments.apex_ppm.max()), 2)]
+        if len(fragments)
+        else None,
+    }
+    (out_dir / "panel_f_dia_evidence_receipt.json").write_text(json.dumps(receipt, indent=2) + "\n", encoding="utf-8")
+    logger.info("{}", receipt)
+
+
+if __name__ == "__main__":
+    app()

@@ -24,6 +24,22 @@ def test_dataset_profiles_use_shared_accessible_dotnet_root(hydra_config, datase
     assert config.tools.dotnet_root == "/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8"
 
 
+def test_jbmr_species_profile_composes(hydra_config) -> None:
+    config = hydra_config(
+        config_name="dia_search",
+        overrides=["dia_search/dataset=jbmr", "jbmr.species=E_coli"],
+    )
+
+    assert config.jbmr.species == "E_coli"
+    assert config.paths.reference_fasta.endswith("/E_coli_UP000000625.fasta")
+    assert config.paths.hdf_dir.endswith("/JBMR/E_coli/hdf")
+    assert config.paths.dia_name == "E_coli"
+    assert len(config.paths.dia_files) == 1
+    assert config.paths.dia_files[0].endswith("_E_coli_DIA.raw")
+    assert "loaders.val_batch_size=32" in config.inference.hydra_overrides
+    assert config.filter.mass_equiv_max_substitutions == 2
+
+
 @pytest.fixture
 def dia_config(hydra_config, tmp_path: Path):
     return hydra_config(
@@ -79,6 +95,24 @@ def test_select_steps_contract(dia_config) -> None:
     dia_config.workflow.only_stage = "analysis"
     with pytest.raises(ValueError, match="cannot both select"):
         dia_search.select_steps(dia_config)
+
+
+def test_static_preflight_defers_generated_restart_inputs(dia_config, monkeypatch) -> None:
+    dia_config.workflow.from_stage = "speclib"
+    steps = dia_search.select_steps(dia_config)
+    monkeypatch.setattr(dia_search, "_static_inputs", lambda config, selected: ([], [], []))
+
+    assert dia_search.validate_static_inputs(dia_config, steps) == ([], [])
+    with pytest.raises(FileNotFoundError, match="extended FASTA"):
+        dia_search.validate_selected_steps(dia_config, steps)
+
+
+def test_read_dia_files_accepts_direct_paths(dia_config) -> None:
+    dia_config.paths.dia_files = ["first.raw", "second.raw"]
+    dia_config.paths.dia_name = "direct"
+
+    assert dia_search.read_dia_files(dia_config) == [Path("first.raw"), Path("second.raw")]
+    assert dia_search._diann_search_dir(dia_config).name == "search_direct_diann"
 
 
 def test_submitit_executor_translates_launcher(submitit_spy, tmp_path: Path) -> None:
@@ -265,6 +299,21 @@ def test_diann_environment_isolates_dotnet_cli_writes(hydra_config, tmp_path: Pa
     assert environment["DOTNET_CLI_TELEMETRY_OPTOUT"] == "1"
     assert cli_home.is_dir()
     assert cli_home.stat().st_mode & 0o777 == 0o700
+
+
+def test_diann_version_probe_uses_runtime_environment(dia_config, monkeypatch) -> None:
+    run = Mock(return_value=SimpleNamespace(stdout="DIA-NN 2.3.2", stderr=""))
+    monkeypatch.setattr(dia_search.subprocess, "run", run)
+    monkeypatch.setattr(dia_search, "_DIANN_VERSION_CACHE", {})
+
+    assert dia_search._read_diann_version(dia_config) == "2.3.2"
+    environment = run.call_args.kwargs["env"]
+    assert environment["LC_ALL"] == "C"
+    assert environment["LANG"] == "C"
+    assert environment["DOTNET_ROOT"] == dia_config.tools.dotnet_root
+
+    assert dia_search._read_diann_version(dia_config) == "2.3.2"
+    run.assert_called_once()
 
 
 @pytest.mark.parametrize("executable_state", ["missing", "not_executable"])
@@ -501,7 +550,7 @@ def test_submit_pipeline_validates_dotnet_before_submission(
         lambda _config, _steps: ([], [], [Path("/raw/a.raw")]),
     )
     monkeypatch.setattr(dia_search, "_restart_inputs", lambda _config, _first: ())
-    monkeypatch.setattr(dia_search, "_assert_supported_diann_version", lambda _path: None)
+    monkeypatch.setattr(dia_search, "_assert_supported_diann_version", lambda _config: None)
     monkeypatch.setattr(
         dia_search,
         "validate_dotnet_runtime",

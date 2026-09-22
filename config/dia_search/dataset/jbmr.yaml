@@ -1,0 +1,74 @@
+# @package _global_
+jbmr:
+  species: ???
+  accessions:
+    D_radiodurans: UP000002524
+    D_rerio: UP000000437
+    Drosophila: UP000000803
+    E_coli: UP000000625
+    G_gallus: UP000000539
+    G_max: UP000008827
+    G_tundricola: UP000000343
+    Halobacterium_sp: UP000000554
+    O_cuniculus: UP000001811
+    P_tricornutum: UP000000759
+  raw_files:
+    D_radiodurans: /fs/pool/pool-mann-ms14/astral2/2026_04/20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_D_radiodurans_DIA.raw
+    D_rerio: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-182018-359235-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_D_rerio_DIA.raw
+    Drosophila: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-153702-670882-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_Drosophila_DIA.raw
+    E_coli: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-201011-230650-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_E_coli_DIA.raw
+    G_gallus: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-172553-164079-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_gallus_DIA.raw
+    G_max: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-144136-853577-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_max_DIA.raw
+    G_tundricola: /fs/pool/pool-mann-ms14/astral2/2026_04/20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_G_tundricola_DIA.raw
+    Halobacterium_sp: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-191543-885879-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_Halobacterium_sp_DIA.raw
+    O_cuniculus: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-163128-970867-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_O_cuniculus_DIA.raw
+    P_tricornutum: /fs/pool/pool-mann-ms14/astral2/2026_04/20260413-135212-539222-20260327_OA2_Eno14_22p4min_JBMR_SA_FAIMS40_P_tricornutum_DIA.raw
+
+paths:
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
+  reference_fasta: /fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr/${jbmr.species}_${jbmr.accessions.${jbmr.species}}.fasta
+  hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${jbmr.species}/hdf
+  predictions:
+    - ${paths.output_dir}/predictions/*_predictions.csv
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${jbmr.species}/tryptic
+  dia_files:
+    - ${jbmr.raw_files.${jbmr.species}}
+  dia_name: ${jbmr.species}
+
+tools:
+  diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux
+  dotnet_root: /fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
+
+inference:
+  hydra_overrides:
+    - data.dataset_type=in_memory
+    - loaders.val_batch_size=32
+    - model.varlen=false
+
+filter:
+  min_score: 0.9
+  require_full_coverage: true
+  mass_equiv: true
+  mass_equiv_max_substitutions: 2
+
+speclib:
+  mode: tryptic
+  hla_threshold: 0.9
+  binding_model: null
+  min_len: 7
+  max_len: 30
+  charge_min: 1
+  charge_max: 4
+  missed_cleavages: 1
+  max_var_mods: 1
+  var_mods:
+    - Oxidation@M
+    - Acetyl@Protein_N-term
+
+workflow:
+  stages:
+    speclib:
+      launcher:
+        cpus_per_task: 8
+        mem_gb: 128
+        timeout_min: 1440
