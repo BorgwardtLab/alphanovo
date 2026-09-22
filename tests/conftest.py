@@ -174,7 +174,7 @@ def test_peptide_base():
 
 @pytest.fixture
 def test_peptide_with_k():
-    """Test peptide sequence with K at the end, used in substring/collapse tests."""
+    """Test peptide sequence with K at the end."""
     return "PEPTIDEK"
 
 

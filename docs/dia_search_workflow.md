@@ -129,13 +129,15 @@ The `speclib.mode` setting selects library generation and DIA-NN digestion behav
 - `hla` selects reference peptides with an MHC binding classifier, predicts spectra with the HLA peptdeep models, and uses a non-specific 20-residue DIA-NN cut with the Cysteinyl modification.
 - `tryptic` digests canonical/reference proteins with trypsin and predicts spectra with the generic peptdeep models. Reference missed-cleavage, N-terminal methionine-excision, modification and charge/m/z rules remain unchanged.
 
-AlphaNovo FASTA additions are peptide inputs in both modes: they are never re-digested, and internal K/R sites do not fragment or exclude an otherwise eligible AN peptide. The existing FASTA prediction filtering and representative selection are unchanged.
+AlphaNovo FASTA additions are peptide inputs in both modes: they are never re-digested, and internal K/R sites do not fragment or exclude an otherwise eligible AN peptide.
+
+FASTA extension retains distinct normalized predictions even when one is contained in another. For example, novel predictions `PEPTIDEK` and `MPEPTIDEK` are both retained. Exact duplicate sequences (including I/L-equivalent predictions) still merge, with sample IDs combined only for that same peptide. Score, coverage, and reference-matching rules remain unchanged, but each peptide is filtered independently: a reference match or unsearchable anchor-bag pattern for the shorter prediction does not remove the longer one.
 
 `speclib.an_met_excision=false` is the default. Set it to `true`, or pass `--an-met-excision` to the standalone generator, to add an alternative lacking exactly one leading M while retaining the intact candidate. `--no-an-met-excision` disables this AN-only alternative. Each candidate must independently satisfy the length and precursor m/z limits; the toggle never changes canonical/reference M excision or other digestion settings.
 
 Tryptic AN additions retain their existing terminal-modification eligibility. Reference and AN evidence stay separate through modification expansion; only identical processed peptidoform/charge candidates merge, preserving all source associations without giving a reference protein an AN-only terminal modification.
 
-Apply this change through a new spectral library and DIA search generation. Existing reports and published results are not rewritten.
+Apply this change by regenerating the extended FASTA, spectral library, and DIA search outputs. Existing reports and published results are not rewritten.
 
 For HLA mode, CAM-to-CG/GC variants are part of mass-equivalence matching. `filter.mass_equiv=false` disables all mass-equivalent matching.
 

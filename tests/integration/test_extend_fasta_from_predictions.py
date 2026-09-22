@@ -188,21 +188,71 @@ class TestHasSearchableAnchor:
         assert is_searchable_pattern("AB[C]DE[F]GH") is False  # All anchors are 2
 
 
-class TestSearchBeforeCollapse:
-    """Tests for the 'search first, collapse after' behavior.
+class TestIndependentPeptideFiltering:
+    """Overlapping predictions are filtered independently against the reference."""
 
-    These tests verify that bag patterns from original peptides are searched
-    BEFORE collapsing, so that a substring's bag match correctly covers its
-    superstring representative.
-    """
+    def test_overlapping_peptides_keep_independent_samples(self, extend_fasta_paths):
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
+        args = []
+        for sample, peptides in (
+            ("A1", ["PEPTIDEK", "PEPTIDEK"]),
+            ("B2", ["MPEPTIDEK"]),
+            ("C3", ["PEPTLDEK"]),
+        ):
+            path = predictions_path.with_name(f"sample_{sample}_predictions.csv")
+            pd.DataFrame(
+                {"peptide_prediction_detokenized_unmodified": peptides, "score": [0.95] * len(peptides)}
+            ).to_csv(path, index=False)
+            args.extend(["--predictions", str(path)])
 
-    def test_substring_bag_match_covers_superstring(self, extend_fasta_paths):
-        """When a substring matches via bag, its superstring should NOT be added.
+        result = runner.invoke(
+            app,
+            [
+                *args,
+                "--fasta",
+                str(fasta_path),
+                "--output-fasta",
+                str(output_path),
+                "--score-min",
+                "0.9",
+                "--no-use-anchor-bags",
+                "--no-mass-equiv",
+            ],
+        )
+        assert result.exit_code == 0
+        entries = read_fasta_entries(output_path)
+        assert entries == {
+            "prot1": "AAAAAKGGGGGR",
+            "a|alphanovo_1|alphanovo_1 samples=A1,C3": "PEPTIDEK",
+            "a|alphanovo_2|alphanovo_2 samples=B2": "MPEPTIDEK",
+        }
 
-        This is the key bug fix: previously, if ABCDEFGHIJ collapsed into
-        XXABCDEFGHIJXX, only the superstring's bag was searched. Now we search
-        the original's bag first.
-        """
+    def test_unsearchable_substring_does_not_remove_superstring(self, extend_fasta_paths):
+        fasta_path, predictions_path, output_path = extend_fasta_paths
+        write_fasta(fasta_path, {"prot1": "AAAAAKGGGGGR"})
+        pd.DataFrame(
+            {
+                "peptide_prediction_detokenized_unmodified": ["PEPTIDEK", "MPEPTIDEK"],
+                "score": [0.95, 0.95],
+                "sequence_with_bags": ["[PEPTIDEK]", "MPEPTIDEK"],
+            }
+        ).to_csv(predictions_path, index=False)
+
+        invoke_extend_fasta(
+            predictions_path,
+            fasta_path,
+            output_path,
+            score_min="0.9",
+            use_anchor_bags=True,
+            mass_equiv=False,
+        )
+        entries = read_fasta_entries(output_path)
+        novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
+        assert list(novel_entries.values()) == ["MPEPTIDEK"]
+
+    def test_substring_bag_match_does_not_remove_superstring(self, extend_fasta_paths):
+        """A bag match excludes only the peptide associated with that pattern."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZABCDHGFEIJXYZ"})
 
@@ -225,10 +275,7 @@ class TestSearchBeforeCollapse:
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
 
-        # Key assertion: superstring should NOT be added because its substring matched via bag
-        assert len(novel_entries) == 0, (
-            f"Superstring should not be added when substring matches via bag. Got: {novel_entries}"
-        )
+        assert list(novel_entries.values()) == ["XXABCDEFGHIJXX"]
 
     def test_empty_peptide_keeps_anchor_bag_alignment(self, extend_fasta_paths):
         fasta_path, predictions_path, output_path = extend_fasta_paths
@@ -255,8 +302,8 @@ class TestSearchBeforeCollapse:
         assert novel_entries == {}
         assert "match_bag=1" in result.stdout
 
-    def test_neither_found_collapses_to_superstring(self, extend_fasta_paths):
-        """When neither peptide is found, collapse to superstring and add it."""
+    def test_neither_found_preserves_both_peptides(self, extend_fasta_paths):
+        """Novel substring and superstring predictions are both appended."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZUNRELATEDXYZ"})
 
@@ -279,12 +326,10 @@ class TestSearchBeforeCollapse:
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
 
-        # Should add the superstring (collapsed)
-        assert len(novel_entries) == 1
-        assert next(iter(novel_entries.values())) == "XXABCDEFGHIJXX"
+        assert list(novel_entries.values()) == ["ABCDEFGHIJ", "XXABCDEFGHIJXX"]
 
-    def test_exact_match_of_substring_covers_superstring(self, extend_fasta_paths):
-        """When a substring is found exactly, its superstring should NOT be added."""
+    def test_exact_match_of_substring_does_not_remove_superstring(self, extend_fasta_paths):
+        """An exact match excludes only the matching prediction."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZABCDEFGHIJXYZ"})
 
@@ -307,7 +352,7 @@ class TestSearchBeforeCollapse:
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
 
-        assert len(novel_entries) == 0
+        assert list(novel_entries.values()) == ["XXABCDEFGHIJXX"]
 
     def test_superstring_found_does_not_cover_unrelated_peptide(self, extend_fasta_paths):
         """Finding a superstring does NOT cover unrelated peptides."""
@@ -341,8 +386,8 @@ class TestSearchBeforeCollapse:
         assert len(novel_entries) == 1
         assert next(iter(novel_entries.values())) == "TOTAIIYNOVEI"
 
-    def test_mass_equivalent_substring_match_covers_superstring(self, extend_fasta_paths):
-        """Mass-equivalent matches from originals should cover collapsed representatives."""
+    def test_mass_equivalent_substring_match_does_not_remove_superstring(self, extend_fasta_paths):
+        """Mass-equivalent matching excludes only the matching prediction."""
         fasta_path, predictions_path, output_path = extend_fasta_paths
         write_fasta(fasta_path, {"prot1": "XYZPEGGTIDEXYZ"})
 
@@ -363,7 +408,7 @@ class TestSearchBeforeCollapse:
 
         entries = read_fasta_entries(output_path)
         novel_entries = {k: v for k, v in entries.items() if k.startswith("a|alphanovo_")}
-        assert novel_entries == {}
+        assert list(novel_entries.values()) == ["XXPENTIDEXX"]
 
         assert "match_mass_equiv=1" in result.stdout
 

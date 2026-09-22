@@ -1,8 +1,8 @@
 """CLI to extend a FASTA file with high-confidence peptide predictions.
 
 The script aggregates peptide prediction CSV files, filters entries by a minimum
-score, collapses substrings to representative sequences, and appends novel
-peptides to an existing FASTA while logging a summary report.
+score, and appends distinct novel peptides to an existing FASTA while logging a
+summary report. Overlapping predictions remain independent peptide inputs.
 
 Pass multiple prediction files by repeating ``--predictions`` once per file, or by
 giving a single quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``)
@@ -25,7 +25,6 @@ from alphanovo.utils.anchor_bag_matcher import (
     anchor_bag_search,
     is_searchable_pattern,
 )
-from alphanovo.utils.collapse_substring_peptides import map_substrings_to_superstrings
 from alphanovo.utils.data import (
     PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
@@ -364,7 +363,6 @@ class FilterStats:
     rows_passed_score: int
     rows_passed_coverage: int
     peptide_count_unique: int
-    peptide_count_collapsed: int
     match_exact: int
     match_bag: int
     bag_patterns_searched: int
@@ -390,18 +388,6 @@ def _build_peptide_bag_map(peptides: list[str], bags: list[str]) -> dict[str, st
         return {}
     assert len(bags) == len(peptides)
     return {pep: bag for pep, bag in zip(peptides, bags, strict=True) if bag and bag != "nan"}
-
-
-def _build_representative_to_originals(
-    unique_peptides: list[str],
-    representative_map: dict[str, str],
-) -> dict[str, set[str]]:
-    """Build mapping from representative -> set of original peptides that collapse to it."""
-    rep_to_originals: dict[str, set[str]] = defaultdict(set)
-    for peptide in unique_peptides:
-        representative = representative_map.get(peptide, peptide)
-        rep_to_originals[representative].add(peptide)
-    return dict(rep_to_originals)
 
 
 def _find_mass_equivalent_matches(
@@ -468,9 +454,9 @@ def filter_novel_peptides(
 ) -> FilterResult:
     """Run the full peptide filtering pipeline.
 
-    Loads predictions, deduplicates, collapses substrings, then filters against
-    the reference FASTA via subsequence search, anchor-bag matching, and
-    mass-equivalent variant search.
+    Loads predictions, deduplicates identical normalized sequences, then filters
+    each peptide independently against the reference FASTA via subsequence search,
+    anchor-bag matching, and mass-equivalent variant search.
 
     Parameters
     ----------
@@ -497,7 +483,6 @@ def filter_novel_peptides(
             rows_passed_score=data.rows_passed_score,
             rows_passed_coverage=data.rows_passed_coverage,
             peptide_count_unique=0,
-            peptide_count_collapsed=0,
             match_exact=0,
             match_bag=0,
             bag_patterns_searched=0,
@@ -514,8 +499,6 @@ def filter_novel_peptides(
         )
 
     unique_peptides = [p for p in dict.fromkeys(data.peptides) if p]
-    representative_map = map_substrings_to_superstrings(unique_peptides)
-    rep_to_originals = _build_representative_to_originals(unique_peptides, representative_map)
 
     not_found_exact, _, _ = peptide_search(unique_peptides, fasta, normalizer=normalize_peptide_sequence)
     found_exact = set(unique_peptides) - not_found_exact
@@ -540,30 +523,15 @@ def filter_novel_peptides(
     assert found_bag <= not_found_exact
     assert found_mass_equiv <= mass_equiv_candidates
 
-    # A representative is "covered" if ANY of its originals was found
-    all_found = found_exact | found_bag | found_mass_equiv
-    representatives = list(rep_to_originals.keys())
-    covered_representatives = {rep for rep, originals in rep_to_originals.items() if originals & all_found}
-    unsearchable_representatives = {rep for rep, originals in rep_to_originals.items() if originals & unsearchable}
-
     novel_peptides = [
-        rep for rep in representatives if rep not in covered_representatives and rep not in unsearchable_representatives
+        peptide for peptide in unique_peptides if peptide in mass_equiv_candidates and peptide not in found_mass_equiv
     ]
-
-    collapsed_samples: dict[str, set[str]] = {}
-    for rep in novel_peptides:
-        samples: set[str] = set()
-        for orig in rep_to_originals.get(rep, set()):
-            samples.update(data.peptide_to_samples.get(orig, set()))
-        if samples:
-            collapsed_samples[rep] = samples
 
     stats = FilterStats(
         rows_total=data.rows_total,
         rows_passed_score=data.rows_passed_score,
         rows_passed_coverage=data.rows_passed_coverage,
         peptide_count_unique=len(unique_peptides),
-        peptide_count_collapsed=len(representatives),
         match_exact=len(found_exact),
         match_bag=len(found_bag),
         bag_patterns_searched=bag_patterns_searched,
@@ -574,7 +542,7 @@ def filter_novel_peptides(
 
     return FilterResult(
         novel_peptides=novel_peptides,
-        peptide_to_samples=collapsed_samples,
+        peptide_to_samples={peptide: data.peptide_to_samples[peptide] for peptide in novel_peptides},
         stats=stats,
         summary_entries=data.summary_entries,
         options=options,
@@ -599,7 +567,6 @@ def _log_filter_summary(result: FilterResult, output_path: Path) -> None:
     parts = [
         f"Overall: {filter_str}",
         f"peptide_count_unique={stats.peptide_count_unique:,}",
-        f"peptide_count_collapsed={stats.peptide_count_collapsed:,}",
         f"match_exact={stats.match_exact:,}",
     ]
     if result.options.use_anchor_bags:
@@ -707,7 +674,7 @@ def main(  # noqa: PLR0913
         help="Log file destination. Defaults to <output-fasta> with an .extend_fasta.log suffix.",
     ),
 ) -> None:
-    """Filter high-confidence peptides, collapse substrings, and append novel sequences to a FASTA."""
+    """Filter high-confidence peptides independently and append novel sequences to a FASTA."""
     output_fasta_path = output_fasta.resolve()
     configure_logging(log_file or output_fasta_path.with_suffix(".extend_fasta.log"))
 

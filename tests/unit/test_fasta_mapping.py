@@ -3,7 +3,6 @@ from pathlib import Path
 import pytest
 from pyprojroot import here
 
-from alphanovo.utils.collapse_substring_peptides import collapse_peptides
 from alphanovo.utils.fasta_mapping import parse_fasta, peptide_search, validate_fasta_format
 
 
@@ -64,22 +63,6 @@ def test_peptide_search_with_normalizer_collapse(tmp_path: Path, test_peptide_ac
     assert pep_to_prot[test_peptide_acdil] == {"P1"}
     assert pep_to_prot["ACDII"] == {"P1"}
     assert prot_to_pep == {"P1": {test_peptide_acdil, "ACDII"}}
-
-
-def test_collapse_peptides_and_search_interplay(tmp_path: Path, test_peptide_with_k) -> None:
-    fasta_path = tmp_path / "proteome.fasta"
-    write_fasta(fasta_path, {"P1": test_peptide_with_k})
-    fasta = parse_fasta(fasta_path)
-
-    raw_peptides = [test_peptide_with_k, "EPTID", "TIDEK"]
-    collapsed = collapse_peptides(raw_peptides)
-
-    assert collapsed == [test_peptide_with_k]
-
-    not_found, pep_to_prot, prot_to_pep = peptide_search(collapsed, fasta)
-    assert not_found == set()
-    assert pep_to_prot == {test_peptide_with_k: {"P1"}}
-    assert prot_to_pep == {"P1": {test_peptide_with_k}}
 
 
 def test_peptide_search_rejects_non_string_input(tmp_path: Path, test_peptide_acde) -> None:
