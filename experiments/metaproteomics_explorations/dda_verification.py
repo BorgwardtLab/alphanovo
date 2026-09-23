@@ -8,16 +8,16 @@ no documented UHGP clustering level at either v1.0 or v2.0.2, so this pipeline s
 own level instead: UHGP-90 v2.0.2, 13,811,247 protein sequences, plus human and cRAP.
 
 The reference is extended with the cohort's own novel de novo peptides by
-``alphanovo.cli.extend_fasta`` with mass-equivalent filtering on and anchor bags off, so a
-peptide is appended only when neither it nor any single-substitution mass-equivalent
-variant is already a subsequence of the reference. The ``uhgp90`` space additionally
-screens the appended entries at substitution depth two: ``screen-depth2`` shards the pooled
-appended set, composes two swap-table substitutions per peptide and scans the basis with one
-Aho-Corasick automaton per shard, ``merge-depth2-screen`` joins the shards into one table,
-and ``build-fasta`` and ``per-run`` drop every appended entry that table reaches. Deamidation
-is deliberately not part of the screen: a D/E prediction whose reference reads N/Q is a real
-deamidated peptidoform the search has no variable modification for, so it stays appended and
-is attributed after the search instead.
+``alphanovo.cli.extend_fasta`` with anchor bags off. Mass-equivalent filtering is disabled
+for ``preds`` and explicitly depth one for ``human`` and the initial ``uhgp90`` prefilter.
+The ``uhgp90`` space additionally screens the surviving original peptides at absolute
+substitution depth two: ``screen-depth2`` shards the pooled appended set, composes two
+single swap-table substitutions per peptide and scans the basis with one Aho-Corasick
+automaton per shard. ``merge-depth2-screen`` joins the shards into one table, and
+``build-fasta`` and ``per-run`` drop every appended entry that table reaches. Both stages
+include the upstream directional deamidation reversions D -> N and E -> Q. Together they
+retain the same peptides as upstream depth-two filtering, including its separately unioned
+CAM expansions in the initial prefilter, without expanding all candidates at depth two.
 
 Protein-level FDR is switched off for the ``uhgp90`` space. ProteinProphet cannot process
 the millions of appended plus catalogue entries of the pooled database, and the analysis
@@ -135,11 +135,12 @@ SUPPORT_SEMANTICS = "run-level peptide support retains all same normalized-pepti
 #
 # Mass equivalence filters which predictions enter a search database. It is unnecessary over
 # the cRAP-only ``preds`` background and retained for the larger ``uhgp90`` and ``human``
-# backgrounds. ``mass_equiv_depth`` is the number of composed substitutions the screen
-# reaches: extend_fasta itself applies one, and the ``uhgp90`` space adds the sharded
-# depth-two screen so its appended entries obey the same equivalence rule the analysis
-# uses when it attributes accepted peptides. Figure 5 does not turn this filter into a
-# peptide-class or gain calculation.
+# backgrounds. ``mass_equiv_depth`` is the final absolute number of swap-table substitutions:
+# extend_fasta is explicitly limited to one, and ``uhgp90`` adds a sharded depth-two screen
+# of the original surviving peptides (not two further substitutions of prefilter variants).
+# Both stages include upstream directional deamidation; CAM expansions remain a separate
+# union in extend_fasta. ``human`` stays at depth one and ``preds`` disables this filter.
+# Figure 5 does not turn this filter into a peptide-class or gain calculation.
 #
 # ``protein_level_fdr`` controls ProteinProphet and the protein-level terms of Philosopher's
 # filter. The pooled ``uhgp90`` database holds millions of one-peptide appended entries, and
@@ -302,7 +303,7 @@ def _extend_analysis_predictions(
     output: Path,
     filters: _AnalysisFilters,
 ) -> FilterResult:
-    """Extend a FASTA with prediction rows that meet the analysis filters."""
+    """Extend with eligible predictions using a depth-one prefilter, including upstream CAM variants."""
     with TemporaryDirectory(prefix=".eligible-predictions-", dir=output.parent) as temporary_dir:
         temporary_root = Path(temporary_dir)
         eligible_paths = [
@@ -322,6 +323,7 @@ def _extend_analysis_predictions(
                 score_min=filters.min_score,
                 use_anchor_bags=False,
                 use_mass_equiv=filters.mass_equiv,
+                mass_equiv_max_substitutions=1,
             ),
             prefix="alphanovo",
         )
@@ -397,13 +399,13 @@ def _appended_peptides(fasta: Path) -> list[str]:
 
 
 def _depth2_patterns(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> dict[str, int]:
-    """Every sequence within two swap-table substitutions of ``peptide``, keyed to its depth."""
+    """Sequences within absolute depth two, including upstream directional deamidation."""
     patterns = {peptide: 0}
-    first = generate_variants(peptide, swap_table)
+    first = generate_variants(peptide, swap_table, max_substitutions=1)
     for variant in first:
         patterns.setdefault(variant, 1)
     for variant in first:
-        for second in generate_variants(variant, swap_table):
+        for second in generate_variants(variant, swap_table, max_substitutions=1):
             patterns.setdefault(second, 2)
     return patterns
 

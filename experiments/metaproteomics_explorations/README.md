@@ -80,8 +80,9 @@ cohort. `AN-` reads `uhgp90_standard`, which searches the catalogue alone. `AN+`
 adds a depth-two mass-equivalent screen (`screen-depth2` shards over the pooled appended set,
 `merge-depth2-screen`; `build-fasta` and `per-run` drop every entry the merged table reaches),
 so every appended entry is absent from the catalogue up to two composed substitutions by
-construction. Deamidation is not part of the screen: a D/E prediction whose catalogue entry
-reads N/Q stays appended and is attributed after the search. Every `uhgp90` search, pooled
+construction. New generations inherit directional deamidation reversions from the package:
+predicted D/E can match reference N/Q, but not the reverse. Historical searches retain
+their original no-deamidation provenance. Every `uhgp90` search, pooled
 and per-run, runs without ProteinProphet and filters at PSM, ion and peptide level, so panel
 b and the pooled support behind panels d-f apply one FDR method. The panel reports accepted
 spectra and cohort-distinct
@@ -357,16 +358,19 @@ uv run python -m experiments.metaproteomics_explorations.figures redraw \
 
 `pooled_comparison` compares one pooled UHGP-90 + human + cRAP search with the
 same pooled search augmented by the updated AlphaNovo FASTA construction. It
-does not relaunch per-run searches, replace existing figures, or change the
-mass-equivalence relation. Distinct overlapping predictions are retained and
-filtered independently; score, length, resolved-position eligibility, and the
-UHGP depth-two screen remain unchanged.
+does not relaunch per-run searches or replace existing figures. Distinct overlapping
+predictions are retained and filtered independently; score, length and resolved-position
+eligibility remain unchanged. The pinned package supplies the mass-equivalence relation,
+including directional D-to-N and E-to-Q reversions after the entrapment rebase.
+The package prefilter explicitly uses one substitution, followed by the bounded,
+sharded depth-two screen. Their combined peptide membership equals package filtering
+at depth two; modified-CAM variants remain a separate union, not extra swap rounds.
 
 Each launch reserves a new directory under the shared
 `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/` pool. `LAUNCH.json`
 records `source_root`, `predictions_dir`, and `mzml_dir`; `SOURCE.json` records
 the pinned source snapshot and its digests. The saved SLURM scripts and
-`SUBMISSION.json` document the actual resources, dependencies, and job IDs.
+`SUBMISSION*.json` document the resources, dependencies, and job IDs of each attempt.
 Never point this workflow at an existing search generation.
 
 The compute-node stages are:
@@ -381,6 +385,12 @@ The compute-node stages are:
    The latter needs only preflight; the former also needs the completed screen.
 5. `compare ROOT` waits for both search completions and writes
    `comparison/COMPLETE.json` and `comparison/peptide_membership.tsv`.
+   To retain an equivalent catalogue-only control from an earlier generation, use
+   `compare ROOT --standard-root PREVIOUS_ROOT`. It validates the cohort, catalogue
+   and mzML contents, bound tool/template identities, and generated workflow settings
+   before comparing; the new record references the original control completion rather
+   than rewriting its provenance. An AN+ FASTA-rule change alone does not justify
+   rerunning that catalogue-only search.
 
 Invoke a stage with
 `python -m experiments.metaproteomics_explorations.pooled_comparison` from the

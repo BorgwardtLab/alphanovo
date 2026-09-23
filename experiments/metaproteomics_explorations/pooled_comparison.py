@@ -346,34 +346,111 @@ def _population(psm: Path, runs: set[str]) -> tuple[set[str], set[str], set[str]
     return spectra, peptides, appended, count
 
 
+def _content_identity(identity: dict) -> tuple[str, int]:
+    """Compare bytes independently of the generation's path and timestamp."""
+    return identity["sha256"], identity["size"]
+
+
+def _validated_mzml_inputs(inputs: dict) -> dict[str, tuple[str, int]]:
+    runs = inputs["runs"]
+    if not runs or len(runs) != len(set(runs)) or any(not run or Path(run).name != run for run in runs):
+        raise ValueError("Search preflight has an invalid run cohort")
+    mzml = {}
+    for identity in inputs["mzml"]:
+        path = Path(identity["path"])
+        if path.suffix != ".mzML" or path.stem in mzml:
+            raise ValueError("Search preflight has ambiguous mzML identities")
+        dda._validate_file_identity(identity, "search preflight mzML")
+        mzml[path.stem] = _content_identity(identity)
+    if set(mzml) != set(runs):
+        raise ValueError("Search preflight mzML identities do not match its run cohort")
+    return mzml
+
+
+def _validated_manifest(path: Path, mzml: dict[str, tuple[str, int]]) -> dict[str, list[str]]:
+    manifest = {}
+    with path.open(encoding="utf-8", newline="") as handle:
+        for row in csv.reader(handle, delimiter="\t"):
+            if len(row) != 4:
+                raise ValueError("Invalid pooled search manifest row")
+            mzml_path = Path(row[0])
+            run = mzml_path.stem
+            if mzml_path.suffix != ".mzML" or run not in mzml or run in manifest:
+                raise ValueError("Pooled search manifest does not match its run cohort")
+            if _content_identity(dda._file_identity(mzml_path)) != mzml[run]:
+                raise ValueError(f"Pooled search mzML differs from its preflight: {run}")
+            manifest[run] = row[1:]
+    if set(manifest) != set(mzml):
+        raise ValueError("Pooled search manifest does not cover its run cohort")
+    return manifest
+
+
+def _comparison_inputs(completion: dict, root: Path, *, augmented: bool) -> dict:
+    """Validate a search's own provenance and return its searchable input signature."""
+    if completion["augmented"] is not augmented:
+        raise ValueError("Search completion has the wrong augmentation arm")
+    dda._validate_file_identity(completion["inputs"], "search preflight")
+    if Path(completion["inputs"]["path"]).resolve() != (root / "preflight" / "COMPLETE.json").resolve():
+        raise ValueError("Search preflight belongs to a different generation")
+    inputs = _load(Path(completion["inputs"]["path"]))
+    runs = inputs["runs"]
+    for key in ("basis", "workflow_template", "fragpipe", "philosopher", "source_snapshot"):
+        dda._validate_file_identity(inputs[key], f"search preflight {key}")
+    mzml = _validated_mzml_inputs(inputs)
+    for key in ("search_fasta", "target_decoy_fasta", "workflow", "manifest", "psm", "filter_log"):
+        dda._validate_file_identity(completion[key], f"pooled {key}")
+    if completion["screen"] is not None:
+        dda._validate_file_identity(completion["screen"], "pooled screen")
+    if not augmented and _content_identity(completion["search_fasta"]) != _content_identity(inputs["basis"]):
+        raise ValueError("Catalogue-only search FASTA differs from its basis")
+    manifest = _validated_manifest(Path(completion["manifest"]["path"]), mzml)
+    command = completion["command"]
+    if Path(command[0]).resolve() != Path(inputs["fragpipe"]["path"]).resolve():
+        raise ValueError("Search command does not use its bound FragPipe")
+    if command.count("--config-tools-folder") != 1:
+        raise ValueError("Search command has no unambiguous tools installation")
+    tools_folder = Path(command[command.index("--config-tools-folder") + 1]).resolve()
+    if not tools_folder.is_dir():
+        raise ValueError(f"Search tools installation is missing: {tools_folder}")
+    return {
+        "runs": sorted(runs),
+        "basis": _content_identity(inputs["basis"]),
+        "mzml": mzml,
+        "tools": {key: _content_identity(inputs[key]) for key in ("workflow_template", "fragpipe", "philosopher")},
+        "tools_folder": str(tools_folder),
+        "manifest": manifest,
+        "workflow": [
+            line
+            for line in Path(completion["workflow"]["path"]).read_text().splitlines()
+            if not line.startswith("database.db-path=")
+        ],
+    }
+
+
 @app.command()
-def compare(root: Path) -> None:
+def compare(root: Path, standard_root: Annotated[Path | None, typer.Option("--standard-root")] = None) -> None:
     """Compare accepted spectra and distinct peptides from the two pooled searches.
 
     Parameters
     ----------
     root : Path
-        Generation directory with both completed pooled searches.
+        Generation directory with the completed augmented pooled search.
+    standard_root : Path, optional
+        Generation supplying an equivalent catalogue-only search; defaults to root.
     """
+    roots = {"standard": standard_root if standard_root is not None else root, "augmented": root}
+    search_identities = {side: dda._file_identity(path / side / "COMPLETE.json") for side, path in roots.items()}
+    completions = {side: _load(Path(identity["path"])) for side, identity in search_identities.items()}
+    signatures = {
+        side: _comparison_inputs(completion, roots[side], augmented=side == "augmented")
+        for side, completion in completions.items()
+    }
+    for key in signatures["standard"]:
+        if signatures["standard"][key] != signatures["augmented"][key]:
+            raise ValueError(f"Searches differ in scientific inputs/settings: {key}")
+    runs = set(signatures["augmented"]["runs"])
+    populations = {side: _population(Path(completion["psm"]["path"]), runs) for side, completion in completions.items()}
     stage = _stage(root, "comparison")
-    inputs = _load(root / "preflight" / "COMPLETE.json")
-    completions = {side: _load(root / side / "COMPLETE.json") for side in ("standard", "augmented")}
-    populations = {}
-    settings = {}
-    for side, completion in completions.items():
-        dda._validate_file_identity(completion["inputs"], "common cohort")
-        dda._validate_file_identity(completion["psm"], "pooled PSMs")
-        dda._validate_file_identity(completion["workflow"], "pooled workflow")
-        settings[side] = [
-            line
-            for line in Path(completion["workflow"]["path"]).read_text().splitlines()
-            if not line.startswith("database.db-path=")
-        ]
-        populations[side] = _population(Path(completion["psm"]["path"]), set(inputs["runs"]))
-    if settings["standard"] != settings["augmented"]:
-        raise ValueError("Search workflows differ beyond database path")
-    if completions["standard"]["inputs"] != completions["augmented"]["inputs"]:
-        raise ValueError("Searches are not bound to the same inputs")
     standard_spectra, standard_peptides, standard_appended, standard_psms = populations["standard"]
     augmented_spectra, augmented_peptides, augmented_appended, augmented_psms = populations["augmented"]
     if standard_appended:
@@ -386,7 +463,7 @@ def compare(root: Path) -> None:
             for peptide in sorted(standard_peptides | augmented_peptides)
         )
     counts: dict[str, int | dict[str, int]] = {
-        "run_count": len(inputs["runs"]),
+        "run_count": len(runs),
         "standard_psms": standard_psms,
         "augmented_psms": augmented_psms,
     }
@@ -406,7 +483,13 @@ def compare(root: Path) -> None:
         {
             "counts": counts,
             "peptide_membership": dda._file_identity(stage / "peptide_membership.tsv"),
-            "searches": {side: dda._file_identity(root / side / "COMPLETE.json") for side in completions},
+            "searches": search_identities,
+            "equivalent_search_inputs": signatures["augmented"],
+            "tool_identity_limitations": [
+                "The original generation did not independently hash the MSFragger/JAR inventory; "
+                "equivalence requires the same recorded tools installation, bound FragPipe/Philosopher/template "
+                "identities and generated workflow."
+            ],
             "interpretation": "Two independently filtered pooled searches; appended assignment does not establish biological novelty.",
         },
     )

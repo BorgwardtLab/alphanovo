@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pandas as pd
 import pytest
 
+from alphanovo.cli.extend_fasta import FilterOptions, filter_novel_peptides
 from experiments.metaproteomics_explorations import cli
 from experiments.metaproteomics_explorations import dda_verification as dda
 
@@ -554,6 +555,81 @@ def test_per_run_requires_explicit_opt_in_for_frozen_analysis(
 
     completion = tmp_path / "verification" / "perrun" / "preds" / run / "COMPLETE.json"
     assert completion.is_file()
+
+
+def test_staged_filter_retains_upstream_depth_two_peptides(tmp_path: Path) -> None:
+    # Separate contexts distinguish directional reversions, composed swaps, and CAM's
+    # independent expansion. CAM variants must not themselves undergo swap-table search.
+    references = {
+        "deamidated_n": "WWNWWWWK",
+        "deamidated_q": "WWWQWWWK",
+        "not_reverse_n": "PDPPPPPK",
+        "not_reverse_q": "HEHHHHHK",
+        "two_mass_swaps": "AANAANK",
+        "two_deamidations": "WWNWQWWK",
+        "deamidation_and_mass_swap": "WWNNWWK",
+        "three_deamidations": "WNNWNWWK",
+        "two_cam_sites": "WWCGGCWWWK",
+        "cam_plus_deamidation": "WWCGNWWWK",
+    }
+    peptides = [
+        "WWDWWWWK",
+        "WWWEWWWK",
+        "PNPPPPPK",
+        "HQHHHHHK",
+        "AAGGAAGGK",
+        "WWDWEWWK",
+        "WWDGGWWK",
+        "WDDWDWWK",
+        "WWCCWWWK",
+        "WWCDWWWK",
+    ]
+    modified = {
+        "WWCCWWWK": "WW[Carbamidomethyl@C][Carbamidomethyl@C]WWWK",
+        "WWCDWWWK": "WW[Carbamidomethyl@C]DWWWK",
+    }
+    predictions = tmp_path / "RUN_A_predictions.csv"
+    pd.DataFrame(
+        {
+            "spec_idx": range(len(peptides)),
+            "beam_rank": 0,
+            "score": 0.99,
+            "peptide_prediction_detokenized_unmodified": peptides,
+            "peptide_prediction_detokenized": [modified.get(peptide, peptide) for peptide in peptides],
+            "sequence_with_bags": peptides,
+        }
+    ).to_csv(predictions, index=False)
+    background = tmp_path / "background.faa"
+    background.write_text("".join(f">{header}\n{sequence}\n" for header, sequence in references.items()))
+    fasta = tmp_path / "staged.faa"
+
+    dda._extend_analysis_predictions(
+        [predictions],
+        background,
+        fasta,
+        dda._AnalysisFilters(min_score=0.9, min_length=1, min_resolved=0, mass_equiv=True),
+    )
+
+    candidates = dda._appended_peptides(fasta)
+    assert set(candidates) == set(peptides) - {"WWDWWWWK", "WWWEWWWK", "WWCCWWWK"}
+    screen = dda._screen_peptides(candidates, background)
+    dda._apply_depth2_screen(fasta, screen, background)
+    upstream = filter_novel_peptides(
+        [predictions],
+        references,
+        FilterOptions(score_min=0.9, use_anchor_bags=False, use_mass_equiv=True, mass_equiv_max_substitutions=2),
+    )
+
+    assert (
+        set(dda._appended_peptides(fasta))
+        == set(upstream.novel_peptides)
+        == {
+            "PNPPPPPK",
+            "HQHHHHHK",
+            "WDDWDWWK",
+            "WWCDWWWK",
+        }
+    )
 
 
 def test_depth2_screen_reaches_two_substitutions_and_drops_only_reached_entries(tmp_path: Path) -> None:

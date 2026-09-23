@@ -56,6 +56,7 @@ from alphanovo.utils.data import (
     PREDICTION_COLUMN_SCORE,
 )
 from alphanovo.utils.figures.figure import create_figure, save_figure
+from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations.manuscript import CLASS_COLORS, MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
 
@@ -546,6 +547,7 @@ def load_predictions(
         score_min=min_score,
         use_anchor_bags=True,
         use_mass_equiv=True,
+        mass_equiv_max_substitutions=1,
     )
     with TemporaryDirectory(prefix="metaproteomics-predictions-") as temporary_dir:
         temporary_root = Path(temporary_dir)
@@ -827,7 +829,7 @@ def mass_sweep(  # noqa: PLR0913
     min_resolved: int = MIN_RESOLVED,
     chunk_peptides: int = 200_000,
 ) -> None:
-    """Sweep generalized mass-equivalent variants against one source and control arm."""
+    """Sweep depth-one upstream mass equivalence, including directional deamidation and CAM variants."""
     if chunk_peptides < 1:
         raise typer.BadParameter("chunk_peptides must be a positive integer")
     filters: dict[str, float | int] = {
@@ -854,9 +856,10 @@ def mass_sweep(  # noqa: PLR0913
     logger.info(f"{source}/{arm}: {len(fasta):,} proteins, {len(peptides):,} peptides")
 
     matched: set[str] = set()
+    options = MassEquivalentSearchOptions(max_substitutions=1)
     for start in range(0, len(peptides), chunk_peptides):
         chunk = set(peptides[start : start + chunk_peptides])
-        matched.update(extend_fasta_cli._find_mass_equivalent_matches(chunk, fasta, peptide_to_modified))
+        matched.update(find_mass_equivalent_matches(chunk, fasta, peptide_to_modified, options=options))
         logger.info(f"chunk {start // chunk_peptides + 1}: {len(matched):,} matched so far")
 
     if _mass_input_provenance(output_root, predictions_dir, source, arm, filters) != inputs:

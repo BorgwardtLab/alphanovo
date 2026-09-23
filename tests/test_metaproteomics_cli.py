@@ -519,13 +519,26 @@ def _write_all_mass_arms(root: Path, targets: dict[str, list[str]], decoys: dict
         _write_mass_sweep(root, source, "decoy", decoys.get(source, []))
 
 
-def test_mass_sweep_reuses_extend_fasta_mass_matching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_mass_sweep_uses_upstream_depth_one_and_cam_matching(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     fasta_path = tmp_path / "microbial.faa"
-    fasta_path.write_text(">P1\nXXPEGGTIDEXX\n>P2\nXXPEPCGIDEXX\n")
+    fasta_path.write_text(
+        ">P1\nXXPEGGTIDEXX\n>P2\nXXPEPCGIDEXX\n"
+        ">deamidated_n\nWWNWWWWK\n>deamidated_q\nWWWQWWWK\n"
+        ">not_reverse_n\nPDPPPPPK\n>not_reverse_q\nHEHHHHHK\n>depth_two\nAANAANK\n"
+    )
     predictions = pd.DataFrame(
         {
-            "peptide": ["PENTIDE", "PEPCIDE", "UNMATCHEDK"],
-            "modified": [pd.NA, "PEP[Carbamidomethyl@C]IDE", pd.NA],
+            "peptide": [
+                "PENTIDE",
+                "PEPCIDE",
+                "UNMATCHEDK",
+                "WWDWWWWK",
+                "WWWEWWWK",
+                "PNPPPPPK",
+                "HQHHHHHK",
+                "AAGGAAGGK",
+            ],
+            "modified": [pd.NA, "PEP[Carbamidomethyl@C]IDE", pd.NA, pd.NA, pd.NA, pd.NA, pd.NA, pd.NA],
         }
     )
 
@@ -542,7 +555,7 @@ def test_mass_sweep_reuses_extend_fasta_mass_matching(tmp_path: Path, monkeypatc
     )
 
     output = cli._mass_sweep_dir(tmp_path, "microbial", "target") / "rescued_sample_0000.tsv"
-    assert pd.read_csv(output, sep="\t")["query_sequence"].tolist() == ["PENTIDE", "PEPCIDE"]
+    assert pd.read_csv(output, sep="\t")["query_sequence"].tolist() == ["PENTIDE", "PEPCIDE", "WWDWWWWK", "WWWEWWWK"]
 
 
 @pytest.mark.parametrize("missing_arm", ["target", "decoy"])
