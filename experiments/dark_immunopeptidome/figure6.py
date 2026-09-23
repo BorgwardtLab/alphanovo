@@ -13,7 +13,6 @@ import pandas as pd
 from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
-from matplotlib.colors import to_hex, to_rgb
 from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
@@ -22,7 +21,7 @@ from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs
-from experiments.dark_immunopeptidome.logo import draw_logo, information_matrix
+from experiments.dark_immunopeptidome.logo import draw_logo
 
 IFNG = "IFNγ"  # noqa: RUF001
 RESIDUE_CLASS_COLORS = data.RESIDUE_CLASS_HEX
@@ -164,6 +163,31 @@ def annotate_variants(matrix: pd.DataFrame, detected: pd.DataFrame) -> pd.DataFr
     return matrix.assign(category=matrix["category"].where(~explained, mpnst_dia.VARIANT))
 
 
+MAPPED = "Genome/transcriptome-mapped"
+
+
+def annotate_genome(matrix: pd.DataFrame, targets: pd.DataFrame) -> pd.DataFrame:
+    """Separate exact I/L genomic or transcriptomic matches without filtering detections.
+
+    Parameters
+    ----------
+    matrix : pandas.DataFrame
+        Frozen annotated DIA detections.
+    targets : pandas.DataFrame
+        Previously computed genome/transcriptome scan with union_min_depth.
+
+    Returns
+    -------
+    pandas.DataFrame
+        Identical detections, with exact genomic matches assigned their own category.
+    """
+    unknown = matrix.population.eq(mpnst_dia.NONCANONICAL) & matrix.category.eq(mpnst_dia.NOVEL)
+    if set(matrix.loc[unknown, "peptide"]) != set(targets.peptide):
+        raise ValueError("Genome scan population differs from the source-unassigned DIA population")
+    exact = set(targets.loc[targets.union_min_depth.eq(0), "peptide"])
+    return matrix.assign(category=matrix.category.where(~(unknown & matrix.peptide.isin(exact)), MAPPED))
+
+
 def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
     """Noncanonical peptides per ORF category, in panel order, empty categories dropped.
 
@@ -178,10 +202,11 @@ def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
         Columns ``category`` and ``count``.
     """
     noncanonical = matrix.loc[matrix["population"].eq(mpnst_dia.NONCANONICAL), "category"]
-    unknown = set(noncanonical) - set(mpnst_dia.CATEGORY_ORDER)
+    order = (*mpnst_dia.CATEGORY_ORDER[:-1], MAPPED, mpnst_dia.NOVEL)
+    unknown = set(noncanonical) - set(order)
     if unknown:
         raise ValueError(f"categories outside the panel order: {sorted(unknown)}")
-    counts = noncanonical.value_counts().reindex(mpnst_dia.CATEGORY_ORDER, fill_value=0)
+    counts = noncanonical.value_counts().reindex(order, fill_value=0)
     counts = counts[counts > 0]
     return pd.DataFrame({"category": counts.index, "count": counts.to_numpy()})
 
@@ -226,18 +251,10 @@ EXAMPLE_PEPTIDE = "ILWPVEITL"
 INK = "#1E2530"
 MUTED = "#8A93A1"
 BLUE = "#3682BA"
-NOVEL_BLUE = to_hex(tuple(0.5 + 0.5 * channel for channel in to_rgb(BLUE)))
 SMALL = plot_settings.font_sizes["small"]
 LW = plot_settings.linewidths
-STYLE_RCPARAMS = {
-    "text.color": INK,
-    "axes.edgecolor": INK,
-    "axes.labelcolor": INK,
-    "xtick.color": INK,
-    "ytick.color": INK,
-}
 TITLES = {
-    "a": "reference annotation, noncanonical",
+    "a": "noncanonical peptide sources",
     "b": "GENCODE phase-1 ORFs recovered",
     "c": "HLA-I peptides, MPNST",
     "d": f"C-terminal class response to {IFNG}",
@@ -271,41 +288,79 @@ def _title(ax: Axes, text: str) -> None:
 
 
 def _legend(ax: Axes, handles: list, loc: str, **kwargs: object) -> Legend:
-    return ax.legend(
-        handles=handles,
-        loc=loc,
-        frameon=False,
-        fontsize=SMALL,
-        handlelength=1.0,
-        handletextpad=0.5,
-        labelspacing=0.3,
-        borderpad=0.2,
-        borderaxespad=0.3,
-        **kwargs,
+    settings = {
+        "frameon": False,
+        "fontsize": SMALL,
+        "handlelength": 1.0,
+        "handletextpad": 0.5,
+        "labelspacing": 0.3,
+        "borderpad": 0.2,
+        "borderaxespad": 0.3,
+    }
+    settings.update(kwargs)
+    return ax.legend(handles=handles, loc=loc, **settings)
+
+
+def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
+    """Show every biological replicate with a compact legend identifying conditions."""
+    curves = cytometry["histograms"]
+    opacities = {1: 1.0, 2: 0.72, 3: 0.46}
+    handles = {}
+    records = sorted(
+        (r for r in cytometry["records"] if r["panel"] == panel),
+        key=lambda r: (r["condition"] != "control", r["replicate"]),
     )
+    for record in records:
+        curve = curves[curves.sample_id.eq(record["sample_id"])]
+        color = MUTED if record["condition"] == "control" else BLUE
+        label = {"control": "control", "library": "+ library", "ILWPVEITL": EXAMPLE_PEPTIDE}[record["condition"]]
+        centres = (curve.left + curve.right) / 2
+        ax.fill_between(centres, curve.smoothed_height, color=color, alpha=0.12, linewidth=0)
+        (line,) = ax.plot(
+            centres,
+            curve.smoothed_height,
+            color=color,
+            linewidth=LW["large"],
+            alpha=opacities[record["replicate"]],
+            label=label,
+        )
+        handles.setdefault(record["condition"], line)
+    legend = _legend(ax, list(handles.values()), "upper left", handlelength=1.8, borderpad=0, borderaxespad=0.2)
+    spec = records[0]["transforms"]["FL10-A" if panel == "f" else "FL9-A"]
+    for record in records:
+        if record["transforms"]["FL10-A" if panel == "f" else "FL9-A"] != spec:
+            raise ValueError("Replicates in one overlay must share a workspace transform")
+    decades = np.arange(0, spec["decades"] + 1, 1 if panel == "f" else 2)
+    powers = (decades + np.log10(spec["offset"])).astype(int)
+    superscripts = str.maketrans("0123456789-", "⁰¹²³⁴⁵⁶⁷⁸⁹⁻")
+    ax.set_xticks(decades / spec["decades"], ["10" + str(p).translate(superscripts) for p in powers])
+    ax.set(
+        xlim=(0, 1),
+        ylim=(0, 1),
+        yticks=[0, 1],
+        xlabel="anti-β2M-APC",
+        ylabel="relative cell count",
+    )
+    ax.figure.canvas.draw()
+    legend_box = legend.get_window_extent(ax.figure.canvas.get_renderer())
+    clearance = SMALL * ax.figure.dpi / 72 / 4
+    reserved = (ax.bbox.y1 - legend_box.y0 + clearance) / ax.bbox.height
+    ax.set_ylim(0, 1 / (1 - reserved))
 
 
-def _flow(ax: Axes, name: str) -> None:
-    """Overlay the unchanged peak-normalized manuscript traces."""
-    curves, spec = data.traced_flow(name)
-    handles = []
-    for label, color in zip(spec["order"], (MUTED, BLUE), strict=True):
-        curve = curves[curves.curve.eq(label)]
-        ax.fill_between(curve.log10_b2m_apc, 0, curve.height, color=color, alpha=0.20, linewidth=0)
-        (line,) = ax.plot(curve.log10_b2m_apc, curve.height, color=color, linewidth=LW["large"])
-        if name == "library":
-            line.set_label(f"{label.lower()} ({spec['fractions'][label]} cells)")
-        else:
-            line.set_label("untreated" if label == "Untreated" else f"{EXAMPLE_PEPTIDE} (ABL1 intORF)")
-        handles.append(line)
-    _legend(ax, handles, "upper left")
-    for gate in spec["gates"]:
-        ax.axvline(gate, ymax=0.75, color=MUTED, ls=":", linewidth=LW["small"])
-    lo, hi = spec["decades"]
-    ax.set(xlim=(lo, hi), ylim=(0, 1.45), yticks=[], xlabel="anti-β2M-APC")
-    ax.spines["left"].set_visible(False)
-    ticks = np.arange(lo, hi + 1, 1 if name == "library" else 2)
-    ax.set_xticks(ticks, [f"$10^{{{v}}}$" for v in ticks])
+def _draw_contour(fig: Figure, cytometry: dict) -> Axes:
+    """Place a contour display inside the unchanged experimental schematic."""
+    centres, density, levels, outliers = cytometry["contour"]
+    x, y, _, _ = SCHEMATIC_BOX
+    ax = _axes(fig, (x + 145, y + 8, 29, 25))
+    ax.scatter(outliers[:, 0], outliers[:, 1], s=0.12, color=MUTED, linewidths=0)
+    ax.contour(centres, centres, density.T, levels=levels, colors=BLUE, linewidths=LW["small"])
+    locations = cytometry["gfp_ticks"]
+    ax.set_xticks(locations, ["0", "10³", "10⁴", "10⁵", "10⁶"])
+    ax.set_yticks(np.linspace(0, 1, 5), ["10¹", "10²", "10³", "10⁴", "10⁵"])
+    ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="GFP-FITC", ylabel="anti-β2M-APC")
+    _title(ax, "GFP⁺")
+    return ax
 
 
 def _rings(ax: Axes, x: pd.Series, y: pd.Series) -> PathCollection:
@@ -367,19 +422,27 @@ def _draw_counts(fig: Figure, counts: pd.DataFrame, totals: dict[str, int]) -> l
 
 def _display_category(category: str) -> str:
     """Sentence-case the category names that are not proper nouns or abbreviations."""
-    return {"Out-of-Frame": "out-of-frame", mpnst_dia.OTHER_REFERENCE: "other reference", mpnst_dia.NOVEL: "novel"}.get(
-        category, category
-    )
+    return {
+        "Out-of-Frame": "out-of-frame",
+        mpnst_dia.OTHER_REFERENCE: "other reference",
+        mpnst_dia.NOVEL: "unassigned",
+        mpnst_dia.VARIANT: "SNV-supported",
+        MAPPED: "genome/transcriptome\nmapped",
+    }.get(category, category)
 
 
 def _draw_classes(fig: Figure, classes: pd.DataFrame) -> Axes:
     ax = _axes(fig, (64, 129, 27, 26))
-    y = np.arange(len(classes))[::-1]
+    y = np.arange(len(classes), dtype=float)[::-1]
+    if MAPPED in set(classes.category):
+        mapped = y[classes.category.eq(MAPPED).to_numpy()][0]
+        y[y > mapped] += 0.4
+        y[y == mapped] += 0.2
     ax.barh(
         y,
         classes["count"],
         height=0.65,
-        color=[NOVEL_BLUE if category == mpnst_dia.NOVEL else BLUE for category in classes.category],
+        color=BLUE,
     )
     ax.set_yticks(y, [_display_category(category) for category in classes.category])
     top = classes["count"].max()
@@ -451,9 +514,9 @@ def _draw_recovery(fig: Figure, recovery: pd.DataFrame) -> Axes:
     return ax
 
 
-def _draw_screen(fig: Figure, screen: pd.DataFrame) -> None:
+def _draw_screen(fig: Figure, screen: pd.DataFrame, cytometry: dict) -> None:
     ax = _axes(fig, (7, 40, 31, 29), boxed=False)
-    _flow(ax, "library")
+    _flow(ax, "f", cytometry)
     _title(ax, TITLES["f"])
     ax = _axes(fig, (53, 40, 36, 29))
     binder = screen.is_binder
@@ -535,22 +598,24 @@ def _draw_screen(fig: Figure, screen: pd.DataFrame) -> None:
         )
     _title(ax, TITLES["h"])
     ax = _axes(fig, (143, 40, 35, 29), boxed=False)
-    _flow(ax, "pulsed")
+    _flow(ax, "i", cytometry)
     _title(ax, TITLES["i"])
 
 
-def _draw_motifs(fig: Figure, motifs: dict[int, list[str]]) -> list[Axes]:
-    """Three narrow logos on the last row; the row label names the allele once."""
-    matrices = {length: information_matrix(peptides) for length, peptides in motifs.items()}
-    ceiling = max(info.sum(axis=1).max() for info in matrices.values()) * 1.05
+def _draw_motifs(fig: Figure, matrices: dict[int, pd.DataFrame]) -> list[Axes]:
+    """Render signed logos on a common information-content scale."""
+    ceiling = max(info.clip(lower=0).sum(axis=1).max() for info in matrices.values()) * 1.05
+    floor = min(info.clip(upper=0).sum(axis=1).min() for info in matrices.values()) * 1.12
     axes = []
     for (length, info), x in zip(matrices.items(), (106, 132, 158), strict=True):
         ax = _axes(fig, (x, 6, 19, 21), boxed=False)
         draw_logo(ax, info)
-        ax.set(ylim=(0, ceiling), xticks=range(1 if length % 2 else 2, length + 1, 2), xlabel="position")
+        ax.axhline(0, color=INK, linewidth=LW["small"])
+        ax.set(ylim=(floor, ceiling), xticks=range(1 if length % 2 else 2, length + 1, 2), xlabel="position")
+        ax.yaxis.set_major_locator(MaxNLocator(3))
         if length == 9:
             ax.set_ylabel("bits")
-        _title(ax, f"{length}-mer binders")
+        _title(ax, f"{length}-mers")
         axes.append(ax)
     return axes
 
@@ -591,7 +656,7 @@ def _pack_last_row(fig: Figure, motif_axes: list[Axes], evidence_axes: list[Axes
 def _arrange_rows(fig: Figure, rows: list[tuple[list[Axes], list[tuple[str, float]]]]) -> None:
     """Pack measured plot extents and letter bands without scaling text or artwork."""
     label = plot_settings.panel_label
-    probe = fig.text(0, 0, "a", weight=label["weight"], fontsize=label["size"])
+    probe = fig.text(0, 0, "a", weight=label["weight"], fontsize=plot_settings.font_sizes["large"])
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     letter_height = probe.get_window_extent(renderer).height / fig.dpi * MM
@@ -617,7 +682,13 @@ def _arrange_rows(fig: Figure, rows: list[tuple[list[Axes], list[tuple[str, floa
         ax.set_position((x / SIZE[0], y / height, w / SIZE[0], h / height))
     for letter, x, y in letters:
         fig.text(
-            x / SIZE[0], y / height, letter, weight=label["weight"], va="bottom", fontsize=label["size"], color=INK
+            x / SIZE[0],
+            y / height,
+            letter,
+            weight=label["weight"],
+            va="bottom",
+            fontsize=plot_settings.font_sizes["large"],
+            color=INK,
         )
 
 
@@ -721,7 +792,8 @@ def _render_sheet(  # noqa: PLR0913
     response: pd.DataFrame,
     recovery: pd.DataFrame,
     screen: pd.DataFrame,
-    motifs: dict[int, list[str]],
+    motifs: dict[int, pd.DataFrame],
+    cytometry: dict,
     evidence: Callable[[Figure], None],
 ) -> None:
     """Draw the lettered sheet and record the schematic placement.
@@ -739,8 +811,9 @@ def _render_sheet(  # noqa: PLR0913
     context = list(fig.axes)
     schematic = _axes(fig, SCHEMATIC_BOX)
     schematic.set_axis_off()
+    contour_axes = _draw_contour(fig, cytometry)
     start = len(fig.axes)
-    _draw_screen(fig, screen)
+    _draw_screen(fig, screen, cytometry)
     experiments = list(fig.axes[start:])
     motif_axes = _draw_motifs(fig, motifs)
     start = len(fig.axes)
@@ -749,7 +822,7 @@ def _render_sheet(  # noqa: PLR0913
     evidence_left = _pack_last_row(fig, motif_axes, evidence_axes)
     rows = [
         (context, top_letters),
-        ([schematic], [("e", 1)]),
+        ([schematic, contour_axes], [("e", 1)]),
         (experiments, [("f", 1), ("g", 45), ("h", 95), ("i", 137)]),
         (motif_axes + evidence_axes, [("j", 1), ("k", evidence_left)]),
     ]
@@ -770,12 +843,13 @@ def _render_sheet(  # noqa: PLR0913
         box = ax.get_tightbbox(renderer)
         if box.x0 < 0 or box.y0 < 0 or box.x1 > fig.bbox.width or box.y1 > fig.bbox.height:
             raise ValueError(f"Plot extends outside canvas: {box.bounds}")
-    fig.savefig(output_dir / f"{stem}_plots.pdf", bbox_inches=None)
+    fig.savefig(output_dir / f"{stem}_plots.pdf", bbox_inches=None, metadata={"CreationDate": None, "ModDate": None})
+    fig.savefig(output_dir / f"{stem}_plots.svg", bbox_inches=None, metadata={"Date": None})
     plt.close(fig)
     logger.info(
         "{}: {} screened peptides, {} binders, logos {}",
         stem,
         len(screen),
         int(screen.is_binder.sum()),
-        {k: len(v) for k, v in motifs.items()},
+        {k: len(v) for k, v in data.binder_motifs(screen).items()},
     )

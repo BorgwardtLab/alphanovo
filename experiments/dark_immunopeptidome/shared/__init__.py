@@ -1,0 +1,1 @@
+"""Shared manuscript panel styling."""

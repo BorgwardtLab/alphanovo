@@ -1,6 +1,7 @@
 """DIA fragment evidence for Figure 6, drawn from the recorded ILWPVEITL extraction."""
 
 import json
+from pathlib import Path
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -8,7 +9,7 @@ import pandas as pd
 from matplotlib.colors import hsv_to_rgb, rgb_to_hsv, to_hex, to_rgb
 from matplotlib.figure import Figure
 
-from experiments.dark_immunopeptidome import data, figure6
+from experiments.dark_immunopeptidome import figure6
 from experiments.dark_immunopeptidome.figure6 import BLUE, INK, LW, MUTED, SMALL
 
 ORANGE = "#EE6445"
@@ -30,8 +31,9 @@ def fragment_ramp(n: int) -> list[str]:
 
 
 def _ion_label(series: str, number: int, charge: int) -> str:
-    charge_mark = "^{2{+}}" if charge == 2 else ""
-    return f"${series}_{{{number}}}{charge_mark}$"
+    charge_mark = "²⁺" if charge == 2 else ""
+    subscript = str(number).translate(str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉"))
+    return f"{series}{subscript}{charge_mark}"
 
 
 def _sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> None:
@@ -154,7 +156,7 @@ def evidence_xic(ax: plt.Axes, xic: pd.DataFrame, fragments: pd.DataFrame) -> No
             label=_ion_label(*_parse_fragment_label(column)),
         )
     ax.set_xlabel("RT (min)", fontsize=SMALL)
-    ax.set_ylabel("intensity ($10^4$)", fontsize=SMALL)
+    ax.set_ylabel("intensity (10⁴)", fontsize=SMALL)
 
 
 def prepare_mirror(fragments: pd.DataFrame) -> pd.DataFrame:
@@ -186,9 +188,8 @@ def prepare_mirror(fragments: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-def draw_evidence(fig: Figure) -> None:
+def draw_evidence(fig: Figure, evidence_dir: Path) -> None:
     """Panel k: mirrored DIA fragment intensities, fragment mass errors and fragment elution profiles."""
-    evidence_dir = data.INPUTS_DIR / "evidence"
     fragments = pd.read_csv(evidence_dir / "ilwp_dia_fragments.csv")
     receipt = json.loads((evidence_dir / "ilwp_dia_receipt.json").read_text())
     selected = pd.read_parquet(evidence_dir / "selected_report.parquet").iloc[0]

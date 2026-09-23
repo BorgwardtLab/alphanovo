@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.dark_immunopeptidome import data, mpnst_dia
+from experiments.dark_immunopeptidome import mpnst_dia
 from experiments.dark_immunopeptidome.figure6 import (
     EXAMPLE_PEPTIDE,
     _draw_screen,
@@ -72,22 +72,26 @@ def test_screen_overlap_reaches_mass_equivalent_spellings(matrix):
 
 
 @pytest.fixture
-def traced_flow(monkeypatch):
-    curves = pd.DataFrame(
-        {
-            "curve": ["control"] * 3 + ["treated"] * 3,
-            "log10_b2m_apc": [1.0, 2.0, 3.0, 1.0, 2.0, 3.0],
-            "height": [0.1, 1.0, 0.2, 0.2, 0.6, 1.0],
-        }
-    )
-    spec = {
-        "order": ("control", "treated"),
-        "decades": (1, 5),
-        "gates": (3.2, 3.7),
-        "fractions": {"control": "2.4%", "treated": "11.7%"},
-    }
-    monkeypatch.setattr(data, "traced_flow", lambda name: (curves, spec))
-    return curves
+def cytometry():
+    frames, records = [], []
+    for panel, decades in [("f", 4), ("i", 6)]:
+        for condition in ("control", "library" if panel == "f" else "ILWPVEITL"):
+            for replicate in range(1, 3 if panel == "f" else 4):
+                sid = f"{panel}-{condition}-{replicate}"
+                frames.append(
+                    pd.DataFrame({"sample_id": sid, "left": [0, 0.5], "right": [0.5, 1], "smoothed_height": [0.5, 1]})
+                )
+                records.append(
+                    {
+                        "sample_id": sid,
+                        "panel": panel,
+                        "condition": condition,
+                        "replicate": replicate,
+                        "gated_cells": 330 if replicate == 3 else 1000,
+                        "transforms": {"FL10-A" if panel == "f" else "FL9-A": {"offset": 10, "decades": decades}},
+                    }
+                )
+    return {"histograms": pd.concat(frames), "records": records}
 
 
 @pytest.fixture
@@ -97,18 +101,23 @@ def figure():
     plt.close(fig)
 
 
-def test_cytometry_overlay_preserves_trace_coordinates(figure, traced_flow):
+def test_cytometry_overlay_includes_every_replicate_with_condition_only_legend(figure, cytometry):
     ax = figure.add_subplot()
-    _flow(ax, "library")
-    for line, name in zip(ax.lines[:2], ("control", "treated"), strict=True):
-        expected = traced_flow[traced_flow.curve.eq(name)]
-        np.testing.assert_array_equal(line.get_xdata(), expected.log10_b2m_apc)
-        np.testing.assert_array_equal(line.get_ydata(), expected.height)
-    legend_text = [text.get_text() for text in ax.get_legend().get_texts()]
-    assert legend_text == ["control (2.4% cells)", "treated (11.7% cells)"]
+    _flow(ax, "i", cytometry)
+    assert len(ax.lines) == 6
+    assert all(line.get_linestyle() == "-" for line in ax.lines)
+    assert len({line.get_alpha() for line in ax.lines}) == 3
+    assert len(ax.collections) == 6
+    assert all(0 < fill.get_alpha() < 1 for fill in ax.collections)
+    assert len({line.get_color() for line in ax.lines}) == 2
+    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    assert labels == ["control", "ILWPVEITL"]
+    assert all("n=" not in text and "r3" not in text for text in labels)
+    assert all("%" not in text for text in labels)
+    assert all(max(line.get_ydata()) == 1 for line in ax.lines)
 
 
-def test_screen_highlights_same_peptide_and_retains_all_observations(figure, traced_flow):
+def test_screen_highlights_same_peptide_and_retains_all_observations(figure, cytometry):
     screen = pd.DataFrame(
         {
             "peptide": ["FIRST", EXAMPLE_PEPTIDE, "LAST"],
@@ -121,7 +130,7 @@ def test_screen_highlights_same_peptide_and_retains_all_observations(figure, tra
             "peptidein": ["GENE1", "", ""],
         }
     )
-    _draw_screen(figure, screen)
+    _draw_screen(figure, screen, cytometry)
     ranked, replicate = figure.axes[1:3]
     np.testing.assert_allclose(ranked.collections[-1].get_offsets(), [[1, 4.0], [2, 0.456]])
     np.testing.assert_allclose(replicate.collections[-1].get_offsets(), [[3.9, 4.1], [0.827, 0.085]])

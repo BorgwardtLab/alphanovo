@@ -72,6 +72,8 @@ dark-immunopeptidome = [
     "scipy",
     "cairosvg",
     "pypdf",
+    "flowkit>=1.3,<2",
+    "pymupdf>=1.26,<2",
 ]
 
 # Use only alphapepttools' lightweight figure/color modules in this project.

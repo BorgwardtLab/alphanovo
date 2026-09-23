@@ -142,3 +142,38 @@ The audit changes and this history are versioned in PR #287. The final
 published commit and source hashes are recorded in the shared
 `provenance/code.json`. Unrelated worktree changes were left uncommitted.
 See [README.md](README.md) for the build and exact-comparison commands.
+
+## 2026-09-23: gated flow events and library-normalized logos
+
+Replaced traced cytometry with verified FlowJo CSV populations and raw FCS
+compensation checks. Restored both library and all three pulsing replicates,
+including the 330-cell population, and removed unsupported positive-fraction
+annotations. Rebuilt the GFP-positive contour display without changing the
+experimental schematic. Added pooled assay-background normalization, Hobohm1
+weights and signed KL logos for the unchanged 37/370 screen population. Integrated
+the exact 54/356 genomic source split without changing accepted MS measurements,
+the 400 annotated/15 SNV-supported counts or the 110-ORF recovery.
+
+The renderer now takes explicit flow and genome inputs and defaults to local
+outputs. FlowKit and PyMuPDF are optional figure dependencies declared and locked
+through uv. The gating supplement preserves scientific graphics with updated
+editable typography. The previous shared package and unrelated worktree changes
+are preserved. Source changes remain local; no commit or push was made.
+
+At the user's subsequent review, changed f/i to continuous, translucent filled
+curves with a documented Gaussian display bandwidth of 0.05 log10 intensity
+units. Preserved unsmoothed bins, all replicate identities and event accounting.
+Merged I into L before every logo calculation, retaining original assay sequences
+alongside normalized sequences; screen membership and matching are unchanged.
+
+The follow-up review moved flow replicate identifiers and gated-cell counts
+from the artwork into the caption and supplementary table. Curve legends now
+identify conditions only; every replicate and measurement is retained. Nature's
+reporting summary requires counts to be provided, but does not require them
+in each curve label. This placement follows EpiScan and Nature Methods examples.
+
+The code self-review added the original gating artwork to the renderer's input
+hashes and corrected raw-event verification for FCS inputs with fewer than four
+events. Regression tests exercise those small inputs and reject compensated
+exports. The default render and review-output directories are explicitly ignored;
+unused style constants from the traced-flow renderer were removed.

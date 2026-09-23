@@ -1,9 +1,4 @@
-"""Frozen screen data and cytometry traces used by Figure 6.
-
-The shared provenance records the sources, selection rules and checksums.
-Cytometry curves are digitized outlines; their gate fractions are quoted
-from the supplied artwork, not calculated from per-event measurements.
-"""
+"""Frozen screen measurements and residue colours for Figure 6."""
 
 from pathlib import Path
 
@@ -40,28 +35,6 @@ RESIDUE_CLASS_BY_RESIDUE = {
     **dict.fromkeys("FWY", "hydrophobic"),
     **dict.fromkeys("HKR", "basic"),
 }
-
-TRACED_FLOW = {
-    "library": {
-        "path": INPUTS_DIR / "fig6_flow_library_traced.tsv",
-        "order": ("- Library", "+ Library"),
-        "fractions": {"- Library": "2.4%", "+ Library": "11.7%"},
-        "gates": (3.213, 3.689),
-        "decades": (1, 5),
-    },
-    "pulsed": {
-        "path": INPUTS_DIR / "fig6_flow_pulsed_traced.tsv",
-        "order": ("Untreated", "ABL1 intORF (ILWPVEITL)"),
-        "gates": (3.744, 4.51),
-        "decades": (1, 7),
-    },
-}
-
-
-def traced_flow(name: str) -> tuple[pd.DataFrame, dict]:
-    """Read a digitized cytometry curve and its original gate annotations."""
-    spec = TRACED_FLOW[name]
-    return pd.read_csv(spec["path"], sep="\t"), spec
 
 
 def library_screen(source_data: Path = SOURCE_DATA_PATH) -> pd.DataFrame:
