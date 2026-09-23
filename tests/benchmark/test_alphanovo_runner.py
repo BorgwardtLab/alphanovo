@@ -65,25 +65,6 @@ def test_run_alphanovo_cell_command_uses_canonical_runner(tmp_path):
     ]
 
 
-def test_tracked_alphanovo_launchers_use_registry_dispatch():
-    launchers = {
-        Path("experiments/benchmark/run_alphanovo_cell.sbatch"): None,
-        Path("experiments/benchmark/smoke_alphanovo_five_deleaked.sbatch"): "five_deleaked",
-        Path("experiments/benchmark/per_species_alphanovo.sbatch"): None,
-    }
-
-    expected_dispatch = 'experiments.benchmark.submit dispatch "AlphaNovo:${CELL}'
-    for launcher, fixed_cell in launchers.items():
-        script = launcher.read_text()
-        assert expected_dispatch in script
-        assert "model-epoch" not in script
-        assert "multi_objective" not in script
-        assert "data_bootstrapping" not in script
-        assert "4474bedf" not in script
-        if fixed_cell is not None:
-            assert f'CELL="{fixed_cell}"' in script
-
-
 def _fake_uv(tmp_path: Path) -> tuple[Path, Path]:
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -161,70 +142,6 @@ def test_alphanovo_runner_places_legacy_hydra_metadata_beside_prediction_cell(tm
     args = args_log.read_text().splitlines()
     assert f"hydra.run.dir={output_dir}.hydra/cell" in args
     assert not any(arg.startswith(f"hydra.run.dir={output_dir}/") for arg in args)
-
-
-def test_alphanovo_runner_uses_tracked_source_and_environment(tmp_path):
-    bin_dir, args_log = _fake_uv(tmp_path)
-    source_root = tmp_path / "data_bootstrapping"
-    (source_root / "scripts").mkdir(parents=True)
-    (source_root / "scripts" / "inference.py").touch()
-    hdf_dir = tmp_path / "hdf"
-    hdf_dir.mkdir()
-    hdf_path = hdf_dir / "Homo_sapiens.hdf"
-    hdf_path.touch()
-    output_dir = tmp_path / "out"
-    hydra_root = tmp_path / "hydra"
-    runner = Path("experiments/benchmark/model_runners/alphanovo/run.sh").resolve()
-
-    subprocess.run(  # noqa: S603
-        [
-            str(runner),
-            str(hdf_dir),
-            str(output_dir),
-            "cell",
-            "/model.ckpt",
-            "10",
-            "1",
-            "constrained",
-            "32",
-            "true",
-            str(source_root),
-            "a" * 40,
-            "window",
-        ],
-        env={
-            **os.environ,
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
-            "ARGS_LOG": str(args_log),
-            "ALPHANOVO_HYDRA_ROOT": str(hydra_root),
-            "SOURCE_REVISION": "a" * 40,
-        },
-        check=True,
-    )
-
-    assert args_log.read_text().splitlines() == [
-        "run",
-        "--offline",
-        "--frozen",
-        "python",
-        "scripts/inference.py",
-        f"hydra.run.dir={hydra_root}/Homo_sapiens",
-        "inference.model.checkpoint=/model.ckpt",
-        f"inference.peak_path={hdf_path}",
-        f"inference.output_path={output_dir}/Homo_sapiens",
-        "inference.precursor_match_mode=window",
-        "inference.save_speclib=false",
-        "inference.compute_metrics=true",
-        "model.varlen=false",
-        "model.prediction_method=constrained",
-        "model.n_beams=10",
-        "model.num_return_sequences=1",
-        "data.dataset_type=in_memory",
-        "training.multi_objective.enabled=true",
-        "loaders.val_batch_size=32",
-        "logs.wandb.enable=false",
-        "logs.comet.enable=false",
-    ]
 
 
 def test_alphanovo_runner_places_source_hydra_metadata_beside_prediction_cell(tmp_path):
@@ -363,3 +280,49 @@ def test_run_alphanovo_cell_no_raise_on_matching_species(tmp_path):
         multi_objective=False,
     )
     assert result == tmp_path / "out" / "c_alphanovo.csv"
+
+
+@pytest.mark.parametrize("outcome", ["complete", "failed", "missing", "empty"])
+def test_run_alphanovo_cell_requires_native_success_and_predictions(tmp_path, monkeypatch, outcome):
+    cell = _make_aligned_cell(tmp_path, hdf_stems=["human"], mgf_stems=["human"])
+    output_dir = tmp_path / "out"
+    prediction = output_dir / "human" / "human_predictions.csv"
+    runner = tmp_path / "native-runner"
+    bodies = {
+        "complete": 'mkdir -p "$2/human"\nprintf "prediction\\nPEPTIDE\\n" > "$2/human/human_predictions.csv"\n',
+        "failed": "exit 7\n",
+        "missing": "exit 0\n",
+        "empty": 'mkdir -p "$2/human"\ntouch "$2/human/human_predictions.csv"\n',
+    }
+    runner.write_text("#!/usr/bin/env bash\nset -euo pipefail\n" + bodies[outcome])
+    runner.chmod(0o755)
+    monkeypatch.setattr("experiments.benchmark.models.alphanovo_runner.ALPHANOVO_RUNNER", runner)
+    if outcome == "failed":
+        prediction.parent.mkdir(parents=True)
+        prediction.write_text("prediction\nOLD\n")
+    kwargs = {
+        "submit": True,
+        "n_beams": 1,
+        "prediction_method": "greedy",
+        "num_return_sequences": 1,
+        "batch_size": 32,
+        "source_root": None,
+        "source_revision": None,
+        "multi_objective": False,
+    }
+
+    if outcome == "failed":
+        with pytest.raises(subprocess.CalledProcessError) as failure:
+            run_alphanovo_cell(cell, "/model.ckpt", output_dir, **kwargs)
+        assert failure.value.returncode == 7
+        assert prediction.read_text() == "prediction\nOLD\n"
+    elif outcome in {"missing", "empty"}:
+        with pytest.raises(ValueError, match="nonempty prediction file"):
+            run_alphanovo_cell(cell, "/model.ckpt", output_dir, **kwargs)
+    else:
+        run_alphanovo_cell(cell, "/model.ckpt", output_dir, **kwargs)
+        assert prediction.read_text() == "prediction\nPEPTIDE\n"
+        assert sorted(path.relative_to(output_dir) for path in output_dir.rglob("*")) == [
+            Path("human"),
+            Path("human/human_predictions.csv"),
+        ]

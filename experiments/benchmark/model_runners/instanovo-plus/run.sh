@@ -3,8 +3,8 @@ set -euo pipefail
 runner_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
 source "$runner_dir/../instanovo_atomic.sh"
 
-if [[ $# -ne 3 ]]; then
-  echo "usage: $0 <input.mgf> <output.csv> <plus-checkpoint>" >&2
+if [[ $# -ne 4 ]]; then
+  echo "usage: $0 <input.mgf> <output.csv> <plus-checkpoint> <base-checkpoint>" >&2
   exit 64
 fi
 
@@ -29,7 +29,7 @@ if [[ -n "${INSTANOVO_KNAPSACK_PATH:-}" ]]; then
   knapsack_override=("knapsack_path=$INSTANOVO_KNAPSACK_PATH")
 fi
 
-base_checkpoint=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovo-v1.2.0.ckpt
+base_checkpoint=$4
 predict_instanovo_plus() {
   local partial=$1
   python -m experiments.benchmark.instanovo_seeded predict \

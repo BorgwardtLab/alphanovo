@@ -1,12 +1,523 @@
 # Benchmark run provenance
 
-Trace of how each model in `config/models.yaml` was actually run: env, checkpoint, command,
-driver scripts, settings, and the non-obvious fixes needed to make it work. Scripts and settings
-only — not the vendored tool source.
+Historical execution notes and current evidence requirements for models in `config/models.yaml`.
+Paths and intended configurations below are provenance metadata, not proof of which bytes executed.
 
 Suite root (`$BENCH`): `/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/`
 Predictions `$BENCH/predictions/<Model>/<cell>/<species>.<ext>`, metrics `$BENCH/metrics/`, logs `$BENCH/logs/`.
 Cells: `five_deleaked`, `five_leaked`, and `nine_species`.
+
+## Publication trust and supported claims
+
+Descriptive run metadata, scientific checks, training independence, calibration/selection
+exposure, and biological validation are separate claims. Metadata do not authenticate file
+contents or runtime dependencies; passing scientific checks never certifies the other claims.
+Missing lineage evidence is **unverified**, not evidence of absence of exposure.
+
+The current registered AlphaNovo checkpoint is
+`/fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt`.
+The historical executed audit recorded SHA-256
+`72c0a11c7212a254e87ac7431b9232346b1ec730dfa34014a1b68b71fba616e0`
+in `outputs/full_benchmark_audit.LbdwUk/checkpoint_metadata.json`. Its checkpoint metadata contains
+`ModelCheckpoint` monitoring `val/pep_recall` and a best-checkpoint path ending
+`model-epoch07-step057264-peprecall0.5681.ckpt`. These are evidence of validation-based selection,
+not a complete account of what was seen. The checkpoint directory contains no companion training
+lineage manifest. Corpus-build and historical training-sequence lists elsewhere do not prove which
+examples, initial weights, or augmentations produced these particular checkpoint bytes.
+
+Required external prerequisites for a held-out claim are checkpoint-linked training and validation
+spectrum/peptide manifests; initialization/pretraining lineage; augmentation source identities; the
+complete checkpoint-promotion/selection history; and an overlap audit against the evaluated cohort.
+The original `/dais/u/mleb/...` training paths recorded in the checkpoint are not reconstructed by
+editing today's registry. Until those records are recovered and audited, held-out independence,
+including the construction-time PXD006939 holdout claim for this checkpoint, remains unverified.
+Historical five-species checkpoint comparisons also exposed that cohort to model promotion.
+
+Thresholds selected against the same reference labels used to report recall are **retrospectively
+calibrated empirical operating points**, not prospective FDR guarantees on unseen samples.
+Bootstrap uncertainty conditional on this calibration does not remove selection exposure.
+Binding-predictor agreement is computational plausibility, not measured binding or biological
+validation. Re-searching the same spectra against a FASTA augmented from their own predictions is
+same-spectrum search consistency, not independent sequence confirmation.
+
+### Scientific validation and publication
+
+Inference runners execute native commands directly. They do not create inference execution
+receipts or run-manifest graphs, and scoring does not require them. Keep ordinary command logs,
+model/checkpoint configuration, input/output paths and figure producer maps. Historical
+execution receipts are not inputs to current scoring or publication.
+
+`experiments.benchmark.artifacts` provides filesystem helpers and descriptive path/size and
+source-root/revision metadata. Neither is a content identity. There is no recursive file/runtime
+hashing, digest database, stat/mtime authentication substitute, or execution-record wrapper.
+File changes at an existing path are not automatically detected; regenerate affected products
+and caches explicitly.
+
+Metrics reuse checks model/cell association and prediction interpretation, not equality of
+entire model-registry entries. Inclusion tier, environment names and other execution-only
+metadata do not invalidate saved scores. Scoring adapters, prediction columns and saved
+AlphaNovo alphabet selection remain compatibility constraints. Absolute-path requirements,
+native cache checks and downstream checkpoint-availability checks remain in force.
+
+`validate_publication_cell(model, cell, pred_dir, metrics_csv=None)` checks scientific input
+coverage, declared model capabilities, native-method limitations and scoring contracts.
+Independent HLA input inventories and saved alphabets remain required: prediction presence
+does not establish that every reference spectrum was supplied to a model.
+
+```bash
+uv run python -m experiments.benchmark.validate_cells --model AlphaNovo --cell five_deleaked \
+  --prediction-dir /path/to/fresh/predictions --metrics-csv /path/to/rescored.csv
+```
+
+`--require-held-out` fails explicitly while lineage is unverified. Passing publication checks
+does not establish which historical checkpoint or source bytes produced an existing file.
+
+Invoke figure producers directly. Publication retains a producer map and regeneration commands
+with required input paths, but writes no per-file generation receipts. Commands must succeed and
+required outputs must exist before downstream phases accept them. Scientific reference/cohort,
+denominator, exclusion, native-alphabet and artifact-content checks remain in force.
+
+Historical derived/subset predictions remain labelled as derived rather than fresh native
+inference. No current workflow retroactively certifies historical execution.
+
+### Fresh repair campaigns
+
+`experiments.benchmark.repair_campaign` freezes the current tracked and untracked source
+into a private Git snapshot, stages immutable input copies, exports all HLA HDF spectra
+(not only search-matched spectra), and records exact native commands before submission.
+The original class-I and class-II run lists define the opportunity cohorts; never infer
+these lists from successful prediction files. The staged registries are selected with
+`BENCHMARK_CONFIG_ROOT`, including for scoring and publication.
+
+Run the following from the repository root, with a new campaign directory:
+
+```bash
+B=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
+I=/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics
+SESSION=$(date -u +%Y%m%dT%H%M%SZ)
+C="$B/repair_campaigns/$SESSION"
+LEDGER="$B/repair_campaigns/${SESSION}_ledger.json"
+: "${RNOVA_RUNTIME:?Select a separately prepared RNoVA environment}"
+: "${REFINENOVO_IMPUTER_MANIFEST:?Select a sealed native imputer manifest}"
+uv run --no-sync python -m experiments.benchmark.repair_campaign freeze-source \
+  --campaign "$C" --rnova-runtime "$RNOVA_RUNTIME"
+cd "$C/source"
+uv run --no-sync python -m experiments.benchmark.repair_campaign stage \
+  --campaign "$C" --ledger "$LEDGER" \
+  --hla1-runs "$I/pxd6939_hla1_bench/shared_rawbases.txt" \
+  --hla2-runs "$I/external_bench/pxd6939/shared_rawbases.txt" \
+  --hla1-gt "$I/pxd6939_hla1_bench/pxd6939_hla1_gt.parquet" \
+  --hla2-gt "$I/pxd6939_bench/pxd6939_gt.parquet" \
+  --hla1-hdf "$I/pxd6939_hla1_bench/hdf" \
+  --hla2-hdf "$I/pxd6939_bench/hdf"
+uv run --no-sync python -m experiments.benchmark.repair_campaign plan \
+  --campaign "$C" --name smoke --smoke \
+  --refinenovo-imputer "$REFINENOVO_IMPUTER_MANIFEST"
+uv run --no-sync python -m experiments.benchmark.repair_campaign submit \
+  --plan "$C/waves/smoke/plan.json"
+uv run --no-sync python -m experiments.benchmark.repair_campaign status --ledger "$LEDGER"
+```
+
+Keep the same ledger for every campaign in a session. The stock `submit` command is
+conservative: one held array, recorded before release, one GPU per task, and at most
+four concurrent tasks. It rejects another live campaign array.
+
+An explicitly authorized partition migration may use separate recorded arrays without
+changing the immutable plans or native producer. Hold only pending, never-started
+elements; verify scheduler accounting and absence of execution footprints, then cancel
+those elements with `scancel --state=PENDING`. Preserve the original ledger mapping and
+record the replacement array's exact mapping before release. Never cancel running jobs
+or treat a started/failed task as an unstarted migration.
+
+Current routing uses full H100 allocations on `p.hpcl91` and authorized `p.hpcl94g`
+capacity, plus L40S allocations on `p.hpcl93`. Every allocation and probe excludes
+the entire `hpcl9403` node. The explicit authorization effective 2026-09-17 at
+22:00 Europe/Berlin removed the earlier reserved-card floor on `p.hpcl93`; it does
+not remove the requirement for capped arrays, measured resource sizing, or ledger
+registration before release. Use compatible available hardware without an artificial
+four-task limit. Runtime-specific Helix jobs remain on L40S. HLA InstaNovo workloads
+whose measured VRAM exceeds 16 GiB cannot use the RTX5000 cards on `p.hpcl8` or the
+10/20-GiB MIG slices on `hpcl9101`; do not change native decoding settings to fit them.
+Pending jobs may gain compatible partition eligibility without resubmission; record
+those scheduler changes. Release only controller-owned holds, preserving manual
+holds and real model-verification prerequisites.
+Record hardware/runtime probes, actual scheduler commands and migration evidence beside
+the shared ledger. Monitor GPU utilization, process VRAM, CPU consumption and native
+throughput across every active array. Input staging is CPU-only and must finish;
+interruption leaves an incomplete campaign, not reusable inference evidence.
+Do not modify frozen campaign artifacts or retrospectively label incomplete outputs as completed runs.
+
+Staging, native control, and postprocessing may use separate immutable source snapshots.
+After a controller repair, freeze the current worktree under `$C/controllers/native` and
+run `plan`/`submit` from its `source` directory. The planner binds both that controller
+and the original staging snapshot; do not rewrite the latter or restage unchanged data.
+Similarly, freeze the final postprocessing producer under `$C/controllers/products`.
+
+Prepare RefineNovo's imputer with the activated CTC interpreter using
+`python -B -m experiments.benchmark.refinenovo_native prepare --source-dir SOURCE
+--build-dir NEW_BUILD --artifact-dir NEW_ARTIFACT`. `SOURCE` is the author's
+`imputer-pytorch/torch_imputer` directory. The build and artifact directories must
+not exist; the latter receives a copied, read-only library and `manifest.json`.
+Pass that manifest through `plan --refinenovo-imputer`; inference loads the prepared
+read-only library directly, never through a shared JIT cache. The native adapter
+targets CTC's Python 3.10 independently of project-only imports. The manifest identifies
+the library and its supported architectures; historical source and compiler/environment
+metadata are not generated or required. Read-only artifact/layout protections remain;
+the manifest does not authenticate the library.
+
+Generate native knapsack caches with an explicitly selected producer and retain their
+parameters, array paths and generation records. Use a frozen producer source for a durable
+campaign record. Do not rewrite an earlier generation to claim it used a changed producer.
+Changing cache inputs, native parameters or generation code requires an explicit fresh cache;
+lightweight records cannot detect same-path content changes or decide that a cache is current.
+Retain original generations and failed attempts, and declare any successor selection before
+execution. Historical verifier-equivalence transactions and digest inventories below describe
+the old campaign machinery, not prerequisites of the current plain-record workflow.
+
+The tracked AlphaNovo runner exports predictions with `inference.compute_metrics=false`.
+Native generation is independent of reference scoring: raw HLA inputs have no peptide
+reference, and the checkpoint's historical metric implementation cannot evaluate them.
+Benchmark scoring uses the saved prediction CSV, saved alphabet and explicit
+HDF/reference contract in the current scorer, never a native metrics sidecar.
+
+Native and product subprocesses receive a short, live Linux procfs descriptor alias
+for their private temporary directory. This avoids Unix-socket path limits in
+multiprocessing without putting temporary files outside the campaign, disabling
+workers, or changing native decoding. Runtime records retain both the physical
+directory and the process-lifetime alias; the alias itself is not a durable input.
+Product workers compare `TMPDIR`, `TMP` and `TEMP` by their resolved canonical
+directory, so the live socket-safe alias is accepted only when it points to the
+planned private directory. Other planned environment values still require exact
+matches, and a foreign temporary directory still fails the gate. This is alias
+equivalence, not permission to redirect worker state or weaken provenance checks.
+
+After the smoke tasks succeed, plan `benchmark-full` with `--scope benchmark` and
+`hla-full` with `--scope hla`, supplying the explicit native artifacts above. Before
+submitting full inference, declare an explicit immutable selection:
+
+```bash
+S="$C/native_selections/initial.json"
+uv run --offline --no-sync python -m experiments.benchmark.repair_products declare-native \
+  --campaign "$C" --selection-output "$S"
+```
+
+For a controller repair, create fresh full plans for the affected model/group
+combinations. Declare a new selection with `--selection-output "$S_NEXT"`,
+`--predecessor "$S"`, and repeatable `--replacement-plan` options before any
+replacement starts. Preserve the predecessor and its products unchanged. Partial
+model/group replacement, changed cohorts/checkpoints/decoding settings, or an existing
+replacement execution footprint is rejected. Native cache replacement must preserve the
+selected scientific parameters; a plain path/size record is not proof of byte equality.
+Pass the chosen file through `repair_campaign submit --native-selection "$S_NEXT"`;
+submission and dispatch record it in the ledger and start records.
+Retained tasks remain associated with their original declaration in the predecessor
+chain. Missing replacement output never selects an older successful output instead;
+superseded outcomes remain explicit evidence.
+
+Submit through the same session gate. Failed tasks are not automatically retried.
+Preserve their logs and raw outputs; do not turn failures into zero-valued performance
+estimates. `experiments.benchmark.repair_products` consumes the declared native selection
+and derives exact per-cell scoring paths. Its `plan` command requires the original PTM
+cell root and explicit reference-only filtered HLA parquets, each restricted to the
+declared run cohort and containing exact unchanged rows from its original reference.
+Retain the subset producer, command, and input identities alongside those parquets.
+These filters do not certify checkpoint training independence.
+
+The schema-8 product plan records an explicit native selection and a fresh `--product-root` within
+the campaign. Each generation has independent configs, scoring outputs, caches, phase
+markers and publication records; an old generation is never rewritten to consume a
+successor. `HLA_CAMPAIGN_CONFIG` selects that generation's `config/hla_config.json`.
+The plan records its producer source, selection, native plans, selected registries,
+reference inputs and licensed binding runtimes. Prediction associations cover every selected
+task before inference finishes. Inventory requires successful completed task status and output
+availability, checks associations, and creates individual prediction aliases rather than writable
+aliases of native output directories. Missing selected predictions block publication; selected
+replacements never fall back to
+superseded predictions. An explicit `--native-limitations` manifest may admit only declared
+RNoVA PTM-discovery failures with the selected task/input association, terminal status, native
+logs and insufficient empirical n-gram evidence. Infrastructure failures, partial outputs and
+unlisted failures still block publication, and admitted limitations remain unavailable rather
+than becoming zero-valued metrics. These checks do not authenticate file contents.
+Current limitation records use policy `scientific_native_method_limitations` and disposition
+`native_method_limitation`. Historical `authenticated_*` labels are not a current schema.
+A fresh lightweight limitation declaration may reference existing native plans, tasks,
+status/log/input paths and observed scientific counts; metadata/schema refresh alone does not
+require new inference. Preserve historical declarations without retroactively certifying old outputs.
+
+Augmented-database search producers and record readers have been archived and removed
+from the active source tree. Product planning, execution, publication, and reproduction
+do not require an augmented FASTA directory or search results. Preserve completed FASTAs
+and their historical audit evidence without treating them as current product prerequisites.
+PXD006939 de novo evaluation, reference-backbone recall, binding and motifs remain in scope,
+with their native, mass, cohort, metric and denominator gates unchanged. Standalone
+FASTA-derived confidence-yield producers were removed with the augmented-search workflow;
+completed companion CSVs remain historical artifacts, not current regeneration targets.
+
+Run the product commands below from the separately frozen product source:
+
+```bash
+P="$C/product_generations/new-publication-generation"
+: "${NATIVE_LIMITATIONS_MANIFEST:?Select the current plain scientific limitation declaration}"
+L="$NATIVE_LIMITATIONS_MANIFEST"
+uv run --offline --no-sync python -m experiments.benchmark.repair_products plan \
+  --campaign "$C" --native-selection "$S" --native-limitations "$L" \
+  --product-root "$P" --ptm-cell-root "$B/curated/ptm_holdout_v083_full" \
+  --hla1-reference "$HLA1_FILTERED_REFERENCE" \
+  --hla2-reference "$HLA2_FILTERED_REFERENCE" \
+  --replicates 5000 --seed 42 --workers 8
+uv run --offline --no-sync python -m experiments.benchmark.repair_products run \
+  --product-root "$P" --phase inventory
+uv run --offline --no-sync python -m experiments.benchmark.repair_products run \
+  --product-root "$P" --phase all
+```
+
+Set `S` to the chosen declaration (the successor after a repair) and `L` to its associated
+limitation manifest; a predecessor's declaration does not authorize a successor.
+Set the two reference variables to the explicitly materialized cohort-subset files.
+`P` must be a fresh, separately addressed product directory; retain all earlier plans
+and phase evidence.
+Phases retain producer commands, dependency identities, package versions, and logs.
+They rescore fresh native predictions, rebuild backbone-cluster uncertainty, rerun HLA
+evaluation and binding/motif producers, generate panels at both the primary
+PTM display floor (`min200`, at least 200 PSMs) and the complete built-strata floor
+(`min3`, at least 3 PSMs), and enforce the publication
+gate. Missing native tasks and infrastructure failures block publication. Registered
+capability exclusions and declared scientific native-method limitations remain
+explicit. Figure 2 is rendered with the same `fig2.pdf` and `fig2.png` names under
+the explicitly approved campaign-specific `validation_holdout/<campaign-name>/`
+directory. The canonical `figure_data/benchmark/fig2.*` files and historical
+search-yield companion CSVs remain byte-identical.
+
+Catalog panels, motif panels, and their CSV/JSON companions are additionally published
+under `figure_data/benchmark/repair_campaigns/<campaign-name>/<product-root-relative-to-campaign>/`,
+preserving their `panels/` and `motifs/` directory structure. The producer map links published
+paths to staged artifacts, commands and required inputs; no per-file generation record is created.
+
+The shared `producer_map.json` records every artifact's producer, exact commands,
+environment, required input identities, and fixed Figure 2 regeneration command.
+This is a linked reproduction bundle: large inputs and licensed runtimes remain at
+their recorded paths; an image-only download is not self-contained. From the same
+frozen postprocessing source and environment, regenerate the catalog and motifs into
+a fresh directory with:
+
+```bash
+PUBLISHED_FIGURES="/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/repair_campaigns/$(basename "$C")/${P#"$C"/}"
+uv run --offline --no-sync python -m experiments.benchmark.repair_products reproduce \
+  --bundle "$PUBLISHED_FIGURES/producer_map.json" \
+  --out-dir "$P/reproduction"
+```
+
+Reproduction loads the published bundle before executing its recorded renderers, restores
+the selected native scoring context and checks the output contract. Keep the product checkout,
+selected configs, native inputs and source snapshots at their recorded paths. Reproduction does
+not authenticate their contents, rerun inference or searches, change scientific claims, or create
+an alternate Figure 2.
+
+### Historical terminal evidence and separate pooled sensitivity (2026-09-19)
+
+This section preserves the campaign's pre-removal history, including the then-active hash
+verifier, receipt terminology, pending gates and declared successor paths. Its authentication
+and verifier-equivalence requirements are historical, not instructions for the current
+receipt-free workflow, and no frozen campaign artifact was rewritten by this cutover.
+The scientific selection, unavailable-result and cohort boundaries remain applicable.
+
+For that campaign,
+`C=$BENCH/repair_campaigns/repair_20260916T221101Z_full`, the selected primary
+postprocessing destination is `P=$C/product_generations/editable-count-publication`,
+with producer `C/controllers/editable_count_products/source`. It retains
+`C/native_selections/hla-identity-cache-recovery.json`; no additional native inference
+is required. The predecessor `identity-cache-publication` is retired after its scorer
+attempted to open dangling aliases for authenticated unavailable RNoVA predictions.
+Scoring, export and coverage now discover regular files, including valid symlinks.
+The unavailable strata remain in the reference inventory and cannot count as complete
+coverage. Earlier generations remain preserved, not published repaired results.
+
+The predecessor's HLA phase also failed after a test invoked a nested
+`uv run --frozen`, which synchronized the receipt-bound editable installation.
+`--frozen` freezes dependency resolution, not installation state. Execution wrappers
+now export `UV_NO_SYNC=1`; scoring and PSM export use the current Python interpreter
+instead of starting another dependency manager. An isolated real-uv regression
+exercises the installation boundary without touching the production environment.
+The [exact-byte restoration proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/exact_runtime_metadata_restoration_proof.json)
+binds the preserved changed metadata, recovery declaration and restored original
+`RECORD`, `WHEEL` and `uv_cache.json` identities. No native receipt was rewritten.
+Completed original controls remain required; failed shards are rerun in fresh
+destinations after restoration. The successor still requires fresh full validation.
+
+The subsequent `available-native-publication` generation completed planning but was
+retired before publication when an emitted-file smoke check found outlined sample-count
+labels. The shared `count_backdrop` producer now uses a small white text background
+instead of path effects, preserving contrast and editable glyphs in PDF/SVG.
+The [rendering proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/editable_count_rendering_proof.json)
+retains before/after vector and raster outputs and the failing original-renderer
+regression. This verifies the count-label boundary, not the final figure family:
+published files still require measured artwork and visual acceptance.
+The rendering node resolves the existing non-vendored user Fontconfig installation
+of Arimo. That installation scope is explicitly approved; see the
+[font-policy verification](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/compute-font-availability/policy-verification.json).
+No font files or system configuration were changed, and fallback remains forbidden.
+
+The [selected native terminal proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/selected_native_terminal.json)
+is the pre-verifier-cutover snapshot: 2,096 completed tasks and four authenticated
+scientific RNoVA PTM limitations among 2,100 selected executions. It does not certify
+current receipt validity. The subsequent cache audit found live worktree producer
+dependencies in 140 InstaNovo/InstaNovo+ HLA runs. Their authorized replacements
+were declared before execution, with unchanged scientific inputs, checkpoints,
+decoding settings and byte-identical native cache arrays from a frozen producer.
+The [recovery declaration proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/identity_cache_recovery_declaration.json)
+binds this exact scope and the 1,960 unchanged execution references. The replacement
+HLA runs have all completed with fresh receipts, as recorded by the
+[completion proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/hla_recovery_completed.json).
+The [final-validator coverage proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/final_validator_selected_cohort.json)
+records successful validation of all 2,096 available successor receipts under the
+`transaction_optimized_identity_collection` verifier. The retired generation's
+[completed inventory](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/product_generations/identity-cache-publication/inventory.json)
+contains exactly 2,100 selected executions: 2,096 available and the same four declared
+RNoVA limitations. That inventory does not certify its failed scoring phase or the new
+product generation. The successor plan is complete, with frozen source revision
+`2c1197c89395495a674774a944206945ba0b320f`. All 26 final-source control transactions
+have validated their 2,096 declared receipts; the
+[completion proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/editable_count_final_controls_complete.json)
+and the [fresh inventory completion proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/editable_count_inventory_complete.json)
+confirm 2,096 available receipts and the same four authenticated native limitations.
+The [complete-cohort comparison](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/full_verifier_equivalence_v4.json)
+reports `exact_resolved_payload_equivalence` for every available receipt. The
+[current complete-cohort declaration](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/full_equivalence_declaration_v4.json)
+retains every original-verifier control and binds 110 original transactions against
+26 final-source transactions, covering each available receipt exactly once per side.
+Completed original records were preserved; metadata-only failures were re-executed
+against their unchanged original cohorts. Earlier optimized controls are historical
+diagnostics, not substitutes for this final gate.
+Recorded timings use different transaction partitioning and concurrent/warm filesystem
+conditions; they are observations, not controlled speedup estimates.
+Product jobs and scheduler transitions belong in `P/submissions.json`. The
+[final gate/publication declaration](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/editable_count_final_gate_and_publication_submissions.json)
+requires full equivalence and the normal primary publication gate, then exercises
+the real normal CLI and its `--require-held-out` rejection before either primary or
+pooled publication. Those product and publication gates have not yet passed.
+
+The editable-count generation subsequently failed in its final coverage aggregation:
+`build_coverage_records` resolved a configured prediction directory before checking
+whether the model applied to that cell. Its
+[failure record](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/editable_count_coverage_failure.json)
+preserves the frozen plan and logs; its pending publication descendants were cancelled.
+The repair moves that lookup after the existing applicability check and still rejects
+missing configuration for an applicable pair. The
+[real selected-cohort smoke](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/actual_selected_coverage_smoke.json)
+observed 47 complete pairs, eight not-applicable pairs, and only the declared
+71-of-75 RNoVA PTM pair as partial. This is coverage evidence, not publication acceptance.
+Scoring fingerprints include the aggregation module, so recovery requires a fresh
+frozen product generation rather than rewriting the failed generation's receipts.
+The verifier itself is unchanged; the accepted full-cohort comparison is preserved,
+not rerun or replaced.
+
+That successor completed fresh inventory, scoring, HLA evaluation and the registered
+5,000-replicate bootstrap, then stopped before publication when NetMHCIIpan omitted two
+`DRB1*04:04` ground-truth peptides containing selenocysteine (`U`). The strict row
+completeness check rejected the class-II binding table rather than shrinking it; see the
+[binding failure record](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/applicability_binding_failure.json).
+NetMHCIIpan receives only its canonical residue alphabet in the repair. Unsupported
+peptides remain explicit rows with missing rank/core, `unsupported_residue` status and
+the exact residue reason; motif accounting labels them unscored rather than nonbinders.
+The [real predictor smoke](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/unsupported_residue_real_smoke_proof.json)
+retains all 580,370 unique allele/set/peptide rows: 580,368 scored rows and exactly the
+two affected ground-truth peptides as explicit unscored rows. Because binding and motif
+producers changed, publication still requires a fresh frozen successor generation.
+
+The next frozen attempt confirmed that its remaining HLA and bootstrap coordinators
+used approximately one core each. At the user's request it was cancelled before
+publication and retained as diagnostic evidence; see the
+[cancellation record](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/serial_product_chain_cancellation.json).
+The replacement uses bounded process workers for disjoint HLA model/reference
+evaluations and spectrum-bootstrap groups, and bounded per-allele binding commands.
+One parent still owns each deterministic aggregate, phase marker and generation
+receipt. The [parallel repair proof](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/parallel_product_repair_verification.json)
+binds 1,427 benchmark tests, 64 HLA tests, static checks and real two-worker HLA,
+bootstrap and command executions. Native receipt validation is unchanged and remains
+mandatory in every phase. A new frozen generation is still required; partial products
+from the cancelled run are not adopted.
+
+Monodelphis is now reserved for validation and is excluded from every benchmark/test
+metric, aggregate, bootstrap, panel and publication receipt. The active product cutover
+retains its native predictions privately with an explicit `validation_only` role, but
+creates no scoring input or prediction aliases for them. Both leaked and deleaked
+cross-species test views contain Chromera, N. crassa, Oryzias and Phaeodactylum only.
+The deleaked denominator is 73,884 spectra; its pooled non-tryptic group is Chromera
+plus Oryzias (38,706 spectra). The leaked MGF opportunity count is 261,573, while its
+existing HDF-aligned scoring denominator is 258,743; those distinct denominator
+semantics remain explicit. Panels and publication for the superseded five-species
+product were cancelled before execution in the
+[publication-boundary record](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/transaction-optimization/monodelphis_publication_boundary.json).
+Historical five-species source construction, native executions and exact counts below
+remain provenance records, not current test results.
+
+The first four-species product completed its computational phases, but an emitted-file
+inspection rejected publication before any copy or Figure 2 render. Across 557 panel
+pairs it found 22,422 painted 0.17 pt strokes inherited from alphapepttools' independent
+style snapshot, 61 explicitly oversized strokes, 23 under-filled canvases, two clipped
+PTM captions and three implicit 8.4 pt figure titles. Those are artwork failures, not
+scientific-result changes; the failed panel generation remains preserved as diagnostic
+evidence and is not publishable.
+
+The shared figure wrapper now binds alphapepttools to the manuscript stroke settings,
+the generic exporters fail on out-of-band strokes, emphasized lines use the 1 pt
+ceiling, and figure titles resolve numerically inside the 5--7 pt band. Standalone
+regime panels compact their authored canvas without backend-specific tight cropping;
+single-cell precision panels choose the smallest measured width preset that contains
+their legend; and the PTM capability explanation wraps only when its rendered width
+exceeds the page. The successor rendering must keep the completed computational product
+at its original paths, validate it in its original frozen source context, and create
+fresh panel, motif, Figure 2 and publication receipts from a new frozen rendering
+source. Copying phase markers or rebasing path-bound metric, bootstrap or HLA receipts
+would not authenticate the computation.
+
+
+
+
+Receipt coverage alone does not certify the regenerated products. No superseded
+prediction was reused. Independent discovery remains the primary PTM protocol
+across all 75 materialized strata; the 58-stratum `min200` main display is not an
+inference eligibility filter, and the `min3` supplement
+retains the entire inventory.
+
+The four unavailable primary RNoVA strata are `dileu4plex_t`, `dileu4plex_y`,
+`dileu4plex_k` and `dimethyl_any_n_term`. Their longest retained mass-tag
+sequences have lengths 4, 2, 5 and 5 respectively, below the native empirical
+null's minimum n-gram length of six. The content-bound
+[`native_method_limitations-v4.json`](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/rnova-method-limitations/native_method_limitations-v4.json)
+binds each exact input, selected task, terminal status and native logs. These
+failures remain unavailable/`NaN`, not zero-valued performance. Infrastructure
+failures, partial outputs and unlisted failures remain publication blockers.
+This successor-bound manifest retains the same four limitation entries. Historical
+missing-count inventories elsewhere in this document do not describe this cohort.
+
+The fresh all-75 pooled run is a separate sensitivity at
+`S=$C/pooled_rnova_sensitivity`. Its `pool_verification.json`,
+`pin_verification.json`, `decode_verification.json`, `scatter_verification.json`
+and `score_verification.json` record completed construction, native discovery,
+raw stage-five decoding, scatter and scoring. One shared pin supplies 114,019
+effective inputs, scattered to all 140,343 membership rows in 75 strata.
+Deduplication preserves physical identity plus effective precursor mass and
+charge; removing sequence annotations does not undo reference-defined cohort
+construction or precursor hypotheses. See [the PTM protocol](ptm_fixed_vs_discovery.md#current-repair-campaign-evidence-2026-09-18)
+for the linked stage evidence and exact primary limitation inventory.
+
+The retired comparison plan is `S/comparisons/identity-cache-publication/plan.json`.
+The declared successor comparison is `S/comparisons/editable-count-publication/plan.json`,
+with its own `pooled_vs_primary.csv` and `.json` outputs. Comparison and the separately
+labelled pooled publication/reproduction bundle remain pending. The publisher requires
+the explicit successor `--comparison-plan`, not retired plans or output paths.
+Pooled score completion does not imply comparison or publication completion.
+Never select the better protocol per stratum, substitute pooled predictions for a
+failed primary run, or fill missing primary metrics/differences with zeros.
+The separate bundle must retain exact regeneration commands and required-input
+identities. Generation receipts may bind authentic primary native receipts and
+explicitly separate pooled native-cache/manifest evidence as inputs; they must
+not manufacture fresh inference receipts for pre-existing pooled predictions.
+This sensitivity does not mutate Figure 2 or add HLA search outputs to final figures.
+Neither protocol publishes RNoVA final peptide-FDR or empirical-FDR metrics.
+These records establish computational evidence only, not held-out independence,
+prospective calibration or biological validation.
 
 ## Prediction chemistry and scoring
 
@@ -16,8 +527,8 @@ tokenizer. The curated HDF still defines the spectrum denominator for every mode
 
 `external_model_evals/peptide.py` parses saved predictions independently of AlphaNovo's training
 vocabulary. It resolves numeric, parenthesized, named and UniMod tags using local modification
-masses. Known rounded masses retain the scorer's existing resolution tolerance; unrecognized
-numeric deltas keep their mass. Terminal pyro-Glu is represented as a replacement of the first
+masses. Numeric annotations retain their stated finite mass rather than snapping to a nearby
+named modification. Terminal pyro-Glu is represented as a replacement of the first
 residue, so leading ammonia-loss notation and residue-attached notation score identically.
 Multiple modifications on a residue contribute their combined mass rather than overwriting
 one another.
@@ -40,27 +551,28 @@ the original HDF annotations are, with best-beam predictions aligned to every HD
 An emitted native `<unk>` remains an unresolved error, not a removable formatting token. No
 training vocabulary, inference output, reference row or NOVOR tolerance is changed by rescoring.
 
-Scoring provenance includes the parser, adapter and metric code plus the local named-mass table.
-Bootstrap caches also validate this identity. A parsing change requires rescoring and rebuilding
-bootstrap caches before aggregating or rendering publication results.
+Scoring provenance records parser, adapter, metric and local named-mass-table producers.
+A parsing or input change requires explicit rescoring and rebuilding of bootstrap caches
+before aggregating or rendering publication results; records do not detect content changes.
 
-The initial `audit_tokenization.py` compares frozen before/after source trees against the same saved
-predictions, checks input hashes and target-row identities, and writes only under repository
-`outputs/`. Its `run-species` command handles one registered species; `aggregate` requires all
-species and reports equal-weight species means. `audit_tokenization.sbatch` runs the species
-comparison as a bounded CPU array. The audit does not replace the shared suite's published
-metrics or figures. That initial audit exposed an asymmetric reference bug: Carbamyl was retained
-in predictions but dropped from pre-tokenized references. Its initial "after" metrics are diagnostic
-only, not corrected benchmark results.
+`audit_tokenization.py` compares explicitly selected before/after source trees against the same
+saved predictions and checks target-row identities, writing under repository `outputs/`.
+Its `run-species` command handles one registered species; `aggregate` requires all species
+and reports equal-weight species means. `audit_tokenization.sbatch` runs the species comparison
+as a bounded CPU array. The audit does not replace the shared suite's published metrics or
+figures. The historical initial audit exposed an asymmetric reference bug: Carbamyl was retained
+in predictions but dropped from pre-tokenized references. Its initial "after" metrics are
+diagnostic only, not corrected benchmark results.
 
 `audit_scoring.py` is the symmetric follow-up. It scores AlphaNovo and all applicable competitors,
-regenerates and hashes legacy arrays under the frozen original scorer (including AlphaNovo),
-cross-checks the original competitor point estimates, and independently reconstructs every
-reference mass row from the original annotations and the local AlphaBase mass tables, bypassing
-the scoring tokenizer. It rejects any lost reference mass, different model denominator, changed
-native AlphaNovo prediction mass, changed input/source snapshot, or disagreement between the
-annotation-derived correctness and cached correctness. Changed rows retain both HDF and source
-indices for reliable inspection; HDF row numbers must not be used directly as raw CSV row numbers.
+regenerates legacy arrays under the selected original scorer (including AlphaNovo), cross-checks
+the original competitor point estimates, and independently reconstructs every reference mass row
+from original annotations and local AlphaBase mass tables, bypassing the scoring tokenizer.
+It rejects lost reference mass, different model denominators, changed native AlphaNovo prediction
+mass, or disagreement between annotation-derived correctness and cached correctness. Current
+source records contain root/revision, not file-content authentication. Scientific target-row/mass
+identities are computed from decoded arrays, not by hashing input files. Changed rows retain HDF
+and source indices; HDF row numbers must not be used directly as raw CSV row numbers.
 
 The follow-up emits separate equal-species `macro_summary.csv` and spectrum-pooled
 `pooled_summary.csv`; pooled recall at 5% empirical FDR uses one global confidence threshold.
@@ -98,12 +610,18 @@ Every model-specific invocation is versioned in
 `experiments/benchmark/model_runners/<model>/run.sh`; `models.yaml` delegates to
 those scripts instead of embedding shell pipelines. Competitor scripts take
 explicit input and output arguments plus a checkpoint where the upstream tool
-selects one; RNoVA instead uses its environment-owned, hash-attested checkpoint
-pair. PiPrimeNovo and RefineNovo additionally
+selects one; RNoVA instead uses its environment-owned checkpoint pair recorded in its
+runtime manifest. PiPrimeNovo and RefineNovo additionally
 run in task-local temporary working directories because their upstream code
 writes fixed output names in the current directory.
 
-## Status
+## Historical status inventory (pre-repair, July–September 2026)
+
+This table and the dated execution inventories below preserve historical observations,
+including any recorded hashes; those hashes are not active workflow prerequisites.
+Their missing predictions, record gaps and execution counts are not current campaign status.
+The [historical terminal evidence](#historical-terminal-evidence-and-separate-pooled-sensitivity-2026-09-19)
+records later campaign observations; use the active workflow above for current requirements.
 
 | Model | Tier | Env (py) | Ckpt | Ran | Caveat |
 |---|---|---|---|---|---|
@@ -120,9 +638,9 @@ writes fixed output names in the current directory.
 | ModaNovo | 3 | modanovo (3.10) | ✓ | 5/5 | `STATUS.md` says DROPPED (stale) |
 | RNoVA | 3 | rnova (3.11) | ✓ (not via `{ckpt}`) | 37 species | **`batch_size: 1` only in a partial 7-file rerun** |
 
-## Integrity notes
+## Historical integrity notes
 
-Read these before trusting the table.
+Read these before trusting the historical table; they are not a census of current selected outputs.
 
 1. **The scripts that actually ran are mostly not in git.** Most cells were launched by `$BENCH/*.sh`
    wrappers (`submit_rerun_wave1.sh`, `submit_topup*.sh`, `submit_refinenovo.sh`,
@@ -154,8 +672,10 @@ resolution behind the numbers in this file was not recorded anywhere.
   3.9 contranovo / 3.10 adanovo·ctc·modanovo·mhcnuggets / 3.11 rest) still solve independently.
   Resolved interpreters are unchanged: helixnovo 3.8.16, contranovo 3.9.23, adanovo 3.10.20,
   modanovo 3.10.20, and the rest 3.11.15 — identical to the pre-merge per-env locks.
-- **Invocation changed.** `competitor_runner.build_run_command` now emits
-  `pixi run [--as-is] --manifest-path envs/pixi.toml --environment <ModelSpec.env> bash -lc …`.
+- **Invocation changed.** The native command is
+  `pixi run --frozen --no-install [--as-is] --manifest-path envs/pixi.toml --environment <ModelSpec.env> bash -lc …`.
+  `competitor_runner.build_run_command` now encloses it in the project-Python inference-receipt
+  wrapper; only the native model executes in the isolated environment.
   `models.yaml`'s `env:` field is the environment name, no longer a directory name.
   The `default` environment is deliberately empty, so omitting `-e` fails loudly.
 - **`$PIXI_PROJECT_ROOT` preserved.** Pixi would point it at `envs/`, but the `run_cmd`s and the
@@ -212,9 +732,10 @@ enter the master table, report, figures or active model configuration.
 
 ## Nine species v2 deleaked derivative
 
-`nine_v2_deleaked` was produced without reinference. The retained spectrum mask was applied to the
-existing `nine_v2_balanced` HDF/MGF data and to each model's saved prediction files using a
-format-specific, validated source-row identifier.
+The historical `nine_v2_deleaked` derivative was produced without reinference. The retained
+spectrum mask was applied to existing `nine_v2_balanced` HDF/MGF data and each model's saved
+prediction files using a format-specific, validated source-row identifier. Hashes below are
+historical audit records, not requirements for current producers.
 
 - **Exclusions.** The mask is the union of MetaPTM capped-20 training sequences and a deterministic
   sequence union extracted from the canonical pool-resident MassiveKB training HDFs:
@@ -255,8 +776,8 @@ format-specific, validated source-row identifier.
 
 ## Five species v0.8.3 canonical holdout
 
-The publication `five_deleaked` cell is the official v0.8.3 Arrow validation
-split, not the older v0.8 HDF/MGF pair. It contains 82,993 spectra:
+The historical five-species `five_deleaked` construction used the official v0.8.3 Arrow validation
+split, not the older v0.8 HDF/MGF pair. Before excluding Monodelphis from test products, it contained 82,993 spectra:
 Chromera 11,920; Monodelphis 9,109; N. crassa 15,507; Oryzias 26,786; and
 Phaeodactylum 19,671. Exact charge, precursor-mass, peak-array fingerprints
 match 82,370 rows to the historical source MGF; the remaining 623 acquisitions
@@ -278,20 +799,21 @@ authoritative Arrow record, so all models share one ordered denominator.
   (`MODEL=PiPrimeNovo CELL=five_deleaked sbatch experiments/benchmark/run_competitor_cell.sbatch`
   or the same command with `MODEL=RefineNovo`), with the authors' recommended CTC beam width of 40
   and RefineNovo precursor-mass control at 0.1 Da. AlphaNovo and RNoVA also run on the full corrected cell.
-- **AlphaNovo checkpoint.** The corrected-cell checkpoint comparison selected
-  `model-epoch07-step058144-peprecall0.5396.ckpt`. `models.yaml` applies it to
-  both five-species cells while retaining the historical 0.5156 checkpoint for
-  the already-published nine-species runs.
+- **Historical AlphaNovo checkpoint selection.** The corrected-cell comparison selected
+  `model-epoch07-step058144-peprecall0.5396.ckpt` for both five-species cells while retaining
+  the historical 0.5156 checkpoint for nine-species runs. This was evaluation-driven promotion,
+  not an untouched final test. The current registry subsequently moved to the joint bidirectional
+  checkpoint described above; a registry edit does not authenticate historical prediction weights.
 - **RNoVA publication.** `run_rnova_five_v083_mig.sbatch` writes each array task only to the private
   `$BENCH/predictions/RNoVA/five_v083_deleaked` staging cell; it never writes a partial
   `five_deleaked` directory. After all five tasks succeed, the committed publication driver is
   `uv run python -m experiments.benchmark.promote_rnova_five_v083`. It requires exactly the five
-  registered species, matches every CSV row count to its authoritative MGF, hashes all ten files,
-  writes `manifest.json` with final canonical paths, then installs the attested directory and
+  registered species and matches every CSV row count to its authoritative MGF. It records file
+  paths and sizes in `manifest.json` with final canonical paths, then installs the directory and
   manifest together atomically at `$BENCH/predictions/RNoVA/five_deleaked`. Filesystems supporting
   `RENAME_NOREPLACE` use it directly; GPFS rejects that flag, so the driver serializes publishers
   with a persistent parent lock, rechecks that the destination is absent, and uses a same-filesystem rename.
-- **Artifacts.** Row identities, source/output hashes, missing-row manifests,
+- **Historical artifacts.** Row identities, source/output hashes, missing-row manifests,
   and the complete alphabet contract live under
   `$BENCH/curated/five_v083_deleaked/`; model subset decisions are recorded in
   `prediction_subset_audit.csv`.
@@ -302,12 +824,12 @@ authoritative Arrow record, so all models share one ordered denominator.
 
 ## Nine species v2 model-aware maximal de-leak
 
-`nine_v2_maximal_deleaked` uses the union of the canonical AlphaNovo capped-20
+The historical `nine_v2_maximal_deleaked` construction used the union of the canonical AlphaNovo capped-20
 and MassiveKB caches plus every enumerable competitor training corpus relevant
 to the selected model field: Casanovo multi-enzyme, InstaNovo
 CompOmics/PRIDE, phospho and ProteomeTools, ModaNovo development PSMs, and the
 conservative full nine-species-v1 corpus for AdaNovo/ContraNovo. Every source
-path, row count and SHA-256 is recorded in
+path, row count and historical SHA-256 was recorded in
 `$BENCH/exclusions/maximal/manifest.json`; the normalized union contains
 6,818,981 unique bare peptides.
 
@@ -333,15 +855,14 @@ uses the official v0.8.3 Arrow validation split instead.
 
 ## AlphaNovo
 
-- **Env / source** every cell: `uv run --offline --frozen` in `/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/data_bootstrapping` at `4474bedfe24929fbbb795cca7a53e0db7c83b098` (tracked tree clean at launch). **Ckpt** every cell: `$BENCH/models/alphanovo_no_pxd006939_ptm_holdout/no_PXD006939_ptm_holdout.ckpt`, sha256 `e633a1f159915c471b9bb2f820138af96fee22a20a3f755da26f6c6e77e90bd9`, pulled from `dais:/dais/fs/scratch/phih/alphanovo/runs/mleb/`. It holds PXD006939 PTM data out at training time, so one decoder serves the species cells and the immunopeptidomics arm.
-- **Cmd** `model_runners/alphanovo/run.sh <hdf-dir> <output-dir> <cell> <ckpt> <n-beams> <n-return> <method> <batch-size> <multi-objective> <source-root|-> <source-revision|->`. A tracked source root runs that checkout's `scripts/inference.py` and frozen uv lock after verifying its exact Git revision and clean tracked state. Every cell uses `10 1 constrained 32`.
+- **Historical env / source:** `uv run --offline --frozen` in `/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/data_bootstrapping` at `4474bedfe24929fbbb795cca7a53e0db7c83b098` (recorded as tracked-tree clean at launch). **Historical checkpoint:** `$BENCH/models/alphanovo_no_pxd006939_ptm_holdout/no_PXD006939_ptm_holdout.ckpt`, SHA-256 `e633a1f159915c471b9bb2f820138af96fee22a20a3f755da26f6c6e77e90bd9`, pulled from `dais:/dais/fs/scratch/phih/alphanovo/runs/mleb/`. Its filename and intended PXD006939 exclusion are not authenticated training-lineage evidence. These are historical run notes, not the current registered checkpoint identified above.
+- **Cmd** `model_runners/alphanovo/run.sh <hdf-dir> <output-dir> <cell> <ckpt> <n-beams> <n-return> <method> <batch-size> <multi-objective> <source-root|-> <source-revision|-> <precursor-match-mode>`. A tracked source root runs that checkout's `scripts/inference.py` and frozen uv lock after verifying its exact Git revision and clean tracked state. Registry settings select the source, checkpoint and decoder configuration.
 - **Drivers** `model_runners/alphanovo/run.sh`, `models/alphanovo_runner.py`, `run_alphanovo_cell.sbatch`, `per_species_alphanovo.sbatch`, `smoke_alphanovo_five_deleaked.sbatch`
-- **Settings** Per-species: `p.hpcl91,p.hpcl94g`, gpu:h100:1, 160G, 48 h, `--array=0-18%4`, resumes by skipping a parseable, cardinality-matched publication. Inference: 50 ppm, isotope `[0,1]`, `min_peptide_len=6`, padded attention (`model.varlen=false`).
+- **Historical settings:** Per-species `p.hpcl91,p.hpcl94g`, `gpu:h100:1`, 160G, 48 h, `--array=0-18%4`; the old driver skipped parseable, cardinality-matched outputs. That reuse is not accepted by the current fresh-output receipt contract. Inference used 50 ppm, isotope `[0,1]`, `min_peptide_len=6`, and padded attention (`model.varlen=false`).
 - **Fixes**
-  - The checkpoint has a 135-token vocabulary and auxiliary fragment-annotation and composition heads. It must run in the training checkout that created it; reconstructing its tokenizer and architecture in the benchmark checkout is not equivalent. `models.yaml` therefore binds every cell to the exact `feat/data_bootstrapping` source root and revision with `multi_objective=true`; the persisted ordered alphabet is used only to score saved token IDs.
-  - There is a single confidence-gating policy now -- none -- so the published names are the plain `test/mass_precision_recall_batched_*`. The runner still emits the training checkout's own full metric set rather than the suite's restricted published set, so `score_alphanovo_subset` recomputes the published set from the saved best-beam predictions, which is what every competitor's metrics CSV also carries.
+  - The historical checkpoint has a 135-token vocabulary and auxiliary fragment-annotation and composition heads. It must run in the training checkout that created it; reconstructing its tokenizer and architecture in the benchmark checkout is not equivalent. `models.yaml` records the source root and revision with `multi_objective=true`; the persisted ordered alphabet defines saved token IDs for scoring.
+  - Native inference applies no confidence cutoff and exports predictions without computing reference metrics. The current scorer recomputes the published metrics from saved best-beam predictions and explicit HDF/reference inputs, as it does for competitors.
   - `prediction_method` is validated against `(greedy, constrained)` and fails loudly — mismatched confidence definitions would silently poison the leaderboard.
-  - `_flatten_metrics` expands nested metric dicts so `_to_float` doesn't crash.
 - **Evidence** 19 species across 3 cells, array `5648803` (19/19 COMPLETED); rescored 82,993 / 355,245 / 769,849 spectra; PSM exports of the same counts; bootstrap caches `5651582`, groups `5652088`, pooled regime `5651846`/`5651847`. Superseded metaPTCM v0.8.3 arm archived at `$BENCH/predictions/AlphaNovo_mleb_05396_archived_20260810/`.
 
 ## Casanovo
@@ -357,7 +878,7 @@ uses the official v0.8.3 Arrow validation split instead.
   - The CLI split output directory and output root. The canonical runner strips `.mztab` from the root so Casanovo writes the registered path exactly.
 - **Superseded runs** greedy 5.2.1 outputs are under `$BENCH/quarantine/casanovo_v521_beam1_*`; 5.2.0 outputs are under `$BENCH/quarantine/casanovo_v520_*`; the diagnostic beam-5 run remains under `$BENCH/predictions_beam5/Casanovo/`.
 - **Evidence (2026-09-02)** job `5843412` completed `five_deleaked`; array `5843785` completed the 41 missing species after the initial cell jobs had published the other 53. Every one of the 94 logs records Casanovo 5.2.1, beam 10 and batch 512. Prediction-manifest SHA-256 values (filename plus mzTab bytes) are `5989aef97e05d278533de01ce79f87ee8f9ce56365cc9731585718085baff596` (`five_deleaked`), `ca350a4a794d78a380e2cef3174c673f8b100fb91a453455221e6dba9034a05c` (`five_leaked`), `848da5b16b4d3dddc45b58d0740819fdae2f9d0e825f37838f394c844d71efb4` (`nine_species`) and `145f6d388613de724004bf1dfd6dcc1125869d3692babee7ad648637a1f99062` (`ptm_holdout`).
-- **Remaining provenance limit** prediction files do not yet carry machine-validated runner/config sidecars. The current generation is attested by the 94 native logs and the manifest hashes above; changing the runner or inference config still requires an explicit re-inference rather than automatic stale-prediction rejection.
+- **Historical provenance limit** those prediction files lacked runner/config sidecars. The 94 native logs and manifest hashes above describe that run, not active content authentication. Changing the runner or inference config requires explicit re-inference; current plain records do not automatically reject same-path stale predictions.
 
 ## InstaNovo / InstaNovo+
 
@@ -456,14 +977,14 @@ uses the official v0.8.3 Arrow validation split instead.
   - `SLURM_TMPDIR` is unset on this cluster and `set -u` made it fatal (5299119) → `_common_setup` derives its own `JOB_TMP`.
   - `--export=NONE` means PATH must be re-exported, plus `export SLURM_EXPORT_ENV=ALL` (**only** in `build_suite_sbatch`) so PATH reaches the `srun` steps — 5299150 died `execve(): uv: No such file or directory`.
   - `DDPStrategy(...)` stripped from the **inference-path** Trainer only (`model_runner.py:156`); the `train()` Trainer at :320 still has it. DDP otherwise leaves unmerged per-rank `_denovo.txt`.
-  - Ckpt pre-sanitized: audit requires empty torch unsafe-globals, loads `weights_only=True`, rewrites a tensor-only `state_dict`; `provenance.json` records src/dst sha256.
+  - Ckpt pre-sanitized: audit requires empty torch unsafe-globals, loads `weights_only=True`, and rewrites a tensor-only `state_dict`; current provenance records source/destination paths and sizes rather than hashes.
   - `config.yaml n_workers 2 → 0`, enforced by `run_helixnovo2._validate_config`; decoding must be `greedy`.
 - **Incomplete** five_deleaked 5/5, five_leaked 5/5, nine_v2_balanced 9/9 — but **nine_v1_deleaked and nine_v1_leaked are 8 CSV / 9 `_denovo.txt` / 9 `.log`**: `Bacillus-subtilis_0` produced native output but the conversion/row-count step never completed. Suite/sp job scripts are not in the repo; only logs survive (`pihelixnovo2_sp_5310471`, tasks 0–36).
 
 ## RefineNovo
 
 - **Env** `ctc` (shared with PiPrimeNovo), py 3.10. **Ckpt** `envs/ctc/checkpoints/refineNovo_massivekb.ckpt` (388 MB, bare name in models.yaml, resolved via `cd`)
-- **Cmd** `model_runners/refinenovo/run.sh {mgf} {out} {ckpt}` runs `RefineNovo.RefineNovo` from a task-local temporary directory and post-processes its private `denovo_LAUD.txt`.
+- **Cmd** `model_runners/refinenovo/run.sh {mgf} {out} {ckpt}` invokes `refinenovo_native run --` with unchanged author arguments, loads the prepared imputer, runs `RefineNovo.RefineNovo` from a task-local temporary directory, and post-processes its private `denovo_LAUD.txt`.
 - **Drivers** `model_runners/refinenovo/run.sh`, `reinference.sbatch`, `$BENCH/submit_refinenovo.sh`, `refinenovo_to_csv.py`, `envs/ctc/setup.sh`, `envs/ctc/_refine_debug/run_small.sbatch`
 - **Settings** `p.hpcl91,p.hpcl94g`, gpu:h100:1, 16 cpus, 128G, 8 h. `n_beams: 40` (sed'd by setup.sh; shipped default 5), `PMC_enable: True`, `mass_control_tol: 0.1 Da`. `CUDA_HOME=/fs/pool/pool-hartout/.software/cuda/128/toolkit`. cuda **12.8** not 12.1 — nvcc 12.1 rejects gcc>12 and `torch_imputer` JIT-compiles with the env's gcc 14.
 - **Fixes** (without these every prediction is empty or the run won't import)
@@ -475,12 +996,15 @@ uses the official v0.8.3 Arrow validation split instead.
     omitted it, so every spectrum raised `TypeError` inside the swallowing thread and inference
     silently fell back to raw CTC with **no mass control**. Now passed explicitly as `0.1` at
     `denovo/model.py:358` and `:404`, matching PiPrimeNovo's default (same knapDecode kernel).
-    **Verified 2026-08-25 that every current prediction was produced *after* this fix, so no arm
+    **Verified 2026-08-25 that every current prediction was produced *after* this fix, so no decoder
     ran without mass control:** the patched `model.py` is dated 2026-07-30 06:00, while the
     newest prediction per cell is five_deleaked 2026-08-06, five_leaked 2026-08-06,
     nine_species 2026-07-30 10:09, nine_v1_leaked 2026-07-31, ptm_holdout 2026-08-23. Any note
-    claiming this arm ran under-tuned without mass control is stale.
-  - `pip install -e denovo/RefineNovo/imputer-pytorch` — JIT-compiles a CUDA ext **at import**, so it only imports on a GPU node.
+    claiming this decoder ran under-tuned without mass control is stale.
+  - The author's eager `torch_imputer` import invokes JIT compilation. A frozen environment's
+    changed absolute include/link paths can rebuild the library even with identical GPU
+    architectures. The native adapter intercepts only that eager load and returns the
+    prepared, read-only library; unrelated compilation requests are rejected.
   - Task-local work directory + post-process: `predict_step` **appends** to `./denovo_LAUD.txt`, the CSV writer is commented out, and `--output` only sets the `.log` path. A shared source cwd races under array fan-out; the runner now uses a unique `mktemp` cwd per task and converts that private append-file.
 
 ## ContraNovo
@@ -499,11 +1023,12 @@ uses the official v0.8.3 Arrow validation split instead.
 ## ModaNovo
 
 - **Env** `modanovo`, py 3.10 (Casanovo v4.0.0-based). **Ckpt** `$BENCH/models/modanovo/modanovo_model.ckpt` (569 MB)
-- **Cmd** `model_runners/modanovo/run.sh {mgf} {out} {ckpt}` → `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 modanovo sequence -o {out} --model {ckpt} {mgf}`
+- **Cmd** `model_runners/modanovo/run.sh {mgf} {out} {ckpt}` exports `NUMBA_BOUNDSCHECK=1` and runs `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 modanovo sequence -o {out} --model {ckpt} [--config task-local.yaml] {mgf}`. The optional config changes only `predict_batch_size` when `MODANOVO_PREDICT_BATCH_SIZE` is explicitly set to a positive integer.
 - **Pins** `modanovo @ git c26008e5` (**release tag v1.0.0**), `depthcharge-ms @ git bd2861ff`
-  (neither has a PyPI release), `pyteomics >=4.6,<5`. Nothing here is patched: no `setup.sh`, no
-  local diff, and the installed `modanovo/denovo/model.py` is byte-identical to upstream at the
-  pinned commit.
+  (neither has a PyPI release), `pyteomics >=4.6,<5`. The historical audit found the
+  installed `modanovo/denovo/model.py` byte-identical to the pinned upstream commit.
+  The current launcher adds the bounds-check safety setting described below; that
+  execution change must be retained in source/runtime evidence.
   **Repinned 2026-07-27 from `main` HEAD (`7e02cecc`) to `v1.0.0`,** the release the paper cites.
   Exactly one upstream commit separates them — `7e02cecc` "treat discarded beams as finished" (Sam
   Khan, 2025-12-04), a two-line change moving `finished_beams |= discarded_beams` above the
@@ -517,14 +1042,15 @@ uses the official v0.8.3 Arrow validation split instead.
   `v1.0.0`.** Audited by byte-comparison of every cell against its archived
   `*.postrelease_7e02cec_20260730` copy: `five_deleaked` 5/5 differ, `five_leaked` 5/5 differ,
   and `nine_species`, `nine_v1_deleaked`, `nine_v1_leaked`, `nine_v2_deleaked` all differ;
-  `ptm_holdout` has no archive and postdates the repin. No cell still carries `7e02cecc` output,
-  so ModaNovo numbers are comparable to the paper's model and need no further re-inference.
+  `ptm_holdout` had no archive and postdated the repin. This 2026-08-25 audit established
+  the release used by those historical outputs, not fresh inference receipts for the
+  current campaign or a blanket exemption from re-inference.
 - **Drivers** `fanout_competitors.sbatch`, `run_competitor_cell.sbatch`, `competitor_runner.py`, `build_envs.sbatch`
-- **Settings** `p.hpcl8,p.hpcl93,p.hpcl91,p.hpcl94g`, gpu:1, 10 cpus, 64G, 6 h, fanout `--array=0-15%8`. No flash-attn needed (Turing RTX 5000 works).
-- **Decoding** no `-c/--config` is passed, but upstream `Config.__init__` loads the packaged
-  `modanovo/config.yaml` unconditionally, so the run uses the authors' defaults verbatim — provably
-  identical to the README Quickstart's explicit `-c modanovo/config.yaml`. Recorded here because the
-  command line does not show them: `n_beams: 1` (**greedy**), `top_match: 1`, `precursor_mass_tol: 50`
+- **Historical settings** `p.hpcl8,p.hpcl93,p.hpcl91,p.hpcl94g`, gpu:1, 10 cpus, 64G, 6 h, fanout `--array=0-15%8`. No flash-attn needed (Turing RTX 5000 works). Current execution resources are recorded per selected task.
+- **Decoding** absent `MODANOVO_PREDICT_BATCH_SIZE`, the runner supplies no `-c/--config`
+  and upstream loads the packaged `modanovo/config.yaml`. With the override, it copies
+  that default to a task-local config and changes only prediction batch size.
+  The packaged settings are: `n_beams: 1` (**greedy**), `top_match: 1`, `precursor_mass_tol: 50`
   ppm, `isotope_error_range: [0, 1]`, `min_peptide_len: 6`, `max_length: 100`, `max_charge: 10`,
   `predict_batch_size: 2048`; spectrum preprocessing `n_peaks: 150`, `min_mz: 50.0`, `max_mz: 2500.0`,
   `min_intensity: 0.01`, `remove_precursor_tol: 2.0` Da. Neither the paper nor the README recommends a
@@ -539,6 +1065,15 @@ uses the official v0.8.3 Arrow validation split instead.
   Any renormalization of the peptide score must preserve the zero crossing, or the `confidence >= 0`
   admission gate becomes a no-op.
 - **Fixes**
+  - **Current bounds-check safety:** the runner unconditionally exports `NUMBA_BOUNDSCHECK=1`.
+    Empty post-filter peak arrays therefore raise `IndexError` into the native parser's
+    existing skip-invalid-spectrum policy instead of allowing out-of-bounds Numba
+    buffer reads. The [guarded-case verification](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/repair_campaigns/repair_20260916T221101Z_full/verification/bounds-walltime-recovery/guarded_case_verification.json)
+    records the selected completed native output, normalized output, historical inference
+    receipt chain, invalid-input diagnosis and full-input scientific comparison.
+    The original SIGSEGV is preserved evidence, but an unguarded repeat completed:
+    this is not a deterministic reproduction of the crash or proof of its exact stack.
+    Nor does successful guarded execution establish bitwise cross-hardware equality.
   - `TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1` — torch ≥2.6 defaults `weights_only=True` and rejects the numpy-scalar objects in the ckpt.
   - `pyteomics <5` — 5.0's `proforma.parse` returns `[]` not `None` for unmodified termini → phantom `[+0.000]-` tokens → `KeyError: '-[+0.000]'` on **every** prediction.
   - `pixi run -e modanovo` used to fail with `unknown environment`, so the runner scoped the env with `--manifest-path envs/modanovo/pixi.toml` alone. **Inverted 2026-07-28**: `-e modanovo` against `envs/pixi.toml` is now required, because the consolidated workspace's `default` environment is empty.
@@ -560,17 +1095,17 @@ residue before NOVOR alignment. Terminal modifications therefore do not add amin
 acids to the denominator. Metrics, PSM mass arrays, and bootstrap arrays share
 this view; saved token identities and
 reference chemical annotations are unchanged. A mass-equivalent call is not proof
-of the correct PTM chemistry or localization. Existing scoring fingerprints change,
-so previous metrics and bootstrap caches require regeneration before publication.
+of the correct PTM chemistry or localization. Previous metrics and bootstrap caches
+require explicit regeneration with this scoring behavior before publication.
 
 Both RNoVA whole-file and resumable runners retain supported named residue tokens
 observed in stage-four `filled_peptides.csv`, including recognized oxidation. The
 author-defined base vocabulary and numeric top-three candidates are preserved;
 no reference modifications are supplied to inference. `rnova_candidates.py`
 checks exact SeqFiller formula-table support and candidate capacity. Each pin keeps
-the filled discovery CSV and `candidate_evidence.json`; their content hashes and
-the helper's implementation hash invalidate earlier pins. Existing predictions
-remain historical results until a separately labelled, same-hardware rerun validates
+the filled discovery CSV and `candidate_evidence.json` as plain records. Pins must be
+regenerated explicitly when discovery inputs or candidate-generation behavior changes.
+Existing predictions remain historical results until a separately labelled, same-hardware rerun evaluates
 the change. Candidate retention is not an established accuracy improvement yet.
 
 RNoVA's dedicated `rnova` scoring adapter ranks saved target sequences by the sum
@@ -593,34 +1128,57 @@ or bootstrap replicate. Reports mark that metric as not evaluated by policy rath
 than missing or structurally unsupported. Historical RNoVA FDR fields are filtered
 from long tables, master tables, bootstrap evidence, and reports. Scoring provenance
 records `native_token_q_score_sum`, the per-model metric policy, and the adapter
-fingerprint; historical scoreless metrics and PSM tables must be regenerated before
+producer; historical scoreless metrics and PSM tables must be regenerated before
 publication.
 
 The row-count-only `rerun_rnova_b1.sbatch` and `rerun_rnova_b1_packed.sbatch`
 launchers are retired. Use `rnova_resumable.sbatch` for the same `cell|species`
-manifest with content-attested pins and chunks, or `rnova_packed.py` for bounded
-stage-five workers under one validated full-input pin. The registry runner delegates
-runtime validation to the pinned runner before discovery and before stage five.
-The separate HLA launchers still use their native pipeline; their setup patches
-remain required.
+manifest with recorded pins and chunks, or `rnova_packed.py` for bounded stage-five
+workers under one full-input pin. `check-pin` and `check-output` retain schema, row and
+scientific-association checks; runtime file-content authentication is not performed.
+Repair campaigns use this pinned execution path for both benchmark and HLA inputs.
+The historical standalone HLA launchers use a separate pipeline and are not the
+repair-campaign execution path.
 
-Scoring and RNoVA cache identities hash implementation sources, including launcher
-files. Even behavior-preserving cleanup changes those identities. Existing shared
-predictions, caches and figures are retained, not silently re-attested. A subsequent
-scoring or publication run must rebuild stale derived artifacts against the current
-sources, or use the archived source snapshot matching its recorded hashes.
+Campaign plans select `--rnova-workers 4 --rnova-chunk-size 2048`. Stages 1--4 still
+see the complete input; only stage five is partitioned across independent workers
+on the allocated GPU. Every worker retains native batch size one and one CPU
+thread, with the same discovery-derived candidate vocabulary. Pins, chunk inputs,
+raw chunk outputs and the combined target CSV retain plain manifests.
+Before expanding a changed execution profile, compare a complete native input
+against serial execution: spectrum identities, ordering, sequences and every
+token-level Q-score must agree, and discovery artifacts must remain unchanged.
+Reference labels do not choose candidates or resolve differences. This is execution
+packing, not a larger decoder batch or a final peptide-FDR filter.
 
-- **Env** `rnova`, py 3.11. **Ckpt** environment-owned (`models.yaml` records `null`): weights come from Zenodo 18352464 (`RNovA_Checkpoint.zip`, ~498 MB, CC-BY-4.0), symlinked into `envs/rnova/RNovA`; the canonical runner validates that pinned runtime manifest before inference.
+Scoring and RNoVA records retain implementation/launcher paths and configuration, not
+content hashes. Existing shared predictions, caches and figures remain preserved, not
+silently relabelled as fresh results. Regenerate affected pins, chunks and derived products
+explicitly after input, configuration or producer changes; same-path content changes are
+not detected automatically. There is no runtime-validation checksum command or digest cache.
+
+- **Env** `rnova`, py 3.11. **Ckpt** environment-owned (`models.yaml` records `null`): weights come from Zenodo 18352464 (`RNovA_Checkpoint.zip`, ~498 MB, CC-BY-4.0), symlinked into `envs/rnova/RNovA`; the runtime manifest records their paths without authenticating their bytes.
 - **Cmd** `model_runners/rnova/run.sh {mgf} {out}` → `run_isolated.sh {mgf} {out}` → `run_isolated_pinned.sh whole`: pin stages 1--4 on the full MGF, then publish the raw stage-five SeqFiller target CSV with the pinned candidate vocabulary. The resumable path uses `run_isolated_pinned.sh` and `rnova_resumable.sbatch` to reuse that same stage-four vocabulary across chunks. Neither path runs the unused stage-six final FDR script.
-- **Drivers** `model_runners/rnova/run.sh`, `envs/rnova/run_isolated.sh`, `envs/rnova/run_isolated_pinned.sh`, `rnova_resumable.sbatch`, `competitor_runner.py`, `envs/rnova/hla/{rnova_hla.sbatch,run_one_hla.sh}`, `$BENCH/rnova_b1_oversub.sh`
-- **Settings** per-species: gpu:1, 80G, 48 h. Oversubscribed rerun: gpu:4, 64 cpus, 460G, 24 h, `NGPU=4 PPG=3` → 36 slots, `--array=0-2%3`, `--exclude=hpcl9101`. HLA: `p.hpcl91` gpu:h100:1, 180G, 48 h, `PACK=6` procs/GPU (measured ~10.5 GB each; README says ~12 GB — `PACK=7` OOMs at 73.8/80 GB), `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, 4× OOM-retry. flash-attn built from source (`TORCH_CUDA_ARCH_LIST=9.0`, `MAX_JOBS=4`; allowed to fail).
+- **Drivers** `model_runners/rnova/run.sh`, `envs/rnova/run_isolated.sh`, `envs/rnova/run_isolated_pinned.sh`, `rnova_resumable.sbatch`, `competitor_runner.py`, `$BENCH/rnova_b1_oversub.sh`
+- **Archived standalone HLA workflow** The former `envs/rnova/hla/` array, per-file worker, and search-alignment scorer are preserved in `/fs/pool/pool-mann-borgwardt/alphanovo/source-archives/hla-extra-workflows-20260923T184902Z.zip` under `source/experiments/benchmark/envs/rnova/hla/`, not active drivers. The expanded archive is beside the ZIP at `hla-extras-20260923T184902Z/`. Current Figure 2 HLA inference uses the repair campaign and shared RNoVA runner; scoring uses the shared `eval_model` path.
+- **Historical settings** per-species: gpu:1, 80G, 48 h. Oversubscribed rerun: gpu:4, 64 cpus, 460G, 24 h, `NGPU=4 PPG=3` → 36 slots, `--array=0-2%3`, `--exclude=hpcl9101`. Archived standalone HLA: `p.hpcl91` gpu:h100:1, 180G, 48 h, `PACK=6` procs/GPU (measured ~10.5 GB each; archived README says ~12 GB — `PACK=7` OOMs at 73.8/80 GB), `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True`, 4× OOM-retry. flash-attn built from source (`TORCH_CUDA_ARCH_LIST=9.0`, `MAX_JOBS=4`; allowed to fail).
 - **Pins** `torch==2.7.1` + `triton==3.3.1` (flash-attn built against it); `setuptools==80.9.0` on the **conda** side (a pypi pin hard-conflicts with conda's 82.0.1); `protobuf==6.31.1`; **numpy deliberately unpinned** — upstream pins `numpy==2.3.0` but `workflow.py` needs numba, which caps `numpy<2.3` → unsatisfiable.
 - **Top-k rejection (measured 2026-09-02).** Job `5835401` compared k=10 with the published k=3 artifacts on the same inputs and GPU family. k=10 increased the unparseable share and reduced peptide and amino-acid recall in oxidation_m, acetyl_k, tmt6plex_k and phospho_s. Phospho remained rank 1 yet peptide recall fell from 0.3682 to 0.2970, showing that the extra artifact tokens harm decoding rather than recover the target modification. Pooled stage-4 discovery across all strata still placed only 2 of 75 target modifications inside the usable vocabulary.
 - **Fixes**
+  - Native discovery can have no empirical pool at the requested maximum n-gram length.
+    `rnova_native --source AUTHOR_MODULE --destination NEW_BUNDLE` prepares a separate
+    module that caps only the impossible upper lengths at the longest native discovery
+    mass-tag sequence. It preserves every feasible author sampling decomposition and
+    records native sequence/pool counts and requested/effective bounds as
+    `RNOVA_NGRAM_EVIDENCE`. It never reads benchmark labels or supplies fallback discovery
+    evidence. Install the module only in a new author tree, retain its preparation record as
+    `source_preparation.json`, and prepare that environment's `runtime_manifest.json`
+    before `freeze-source --rnova-runtime`. These are plain preparation/runtime records,
+    not cryptographic receipts. Never patch an active vendored tree.
   - `chmod +x RNovA.sh` — upstream tracks it 100644, harness calls `./RNovA.sh` → rc=126.
   - `FDR_stage1.py` writes `*_rnova_denovo_path_001fdr.csv` but Step4's glob and FDR-stage2 read `*_rnova_denovo_path_node_path001fdr.csv` → empty concat aborts the run.
   - Bounded the unbounded `while fdr != 0.01` search + index clamp: `FDR_stage1.py` overflows `merged[mid]` on Phaeodactylum / Candidatus-endoloripes / H.-sapiens; `FDR-stage2.py` separately on Vigna-mungo (crashing *after* SeqFiller, wasting the run).
-  - `run_isolated.sh` injects `SCANS=` per spectrum via awk — metaptcm MGFs lack SCANS and PathSearcher's title-dot-split fallback hits `UnboundLocalError: scan`. HLA worker also strips blank lines (decoy parser reads them as peaks → `float('')`).
+  - `run_isolated.sh` injects `SCANS=` per spectrum via awk — metaptcm MGFs lack SCANS and PathSearcher's title-dot-split fallback hits `UnboundLocalError: scan`. The archived standalone HLA worker also stripped blank lines (decoy parser reads them as peaks → `float('')`).
   - `Inference_Sequence.py`: drop empty entries from `candidate_amino_acids.split(';')` — empty top-k gives `".;Y;"` → `float('')` crash; added `fw.flush()` + progress logging (buffered writes make multi-hour runs look hung).
   - `run_isolated.sh` stages one species MGF into a `mktemp -d` because RNovA writes `decoy_mgf/` into the read-only source dir.
 - **Discrepancy (measured 2026-08-25)** `batch_size: 1` is set by `setup.sh:168`, but the vendored
@@ -633,13 +1191,13 @@ sources, or use the archived source snapshot matching its recorded hashes.
   −2.7 to −7.5 pp; the b1 figure reproduces the suite's recorded 0.5322). So the published
   setting is the favourable one for RNoVA, not a handicap. `predictions_b1/RNoVA` remains a
   partial side copy (3/0/2/1/1 CSVs) and is not the source of the published numbers.
-  Batch size joins GPU architecture as a decode-affecting nondeterminism for this arm.
-- **Five-species v0.8.3 rerun** array `5567307`: `p.hpcl91`, one
+  Batch size joins GPU architecture as a decode-affecting execution setting for this method.
+- **Historical five-species v0.8.3 rerun** array `5567307`: `p.hpcl91`, one
   `h100_pcie_2g.20gb` slice, 8 CPUs and 64 GB per species, five tasks capped at
   four concurrent. The launcher wrote the isolated staging cell `five_v083_deleaked`;
-  `promote_rnova_five_v083.py` validates the exact MGF/CSV row count and records
-  both file hashes for all five species before one directory rename publishes
-  outputs as canonical `five_deleaked`.
+  the historical `promote_rnova_five_v083.py` run checked exact MGF/CSV row counts and
+  recorded file hashes for all five species before one directory rename published
+  outputs as canonical `five_deleaked`. The current producer records paths/sizes instead.
 
 ## Bootstrap uncertainty
 
@@ -657,11 +1215,22 @@ residue, and UniMod-ID ordering without enforcing terminal context. For the appr
 repair, internal instances retain their recorded site and the explicit annotation
 `MassShift:-29.992806@M`, without claiming Hse or Met→Thr chemical identity.
 
-`repair_ptm_references.py` stages source-attested, annotation-only changes to the
+`repair_ptm_references.py` stages explicitly selected, annotation-only changes to the
 derived Arrow/HDF references before publication. Original inference MGFs, saved
 predictions, alphabet contracts, spectra, precursors, and row order stay unchanged.
-The repair manifest records old/new annotations and file hashes; the historical
-MGF `SEQ` labels are not authoritative scoring references. No spectra are excluded.
+The repair manifest records old/new annotations and file paths; historical MGF `SEQ`
+labels are not authoritative scoring references. No spectra are excluded.
+
+Scoring selects this evidence explicitly through `DatasetCell.reference_repair`
+or `--reference-repair`; proximity to a repaired directory never authorizes a
+substitution. A claimed pair must satisfy every declared target-row assertion, the complete
+raw opportunity count, and ordered precursor identities. Unpatched rows and unclaimed pairs
+retain strict chemistry checks. Producer and source-shard paths are retained in metrics and
+cache provenance; these records do not authenticate bytes, file sizes or timestamps.
+
+Campaign postprocessing creates a new `products/config` layer selecting that
+repair record. It does not edit the registries or `campaign.json` used by native
+inference; native records continue to reference their original inputs and controller.
 
 Native saved truth is a diagnostic, not the scoring target. Its historical unknown
 tokens retain their position/count during the saved-contract check. An additional
@@ -670,60 +1239,71 @@ annotations only when token counts and each position's mass agree at the persist
 alphabet's precision. Unknown tokens cannot supply evidence for that mass check.
 All scored references still come from the strictly validated original/repaired HDF.
 
-- **Scope**: every model in the canonical `five_deleaked` (82,993 spectra)
-  and `five_leaked` (355,245 spectra) cells. Per-species bundles live under
-  `$BENCH/bootstrap/results/spectrum`; spectrum-pooled cell bundles live under
-  `$BENCH/bootstrap/results/regime`.
-- **Sampling**: non-parametric spectrum bootstrap with 5,000 replicates,
-  seed 42 and exact-\(N\) multinomial weights. Every model in a
-  dataset/species group receives the same draw. The pooled analysis
-  concatenates species in the fixed registry order before drawing, so species
-  contribute in proportion to spectrum count and FDR uses one global
-  confidence ranking.
-- **Why exact-\(N\) multinomial weights**: the draw is the ordinary
-  non-parametric bootstrap (\(N\) spectra with replacement) written as
-  per-spectrum multiplicities rather than a resampled index array. Every
-  reported statistic is linear in those counts, so a replicate is a few dot
-  products over arrays that never move; multiplicities leave row order intact,
-  so each model's descending-confidence permutation is sorted once and reused
-  for all 5,000 FDR sweeps; the weight total is exactly \(N\), so the recall
-  and FDR denominators are a constant shared by every model and replicate,
-  where Poisson or Dirichlet weights would randomise the denominator and run
-  each FDR threshold search against a different total; and the point estimate
-  is the degenerate all-ones draw, so point and replicates cannot come from
-  different code paths. Rationale and the exactness assertion live in
-  `bootstrap_metrics._weight_chunks`.
-- **Statistics**: peptide recall, peptide precision, amino-acid recall,
-  amino-acid precision and recall at 5% FDR; each bundle stores the direct
-  point estimate, bootstrap mean and standard deviation, and the 2.5th/97.5th
-  percentile interval. RNoVA omits the final recall-at-FDR statistic by policy;
-  its native Q-score confidence remains available for precision-recall diagnostics.
-- **Alignment**: cache schema 4 treats each cell's HDF rows as the shared
-  target and denominator. When HDF and raw MGF counts agree, source-row
-  alignment is positional and the canonical HDF peptide fields replace any MGF
-  notation the current parser rejects. When the HDF is shorter, sequence,
-  modifications, sites, charge and precursor m/z map its rows to an
-  unambiguous ordered MGF subset. AlphaNovo predictions are restored to HDF
-  order through `library/precursor_df/spec_idx`; competitor predictions are
-  filtered at the matched MGF source rows. Ordered targets are hashed by
-  residue mass so the invariant is portable across tokenizer alphabets.
-- **Evidence**: every cache and bootstrap bundle is an atomic
-  NPZ/CSV/JSON triplet with input hashes, row count, cache hashes, replicate
-  keys and the bootstrap module hash. Drivers:
-  `bootstrap_metrics.py`, `bootstrap_cache_group_array.sbatch`,
-  `bootstrap_group_array.sbatch`; consolidated intervals are under
-  `$BENCH/bootstrap/results/`.
+### Current resampling and cache contract
+
+- **Sampling unit:** the default is the I/L-normalized peptide backbone, not an
+  individual spectrum. Every spectrum for a sampled backbone receives its
+  multiplicity, preserving repeated-spectrum dependence and paired model draws.
+  Spectrum resampling remains an explicitly named conditional diagnostic.
+- **Estimands:** primary point estimates remain spectrum-weighted. Equal-backbone
+  sensitivity estimates are reported separately rather than silently changing the
+  denominator. Joint macro analyses reuse shared backbone draws across strata.
+  Default runs use 5,000 replicates and seed 42; bundle metadata records the actual
+  selection, resampling unit, cluster counts, and producer.
+- **Statistics:** peptide and amino-acid precision/recall, plus recall at a
+  retrospectively selected empirical-FDR threshold where supported. These are not
+  prospective calibration or biological-validation claims. RNoVA does not expose
+  empirical-FDR metrics; native confidence is retained for PR diagnostics.
+- **Intervals:** percentile limits can exclude the observed point estimate.
+  Renderers draw those limits independently, without clipping or recentering them.
+  Nonestimable statistics remain NaN with explicit status and support counts;
+  an absent successful replicate is not evidence for a zero-width interval.
+- **Alignment:** schema-9 caches retain the exact ordered HDF target population.
+  Ordinary MGF/HDF alignment requires matching chemistry, localization, charge,
+  and precursor identity, including when the row counts happen to agree. Only an
+  explicitly selected repair record passing the scientific checks permits its declared
+  annotation changes. AlphaNovo predictions use persisted `spec_idx`; competitors
+  use retained zero-based raw-MGF positions. Target identities use residue masses
+  independently of a model's tokenizer.
+- **Evidence:** caches record inputs, saved alphabet contracts where applicable,
+  scoring producers and selected reference-repair evidence. Output-schema-3 NPZ/CSV/JSON bundles
+  retain shared seed/resampling-unit/model/replicate records and scientific target/backbone
+  reconciliation, not file-content digests. `target_row_sha256` identifies already-decoded
+  ordered target mass rows; it does not authenticate an input file. After changing inputs,
+  manifests, producers or source shards, explicitly regenerate caches and downstream products;
+  same-path changes do not invalidate reuse automatically. `bootstrap_metrics.py` commands
+  `build-cache`, `build-registered-cache` and `build-registered-cache-group` rebuild caches;
+  grouped drivers are `bootstrap_cache_group_array.sbatch` and `bootstrap_group_array.sbatch`.
+- **PSM tables:** the authenticated parsed-table disk cache is removed. Read the requested
+  columns from the source table; no persistent digest database or stat/mtime trust substitute
+  is used.
+- **Figure 2 iteration cache:** plot-ready data may be reused for layout-only iteration.
+  Use `--refresh-data` after changing upstream data, configuration or producers; lightweight
+  cache records do not detect same-path changes. Rebuild HLA normalization first with
+  `uv run --no-sync python -m experiments.immunopeptidomics.shared.warm_prediction_cache --refresh`
+  (or `load_top_beam(refresh=True)` for a selected prediction directory).
+  Both cached and refreshed renders run the full scientific evidence audit before loading plot data.
+  Set `ALPHANOVO_FIGURE2_OUTPUT_DIR` to the approved output directory; the renderer and repair
+  publication worker use that same directory for `fig2.pdf`, `fig2.png`, backups and publication
+  records. Relative overrides resolve from the repository root in repair workers. Keep the input
+  registry, suite, HLA campaign and binding/core overrides from the selected generation.
+
+### Historical spectrum-conditional publications
+
+The following publications predate the current contract and are not reusable
+evidence for the repaired campaign:
+
 - **Rebuild evidence (2026-09-03)** grouped cache array `5844942` completed all 94 dataset/species tasks and wrote 1,070 schema-4 model caches. Group array `5844949` completed all 94 spectrum-bootstrap bundles; pooled job `5844950` rebuilt the non-tryptic five-species regime. Scoring array `5845666` refreshed all four registered cells before the 6,312-row master table and 860-row PTM interval table were published.
 - **Figure 2 producer refresh (2026-09-04)** array `5866583` rebuilt the five `five_deleaked`
   species bundles and job `5866584` rebuilt the pooled non-tryptic bundle with bootstrap producer
   `c3602f129fc330eb4a5cd0ba8a2fd5520061b079fe2b770a8a0417dbe469dedc`; render job `5866608`
   passed the provenance and layout checks and published the PDF, PNG, and audit tables under
   `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/`.
-- **Figure 2 iteration cache.** The renderer stores validated, plot-ready frames in a content-addressed
-  ZIP under `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/cache/`. Its atomic manifest
-  pins the data-preparation producer, the source-file identity fingerprint, and the payload digest.
-  Source or producer changes rebuild the cache; `--refresh-data` forces the same fully validated rebuild.
-  Layout-only changes reuse it without rereading the benchmark and immunopeptidomics evidence.
+- **Historical Figure 2 iteration cache.** Earlier renders used a content-addressed ZIP and
+  producer/source/payload digests under
+  `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/cache/`.
+  That authentication scheme is removed. The current explicit refresh behavior is described
+  above; the historical digest manifests are not current cache-validity requirements.
 - **References**: the draw and its intervals are the ordinary non-parametric
   bootstrap and percentile method (Efron & Tibshirani, *An Introduction to the
   Bootstrap*, Chapman & Hall, 1993); the multiplicity encoding is the standard
@@ -732,12 +1312,13 @@ All scored references still come from the strictly validated original/repaired H
 
 ## Precision-recall bands
 
-- **Scope**: pointwise 95% bands on the precision curves exported by
-  `report.py` and `species_precision_curves.py`, which both configure
-  `pr_reporting.PrBootstrapConfig()`: 5,000 species-stratified
-  spectrum-bootstrap replicates, base seed 42 derived per dataset/panel/model.
-  Bands are pointwise, not simultaneous — the stated coverage holds at each
-  abscissa separately, not for the curve as a whole, and captions say so.
+- **Scope:** pointwise 95% bands on the precision curves exported by
+  `report.py` and `species_precision_curves.py`. The default resampling unit is
+  the I/L-normalized backbone, with paired draws and explicit species strata.
+  A grid point is estimable only with complete replicate support; unsupported
+  regions remain NaN rather than being connected or filled. Bands are pointwise,
+  not simultaneous, and captions state that distinction. Replicate settings and
+  support counts are recorded with each result.
 - **References**: replicate curves are interpolated onto the observed grid
   before per-point quantiles are taken, which is vertical averaging with
   bootstrap pointwise intervals (Fawcett, *Pattern Recognition Letters*
@@ -765,16 +1346,11 @@ rebuild the compositing bundle.
 
 ## Supporting tool envs
 
-Not de novo competitors — no `model_cmd.yaml`, no checkpoint, no benchmark row. All five built and
-smoke-verified.
+The retained PXD006939 motif panels use the licensed NetMHCpan-4.2 and
+NetMHCIIpan-4.3 runtimes, vendored on the pool and put on PATH rather than managed
+by pixi. They are supporting predictors, not de novo competitors, and have no
+benchmark rows.
 
-| Env | Role | Py | Verified | Load-bearing detail |
-|---|---|---|---|---|
-| `peptdeep` | HLA-I presentation classifier; DIA-NN speclib filter | 3.11 | 1.5.0 | `pydivsufsort` declared explicitly — alphabase needs it but doesn't pull it in; `numpy<2` via alphabase/numba is why it can't join the uv core |
-| `mhcflurry` | class-I presentation/affinity | 3.11 | 2.2.1 | brings its own tensorflow; weights fetched on first use via `mhcflurry-downloads fetch` |
-| `mhcnuggets` | class-I + II LSTM | 3.10 | 2.4.1 / tf 2.15.1 | `tensorflow==2.15.1` exact — tf≥2.16 ships keras 3.x and breaks its `lr=` optimizer call; py3.10 only because tf 2.15 has no cp312 wheels |
-| `bigmhc` | class-I eluted-ligand | 3.11 | torch 2.13.0+cu130 | not pip-installable — clone `KarchinLab/bigmhc`, run `src/predict.py` in this env; `psutil` declared explicitly (imported by `src/cli.py`, undeclared upstream) |
-| `fragpipe` | JVM host for FragPipe/MSFragger | n/a | openjdk 25.0.2 | provides only the JDK; FragPipe itself is vendored on the pool and put on PATH |
-
-Licensed binaries are **not** managed by pixi — vendored on the pool and put on PATH: NetMHCpan-4.2,
-NetMHCIIpan-4.3, MixMHCpred-2.2, MixMHC2pred-2.0, DIA-NN.
+Historical supporting environments for PeptDeep, MHCflurry, MHCnuggets, BigMHC and
+FragPipe, together with MixMHCpred, MixMHC2pred and DIA-NN workflows, are no longer
+active HLA producer recipes. Their completed outputs remain historical artifacts.

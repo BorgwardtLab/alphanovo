@@ -24,7 +24,7 @@ MIN_FONT_PT = 5
 MAX_FONT_PT = 7
 _FRACTIONAL_WIDTHS_MM = {
     fraction: COLUMN_WIDTHS_MM["double"] * float(fraction)
-    for fraction in ("1", "0.75", "0.5", "0.4", "0.33", "0.25", "0.2", "0.15", "0.125")
+    for fraction in ("1", "0.75", "0.72", "0.63", "0.5", "0.4", "0.33", "0.25", "0.2", "0.15", "0.125")
 }
 
 
@@ -47,7 +47,7 @@ class PlotSettings:
         self.legend = {"font_size": 6, "title_size": 6}
         self.panel_label = {"size": self.font_sizes["large"], "weight": "bold", "style": "normal"}
         self.marker_sizes = {"small": 5, "medium": 10, "large": 15}
-        self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83}
+        self.linewidths = {"small": 0.25, "medium": 0.33, "large": 0.83, "emphasis": 1.0}
         self.highlight_colors = {"high": "#9ecae1", "low": "#fdae6b", "general": "#5ec962"}
         self.resolution = {"dpi": 300}
         self.preset_sizes = {**COLUMN_WIDTHS_MM, **_FRACTIONAL_WIDTHS_MM}

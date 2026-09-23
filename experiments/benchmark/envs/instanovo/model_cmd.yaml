@@ -15,7 +15,9 @@ InstaNovo:
   prediction_column: predictions
 
 InstaNovo+:
-  run_cmd: "bash experiments/benchmark/model_runners/instanovo-plus/run.sh {mgf} {out} {ckpt}"
+  run_cmd: "bash experiments/benchmark/model_runners/instanovo-plus/run.sh {mgf} {out} {ckpt} {base_ckpt}"
+  auxiliary_checkpoints:
+    base_ckpt: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovo-v1.2.0.ckpt
   output_format: csv
   score_sub: instanovo
   prediction_column: predictions

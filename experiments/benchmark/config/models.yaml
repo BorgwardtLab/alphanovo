@@ -72,7 +72,36 @@ models:
     env: instanovo
     prediction_column: predictions
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovoplus-v1.1.0.ckpt
-    run_cmd: bash experiments/benchmark/model_runners/instanovo-plus/run.sh {mgf} {out} {ckpt}
+    auxiliary_checkpoints:
+      base_ckpt: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovo-v1.2.0.ckpt
+    run_cmd: bash experiments/benchmark/model_runners/instanovo-plus/run.sh {mgf} {out} {ckpt} {base_ckpt}
+  InstaNovo-P:
+    kind: competitor
+    tier: 2
+    output_format: csv
+    score_sub: instanovo
+    env: instanovo
+    prediction_column: predictions
+    # Author release 1.1.2; acquisition is explicit, never an inference-time download.
+    # .venv/bin/python -m experiments.benchmark.specialist_baselines fetch InstaNovo-P
+    checkpoint: outputs/specialist_baselines/instanovo-phospho-v1.0.0.ckpt
+    n_beams: 5
+    applicable_cells: [ptm_holdout]
+    run_cmd: bash experiments/benchmark/model_runners/instanovo-p/run.sh {mgf} {out} {ckpt}
+  PrimeNovo-PTM:
+    kind: competitor
+    tier: 2
+    output_format: tsv
+    score_sub: piprimenovo
+    env: ctc
+    prediction_column: null
+    # Author LUAD-2020 phospho fine-tune; independence is NOT established.
+    # B is a mass-only +79.9663 token, not a residue-specific phosphosite call.
+    # .venv/bin/python -m experiments.benchmark.specialist_baselines fetch PrimeNovo-PTM
+    checkpoint: outputs/specialist_baselines/PTM_Phosphorylation.ckpt
+    n_beams: 40
+    applicable_cells: [ptm_holdout]
+    run_cmd: bash experiments/benchmark/model_runners/primenovo-ptm/run.sh {mgf} {out} {ckpt}
   PiPrimeNovo:
     kind: competitor
     tier: 2
@@ -214,10 +243,9 @@ models:
     env: rnova
     prediction_column: null
     checkpoint: null
-    # Discovery needs filtered paths spanning every native n-gram length. The dispatch floor
-    # avoids some sparse inputs but cannot guarantee discovery: failures publish no predictions.
-    # See PROVENANCE.md and envs/rnova/smoke_pin_vs_chunk.sh for the discovery/chunking contract.
+    # No generic spectrum-count floor: native sparse campaigns can succeed below 487.
+    # Native discovery still requires adequate filtered n-grams; failures publish no predictions.
+    # Keep the native quality filters and explicit pipeline failures unchanged.
     # Native summed token Q-scores support PR diagnostics, not published empirical-FDR metrics.
     applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
-    min_spectra: 487
     run_cmd: bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}

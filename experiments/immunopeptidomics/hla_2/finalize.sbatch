@@ -23,8 +23,9 @@ for csv in "$WORK"/instanovo/grp*.csv; do
 done
 
 echo "=== eval (fair left-join) per model ==="
-uv run python "$SHARED/eval_model.py" "$WORK/predictions/casanovo"      "$GT" "$WORK/eval_casanovo"
-uv run python "$SHARED/eval_model.py" "$WORK/predictions/instanovo"     "$GT" "$WORK/eval_instanovo"
-uv run python "$SHARED/eval_model.py" "$WORK/predictions/instanovoplus" "$GT" "$WORK/eval_instanovoplus"
-uv run python "$SHARED/eval_model.py" "$ALPHANOVO_PRED"                 "$GT" "$WORK/eval_alphanovo"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$WORK/predictions/casanovo" "$GT" "$WORK/eval_casanovo" --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$WORK/predictions/instanovo" "$GT" "$WORK/eval_instanovo" --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$WORK/predictions/instanovoplus" "$GT" "$WORK/eval_instanovoplus" --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$ALPHANOVO_PRED" "$GT" "$WORK/eval_alphanovo" \
+  --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}" --alphabet-contract "${ALPHABET_CONTRACT:?set ALPHABET_CONTRACT to the saved alphabet JSON}"
 echo "FINALIZE DONE $(date +%T)"

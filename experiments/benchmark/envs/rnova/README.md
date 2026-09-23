@@ -50,8 +50,10 @@ statistics, and report downloads exclude RNoVA's final FDR statistic by policy.
 Candidate retention keeps the author's base residues and numeric top-three
 discovery candidates, then retains supported named residues that actually occur
 in that same filtered discovery output. The benchmark's reference modification
-names are not supplied as candidates. Candidate evidence, filled discovery rows,
-runtime, input, and output hashes travel with each pin and prediction artifact.
+names are not supplied as candidates. Each pin and prediction artifact records
+candidate evidence and filled discovery-row paths alongside model, command,
+runtime revision/configuration, input/output paths, and row counts. These records
+do not authenticate source, runtime, input, or output bytes.
 
 For pooled PTM discovery, `experiments/benchmark/rnova_discovery_pool.py` combines
 the full set of strata without sequence annotations and deduplicates equivalent
@@ -66,10 +68,13 @@ per-stratum inference.
 
 Use `rnova_resumable.sbatch <manifest> [chunk_size]` with a capped SLURM array
 (`--array=0-N%K`); the manifest contains one unique `<cell>|<species>` per line.
-This replaces the one-off batch-one rerun launchers, whose row-count-only
-completion checks did not attest the input, runtime, or candidate vocabulary.
-The current runner validates all of those artifacts before reuse and packs
-independent stage-five chunks with `RNOVA_SEQFILL_PROCS`.
+Managed run directories are reused until explicitly refreshed by selecting a new
+directory or removing the managed run to regenerate it. `check-pin` and
+`check-output` check record schema/completion, recorded source and candidate-path
+associations, and actual output/source row counts; they do not authenticate files.
+The `runtime-manifest` command records paths, revisions, and configuration without
+a recursive runtime inventory. `RNOVA_SEQFILL_PROCS` packs independent stage-five
+chunks while preserving native decoding settings.
 
 For stage-five sharding across allocations, prepare the full-input pin first,
 set `RNOVA_CHUNK_SHARD_COUNT` and `RNOVA_CHUNK_SHARD_INDEX`, then submit
@@ -80,15 +85,15 @@ finalization marker only after publishing the complete prediction and manifest.
 ## Packed inference
 
 `experiments/benchmark/rnova_packed.py` runs bounded independent batch-one
-SeqFiller processes over a completed native pin. It verifies chunk provenance
-and matches native CSV titles to staged MGF `SCANS` values in order before
+SeqFiller processes over a completed native pin. It checks chunk completion and
+recorded associations and matches native CSV titles to staged MGF `SCANS` values in order before
 assembling the full prediction file. Original species scans need not be globally
 unique; positional identity, not an assumed dense scan range, is the contract.
 The assembled output identifies the packed executor as its producer while the
 pin still identifies the native discovery runner.
 
-`experiments/benchmark/rnova_pool_scatter.py` validates pooled prediction and
-mapping provenance before restoring each PTM stratum's original row order. Its
+`experiments/benchmark/rnova_pool_scatter.py` checks pooled prediction row counts
+and exact mapping associations before restoring each PTM stratum's original row order. Its
 transfer manifest explicitly records pooled discovery; it is not represented
 as an independent native discovery run on each original stratum.
 

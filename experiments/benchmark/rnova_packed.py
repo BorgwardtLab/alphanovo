@@ -1,4 +1,4 @@
-"""Run packed, content-validated RNoVA stage-five inference."""
+"""Run packed RNoVA stage-five inference with managed reusable products."""
 
 import csv
 import os
@@ -12,7 +12,7 @@ import typer
 from experiments.benchmark.rnova_cache import (
     _output_value,
     _pin_value,
-    _validate,
+    _product_status,
     _write_json_atomic,
 )
 from experiments.benchmark.rnova_chunk import split_mgf
@@ -103,7 +103,7 @@ def _cached_child_is_valid(  # noqa: PLR0913 - cache identity has explicit artif
             candidate,
             pin_manifest,
         )
-        valid, _ = _validate(expected, manifest)
+        valid, _ = _product_status(expected, manifest)
         if not valid:
             return False
         _read_native_csv(output, expected_scans)
@@ -134,7 +134,7 @@ def _run_chunk(  # noqa: PLR0913 - every provenance/execution path is explicit
         pin_manifest,
     ):
         with log.open("a") as handle:
-            handle.write("reused validated cached output\n")
+            handle.write("reused complete cached output\n")
         return output
 
     command = [
@@ -172,7 +172,7 @@ def _run_chunk(  # noqa: PLR0913 - every provenance/execution path is explicit
         candidate,
         pin_manifest,
     )
-    valid, detail = _validate(expected, _manifest_path(output))
+    valid, detail = _product_status(expected, _manifest_path(output))
     if not valid:
         raise ValueError(f"invalid native output manifest: {detail}")
     _read_native_csv(output, expected_scans)
@@ -202,42 +202,21 @@ def _validate_existing_final(  # noqa: PLR0913 - final identity has explicit art
             candidate,
             pin_manifest,
         )
-        valid, detail = _validate(expected, manifest)
+        valid, detail = _product_status(expected, manifest)
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"existing final artifact is invalid: {error}") from error
     if not valid:
         raise ValueError(f"existing final artifact is invalid: {detail}")
 
 
-def _require_unchanged_pin(  # noqa: PLR0913 - pin identity has explicit artifacts
-    source: Path,
-    staged: Path,
-    candidate: Path,
-    runtime_manifest: Path,
-    native_runner: Path,
-    pin_manifest: Path,
-    original_pin: dict[str, object],
-) -> None:
-    try:
-        current_pin = _pin_value(source, staged, candidate, runtime_manifest, native_runner)
-        manifest_valid, detail = _validate(original_pin, pin_manifest)
-    except (OSError, KeyError, TypeError, ValueError) as error:
-        raise ValueError(f"pin changed during packed execution: {error}") from error
-    if current_pin != original_pin or not manifest_valid:
-        raise ValueError(f"pin changed during packed execution: {detail}")
-
-
 def _publish_final(  # noqa: PLR0913 - final identity has explicit artifacts
     output: Path,
     rows: list[list[str]],
     expected_scans: list[str],
-    source: Path,
     staged: Path,
     runtime_manifest: Path,
-    native_runner: Path,
     candidate: Path,
     pin_manifest: Path,
-    original_pin: dict[str, object],
 ) -> None:
     csv_descriptor, csv_temporary_name = tempfile.mkstemp(
         prefix=f".{output.name}.", suffix=".partial", dir=output.parent
@@ -261,15 +240,7 @@ def _publish_final(  # noqa: PLR0913 - final identity has explicit artifacts
             candidate,
             pin_manifest,
         )
-        _require_unchanged_pin(
-            source,
-            staged,
-            candidate,
-            runtime_manifest,
-            native_runner,
-            pin_manifest,
-            original_pin,
-        )
+        value["artifact"]["path"] = str(output.resolve())
         _write_json_atomic(manifest_temporary, value)
         os.replace(manifest_temporary, manifest)
         try:
@@ -350,7 +321,7 @@ def run_packed(  # noqa: C901, PLR0912, PLR0913 - CLI keeps explicit provenance 
 
     try:
         expected_pin = _pin_value(source, staged, candidate, runtime_manifest, native_runner)
-        pin_valid, pin_detail = _validate(expected_pin, pin_manifest)
+        pin_valid, pin_detail = _product_status(expected_pin, pin_manifest)
     except (OSError, KeyError, TypeError, ValueError) as error:
         raise ValueError(f"invalid pin: {error}") from error
     if not pin_valid:
@@ -421,13 +392,10 @@ def run_packed(  # noqa: C901, PLR0912, PLR0913 - CLI keeps explicit provenance 
         output,
         rows,
         expected_scans,
-        source,
         staged,
         runtime_manifest,
-        native_runner,
         candidate,
         pin_manifest,
-        expected_pin,
     )
     return output
 

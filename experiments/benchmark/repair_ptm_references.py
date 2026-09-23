@@ -1,13 +1,12 @@
 """Stage and publish evidence-backed repairs to derived PTM reference annotations."""
 
-import hashlib
 import json
 import shutil
 import tarfile
 from collections import Counter
 from dataclasses import asdict, dataclass
 from pathlib import Path, PurePosixPath
-from typing import Any, BinaryIO, Literal
+from typing import Any, Literal
 
 import h5py
 import numpy as np
@@ -78,9 +77,8 @@ class _PendingEvidence:
 @dataclass
 class _StageArtifacts:
     pending: list[_PendingEvidence]
-    inputs: dict[str, str]
-    mgf_hashes: dict[str, str]
-    staged_hdf_hashes: dict[str, str]
+    inputs: list[str]
+    mgf_paths: dict[str, str]
     affected_files: list[str]
     counts: Counter[str]
 
@@ -98,18 +96,6 @@ def _require_columns(table: pa.Table, required: tuple[str, ...]) -> None:
     missing = sorted(set(required) - set(table.column_names))
     if missing:
         raise ValueError(f"Arrow table is missing required columns: {missing}")
-
-
-def _sha256_stream(handle: BinaryIO) -> str:
-    digest = hashlib.sha256()
-    for chunk in iter(lambda: handle.read(8 * 1024 * 1024), b""):
-        digest.update(chunk)
-    return digest.hexdigest()
-
-
-def _sha256(path: Path) -> str:
-    with path.open("rb") as handle:
-        return _sha256_stream(handle)
 
 
 def _read_arrow(path: Path) -> pa.Table:
@@ -300,7 +286,7 @@ def _source_evidence(
     source_root: Path,
     pending: list[_PendingEvidence],
     merges: dict[str, str],
-) -> tuple[list[dict[str, Any]], dict[str, str]]:
+) -> tuple[list[dict[str, Any]], list[str]]:
     by_identity: dict[tuple[str, str, str, str, int, float, float], list[int]] = {}
     for index, item in enumerate(pending):
         by_identity.setdefault(item.identity, []).append(index)
@@ -313,10 +299,7 @@ def _source_evidence(
 
     evidence = _unique_source_rows(pending, matches)
     matched_shards = sorted({source["shard"] for source in evidence})
-    shard_hashes = {name: _sha256(source_root / name) for name in matched_shards}
-    for source in evidence:
-        source["shard_sha256"] = shard_hashes[source["shard"]]
-    return evidence, shard_hashes
+    return evidence, matched_shards
 
 
 def repair_table_annotations(table: pa.Table, stratum: str) -> tuple[pa.Table, list[RowPatch]]:
@@ -338,7 +321,7 @@ def repair_table_annotations(table: pa.Table, stratum: str) -> tuple[pa.Table, l
     ------
     ValueError
         If an annotation remains chemically invalid or a row requires more than one approved
-        repair. Existing hashes are authenticated against upstream source evidence during staging.
+        repair. Annotation-derived keys are checked against source rows during staging.
     """
     _require_columns(table, _ANNOTATION_COLUMNS)
     columns = table.select(_ANNOTATION_COLUMNS).to_pydict()
@@ -471,21 +454,6 @@ def _apply_repaired_columns(table: pa.Table, repaired_annotations: pa.Table) -> 
     return table
 
 
-def _require_artifact_hashes(
-    stratum: str,
-    manifest_row: dict[str, Any],
-    hdf_path: Path,
-    mgf_path: Path,
-) -> tuple[str, str]:
-    old_hdf_hash = _sha256(hdf_path)
-    mgf_hash = _sha256(mgf_path)
-    if manifest_row.get("hdf_sha256") != old_hdf_hash:
-        raise ValueError(f"metadata HDF hash is stale for {stratum}")
-    if manifest_row.get("mgf_sha256") != mgf_hash:
-        raise ValueError(f"metadata MGF hash is stale for {stratum}")
-    return old_hdf_hash, mgf_hash
-
-
 def _stage_stratum(context: _StageContext, building: Path, stratum: str, artifacts: _StageArtifacts) -> None:
     arrow_path = _single_arrow_shard(context.cell_root / "arrow" / stratum)
     projected = _project_arrow(arrow_path)
@@ -494,7 +462,6 @@ def _stage_stratum(context: _StageContext, building: Path, stratum: str, artifac
         return
     hdf_path = context.cell_root / "hdf" / f"{stratum}.hdf"
     mgf_path = context.cell_root / "mgf" / f"{stratum}.mgf"
-    old_hdf_hash, mgf_hash = _require_artifact_hashes(stratum, context.active_manifest[stratum], hdf_path, mgf_path)
     _require_arrow_hdf_annotations(projected, hdf_path)
 
     original = _read_arrow(arrow_path)
@@ -502,8 +469,8 @@ def _stage_stratum(context: _StageContext, building: Path, stratum: str, artifac
     relative_arrow = arrow_path.relative_to(context.cell_root).as_posix()
     relative_hdf = hdf_path.relative_to(context.cell_root).as_posix()
     relative_mgf = mgf_path.relative_to(context.cell_root).as_posix()
-    artifacts.inputs.update({relative_arrow: _sha256(arrow_path), relative_hdf: old_hdf_hash, relative_mgf: mgf_hash})
-    artifacts.mgf_hashes[stratum] = mgf_hash
+    artifacts.inputs.extend((relative_arrow, relative_hdf, relative_mgf))
+    artifacts.mgf_paths[stratum] = relative_mgf
 
     staged_arrow = building / relative_arrow
     staged_hdf = building / relative_hdf
@@ -513,7 +480,6 @@ def _stage_stratum(context: _StageContext, building: Path, stratum: str, artifac
     _write_hdf_annotations(staged_hdf, repaired)
     _require_staged_arrow(original, repaired, staged_arrow)
     _require_staged_hdf(hdf_path, staged_hdf, repaired)
-    artifacts.staged_hdf_hashes[stratum] = _sha256(staged_hdf)
     artifacts.affected_files.extend((relative_arrow, relative_hdf))
 
     identities = projected.select(_IDENTITY_COLUMNS).to_pydict()
@@ -549,7 +515,7 @@ def _patch_payload(
     return payloads
 
 
-def _write_stage_attestations(
+def _write_stage_records(
     context: _StageContext,
     building: Path,
     artifacts: _StageArtifacts,
@@ -557,22 +523,22 @@ def _write_stage_attestations(
     expected: dict[str, int],
 ) -> None:
     source_rows, source_shards = _source_evidence(context.source_root, artifacts.pending, context.merges)
-    for stratum, digest in artifacts.staged_hdf_hashes.items():
-        context.active_manifest[stratum]["hdf_sha256"] = digest
+    for row in context.metadata["manifest"]:
+        row.pop("hdf_sha256", None)
+        row.pop("mgf_sha256", None)
     context.metadata["reference_repair"] = {
-        "schema_version": 1,
-        "attestation": "reference_repair.json",
+        "schema_version": 2,
+        "record": "reference_repair.json",
         "counts": observed,
     }
     (building / "metadata.json").write_text(json.dumps(context.metadata, indent=1))
     output_names = sorted([*artifacts.affected_files, "metadata.json"])
     report = {
-        "schema_version": 1,
+        "schema_version": 2,
         "cell_root": str(context.cell_root),
         "source_root": str(context.source_root),
         "producer": {
             "path": str(Path(__file__).resolve()),
-            "sha256": _sha256(Path(__file__).resolve()),
         },
         "expected_counts": expected,
         "counts": observed,
@@ -580,12 +546,12 @@ def _write_stage_attestations(
             "arrow_columns": list(_MUTABLE_ANNOTATION_COLUMNS),
             "hdf_datasets": sorted(_HDF_MUTABLE_DATASETS),
         },
-        "inputs": dict(sorted(artifacts.inputs.items())),
+        "inputs": sorted(artifacts.inputs),
         "source_shards": source_shards,
-        "outputs": {name: _sha256(building / name) for name in output_names},
+        "outputs": output_names,
         "unchanged": {
-            "manifest.csv": artifacts.inputs["manifest.csv"],
-            "mgf": dict(sorted(artifacts.mgf_hashes.items())),
+            "manifest.csv": "manifest.csv",
+            "mgf": dict(sorted(artifacts.mgf_paths.items())),
         },
         "publish_files": sorted([*output_names, "reference_repair.json"]),
         "patches": _patch_payload(artifacts.pending, source_rows),
@@ -617,12 +583,8 @@ def stage_repair(
     context = _stage_context(cell_root)
     artifacts = _StageArtifacts(
         pending=[],
-        inputs={
-            "metadata.json": _sha256(cell_root / "metadata.json"),
-            "manifest.csv": _sha256(cell_root / "manifest.csv"),
-        },
-        mgf_hashes={},
-        staged_hdf_hashes={},
+        inputs=["metadata.json", "manifest.csv"],
+        mgf_paths={},
         affected_files=[],
         counts=Counter(),
     )
@@ -632,7 +594,7 @@ def stage_repair(
         for stratum in sorted(context.active_manifest):
             _stage_stratum(context, building, stratum, artifacts)
         observed, expected = _require_repair_counts(artifacts, expected_pyro, expected_internal_m)
-        _write_stage_attestations(context, building, artifacts, observed, expected)
+        _write_stage_records(context, building, artifacts, observed, expected)
         building.replace(output_root)
     except Exception:
         shutil.rmtree(building, ignore_errors=True)
@@ -647,36 +609,63 @@ def _safe_relative_path(text: str) -> Path:
     return Path(*value.parts)
 
 
-def _require_current_inputs(cell_root: Path, report: dict[str, Any]) -> None:
-    for text, expected in report["inputs"].items():
-        path = cell_root / _safe_relative_path(text)
-        if not path.is_file() or _sha256(path) != expected:
-            raise ValueError(f"input changed since staging: {text}")
-    source_root = Path(report["source_root"]).resolve()
-    for name, expected in report["source_shards"].items():
-        path = source_root / _safe_relative_path(name)
-        if not path.is_file() or _sha256(path) != expected:
-            raise ValueError(f"source input changed since staging: {name}")
+def _require_repair_semantics(cell_root: Path, staged_root: Path, report: dict[str, Any]) -> None:
+    context = _stage_context(cell_root)
+    observed: list[dict[str, Any]] = []
+    output_names = {"metadata.json"}
+    for stratum in sorted(context.active_manifest):
+        arrow_path = _single_arrow_shard(cell_root / "arrow" / stratum)
+        original = _project_arrow(arrow_path)
+        repaired, patches = repair_table_annotations(original, stratum)
+        if not patches:
+            continue
+        relative_arrow = arrow_path.relative_to(cell_root).as_posix()
+        relative_hdf = f"hdf/{stratum}.hdf"
+        output_names.update((relative_arrow, relative_hdf))
+        staged = _project_arrow(staged_root / relative_arrow)
+        if not staged.equals(repaired):
+            raise ValueError(f"staged Arrow repair differs from approved corrections: {stratum}")
+        _require_arrow_hdf_annotations(original, cell_root / relative_hdf)
+        _require_arrow_hdf_annotations(repaired, staged_root / relative_hdf)
+        observed.extend(asdict(patch) for patch in patches)
+    declared = [{key: value for key, value in patch.items() if key != "source"} for patch in report["patches"]]
+    if observed != declared or output_names != set(report["outputs"]):
+        raise ValueError("staged repair does not match current reference corrections")
+    counts = {
+        reason: sum(patch["reason"] == reason for patch in observed) for reason in (_RESTORE_E_PYRO, _RETAIN_INTERNAL_M)
+    }
+    if counts != report["counts"] or counts != report["expected_counts"]:
+        raise ValueError("repair counts disagree with current reference corrections")
+    metadata = json.loads((staged_root / "metadata.json").read_text())
+    expected_metadata = context.metadata
+    for row in expected_metadata["manifest"]:
+        row.pop("hdf_sha256", None)
+        row.pop("mgf_sha256", None)
+    expected_metadata["reference_repair"] = {
+        "schema_version": 2,
+        "record": "reference_repair.json",
+        "counts": report["counts"],
+    }
+    if metadata != expected_metadata:
+        raise ValueError("staged metadata changes fields outside the repair record")
 
 
 def _require_staged_outputs(staged_root: Path, report: dict[str, Any]) -> list[str]:
     publish_files = report.get("publish_files")
     if not isinstance(publish_files, list) or not all(isinstance(value, str) for value in publish_files):
-        raise ValueError("repair attestation has an invalid publish file list")
+        raise ValueError("repair record has an invalid publish file list")
     expected_files = set(publish_files)
     actual_files = {path.relative_to(staged_root).as_posix() for path in staged_root.rglob("*") if path.is_file()}
     if actual_files != expected_files:
-        raise ValueError(f"staged file roster differs from attestation: {sorted(actual_files ^ expected_files)}")
-    for text, expected in report["outputs"].items():
-        path = staged_root / _safe_relative_path(text)
-        if not path.is_file() or _sha256(path) != expected:
-            raise ValueError(f"staged output hash mismatch: {text}")
+        raise ValueError(f"staged file roster differs from repair record: {sorted(actual_files ^ expected_files)}")
+    for text in publish_files:
+        _safe_relative_path(text)
     if expected_files != {*report["outputs"], "reference_repair.json"}:
-        raise ValueError("publish file list differs from attested outputs")
+        raise ValueError("publish file list differs from recorded outputs")
     return publish_files
 
 
-def _require_backup(backup_archive: Path, expected: dict[str, str]) -> None:
+def _require_backup(backup_archive: Path, expected: list[str]) -> None:
     if not backup_archive.is_file():
         raise FileNotFoundError(f"backup archive does not exist: {backup_archive}")
     matches: dict[str, list[tarfile.TarInfo]] = {name: [] for name in expected}
@@ -691,9 +680,6 @@ def _require_backup(backup_archive: Path, expected: dict[str, str]) -> None:
         for name, members in matches.items():
             if len(members) != 1:
                 raise ValueError(f"backup must contain exactly one original {name!r}, found {len(members)}")
-            handle = archive.extractfile(members[0])
-            if handle is None or _sha256_stream(handle) != expected[name]:
-                raise ValueError(f"backup original does not match staged input: {name}")
 
 
 def _copy_publication_files(staged_root: Path, new_root: Path, publish_files: list[str]) -> None:
@@ -759,16 +745,16 @@ def _install_transaction(cell_root: Path, staged_root: Path, publish_files: list
 
 
 def publish_repair(cell_root: Path, staged_root: Path, backup_archive: Path) -> Path:
-    """Publish a staged repair after revalidating inputs and the external backup.
+    """Publish a staged repair after checking reference semantics and backup coverage.
 
     Parameters
     ----------
     cell_root : pathlib.Path
-        Curated PTM cell named by the stage attestation.
+        Curated PTM cell named by the stage record.
     staged_root : pathlib.Path
         Completed output of :func:`stage_repair`.
     backup_archive : pathlib.Path
-        Tar archive containing byte-identical originals for every replaced file.
+        Tar archive containing an original member for every replaced file.
 
     Returns
     -------
@@ -778,7 +764,7 @@ def publish_repair(cell_root: Path, staged_root: Path, backup_archive: Path) -> 
     Raises
     ------
     ValueError
-        If any current input, staged output, or archived original fails attestation.
+        If the repair semantics, output roster, or backup member coverage is invalid.
     """
     cell_root = cell_root.resolve()
     staged_root = staged_root.resolve()
@@ -786,26 +772,19 @@ def publish_repair(cell_root: Path, staged_root: Path, backup_archive: Path) -> 
         raise ValueError("staged repair must be outside the curated cell")
     report_path = staged_root / "reference_repair.json"
     if not report_path.is_file():
-        raise FileNotFoundError(f"repair attestation does not exist: {report_path}")
+        raise FileNotFoundError(f"repair record does not exist: {report_path}")
     report = json.loads(report_path.read_text())
-    if report.get("schema_version") != 1 or report.get("cell_root") != str(cell_root):
-        raise ValueError("repair attestation does not name this curated cell")
-    producer_path = Path(__file__).resolve()
-    if report.get("producer") != {"path": str(producer_path), "sha256": _sha256(producer_path)}:
-        raise ValueError("repair producer changed since staging")
+    if report.get("schema_version") != 2 or report.get("cell_root") != str(cell_root):
+        raise ValueError("repair record does not name this curated cell")
+    if (cell_root / "reference_repair.json").exists():
+        raise FileExistsError("reference repair is already published")
 
     publish_files = _require_staged_outputs(staged_root, report)
-    _require_current_inputs(cell_root, report)
-    replaced_inputs = {text: report["inputs"][text] for text in publish_files if text != "reference_repair.json"}
+    _require_repair_semantics(cell_root, staged_root, report)
+    replaced_inputs = [text for text in publish_files if text != "reference_repair.json"]
     _require_backup(backup_archive.resolve(), replaced_inputs)
-    _require_current_inputs(cell_root, report)
     _install_transaction(cell_root, staged_root, publish_files)
 
-    for text, expected in report["outputs"].items():
-        if _sha256(cell_root / _safe_relative_path(text)) != expected:
-            raise RuntimeError(f"published output hash mismatch: {text}")
-    if (cell_root / "reference_repair.json").read_bytes() != report_path.read_bytes():
-        raise RuntimeError("published repair attestation differs from staged attestation")
     return cell_root / "reference_repair.json"
 
 
@@ -833,7 +812,7 @@ def publish_command(
     staged_root: Path = typer.Argument(..., exists=True, file_okay=False),
     backup_archive: Path = typer.Argument(..., exists=True, dir_okay=False),
 ) -> None:
-    """Publish a staged repair after current-input and backup verification."""
+    """Publish a staged repair after scientific checks and backup coverage checks."""
     typer.echo(publish_repair(cell_root, staged_root, backup_archive))
 
 

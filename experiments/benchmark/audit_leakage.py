@@ -31,10 +31,9 @@ import h5py
 import pandas as pd
 import typer
 
-from experiments.benchmark.registry import DatasetCell, load_datasets
+from experiments.benchmark.registry import CFG, DatasetCell, load_datasets
 from experiments.benchmark.staging import normalize_species
 
-CFG = Path("experiments/benchmark/config")
 SEQ_KEY = "library/precursor_df/sequence"
 
 # The de-leaking reference. Its filter_summary records, per species, the

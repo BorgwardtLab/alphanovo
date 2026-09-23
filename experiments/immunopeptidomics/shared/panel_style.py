@@ -25,9 +25,9 @@ from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
 
 import matplotlib as mpl
-import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 
+from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
@@ -46,8 +46,6 @@ DPI = 300
 TILE_MODE = 0o664
 
 # Canonical model identity — the ONE place model names/colours/markers are defined.
-# The last five ran on PXD006939 only; captan and abelin never had them, and panels drop a key with
-# no eval table rather than reserving an empty slot for it.
 MODEL_ORDER = [
     "alphanovo",
     "instanovoplus",
@@ -61,6 +59,8 @@ MODEL_ORDER = [
     "refinenovo",
     "helixnovo",
     "helixnovo2",
+    "instanovop",
+    "primenovoptm",
 ]
 MODEL_DISPLAY = {
     "alphanovo": "AlphaNovo",
@@ -75,6 +75,8 @@ MODEL_DISPLAY = {
     "refinenovo": "RefineNovo",
     "helixnovo": "π-HelixNovo",
     "helixnovo2": "π-HelixNovo 2",
+    "instanovop": "InstaNovo-P",
+    "primenovoptm": "π-PrimeNovo-PTM",
 }
 # Key into the repo's MODEL_COLORS/MODEL_MARKERS dicts, which use ASCII names (PiPrimeNovo, not π-…).
 _CONFIG_KEY = {
@@ -90,6 +92,8 @@ _CONFIG_KEY = {
     "refinenovo": "RefineNovo",
     "helixnovo": "PiHelixNovo",
     "helixnovo2": "PiHelixNovo2",
+    "instanovop": "InstaNovo-P",
+    "primenovoptm": "PrimeNovo-PTM",
 }
 GT_COLOR = "#333333"  # ground truth / reference is always neutral dark grey.
 BACKDROP_COLOR = "#e4e4e4"  # pale grey for count backdrops; never collides with a model colour.
@@ -320,7 +324,7 @@ def count_backdrop(
     counts : Sequence[float]
         Bin populations, ordered left to right.
     fontsize : float
-        Size of the count labels. Small facets need it below the default or the label dwarfs its bar.
+        Count-label font size within the manuscript artwork band.
     headroom : float
         Bar-axis top as a multiple of the tallest bar. Above 1 the bars stay in the lower part of the panel
         so they read as context rather than as a plotted series.
@@ -360,7 +364,8 @@ def count_backdrop(
     for x, count in enumerate(counts):
         # Host axes, not bg: a label on the bar layer is buried under the metric lines. y is the bar height
         # expressed as an axes fraction, which is what get_xaxis_transform() expects.
-        label = ax.text(
+        # A white box preserves contrast without outlining the editable text glyphs.
+        ax.text(
             x,
             count / top,
             compact_count(count),
@@ -371,8 +376,8 @@ def count_backdrop(
             rotation=label_rotation,
             color="#8a8a8a",
             zorder=4,
+            bbox={"facecolor": "white", "edgecolor": "none", "pad": plot_settings.linewidths["large"] / 2},
         )
-        label.set_path_effects([pe.withStroke(linewidth=plot_settings.linewidths["large"], foreground="white")])
     # twinx draws above its host, so lift the metric axes and drop its opaque patch to expose the bars.
     ax.set_zorder(bg.get_zorder() + 1)
     ax.patch.set_visible(False)
@@ -388,11 +393,8 @@ def save_figure_formats(
 ) -> Path:
     """Atomically save one figure as vector PDF and PNG.
 
-    Written through a sibling temp file and renamed. Panels render in parallel and several scripts
-    legitimately emit the same shared legend -- the recall and precision passes of the allele grid both
-    write ``pxd6939_hla1_allele_length_legend`` -- so two processes can target one path at once. A direct
-    save would let a reader, or the other writer, observe a half-written PDF; a rename is atomic within the
-    filesystem, so the loser of the race simply overwrites with identical content.
+    Written through a sibling temp file and renamed so parallel panel producers
+    cannot expose a partially written PDF or PNG to readers.
 
     Parameters
     ----------
@@ -412,6 +414,8 @@ def save_figure_formats(
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     kwargs = savefig_kwargs or {}
+    fig.canvas.draw()
+    validate_stroke_widths(fig)
     for ext in ("pdf", "png"):
         final = out_dir / f"{name}.{ext}"
         fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=f".{name}.", suffix=f".{ext}")

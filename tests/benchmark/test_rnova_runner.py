@@ -49,7 +49,6 @@ def isolated_runner(tmp_path, monkeypatch):
     shim = binaries / "uv"
     shim.write_text(
         '#!/usr/bin/env bash\nset -euo pipefail\nwhile [[ "$1" != python ]]; do shift; done\nshift\n'
-        'if [[ "$*" == "-m experiments.benchmark.rnova_cache validate-runtime "* ]]; then exit 0; fi\n'
         'exec "$TEST_PYTHON" "$@"\n'
     )
     shim.chmod(0o755)

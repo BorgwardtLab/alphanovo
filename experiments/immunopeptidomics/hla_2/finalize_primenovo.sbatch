@@ -17,8 +17,5 @@ for tsv in "$WORK"/primenovo/*.tsv; do
   uv run python "$SHARED/external_to_predictions.py" primenovo "$tsv" "$WORK/predictions/primenovo" "$base"
 done
 echo "=== eval primenovo ==="
-uv run python "$SHARED/eval_model.py" "$WORK/predictions/primenovo" "$GT" "$WORK/eval_primenovo"
-echo "=== binder primenovo ==="
-SCRIPT=binder_validation.py; [ "$KIND" = multi ] && SCRIPT=pxd6939_binder.py
-uv run python "$D/$SCRIPT" "$GT" "$WORK/predictions/primenovo" "$WORK/binder_primenovo.csv" || echo "binder primenovo FAILED"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$WORK/predictions/primenovo" "$GT" "$WORK/eval_primenovo" --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}"
 echo "PRIMENOVO DONE $(date +%T)"

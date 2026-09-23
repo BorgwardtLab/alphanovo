@@ -38,7 +38,7 @@ def fake_runtime(monkeypatch):
         "InstaNovo": {"key": "instanovo-runtime", "value": {}},
         "InstaNovo+": {"key": "instanovoplus-runtime", "value": {}},
     }
-    monkeypatch.setattr(instanovo_chunk, "_runtime_identities", lambda _path: identities)
+    monkeypatch.setattr(instanovo_chunk, "_runtime_records", lambda _path: identities)
 
 
 def test_build_manifest_rejects_non_batch_aligned_chunks(tmp_path: Path):
@@ -75,7 +75,6 @@ def test_build_manifest_indexes_and_extracts_exact_chunks(tmp_path: Path, fake_r
     with chunk_manifest.open(newline="") as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
     assert [int(row["chunk_spectra"]) for row in rows] == [4, 1]
-    assert {row["source_sha256"] for row in rows} == {rows[0]["source_sha256"]}
     assert [row["accelerator_profile"] for row in rows] == ["h100"] * 2
     assert [int(row["seed"]) for row in rows] == [101, 102]
 

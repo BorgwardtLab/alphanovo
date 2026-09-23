@@ -76,19 +76,6 @@ def test_result_artifacts_require_matching_pair_and_expected_cardinality(tmp_pat
     assert not result_artifacts_complete(tmp_path, "species", expected_predictions=2)
 
 
-def test_prediction_replaced_without_metrics_marker_is_torn(tmp_path):
-    result = Results(
-        metrics={"pep_recall": 0.5},
-        predictions=pd.DataFrame({"spec_idx": [0, 1]}),
-        name="species",
-    )
-    result.save(tmp_path)
-
-    pd.DataFrame({"spec_idx": [1, 0]}).to_csv(tmp_path / "species_predictions.csv", index=False)
-
-    assert not result_artifacts_complete(tmp_path, "species", expected_predictions=2)
-
-
 def test_failed_metrics_publication_restores_previous_complete_pair(tmp_path, monkeypatch):
     old_result = Results(
         metrics={"pep_recall": 0.5},

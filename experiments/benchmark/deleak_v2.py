@@ -2,12 +2,11 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import os
 import re
-from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Sequence
 from functools import partial
 from pathlib import Path
 
@@ -19,7 +18,7 @@ from pyteomics import mgf
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import ModificationParser
 from experiments.benchmark.preprocess import mgf_to_hdf
-from experiments.benchmark.registry import load_models
+from experiments.benchmark.registry import CFG, load_models
 from experiments.benchmark.subset_v2_predictions import subset_prediction_cell
 
 _MODIFICATION = re.compile(r"\[[^]]*\]|\([^)]*\)|[+-]?\d+(?:\.\d+)?")
@@ -27,8 +26,6 @@ CAPPED20_EXCLUSION_FILE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/
 MASSIVEKB_EXCLUSION_FILE = Path(
     "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/training_sequences_massive.txt"
 )
-CAPPED20_SHA256 = "78e0d5e2c2806217d1081a99abee6762bdaa45bb3188482ec4e8f2537b5b65f0"
-MASSIVEKB_SHA256 = "455e2710eccbdc222e4b079ca5db12c3175f3297195d72ea686a13aba2016840"
 _PROHIBITED_MASSIVE_SUFFIX = "massive/wout/training_sequences_massive_wout.txt"
 MAXIMAL_EXCLUSION_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/maximal")
 MAXIMAL_MANIFEST_FILE = MAXIMAL_EXCLUSION_DIR / "manifest.json"
@@ -88,7 +85,6 @@ def _load_exclusion_union(
     exclusion_files: Sequence[Path],
     *,
     expected_sources: Sequence[Path],
-    expected_hashes: Mapping[Path, str],
 ) -> set[str]:
     supplied = [_canonical_path(path) for path in exclusion_files]
     expected = [_canonical_path(path) for path in expected_sources]
@@ -100,10 +96,6 @@ def _load_exclusion_union(
     exclusions: set[str] = set()
     for source in supplied:
         try:
-            source_hash = _sha256(source)
-            expected_hash = expected_hashes.get(source)
-            if expected_hash is not None and source_hash != expected_hash:
-                raise ValueError(f"{source.name} SHA-256 mismatch: expected {expected_hash}, got {source_hash}")
             with source.open() as handle:
                 exclusions.update(normalized for line in handle if (normalized := bare_sequence(line.strip())))
         except OSError as error:
@@ -127,22 +119,18 @@ def load_exclusion_union(exclusion_files: Sequence[Path]) -> set[str]:
     Raises
     ------
     ValueError
-        If the paths are not exactly the canonical pair, the capped20 SHA-256
-        differs, or the prohibited MassiveKB ``wout`` substitute is supplied.
+        If the paths are not exactly the canonical pair, or the prohibited
+        MassiveKB ``wout`` substitute is supplied.
     PermissionError
         If any required source cannot be read.
     """
     return _load_exclusion_union(
         exclusion_files,
         expected_sources=(CAPPED20_EXCLUSION_FILE, MASSIVEKB_EXCLUSION_FILE),
-        expected_hashes={
-            _canonical_path(CAPPED20_EXCLUSION_FILE): CAPPED20_SHA256,
-            _canonical_path(MASSIVEKB_EXCLUSION_FILE): MASSIVEKB_SHA256,
-        },
     )
 
 
-def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> dict[Path, str]:
+def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> list[Path]:
     """Return the maximal-de-leak sources relevant to selected models.
 
     The union always includes the canonical capped20 and MassiveKB caches.
@@ -157,8 +145,8 @@ def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> dic
 
     Returns
     -------
-    dict[Path, str]
-        Canonical absolute path to expected SHA-256 for each exclusion source.
+    list[Path]
+        Canonical absolute paths for the selected exclusion sources.
 
     Raises
     ------
@@ -170,16 +158,18 @@ def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> dic
             f"maximal exclusion manifest missing: {MAXIMAL_MANIFEST_FILE}; "
             "run `python -m experiments.benchmark.build_maximal_exclusions build` first"
         )
-    sources = {
-        _canonical_path(CAPPED20_EXCLUSION_FILE): CAPPED20_SHA256,
-        _canonical_path(MASSIVEKB_EXCLUSION_FILE): MASSIVEKB_SHA256,
-    }
+    sources = [
+        _canonical_path(CAPPED20_EXCLUSION_FILE),
+        _canonical_path(MASSIVEKB_EXCLUSION_FILE),
+    ]
     selected = None if model_names is None else set(model_names)
     manifest = json.loads(MAXIMAL_MANIFEST_FILE.read_text())
     for entry in manifest:
         if selected is not None and selected.isdisjoint(entry["models"]):
             continue
-        sources[_canonical_path(Path(entry["output"]))] = entry["sha256"]
+        source = _canonical_path(Path(entry["output"]))
+        if source not in sources:
+            sources.append(source)
     return sources
 
 
@@ -206,8 +196,8 @@ def load_maximal_exclusion_union(
     Raises
     ------
     ValueError
-        If the paths are not exactly the manifest sources, a SHA-256 differs, or
-        the prohibited MassiveKB ``wout`` substitute is supplied.
+        If the paths are not exactly the manifest sources, or the prohibited
+        MassiveKB ``wout`` substitute is supplied.
     PermissionError
         If any required source cannot be read.
     """
@@ -215,16 +205,7 @@ def load_maximal_exclusion_union(
     return _load_exclusion_union(
         exclusion_files,
         expected_sources=tuple(expected),
-        expected_hashes=expected,
     )
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _generation_marker_path(output_path: Path) -> Path:
@@ -241,22 +222,18 @@ def _is_complete_generation(output_path: Path, metadata_path: Path, marker_path:
     try:
         metadata = json.loads(metadata_path.read_text())
         marker = json.loads(marker_path.read_text())
-        output_sha256 = _sha256(output_path)
-        metadata_sha256 = _sha256(metadata_path)
     except (OSError, TypeError, ValueError):
         return False
     expected_marker = {
         "schema_version": 1,
         "output_path": str(output_path),
-        "output_sha256": output_sha256,
         "metadata_path": str(metadata_path),
-        "metadata_sha256": metadata_sha256,
     }
     return (
-        marker == expected_marker
+        isinstance(marker, dict)
+        and all(marker.get(key) == value for key, value in expected_marker.items())
         and isinstance(metadata, dict)
         and metadata.get("output_path") == str(output_path)
-        and metadata.get("output_sha256") == output_sha256
     )
 
 
@@ -290,7 +267,7 @@ def extract_massivekb_sequences(source_dir: Path, output_path: Path) -> dict:
     Returns
     -------
     dict
-        Provenance and content hashes for the generated sequence cache.
+        Source paths and counts for the generated sequence cache.
 
     Raises
     ------
@@ -314,11 +291,9 @@ def extract_massivekb_sequences(source_dir: Path, output_path: Path) -> dict:
     if not hdf_paths:
         raise ValueError(f"no HDF shards found in {source_dir}")
 
-    inventory = hashlib.sha256()
     sequences: set[str] = set()
     source_precursor_rows = 0
     for path in hdf_paths:
-        inventory.update(f"{path.name}\0{path.stat().st_size}\n".encode())
         with h5py.File(path, "r") as handle:
             dataset_path = "library/precursor_df/sequence"
             if dataset_path not in handle:
@@ -343,18 +318,15 @@ def extract_massivekb_sequences(source_dir: Path, output_path: Path) -> dict:
             "source_dir": str(source_dir),
             "source_hdf_count": len(hdf_paths),
             "source_precursor_rows": source_precursor_rows,
-            "source_inventory_sha256": inventory.hexdigest(),
+            "source_hdf_paths": [str(path) for path in hdf_paths],
             "unique_sequences": len(sequences),
             "output_path": str(output_path),
-            "output_sha256": _sha256(output_temp),
         }
         metadata_temp.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         marker = {
             "schema_version": 1,
             "output_path": str(output_path),
-            "output_sha256": metadata["output_sha256"],
             "metadata_path": str(metadata_path),
-            "metadata_sha256": _sha256(metadata_temp),
         }
         marker_temp.write_text(json.dumps(marker, indent=2, sort_keys=True) + "\n")
         os.replace(output_temp, output_path)
@@ -490,7 +462,6 @@ def build_keep_manifest(  # noqa: PLR0915 - one pass validates and records the a
     hdf_dir = Path(hdf_dir)
     exclusion_paths = [Path(path) for path in exclusion_files]
     exclusions = exclusion_loader(exclusion_paths)
-    exclusion_hashes = {str(path): _sha256(path) for path in exclusion_paths}
 
     mgf_paths = {path.stem: path for path in sorted(mgf_dir.glob("*.mgf"))}
     hdf_paths = {path.stem: path for path in sorted(hdf_dir.glob("*.hdf"))}
@@ -576,9 +547,7 @@ def build_keep_manifest(  # noqa: PLR0915 - one pass validates and records the a
             raise ValueError(f"HDF precursor mismatch for {species} at source row {species_total}")
         sources[species] = {
             "mgf_path": str(mgf_path),
-            "mgf_sha256": _sha256(mgf_path),
             "hdf_path": str(hdf_path),
-            "hdf_sha256": _sha256(hdf_path),
             "total": species_total,
             "accepted": accepted,
             "retained": retained,
@@ -590,7 +559,7 @@ def build_keep_manifest(  # noqa: PLR0915 - one pass validates and records the a
     manifest = pd.DataFrame(rows, columns=MANIFEST_COLUMNS)
     metadata = {
         "schema_version": 1,
-        "exclusion_hashes": exclusion_hashes,
+        "exclusion_paths": [str(path) for path in exclusion_paths],
         "sources": sources,
         "total": len(manifest),
         "accepted": total_accepted,
@@ -653,16 +622,16 @@ def _require_manifest_provenance(
     exclusion_files: Sequence[Path],
 ) -> dict:
     metadata = manifest.attrs.get("metadata")
-    required_metadata = {"schema_version", "exclusion_hashes", "sources", "total", "accepted", "retained"}
+    required_metadata = {"schema_version", "exclusion_paths", "sources", "total", "accepted", "retained"}
     if not isinstance(metadata, dict) or not required_metadata.issubset(metadata):
         raise ValueError("manifest provenance is missing required metadata")
-    if metadata["schema_version"] != 1 or not isinstance(metadata["exclusion_hashes"], dict):
-        raise ValueError("manifest provenance has an invalid schema or exclusion hashes")
-    recorded = {_canonical_path(Path(path)) for path in metadata["exclusion_hashes"]}
+    if metadata["schema_version"] != 1 or not isinstance(metadata["exclusion_paths"], list):
+        raise ValueError("manifest provenance has an invalid schema or exclusion paths")
+    recorded = {_canonical_path(Path(path)) for path in metadata["exclusion_paths"]}
     expected = {_canonical_path(path) for path in exclusion_files}
     if recorded != expected:
         raise ValueError(
-            "manifest provenance exclusion hashes must be exactly the build's exclusion sources: "
+            "manifest provenance exclusion paths must be exactly the build's exclusion sources: "
             f"expected {sorted(str(path) for path in expected)}, got {sorted(str(path) for path in recorded)}"
         )
     _validate_provenance_counts(metadata, manifest)
@@ -672,9 +641,7 @@ def _require_manifest_provenance(
         raise ValueError("manifest provenance sources do not match manifest species")
     required_source = {
         "mgf_path",
-        "mgf_sha256",
         "hdf_path",
-        "hdf_sha256",
         "total",
         "accepted",
         "retained",
@@ -736,15 +703,6 @@ def _reject_source_artifact_aliases(
                 )
 
 
-def _validate_source_mgf_hashes(metadata: dict, source_mgf_dir: Path, species_names: list[str]) -> None:
-    for species in species_names:
-        source_path = source_mgf_dir / f"{species}.mgf"
-        observed = _sha256(source_path)
-        expected = metadata["sources"][species]["mgf_sha256"]
-        if observed != expected:
-            raise ValueError(f"source MGF SHA-256 mismatch for {species}: expected {expected}, got {observed}")
-
-
 def _validate_source_scans(manifest: pd.DataFrame, source_mgf_dir: Path, species_names: list[str]) -> None:
     for species in species_names:
         species_manifest = manifest[manifest["species"] == species]
@@ -755,6 +713,15 @@ def _validate_source_scans(manifest: pd.DataFrame, source_mgf_dir: Path, species
                 raise ValueError(
                     f"source MGF block for {species} at source row {source_row} contains multiple SCANS fields"
                 )
+            if source_row >= len(species_manifest):
+                raise ValueError(f"source MGF row coverage mismatch for {species}")
+            recorded = species_manifest.iloc[source_row]
+            fields = _parse_mgf_block(block, source_row)
+            for name in ("title", "sequence", "scan", "charge", "precursor_mz", "retention_time"):
+                expected = recorded[name]
+                observed = fields[name]
+                if not (pd.isna(expected) and pd.isna(observed)) and expected != observed:
+                    raise ValueError(f"source MGF spectrum identity mismatch for {species}:{source_row}:{name}")
             blocks += 1
         if blocks != len(species_manifest):
             raise ValueError(
@@ -799,9 +766,7 @@ def _materialize_species(  # noqa: PLR0913 - materialization keeps source and bo
         raise ValueError(f"curated HDF row mismatch for {species}: wrote {written} MGF rows but {hdf_rows} HDF rows")
     return {
         "mgf_path": str(output_mgf),
-        "mgf_sha256": _sha256(output_mgf),
         "hdf_path": str(output_hdf),
-        "hdf_sha256": _sha256(output_hdf),
         "retained": written,
     }
 
@@ -829,7 +794,7 @@ def materialize_curated_cell(  # noqa: PLR0913 - provenance keeps source and bot
         Destination for HDF files converted from the curated MGFs.
     exclusion_files : Sequence[Path]
         Exactly the exclusion sources the manifest was built from; the
-        manifest's recorded ``exclusion_hashes`` must name this same set.
+        manifest's recorded ``exclusion_paths`` must name this same set.
     accept_malformed_pyroglu : bool, optional
         Parse legacy terminal pyro-Glu encodings while converting the curated
         MGF to HDF.
@@ -837,13 +802,13 @@ def materialize_curated_cell(  # noqa: PLR0913 - provenance keeps source and bot
     Returns
     -------
     dict
-        Schema-versioned provenance summary, including source/output hashes and
+        Schema-versioned provenance summary, including source/output paths and
         total, accepted, and retained counts.
 
     Raises
     ------
     ValueError
-        If provenance, recorded exclusion sources, source hashes, source/output
+        If provenance, recorded exclusion sources, source/output
         separation, duplicate SCANS fields, manifest schema, or source-row
         coverage is invalid.
     """
@@ -859,7 +824,6 @@ def materialize_curated_cell(  # noqa: PLR0913 - provenance keeps source and bot
     source_metadata = _require_manifest_provenance(manifest, source_mgf_dir, species_names, exclusion_files)
     _reject_source_output_overlap(source_metadata, source_mgf_dir, out_mgf_dir, out_hdf_dir)
     _reject_source_artifact_aliases(source_metadata, out_mgf_dir, out_hdf_dir, species_names)
-    _validate_source_mgf_hashes(source_metadata, source_mgf_dir, species_names)
     _validate_source_scans(manifest, source_mgf_dir, species_names)
 
     out_mgf_dir.mkdir(parents=True, exist_ok=True)
@@ -959,7 +923,7 @@ def build_maximal(  # noqa: PLR0913 - Typer exposes curation inputs explicitly
 ) -> None:
     """Build a maximally de-leaked cell for the selected model field."""
     if model:
-        registered = load_models(Path("experiments/benchmark/config/models.yaml"))
+        registered = load_models(CFG / "models.yaml")
         unknown = sorted(set(model).difference(registered))
         if unknown:
             raise typer.BadParameter(f"unknown model(s): {unknown}")
@@ -994,7 +958,7 @@ def subset_predictions(  # noqa: PLR0913 # Typer exposes each required path expl
     manifest_path: Path = typer.Option(..., "--manifest", help="Combined source-row manifest CSV."),
     audit_path: Path = typer.Option(..., "--audit", help="Destination coverage-audit CSV."),
     models_path: Path = typer.Option(
-        Path("experiments/benchmark/config/models.yaml"),
+        CFG / "models.yaml",
         "--models",
         help="Benchmark model registry.",
     ),

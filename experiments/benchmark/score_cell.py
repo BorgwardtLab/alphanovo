@@ -29,9 +29,9 @@ from loguru import logger
 
 from experiments.benchmark.bootstrap_metrics import _competitor_loader
 from experiments.benchmark.export_psm import psm_inputs, publish_psm_frame
-from experiments.benchmark.models.competitor_runner import output_ext
-from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
+    _prediction_files,
     hdf_keeps_all_spectra,
     metrics_inputs,
     publish_metrics_artifact,
@@ -46,8 +46,6 @@ from external_model_evals.external_model_helpers import (
     prepare_ground_truth,
     psm_rows,
 )
-
-CFG = Path("experiments/benchmark/config")
 
 # One worker holds a species' ground truth plus one model's predictions at a
 # time. The largest registered species is 1.6 GB of MGF, which peaks near 12 GB
@@ -64,7 +62,7 @@ def _competitor_models(models: dict[str, ModelSpec], cell_key: str) -> list[Mode
 
 def _prediction_path(model: ModelSpec, pred_dir: Path, species_name: str) -> Path | None:
     """Return this model's prediction file for one species, or None when absent."""
-    matches = [p for p in pred_dir.glob(f"*.{output_ext(model)}") if extract_species_name(p.name) == species_name]
+    matches = [path for path in _prediction_files(model, pred_dir) if extract_species_name(path.name) == species_name]
     if not matches:
         return None
     if len(matches) > 1:
@@ -96,7 +94,7 @@ def score_species(  # noqa: PLR0913
     shard_dir: str,
     *,
     accept_malformed_pyroglu: bool,
-) -> dict[str, dict[str, float]]:
+) -> dict[str, dict[str, float | dict[str, float]]]:
     """Score every applicable competitor on one species from one parse.
 
     Runs in a pool worker. PSM rows are written to a per-species shard instead
@@ -131,13 +129,14 @@ def score_species(  # noqa: PLR0913
         mgf_path,
         accept_malformed_pyroglu=accept_malformed_pyroglu,
         target_hdf=_target_hdf(cell, species_name),
+        reference_repair=cell.reference_repair,
     )
     n_spectra = len(prepared.sequence)
     assert n_spectra > 0, f"{cell_key}/{species_name}: ground truth is empty"
     parsed_at = time.perf_counter()
     logger.info(f"{cell_key}/{species_name}: parsed {n_spectra} spectra in {parsed_at - started:.1f}s")
 
-    metrics: dict[str, dict[str, float]] = {}
+    metrics: dict[str, dict[str, float | dict[str, float]]] = {}
     for model in _competitor_models(models, cell_key):
         prediction = _prediction_path(model, prediction_dir(root, model.name, cell_key), species_name)
         if prediction is None:
@@ -151,7 +150,7 @@ def score_species(  # noqa: PLR0913
             prepared=prepared,
         )
         assert len(pair.predictions) == n_spectra
-        metrics[model.name] = calculate_metrics(
+        results = calculate_metrics(
             pair.predictions,
             pair.targets,
             pair.alphabet,
@@ -160,6 +159,13 @@ def score_species(  # noqa: PLR0913
             pair.confidence,
             metric_names=published_metric_names(model_name=model.name, score_sub=model.score_sub),
         )
+        # Tensor scalars otherwise require resource-sharing sockets across workers.
+        metrics[model.name] = {
+            name: {key: float(component) for key, component in value.items()}
+            if isinstance(value, dict)
+            else float(value)
+            for name, value in results.items()
+        }
         rows = psm_rows(species_name, pair.predictions, pair.targets, pair.confidence, pair.alphabet)
         pd.DataFrame(rows).to_csv(Path(shard_dir) / f"{model.name}.{species_name}.psm.csv", index=False)
         logger.info(f"{cell_key}/{species_name}/{model.name}: scored in {time.perf_counter() - model_started:.1f}s")
@@ -271,7 +277,7 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
     shard_dir.mkdir(parents=True, exist_ok=True)
     logger.info(f"{cell_key}: {len(species)} species x {len(models)} models on {pool_size} workers")
 
-    per_species: dict[str, dict[str, dict[str, float]]] = {}
+    per_species: dict[str, dict[str, dict[str, float | dict[str, float]]]] = {}
     with ProcessPoolExecutor(max_workers=pool_size) as pool:
         futures = {
             name: pool.submit(

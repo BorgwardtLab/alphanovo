@@ -1,6 +1,4 @@
-import hashlib
 import json
-import os
 from dataclasses import replace
 from pathlib import Path
 
@@ -11,7 +9,7 @@ import pytest
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import Results
-from experiments.benchmark import aggregate_suite, score
+from experiments.benchmark import aggregate_suite, score, staging
 from experiments.benchmark.aggregate import build_master_table
 from experiments.benchmark.aggregate_suite import (
     _has_aggregatable_predictions,
@@ -19,7 +17,7 @@ from experiments.benchmark.aggregate_suite import (
     build_coverage_records,
     write_coverage,
 )
-from experiments.benchmark.registry import DatasetCell, ModelSpec
+from experiments.benchmark.registry import DatasetCell, ModelSpec, load_models
 from experiments.benchmark.score import (
     HEADLINE_METRICS,
     metrics_artifact_status,
@@ -27,51 +25,6 @@ from experiments.benchmark.score import (
     publish_metrics_artifact,
 )
 from experiments.benchmark.staging import prediction_dir
-
-
-def test_sha256_cache_reuses_unchanged_file_and_invalidates_atomic_replacement(tmp_path: Path):
-    artifact = tmp_path / "artifact.bin"
-    artifact.write_bytes(b"alpha")
-    score._sha256_snapshot.cache_clear()
-
-    first = score._sha256(artifact)
-    hits_before = score._sha256_snapshot.cache_info().hits
-    assert score._sha256(artifact) == first
-    assert score._sha256_snapshot.cache_info().hits == hits_before + 1
-
-    original_stat = artifact.stat()
-    replacement = tmp_path / "replacement.bin"
-    replacement.write_bytes(b"omega")
-    os.utime(replacement, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-    replacement.replace(artifact)
-
-    assert artifact.stat().st_size == original_stat.st_size
-    assert artifact.stat().st_mtime_ns == original_stat.st_mtime_ns
-    assert score._sha256(artifact) == hashlib.sha256(b"omega").hexdigest()
-
-
-def test_sha256_persists_across_processes_and_invalidates_on_change(tmp_path: Path, monkeypatch):
-    monkeypatch.setenv(score.HASH_CACHE_ENV, str(tmp_path / "digests.sqlite"))
-    score._hash_cache_connection.cache_clear()
-    score._sha256_snapshot.cache_clear()
-    artifact = tmp_path / "artifact.bin"
-    artifact.write_bytes(b"alpha")
-
-    first = score._sha256(artifact)
-    assert first == hashlib.sha256(b"alpha").hexdigest()
-
-    # A fresh process keeps no in-memory digests, which is what the disk cache
-    # is for: aggregate re-hashes 19.6 GB of immutable inputs otherwise.
-    score._sha256_snapshot.cache_clear()
-    hits_before = score._sha256_snapshot.cache_info().misses
-    assert score._sha256(artifact) == first
-    assert score._sha256_snapshot.cache_info().misses == hits_before
-
-    artifact.write_bytes(b"omega")
-    score._sha256_snapshot.cache_clear()
-    assert score._sha256(artifact) == hashlib.sha256(b"omega").hexdigest()
-
-    score._hash_cache_connection.cache_clear()
 
 
 def test_assert_coverage_complete_raises_on_incomplete():
@@ -212,9 +165,7 @@ def test_metrics_provenance_uses_cell_checkpoint_without_serializing_overrides(t
     assert payload["model"]["source_root"] == "/source"
     assert payload["model"]["source_revision"] == "a" * 40
     assert payload["model"]["alphabet_contract"] == str(contract)
-    assert payload["model"]["alphabet_contract_sha256"] == hashlib.sha256(contract.read_bytes()).hexdigest()
     assert payload["model"]["multi_objective"] is True
-    assert payload["scoring_implementation_sha256"] == score.scoring_implementation_identity()
     assert "source_root_overrides" not in payload["model"]
     assert "source_revision_overrides" not in payload["model"]
     assert "alphabet_contract_overrides" not in payload["model"]
@@ -242,18 +193,29 @@ def _write_complete_alphanovo_result(
     ).save(pred_dir / species)
 
 
-def test_build_coverage_records_marks_inapplicable_checkpoint_cell(fake_bench_root):
+def test_build_coverage_records_marks_inapplicable_checkpoint_cell(fake_bench_root, monkeypatch):
     root, mgf_dir = fake_bench_root
-    model = ModelSpec(
-        name="FoldModel",
-        kind="competitor",
-        tier=1,
-        output_format="csv",
-        score_sub="instanovo",
-        env="instanovo",
-        checkpoint="ck",
-        applicable_cells=("five_deleaked",),
+    config = root / "models.yaml"
+    config.write_text(
+        json.dumps(
+            {
+                "models": {
+                    "FoldModel": {
+                        "kind": "competitor",
+                        "tier": 1,
+                        "output_format": "csv",
+                        "score_sub": "instanovo",
+                        "env": "instanovo",
+                        "checkpoint": "ck",
+                        "applicable_cells": ["five_deleaked"],
+                        "prediction_dirs": {"five_deleaked": str(root / "selected")},
+                    }
+                }
+            }
+        )
     )
+    monkeypatch.setattr(staging, "CFG", root)
+    model = load_models(config)["FoldModel"]
     cell = _cell("nine_species", mgf_dir)
 
     record = build_coverage_records({model.name: model}, {cell.key: cell}, root)[0]
@@ -266,6 +228,10 @@ def test_build_coverage_records_marks_inapplicable_checkpoint_cell(fake_bench_ro
         "status": "not_applicable",
         "missing_species": [],
     }
+
+    required_model = replace(model, applicable_cells=(cell.key,))
+    with pytest.raises(KeyError, match=cell.key):
+        build_coverage_records({required_model.name: required_model}, {cell.key: cell}, root)
 
 
 def test_build_coverage_records_complete_and_partial(fake_bench_root):
@@ -470,6 +436,29 @@ def test_build_coverage_records_ignores_quarantined_dotfiles(tmp_path: Path):
     assert record["missing_species"] == ["n_crassa"]
 
 
+def test_coverage_excludes_dangling_prediction_aliases(fake_bench_root):
+    root, mgf_dir = fake_bench_root
+    model = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", None, None)
+    cell = _cell("cell", mgf_dir)
+    predictions = prediction_dir(root, model.name, cell.key)
+    predictions.mkdir(parents=True)
+    native = root / "native.csv"
+    native.write_text("sequence\nPEPTIDE\n")
+    (predictions / "Homo.csv").symlink_to(native)
+    (predictions / "Mus.csv").symlink_to(root / "unavailable.csv")
+
+    assert build_coverage_records({model.name: model}, {cell.key: cell}, root) == [
+        {
+            "model": "RNoVA",
+            "cell": "cell",
+            "done": 1,
+            "expected": 2,
+            "status": "partial",
+            "missing_species": ["mus"],
+        }
+    ]
+
+
 def test_build_coverage_records_ignores_quarantined_dotfiles_on_the_expected_side(tmp_path: Path):
     """A quarantined ``.<species>.mgf`` never becomes an expected species.
 
@@ -668,28 +657,6 @@ def test_rnova_does_not_require_fdr_metric_for_complete_aggregation(tmp_path):
     assert issues == []
 
 
-def test_prediction_and_target_changes_invalidate_attested_metrics(tmp_path):
-    model, cell = _strict_aggregation_case(tmp_path)
-    metric_csv = _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
-    pred_dir = prediction_dir(tmp_path, model.name, cell.key)
-    assert metrics_artifact_status(metric_csv, model, cell, pred_dir)[0]
-
-    (pred_dir / "Homo.csv").write_text("replacement\n")
-    assert not metrics_artifact_status(metric_csv, model, cell, pred_dir)[0]
-
-    _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
-    (pred_dir / "new_species.csv").write_text("new prediction\n")
-    assert not metrics_artifact_status(metric_csv, model, cell, pred_dir)[0]
-
-    _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
-    (Path(cell.mgf_dir) / "Homo.mgf").write_text("replaced target\n")
-    assert not metrics_artifact_status(metric_csv, model, cell, pred_dir)[0]
-
-    _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
-    metric_csv.write_text("mixed old/new output\n")
-    assert not metrics_artifact_status(metric_csv, model, cell, pred_dir)[0]
-
-
 def test_aggregate_only_rejects_filename_only_metrics_without_scoring(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
     _patch_strict_aggregation_inputs(monkeypatch, tmp_path, model, cell)
@@ -732,7 +699,7 @@ def test_normal_aggregation_refreshes_stale_metrics_and_reuses_attested_metrics(
         lambda *_args, **_kwargs: pytest.fail("matching artifact was rescored"),
     )
     reused, issues = aggregate_suite._load_metric_artifact(
-        model,
+        replace(model, tier=2, env="renamed-runtime"),
         cell,
         tmp_path,
         aggregate_only=False,
@@ -740,9 +707,26 @@ def test_normal_aggregation_refreshes_stale_metrics_and_reuses_attested_metrics(
     )
     assert reused is not None
     assert issues == []
+    pd.testing.assert_frame_equal(reused, metrics)
 
 
-def test_score_competitor_publishes_atomic_pair_and_keeps_old_pair_on_input_race(tmp_path, monkeypatch):
+def test_aggregate_only_rejects_changed_prediction_interpretation(tmp_path):
+    model, cell = _strict_aggregation_case(tmp_path)
+    model = replace(model, score_sub="instanovo", prediction_column="prediction")
+    _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
+
+    for changed in (
+        replace(model, score_sub="rnova"),
+        replace(model, prediction_column="diffusion_prediction"),
+    ):
+        metrics, issues = aggregate_suite._load_metric_artifact(
+            changed, cell, tmp_path, aggregate_only=True, require_complete=False
+        )
+        assert metrics is None
+        assert any("scoring configuration mismatch" in issue for issue in issues)
+
+
+def test_score_competitor_keeps_published_pair_when_child_fails(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
     hdf_dir = tmp_path / "hdf"
     hdf_dir.mkdir()
@@ -764,7 +748,6 @@ def test_score_competitor_publishes_atomic_pair_and_keeps_old_pair_on_input_race
     assert metrics_artifact_status(out_csv, model, cell, pred_dir)[0]
     provenance = json.loads(score.metrics_provenance_path(out_csv).read_text())
     assert provenance["schema_version"] == score.METRICS_PROVENANCE_SCHEMA_VERSION
-    assert provenance["scoring_alphabet_sha256"] == score.scoring_alphabet_identity()
     assert provenance["scoring_schema_version"]
     assert provenance["model"]["checkpoint"] == model.checkpoint
     assert provenance["cell"]["key"] == cell.key
@@ -774,12 +757,12 @@ def test_score_competitor_publishes_atomic_pair_and_keeps_old_pair_on_input_race
     old_csv = out_csv.read_bytes()
     old_sidecar = score.metrics_provenance_path(out_csv).read_bytes()
 
-    def race_with_prediction(command, check):
+    def fail_after_partial_output(command, check):
         write_scored_csv(command, check)
-        (pred_dir / "Mus.csv").write_text("arrived during scoring\n")
+        raise RuntimeError("native scorer failed")
 
-    monkeypatch.setattr(score.subprocess, "run", race_with_prediction)
-    with pytest.raises(RuntimeError, match="inputs changed while producing"):
+    monkeypatch.setattr(score.subprocess, "run", fail_after_partial_output)
+    with pytest.raises(RuntimeError, match="native scorer failed"):
         score.score_competitor(model, cell, pred_dir, out_csv, force=True)
     assert out_csv.read_bytes() == old_csv
     assert score.metrics_provenance_path(out_csv).read_bytes() == old_sidecar

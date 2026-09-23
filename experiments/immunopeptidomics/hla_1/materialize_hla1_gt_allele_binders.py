@@ -1,16 +1,15 @@
 """Per-allele ground-truth binder membership for PXD006939 HLA-I.
 
-Samples are multi-allelic, so a GT peptide carries no allele label. Following the convention already used by
-``materialize_hla1_binder_counts.py`` and ``shared/binder_by_allele.py``, a peptide is attributed to EVERY
-allele it is predicted to bind (NetMHCpan-4.2 ``%Rank_EL <= 2``) among the alleles of the samples it was
+Samples are multi-allelic, so a GT peptide carries no allele label. Following the convention in
+``shared/binder_by_allele.py``, a peptide is attributed to EVERY allele it is predicted to bind
+(NetMHCpan-4.2 ``%Rank_EL <= 2``) among the alleles of the samples it was
 observed in. Attribution therefore overlaps rather than partitions: a promiscuous peptide is counted under
 each allele it binds, and per-allele populations do not sum to the dataset.
 
 Attribution is defined on the ground truth, not on model output, so every model is scored against the same
 per-allele spectrum population and the per-allele figures stay comparable across models.
 
-The existing binder-count materializers throw the ranks away and keep only aggregate counts; this one
-persists the ``(allele, peptide)`` membership that the per-allele length figure needs.
+The persisted ``(allele, peptide)`` membership supplies the current motif panels.
 
     uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_gt_allele_binders build \\
         --allele 'A*02:01' --out-dir $BENCH/gt_allele_binders

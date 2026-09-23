@@ -15,8 +15,5 @@ for mztab in "$WORK"/modanovo/grp*.mztab; do
   [ -s "$mztab" ] && uv run python "$SHARED/external_to_predictions.py" modanovo "$mztab" "$WORK/predictions/modanovo"
 done
 echo "=== eval modanovo ==="
-uv run python "$SHARED/eval_model.py" "$WORK/predictions/modanovo" "$GT" "$WORK/eval_modanovo"
-echo "=== binder modanovo ==="
-SCRIPT=binder_validation.py; [ "$KIND" = multi ] && SCRIPT=pxd6939_binder.py
-uv run python "$D/$SCRIPT" "$GT" "$WORK/predictions/modanovo" "$WORK/binder_modanovo.csv" || echo "binder modanovo FAILED"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$WORK/predictions/modanovo" "$GT" "$WORK/eval_modanovo" --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}"
 echo "MODANOVO DONE $(date +%T)"

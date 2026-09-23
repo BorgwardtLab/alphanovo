@@ -32,7 +32,6 @@
 # scoring from a worktree on another branch silently evaluates a different set of models.
 set -euo pipefail
 cd "${EVAL_REPO:-/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite}"
-SHARED_DIR=experiments/immunopeptidomics/shared
 EXPECTED=$(uv run python -m experiments.immunopeptidomics.shared.deleak plan --count)
 if [[ "${EVAL_SUBSET:-0}" != "1" && "${SLURM_ARRAY_TASK_COUNT:-0}" -ne "$EXPECTED" ]]; then
   echo "FAILED: array has ${SLURM_ARRAY_TASK_COUNT:-0} tasks but the registry needs $EXPECTED; resubmit with --array=0-$((EXPECTED - 1)), or set EVAL_SUBSET=1 for a deliberate partial re-run" >&2
@@ -42,7 +41,7 @@ if [[ "$SLURM_ARRAY_TASK_ID" -ge "$EXPECTED" ]]; then
   echo "FAILED: task $SLURM_ARRAY_TASK_ID is outside the $EXPECTED-row registry matrix" >&2
   exit 1
 fi
-IFS=$'\t' read -r DATASET VARIANT MODEL PRED GT OUT SHARED < <(
+IFS=$'\t' read -r DATASET VARIANT MODEL PRED GT OUT SHARED COHORT < <(
   uv run python -m experiments.immunopeptidomics.shared.deleak plan --index "$SLURM_ARRAY_TASK_ID"
 )
 echo "eval $DATASET/$VARIANT/$MODEL"
@@ -50,5 +49,10 @@ echo "  pred=$PRED"
 echo "  gt=$GT"
 echo "  out=$OUT"
 echo "  shared runs=$SHARED ($(wc -l < "$SHARED") runs)"
-uv run python "$SHARED_DIR/eval_model.py" "$PRED" "$GT" "$OUT" "$SHARED"
+ALPHABET=$(uv run python -m experiments.immunopeptidomics.shared.campaign "$DATASET" --alphabet-contract "$MODEL")
+if [ -n "$ALPHABET" ]; then
+  uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$PRED" "$GT" "$OUT" --rawbase-file "$SHARED" --cohort-path "$COHORT" --alphabet-contract "$ALPHABET"
+else
+  uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$PRED" "$GT" "$OUT" --rawbase-file "$SHARED" --cohort-path "$COHORT"
+fi
 echo "DONE $DATASET/$VARIANT/$MODEL $(date +%T)"

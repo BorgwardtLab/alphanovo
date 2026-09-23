@@ -1,6 +1,10 @@
+import base64
+import hashlib
 import json
 import os
 import subprocess
+import sys
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -28,6 +32,49 @@ def mgf_file(tmp_path):
     p = tmp_path / "Species.mgf"
     p.write_text(_mgf(25))
     return p
+
+
+@pytest.fixture
+def isolated_uv_project(tmp_path):
+    project = tmp_path / "uv-project"
+    project.mkdir()
+    dist_info = "runtime_sync_probe-0.0.0.dist-info"
+    wheel = tmp_path / "runtime_sync_probe-0.0.0-py3-none-any.whl"
+    members = {
+        "runtime_sync_probe.py": b"VALUE = 'runtime mutation probe'\n",
+        f"{dist_info}/METADATA": b"Metadata-Version: 2.3\nName: runtime-sync-probe\nVersion: 0.0.0\n",
+        f"{dist_info}/WHEEL": b"Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+    }
+    records = []
+    with zipfile.ZipFile(wheel, "w") as archive:
+        for name, content in members.items():
+            digest = base64.urlsafe_b64encode(hashlib.sha256(content).digest()).decode().rstrip("=")
+            records.append(f"{name},sha256={digest},{len(content)}\n")
+            archive.writestr(name, content)
+        archive.writestr(f"{dist_info}/RECORD", "".join(records) + f"{dist_info}/RECORD,,\n")
+    python_version = f"{sys.version_info.major}.{sys.version_info.minor}"
+    (project / "pyproject.toml").write_text(
+        '[project]\nname = "runtime-sync-probe-project"\nversion = "0.0.0"\n'
+        f'requires-python = "=={python_version}.*"\n'
+        f'dependencies = ["runtime-sync-probe @ {wheel.as_uri()}"]\n'
+        "\n[tool.uv]\npackage = false\n"
+    )
+    environment = {key: value for key, value in os.environ.items() if not key.startswith("UV_")}
+    environment.update(
+        UV_CACHE_DIR=str(tmp_path / "uv-cache"),
+        UV_PROJECT_ENVIRONMENT=str(project / ".venv"),
+        UV_PYTHON=sys.executable,
+        UV_PYTHON_DOWNLOADS="never",
+        PYTHONPATH=str(Path.cwd()),
+        PYTHONDONTWRITEBYTECODE="1",
+    )
+    for command in (
+        ["uv", "lock", "--offline", "--directory", str(project)],
+        ["uv", "venv", "--python", sys.executable, str(project / ".venv")],
+    ):
+        subprocess.run(command, env=environment, check=True, capture_output=True)  # noqa: S603
+    probe = project / ".venv" / "lib" / f"python{python_version}" / "site-packages" / dist_info
+    return project, environment, probe
 
 
 def test_count_spectra(mgf_file):
@@ -195,3 +242,24 @@ def test_finalizer_wrapper_rejects_missing_state_before_resume(tmp_path):
     assert result.returncode != 0
     assert "no valid needs-finalization state" in result.stderr
     assert not invocation.exists()
+
+
+def test_finalizer_does_not_install_missing_runtime_dependencies(isolated_uv_project):
+    project, environment, probe = isolated_uv_project
+    manifest = project / "manifest.txt"
+    manifest.write_text("cell|species\n")
+    environment.update(
+        SLURM_ARRAY_TASK_ID="0",
+        RNOVA_REPO=str(project),
+        RNOVA_BENCH=str(project / "benchmark"),
+    )
+
+    result = subprocess.run(  # noqa: S603 - the wrapper can only address the fixture's isolated environment
+        ["/bin/bash", str(Path("experiments/benchmark/rnova_finalize.sbatch").resolve()), str(manifest)],
+        env=environment,
+        capture_output=True,
+        check=False,
+    )
+
+    assert result.returncode != 0
+    assert not probe.exists()

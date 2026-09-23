@@ -98,7 +98,10 @@ def load_casanovo_predictions(mztab_path: str) -> pd.DataFrame | None:
         logger.error(f"Error: No PSH line found in {mztab_path}")
         return None
 
-    df: pd.DataFrame = pd.read_csv(mztab_path, sep="\t", skiprows=psh_line)
+    # Pandas' default NA/NAN markers are valid peptides; mzTab uses null for missing values.
+    df: pd.DataFrame = pd.read_csv(
+        mztab_path, sep="\t", skiprows=psh_line, keep_default_na=False, na_values=["", "null"]
+    )
 
     return df
 
@@ -114,21 +117,22 @@ def _mztab_scan_indices(df: pd.DataFrame) -> list[int] | None:
     Returns
     -------
     list[int] | None
-        One scan index per PSM row, ``-1`` where that row's ``spectra_ref``
-        carries no ``index=``. ``None`` when the column is absent or no row
-        parses, meaning the file cannot be scattered on a scan index and falls
-        through to the next key. ModaNovo writes ``spectra_ref`` as the bare
-        peak filename, so its exports land here.
+        One nonnegative scan index per PSM row, or ``None`` for a flat export
+        carrying no index labels (e.g. ModaNovo peak filenames). Malformed or
+        mixed indexed/non-indexed rows fail instead of disappearing.
     """
     if "spectra_ref" not in df.columns:
         return None
 
-    scan_indices = [
-        int(match.group(1)) if (match := re.search(r"index=(\d+)", ref)) else -1
-        for ref in df["spectra_ref"].astype(str)
-    ]
-    if not any(index >= 0 for index in scan_indices):
+    refs = df["spectra_ref"].astype(str).tolist()
+    if not any("index=" in ref for ref in refs):
         return None
+    scan_indices: list[int] = []
+    for row, ref in enumerate(refs):
+        match = re.fullmatch(r"ms_run\[\d+\]:index=(\d+)", ref.strip())
+        if match is None:
+            raise ValueError(f"Malformed or missing mzTab spectrum index at row {row}: {ref!r}")
+        scan_indices.append(int(match.group(1)))
     return scan_indices
 
 
@@ -191,9 +195,9 @@ def _mztab_alignment(df: pd.DataFrame) -> _MzTabAlignment:
 
     Precedence is ``spectra_ref index=`` first (Casanovo, AdaNovo), then the
     named source spectrum from ``opt_title`` (ModaNovo), then neither, which
-    leaves the rows in flat mzTab row order. Resolving it once and sharing it
-    across the sequence and the confidence path is what keeps a sequence from
-    ever being paired with another spectrum's score.
+    leaves the rows in flat mzTab row order. Sharing the alignment across both
+    value paths keeps each sequence paired with its own score. Duplicate indices
+    use the first physical row, even when its peptide or confidence is blank.
 
     Parameters
     ----------
@@ -249,13 +253,11 @@ def _align_sequences(df: pd.DataFrame, alignment: _MzTabAlignment, mztab_path: s
         return df[column].fillna("").astype(str).tolist(), False
 
     sequences_full: list[str] = [""] * (max(scan_indices) + 1)
+    seen: set[int] = set()
     for seq, idx in zip(df[column].fillna("").astype(str), scan_indices, strict=True):
-        if idx < 0:
+        if idx in seen:
             continue
-
-        if sequences_full[idx]:
-            logger.debug(f"Duplicate prediction for scan index {idx} - keeping the first occurrence.")
-            continue
+        seen.add(idx)
 
         sequences_full[idx] = seq
 
@@ -302,13 +304,11 @@ def _align_confidence_scores(df: pd.DataFrame, alignment: _MzTabAlignment, mztab
         return confidence_scores.tolist(), False
 
     scores_full: list[float] = [float("nan")] * (max(scan_indices) + 1)
+    seen: set[int] = set()
     for score, idx in zip(confidence_scores, scan_indices, strict=True):
-        if idx < 0:
+        if idx in seen:
             continue
-
-        if not pd.isna(scores_full[idx]):
-            logger.debug(f"Duplicate score for scan index {idx} - keeping the first occurrence.")
-            continue
+        seen.add(idx)
 
         scores_full[idx] = float(score)
 
@@ -414,7 +414,7 @@ def _load_casanovo_predictions_helper(pred_path: str) -> LoadedPredictions | Non
     pairable = len(confidence_scores) == len(sequences) and confidence_index_addressed == index_addressed
     conf_tensor = None
     if confidence_scores and pairable:
-        conf_tensor = torch.tensor(confidence_scores, dtype=torch.float32)
+        conf_tensor = torch.tensor(confidence_scores, dtype=torch.float64)
     elif confidence_scores:
         logger.warning(
             f"Discarding confidence scores from {pred_path}: {len(confidence_scores)} scores "
@@ -446,6 +446,7 @@ def run(config: EvalRunConfig) -> None:
             _load_casanovo_predictions_helper,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
         )
         return
 
@@ -457,6 +458,7 @@ def run(config: EvalRunConfig) -> None:
         _load_casanovo_predictions_helper,
         accept_malformed_pyroglu=config.accept_malformed_pyroglu,
         hdf_dir=config.hdf_dir,
+        reference_repair=config.reference_repair,
     )
 
     if config.export_tokenized_with_metrics:
@@ -468,4 +470,5 @@ def run(config: EvalRunConfig) -> None:
             _load_casanovo_predictions_helper,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
         )

@@ -1,35 +1,10 @@
-import importlib
 import os
 import subprocess
-import sys
-import types
 from pathlib import Path
 
 import pytest
-from click import unstyle
-from typer.testing import CliRunner
 
-HLA_MODULE = "experiments.benchmark.envs.rnova.hla.score_hla_search"
-HLA_SUFFIX = "_rnova_denovo_seq.csv"
 PIPRIME_SCRIPT = Path("experiments/benchmark/run_piprimenovo_species.sbatch").resolve()
-
-
-@pytest.fixture
-def hla_score_module(monkeypatch):
-    scorer = types.ModuleType("score_graphnovo")
-    scorer.AA_MASS = dict.fromkeys("ABCDEFGHIJKLMNOPQRSTUVWXYZ", 1.0)
-    scorer.parse_rnova = lambda sequence: [1.0] * len(sequence)
-    scorer.score_pairs = lambda pairs, denominator: {
-        "aa_recall": 1.0,
-        "aa_precision": 1.0,
-        "pep_recall": len(pairs) / denominator,
-        "correct_pep": len(pairs),
-    }
-    monkeypatch.setitem(sys.modules, "score_graphnovo", scorer)
-    sys.modules.pop(HLA_MODULE, None)
-    module = importlib.import_module(HLA_MODULE)
-    yield module
-    sys.modules.pop(HLA_MODULE, None)
 
 
 def _write_mgf(path: Path, scans: int = 2) -> None:
@@ -37,143 +12,6 @@ def _write_mgf(path: Path, scans: int = 2) -> None:
     for scan in range(1, scans + 1):
         blocks.extend(["BEGIN IONS", f"TITLE={path.stem}.{scan}.{scan}.2", "END IONS"])
     path.write_text("\n".join(blocks) + "\n")
-
-
-def _write_prediction(path: Path, rows: int = 2, header: str = "title,sequence") -> None:
-    body = [header]
-    body.extend(f"{index},PEP" for index in range(rows))
-    path.write_text("\n".join(body) + "\n")
-
-
-def _invoke_hla(module, pred_dir: Path, mgf_dir: Path, manifest: Path, out: Path):
-    return CliRunner().invoke(
-        module.app,
-        [
-            "--pred-dir",
-            str(pred_dir),
-            "--mgf-dir",
-            str(mgf_dir),
-            "--psm",
-            str(pred_dir / "unused.tsv"),
-            "--manifest",
-            str(manifest),
-            "--out",
-            str(out),
-        ],
-    )
-
-
-@pytest.mark.parametrize(
-    ("manifest_text", "prediction_names"),
-    [
-        ("sample\nmissing\n", ["sample"]),
-        ("sample\n", ["sample", "extra"]),
-        ("sample\nsample\n", ["sample"]),
-        ("nested/sample\n", []),
-    ],
-)
-def test_hla_cli_rejects_non_exact_prediction_manifest_before_publication(
-    tmp_path: Path,
-    hla_score_module,
-    manifest_text: str,
-    prediction_names: list[str],
-) -> None:
-    pred_dir = tmp_path / "predictions"
-    mgf_dir = tmp_path / "mgf"
-    pred_dir.mkdir()
-    mgf_dir.mkdir()
-    for stem in ("sample", "missing", "extra"):
-        _write_mgf(mgf_dir / f"{stem}.mgf")
-    for stem in prediction_names:
-        _write_prediction(pred_dir / f"{stem}{HLA_SUFFIX}")
-    manifest = tmp_path / "expected.txt"
-    manifest.write_text(manifest_text)
-    out = pred_dir / "scores.csv"
-    out.write_text("previous complete score\n")
-
-    result = _invoke_hla(hla_score_module, pred_dir, mgf_dir, manifest, out)
-
-    assert result.exit_code != 0
-    assert out.read_text() == "previous complete score\n"
-
-
-@pytest.mark.parametrize(
-    ("header", "rows"),
-    [
-        ("wrong,columns", 2),
-        ("title,sequence", 1),
-    ],
-)
-def test_hla_cli_rejects_malformed_or_wrong_cardinality_prediction_before_publication(
-    tmp_path: Path,
-    hla_score_module,
-    header: str,
-    rows: int,
-) -> None:
-    pred_dir = tmp_path / "predictions"
-    mgf_dir = tmp_path / "mgf"
-    pred_dir.mkdir()
-    mgf_dir.mkdir()
-    _write_mgf(mgf_dir / "sample.mgf", scans=2)
-    _write_prediction(pred_dir / f"sample{HLA_SUFFIX}", rows=rows, header=header)
-    manifest = tmp_path / "expected.txt"
-    manifest.write_text("sample\n")
-    out = pred_dir / "scores.csv"
-    out.write_text("previous complete score\n")
-
-    result = _invoke_hla(hla_score_module, pred_dir, mgf_dir, manifest, out)
-
-    assert result.exit_code != 0
-    assert out.read_text() == "previous complete score\n"
-
-
-def test_hla_cli_requires_every_title_exactly_once(tmp_path: Path, hla_score_module) -> None:
-    pred_dir = tmp_path / "predictions"
-    mgf_dir = tmp_path / "mgf"
-    pred_dir.mkdir()
-    mgf_dir.mkdir()
-    _write_mgf(mgf_dir / "sample.mgf", scans=2)
-    (pred_dir / f"sample{HLA_SUFFIX}").write_text("title,sequence\n0,PEP\n0,PEP\n")
-    manifest = tmp_path / "expected.txt"
-    manifest.write_text("sample\n")
-
-    result = _invoke_hla(hla_score_module, pred_dir, mgf_dir, manifest, pred_dir / "scores.csv")
-
-    assert result.exit_code != 0
-    normalized_output = " ".join(unstyle(result.output).replace("│", " ").split())
-    assert "each index from 0 through 1 exactly once" in normalized_output
-
-
-def test_hla_cli_publishes_score_only_after_exact_manifest_validation(
-    tmp_path: Path,
-    hla_score_module,
-    monkeypatch,
-) -> None:
-    pred_dir = tmp_path / "predictions"
-    mgf_dir = tmp_path / "mgf"
-    pred_dir.mkdir()
-    mgf_dir.mkdir()
-    _write_mgf(mgf_dir / "sample.mgf", scans=2)
-    _write_prediction(pred_dir / f"sample{HLA_SUFFIX}", rows=2)
-    (pred_dir / "unused.tsv").write_text("Spectrum\tPeptide\nsample.1.1.2\tPEP\nsample.2.2.2\tPEP\n")
-    manifest = tmp_path / "expected.txt"
-    manifest.write_text("sample\n")
-    out = pred_dir / "scores.csv"
-    replacements = []
-    real_replace = os.replace
-
-    def record_replace(source, destination):
-        replacements.append((Path(source), Path(destination)))
-        real_replace(source, destination)
-
-    monkeypatch.setattr(hla_score_module.os, "replace", record_replace)
-    result = _invoke_hla(hla_score_module, pred_dir, mgf_dir, manifest, out)
-
-    assert result.exit_code == 0
-    assert replacements
-    assert replacements[0][1] == out
-    assert replacements[0][0].parent == out.parent
-    assert "OVERALL" in out.read_text()
 
 
 def _piprime_command(tmp_path: Path, mode: str, existing_output: str | None = None):

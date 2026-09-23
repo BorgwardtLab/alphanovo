@@ -2,33 +2,26 @@
 
 Class-II ligands are a ragged 9-25mer ladder and de novo models characteristically degrade on the long
 peptides; a single overall number hides that. Reads the per-length eval tables written by ``eval_model.py``
-(``eval_{model}_per_length.csv``) and draws peptide-exact recall and peptide precision as standalone panels,
-beside exact search-peptide recovery counts and the three best-powered alleles' motif mirrors. The final
-panel plots two confidence-matched AlphaNovo yield curves over the shared 8--25mer universe: held-out search
-peptides recovered exactly and production-FASTA candidates from unidentified spectra. Every curve
-coordinate uses one score cutoff calibrated to a minimum exact precision on held-out search PSMs. Candidate
-eligibility is vetoed against the complete search truth, then intersected with the audited FASTA additions
-produced with anchor-bag, substring, exact-reference, and mass-equivalent filtering. Candidate precision is
-not inferred. Every panel is written as its own file and the shared model legend as a sixth; panel letters
-are added during assembly.
+(``eval_{model}_per_length.csv``) and draws PTM-aware peptide recall and precision as standalone panels,
+beside same-spectrum PTM-aware search recovery counts and the three best-powered alleles' motif mirrors.
+Every panel and the shared model legend are written separately; panel letters are added during assembly.
 
-Recall is ``exact / n_labeled`` (a spectrum the model skipped counts as a miss). Precision is
-``exact / n_predicted``, recovered from the same table as ``peptide_exact_recall / coverage`` since
-``coverage = n_predicted / n_labeled``. Both are binned on the ground-truth peptide length, so the two
+Recall is ``PTM-aware matches / n_labeled`` (a skipped spectrum counts as a miss). Precision is
+``PTM-aware matches / n_predicted``, using the shared metric summary and counting invalid emissions.
+Both are binned on the ground-truth peptide length, so the two
 panels share an x-axis and a denominator population. Models that predict on every spectrum have
 ``coverage == 1`` and therefore identical recall and precision; the panels separate only for models that
 decline to predict (CasaNovo's min-peaks filter, RNovA's FDR gate). Pale bars behind both panels are the
 labelled-spectrum population of each bin, so a swing on a thin bin cannot be mistaken for one that matters.
 
-``--deleaked`` recomputes recall, precision, search recovery, motifs, and score calibration on the strict
-MetaPTCM v0.8.3 construction-time holdout. The complete search truth still vetoes candidate scans and
-peptides so a held-out identification cannot be relabelled as beyond-search.
+``--deleaked`` recomputes recall, precision, search recovery, and motifs on the strict
+MetaPTCM v0.8.3 construction-time holdout.
 
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall --deleaked
 """
 
-from collections.abc import Iterator
+import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -42,15 +35,15 @@ from experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror import (
     CONTEXT_LABEL_X_BY_ALLELE,
     FLANK_RESIDUES,
     MOTIF_POSITION_LABELS,
-    top_allele_mirrors,
+    top_allele_populations,
 )
-from experiments.immunopeptidomics.shared import denovo_spectra as ds
+from experiments.immunopeptidomics.shared import novor
 from experiments.immunopeptidomics.shared.deleak import (
     BENCHMARKS,
-    PXD006939_PER_RUN_FASTA_ROOT,
     shared_rawbases,
     variant,
 )
+from experiments.immunopeptidomics.shared.input_evidence import load_input_spectra
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
@@ -66,10 +59,8 @@ from experiments.immunopeptidomics.shared.panel_style import (
     save_tile,
 )
 from experiments.immunopeptidomics.shared.search_recovery import (
-    confidence_yield_curve,
-    load_fasta_additions,
     recovery_counts,
-    save_recovery_and_confidence_yield_panels,
+    save_recovery_panel,
 )
 
 LEN_ORDER = ["<=12", "13-15", "16-18", "19-21", "22-25", ">25"]
@@ -98,7 +89,7 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 
 def _load(model_key: str, eval_dir: str) -> pd.DataFrame | None:
-    """Per-length eval table for one model, with peptide precision derived from recall and coverage.
+    """Load a PTM-aware per-length eval table, rejecting obsolete endpoints.
 
     Parameters
     ----------
@@ -110,15 +101,15 @@ def _load(model_key: str, eval_dir: str) -> pd.DataFrame | None:
     Returns
     -------
     pd.DataFrame | None
-        Table ordered by length bin with an added ``peptide_precision`` column, or ``None`` when the
-        model has no eval table on disk.
+        Table ordered by length bin, or ``None`` when the model has no eval table on disk.
     """
     path = f"{eval_dir}/eval_{model_key}_per_length.csv"
     try:
         d = pd.read_csv(path)
     except FileNotFoundError:
         return None
-    d["peptide_precision"] = d["peptide_exact_recall"] / d["coverage"]
+    if "metric_endpoint" not in d or not d["metric_endpoint"].eq("ptm_aware_novor").all():
+        raise ValueError(f"{path}: expected PTM-aware Novor metrics; regenerate evaluation")
     d["len_bin"] = pd.Categorical(d["len_bin"], categories=LEN_ORDER, ordered=True)
     return d.sort_values("len_bin")
 
@@ -143,43 +134,18 @@ def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title:
     ax.grid(axis="y", color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
 
 
-def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    benchmark = BENCHMARKS["hla2_pxd6939"]
-    shared_runs = shared_rawbases(benchmark)
-    calibration_labels = ds.load_labels(gt)
-    shared_labels = calibration_labels[calibration_labels["rawbase"].isin(shared_runs)]
-    alphanovo_predictions: pd.DataFrame | None = None
-
-    def scored_frames(labelled: pd.DataFrame) -> Iterator[tuple[str, pd.DataFrame]]:
-        nonlocal alphanovo_predictions
-        for key in keys:
-            predictions = ds.load_top_beam(benchmark.pred_dirs[key])
-            if key == "alphanovo":
-                alphanovo_predictions = predictions
-            yield key, ds.scored_spectra(predictions, labelled, shared_runs)
-
-    recovery = recovery_counts(scored_frames(shared_labels))
-    if alphanovo_predictions is None:
-        raise ValueError("AlphaNovo predictions are required for confidence-matched yield")
-    full_search_labels = calibration_labels if gt == benchmark.gt else ds.load_labels(benchmark.gt)
-    calibration_runs = set(alphanovo_predictions["rawbase"])
-    calibration = ds.scored_spectra(alphanovo_predictions, calibration_labels, calibration_runs)
-    additions = load_fasta_additions(PXD006939_PER_RUN_FASTA_ROOT, "hla2")
-    confidence_yield = confidence_yield_curve(
-        calibration,
-        full_search_labels,
-        alphanovo_predictions,
-        additions,
-    )
-    logger.info(f"loaded exact peptide recovery for {len(recovery)} models over {len(shared_runs)} shared runs")
-    return recovery, confidence_yield
+def _load_scored_frames(gt: str, keys: list[str]) -> pd.DataFrame:
+    """Load PTM-aware reference-backbone recovery for the frozen cohort."""
+    recovery = recovery_counts(novor.load_scored_frames("hla2_pxd6939", gt, keys))
+    logger.info(f"loaded PTM-aware peptide recovery for {len(recovery)} models")
+    return recovery
 
 
 def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name: str, suffix: str) -> list[Path]:
     written = []
     for panel, metric, title, ylabel in (
-        ("recall", "peptide_exact_recall", "Peptide exact recall", "exact / labelled spectra"),
-        ("precision", "peptide_precision", "Peptide precision", "exact / predicted spectra"),
+        ("recall", "peptide_recall", "PTM-aware peptide recall", "matched / labelled spectra"),
+        ("precision", "peptide_precision", "PTM-aware peptide precision", "matched / emitted spectra"),
     ):
         fig, ax = plt.subplots(figsize=(COL_W, COL_W * 0.82))
         _draw(ax, frames, metric, title, counts)
@@ -191,21 +157,26 @@ def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name
 
 
 def _save_top_mirrors(gt: str, name: str, suffix: str) -> Path:
-    mirrors = top_allele_mirrors(gt)
-    logo_ylim = shared_mirror_ylim(mirrors.values())
+    benchmark = BENCHMARKS["hla2_pxd6939"]
+    runs = shared_rawbases(benchmark)
+    inputs = load_input_spectra(benchmark.pred_dirs["alphanovo"], gt, benchmark.cohort_path)
+    populations = top_allele_populations(gt, input_spectra=inputs, cohort_rawbases=runs)
+    paired = [(p.paired_search, p.paired_prediction) for p in populations.values()]
+    scale_pairs = paired if any(up for up, _ in paired) else [(p.search, p.prediction) for p in populations.values()]
+    logo_ylim = shared_mirror_ylim(scale_pairs, isoleucine_as_leucine=True)
     fig, axes = plt.subplots(
         1,
-        len(mirrors),
+        len(populations),
         figsize=(COL_W, COL_W * 0.48),
         sharey=True,
         squeeze=False,
     )
-    for index, (allele, (up, down)) in enumerate(mirrors.items()):
+    for index, (allele, population) in enumerate(populations.items()):
         ax = axes[0, index]
         stats = draw_mirror_logo(
             ax,
-            up,
-            down,
+            population.paired_search,
+            population.paired_prediction,
             open_groove=True,
             core_start=FLANK_RESIDUES,
             position_labels=MOTIF_POSITION_LABELS,
@@ -213,20 +184,25 @@ def _save_top_mirrors(gt: str, name: str, suffix: str) -> Path:
             context_alignment=CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(allele, "center"),
             ylim=logo_ylim,
             tick_fs=plot_settings.axes["tick_size"],
+            isoleucine_as_leucine=True,
+            population_counts=population.counts,
         )
         ax.set_title(
-            f"{allele}  $\\rho$={stats['similarity']:.2f}",
+            f"{allele}  paired $\\rho$={stats['similarity']:.2f}",
             fontsize=plot_settings.axes["label_size"],
             pad=2,
         )
         if index == 0:
             ax.set_ylabel("Bits")
     fig.supxlabel(
-        "Flank -3…-1 · predicted 9-mer binding core 1…9 · flank +1…+3",
+        "Flanks ±3 · predicted core 1-9\nPredictor-conditioned plausibility, not correctness",
         fontsize=plot_settings.axes["label_size"],
     )
     fig.tight_layout()
     path = save_tile(fig, f"{name}_motif_mirror_top{suffix}")
+    path.with_name(f"{path.stem}_populations.json").write_text(
+        json.dumps({allele: p.counts for allele, p in populations.items()}, indent=2) + "\n"
+    )
     plt.close(fig)
     return path
 
@@ -237,7 +213,7 @@ def main(
     *,
     deleaked: bool = typer.Option(default=False, help="Render on the train/test-deleaked ground truth."),
 ) -> None:
-    """Render the HLA-II length, recovery, motif, and confidence-yield panels as standalone tiles."""
+    """Render the HLA-II length, recovery, and motif panels as standalone tiles."""
     apply_panel_style()
     gt, eval_dir, suffix = variant("hla2_pxd6939", deleaked=deleaked)
     keys = panel_models(deleaked=deleaked)
@@ -245,10 +221,10 @@ def main(
     if not metric_frames:
         raise FileNotFoundError(f"no eval_*_per_length.csv under {eval_dir}")
     counts = pd.concat(metric_frames.values()).groupby("len_bin", observed=True)["n_labeled"].max()
-    recovery, confidence_yield = _load_scored_frames(gt, list(metric_frames))
+    recovery = _load_scored_frames(gt, list(metric_frames))
 
     written = _save_length_panels(metric_frames, counts, name, suffix)
-    written.extend(save_recovery_and_confidence_yield_panels(recovery, confidence_yield, name, suffix))
+    written.append(save_recovery_panel(recovery, name, suffix))
     written.append(_save_top_mirrors(gt, name, suffix))
     legend_keys = [key for key in MODEL_ORDER if key in metric_frames]
     ncol = min(len(legend_keys), max(2, int(DBL_W // 0.85)))

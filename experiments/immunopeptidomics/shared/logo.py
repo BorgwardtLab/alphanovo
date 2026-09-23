@@ -1,8 +1,7 @@
 """Pure-matplotlib sequence-logo primitives shared across HLA figure panels.
 
-Extracted from ``plot_reference_binder_counts.py`` so the binder-count figure and the
-motif-logo figure draw glyphs identically, without depending on ``logomaker``: the
-logo renderer stays matplotlib + numpy only so the panels recompile with matplotlib alone.
+The renderer uses matplotlib and numpy directly, without a logomaker dependency,
+so the retained paired-motif panels share the same glyph geometry.
 """
 
 import math
@@ -18,7 +17,7 @@ from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D, Bbox
 
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.immunopeptidomics.shared.motifs import AA_TO_IDX, AMINO_ACIDS, ic_weighted_similarity
+from experiments.immunopeptidomics.shared.motifs import AA_TO_IDX, AMINO_ACIDS, ic_weighted_similarity, merge_il
 
 AA_COLORS = {
     aa: color
@@ -181,6 +180,7 @@ def _aligned_sequences_to_heights(
         for position, amino_acid in enumerate(sequence):
             if amino_acid != "-":
                 counts[position, AA_TO_IDX[amino_acid]] += 1
+    counts = merge_il(counts)
     observed = counts.sum(axis=1)
     frequencies = np.divide(
         counts,
@@ -298,7 +298,62 @@ def _draw_mirror_context_labels(ax: plt.Axes, x: float, ylim: float, fontsize: f
         text.set_gid(f"{MIRROR_CONTEXT_GID_PREFIX}{position}")
 
 
-def draw_mirror_logo(  # noqa: PLR0913
+def _draw_input_coverage_warning(
+    ax: plt.Axes,
+    population_counts: dict[str, int | str | None] | None,
+    fontsize: float,
+) -> None:
+    if population_counts is None:
+        return
+    missing = population_counts.get("n_missing_input")
+    if missing == 0:
+        return
+    label = "input coverage unverified" if missing is None else f"missing input: {missing:,}"
+    ax.text(
+        0.01,
+        0.5,
+        label,
+        transform=ax.transAxes,
+        ha="left",
+        va="center",
+        fontsize=fontsize,
+        bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 0.5},
+    ).set_gid("mirror-input-coverage")
+
+
+def set_mirror_population_title(
+    ax: plt.Axes,
+    label: str,
+    similarity: float,
+    population_counts: dict[str, int | str | None],
+) -> None:
+    """Move one repeated mirror-population denominator into the panel title.
+
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Mirror-logo axes.
+    label : str
+        Allele or facet label.
+    similarity : float
+        Paired motif similarity.
+    population_counts : dict
+        Population accounting containing ``n_paired`` and ``n_eligible``.
+    """
+    for text in tuple(ax.texts):
+        if text.get_gid() in {"mirror-population-up", "mirror-population-down"}:
+            text.remove()
+    rendered = int(population_counts["n_paired"])
+    eligible = int(population_counts["n_eligible"])
+    retained = f" ({rendered / eligible:.0%} retained)" if eligible else ""
+    ax.set_title(
+        f"{label}   paired $\\rho$={similarity:.2f}\nN={rendered:,}/{eligible:,}{retained}",
+        fontsize=plot_settings.axes["label_size"],
+        pad=2,
+    )
+
+
+def draw_mirror_logo(  # noqa: C901, PLR0913, PLR0915 - render one paired population with explicit counts
     ax: plt.Axes,
     up: list[str],
     down: list[str],
@@ -313,6 +368,7 @@ def draw_mirror_logo(  # noqa: PLR0913
     label_fs: float = FONT_LABEL,
     tick_fs: float = FONT_TICK,
     isoleucine_as_leucine: bool = False,
+    population_counts: dict[str, int | str | None] | None = None,
 ) -> dict[str, float]:
     """Draw aligned sequence logos back to back about y=0.
 
@@ -347,6 +403,10 @@ def draw_mirror_logo(  # noqa: PLR0913
         Font sizes for the context labels and ticks.
     isoleucine_as_leucine : bool, optional
         Render all isoleucine height as leucine without changing the underlying similarity statistic.
+    population_counts : dict or None, optional
+        ``MirrorPopulation.counts``; displays each rendered side's N / eligible
+        search-spectrum count, with input-evidence status. Pass paired sequence
+        lists to make the motif comparison a same-spectrum comparison.
 
     Returns
     -------
@@ -369,7 +429,9 @@ def draw_mirror_logo(  # noqa: PLR0913
         raise ValueError(f"ylim must be positive and finite, got {ylim}")
     width = _sequence_width(up, down)
     if width is None:
-        raise ValueError("at least one mirrored side must contain an aligned sequence")
+        if population_counts is None:
+            raise ValueError("at least one mirrored side must contain an aligned sequence")
+        width = len(position_labels) if position_labels is not None else core_start + core_length
     core_stop = core_start + core_length
     if core_start < 0 or core_length <= 0 or core_stop > width:
         raise ValueError(f"binding core {core_start}:{core_stop} is outside aligned width {width}")
@@ -408,10 +470,26 @@ def draw_mirror_logo(  # noqa: PLR0913
     if open_groove:
         _mark_open_groove(ax, core_start, core_stop, width)
     _draw_mirror_context_labels(ax, context_x, ylim, label_fs, context_alignment)
+    denominator = int(population_counts["n_eligible"]) if population_counts is not None else None
+    for side, sequences, y, alignment in (("up", up, 0.98, "top"), ("down", down, 0.02, "bottom")):
+        retained = f" ({len(sequences) / denominator:.0%} retained)" if denominator else ""
+        label = f"N={len(sequences):,}" + (f"/{denominator:,}" if denominator is not None else "") + retained
+        text = ax.text(
+            0.99,
+            y,
+            label,
+            transform=ax.transAxes,
+            ha="right",
+            va=alignment,
+            fontsize=tick_fs,
+            bbox={"facecolor": "white", "edgecolor": "none", "alpha": 0.8, "pad": 0.5},
+        )
+        text.set_gid(f"mirror-population-{side}")
+    _draw_input_coverage_warning(ax, population_counts, tick_fs)
     style_axes(ax)
 
     core = slice(core_start, core_stop)
-    sim, _ = ic_weighted_similarity(down_freq[core], up_freq[core])
+    sim = ic_weighted_similarity(down_freq[core], up_freq[core])[0] if up and down else float("nan")
     flank_positions = (*range(core_start), *range(core_stop, width))
     min_up_flank_coverage = min((float(up_coverage[position]) for position in flank_positions), default=1.0)
     min_down_flank_coverage = min((float(down_coverage[position]) for position in flank_positions), default=1.0)
@@ -419,6 +497,8 @@ def draw_mirror_logo(  # noqa: PLR0913
         "n_up": float(len(up)),
         "n_down": float(len(down)),
         "similarity": sim,
+        "retention_up": len(up) / denominator if denominator else float("nan"),
+        "retention_down": len(down) / denominator if denominator else float("nan"),
         "min_up_flank_coverage": min_up_flank_coverage,
         "min_down_flank_coverage": min_down_flank_coverage,
     }

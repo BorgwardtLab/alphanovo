@@ -8,6 +8,8 @@ Always take time to ask precise, thought-through questions before implementing a
 
 Focus on technical implementation, not on owning product decisions. Surface relevant trade-offs and constraints clearly, but leave final calls to the user.
 
+Keep additions to this file high-level and relevant to the current branch. Put task-specific decisions and operational details in the relevant documentation or configuration; do not rewrite unrelated existing guidance.
+
 ## Thinking instructions
 
 Spend reasoning effort on pragmatic, logical analysis: constraints, trade-offs, failure modes, implementation details, and concrete next steps. Do not spend thinking tokens on emotional self-talk, self-reassurance, or performative empathy.
@@ -33,6 +35,10 @@ Main paths:
 When changing repository organization, public workflows, training/inference entry points, or major data/model flow, update the relevant documentation in the same change so docs do not drift.
 
 Brainstorm, plan, review, and similar working documents under `docs/` are local planning artifacts unless the user explicitly asks to version them.
+
+Keep the PTM benchmark and the complete Figure 2 dependency chain active in this benchmark worktree.
+Other HLA analyses belong in separate source archives outside the worktree, not active versioned workflows. Do not commit those archives.
+Preserve the reference preparation, inference, scoring, and motif/core support required by Figure 2.
 
 ## Environment and project management
 
@@ -104,20 +110,11 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 
 ## Benchmarking baselines
 
-For RNoVA, retain the native internal path-quality filter used for PTM discovery,
-but score all raw stage-five peptide predictions without final peptide FDR
-filtering. Do not publish RNoVA empirical-FDR metrics; native confidence remains
-available for precision–recall diagnostics. Open-PTM candidate changes must use
-discovery evidence, not benchmark reference labels, and have recorded provenance.
-
-When benchmarking against baseline / competitor models, run each baseline with the
-inference settings recommended by its paper or repository (beam width, decoding mode,
-recommended config files, pre/post-processing), not bare CLI defaults or arbitrary
-choices. The goal is a fair comparison: do not under- or over-tune a baseline relative
-to what its authors recommend. The recommended settings are usually discoverable in the
-vendored repo under `experiments/benchmark/envs/<env>/` (its `model_cmd.yaml`, `README`,
-default config, and CLI defaults) or the upstream paper. Record the per-model
-decoding/config settings alongside its results so the comparison is reproducible.
+- Use each baseline's author-recommended inference settings and record the configuration needed to reproduce the comparison.
+- Use native model adapters and saved vocabulary semantics with shared PTM-aware scoring; preserve reference chemistry, spectrum alignment, cohorts, denominators, and task completion.
+- Keep validation and test evidence distinct, and do not use benchmark reference labels to tune discovery methods.
+- Keep provenance lightweight and validation focused on scientific correctness and operational safety, not descriptive bookkeeping. Rebuild affected caches explicitly when inputs or scoring semantics change.
+- Consult the relevant experiment documentation and configuration for model-specific policies, exclusions, and publication scope.
 
 ## Docstrings
 
@@ -212,18 +209,8 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 The sizes and bands below come from the target journal's artwork requirements:
 https://www.nature.com/nature/for-authors/final-submission
 
-- **Publish final figures to shared storage.** Final PDFs, PNGs, and their companion files belong in the
-  configured shared `figure_data` directory. Use worktree `outputs/` only for figure staging. The PTM
-  holdout family currently publishes to
-  `/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/ptm_holdout/`.
-
-- **Every published figure must have an identifiable producer.** Keep a producer map and regeneration
-  commands with the shared deliverables, including their required inputs. Do not publish orphan figures
-  or claim that an image-only download is a self-contained reproduction bundle.
-
-- **Figure 2 is always published in place.** Render directly to its configured shared directory,
-  overwriting `fig2.pdf`, `fig2.png`, and companion outputs. Never create versioned or
-  alternate-named Figure 2 artifacts.
+- Publish final figures and companion files to explicitly approved shared destinations. Use local outputs for staging and do not overwrite unrelated publications.
+- Keep identifiable producers, required inputs, and regeneration commands with published figures; an image alone is not a reproduction bundle.
 
 - **The artwork bands are hard limits.** All text 5–7 pt, strokes 0.25–1 pt, width ≤183 mm, height ≤170 mm,
   300 dpi. Take every size from `plot_settings` (`font_sizes`, `axes`, `legend`, `linewidths`) rather than
@@ -259,20 +246,14 @@ https://www.nature.com/nature/for-authors/final-submission
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
-- **Panel scripts emit unlettered single panels; a composite may be lettered.** A figure script
-  writes one panel per file with no `a`/`b`/`c`/`d` label, so each piece stays independently
-  placeable, resizable and re-orderable. Assembly is a separate step and *is* allowed to letter:
-  build it in its own module using `alphanovo/utils/figures/layout.py`'s absolute point-space
-  helpers and `draw_panel_label`, which exists for exactly that moment. The composite is an
-  additional artifact layered on the panels, never a replacement for them — the individual files
-  remain the source of record, and a lettered composite must be reproducible from them.
+- **Panel scripts emit unlettered single panels; a composite may be lettered.** Keep panels independently reusable and make composite assembly reproducible from those source panels.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
   list and never patch font rcParams locally after applying a style — a model keeps one colour and one
-  glyph across every panel it appears in. Arimo must be installed system-wide (not
-  vendored); `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather
-  than falling back.
+  glyph across every panel it appears in. Arimo must resolve through a non-vendored Fontconfig
+  installation; either a machine-wide installation or the user's existing font installation is
+  acceptable. `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather than falling back.
 - **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
   labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
   unless a specific figure needs font-independent embedding, and say why in a comment when it does.

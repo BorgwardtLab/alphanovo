@@ -20,16 +20,15 @@ Two categories live here:
   `instanovo`, `modanovo`, `rnova`. These carry a `model_cmd.yaml` and produce rows in the benchmark
   table. (`helixnovo2` has no environment of its own: `models.yaml` runs PiHelixNovo2 in the
   `helixnovo` environment with `pixi_as_is: true`.)
-- **HLA binding predictors and search tools** — `bigmhc`, `fragpipe`, `mhcflurry`, `mhcnuggets`,
-  `peptdeep`. Supporting tooling, no `model_cmd.yaml`, no benchmark row.
+- **Search and spectral-library tooling** — `fragpipe` and `peptdeep`. These
+  support search/DIA workflows, not the removed HLA predictor-comparison studies.
 
 ## Why pixi (and not the uv-managed core)
 
 - These tools have **mutually incompatible Python stacks**: python ranges from 3.8.16 (helixnovo,
-  torch 1.13.1+cu117) through 3.9 (contranovo) and 3.10 (adanovo, ctc, modanovo, mhcnuggets) to
-  3.11 (the rest); MHCnuggets needs keras/tf 2.15, BigMHC needs torch, MHCflurry brings its own
-  tensorflow, AlphaPeptDeep caps numpy below 2 via numba/alphabase. Folding AlphaPeptDeep into the
-  core as a uv extra alone would force the whole project's numpy from 2.4 down to 1.26.
+  torch 1.13.1+cu117) through 3.9 (contranovo) and 3.10 (adanovo, ctc, modanovo) to
+  3.11 (the rest). AlphaPeptDeep caps numpy below 2 via numba/alphabase, so it stays
+  outside the uv-managed core.
 - Some need **conda/system packages uv cannot provide**: Java for FragPipe/MSFragger, the gcc 14
   toolchain and `liblzma-devel` that `ctc` compiles ctcdecode with, the CUDA 12.6 nvcc that `rnova`
   builds flash-attn with. (AlphaPeptDeep additionally needs a .NET runtime for Thermo raw reading
@@ -37,12 +36,11 @@ Two categories live here:
 
 alphanovo core stays on **uv**. This directory owns only the external-tool zoo.
 
-## Why one manifest instead of thirteen
+## Why one manifest
 
 Pixi solves each `[environments]` entry independently unless they share a `solve-group`, and none
 of these do. So the incompatible stacks above coexist without any cross-environment unification,
-while producing **one** lockfile that pins every competitor's exact resolution. That lockfile — not
-the thirteen former `pixi.toml` files — is the reproducibility artifact for the benchmark.
+while producing **one** lockfile that pins every competitor's exact resolution.
 
 Layout inside `pixi.toml`:
 
@@ -70,8 +68,8 @@ hand-written `setup.sh`/`fetch.sh` drivers are tracked.
 ## Not managed here
 
 Precompiled / licensed binaries are vendored on the pool and put on `PATH`, not installed by pixi:
-NetMHCpan-4.2, NetMHCIIpan-4.3, MixMHCpred-2.2, MixMHC2pred-2.0, DIA-NN. A pixi `task` can wrap
-their invocation, but pixi cannot install them.
+NetMHCpan-4.2 and NetMHCIIpan-4.3 support the retained HLA motif producers; DIA-NN
+supports the separate DIA workflow.
 
 ## Checking an env
 

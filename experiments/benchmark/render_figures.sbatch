@@ -20,10 +20,8 @@ set -euo pipefail
 
 SUITE="${BENCH_SUITE:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628}"
 
-# The bootstrap band is a pure function of (rows, grid, denominators, derived seed) and costs 62% of
-# a curve render, so it is cached on disk and keyed by a digest of those inputs and the current
-# implementation. Both pipelines read and write it concurrently; writes go through an atomic rename,
-# so a reader sees either the old entry or the new one, never a half-written band.
+# Bootstrap bands are keyed by their in-memory rows, grid, denominators and seed.
+# Atomic replacement lets concurrent renderers share completed cache entries.
 export BENCHMARK_PR_BAND_CACHE="${BENCHMARK_PR_BAND_CACHE:-$SUITE/bootstrap/cache/pr_bands}"
 export OMP_NUM_THREADS=1
 export OPENBLAS_NUM_THREADS=1

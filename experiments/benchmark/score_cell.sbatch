@@ -11,12 +11,12 @@
 set -euo pipefail
 cd /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
 uv run python -c "
-from experiments.benchmark.registry import load_models, load_datasets
+from experiments.benchmark.registry import CFG, load_models, load_datasets
 from experiments.benchmark.score import score_competitor
 from experiments.benchmark.staging import prediction_dir, bench_root, metrics_path
 import os
-m=load_models('experiments/benchmark/config/models.yaml')[os.environ['MODEL']]
-c=load_datasets('experiments/benchmark/config/datasets.yaml')[os.environ['CELL']]
+m=load_models(CFG / 'models.yaml')[os.environ['MODEL']]
+c=load_datasets(CFG / 'datasets.yaml')[os.environ['CELL']]
 root=bench_root('20260628')
 out=metrics_path(root, f'{m.name}_{c.key}')
 score_competitor(m, c, prediction_dir(root,m.name,c.key), out)

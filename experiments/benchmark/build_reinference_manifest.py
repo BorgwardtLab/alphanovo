@@ -25,10 +25,8 @@ import typer
 from loguru import logger
 
 from experiments.benchmark.models.competitor_runner import output_ext
-from experiments.benchmark.registry import load_datasets, load_models
+from experiments.benchmark.registry import CFG, load_datasets, load_models
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
-
-CFG = Path("experiments/benchmark/config")
 
 # Models whose every existing export must be regenerated, with the reason recorded
 # in the manifest so a reader knows why a complete-looking file was discarded.

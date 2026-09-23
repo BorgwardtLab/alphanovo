@@ -1,6 +1,6 @@
 #!/bin/bash
-# Full RNovA pipeline, multi-GPU file-sharded (FDR/clustering stay global). Dataset via env:
-#   WORK (external_bench/<ds>), GT (gt parquet), KIND (mono|multi for binder script).
+# PXD006939-II RNovA pipeline, multi-GPU file-sharded.
+# WORK is the external benchmark directory; GT is the PXD006939-II reference parquet.
 #SBATCH -J xrnova
 #SBATCH -N 1
 #SBATCH --gres=gpu:4
@@ -23,13 +23,11 @@ echo "=== adapt RNovA -> predictions ==="
 cd "$REPO"
 mkdir -p "$WORK/predictions/rnova"
 shopt -s nullglob
-for f in "$IN"/*_rnova_denovo_seq001fdr.csv; do
+for f in "$IN"/*_rnova_denovo_seq.csv; do
   uv run python "$SHARED/external_to_predictions.py" rnova "$f" "$WORK/predictions/rnova"
 done
 
 echo "=== eval + binder ==="
 export NETMHCIIPAN_HOME=$B/netMHCIIpan-4.3
-uv run python "$SHARED/eval_model.py" "$WORK/predictions/rnova" "$GT" "$WORK/eval_rnova"
-SCRIPT=binder_validation.py; [ "${KIND:-mono}" = multi ] && SCRIPT=pxd6939_binder.py
-uv run python "$D/$SCRIPT" "$GT" "$WORK/predictions/rnova" "$WORK/binder_rnova.csv" || echo "binder rnova FAILED"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$WORK/predictions/rnova" "$GT" "$WORK/eval_rnova" --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}"
 echo "RNOVA $(basename "$WORK") DONE $(date)"

@@ -739,6 +739,14 @@ class TestMassAUC:
 
         assert auc_score == pytest.approx(0.2, abs=1e-4)
 
+    def test_mass_auc_is_undefined_without_ranked_confidence(self, request) -> None:
+        truth, pred, confidences, *_ = prepare_mass_peptides("peptides_with_confidence", request)
+        confidence = torch.full_like(confidences, torch.nan)
+
+        score = MassAUC(alphabet).compute_unbatched(pred, truth, conf=confidence)
+
+        assert torch.isnan(torch.as_tensor(score))
+
 
 class TestMassPeptideMatch:
     """Tests for the shared NOVOR peptide-correctness primitive."""

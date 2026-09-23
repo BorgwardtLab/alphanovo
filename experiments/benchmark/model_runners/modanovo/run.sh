@@ -24,6 +24,9 @@ if [[ -n "${MODANOVO_PREDICT_BATCH_SIZE:-}" ]]; then
   config_args=(--config "$batch_config")
 fi
 
+# Empty peak arrays must raise into the native parser, not read outside Numba buffers.
+export NUMBA_BOUNDSCHECK=1
+
 TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD=1 modanovo sequence \
   -o "$2" \
   --model "$3" \

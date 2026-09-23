@@ -8,8 +8,9 @@ Two source variants share this builder:
   spectra assigned a conflicting training label.
 
 Nothing is re-searched, re-scored, re-FDR'd, deduplicated or length-filtered. Both sources retain the
-reproduction's precursor rows verbatim; the builder adds only ``scan = spec_idx + 1``, sample genotype
-columns from the corresponding ``samples.csv``, and ``nAA``.
+reproduction's precursor rows and validated ``sequence``, ``mods``, ``mod_sites`` chemistry;
+the builder adds ``scan = spec_idx + 1``, sample genotype columns from the corresponding
+``samples.csv``, ``peptide_unmod`` and ``nAA``. Missing chemistry columns are fatal.
 
 **Spectrum index convention.** The reproduction's ``spec_idx`` is one less than the ``scan`` our
 predictions are keyed on, so this writes ``scan = spec_idx + 1``. That offset was established by joining
@@ -39,8 +40,8 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from experiments.immunopeptidomics.shared import eval as ev
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
+from external_model_evals.peptide import _canonicalize_reference_row
 
 # Both source directories are inputs. The full reproduction is owned by another group; the strict
 # heldout subset is a published dataset artifact. Derived parquets always land in benchmark output dirs.
@@ -49,8 +50,8 @@ DELEAKED_REPRO_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hl
 SAMPLES_CSV = REPRO_DIR / "samples.csv"
 DELEAKED_EXPECTED_ROWS = {"I": 94_523, "II": 47_261}
 CLASS_COLUMNS = {
-    "I": ("rawbase", "scan", "peptide_unmod", "nAA", "sample", "hla"),
-    "II": ("rawbase", "scan", "peptide_unmod", "nAA", "sample", "dr"),
+    "I": ("rawbase", "scan", "sequence", "mods", "mod_sites", "peptide_unmod", "nAA", "sample", "hla"),
+    "II": ("rawbase", "scan", "sequence", "mods", "mod_sites", "peptide_unmod", "nAA", "sample", "dr"),
 }
 type ClassBuild = tuple[pd.DataFrame, Path, str, int]
 
@@ -134,22 +135,34 @@ def parse_alleles(cell: object) -> list[str]:
 
 
 def read_run(path: Path) -> pd.DataFrame:
-    """One reproduction HDF's precursor table as ``(scan, peptide_unmod, nAA)``.
+    """Read precursor labels with validated authoritative reference chemistry.
 
-    Reads only the three columns the ground truth needs; the fragment tables in these files are two orders
-    of magnitude larger than the precursor table and are never used here.
+    Fragment tables are deliberately not read. Missing modification columns are
+    not evidence that the source peptides were unmodified.
     """
     with h5py.File(path, "r") as handle:
         precursors = handle["library/precursor_df"]
-        sequence = precursors["sequence"][:]
-        frame = pd.DataFrame(
-            {
-                "scan": precursors["spec_idx"][:].astype(int) + SCAN_OFFSET,
-                "peptide_unmod": [s.decode() if isinstance(s, bytes) else s for s in sequence],
-            }
-        )
-    frame["peptide_unmod"] = frame["peptide_unmod"].str.upper()
-    frame["nAA"] = frame["peptide_unmod"].str.len()
+        required = {"sequence", "mods", "mod_sites", "spec_idx"}
+        columns = set(precursors.dtype.names or ()) if isinstance(precursors, h5py.Dataset) else set(precursors)
+        if not required <= columns:
+            raise ValueError(f"{path} lacks reference chemistry columns {sorted(required - columns)}")
+        fields = {}
+        for column in ("sequence", "mods", "mod_sites"):
+            values = [value.decode() if isinstance(value, bytes) else value for value in precursors[column][:]]
+            if any(not isinstance(value, str) for value in values):
+                raise TypeError(f"{path}: missing or non-string reference {column}")
+            fields[column] = values
+        frame = pd.DataFrame(fields)
+        frame["scan"] = precursors["spec_idx"][:].astype(int) + SCAN_OFFSET
+    for row in frame.itertuples():
+        if not row.sequence:
+            raise ValueError(f"{path}: empty reference sequence at scan {row.scan}")
+        try:
+            _canonicalize_reference_row(row.sequence, row.mods, row.mod_sites)
+        except ValueError as error:
+            raise ValueError(f"{path}: invalid reference chemistry at scan {row.scan}: {error}") from error
+    frame["peptide_unmod"] = frame["sequence"]
+    frame["nAA"] = frame["sequence"].str.len()
     return frame
 
 
@@ -169,9 +182,9 @@ def build_class(samples: pd.DataFrame, hla_class: str, *, source_dir: Path = REP
     -------
     pd.DataFrame
         Every PSM row of that class, unfiltered. Class I:
-        ``[rawbase, scan, peptide_unmod, nAA, sample, hla]`` with ``hla`` the semicolon-joined A/B/C
-        genotype. Class II: the same with ``dr``, the semicolon-joined DRB1 genotype, because the deposit
-        carries no DQA1 and DQ pairing would be incomplete.
+        ``[rawbase, scan, sequence, mods, mod_sites, peptide_unmod, nAA, sample, hla]``
+        with ``hla`` the semicolon-joined A/B/C genotype. Class II uses ``dr``,
+        the DRB1 genotype, because the deposit carries no DQA1 for complete DQ pairing.
     """
     rows = samples[samples["hla_class"] == hla_class]
     genotype_col, loci = ("hla", ("hla_a", "hla_b", "hla_c")) if hla_class == "I" else ("dr", ("hla_drb1",))
@@ -185,7 +198,7 @@ def build_class(samples: pd.DataFrame, hla_class: str, *, source_dir: Path = REP
         frame["rawbase"] = row.ms_run_name
         frame["sample"] = row.sample_name
         frame[genotype_col] = ";".join(alleles)
-        frames.append(frame[["rawbase", "scan", "peptide_unmod", "nAA", "sample", genotype_col]])
+        frames.append(frame[list(CLASS_COLUMNS[hla_class])])
 
     gt = pd.concat(frames, ignore_index=True)
     if untyped:
@@ -374,7 +387,7 @@ def verify_offset(
     """Report peptide agreement at offsets -1/0/+1 against an earlier ground truth, per shared run."""
     samples = pd.read_csv(SAMPLES_CSV)
     old = pd.read_parquet(previous)
-    old["pep"] = old["peptide_unmod"].map(ev.il)
+    old["pep"] = old["peptide_unmod"].str.replace("I", "L", regex=False)
     hdf_by_run = dict(zip(samples["ms_run_name"], samples["hdf_file"], strict=True))
     shared = [r for r in sorted(set(old["rawbase"])) if r in hdf_by_run][:runs]
     if not shared:
@@ -383,7 +396,7 @@ def verify_offset(
     report = []
     for run in shared:
         raw = read_run(REPRO_DIR / hdf_by_run[run])
-        raw["pep_new"] = raw["peptide_unmod"].map(ev.il)
+        raw["pep_new"] = raw["peptide_unmod"].str.replace("I", "L", regex=False)
         ours = old[old["rawbase"] == run][["scan", "pep"]].drop_duplicates("scan")
         row = {"run": run, "class": hla_class}
         for offset in (-1, 0, 1):

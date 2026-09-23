@@ -4,7 +4,10 @@ from __future__ import annotations
 
 import os
 import tempfile
+from functools import cache
 from pathlib import Path
+
+from experiments.benchmark.registry import CFG, load_models
 
 DEFAULT_BASE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite")
 
@@ -33,6 +36,10 @@ def temporary_sibling(path: Path, *, suffix: str = ".tmp") -> Path:
 def bench_root(runtag: str, base: Path = DEFAULT_BASE) -> Path:
     """Root for one suite run, e.g. ``.../benchmarks/suite_<runtag>``.
 
+    ``BENCHMARK_SUITE_ROOT`` selects an exact campaign wave root when set,
+    overriding both ``runtag`` and ``base``. Every scoring/reporting caller
+    therefore resolves predictions and derived products under the same wave.
+
     Parameters
     ----------
     runtag : str
@@ -45,11 +52,24 @@ def bench_root(runtag: str, base: Path = DEFAULT_BASE) -> Path:
     Path
         Root directory for the suite run.
     """
-    return Path(base) / f"suite_{runtag}"
+    override = os.environ.get("BENCHMARK_SUITE_ROOT")
+    return Path(override).expanduser().resolve() if override else Path(base) / f"suite_{runtag}"
+
+
+@cache
+def _configured_prediction_dirs(config: Path) -> dict[str, dict[str, str]]:
+    return {
+        name: dict(model.prediction_dirs)
+        for name, model in load_models(config).items()
+        if model.prediction_dirs is not None
+    }
 
 
 def prediction_dir(root: Path, model: str, cell: str) -> Path:
     """Where a model's raw per-species predictions for a cell are staged.
+
+    An explicit product registry selects exact directories, including missing
+    replacement outputs. It never searches for another available prediction.
 
     Parameters
     ----------
@@ -65,6 +85,9 @@ def prediction_dir(root: Path, model: str, cell: str) -> Path:
     Path
         Directory path for staged predictions.
     """
+    configured = _configured_prediction_dirs(CFG / "models.yaml")
+    if configured:
+        return Path(configured[model][cell])
     return root / "predictions" / model / cell
 
 

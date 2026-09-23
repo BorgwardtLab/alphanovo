@@ -8,7 +8,7 @@ stratum is one modification and behaves exactly like a species.
 Why this is a sibling of ``build_five_v083_deleaked`` rather than a parameterization of it: that
 module pins ``_EXPECTED_TOTAL_SPECTRA`` and ``_EXPECTED_SPECIES_COUNTS`` as literals and
 ``_validate_results`` hard-fails on anything else, by design — it attests one published cell. The
-transactional publish, the refuse-to-overwrite rule and the sha256 manifest are worth copying; the
+transactional publish, the refuse-to-overwrite rule and the count manifest are worth copying; the
 five-species arithmetic is not.
 
 Three properties the rest of the suite silently depends on:
@@ -237,14 +237,6 @@ def _stratum_rng(seed: int, slug: str) -> random.Random:
     return random.Random(int.from_bytes(digest, "big"))  # noqa: S311 - subsampling only, not cryptographic
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def reindex_spectra(table: pa.Table) -> pa.Table:
     """Renumber ``spec_idx``/``_spec_idx`` to this stratum's own row order.
 
@@ -448,8 +440,8 @@ def _materialize(  # noqa: PLR0913 - one stratum is identified by its data, plan
             hdf_path = staging / "hdf" / f"{slug}.hdf"
             arrow_to_hdf(staging / "arrow" / slug, hdf_path)
             row["projects_sampled"] = len(Counter(projects_column[index] for index in drawn))
-            row["mgf_sha256"] = _sha256(mgf_path)
-            row["hdf_sha256"] = _sha256(hdf_path)
+            row["mgf_path"] = mgf_path.relative_to(staging).as_posix()
+            row["hdf_path"] = hdf_path.relative_to(staging).as_posix()
             totals[slug] = len(drawn)
             logger.info(f"{slug}: {len(drawn):,} of {available:,} PSMs")
         manifest.append(row)

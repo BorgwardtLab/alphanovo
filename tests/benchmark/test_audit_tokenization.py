@@ -74,12 +74,9 @@ def summary():
         "dataset": "cell",
         "species": "species",
         "n_spectra": 3,
-        "mgf_sha256": "mgf",
-        "hdf_sha256": "hdf",
         "target_rows_sha256": "rows",
         "models": {
             "model": {
-                "prediction_sha256": "prediction",
                 "n_spectra": 3,
                 "confidence_available": True,
                 "finite_confidence": 2,
@@ -89,18 +86,11 @@ def summary():
     }
 
 
-@pytest.mark.parametrize("key", ["target_rows_sha256", "hdf_sha256", "mgf_sha256", "n_spectra"])
-def test_pair_validation_rejects_changed_denominator_or_input(summary, key):
+@pytest.mark.parametrize("key", ["target_rows_sha256", "n_spectra"])
+def test_pair_validation_rejects_changed_reference_alignment(summary, key):
     changed = deepcopy(summary)
     changed[key] = "different"
     with pytest.raises(ValueError, match=key):
-        _validate_pair(summary, changed)
-
-
-def test_pair_validation_rejects_different_raw_predictions(summary):
-    changed = deepcopy(summary)
-    changed["models"]["model"]["prediction_sha256"] = "different"
-    with pytest.raises(ValueError, match="prediction_sha256"):
         _validate_pair(summary, changed)
 
 

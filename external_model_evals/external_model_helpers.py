@@ -21,6 +21,7 @@ import pandas as pd
 import torch
 from loguru import logger
 
+from alphanovo.constants import AMINO_ACIDS
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.converters.modification_parser import ModificationParser
@@ -31,6 +32,7 @@ from external_model_evals.peptide import (
     evaluation_alphabet,
     parse_prediction,
 )
+from external_model_evals.reference_evidence import reference_repair_rows
 
 _PRECURSOR_MZ_TOLERANCE = 1e-3
 GroundTruthKey = tuple[str, str, str, int, float]
@@ -163,6 +165,8 @@ def _parse_charge(raw: bytes) -> int:
 
 def extract_spectrum_info(
     mgf_file: str,
+    *,
+    require_precursors: bool = False,
 ) -> tuple[list[str], list[float], list[int]]:
     """Extract sequences, precursor m/z, and charge from MGF file.
 
@@ -182,6 +186,9 @@ def extract_spectrum_info(
     ----------
     mgf_file : str
         Path to MGF file
+    require_precursors : bool, optional
+        Reject missing, nonfinite or nonpositive precursor fields instead of
+        applying the ordinary parser defaults.
 
     Returns
     -------
@@ -200,8 +207,8 @@ def extract_spectrum_info(
                 key, value = match.group(1), match.group(2)
                 if key == b"BEGIN IONS":
                     sequences.append("")
-                    prec_mz.append(0.0)
-                    prec_charge.append(1)
+                    prec_mz.append(float("nan") if require_precursors else 0.0)
+                    prec_charge.append(0 if require_precursors else 1)
                 elif not sequences:
                     # A field before the first BEGIN IONS belongs to the file
                     # header, not to any spectrum.
@@ -215,6 +222,10 @@ def extract_spectrum_info(
 
     assert len(prec_mz) == len(sequences)
     assert len(prec_charge) == len(sequences)
+    if require_precursors and (
+        not np.isfinite(prec_mz).all() or any(mz <= 0 for mz in prec_mz) or any(charge <= 0 for charge in prec_charge)
+    ):
+        raise ValueError("certified MGF must provide finite positive precursor m/z and charge for every row")
     return sequences, prec_mz, prec_charge
 
 
@@ -536,6 +547,7 @@ def prepare_ground_truth(
     *,
     accept_malformed_pyroglu: bool = False,
     target_hdf: Path | None = None,
+    reference_repair: Path | None = None,
 ) -> PreparedGroundTruth:
     """Parse and tokenize an MGF ground truth while preserving source positions.
 
@@ -549,6 +561,9 @@ def prepare_ground_truth(
     target_hdf : pathlib.Path, optional
         HDF whose retained spectrum rows define the shared evaluation
         denominator. The MGF rows are filtered to this exact ordered subset.
+    reference_repair : pathlib.Path, optional
+        Explicit approved repair attestation. A certified pair retains every
+        source opportunity and uses its validated HDF annotations.
 
     Returns
     -------
@@ -556,6 +571,14 @@ def prepare_ground_truth(
         Retained rows, their tokens and precursor fields, plus the full
         source-row exclusion mask and retained source-row indices.
     """
+    if reference_repair is not None:
+        if target_hdf is None:
+            raise ValueError("reference_repair requires a target HDF")
+        repaired_rows = reference_repair_rows(Path(reference_repair), Path(mgf_path), Path(target_hdf))
+        if repaired_rows is not None:
+            return _prepare_repaired_ground_truth(
+                mgf_path, Path(target_hdf), repaired_rows, accept_malformed_pyroglu=accept_malformed_pyroglu
+            )
     sequence, mods, mod_sites, precursor_mz, charge, parse_failed = _load_ground_truth(
         mgf_path,
         accept_malformed_pyroglu=accept_malformed_pyroglu,
@@ -590,6 +613,39 @@ def prepare_ground_truth(
     return align_ground_truth_to_hdf(prepared, target_hdf)
 
 
+def _prepare_repaired_ground_truth(
+    mgf_path: str,
+    target_hdf: Path,
+    repaired_rows: set[int],
+    *,
+    accept_malformed_pyroglu: bool,
+) -> PreparedGroundTruth:
+    """Use certified HDF labels without reparsing obsolete repaired MGF labels."""
+    prepared = prepare_hdf_ground_truth(target_hdf)
+    raw_sequences, mz, charges = extract_spectrum_info(mgf_path, require_precursors=True)
+    if len(raw_sequences) != len(prepared.sequence):
+        raise ValueError("certified reference repair must preserve every raw MGF opportunity")
+    if not torch.equal(torch.tensor(charges, dtype=torch.int32), prepared.charge) or not torch.equal(
+        torch.tensor(mz, dtype=torch.float32), prepared.precursor_mz
+    ):
+        raise ValueError("certified reference repair has different ordered precursor identities")
+    hdf_keys = _ground_truth_keys(
+        prepared.sequence, prepared.mods, prepared.mod_sites, prepared.charge.tolist(), prepared.precursor_mz.tolist()
+    )
+    unchanged = [row for row in range(len(raw_sequences)) if row not in repaired_rows]
+    sequences, mods, sites, failed = extract_aa_sequence_and_mod_details(
+        _select_indices(raw_sequences, unchanged), accept_malformed_pyroglu=accept_malformed_pyroglu
+    )
+    if any(failed):
+        raise ValueError("certified reference repair has an undeclared unparseable MGF target")
+    mgf_keys = _ground_truth_keys(
+        sequences, mods, sites, _select_indices(charges, unchanged), _select_indices(mz, unchanged)
+    )
+    if mgf_keys != _select_indices(hdf_keys, unchanged):
+        raise ValueError("certified reference repair has an undeclared target mismatch")
+    return prepared
+
+
 def _select_indices(values: list[Any], keep: list[int]) -> list[Any]:
     """Return a new list with only the elements at the ``keep`` positions."""
     return [values[i] for i in keep]
@@ -615,17 +671,14 @@ def _ground_truth_keys(
     precursor_mz: Sequence[float],
 ) -> list[GroundTruthKey]:
     """Build stable precursor-and-target identities for ordered row alignment."""
-    return [
-        (seq, row_mods, sites, int(row_charge), float(np.float32(row_mz)))
-        for seq, row_mods, sites, row_charge, row_mz in zip(
-            sequence,
-            mods,
-            mod_sites,
-            charge,
-            precursor_mz,
-            strict=True,
-        )
-    ]
+    keys: list[GroundTruthKey] = []
+    for seq, row_mods, sites, row_charge, row_mz in zip(sequence, mods, mod_sites, charge, precursor_mz, strict=True):
+        canonical_mods, canonical_sites = _canonicalize_reference_row(seq, row_mods, sites)
+        # The validated sequence and sites already encode placement. Protein-
+        # versus peptide-terminal specificity does not change the local chemistry.
+        chemical_names = ";".join(annotation.partition("@")[0] for annotation in canonical_mods.split(";"))
+        keys.append((seq, chemical_names, canonical_sites, int(row_charge), float(np.float32(row_mz))))
+    return keys
 
 
 def _hdf_ground_truth_fields(
@@ -768,9 +821,6 @@ def align_ground_truth_to_hdf(prepared: PreparedGroundTruth, target_hdf: Path) -
         hdf_charge.tolist(),
         hdf_precursor_mz.tolist(),
     )
-    source_row_count = len(prepared.source_row_excluded)
-    if len(hdf_keys) == source_row_count:
-        return prepare_hdf_ground_truth(target_hdf)
     if prepared.charge.shape != (len(prepared.sequence),):
         raise ValueError("parsed MGF has no complete precursor-charge column for HDF alignment")
     if prepared.precursor_mz.shape != (len(prepared.sequence),):
@@ -1208,6 +1258,7 @@ def prepare_file_pair(  # noqa: PLR0913
     accept_malformed_pyroglu: bool = False,
     prepared: PreparedGroundTruth | None = None,
     target_hdf: Path | None = None,
+    reference_repair: Path | None = None,
 ) -> PreparedFilePair:
     """Load, align, filter, and tokenize one prediction/ground-truth pair.
 
@@ -1224,10 +1275,12 @@ def prepare_file_pair(  # noqa: PLR0913
         Used only when ``prepared`` is not supplied.
     prepared : PreparedGroundTruth, optional
         Ground truth parsed by the caller. When present, it takes precedence
-        over ``accept_malformed_pyroglu`` and ``target_hdf``.
+        over ``accept_malformed_pyroglu``, ``target_hdf`` and ``reference_repair``.
     target_hdf : pathlib.Path, optional
         HDF whose retained rows define the denominator when this function
         parses ``mgf_path`` itself.
+    reference_repair : pathlib.Path, optional
+        Explicit attestation passed to reference preparation when needed.
 
     Returns
     -------
@@ -1248,6 +1301,7 @@ def prepare_file_pair(  # noqa: PLR0913
             mgf_path,
             accept_malformed_pyroglu=accept_malformed_pyroglu,
             target_hdf=target_hdf,
+            reference_repair=reference_repair,
         )
     loaded = _reconcile_prediction_length(loaded, len(prepared.source_row_excluded), pred_path, mgf_path)
 
@@ -1281,6 +1335,35 @@ def prepare_file_pair(  # noqa: PLR0913
     )
 
 
+def target_backbone_id(tokens: Sequence[int], alphabet: Alphabet) -> str:
+    """Return the I/L-normalized reference backbone used for cluster resampling.
+
+    Generic terminal deltas contribute no residue; residue-specific terminal
+    modifications contribute their attached residue. Unknown target tokens are
+    errors rather than evidence for a shortened backbone.
+    """
+    residues: list[str] = []
+    for index in tokens:
+        if index == alphabet.unk_idx:
+            raise ValueError("Unknown reference token cannot define a backbone cluster")
+        if index in alphabet.special_indices:
+            continue
+        token = alphabet.idx_to_tok[index]
+        if "@" in token:
+            location = token.strip("[]").rsplit("@", 1)[1]
+            residue = location.split("^", 1)[0]
+            if location in {"Any_N-term", "Protein_N-term", "Any_C-term", "Protein_C-term"}:
+                continue
+        else:
+            residue = token
+        if len(residue) != 1 or residue not in AMINO_ACIDS:
+            raise ValueError(f"Reference token cannot define a backbone cluster: {token!r}")
+        residues.append("L" if residue == "I" else residue)
+    if not residues:
+        raise ValueError("Empty reference cannot define a backbone cluster")
+    return "".join(residues)
+
+
 def psm_rows(
     species_name: str,
     predictions: torch.Tensor,
@@ -1308,9 +1391,10 @@ def psm_rows(
     Returns
     -------
     list[dict]
-        One row per spectrum: species, token lists and JSON mass arrays, peptide
-        correctness, whether the model emitted a peptide, and any available score.
-        An unresolved predicted mass is serialized as JSON null.
+        One row per spectrum: species, stable spectrum ID, I/L-normalized target
+        backbone, token lists and JSON mass arrays, peptide correctness, whether
+        the model emitted a peptide, and any available native ranking score.
+        Unresolved predicted masses are serialized as JSON null.
     """
     n_spectra = len(predictions)
     assert len(targets) == n_spectra
@@ -1323,18 +1407,16 @@ def psm_rows(
         target_masses = mass_view(targets[index].tolist())
         row: dict[str, Any] = {
             "species": species_name,
+            "spectrum_id": f"{species_name}:{index}",
+            "backbone_id": target_backbone_id(targets[index].tolist(), alphabet),
             "pred_sequences": predictions[index].tolist(),
             "mgf_sequences": targets[index].tolist(),
             "pred_masses": json.dumps([mass if np.isfinite(mass) else None for mass in pred_masses], allow_nan=False),
             "target_masses": json.dumps(target_masses, allow_nan=False),
             "is_correct": mass_peptide_match(target_masses, pred_masses),
-            # The precision denominator's membership test, recorded per spectrum.
-            # ``MassPrecisionRecall.aa_pep_matching`` counts a prediction only when
-            # ``len(masses_pred) > 0``, and increments ``n_match_pep`` inside that same branch,
-            # so a correct row is always an emitted one. A model carrying a peptide confidence
-            # encodes this implicitly -- a missing score means nothing was emitted -- but a model
-            # without one has no other way to separate "predicted nothing" from "predicted and
-            # missed", which are the same row once the score column is gone.
+            # Emission is determined from peptide content, independently of whether
+            # confidence exists. Invalid emitted chemistry remains in precision's
+            # denominator; blank peptides are abstentions even if a score was written.
             "emitted": len(pred_masses) > 0,
         }
         if confidence is not None:
@@ -1351,6 +1433,7 @@ def process_file_pair(  # noqa: PLR0913
     *,
     accept_malformed_pyroglu: bool = False,
     target_hdf: Path | None = None,
+    reference_repair: Path | None = None,
     metric_names: Collection[str] | None = None,
 ) -> dict[str, Any]:
     """Process and calculate metrics for a pair of prediction and MGF files.
@@ -1367,6 +1450,8 @@ def process_file_pair(  # noqa: PLR0913
         in the file it read.
     target_hdf : pathlib.Path, optional
         HDF whose retained rows define the evaluation denominator.
+    reference_repair : pathlib.Path, optional
+        Explicit attestation authorizing validated HDF reference repairs.
     metric_names : Collection[str], optional
         Metric objects to evaluate; None evaluates the full metric set.
 
@@ -1399,6 +1484,7 @@ def process_file_pair(  # noqa: PLR0913
         load_predictions_func,
         accept_malformed_pyroglu=accept_malformed_pyroglu,
         target_hdf=target_hdf,
+        reference_repair=reference_repair,
     )
     return calculate_metrics(
         pair.predictions,
@@ -1489,6 +1575,7 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
     *,
     accept_malformed_pyroglu: bool = False,
     hdf_dir: str | None = None,
+    reference_repair: Path | None = None,
 ) -> None:
     """Export tokenized predictions with headline peptide correctness.
 
@@ -1500,6 +1587,8 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
         Directory containing ground truth MGF files
     hdf_dir : str, optional
         Directory containing HDF files whose rows define the denominator.
+    reference_repair : pathlib.Path, optional
+        Explicit attestation authorizing validated HDF reference repairs.
     output_csv : str
         Path to output CSV file
     file_extension : str
@@ -1513,7 +1602,7 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
         Whether to retain the benchmark's explicitly supported malformed
         pyroglutamate ground-truth notation.
     """
-    pred_files = glob.glob(os.path.join(pred_dir, f"*{file_extension}"))
+    pred_files = [path for path in glob.iglob(os.path.join(pred_dir, f"*{file_extension}")) if os.path.isfile(path)]
 
     if not pred_files:
         logger.info(f"No {file_extension} files found in {pred_dir}")
@@ -1534,6 +1623,7 @@ def export_prediction_folder(  # noqa: PLR0913 # Too many arguments
             load_predictions_func,
             accept_malformed_pyroglu=accept_malformed_pyroglu,
             target_hdf=target_hdf,
+            reference_repair=reference_repair,
         )
         all_export_data.extend(psm_rows(species_name, pair.predictions, pair.targets, pair.confidence, pair.alphabet))
 
@@ -1554,6 +1644,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
     *,
     accept_malformed_pyroglu: bool = False,
     hdf_dir: str | None = None,
+    reference_repair: Path | None = None,
     metric_names: Collection[str] | None = None,
 ) -> None:
     """Process all prediction files in a folder and create a CSV summary.
@@ -1566,6 +1657,8 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
         Directory containing ground truth MGF files
     hdf_dir : str, optional
         Directory containing HDF files whose rows define the denominator.
+    reference_repair : pathlib.Path, optional
+        Explicit attestation authorizing validated HDF reference repairs.
     metric_names : Collection[str], optional
         Metric objects to evaluate; None evaluates the full metric set.
     output_csv : str
@@ -1577,7 +1670,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
         :class:`LoadedPredictions` whose ``index_addressed`` flag reports how
         the loader positioned the predictions it read.
     """
-    pred_files = glob.glob(os.path.join(pred_dir, f"*{file_extension}"))
+    pred_files = [path for path in glob.iglob(os.path.join(pred_dir, f"*{file_extension}")) if os.path.isfile(path)]
 
     if not pred_files:
         logger.info(f"No {file_extension} files found in {pred_dir}")
@@ -1597,6 +1690,7 @@ def process_prediction_folder(  # noqa: PLR0913 # Too many arguments
             load_predictions_func,
             accept_malformed_pyroglu=accept_malformed_pyroglu,
             target_hdf=target_hdf,
+            reference_repair=reference_repair,
             metric_names=metric_names,
         )
         metrics["species"] = species_name

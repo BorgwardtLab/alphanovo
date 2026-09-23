@@ -191,7 +191,7 @@ class TestAlphabetModifications:
                     "T",
                 ],
                 4,
-                443.22433,
+                443.22424827014,
             ),
             (
                 "AAVAVGAASGC",
@@ -212,7 +212,7 @@ class TestAlphabetModifications:
                     "[Carbamidomethyl@C]",
                 ],
                 2,
-                488.23184,
+                488.23184170058,
             ),
         ],
     )

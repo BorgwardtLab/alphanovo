@@ -28,7 +28,6 @@ CLASS_I_RANK, CLASS_II_RANK = 2.0, 5.0  # NetMHCpan weak-binder (I) and NetMHCII
 def nmi_rank_matrix(peptides: list[str], alleles: list[str]) -> pd.DataFrame:
     """NetMHCpan-4.2 %Rank_EL per (peptide, allele); index = peptide, columns = allele. Batched."""
     out = pd.DataFrame(index=peptides, columns=alleles, dtype=float)
-    nm_alleles = [a.replace("*", "").replace("HLA-", "HLA-") for a in alleles]  # A*02:01 -> A02:01 form below
     nm_alleles = ["HLA-" + a.replace("*", "") for a in alleles]
     for start in range(0, len(peptides), 20000):
         chunk = peptides[start : start + 20000]
@@ -36,20 +35,31 @@ def nmi_rank_matrix(peptides: list[str], alleles: list[str]) -> pd.DataFrame:
             inp, xls = f"{td}/in.txt", f"{td}/out.xls"
             with open(inp, "w") as f:
                 f.write("\n".join(chunk) + "\n")
-            subprocess.run(  # noqa: S603
-                [NMI, "-p", inp, "-a", ",".join(nm_alleles), "-xls", "-xlsfile", xls],
+            # Native tools have fixed-width path buffers; keep their paths relative
+            # while the private working directory remains inside the configured TMPDIR.
+            result = subprocess.run(  # noqa: S603
+                [NMI, "-p", "in.txt", "-a", ",".join(nm_alleles), "-xls", "-xlsfile", "out.xls"],
+                cwd=td,
+                env={**os.environ, "TMPDIR": ".", "TMP": ".", "TEMP": "."},
                 capture_output=True,
                 text=True,
-                check=False,
+                check=True,
             )
             if not os.path.exists(xls):
-                continue
+                raise FileNotFoundError(
+                    f"NetMHCpan succeeded without producing predictions: {xls}\n"
+                    f"{result.stdout[-2048:]}\n{result.stderr[-2048:]}"
+                )
             d = pd.read_csv(xls, sep="\t", skiprows=1)
             rank_cols = [c for c in d.columns if c == "Rank" or c.startswith("Rank.")]
             peps = d["Peptide"].tolist()
-            for j, a in enumerate(alleles):
-                if j < len(rank_cols):
-                    out.loc[peps, a] = pd.to_numeric(d[rank_cols[j]], errors="coerce").to_numpy()
+            if peps != chunk or len(rank_cols) != len(alleles):
+                raise ValueError("NetMHCpan returned incomplete or reordered peptide/allele predictions")
+            for allele, rank_column in zip(alleles, rank_cols, strict=True):
+                ranks = pd.to_numeric(d[rank_column], errors="raise").to_numpy()
+                if not np.isfinite(ranks).all():
+                    raise ValueError("NetMHCpan returned non-finite peptide ranks")
+                out.loc[peps, allele] = ranks
     return out
 
 
@@ -59,19 +69,28 @@ def nmii_ranks(peptides: list[str], allele_nmii: str) -> np.ndarray:
         inp, xls = f"{td}/in.txt", f"{td}/out.xls"
         with open(inp, "w") as f:
             f.write("\n".join(peptides) + "\n")
-        subprocess.run(  # noqa: S603
-            [NMII, "-f", inp, "-inptype", "1", "-a", allele_nmii, "-xls", "-xlsfile", xls],
+        result = subprocess.run(  # noqa: S603
+            [NMII, "-f", "in.txt", "-inptype", "1", "-a", allele_nmii, "-xls", "-xlsfile", "out.xls"],
+            cwd=td,
+            env={**os.environ, "TMPDIR": ".", "TMP": ".", "TEMP": "."},
             capture_output=True,
             text=True,
-            check=False,
+            check=True,
         )
         if not os.path.exists(xls):
-            return np.full(len(peptides), np.nan)
+            raise FileNotFoundError(
+                f"NetMHCIIpan succeeded without producing predictions: {xls}\n"
+                f"{result.stdout[-2048:]}\n{result.stderr[-2048:]}"
+            )
         # NetMHCIIpan-4.3 xls has an extra leading #command line (class-I NetMHCpan-4.2 does not), so the
         # real header (Pos/Peptide/.../Rank_EL) is the 3rd row -> skiprows=2.
         d = pd.read_csv(xls, sep="\t", skiprows=2)
-        rc = [c for c in d.columns if c == "Rank" or c.startswith("Rank")]
-        return pd.to_numeric(d[rc[0]], errors="coerce").to_numpy() if rc else np.full(len(peptides), np.nan)
+        if d["Peptide"].tolist() != peptides:
+            raise ValueError("NetMHCIIpan returned incomplete or reordered peptide predictions")
+        ranks = pd.to_numeric(d["Rank_EL"], errors="raise").to_numpy()
+        if not np.isfinite(ranks).all():
+            raise ValueError("NetMHCIIpan returned non-finite peptide ranks")
+        return ranks
 
 
 def to_nmii(drb1: str) -> str:

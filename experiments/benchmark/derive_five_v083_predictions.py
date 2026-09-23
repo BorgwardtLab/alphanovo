@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 import pandas as pd
 import typer
 
-from experiments.benchmark.registry import ModelSpec, load_models
+from experiments.benchmark.registry import CFG, ModelSpec, load_models
 from experiments.benchmark.subset_v2_predictions import AUDIT_COLUMNS, subset_prediction_cell
 
 SOURCE_CELL = "five_leaked"
@@ -39,7 +39,7 @@ NATIVE_CTC_MODELS = frozenset({"PiPrimeNovo", "RefineNovo"})
 SUITE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628")
 DEFAULT_CURATED_ROOT = SUITE_ROOT / "curated" / "five_v083_deleaked"
 DEFAULT_PREDICTIONS_ROOT = SUITE_ROOT / "predictions"
-DEFAULT_MODELS_PATH = Path("experiments/benchmark/config/models.yaml")
+DEFAULT_MODELS_PATH = CFG / "models.yaml"
 AUDIT_FILENAME = "prediction_subset_audit.csv"
 AUDIT_COLUMNS_WITH_AUGMENTATION = [
     *AUDIT_COLUMNS,

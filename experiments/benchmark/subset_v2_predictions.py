@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -22,8 +21,8 @@ AUDIT_COLUMNS = [
     "written_rows",
     "missing_rows",
     "status",
-    "source_sha256",
-    "output_sha256",
+    "source_path",
+    "output_path",
 ]
 CANONICAL_NINE_SPECIES = frozenset(
     {
@@ -49,14 +48,6 @@ class _AdapterResult:
     source_rows: int
     written_rows: int
     output_path: Path
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _path_species(path: Path) -> str:
@@ -564,8 +555,8 @@ def _audit_row(  # noqa: PLR0913 # Audit schema fields remain explicit at call s
         "written_rows": written_rows,
         "missing_rows": missing_rows,
         "status": status,
-        "source_sha256": _sha256(source_path) if source_path is not None else None,
-        "output_sha256": _sha256(output_path) if output_path is not None and output_path.is_file() else None,
+        "source_path": str(source_path) if source_path is not None else None,
+        "output_path": str(output_path) if output_path is not None else None,
     }
 
 
@@ -591,7 +582,7 @@ def subset_prediction_cell(
     Returns
     -------
     pandas.DataFrame
-        One audit row per manifest species with coverage, status, and hashes.
+        One audit row per manifest species with coverage, status, and paths.
     """
     if model.name not in ADAPTERS:
         raise ValueError(f"no prediction subset adapter for model {model.name}")

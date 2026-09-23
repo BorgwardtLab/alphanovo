@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -110,92 +109,85 @@ def load_bootstrap_evidence(prefixes: Sequence[Path]) -> BootstrapEvidence:
     )
 
 
-def _species_seed(seed: int, dataset: str, species: str) -> int:
-    payload = f"{seed}:{dataset}:{species}".encode()
-    return int.from_bytes(hashlib.sha256(payload).digest()[:8], "little")
-
-
-def aggregate_dataset_intervals(
+def aggregate_dataset_intervals(  # noqa: C901, PLR0912 - validate joint evidence before exposing macro estimates
     evidence: BootstrapEvidence,
     expected_species: Mapping[str, Sequence[str]],
+    *,
+    macro_prefixes: Mapping[str, Path] | None = None,
 ) -> pd.DataFrame:
-    """Aggregate species-stratified bootstrap evidence by dataset.
+    """Consume joint equal-stratum bootstrap bundles on an explicit common cohort.
 
-    Species contribute equally to each dataset aggregate. Missing expected
-    species are excluded from the point and bootstrap means and reported as
-    partial coverage.
-
-    Parameters
-    ----------
-    evidence : BootstrapEvidence
-        Validated direct summaries and raw replicate arrays.
-    expected_species : collections.abc.Mapping[str, collections.abc.Sequence[str]]
-        Expected species in deterministic aggregation order for each dataset.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Per-model, per-dataset, per-metric aggregate intervals and coverage.
+    Direct per-stratum availability stays in ``evidence.direct``. Missing strata do not become
+    zeros or an available-case macro estimate. Independently generated draws cannot establish
+    cross-stratum covariance and are never permuted or averaged here.
     """
-    permutations: dict[tuple[str, str], np.ndarray] = {}
-    rows: list[dict[str, object]] = []
-
-    for (model, dataset, metric), group in evidence.direct.groupby(
-        ["model", "dataset", "metric"],
-        sort=True,
-    ):
-        rows_by_species = {row.species: row for row in group.itertuples(index=False)}
-        observed_species = [species for species in expected_species[dataset] if species in rows_by_species]
-        replicate_arrays: list[np.ndarray] = []
-
-        for species in observed_species:
-            row = rows_by_species[species]
-            permutation_key = (dataset, species)
-            if permutation_key not in permutations:
-                permutations[permutation_key] = np.random.default_rng(
-                    _species_seed(int(row.seed), dataset, species)
-                ).permutation(int(row.num_replicates))
-            replicates = evidence.replicates[(dataset, species, model, metric)]
-            replicate_arrays.append(replicates[permutations[permutation_key]])
-
-        aggregate = np.stack(replicate_arrays).mean(axis=0)
-        point = np.mean([rows_by_species[species].point for species in observed_species])
-        n_observed = len(observed_species)
-        n_expected = len(expected_species[dataset])
-        first_row = rows_by_species[observed_species[0]]
-        rows.append(
-            {
+    rows = []
+    for dataset, dataset_rows in evidence.direct.groupby("dataset", sort=True):
+        cohort = list(expected_species[dataset])
+        if not cohort or len(set(cohort)) != len(cohort):
+            raise ValueError(f"{dataset}: macro cohort must be explicit, nonempty and unique")
+        groups = list(dataset_rows.groupby(["model", "metric"], sort=True))
+        if any(group.species.duplicated().any() for _, group in groups):
+            raise ValueError(f"{dataset}: duplicate stratum rows in macro evidence")
+        complete = all(set(group.species) >= set(cohort) for _, group in groups)
+        joint = None
+        if complete:
+            if macro_prefixes is None or dataset not in macro_prefixes:
+                raise ValueError(f"{dataset}: joint macro bootstrap bundle required; independent draws are invalid")
+            prefix = Path(macro_prefixes[dataset]).with_suffix("")
+            joint = validate_outputs(prefix)
+            metadata = json.loads(prefix.with_suffix(".json").read_text())
+            if set(metadata.get("species_order", [])) != set(cohort):
+                raise ValueError(f"{dataset}: joint macro stratum cohort mismatch")
+            if metadata.get("aggregation") != "equal_stratum_macro":
+                raise ValueError(f"{dataset}: expected joint equal-stratum macro bootstrap")
+            if metadata.get("resampling_unit") != "backbone":
+                raise ValueError(f"{dataset}: macro uncertainty requires shared backbone clusters")
+            if set(joint.model) != set(dataset_rows.model):
+                raise ValueError(f"{dataset}: joint macro model cohort mismatch")
+        for (model, metric), group in groups:
+            selected = group[group.species.isin(cohort)]
+            observed = sorted(set(selected.species))
+            result = {
                 "model": model,
                 "dataset": dataset,
                 "metric": metric,
-                "point": float(point),
-                "bootstrap_mean": float(aggregate.mean()),
-                "bootstrap_std": float(aggregate.std(ddof=1)),
-                "ci_low": float(np.percentile(aggregate, 2.5)),
-                "ci_high": float(np.percentile(aggregate, 97.5)),
-                "num_replicates": len(aggregate),
-                "seed": int(first_row.seed),
-                "n_observed": n_observed,
-                "n_expected": n_expected,
-                "coverage_status": "complete" if n_observed == n_expected else "partial",
+                "point": np.nan,
+                "bootstrap_mean": np.nan,
+                "bootstrap_std": np.nan,
+                "ci_low": np.nan,
+                "ci_high": np.nan,
+                "num_replicates": 0,
+                "n_observed": len(observed),
+                "n_expected": len(cohort),
+                "observed_strata": json.dumps(observed),
+                "expected_strata": json.dumps(cohort),
+                "coverage_status": "complete" if len(observed) == len(cohort) else "partial",
+                "interval_status": "unavailable_mismatched_cohort",
+                "estimand": "equal_stratum_macro_of_spectrum_weighted_metrics",
+                "resampling_unit": "backbone",
             }
-        )
-
-    return pd.DataFrame(
-        rows,
-        columns=[
-            "model",
-            "dataset",
-            "metric",
-            "point",
-            "bootstrap_mean",
-            "bootstrap_std",
-            "ci_low",
-            "ci_high",
-            "num_replicates",
-            "seed",
-            "n_observed",
-            "n_expected",
-            "coverage_status",
-        ],
-    )
+            if joint is not None:
+                match = joint[(joint.model == model) & (joint.metric == metric)]
+                if len(match) != 1:
+                    raise ValueError(f"{dataset}/{model}/{metric}: missing or duplicate joint macro row")
+                row = match.iloc[0]
+                if not np.isclose(float(row.point), selected.point.mean(), atol=5e-5, rtol=0, equal_nan=True):
+                    raise ValueError(f"{dataset}/{model}/{metric}: stale joint macro point")
+                for column in (
+                    "point",
+                    "bootstrap_mean",
+                    "bootstrap_std",
+                    "ci_low",
+                    "ci_high",
+                    "num_replicates",
+                    "seed",
+                    "n_spectra",
+                    "n_backbones",
+                    "interval_status",
+                    "point_backbone_balanced",
+                ):
+                    if column in row:
+                        result[column] = row[column]
+            rows.append(result)
+    return pd.DataFrame(rows)

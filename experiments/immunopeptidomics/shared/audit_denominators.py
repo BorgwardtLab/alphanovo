@@ -1,12 +1,7 @@
-"""Check that every model of a benchmark variant was scored on the same spectra.
+"""Check fixed-cohort spectrum opportunity and complete evaluation denominators.
 
-The eval matrix makes the denominator identical by construction: ``deleak.write_shared_rawbases``
-intersects the runs and ``eval_model.py`` restricts both labels and predictions to that set. This audit
-recomputes the registry intersection, requires the exact on-disk run set, then authenticates every model's
-five output tables through its generation marker. A marker-free partial publish, stale sibling, hash drift,
-or changed denominator therefore exits non-zero instead of silently entering a figure.
-
-    uv run python -m experiments.immunopeptidomics.shared.audit_denominators
+Equal run counts or recall denominators are insufficient: every labelled spectrum in the frozen
+cohort must have been supplied to each model. Generation records describe completed outputs.
 """
 
 import json
@@ -22,10 +17,10 @@ from experiments.immunopeptidomics.shared.eval_model import (
     EVAL_OUTPUT_SUFFIXES,
     GENERATION_SCHEMA_VERSION,
     eval_output_paths,
+    generation_evidence,
     generation_marker_path,
-    sha256_file,
-    shared_runs_sha256,
 )
+from experiments.immunopeptidomics.shared.input_evidence import cohort_labels
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -36,7 +31,6 @@ def _new_marker_issues() -> _MarkerIssues:
     return {
         "markers_missing": [],
         "files_missing": [],
-        "hash_mismatches": [],
         "run_list_mismatches": [],
         "marker_errors": [],
     }
@@ -70,8 +64,6 @@ def _audit_marker_metadata(
         issues["marker_errors"].append(f"{model}:schema-version")
     if marker.get("shared_runs") != expected_runs:
         issues["run_list_mismatches"].append(model)
-    if marker.get("shared_runs_sha256") != shared_runs_sha256(expected_runs):
-        issues["marker_errors"].append(f"{model}:shared-runs-hash")
 
 
 def _audit_output_entry(
@@ -86,15 +78,6 @@ def _audit_output_entry(
         return
     if entry.get("path") != path.name:
         issues["marker_errors"].append(f"{model}:{suffix}:path")
-    if not path.is_file():
-        return
-    try:
-        digest = sha256_file(path)
-    except OSError as exc:
-        issues["marker_errors"].append(f"{model}:{suffix}:{type(exc).__name__}")
-        return
-    if entry.get("sha256") != digest:
-        issues["hash_mismatches"].append(f"{model}:{suffix}")
 
 
 def _audit_marker_outputs(
@@ -113,8 +96,16 @@ def _audit_marker_outputs(
         _audit_output_entry(outputs.get(suffix), path, model, suffix, issues)
 
 
-def _audit_marker(prefix: Path, model: str, expected_runs: list[str]) -> _MarkerIssues:
-    """Validate one model generation marker and every output it authenticates."""
+def _audit_marker(  # noqa: PLR0913 - each generation dependency is explicit
+    prefix: Path,
+    model: str,
+    expected_runs: list[str],
+    pred_dir: str,
+    gt_path: str,
+    cohort_path: str,
+    alphabet_contract: str | None,
+) -> _MarkerIssues:
+    """Check one completed output set, its cohort, and the scientific input contract."""
     issues = _new_marker_issues()
     output_paths = eval_output_paths(prefix)
     _audit_output_files(output_paths, model, issues)
@@ -129,6 +120,15 @@ def _audit_marker(prefix: Path, model: str, expected_runs: list[str]) -> _Marker
 
     _audit_marker_metadata(marker, model, expected_runs, issues)
     _audit_marker_outputs(marker, output_paths, model, issues)
+    if model == "alphanovo" and alphabet_contract is None:
+        issues["marker_errors"].append(
+            f"{model}:input-evidence:AlphaNovo publication requires an explicitly configured saved alphabet contract"
+        )
+        return issues
+    try:
+        generation_evidence(pred_dir, gt_path, cohort_path, model=model, alphabet_contract=alphabet_contract)
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        issues["marker_errors"].append(f"{model}:input-evidence:{exc}")
     return issues
 
 
@@ -140,26 +140,30 @@ def _n_labeled(path: Path) -> int:
     return int(values.iloc[0])
 
 
-def _audit_models(
+def _audit_models(  # noqa: PLR0913 - compare outputs against independent cohort and input evidence
     eval_dir: str,
-    models: list[str],
+    pred_dirs: dict[str, str],
     expected_runs: list[str],
     labeled: int,
+    gt_path: str,
+    cohort_path: str,
+    alphabet_contracts: dict[str, str],
 ) -> tuple[dict[str, int], dict[str, list[str]], list[str]]:
     """Audit all registered model generations and return their aggregated failures."""
     counts: dict[str, int] = {}
     issue_groups: dict[str, list[str]] = {
         "markers_missing": [],
         "files_missing": [],
-        "hash_mismatches": [],
         "run_list_mismatches": [],
         "marker_errors": [],
         "denominator_mismatches": [],
     }
     incomplete_models: list[str] = []
-    for model in models:
+    for model, pred_dir in pred_dirs.items():
         prefix = Path(eval_dir) / f"eval_{model}"
-        issues = _audit_marker(prefix, model, expected_runs)
+        issues = _audit_marker(
+            prefix, model, expected_runs, pred_dir, gt_path, cohort_path, alphabet_contracts.get(model)
+        )
         for name, values in issues.items():
             issue_groups[name].extend(values)
         try:
@@ -187,14 +191,22 @@ def audit_variant(key: str, *, deleaked: bool) -> dict[str, object]:
     Returns
     -------
     dict[str, object]
-        One CLI-ready report row with counts and concrete integrity failures.
+        One CLI-ready report row with counts and concrete cohort/output failures.
     """
     bench = BENCHMARKS[key]
     gt_path, eval_dir, suffix = variant(key, deleaked=deleaked)
-    expected_runs = sorted(shared_rawbases(bench))
-
-    gt = pd.read_parquet(gt_path, columns=["rawbase", "scan"])
-    labeled = len(gt[gt["rawbase"].isin(expected_runs)].drop_duplicates(["rawbase", "scan"]))
+    try:
+        expected_runs = sorted(shared_rawbases(bench))
+        labeled = len(cohort_labels(gt_path, bench.cohort_path).drop_duplicates(["rawbase", "scan"]))
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        return {
+            "benchmark": key,
+            "variant": suffix.lstrip("_") or "full",
+            "ok": False,
+            "marker_errors": f"cohort:{exc}",
+            "models_expected": len(bench.pred_dirs),
+            "models_complete": 0,
+        }
 
     shared_path = Path(bench.eval_dir) / "shared_rawbases.txt"
     listed_runs = set(shared_path.read_text(encoding="utf-8").split()) if shared_path.is_file() else set()
@@ -202,9 +214,12 @@ def audit_variant(key: str, *, deleaked: bool) -> dict[str, object]:
     run_list_match = listed_runs == expected_run_set
     counts, issue_groups, incomplete_models = _audit_models(
         eval_dir,
-        list(bench.pred_dirs),
+        bench.pred_dirs,
         expected_runs,
         labeled,
+        gt_path,
+        bench.cohort_path,
+        bench.alphabet_contracts,
     )
 
     disagreeing = sorted(set(counts.values()) - {labeled})

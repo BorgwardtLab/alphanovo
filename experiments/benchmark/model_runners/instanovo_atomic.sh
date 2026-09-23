@@ -18,6 +18,15 @@ run_instanovo_atomic() (
   local predictor=$3
   local partial=""
   local validation_status
+  if [[ -n "${INSTANOVO_KNAPSACK_PATH:-}" ]]; then
+    local cache_file
+    for cache_file in chart.npy masses.npy parameters.pkl; do
+      if [[ ! -f "$INSTANOVO_KNAPSACK_PATH/$cache_file" ]]; then
+        printf 'explicit InstaNovo knapsack cache is incomplete: %s/%s\n' "$INSTANOVO_KNAPSACK_PATH" "$cache_file" >&2
+        return 64
+      fi
+    done
+  fi
 
   if [[ -e "$output" ]]; then
     if python -m experiments.benchmark.instanovo_output validate "$mgf" "$output"; then

@@ -28,6 +28,7 @@ def _write_cache(
         aa_predicted=np.array([2, 1, 2], dtype=np.int16),
         aa_target=np.array([2, 2, 1], dtype=np.int16),
         confidence=confidence,
+        backbone_id=np.array(["A", "C", "D"]),
     )
     prediction_path = path.with_suffix(".predictions.csv")
     target_mgf = path.with_suffix(".targets.mgf")
@@ -37,22 +38,19 @@ def _write_cache(
         json.dumps(
             {
                 "cache_schema_version": bootstrap_metrics.CACHE_SCHEMA_VERSION,
-                "scoring_implementation_sha256": bootstrap_metrics.scoring_implementation_identity(),
+                "backbone_identity": "aligned_reference_unmodified_I_to_L",
                 "model_kind": "competitor",
                 "model": model,
                 "dataset": "cell",
                 "species": "species",
                 "n_spectra": 3,
                 "prediction_path": str(prediction_path.resolve()),
-                "prediction_sha256": bootstrap_metrics._sha256(prediction_path),
                 "target_mgf_path": str(target_mgf.resolve()),
-                "target_sha256": bootstrap_metrics._sha256(target_mgf),
                 "target_hdf_path": None,
-                "target_hdf_sha256": None,
+                "reference_repair_path": None,
+                "reference_repair_inputs": [],
                 "alphabet_contract_path": None,
-                "alphabet_contract_sha256": None,
                 "target_row_sha256": row_hash,
-                "cache_npz_sha256": bootstrap_metrics._sha256(path),
                 "confidence_available": True,
             }
         )
@@ -162,7 +160,7 @@ def test_bootstrap_point_metrics_count_negative_confidence_predictions(tmp_path:
 
     summary = bootstrap_metrics.bootstrap_group(
         [cache],
-        tmp_path / "negative",
+        tmp_path / "negative_bootstrap",
         num_replicates=20,
         seed=42,
     ).set_index("metric")
@@ -205,7 +203,7 @@ def test_bootstrap_fdr_point_and_replicates_match_direct_selector(tmp_path: Path
 
     summary = bootstrap_metrics.bootstrap_group(
         [cache],
-        tmp_path / "fdr",
+        tmp_path / "fdr_bootstrap",
         num_replicates=num_replicates,
         seed=seed,
     ).set_index("metric")
@@ -225,7 +223,7 @@ def test_bootstrap_fdr_point_and_replicates_match_direct_selector(tmp_path: Path
     )
 
     assert summary.loc["fdr_recall", "point"] == pytest.approx(expected_point)
-    with np.load(tmp_path / "fdr.npz") as archive:
+    with np.load(tmp_path / "fdr_bootstrap.npz") as archive:
         assert archive["A__fdr_recall"] == pytest.approx(expected_replicates)
 
 
@@ -454,8 +452,8 @@ def test_alphanovo_cache_uses_persisted_alphabet_for_targets(tmp_path: Path):
         target_hdf=target_hdf,
     )
 
-    _arrays, metadata = bootstrap_metrics._load_cache(output)
-    assert metadata["alphabet_contract_sha256"] == bootstrap_metrics._sha256(contract)
+    arrays, _metadata = bootstrap_metrics._load_cache(output)
+    assert arrays["pep_match"].tolist() == [1]
 
 
 def test_alphanovo_cache_uses_hdf_row_order_for_nonmonotonic_spectrum_ids(tmp_path: Path):
@@ -731,57 +729,60 @@ def test_alphanovo_cache_rejects_prediction_subset_of_hdf_denominator(tmp_path: 
         )
 
 
-def test_registered_cache_resolves_prediction_mgf_and_alphabet(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    mgf_dir = tmp_path / "mgf"
-    mgf_dir.mkdir()
-    mgf = mgf_dir / "Species-A.mgf"
-    mgf.touch()
-    hdf_dir = tmp_path / "hdf"
-    hdf_dir.mkdir()
-    hdf = hdf_dir / "Species-A.hdf"
-    hdf.touch()
-    prediction_dir = tmp_path / "predictions" / "AlphaNovo" / "cell" / "Species-A"
-    prediction_dir.mkdir(parents=True)
-    prediction = prediction_dir / "Species-A_predictions.csv"
-    prediction.touch()
-    model = ModelSpec(
-        name="AlphaNovo",
-        kind="alphanovo",
-        tier=1,
-        output_format="alphanovo",
-        score_sub=None,
-        env=None,
-        checkpoint="/model.ckpt",
-        alphabet_contract_overrides=(("cell", "/alphabet.json"),),
+def test_registered_repaired_caches_share_hdf_rows_across_model_kinds(tmp_path: Path, repaired_reference_pair):
+    paths = repaired_reference_pair
+    cell = DatasetCell("cell", "set", paths["hdf"].parent, paths["mgf"].parent, reference_repair=paths["manifest"])
+    reference = external_model_helpers.prepare_hdf_ground_truth(paths["hdf"])
+    alphabet = bootstrap_metrics.Alphabet()
+    alpha_dir = tmp_path / "predictions/AlphaNovo/cell/repaired"
+    alpha_dir.mkdir(parents=True)
+    with h5py.File(paths["hdf"], "r") as handle:
+        spec_idx = handle["library/precursor_df/spec_idx"][:]
+    pd.DataFrame(
+        {
+            "truth": [
+                alphabet.encode(sequence, mods, sites)
+                for sequence, mods, sites in zip(reference.sequence, reference.mods, reference.mod_sites, strict=True)
+            ],
+            "peptide_prediction": [alphabet.encode(sequence, "", "") for sequence in reference.sequence],
+            "score": [0.9, 0.8, 0.7],
+            "beam_rank": [0, 0, 0],
+            "spec_idx": spec_idx,
+        }
+    ).to_csv(alpha_dir / "repaired_predictions.csv", index=False)
+    competitor_dir = tmp_path / "predictions/Competitor/cell"
+    competitor_dir.mkdir(parents=True)
+    pd.DataFrame({"transformer_predictions": reference.sequence, "score": [0.9, 0.8, 0.7]}).to_csv(
+        competitor_dir / "repaired.csv", index=False
     )
-    cell = DatasetCell("cell", "set", None, mgf_dir)
-    calls = []
-    monkeypatch.setattr(bootstrap_metrics, "build_cache", lambda *args, **kwargs: calls.append((args, kwargs)))
-    monkeypatch.setattr(bootstrap_metrics, "hdf_keeps_all_spectra", lambda _cell: False)
-    cell = DatasetCell("cell", "set", hdf_dir, mgf_dir)
-    output = bootstrap_metrics.build_registered_cache(model, cell, tmp_path, "species_a")
-
-    assert output == tmp_path / "bootstrap/cache/model_stats/AlphaNovo/cell/species_a.npz"
-    assert calls == [
-        (
-            (prediction, mgf, output),
-            {
-                "model": "AlphaNovo",
-                "dataset": "cell",
-                "species": "species_a",
-                "model_kind": "alphanovo",
-                "score_sub": None,
-                "prediction_column": None,
-                "accept_malformed_pyroglu": False,
-                "alphabet_contract": Path("/alphabet.json"),
-                "target_hdf": hdf,
-                "prepared": None,
-            },
-        )
+    contract = _write_default_alphabet_contract(tmp_path / "alphabet.json")
+    models = [
+        ModelSpec(
+            "AlphaNovo",
+            "alphanovo",
+            1,
+            "alphanovo",
+            None,
+            None,
+            "ck",
+            alphabet_contract_overrides=(("cell", str(contract)),),
+        ),
+        ModelSpec(
+            "Competitor",
+            "competitor",
+            1,
+            "csv",
+            "instanovo",
+            "env",
+            "ck",
+            prediction_column="transformer_predictions",
+        ),
     ]
+    caches = bootstrap_metrics.build_registered_cache_group(models, cell, tmp_path, "repaired")
+    loaded = [bootstrap_metrics._load_cache(path) for path in caches]
+    assert [arrays["pep_match"].tolist() for arrays, _ in loaded] == [[0, 0, 1], [0, 0, 1]]
+    assert loaded[0][1]["target_row_sha256"] == loaded[1][1]["target_row_sha256"]
+    assert [metadata["n_spectra"] for _, metadata in loaded] == [3, 3]
 
 
 def test_registered_alphanovo_cache_requires_saved_alphabet_contract(tmp_path: Path):
@@ -878,15 +879,14 @@ def test_target_row_hash_is_independent_of_alphabet_token_ids():
     )
 
 
-def test_token_rows_exclude_every_metric_special_token():
+def test_unknown_predictions_remain_emitted_and_cannot_match_a_shortened_peptide():
     alphabet = bootstrap_metrics.Alphabet()
     alanine = alphabet.tok_to_idx["A"]
-    rows = bootstrap_metrics._token_rows(
-        alphabet,
-        [[alphabet.mask_idx, alphabet.unk_idx, alanine]],
+    arrays = bootstrap_metrics._cache_arrays(
+        [[alphabet.mask_idx, alphabet.unk_idx, alanine]], [[alanine]], None, alphabet
     )
-
-    assert rows == [[alanine]]
+    assert arrays["pred_nonempty"].tolist() == [1]
+    assert arrays["pep_match"].tolist() == [0]
 
 
 def test_cache_schema_change_invalidates_old_cache(tmp_path: Path):
@@ -900,60 +900,72 @@ def test_cache_schema_change_invalidates_old_cache(tmp_path: Path):
         bootstrap_metrics._load_cache(cache)
 
 
-def test_parser_change_invalidates_bootstrap_cache(tmp_path: Path, monkeypatch):
-    cache = _write_cache(tmp_path / "old.npz", "A")
-    monkeypatch.setattr(bootstrap_metrics, "scoring_implementation_identity", lambda: "changed-parser")
+@pytest.mark.parametrize("entrypoint", ["group", "pooled", "macro"])
+@pytest.mark.parametrize(
+    "alias", ["same-prefix", "directory", "archive", "metadata", "cross-extension", "hardlink", "raw-input"]
+)
+def test_bootstrap_rejects_source_output_overlap_without_writing(tmp_path: Path, entrypoint: str, alias: str):
+    source_dir = tmp_path / "sources"
+    source_dir.mkdir()
+    cache = _write_cache(source_dir / "cache.npz", "A")
+    other_cache = _write_cache(source_dir / "other.npz", "B")
+    caches = [other_cache, cache]
+    metadata = cache.with_suffix(".json")
+    output_prefix = tmp_path / "out"
+    if alias == "same-prefix":
+        output_prefix = cache.with_suffix("")
+    elif alias == "directory":
+        alias_dir = tmp_path / "alias"
+        alias_dir.symlink_to(source_dir, target_is_directory=True)
+        output_prefix = alias_dir / "cache"
+    elif alias == "archive":
+        output_prefix.with_suffix(".npz").symlink_to(cache)
+    elif alias == "metadata":
+        output_prefix.with_suffix(".json").symlink_to(metadata)
+    elif alias == "cross-extension":
+        output_prefix.with_suffix(".csv").symlink_to(metadata)
+    elif alias == "hardlink":
+        output_prefix.with_suffix(".json").hardlink_to(metadata)
+    else:
+        output_prefix = cache.with_suffix(".predictions.csv")
+    source_paths = [
+        path
+        for source in caches
+        for path in (source, source.with_suffix(".json"), source.with_suffix(".predictions.csv"))
+    ]
+    source_bytes = {path: path.read_bytes() for path in source_paths}
+    output_paths = [output_prefix.with_suffix(suffix) for suffix in (".csv", ".npz", ".json")]
+    output_bytes = {path: path.read_bytes() if path.exists() else None for path in output_paths}
 
-    with pytest.raises(ValueError, match="scoring implementation is stale"):
-        bootstrap_metrics._load_cache(cache)
+    runners = {
+        "group": lambda: bootstrap_metrics.bootstrap_group(caches, output_prefix, num_replicates=4, seed=1),
+        "pooled": lambda: bootstrap_metrics.bootstrap_pooled_group(
+            caches, output_prefix, regime="pooled", species_order=["species"], num_replicates=4, seed=1
+        ),
+        "macro": lambda: bootstrap_metrics.bootstrap_macro_group(caches, output_prefix, replicates=4, seed=1),
+    }
+    with pytest.raises(ValueError, match="overlaps source artifact"):
+        runners[entrypoint]()
+
+    assert {path: path.read_bytes() for path in source_bytes} == source_bytes
+    assert {path: path.read_bytes() if path.exists() else None for path in output_paths} == output_bytes
 
 
-@pytest.mark.parametrize("input_field", ["prediction_path", "target_mgf_path"])
-def test_load_cache_rejects_changed_raw_input(tmp_path: Path, input_field: str):
+@pytest.mark.parametrize("output_member", ["archive", "metadata"])
+def test_cache_writer_rejects_raw_input_overlap_without_writing(tmp_path: Path, output_member: str):
     cache = _write_cache(tmp_path / "cache.npz", "A")
-    metadata = json.loads(cache.with_suffix(".json").read_text())
-    Path(metadata[input_field]).write_text("changed after cache build\n")
+    arrays, metadata = bootstrap_metrics._load_cache(cache)
+    prediction = Path(metadata["prediction_path"])
+    output = prediction if output_member == "archive" else tmp_path / "out.npz"
+    if output_member == "metadata":
+        output.with_suffix(".json").symlink_to(prediction)
+    paths = [cache, cache.with_suffix(".json"), prediction, output, output.with_suffix(".json")]
+    original = {path: path.read_bytes() if path.exists() else None for path in paths}
 
-    with pytest.raises(ValueError, match="input changed after cache build"):
-        bootstrap_metrics._load_cache(cache)
+    with pytest.raises(ValueError, match="overlaps source artifact"):
+        bootstrap_metrics._write_cache(output, arrays, metadata)
 
-
-@pytest.mark.parametrize("input_field", ["target_hdf_path", "alphabet_contract_path"])
-def test_load_alphanovo_cache_rejects_changed_hdf_or_contract(tmp_path: Path, input_field: str):
-    alphabet = bootstrap_metrics.Alphabet()
-    tokens = alphabet.encode("A", "", "")
-    prediction_path = tmp_path / "predictions.csv"
-    pd.DataFrame(
-        {
-            "truth": [tokens],
-            "peptide_prediction": [tokens],
-            "score": [0.9],
-            "spec_idx": [0],
-            "beam_rank": [0],
-        }
-    ).to_csv(prediction_path, index=False)
-    target_mgf = tmp_path / "targets.mgf"
-    target_mgf.write_text("unused\n")
-    target_hdf = tmp_path / "targets.hdf"
-    _write_target_hdf(target_hdf, [("A", 100.0, 1)], [0])
-    contract = _write_default_alphabet_contract(tmp_path / "alphabet.json")
-    cache = tmp_path / "cache.npz"
-    bootstrap_metrics.build_cache(
-        prediction_path,
-        target_mgf,
-        cache,
-        model="AlphaNovo",
-        dataset="cell",
-        species="species",
-        model_kind="alphanovo",
-        alphabet_contract=contract,
-        target_hdf=target_hdf,
-    )
-    metadata = json.loads(cache.with_suffix(".json").read_text())
-    Path(metadata[input_field]).write_bytes(b"changed after cache build\n")
-
-    with pytest.raises(ValueError, match="input changed after cache build"):
-        bootstrap_metrics._load_cache(cache)
+    assert {path: path.read_bytes() if path.exists() else None for path in paths} == original
 
 
 def test_bootstrap_rejects_misaligned_caches(tmp_path: Path):
@@ -973,15 +985,6 @@ def test_bootstrap_outputs_round_trip_into_gallery_evidence(tmp_path: Path):
     pd.testing.assert_frame_equal(evidence.direct, summary, check_dtype=False)
 
 
-def test_bootstrap_outputs_reject_mixed_generation(tmp_path: Path):
-    cache = _write_cache(tmp_path / "a.npz", "A")
-    bootstrap_metrics.bootstrap_group([cache], tmp_path / "out", num_replicates=4, seed=7)
-    (tmp_path / "out.csv").write_text((tmp_path / "out.csv").read_text() + "\n")
-
-    with pytest.raises(ValueError, match="CSV digest"):
-        bootstrap_metrics.validate_outputs(tmp_path / "out")
-
-
 def _write_species_cache(path: Path, model: str, species: str, pep_match: list[int]) -> Path:
     """Write a cache whose every prediction is a one-residue peptide against a one-residue target."""
     matches = np.array(pep_match, dtype=np.int8)
@@ -992,6 +995,7 @@ def _write_species_cache(path: Path, model: str, species: str, pep_match: list[i
         aa_matches=matches.astype(np.int16),
         aa_predicted=np.ones(len(matches), dtype=np.int16),
         aa_target=np.ones(len(matches), dtype=np.int16),
+        backbone_id=np.array(["A" * (index + 1) for index in range(len(matches))]),
     )
     prediction_path = path.with_suffix(".predictions.csv")
     target_mgf = path.with_suffix(".targets.mgf")
@@ -1001,22 +1005,19 @@ def _write_species_cache(path: Path, model: str, species: str, pep_match: list[i
         json.dumps(
             {
                 "cache_schema_version": bootstrap_metrics.CACHE_SCHEMA_VERSION,
-                "scoring_implementation_sha256": bootstrap_metrics.scoring_implementation_identity(),
+                "backbone_identity": "aligned_reference_unmodified_I_to_L",
                 "model_kind": "competitor",
                 "model": model,
                 "dataset": "cell",
                 "species": species,
                 "n_spectra": len(matches),
                 "prediction_path": str(prediction_path.resolve()),
-                "prediction_sha256": bootstrap_metrics._sha256(prediction_path),
                 "target_mgf_path": str(target_mgf.resolve()),
-                "target_sha256": bootstrap_metrics._sha256(target_mgf),
                 "target_hdf_path": None,
-                "target_hdf_sha256": None,
+                "reference_repair_path": None,
+                "reference_repair_inputs": [],
                 "alphabet_contract_path": None,
-                "alphabet_contract_sha256": None,
                 "target_row_sha256": f"rows-{species}",
-                "cache_npz_sha256": bootstrap_metrics._sha256(path),
                 "confidence_available": False,
             }
         )
@@ -1069,3 +1070,118 @@ def test_pooled_bootstrap_rejects_non_rectangular_group(tmp_path: Path):
             num_replicates=4,
             seed=1,
         )
+
+
+def _replace_cache_arrays(path, **updates):
+    with np.load(path) as archive:
+        arrays = {name: archive[name] for name in archive.files}
+    metadata = json.loads(path.with_suffix(".json").read_text())
+    bootstrap_metrics._write_cache(path, {**arrays, **updates}, metadata)
+
+
+def test_cluster_draws_preserve_replicates_and_balanced_sensitivity(tmp_path):
+    paths = [_write_species_cache(tmp_path / f"{model}.npz", model, "s", [1] * 99 + [0]) for model in ("A", "B")]
+    for path in paths:
+        _replace_cache_arrays(path, backbone_id=np.array(["A"] * 99 + ["C"]))
+    summary = bootstrap_metrics.bootstrap_group(paths, tmp_path / "cluster", num_replicates=512, seed=5)
+    recall = summary.query("model == 'A' and metric == 'pep_recall'").iloc[0]
+    assert recall["point"] == pytest.approx(0.99)
+    assert recall["point_backbone_balanced"] == pytest.approx(0.5)
+    assert (recall["ci_low"], recall["ci_high"]) == (0, 1)
+    with np.load(tmp_path / "cluster.npz") as archive:
+        np.testing.assert_array_equal(archive["A__pep_recall"], archive["B__pep_recall"])
+        assert set(archive["A__pep_recall"]) <= {0, 0.99, 1}
+
+
+def test_macro_shared_backbones_preserve_cross_stratum_covariance(tmp_path):
+    paths = [
+        _write_species_cache(tmp_path / f"{model}_{stratum}.npz", model, stratum, [1, 0] if model == "A" else [0, 1])
+        for model in ("A", "B")
+        for stratum in ("x", "y")
+    ]
+    # Both strata have the same ordered reference backbones and outcomes.
+    macro = bootstrap_metrics.bootstrap_macro_group(paths, tmp_path / "macro", replicates=512, seed=9)
+    bootstrap_metrics.bootstrap_group(paths[:1], tmp_path / "single", num_replicates=512, seed=9)
+    with np.load(tmp_path / "macro.npz") as joint, np.load(tmp_path / "single.npz") as single:
+        np.testing.assert_array_equal(joint["A__pep_recall"], single["A__pep_recall"])
+        np.testing.assert_allclose(joint["A__pep_recall"] + joint["B__pep_recall"], 1)
+        # Independent stratum draws would yield 0.25 and 0.75 with nonzero probability.
+        assert set(joint["A__pep_recall"]) == {0, 0.5, 1}
+    assert macro["n_backbones"].eq(2).all()
+    assert macro["point"].eq(0.5).all()
+
+
+def test_macro_rejects_inconsistent_model_cohorts(tmp_path):
+    paths = [
+        _write_species_cache(tmp_path / f"{model}_{stratum}.npz", model, stratum, [1, 0])
+        for model, stratum in (("A", "x"), ("A", "y"), ("B", "x"))
+    ]
+    with pytest.raises(ValueError, match="model cohorts differ"):
+        bootstrap_metrics.bootstrap_macro_group(paths, tmp_path / "macro", replicates=16)
+
+
+def test_degenerate_boundary_cache_does_not_publish_certain_bounds(tmp_path):
+    path = _write_species_cache(tmp_path / "boundary.npz", "A", "s", [1] * 7)
+    summary = bootstrap_metrics.bootstrap_group([path], tmp_path / "out", num_replicates=64, seed=1)
+    assert summary["point"].eq(1).all()
+    assert summary["interval_status"].eq("degenerate").all()
+    assert summary[["ci_low", "ci_high"]].isna().all().all()
+    bootstrap_metrics.validate_outputs(tmp_path / "out")
+
+
+def test_publication_rejects_source_metrics_that_no_longer_reconcile(tmp_path):
+    path = _write_cache(tmp_path / "a.npz", "A")
+    bootstrap_metrics.bootstrap_group([path], tmp_path / "out", num_replicates=16, seed=1)
+    _replace_cache_arrays(path, pep_match=np.array([0, 0, 1], dtype=np.int8))
+    with pytest.raises(ValueError, match="does not reconcile"):
+        bootstrap_metrics.validate_outputs(tmp_path / "out")
+
+
+def test_bootstrap_rejects_summary_point_drift(tmp_path):
+    path = _write_cache(tmp_path / "a.npz", "A")
+    bootstrap_metrics.bootstrap_group([path], tmp_path / "out", num_replicates=16, seed=1)
+    frame = pd.read_csv(tmp_path / "out.csv")
+    frame.loc[frame["metric"].eq("pep_recall"), "point"] = 0.123
+    frame.to_csv(tmp_path / "out.csv", index=False)
+    with pytest.raises(ValueError, match="does not reconcile"):
+        bootstrap_metrics.validate_outputs(tmp_path / "out")
+
+
+def test_partial_macro_support_is_not_conditioned_on_observed_strata(tmp_path):
+    paths = [_write_species_cache(tmp_path / f"{stratum}.npz", "A", stratum, [1, 0]) for stratum in ("x", "y")]
+    _replace_cache_arrays(paths[1], backbone_id=np.array(["C", "D"]))
+    summary = bootstrap_metrics.bootstrap_macro_group(paths, tmp_path / "macro", replicates=256, seed=2)
+    assert summary["point"].eq(0.5).all()
+    assert summary["interval_status"].eq("incomplete_support").all()
+    assert summary[["ci_low", "ci_high"]].isna().all().all()
+    with np.load(tmp_path / "macro.npz") as archive:
+        assert np.isnan(archive["A__pep_recall"]).any()
+        assert np.isfinite(archive["A__pep_recall"]).any()
+
+
+def test_zero_width_percentiles_do_not_claim_certainty_from_rare_tail_draws():
+    low, high, status = bootstrap_metrics._interval(np.r_[np.zeros(99), 1.0], 0.001, 100)
+    assert status == "degenerate"
+    assert np.isnan(low)
+    assert np.isnan(high)
+
+
+def test_il_equivalent_reference_rows_are_one_independent_backbone():
+    alphabet = bootstrap_metrics.Alphabet()
+    isoleucine, leucine, alanine = (alphabet.tok_to_idx[letter] for letter in "ILA")
+    arrays = bootstrap_metrics._cache_arrays([[isoleucine], [alanine]], [[isoleucine], [leucine]], None, alphabet)
+    summary, _, _ = bootstrap_metrics._bootstrap_replicates(
+        {"A": (arrays, {})},
+        dataset="cell",
+        species="s",
+        n_spectra=2,
+        num_replicates=64,
+        seed=1,
+        chunk_size=32,
+    )
+    recall = summary.loc[summary["metric"].eq("pep_recall")].iloc[0]
+    assert recall["point"] == 0.5
+    assert recall["n_backbones"] == 1
+    assert recall["interval_status"] == "insufficient_units"
+    assert np.isnan(recall["ci_low"])
+    assert np.isnan(recall["ci_high"])

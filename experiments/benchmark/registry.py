@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
 
+CFG = Path(os.environ.get("BENCHMARK_CONFIG_ROOT", Path(__file__).resolve().parent / "config"))
 DEFAULT_RUNTAG = "20260628"
 DIRECT_EXECUTION = "direct"
 DERIVED_EXECUTION = "derived"
@@ -27,7 +29,7 @@ class DatasetCell:
     species_set : str
         Species collection represented by the cell.
     is_deleaked : bool
-        Whether training-overlapping spectra were removed, read from the key.
+        Whether declared reference-overlapping spectra were removed, read from the key.
     hdf_dir : Path | None
         AlphaNovo input directory, when available.
     mgf_dir : Path
@@ -44,6 +46,8 @@ class DatasetCell:
         uses a tolerance on the reported precursor m/z and works on any cell.
         It is a property of the cell because only the cell knows whether those
         columns exist.
+    reference_repair : Path | None, default=None
+        Explicit source-attested reference repair; never changes inference inputs.
     """
 
     key: str
@@ -53,6 +57,7 @@ class DatasetCell:
     execution: str = DIRECT_EXECUTION
     source_cell: str | None = None
     precursor_match_mode: str = "ppm"
+    reference_repair: Path | None = None
 
     @property
     def allows_direct_inference(self) -> bool:
@@ -61,7 +66,7 @@ class DatasetCell:
 
     @property
     def is_deleaked(self) -> bool:
-        """Return whether this cell had training-overlapping spectra removed."""
+        """Return whether the cell excludes declared reference-overlapping spectra."""
         return self.key.endswith("_deleaked")
 
 
@@ -85,6 +90,8 @@ class ModelSpec:
         Runtime environment name.
     checkpoint : str | None
         Tracked checkpoint path.
+    auxiliary_checkpoints : tuple[tuple[str, str], ...], optional
+        Additional required weights keyed by command-template placeholder.
     checkpoint_overrides : tuple[tuple[str, str], ...], optional
         Cell-specific checkpoint paths. The base checkpoint remains authoritative
         for every cell not listed here.
@@ -117,6 +124,9 @@ class ModelSpec:
         Number of AlphaNovo sequences retained per spectrum.
     batch_size : int | None, optional
         Accepted AlphaNovo validation batch size.
+    prediction_dirs : tuple[tuple[str, str], ...] | None, optional
+        Explicit per-cell native or derived prediction directories for an
+        authenticated product selection. Missing cells are not inferred.
     """
 
     name: str
@@ -140,8 +150,17 @@ class ModelSpec:
     source_revision_overrides: tuple[tuple[str, str], ...] = ()
     alphabet_contract_overrides: tuple[tuple[str, str], ...] = ()
     multi_objective_cells: tuple[str, ...] = ()
+    auxiliary_checkpoints: tuple[tuple[str, str], ...] = ()
+    prediction_dirs: tuple[tuple[str, str], ...] | None = None
 
     def __post_init__(self) -> None:
+        names = [name for name, _ in self.auxiliary_checkpoints]
+        if len(set(names)) != len(names) or any(
+            not name.isidentifier() or name in {"mgf", "out", "ckpt"} for name in names
+        ):
+            raise ValueError(f"model {self.name!r} has duplicate or reserved auxiliary checkpoint names")
+        if any(not isinstance(path, str) or not path for _, path in self.auxiliary_checkpoints):
+            raise ValueError(f"model {self.name!r} auxiliary checkpoints require nonempty paths")
         source_cells = {cell for cell, _ in self.source_root_overrides}
         revision_cells = {cell for cell, _ in self.source_revision_overrides}
         if source_cells != revision_cells:
@@ -250,6 +269,7 @@ def load_datasets(path: Path) -> dict[str, DatasetCell]:
             execution=c.get("execution", DIRECT_EXECUTION),
             source_cell=c.get("source_cell"),
             precursor_match_mode=c.get("precursor_match_mode", "ppm"),
+            reference_repair=(root / c["reference_repair"]) if c.get("reference_repair") else None,
         )
 
     for cell in cells.values():
@@ -336,6 +356,15 @@ def load_models(path: Path) -> dict[str, ModelSpec]:
     doc = yaml.safe_load(Path(path).read_text())
     out: dict[str, ModelSpec] = {}
     for name, m in doc["models"].items():
+        prediction_dirs = m.get("prediction_dirs")
+        if prediction_dirs is not None and (
+            not isinstance(prediction_dirs, dict)
+            or any(
+                not isinstance(cell, str) or not isinstance(directory, str) or not Path(directory).is_absolute()
+                for cell, directory in prediction_dirs.items()
+            )
+        ):
+            raise TypeError(f"model {name!r} prediction_dirs must map cells to absolute directories")
         out[name] = ModelSpec(
             name=name,
             kind=m["kind"],
@@ -344,6 +373,7 @@ def load_models(path: Path) -> dict[str, ModelSpec]:
             score_sub=m.get("score_sub"),
             env=m.get("env"),
             checkpoint=m.get("checkpoint"),
+            auxiliary_checkpoints=tuple(sorted(m.get("auxiliary_checkpoints", {}).items())),
             checkpoint_overrides=_load_alphanovo_path_overrides(name, m, "checkpoint_overrides"),
             source_root_overrides=_load_alphanovo_path_overrides(name, m, "source_root_overrides"),
             source_revision_overrides=_load_alphanovo_path_overrides(name, m, "source_revision_overrides"),
@@ -358,5 +388,6 @@ def load_models(path: Path) -> dict[str, ModelSpec]:
             pixi_as_is=m.get("pixi_as_is", False),
             applicable_cells=tuple(m["applicable_cells"]) if "applicable_cells" in m else None,
             min_spectra=_load_min_spectra(name, m),
+            prediction_dirs=tuple(sorted(prediction_dirs.items())) if prediction_dirs is not None else None,
         )
     return out

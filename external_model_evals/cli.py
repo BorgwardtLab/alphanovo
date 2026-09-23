@@ -44,6 +44,9 @@ def casanovo(  # noqa: PLR0913
     pred_dir: Path = typer.Argument(..., help="Directory with Casanovo .mztab predictions"),
     mgf_dir: Path = typer.Option(Path(CASANOVO_MGF_DIR), "--mgf-dir", help="Directory with ground-truth MGF files"),
     hdf_dir: Path | None = typer.Option(None, "--hdf-dir", help="Directory with HDF rows defining the denominator"),
+    reference_repair: Path | None = typer.Option(
+        None, "--reference-repair", help="Explicit reference repair attestation"
+    ),
     output: Path = typer.Option(..., "--output", help="Destination CSV for the computed metrics"),
     *,
     export_tokenized_only: bool = typer.Option(
@@ -82,6 +85,7 @@ def casanovo(  # noqa: PLR0913
         mgf_dir=str(mgf_dir),
         output=str(output),
         hdf_dir=str(hdf_dir) if hdf_dir is not None else None,
+        reference_repair=reference_repair,
         export_tokenized_only=export_tokenized_only,
         export_tokenized_with_metrics=export_tokenized_with_metrics,
         output_tokenized=tokenized_path,
@@ -96,6 +100,9 @@ def instanovo(  # noqa: PLR0913
     pred_dir: Path = typer.Argument(..., help="Directory with InstaNovo CSV predictions"),
     mgf_dir: Path = typer.Option(Path(INSTANOVO_MGF_DIR), "--mgf-dir", help="Directory with ground-truth MGF files"),
     hdf_dir: Path | None = typer.Option(None, "--hdf-dir", help="Directory with HDF rows defining the denominator"),
+    reference_repair: Path | None = typer.Option(
+        None, "--reference-repair", help="Explicit reference repair attestation"
+    ),
     output: Path = typer.Option(..., "--output", help="Destination CSV for the computed metrics"),
     instanovo_column: str = typer.Option(
         DEFAULT_INSTANOVO_COLUMN,
@@ -139,6 +146,7 @@ def instanovo(  # noqa: PLR0913
         mgf_dir=str(mgf_dir),
         output=str(output),
         hdf_dir=str(hdf_dir) if hdf_dir is not None else None,
+        reference_repair=reference_repair,
         export_tokenized_only=export_tokenized_only,
         export_tokenized_with_metrics=export_tokenized_with_metrics,
         output_tokenized=tokenized_path,
@@ -153,6 +161,9 @@ def piprimenovo(  # noqa: PLR0913
     pred_dir: Path = typer.Argument(..., help="Directory with PiPrimeNovo TSV predictions"),
     mgf_dir: Path = typer.Option(Path(PIPRIMENOVO_MGF_DIR), "--mgf-dir", help="Directory with ground-truth MGF files"),
     hdf_dir: Path | None = typer.Option(None, "--hdf-dir", help="Directory with HDF rows defining the denominator"),
+    reference_repair: Path | None = typer.Option(
+        None, "--reference-repair", help="Explicit reference repair attestation"
+    ),
     output: Path = typer.Option(..., "--output", help="Destination CSV for the computed metrics"),
     *,
     export_tokenized_only: bool = typer.Option(
@@ -191,6 +202,7 @@ def piprimenovo(  # noqa: PLR0913
         mgf_dir=str(mgf_dir),
         output=str(output),
         hdf_dir=str(hdf_dir) if hdf_dir is not None else None,
+        reference_repair=reference_repair,
         export_tokenized_only=export_tokenized_only,
         export_tokenized_with_metrics=export_tokenized_with_metrics,
         output_tokenized=tokenized_path,
@@ -205,6 +217,9 @@ def rnova(  # noqa: PLR0913
     pred_dir: Path = typer.Argument(..., help="Directory with native RNoVA CSV predictions"),
     mgf_dir: Path = typer.Option(..., "--mgf-dir", help="Directory with ground-truth MGF files"),
     hdf_dir: Path | None = typer.Option(None, "--hdf-dir", help="Directory with HDF rows defining the denominator"),
+    reference_repair: Path | None = typer.Option(
+        None, "--reference-repair", help="Explicit reference repair attestation"
+    ),
     output: Path = typer.Option(..., "--output", help="Destination CSV for the computed metrics"),
     *,
     export_tokenized_only: bool = typer.Option(default=False, help="Only export tokenized predictions"),
@@ -228,6 +243,8 @@ def rnova(  # noqa: PLR0913
         Directory containing ground-truth MGF files.
     hdf_dir : Path | None
         Optional directory with HDF rows defining the evaluation denominator.
+    reference_repair : Path | None
+        Explicit attestation for previously approved reference annotations.
     output : Path
         Destination CSV for metrics, unused when exporting tokenized data only.
     export_tokenized_only : bool
@@ -257,6 +274,7 @@ def rnova(  # noqa: PLR0913
             mgf_dir=str(mgf_dir),
             output=str(output),
             hdf_dir=str(hdf_dir) if hdf_dir is not None else None,
+            reference_repair=reference_repair,
             export_tokenized_only=export_tokenized_only,
             export_tokenized_with_metrics=export_tokenized_with_metrics,
             output_tokenized=tokenized_path,

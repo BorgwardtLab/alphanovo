@@ -53,8 +53,8 @@ def build_run_command(model: ModelSpec, mgf: Path, out: Path) -> list[str]:
     Returns
     -------
     list[str]
-        Argument vector for one ``pixi run`` invocation, always scoping the
-        shared manifest with ``--environment``.
+        One ``pixi run`` invocation, scoping the native runtime with
+        ``--environment``.
 
     Raises
     ------
@@ -70,6 +70,7 @@ def build_run_command(model: ModelSpec, mgf: Path, out: Path) -> list[str]:
         mgf=shlex.quote(str(mgf)),
         out=shlex.quote(str(out)),
         ckpt=shlex.quote(model.checkpoint) if model.checkpoint is not None else "",
+        **{name: shlex.quote(path) for name, path in model.auxiliary_checkpoints},
     )
     # --frozen --no-install: never let `pixi run` mutate a benchmark environment. Several envs are
     # only partly pixi-managed -- ctc, adanovo and helixnovo have their upstream stack pip-installed
@@ -82,12 +83,14 @@ def build_run_command(model: ModelSpec, mgf: Path, out: Path) -> list[str]:
     pixi_args = ["pixi", "run", "--frozen", "--no-install"]
     if model.pixi_as_is:
         pixi_args.append("--as-is")
-    pixi_args.extend(["--manifest-path", str(MANIFEST), "--environment", model.env, "bash", "-lc", inner])
+    # Login profiles can prepend host pyenv shims after pixi activates the author
+    # environment. Preserve the activated PATH instead of reloading user profiles.
+    pixi_args.extend(["--manifest-path", str(MANIFEST), "--environment", model.env, "bash", "-c", inner])
     return pixi_args
 
 
 def build_run_commands(model: ModelSpec, cell: DatasetCell, pred_dir: Path) -> list[list[str]]:
-    """One ``pixi run`` command per species MGF in the cell.
+    """One native ``pixi run`` command per species MGF in the cell.
 
     Output file is ``<pred_dir>/<species>.<ext>`` so scoring pairs it with
     ``<species>.mgf`` by name.
@@ -104,7 +107,7 @@ def build_run_commands(model: ModelSpec, cell: DatasetCell, pred_dir: Path) -> l
     Returns
     -------
     list[list[str]]
-        One ``["pixi", "run", ...]`` argv list per species MGF, sorted by stem.
+        One native command per species MGF, sorted by stem.
 
     Raises
     ------

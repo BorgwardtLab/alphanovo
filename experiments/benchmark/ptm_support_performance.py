@@ -19,7 +19,6 @@ from loguru import logger
 from matplotlib.lines import Line2D
 from matplotlib.text import Text
 from matplotlib.ticker import LogFormatter
-from scipy.stats import spearmanr
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
 from alphanovo.utils.figures.defaults import plot_settings
@@ -69,8 +68,21 @@ def _relationship_frame(  # noqa: PLR0913 - metrics source, support census and s
     if metric not in METRICS:
         raise ValueError(f"unknown metric {metric!r}; expected one of {', '.join(METRICS)}")
 
-    performance = frame[(frame.panel_key == model) & (frame.short_metric == metric)][
-        ["stratum", "modification", "value", "psms_emitted"]
+    columns = [
+        "stratum",
+        "modification",
+        "value",
+        "psms_emitted",
+        "n_backbones",
+        "resampling_unit",
+        "interval_status",
+        "estimand",
+        "pep_recall_backbone_balanced",
+        "pep_precision_backbone_balanced",
+    ]
+    performance = frame.loc[
+        (frame.panel_key == model) & (frame.short_metric == metric),
+        [column for column in columns if column in frame],
     ].copy()
     if performance.empty:
         available = ", ".join(sorted(frame.panel_key.unique()))
@@ -112,38 +124,22 @@ def _decade_ticks(values: pd.Series) -> tuple[np.ndarray, list[str]]:
     return np.log10(raw), [compact_count(value) for value in raw]
 
 
-def _holm_adjust(p_values: np.ndarray) -> np.ndarray:
-    """Control family-wise error across the support correlations with Holm's method."""
-    order = np.argsort(p_values)
-    adjusted = np.empty_like(p_values, dtype=float)
-    running_max = 0.0
-    for rank, index in enumerate(order):
-        running_max = max(running_max, (len(p_values) - rank) * float(p_values[index]))
-        adjusted[index] = min(running_max, 1.0)
-    return adjusted
-
-
 def _correlation_tests(data: pd.DataFrame) -> pd.DataFrame:
-    """Run two-sided Spearman tests and Holm-correct the support predictors."""
-    rows: list[dict[str, int | float | str]] = []
+    """Describe rank association; overlapping modification strata are not independent units."""
+    rows = []
     for predictor, _ in SUPPORT_DIMENSIONS:
-        result = spearmanr(data[predictor], data.value, alternative="two-sided")
-        if not np.isfinite(result.statistic) or not np.isfinite(result.pvalue):
-            raise ValueError(f"Spearman test for {predictor} is undefined")
+        observed = data[[predictor, "value"]].dropna()
+        rho = observed[predictor].rank().corr(observed.value.rank())
         rows.append(
             {
                 "predictor": predictor,
-                "n_modifications": len(data),
-                "spearman_rho": float(result.statistic),
-                "p_value_two_sided": float(result.pvalue),
-                "test": "Spearman rank correlation",
-                "alternative": "two-sided",
+                "n_modifications": len(observed),
+                "spearman_rho": float(rho),
+                "inference_status": "descriptive_only_overlapping_strata",
+                "estimand": "spectrum_weighted_per_stratum_performance",
             }
         )
-    tests = pd.DataFrame(rows)
-    tests["p_value_holm"] = _holm_adjust(tests.p_value_two_sided.to_numpy())
-    tests["multiple_testing_correction"] = "Holm"
-    return tests
+    return pd.DataFrame(rows)
 
 
 def _model_handle(model: str) -> Line2D:
@@ -181,7 +177,7 @@ def _draw_relationships(
             zorder=2,
         )
         test = indexed_statistics.loc[column]
-        ax.set_title(f"Spearman $\\rho$ = {test.spearman_rho:.2f}; Holm $P$ = {test.p_value_holm:.1e}")
+        ax.set_title(f"Descriptive Spearman $\\rho$ = {test.spearman_rho:.2f}")
         ax.set_xscale("log")
         ax.xaxis.set_major_formatter(LogFormatter(base=10, labelOnlyBase=True))
         ax.set_xlabel(xlabel)
@@ -199,7 +195,7 @@ def _draw_relationships(
     fig.text(
         0.5,
         0.09,
-        "two-sided Spearman tests; Holm correction over two predictors; modification strata overlap",
+        "descriptive association only; overlapping strata are not independent observations",
         ha="center",
         fontsize=plot_settings.font_sizes["small"],
     )

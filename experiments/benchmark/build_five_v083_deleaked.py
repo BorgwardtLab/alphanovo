@@ -100,14 +100,6 @@ class _SpeciesScanResult:
     source_matched_rows: int
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(8 * 1024 * 1024):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _read_arrow_table(path: Path) -> pa.Table:
     if not path.is_file():
         raise FileNotFoundError(f"Arrow shard does not exist: {path}")
@@ -478,16 +470,10 @@ def _write_cell_metadata(
         record = asdict(result)
         record["matched_rows"] = result.source_matched_rows
         record["missing_rows"] = result.arrow_only_rows
-        record["source_mgf_sha256"] = _sha256(source_mgf_dir / f"{result.species}.mgf")
-        record["source_arrow_sha256"] = _sha256(_single_arrow_shard(source_arrow_root / result.species))
-        record["output_mgf_sha256"] = _sha256(Path(result.output_mgf))
-        record["output_arrow_sha256"] = _sha256(Path(result.output_arrow))
+        record["source_mgf"] = str(source_mgf_dir / f"{result.species}.mgf")
+        record["source_arrow"] = str(_single_arrow_shard(source_arrow_root / result.species))
         output_hdf = output_root / "hdf" / f"{result.species}.hdf"
         record["output_hdf"] = str(output_hdf)
-        record["output_hdf_sha256"] = _sha256(output_hdf)
-        record["manifest_sha256"] = _sha256(Path(result.manifest_path))
-        record["missing_mgf_sha256"] = _sha256(Path(result.missing_mgf))
-        record["missing_manifest_sha256"] = _sha256(Path(result.missing_manifest_path))
         records.append(record)
     total_retained = sum(row.retained_rows for row in results)
     total_matched = sum(row.source_matched_rows for row in results)

@@ -5,8 +5,8 @@
 #SBATCH --mem=48G
 #SBATCH -t 06:00:00
 #SBATCH -o /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench/pxd6939/logs/rnovafin_%A.log
-# Finalize RNovA for the class-II PXD006939 cross-dataset panel. SeqFiller + FDR are already done
-# (39 *_seq001fdr.csv on disk); this is the CPU tail of rnova.sbatch: adapt -> eval -> class-II binder.
+# Adapt raw stage-five predictions, then evaluate and compute class-II binder diagnostics.
+# Native discovery filtering stays upstream; final peptide FDR is not applied.
 set -euo pipefail
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/logo-plot-pipeline
 cd "$REPO"
@@ -18,16 +18,13 @@ IN=$WORK/mgf_rnova
 GT=$B/pxd6939_bench/pxd6939_gt.parquet
 mkdir -p "$WORK/predictions/rnova" "$WORK/logs"
 
-echo "=== adapt RNovA seq001fdr -> predictions/rnova $(date) ==="
+echo "=== adapt raw RNovA stage five -> predictions/rnova $(date) ==="
 shopt -s nullglob
-for f in "$IN"/*_rnova_denovo_seq001fdr.csv; do
+for f in "$IN"/*_rnova_denovo_seq.csv; do
   uv run python "$SHARED/external_to_predictions.py" rnova "$f" "$WORK/predictions/rnova"
 done
 
 echo "=== recall eval $(date) ==="
-export NETMHCIIPAN_HOME=$B/netMHCIIpan-4.3
-uv run python "$SHARED/eval_model.py" "$WORK/predictions/rnova" "$GT" "$WORK/eval_rnova"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$WORK/predictions/rnova" "$GT" "$WORK/eval_rnova" --cohort-path "${COHORT_PATH:-$WORK/input_cohort.json}"
 
-echo "=== class-II binder validation $(date) ==="
-uv run python "$D/pxd6939_binder.py" "$GT" "$WORK/predictions/rnova" "$WORK/binder_rnova.csv" || echo "binder rnova FAILED"
 echo "PXD6939 RNOVA FINALIZE DONE $(date)"

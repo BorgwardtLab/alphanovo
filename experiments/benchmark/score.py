@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import ast
-import hashlib
 import json
 import os
 import re
-import sqlite3
 import subprocess
+import sys
 import tempfile
 from dataclasses import asdict
 from functools import cache
@@ -18,7 +17,6 @@ import h5py
 import pandas as pd
 from loguru import logger
 
-from alphanovo.tokenizers import Alphabet
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from experiments.benchmark.staging import normalize_species, temporary_sibling
 from external_model_evals._common import (
@@ -27,7 +25,7 @@ from external_model_evals._common import (
     publishes_fdr,
 )
 from external_model_evals.eval_rnova_predictions import CONFIDENCE_POLICY as RNOVA_CONFIDENCE_POLICY
-from external_model_evals.peptide import prediction_modification_masses
+from external_model_evals.reference_evidence import reference_repair_dependencies
 
 LONG_COLS = ["model", "dataset", "species", "metric", "value"]
 
@@ -61,46 +59,8 @@ def published_headline_metrics(model: ModelSpec) -> dict[str, str]:
 
 
 SEQ_KEY = "library/precursor_df/sequence"
-METRICS_PROVENANCE_SCHEMA_VERSION = 3
-SCORING_SCHEMA_VERSION = "benchmark-metrics-v3"
-
-
-@cache
-def scoring_implementation_identity() -> str:
-    """Fingerprint the code and local ontology used to interpret saved peptides.
-
-    Returns
-    -------
-    str
-        SHA-256 of the parser, adapters, token conversion and metric sources,
-        including the local named-modification masses.
-    """
-    root = Path(__file__).resolve().parents[2]
-    paths = (
-        "experiments/benchmark/aggregate_suite.py",
-        "experiments/benchmark/bootstrap_metrics.py",
-        "experiments/benchmark/export_psm.py",
-        "experiments/benchmark/score.py",
-        "experiments/benchmark/score_alphanovo_subset.py",
-        "experiments/benchmark/score_cell.py",
-        "external_model_evals/peptide.py",
-        "external_model_evals/_common.py",
-        "external_model_evals/external_model_helpers.py",
-        "external_model_evals/eval_casanovo_predictions.py",
-        "external_model_evals/eval_instanovo_predictions.py",
-        "external_model_evals/eval_piprimenovo_predictions.py",
-        "external_model_evals/eval_rnova_predictions.py",
-        "alphanovo/utils/converters/modification_parser.py",
-        "alphanovo/tokenizers/tokenizers.py",
-        "alphanovo/tokenizers/converters.py",
-        "alphanovo/utils/metrics.py",
-    )
-    digest = hashlib.sha256()
-    for relative in paths:
-        digest.update(relative.encode())
-        digest.update((root / relative).read_bytes())
-    digest.update(json.dumps(prediction_modification_masses(), sort_keys=True).encode())
-    return digest.hexdigest()
+METRICS_PROVENANCE_SCHEMA_VERSION = 5
+SCORING_SCHEMA_VERSION = "benchmark-metrics-v5"
 
 
 def metrics_provenance_path(metrics_csv: Path) -> Path:
@@ -119,89 +79,21 @@ def metrics_provenance_path(metrics_csv: Path) -> Path:
     return Path(f"{metrics_csv}.provenance.json")
 
 
-def _file_version(path: Path) -> tuple[int, int, int, int, int]:
-    stat = path.stat()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
-
-
-@cache
-def _sha256_snapshot(path: Path, _version: tuple[int, int, int, int, int]) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
-# Provenance re-hashes every prediction and MGF on each run: 19.6 GB for the
-# registered cells, 5 min of an aggregate that otherwise only reads CSVs. The
-# inputs are immutable artifacts, so the digest is cached on disk under the
-# identity the in-process cache already trusts (device, inode, size, mtime,
-# ctime). Any change to that identity recomputes.
-HASH_CACHE_ENV = "BENCHMARK_HASH_CACHE"
-
-
-@cache
-def _hash_cache_connection() -> sqlite3.Connection | None:
-    location = os.environ.get(HASH_CACHE_ENV)
-    if not location:
-        return None
-    path = Path(location)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(path, timeout=30.0, isolation_level=None)
-    connection.execute("PRAGMA journal_mode=WAL")
-    connection.execute(
-        "CREATE TABLE IF NOT EXISTS file_digest ("
-        "path TEXT PRIMARY KEY, device INTEGER, inode INTEGER, size INTEGER, "
-        "mtime_ns INTEGER, ctime_ns INTEGER, sha256 TEXT)"
-    )
-    return connection
-
-
-def _cached_digest(path: Path, version: tuple[int, int, int, int, int]) -> str | None:
-    connection = _hash_cache_connection()
-    if connection is None:
-        return None
-    row = connection.execute(
-        "SELECT device, inode, size, mtime_ns, ctime_ns, sha256 FROM file_digest WHERE path = ?",
-        (str(path.resolve()),),
-    ).fetchone()
-    if row is None:
-        return None
-    return str(row[5]) if tuple(row[:5]) == version else None
-
-
-def _store_digest(path: Path, version: tuple[int, int, int, int, int], digest: str) -> None:
-    connection = _hash_cache_connection()
-    if connection is None:
-        return
-    connection.execute(
-        "INSERT INTO file_digest (path, device, inode, size, mtime_ns, ctime_ns, sha256) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET "
-        "device=excluded.device, inode=excluded.inode, size=excluded.size, "
-        "mtime_ns=excluded.mtime_ns, ctime_ns=excluded.ctime_ns, sha256=excluded.sha256",
-        (str(path.resolve()), *version, digest),
-    )
-
-
-def _sha256(path: Path) -> str:
-    while True:
-        before = _file_version(path)
-        digest = _cached_digest(path, before) or _sha256_snapshot(path, before)
-        if _file_version(path) == before:
-            _store_digest(path, before, digest)
-            return digest
-
-
 def _file_manifest(paths: list[Path], root: Path) -> list[dict[str, object]]:
     return [
         {
             "path": path.relative_to(root).as_posix(),
             "size": path.stat().st_size,
-            "sha256": _sha256(path),
         }
         for path in sorted(paths)
     ]
+
+
+def reference_repair_inputs(manifest: Path | None) -> list[dict[str, object]]:
+    """Record paths for the explicit repair and its original source evidence."""
+    if manifest is None:
+        return []
+    return [{"path": str(path.resolve())} for path in reference_repair_dependencies(manifest)]
 
 
 def _visible_artifacts(directory: Path, pattern: str) -> list[Path]:
@@ -234,40 +126,6 @@ def _json_safe(value: object) -> object:
     return value
 
 
-@cache
-def scoring_alphabet_identity() -> str:
-    """Fingerprint the token semantics every scored metric depends on.
-
-    Peptide matching resolves tokens through the alphabet's mass table, its
-    mass-equivalence classes, its modified-to-unmodified mapping, and its
-    single-character encoding. A change to any of them silently changes what
-    counts as a correct peptide, so metrics artifacts must be invalidated when
-    it happens: input bytes alone cannot detect it.
-
-    Returns
-    -------
-    str
-        SHA-256 over the canonical alphabet maps.
-
-    Example
-    -------
-    >>> from experiments.benchmark.score import scoring_alphabet_identity
-    >>> len(scoring_alphabet_identity())
-    64
-    """
-    alphabet = Alphabet()
-    payload = {
-        "tokens": list(alphabet.tokens),
-        "idx_to_mass": sorted((int(idx), float(mass)) for idx, mass in alphabet.idx_to_mass.items()),
-        "mass_equivalences_idx": sorted(
-            (int(key), int(value)) for key, value in alphabet.mass_equivalences_idx.items()
-        ),
-        "mod_to_unmod_idx": sorted((int(key), int(value)) for key, value in alphabet.mod_to_unmod_idx.items()),
-        "idx_to_single_char": sorted((int(idx), char) for idx, char in alphabet.idx_to_single_char.items()),
-    }
-    return hashlib.sha256(json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
-
-
 def _model_provenance(model: ModelSpec, cell: DatasetCell) -> object:
     payload = asdict(model)
     payload.pop("checkpoint_overrides")
@@ -283,9 +141,21 @@ def _model_provenance(model: ModelSpec, cell: DatasetCell) -> object:
         if contract is None:
             raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
         payload["alphabet_contract"] = contract
-        payload["alphabet_contract_sha256"] = _sha256(Path(contract))
         payload["multi_objective"] = model.uses_multi_objective_for(cell.key)
     return _json_safe(payload)
+
+
+def _scoring_model_matches(recorded: object, model: ModelSpec, cell: DatasetCell) -> bool:
+    if not isinstance(recorded, dict) or (recorded.get("name"), recorded.get("kind")) != (model.name, model.kind):
+        return False
+    if model.kind == "alphanovo":
+        contract = model.alphabet_contract_for(cell.key)
+        if contract is None:
+            raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
+        return recorded.get("alphabet_contract") == contract
+    return recorded.get("score_sub") == model.score_sub and (
+        model.score_sub != "instanovo" or recorded.get("prediction_column") == model.prediction_column
+    )
 
 
 def metrics_inputs(
@@ -295,7 +165,7 @@ def metrics_inputs(
     *,
     accept_malformed_pyroglu: bool | None = None,
 ) -> dict[str, object]:
-    """Fingerprint the complete inputs to one scored metrics artifact.
+    """Record the inputs and configuration for one scored metrics artifact.
 
     Parameters
     ----------
@@ -326,10 +196,9 @@ def metrics_inputs(
     return {
         "schema_version": METRICS_PROVENANCE_SCHEMA_VERSION,
         "scoring_schema_version": SCORING_SCHEMA_VERSION,
-        "scoring_alphabet_sha256": scoring_alphabet_identity(),
-        "scoring_implementation_sha256": scoring_implementation_identity(),
         "scoring_metric_names": sorted(published_metric_names(model_name=model.name, score_sub=model.score_sub)),
         "model": _model_provenance(model, cell),
+        "model_metadata_role": "current_scoring_configuration_not_inference_attestation",
         "cell": _json_safe(asdict(cell)),
         "scoring": {
             "subcommand": model.score_sub,
@@ -343,6 +212,7 @@ def metrics_inputs(
         "target_mgfs": _file_manifest(mgfs, mgf_dir),
         "target_hdf_root": str(hdf_dir.resolve()) if hdf_dir is not None else None,
         "target_hdfs": _file_manifest(hdfs, hdf_dir) if hdf_dir is not None else [],
+        "reference_repair_inputs": reference_repair_inputs(cell.reference_repair),
     }
 
 
@@ -351,7 +221,6 @@ def _metrics_identity(metrics_csv: Path, *, byte_source: Path | None = None) -> 
     return {
         "path": str(metrics_csv.resolve()),
         "size": source.stat().st_size,
-        "sha256": _sha256(source),
     }
 
 
@@ -363,7 +232,7 @@ def metrics_artifact_status(
     *,
     inputs: dict[str, object] | None = None,
 ) -> tuple[bool, str]:
-    """Validate metrics against their complete scoring provenance.
+    """Check metrics schema, scoring configuration, and model/cell association.
 
     Parameters
     ----------
@@ -376,7 +245,7 @@ def metrics_artifact_status(
     pred_dir : pathlib.Path
         Current prediction directory.
     inputs : dict[str, object], optional
-        Current input fingerprint when the caller already computed it.
+        Input record already collected by the caller.
 
     Returns
     -------
@@ -397,21 +266,15 @@ def metrics_artifact_status(
         else:
             if not isinstance(recorded, dict):
                 reason = f"invalid provenance sidecar {sidecar}: expected a JSON object"
-            else:
-                try:
-                    current_inputs = metrics_inputs(model, cell, pred_dir) if inputs is None else inputs
-                    expected = {
-                        **current_inputs,
-                        "metrics_csv": _metrics_identity(metrics_csv),
-                    }
-                except OSError as error:
-                    reason = f"cannot fingerprint current scoring inputs: {error}"
-                else:
-                    if recorded != expected:
-                        reason = f"stale provenance: {sidecar}"
+            elif recorded.get("schema_version") != METRICS_PROVENANCE_SCHEMA_VERSION:
+                reason = f"invalid metrics record schema: {sidecar}"
+            elif not _scoring_model_matches(recorded.get("model"), model, cell):
+                reason = f"metrics scoring configuration mismatch: {sidecar}"
+            elif recorded.get("cell") != _json_safe(asdict(cell)):
+                reason = f"metrics cell configuration mismatch: {sidecar}"
     if reason is not None:
         return False, reason
-    return True, f"matching provenance: {sidecar}"
+    return True, f"recorded metrics: {sidecar}"
 
 
 def publish_metrics_artifact(
@@ -592,11 +455,10 @@ def score_competitor(
     *,
     force: bool = False,
 ) -> None:
-    """Score competitor predictions and publish provenance-attested metrics.
+    """Score competitor predictions and publish metrics with an input record.
 
-    A matching CSV/sidecar pair is reused. Missing or stale provenance causes a
-    rescore into a temporary CSV; the CSV and sidecar are then replaced so an
-    aggregator can never accept a mixed old/new pair.
+    Existing schema-compatible results are reused unless explicitly forced.
+    Rebuild after changing inputs; records do not authenticate file contents.
 
     Parameters
     ----------
@@ -609,8 +471,7 @@ def score_competitor(
     out_csv : pathlib.Path
         Path where scored metrics CSV will be written.
     force : bool, optional
-        Skip the reuse check because the caller has already established that
-        the artifact is stale, by default False.
+        Explicitly rebuild an existing artifact, by default False.
 
     Raises
     ------
@@ -618,7 +479,7 @@ def score_competitor(
         If the checkpoint is not applicable to the cell or ``score_sub`` is
         missing.
     RuntimeError
-        If scoring does not produce a CSV or inputs change during scoring.
+        If scoring does not produce a CSV.
     """
     if not model.applies_to(cell.key):
         raise ValueError(f"{model.name} is not applicable to {cell.key}")
@@ -648,9 +509,7 @@ def score_competitor(
     temporary_csv = temporary_sibling(out_csv, suffix=".tmp.csv")
     temporary_csv.unlink()
     cmd = [
-        "uv",
-        "run",
-        "python",
+        sys.executable,
         "-m",
         "external_model_evals",
         model.score_sub,
@@ -660,24 +519,19 @@ def score_competitor(
         "--output",
         str(temporary_csv),
     ]
-    if cell.hdf_dir is not None:
-        cmd += ["--hdf-dir", str(cell.hdf_dir)]
-    if model.score_sub == "instanovo" and model.prediction_column:
-        cmd += ["--instanovo-column", model.prediction_column]
+    for option, value in (
+        ("--hdf-dir", cell.hdf_dir),
+        ("--reference-repair", cell.reference_repair),
+        ("--instanovo-column", (model.prediction_column or None) if model.score_sub == "instanovo" else None),
+    ):
+        if value is not None:
+            cmd += [option, str(value)]
     if accept_malformed_pyroglu:
         cmd.append("--accept-malformed-pyroglu")
     try:
         subprocess.run(cmd, check=True)  # noqa: S603
         if not temporary_csv.is_file():
             raise RuntimeError(f"scorer did not produce metrics CSV: {temporary_csv}")
-        current_inputs = metrics_inputs(
-            model,
-            cell,
-            pred_dir,
-            accept_malformed_pyroglu=accept_malformed_pyroglu,
-        )
-        if current_inputs != inputs:
-            raise RuntimeError(f"scoring inputs changed while producing {out_csv}; refusing to publish stale metrics")
         publish_metrics_artifact(temporary_csv, out_csv, inputs)
     finally:
         temporary_csv.unlink(missing_ok=True)

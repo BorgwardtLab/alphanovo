@@ -105,6 +105,7 @@ def run(config: EvalRunConfig) -> None:
             load_rnova_predictions,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
             metric_names=published_metric_names(score_sub="rnova"),
         )
     if config.export_tokenized_only or config.export_tokenized_with_metrics:
@@ -116,4 +117,5 @@ def run(config: EvalRunConfig) -> None:
             load_rnova_predictions,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
         )

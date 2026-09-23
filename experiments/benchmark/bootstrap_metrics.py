@@ -1,4 +1,9 @@
-"""Vanilla spectrum bootstrap for saved benchmark predictions."""
+"""Paired backbone-cluster bootstrap for saved benchmark predictions.
+
+Spectrum resampling is available only as a conditional diagnostic. The primary
+points remain spectrum-weighted; backbone-balanced sensitivity points weight
+each reference backbone equally before reducing each endpoint.
+"""
 
 import csv
 import hashlib
@@ -6,6 +11,7 @@ import json
 import os
 from collections.abc import Callable, Iterator, Sequence
 from functools import partial
+from itertools import pairwise
 from pathlib import Path
 
 import h5py
@@ -18,11 +24,12 @@ from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassPrecisionRecallBatched, PeptideMassView, recall_at_fdr
 from experiments.benchmark.models.competitor_runner import output_ext
-from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
-from experiments.benchmark.score import hdf_keeps_all_spectra, scoring_implementation_identity
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, prepare_alphanovo_pair
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.score import hdf_keeps_all_spectra, reference_repair_inputs
+from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir, temporary_sibling
 from external_model_evals._common import publishes_fdr
+from external_model_evals.alphanovo import load_alphabet_contract
 from external_model_evals.eval_casanovo_predictions import _load_casanovo_predictions_helper
 from external_model_evals.eval_instanovo_predictions import _load_instanovo_predictions_helper
 from external_model_evals.eval_piprimenovo_predictions import _load_piprimenovo_predictions_helper
@@ -33,20 +40,13 @@ from external_model_evals.external_model_helpers import (
     prepare_file_pair,
     prepare_ground_truth,
     prepare_hdf_ground_truth,
+    target_backbone_id,
 )
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision", "fdr_recall")
-_REQUIRED_ARRAYS = {"pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target"}
-CACHE_SCHEMA_VERSION = 6
-CFG = Path("experiments/benchmark/config")
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
+_REQUIRED_ARRAYS = {"pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target", "backbone_id"}
+CACHE_SCHEMA_VERSION = 9
+OUTPUT_SCHEMA_VERSION = 3
 
 
 def _token_rows(alphabet: Alphabet, sequences: object) -> list[list[int]]:
@@ -54,7 +54,7 @@ def _token_rows(alphabet: Alphabet, sequences: object) -> list[list[int]]:
         rows = sequences
     else:
         rows = (torch.as_tensor(row).reshape(-1) for row in sequences)
-    special_indices = alphabet.special_indices
+    special_indices = set(alphabet.special_indices) - {alphabet.unk_idx}
     return [[token for token in map(int, row.tolist()) if token not in special_indices] for row in rows]
 
 
@@ -157,6 +157,7 @@ def _cache_arrays(
         "aa_matches": aa_matches,
         "aa_predicted": aa_predicted,
         "aa_target": aa_target,
+        "backbone_id": np.asarray([target_backbone_id(row, alphabet) for row in target_rows]),
     }
     if confidence is not None:
         values = confidence.detach().cpu().numpy().astype(np.float64, copy=True)
@@ -166,15 +167,32 @@ def _cache_arrays(
     return arrays
 
 
+def _reject_source_output_overlap(source_paths: Sequence[Path], output_paths: Sequence[Path]) -> None:
+    sources = {Path(path).resolve() for path in source_paths}
+    for output in output_paths:
+        resolved = Path(output).resolve()
+        for source in sources:
+            if resolved == source or (resolved.exists() and source.exists() and resolved.samefile(source)):
+                raise ValueError(f"output artifact overlaps source artifact: output={output}, source={source}")
+
+
 def _write_cache(path: Path, arrays: dict[str, np.ndarray], metadata: dict[str, object]) -> None:
+    _reject_source_output_overlap(
+        [
+            Path(str(metadata[field]))
+            for field in ("prediction_path", "target_mgf_path", "target_hdf_path", "alphabet_contract_path")
+            if metadata.get(field) is not None
+        ]
+        + [Path(str(item["path"])) for item in metadata["reference_repair_inputs"]],
+        [path, path.with_suffix(".json")],
+    )
     npz_tmp = temporary_sibling(path)
     json_path = path.with_suffix(".json")
     json_tmp = temporary_sibling(json_path)
     try:
         with npz_tmp.open("wb") as handle:
             np.savez_compressed(handle, **arrays)
-        cache_metadata = {**metadata, "cache_npz_sha256": _sha256(npz_tmp)}
-        json_tmp.write_text(json.dumps(cache_metadata, indent=2, sort_keys=True) + "\n")
+        json_tmp.write_text(json.dumps(metadata, indent=2, sort_keys=True) + "\n")
         os.replace(npz_tmp, path)
         os.replace(json_tmp, json_path)
     finally:
@@ -182,35 +200,24 @@ def _write_cache(path: Path, arrays: dict[str, np.ndarray], metadata: dict[str, 
         json_tmp.unlink(missing_ok=True)
 
 
-def _validate_cache_input(
+def _validate_cache_input_path(
     metadata: dict[str, object],
     label: str,
     path_field: str,
-    digest_field: str,
     *,
     required: bool,
 ) -> None:
     recorded_path = metadata[path_field]
-    recorded_digest = metadata[digest_field]
-    if recorded_path is None or recorded_digest is None:
-        if recorded_path is not None or recorded_digest is not None:
-            raise ValueError(f"cache {label} input path and digest must either both be set or both be null")
+    if recorded_path is None:
         if required:
-            raise ValueError(f"cache is missing required {label} input provenance")
+            raise ValueError(f"cache is missing required {label} input path")
         return
     if not isinstance(recorded_path, str) or not Path(recorded_path).is_absolute():
         raise ValueError(f"cache {label} input path is not an absolute path")
-    path = Path(recorded_path)
-    if not path.is_file():
-        raise ValueError(f"cache {label} input is missing after cache build: {path}")
-    if not isinstance(recorded_digest, str) or _sha256(path) != recorded_digest:
-        raise ValueError(f"cache {label} input changed after cache build: {path}")
 
 
-def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
+def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:  # noqa: C901 - validate the complete cache contract
     metadata = json.loads(path.with_suffix(".json").read_text())
-    if metadata.get("cache_npz_sha256") != _sha256(path):
-        raise ValueError("cache NPZ digest does not match its metadata")
     with np.load(path, allow_pickle=False) as archive:
         arrays = {name: archive[name] for name in archive.files}
     if not _REQUIRED_ARRAYS.issubset(arrays):
@@ -218,6 +225,19 @@ def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
     lengths = {len(values) for values in arrays.values()}
     if len(lengths) != 1 or lengths.pop() != metadata.get("n_spectra"):
         raise ValueError("cache row count does not match its metadata")
+    backbones = arrays["backbone_id"]
+    if (
+        backbones.ndim != 1
+        or backbones.dtype.kind != "U"
+        or any(not value or any(letter not in "ACDEFGHKLMNPQRSTVWY" for letter in value) for value in backbones)
+    ):
+        raise ValueError("cache backbone identities must be nonempty I/L-normalized reference sequences")
+    if any(values.ndim != 1 for values in arrays.values()):
+        raise ValueError("cache arrays must be one-dimensional")
+    if any(not np.isin(arrays[name], [0, 1]).all() for name in ("pep_match", "pred_nonempty")):
+        raise ValueError("cache match/emission masks must be binary")
+    if np.any(arrays["pep_match"] > arrays["pred_nonempty"]):
+        raise ValueError("cache contains a correct peptide without an emitted prediction")
     required_metadata = {
         "cache_schema_version",
         "model_kind",
@@ -225,44 +245,42 @@ def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]:
         "dataset",
         "species",
         "n_spectra",
-        "prediction_sha256",
         "prediction_path",
-        "target_sha256",
         "target_mgf_path",
-        "target_hdf_sha256",
         "target_hdf_path",
-        "alphabet_contract_sha256",
         "alphabet_contract_path",
         "target_row_sha256",
         "confidence_available",
-        "cache_npz_sha256",
-        "scoring_implementation_sha256",
+        "backbone_identity",
+        "reference_repair_path",
+        "reference_repair_inputs",
     }
     if not required_metadata.issubset(metadata):
         raise ValueError(f"cache metadata is missing: {sorted(required_metadata.difference(metadata))}")
     if metadata["cache_schema_version"] != CACHE_SCHEMA_VERSION:
         raise ValueError(f"cache schema version {metadata['cache_schema_version']} != required {CACHE_SCHEMA_VERSION}")
-    if metadata["scoring_implementation_sha256"] != scoring_implementation_identity():
-        raise ValueError("cache scoring implementation is stale")
+    if metadata["backbone_identity"] != "aligned_reference_unmodified_I_to_L":
+        raise ValueError("cache backbone identity contract is invalid")
     model_kind = metadata["model_kind"]
     if model_kind not in {"alphanovo", "competitor"}:
         raise ValueError(f"cache has invalid model_kind: {model_kind!r}")
-    _validate_cache_input(metadata, "prediction", "prediction_path", "prediction_sha256", required=True)
-    _validate_cache_input(metadata, "target MGF", "target_mgf_path", "target_sha256", required=True)
-    _validate_cache_input(
+    _validate_cache_input_path(metadata, "prediction", "prediction_path", required=True)
+    _validate_cache_input_path(metadata, "target MGF", "target_mgf_path", required=True)
+    _validate_cache_input_path(
         metadata,
         "target HDF",
         "target_hdf_path",
-        "target_hdf_sha256",
         required=model_kind == "alphanovo",
     )
-    _validate_cache_input(
+    _validate_cache_input_path(
         metadata,
         "alphabet contract",
         "alphabet_contract_path",
-        "alphabet_contract_sha256",
         required=model_kind == "alphanovo",
     )
+    repair = metadata["reference_repair_path"]
+    if repair is not None and (not isinstance(repair, str) or not Path(repair).is_absolute()):
+        raise ValueError("cache reference repair path is not an absolute path")
     if bool(metadata["confidence_available"]) != ("confidence" in arrays):
         raise ValueError("cache confidence metadata does not match its arrays")
     return arrays, metadata
@@ -282,6 +300,7 @@ def build_cache(  # noqa: PLR0913
     accept_malformed_pyroglu: bool = False,
     alphabet_contract: Path | None = None,
     target_hdf: Path | None = None,
+    reference_repair: Path | None = None,
     prepared: PreparedGroundTruth | None = None,
 ) -> None:
     """Build one aligned per-spectrum statistics cache."""
@@ -289,6 +308,7 @@ def build_cache(  # noqa: PLR0913
     target_mgf = Path(target_mgf)
     target_hdf = Path(target_hdf) if target_hdf is not None else None
     output_path = Path(output_path)
+    repair_inputs = reference_repair_inputs(reference_repair)
     kind = model_kind or ("alphanovo" if model == "AlphaNovo" else "competitor")
     if alphabet_contract is not None and kind != "alphanovo":
         raise ValueError("alphabet_contract is supported only for AlphaNovo caches")
@@ -300,7 +320,7 @@ def build_cache(  # noqa: PLR0913
         load_alphabet_contract(Path(alphabet_contract)) if alphabet_contract is not None else Alphabet()
     )
     if prepared is None:
-        if kind == "alphanovo":
+        if kind == "alphanovo" and reference_repair is None:
             assert target_hdf is not None
             prepared = prepare_hdf_ground_truth(target_hdf)
         else:
@@ -308,6 +328,7 @@ def build_cache(  # noqa: PLR0913
                 str(target_mgf),
                 accept_malformed_pyroglu=accept_malformed_pyroglu,
                 target_hdf=target_hdf,
+                reference_repair=reference_repair,
             )
     if kind == "alphanovo":
         assert target_hdf is not None
@@ -344,16 +365,14 @@ def build_cache(  # noqa: PLR0913
         "species": species,
         "n_spectra": len(target_rows),
         "prediction_path": str(prediction_path.resolve()),
-        "prediction_sha256": _sha256(prediction_path),
         "target_mgf_path": str(target_mgf.resolve()),
-        "target_sha256": _sha256(target_mgf),
         "target_row_sha256": target_row_sha256,
         "confidence_available": confidence is not None,
         "alphabet_contract_path": str(Path(alphabet_contract).resolve()) if alphabet_contract is not None else None,
-        "alphabet_contract_sha256": _sha256(Path(alphabet_contract)) if alphabet_contract is not None else None,
         "target_hdf_path": str(target_hdf.resolve()) if target_hdf is not None else None,
-        "target_hdf_sha256": _sha256(target_hdf) if target_hdf is not None else None,
-        "scoring_implementation_sha256": scoring_implementation_identity(),
+        "reference_repair_path": str(reference_repair.resolve()) if reference_repair is not None else None,
+        "reference_repair_inputs": repair_inputs,
+        "backbone_identity": "aligned_reference_unmodified_I_to_L",
     }
     _write_cache(output_path, arrays, metadata)
     _load_cache(output_path)
@@ -436,6 +455,7 @@ def build_registered_cache(
         accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
         alphabet_contract=Path(contract) if contract is not None else None,
         target_hdf=target_hdf,
+        reference_repair=cell.reference_repair,
         prepared=prepared,
     )
     return output
@@ -456,6 +476,7 @@ def build_registered_cache_group(
         str(mgf),
         accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
         target_hdf=target_hdf,
+        reference_repair=cell.reference_repair,
     )
     return [build_registered_cache(model, cell, root, species, prepared=prepared) for model in models]
 
@@ -550,6 +571,7 @@ def _reduce(
     order: np.ndarray | None = None,
     *,
     include_fdr: bool = True,
+    fdr: float = 0.05,
 ) -> dict[str, float]:
     """Reduce one weighted draw to the race metrics.
 
@@ -570,13 +592,17 @@ def _reduce(
     predicted_peptides = float(np.dot(weights, arrays["pred_nonempty"]))
     matched_peptides = float(np.dot(weights, arrays["pep_match"]))
     values = {
-        "pep_recall": matched_peptides / total,
+        "pep_recall": matched_peptides / total if total else float("nan"),
         "pep_precision": 1.0 if predicted_peptides == 0 else matched_peptides / predicted_peptides,
         "aa_recall": matched_aa / target_aa if target_aa else float("nan"),
-        "aa_precision": 1.0 if predicted_peptides == 0 else matched_aa / predicted_aa,
+        "aa_precision": (
+            1.0 if predicted_peptides == 0 else matched_aa / predicted_aa if predicted_aa else float("nan")
+        ),
     }
     if include_fdr and "confidence" in arrays:
-        values["fdr_recall"] = _fdr_recall(arrays, weights, order=order, denominator=total)
+        values["fdr_recall"] = (
+            _fdr_recall(arrays, weights, fdr=fdr, order=order, denominator=total) if total else float("nan")
+        )
     return values
 
 
@@ -598,8 +624,7 @@ def _atomic_outputs(
             np.savez_compressed(handle, **replicates)
         output_metadata = {
             **provenance,
-            "summary_csv_sha256": _sha256(temporary["csv"]),
-            "replicates_npz_sha256": _sha256(temporary["npz"]),
+            "output_schema_version": OUTPUT_SCHEMA_VERSION,
         }
         temporary["json"].write_text(json.dumps(output_metadata, indent=2, sort_keys=True) + "\n")
         for name, path in paths.items():
@@ -609,15 +634,30 @@ def _atomic_outputs(
             path.unlink(missing_ok=True)
 
 
-def validate_outputs(output_prefix: Path) -> pd.DataFrame:
-    """Validate and load one bootstrap output bundle."""
-    csv_path = output_prefix.with_suffix(".csv")
-    npz_path = output_prefix.with_suffix(".npz")
+def _source_arrays(record: dict[str, object]) -> list[dict[str, np.ndarray]]:
+    """Reload leaf caches and check paired scientific metadata."""
+    if "members" in record:
+        return [arrays for member in record["members"] for arrays in _source_arrays(member)]
+    path = Path(str(record["cache_path"]))
+    arrays, current = _load_cache(path)
+    if any(
+        record.get(name) != current.get(name)
+        for name in ("model", "dataset", "species", "n_spectra", "target_row_sha256", "backbone_identity")
+    ):
+        raise ValueError("bootstrap source cache scientific identity does not match its record")
+    return [arrays]
+
+
+def validate_outputs(output_prefix: Path) -> pd.DataFrame:  # noqa: C901, PLR0912, PLR0915 - reconcile the complete statistical bundle
+    """Validate scientific identities, direct points, and replicate summaries."""
+    output_prefix = Path(output_prefix)
+    csv_path, npz_path = output_prefix.with_suffix(".csv"), output_prefix.with_suffix(".npz")
     metadata = json.loads(output_prefix.with_suffix(".json").read_text())
-    if metadata.get("summary_csv_sha256") != _sha256(csv_path):
-        raise ValueError("bootstrap CSV digest does not match provenance")
-    if metadata.get("replicates_npz_sha256") != _sha256(npz_path):
-        raise ValueError("bootstrap NPZ digest does not match provenance")
+    if metadata.get("output_schema_version") != OUTPUT_SCHEMA_VERSION:
+        raise ValueError("bootstrap output schema is stale")
+    unit = metadata.get("resampling_unit")
+    if unit not in {"backbone", "spectrum"}:
+        raise ValueError("bootstrap provenance is missing its resampling unit")
     summary = pd.read_csv(csv_path)
     required = {
         "model",
@@ -625,45 +665,221 @@ def validate_outputs(output_prefix: Path) -> pd.DataFrame:
         "species",
         "metric",
         "point",
+        "point_backbone_balanced",
         "bootstrap_mean",
         "bootstrap_std",
         "ci_low",
         "ci_high",
+        "interval_status",
         "num_replicates",
         "n_spectra",
+        "n_backbones",
         "seed",
+        "resampling_unit",
+        "estimand",
     }
-    if not required.issubset(summary.columns):
-        raise ValueError(f"bootstrap summary is missing columns: {sorted(required.difference(summary.columns))}")
-    numeric = summary[list(required.difference({"model", "dataset", "species", "metric"}))].to_numpy(dtype=float)
-    if not np.isfinite(numeric).all():
-        raise ValueError("bootstrap summary contains non-finite values")
+    if not required.issubset(summary):
+        raise ValueError(f"bootstrap summary is missing columns: {sorted(required.difference(summary))}")
+    if summary.duplicated(["model", "metric"]).any():
+        raise ValueError("bootstrap summary contains duplicate endpoints")
+    models = metadata.get("model_order")
+    if not models or set(models) != set(summary["model"]) or set(models) != set(metadata["caches"]):
+        raise ValueError("bootstrap model cohort does not match provenance")
+    for name in ("dataset", "species", "num_replicates", "seed", "n_spectra", "resampling_unit"):
+        if not summary[name].eq(metadata[name]).all():
+            raise ValueError(f"bootstrap summary {name} does not match provenance")
+    all_parts = {model: _source_arrays(metadata["caches"][model]) for model in models}
+    first_parts = all_parts[models[0]]
+    for parts in all_parts.values():
+        if not parts:
+            raise ValueError("bootstrap provenance has no source cache members")
+        if len(parts) != len(first_parts) or any(
+            not np.array_equal(left["backbone_id"], right["backbone_id"])
+            for left, right in zip(parts, first_parts, strict=True)
+        ):
+            raise ValueError("bootstrap source cache alignment differs across models")
+    macro = bool(metadata.get("macro"))
+    if macro and metadata.get("aggregation") != "equal_stratum_macro":
+        raise ValueError("macro bootstrap provenance is missing equal-stratum aggregation")
+    species_order = metadata.get("species_order", [metadata["species"]])
+    if len(species_order) != len(set(species_order)):
+        raise ValueError("bootstrap provenance repeats strata")
+    for model in models:
+        record = metadata["caches"][model]
+        records = record.get("members", [record])
+        if [member["species"] for member in records] != species_order or any(
+            member["model"] != model or member["dataset"] != metadata["dataset"] for member in records
+        ):
+            raise ValueError("bootstrap source cohort does not match model/dataset/stratum provenance")
+    for name, expected in {
+        "estimand": "equal_stratum_mean_of_spectrum_weighted_metrics" if macro else "spectrum_weighted",
+        "balanced_estimand": (
+            "equal_stratum_mean_of_equal_backbone_row_weighted_ratios" if macro else "equal_backbone_row_weighted_ratio"
+        ),
+        "inference_scope": "backbone_cluster" if unit == "backbone" else "conditional_on_spectra",
+    }.items():
+        if name not in summary or not summary[name].eq(expected).all():
+            raise ValueError(f"bootstrap summary {name} does not match its statistical contract")
     with np.load(npz_path, allow_pickle=False) as archive:
         if archive.files != metadata.get("replicate_keys"):
             raise ValueError("bootstrap NPZ keys do not match provenance")
-        if any(archive[key].shape != (metadata["num_replicates"],) for key in archive.files):
-            raise ValueError("bootstrap NPZ replicate count does not match provenance")
-        if any(not np.isfinite(archive[key]).all() for key in archive.files):
-            raise ValueError("bootstrap NPZ contains non-finite values")
+        expected_keys = {f"{row.model}__{row.metric}" for row in summary.itertuples()}
+        if set(archive.files) != expected_keys:
+            raise ValueError("bootstrap summary endpoint cohort does not match replicates")
+        for model, source_parts in all_parts.items():
+            macro = bool(metadata.get("macro"))
+            parts = source_parts
+            if not macro:
+                names = set.intersection(*(set(part) for part in parts))
+                parts = [{name: np.concatenate([part[name] for part in parts]) for name in names}]
+            direct, balanced = [], []
+            for arrays in parts:
+                _, weights, _ = _cluster_layout(arrays["backbone_id"], str(unit))
+                kwargs = {"include_fdr": publishes_fdr(model_name=model), "fdr": metadata.get("fdr", 0.05)}
+                direct.append(_reduce(arrays, np.ones(len(weights)), **kwargs))
+                balanced.append(_reduce(arrays, weights, **kwargs))
+            if any(set(values) != set(direct[0]) for values in direct):
+                raise ValueError("bootstrap source endpoint cohorts differ across strata")
+            model_rows = summary.loc[summary["model"].eq(model)]
+            if set(model_rows["metric"]) != set(direct[0]):
+                raise ValueError("bootstrap summary endpoint cohort differs from source caches")
+            all_backbones = np.concatenate([part["backbone_id"] for part in parts])
+            n_backbones = len(np.unique(all_backbones))
+            n_spectra = len(all_backbones)
+            # Macro intervals must also have at least two independent units in every stratum.
+            n_units = min(
+                len(np.unique(part["backbone_id"])) if unit == "backbone" else len(part["backbone_id"])
+                for part in parts
+            )
+            for row in model_rows.itertuples():
+                samples = archive[f"{model}__{row.metric}"]
+                if samples.shape != (metadata["num_replicates"],) or np.isinf(samples).any():
+                    raise ValueError("bootstrap replicate count or values are invalid")
+                point = float(np.mean([values[row.metric] for values in direct]))
+                balanced_point = float(np.mean([values[row.metric] for values in balanced]))
+                low, high, status = _interval(samples, point, n_units)
+                actual = [
+                    row.point,
+                    row.point_backbone_balanced,
+                    row.bootstrap_mean,
+                    row.bootstrap_std,
+                    row.ci_low,
+                    row.ci_high,
+                ]
+                expected = [point, balanced_point, samples.mean(), samples.std(ddof=1), low, high]
+                if not np.allclose(actual, expected, rtol=1e-10, atol=1e-12, equal_nan=True):
+                    raise ValueError("bootstrap summary does not reconcile with source points or replicate intervals")
+                if row.interval_status != status or row.n_backbones != n_backbones or row.n_spectra != n_spectra:
+                    raise ValueError("bootstrap interval status or reference counts do not reconcile")
     return summary
 
 
 def _load_model_caches(
     cache_paths: list[Path],
+    output_prefix: Path,
 ) -> dict[tuple[str, str], tuple[dict[str, np.ndarray], dict[str, object]]]:
     if not cache_paths:
         raise ValueError("cache_paths cannot be empty")
     caches: dict[tuple[str, str], tuple[dict[str, np.ndarray], dict[str, object]]] = {}
+    sources = [member for path in map(Path, cache_paths) for member in (path, path.with_suffix(".json"))]
     for path in map(Path, cache_paths):
         arrays, metadata = _load_cache(path)
         key = (str(metadata["model"]), str(metadata["species"]))
         if key in caches:
             raise ValueError(f"duplicate model cache: {key[0]} / {key[1]}")
         caches[key] = arrays, {**metadata, "cache_path": str(path.resolve())}
+        sources.extend(
+            Path(str(metadata[field]))
+            for field in ("prediction_path", "target_mgf_path", "target_hdf_path", "alphabet_contract_path")
+            if metadata.get(field) is not None
+        )
+    _reject_source_output_overlap(
+        sources,
+        [Path(output_prefix).with_suffix(suffix) for suffix in (".csv", ".npz", ".json")],
+    )
     return caches
 
 
-def _bootstrap_replicates(  # noqa: PLR0913 - one draw stream needs every axis named
+def _interval(samples: np.ndarray, point: float, n_units: int) -> tuple[float, float, str]:
+    """Conservative percentile interval: require all draws and nonzero variation.
+
+    The empirical bootstrap cannot infer unobserved failures at a 0/1 boundary.
+    A constant empirical distribution therefore supplies no interval, not certainty.
+    Missing draws are never discarded to condition on an easier subset.
+    """
+    if not np.isfinite(point):
+        status = "undefined_point"
+    elif n_units < 2:
+        status = "insufficient_units"
+    elif not np.isfinite(samples).all():
+        status = "incomplete_support"
+    elif np.ptp(samples) == 0:
+        status = "degenerate"
+    else:
+        low, high = np.quantile(samples, [0.025, 0.975])
+        if low < high:
+            return float(low), float(high), "estimable"
+        status = "degenerate"
+    return float("nan"), float("nan"), status
+
+
+def _cluster_layout(backbones: np.ndarray, resampling_unit: str) -> tuple[np.ndarray, np.ndarray, int]:
+    """Return unit membership, backbone-balanced row weights, and draw size."""
+    if resampling_unit not in {"backbone", "spectrum"}:
+        raise ValueError("resampling_unit must be 'backbone' or 'spectrum'")
+    _, inverse, counts = np.unique(backbones, return_inverse=True, return_counts=True)
+    balanced = 1.0 / counts[inverse]
+    if resampling_unit == "spectrum":
+        return np.arange(len(backbones)), balanced, len(backbones)
+    return inverse, balanced, len(counts)
+
+
+def _summary_row(  # noqa: PLR0913 - keep statistical axes and estimands explicit
+    model: str,
+    dataset: str,
+    species: str,
+    metric: str,
+    point: float,
+    balanced: float,
+    samples: np.ndarray,
+    *,
+    n_spectra: int,
+    n_backbones: int,
+    n_units: int,
+    num_replicates: int,
+    seed: int,
+    resampling_unit: str,
+    estimand: str = "spectrum_weighted",
+) -> dict[str, object]:
+    low, high, status = _interval(samples, point, n_units)
+    return {
+        "model": model,
+        "dataset": dataset,
+        "species": species,
+        "metric": metric,
+        "point": point,
+        "point_backbone_balanced": balanced,
+        "estimand": estimand,
+        "balanced_estimand": (
+            "equal_backbone_row_weighted_ratio"
+            if estimand == "spectrum_weighted"
+            else "equal_stratum_mean_of_equal_backbone_row_weighted_ratios"
+        ),
+        "bootstrap_mean": float(samples.mean()),
+        "bootstrap_std": float(samples.std(ddof=1)),
+        "ci_low": low,
+        "ci_high": high,
+        "interval_status": status,
+        "num_replicates": num_replicates,
+        "n_spectra": n_spectra,
+        "n_backbones": n_backbones,
+        "seed": seed,
+        "resampling_unit": resampling_unit,
+        "inference_scope": "backbone_cluster" if resampling_unit == "backbone" else "conditional_on_spectra",
+    }
+
+
+def _bootstrap_replicates(  # noqa: PLR0913 - all cohort and sampling axes are required
     caches: dict[str, tuple[dict[str, np.ndarray], dict[str, object]]],
     *,
     dataset: str,
@@ -672,98 +888,73 @@ def _bootstrap_replicates(  # noqa: PLR0913 - one draw stream needs every axis n
     num_replicates: int,
     seed: int,
     chunk_size: int,
+    resampling_unit: str = "backbone",
+    fdr: float = 0.05,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray], list[str]]:
-    """Draw one shared spectrum-resampling stream and reduce every model on it.
-
-    One stream serves the whole group, so replicate ``i`` weights the same
-    spectra for every model. That pairing is what makes between-model
-    differences readable straight off the stored replicate arrays, and it holds
-    only because exact-N weights give all models a common denominator; see
-    :func:`_weight_chunks`.
-    """
+    """Use the same reference-cluster multiplicities for every compared model."""
+    backbones = next(iter(caches.values()))[0]["backbone_id"]
+    if any(not np.array_equal(backbones, arrays["backbone_id"]) for arrays, _ in caches.values()):
+        raise ValueError("cache alignment: models disagree on reference backbone identities")
+    inverse, balanced_weights, n_units = _cluster_layout(backbones, resampling_unit)
+    n_backbones = len(np.unique(backbones))
     include_fdr = {model: publishes_fdr(model_name=model) for model in caches}
-    # Hoisted out of the replicate loop: multiplicity weights never reorder rows, so
-    # one sort per model serves all ``num_replicates`` FDR sweeps.
     orders = {
         model: np.argsort(-arrays["confidence"], kind="stable")
         for model, (arrays, _) in caches.items()
         if "confidence" in arrays and include_fdr[model]
     }
-    # The direct point estimate is the degenerate all-ones draw, so it shares the
-    # replicate kernel exactly and the two cannot drift apart.
-    points = {
-        model: _reduce(
-            arrays,
-            np.ones(n_spectra, dtype=np.int64),
-            orders.get(model),
-            include_fdr=include_fdr[model],
-        )
-        for model, (arrays, _) in caches.items()
-    }
+
+    def reduce_model(model: str, arrays: dict[str, np.ndarray], weights: np.ndarray) -> dict[str, float]:
+        return _reduce(arrays, weights, orders.get(model), include_fdr=include_fdr[model], fdr=fdr)
+
+    points = {model: reduce_model(model, arrays, np.ones(n_spectra)) for model, (arrays, _) in caches.items()}
+    balanced = {model: reduce_model(model, arrays, balanced_weights) for model, (arrays, _) in caches.items()}
     replicates = {
         f"{model}__{metric}": np.empty(num_replicates, dtype=np.float64)
         for model, values in points.items()
         for metric in values
     }
-
-    replicate_index = 0
-    for chunk in _weight_chunks(n_spectra, num_replicates, seed, chunk_size):
-        for weights in chunk:
-            for model, (arrays, _metadata) in caches.items():
-                values = _reduce(
-                    arrays,
-                    weights,
-                    orders.get(model),
-                    include_fdr=include_fdr[model],
-                )
-                if not np.isfinite(np.fromiter(values.values(), dtype=float)).all():
-                    raise ValueError(f"non-finite bootstrap metric for {model} at replicate {replicate_index}")
-                for metric, value in values.items():
-                    replicates[f"{model}__{metric}"][replicate_index] = value
-            replicate_index += 1
-
-    rows = []
-    for model, values in points.items():
-        for metric, point in values.items():
-            samples = replicates[f"{model}__{metric}"]
-            rows.append(
-                {
-                    "model": model,
-                    "dataset": dataset,
-                    "species": species,
-                    "metric": metric,
-                    "point": point,
-                    "bootstrap_mean": float(samples.mean()),
-                    "bootstrap_std": float(samples.std(ddof=1)),
-                    "ci_low": float(np.quantile(samples, 0.025)),
-                    "ci_high": float(np.quantile(samples, 0.975)),
-                    "num_replicates": num_replicates,
-                    "n_spectra": n_spectra,
-                    "seed": seed,
-                }
-            )
+    index = 0
+    for chunk in _weight_chunks(n_units, num_replicates, seed, chunk_size):
+        for cluster_weights in chunk:
+            weights = cluster_weights[inverse]
+            for model, (arrays, _) in caches.items():
+                for metric, value in reduce_model(model, arrays, weights).items():
+                    replicates[f"{model}__{metric}"][index] = value
+            index += 1
+    rows = [
+        _summary_row(
+            model,
+            dataset,
+            species,
+            metric,
+            point,
+            balanced[model][metric],
+            replicates[f"{model}__{metric}"],
+            n_spectra=n_spectra,
+            n_backbones=n_backbones,
+            n_units=n_units,
+            num_replicates=num_replicates,
+            seed=seed,
+            resampling_unit=resampling_unit,
+        )
+        for model, values in points.items()
+        for metric, point in values.items()
+    ]
     return pd.DataFrame(rows), replicates, list(caches)
 
 
-def _cache_provenance(metadata: dict[str, object]) -> dict[str, object]:
-    cache_path = Path(str(metadata["cache_path"]))
-    return {
-        **metadata,
-        "cache_sha256": _sha256(cache_path),
-        "cache_metadata_sha256": _sha256(cache_path.with_suffix(".json")),
-    }
-
-
-def bootstrap_group(
+def bootstrap_group(  # noqa: PLR0913 - explicit paired sampling controls
     cache_paths: list[Path],
     output_prefix: Path,
     *,
     num_replicates: int,
     seed: int,
     chunk_size: int = 32,
+    resampling_unit: str = "backbone",
 ) -> pd.DataFrame:
     """Bootstrap one aligned dataset-by-species model group."""
-    keyed = _load_model_caches(cache_paths)
+    keyed = _load_model_caches(cache_paths, output_prefix)
     caches = {model: value for (model, _species), value in keyed.items()}
     if len(caches) != len(keyed):
         raise ValueError("bootstrap_group expects exactly one species; use bootstrap_pooled_group to pool species")
@@ -773,14 +964,13 @@ def bootstrap_group(
             metadata["dataset"],
             metadata["species"],
             metadata["n_spectra"],
-            metadata["target_sha256"],
             metadata["target_row_sha256"],
         )
         for _arrays, metadata in caches.values()
     }
     if len(alignment) != 1:
         raise ValueError("cache alignment: models do not share one target row order")
-    dataset, species, n_spectra, _target_hash, _row_hash_value = alignment.pop()
+    dataset, species, n_spectra, _row_hash_value = alignment.pop()
 
     summary, replicates, model_order = _bootstrap_replicates(
         caches,
@@ -790,6 +980,7 @@ def bootstrap_group(
         num_replicates=num_replicates,
         seed=seed,
         chunk_size=chunk_size,
+        resampling_unit=resampling_unit,
     )
     provenance = {
         "num_replicates": num_replicates,
@@ -800,8 +991,8 @@ def bootstrap_group(
         "model_order": model_order,
         "metric_order": list(RACE_METRICS),
         "replicate_keys": list(replicates),
-        "bootstrap_module_sha256": _sha256(Path(__file__)),
-        "caches": {model: _cache_provenance(metadata) for model, (_arrays, metadata) in caches.items()},
+        "resampling_unit": resampling_unit,
+        "caches": {model: metadata for model, (_arrays, metadata) in caches.items()},
     }
     output_prefix = Path(output_prefix)
     _atomic_outputs(output_prefix, summary, replicates, provenance)
@@ -817,6 +1008,7 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
     num_replicates: int,
     seed: int,
     chunk_size: int = 32,
+    resampling_unit: str = "backbone",
 ) -> pd.DataFrame:
     """Bootstrap one spectrum-pooled group spanning several species.
 
@@ -855,7 +1047,7 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
         exactly, disagree on a species' target row order, or give one model
         confidence in some species but not others.
     """
-    keyed = _load_model_caches(cache_paths)
+    keyed = _load_model_caches(cache_paths, output_prefix)
     species_list = list(species_order)
     if len(set(species_list)) != len(species_list):
         raise ValueError("species_order contains duplicates")
@@ -877,7 +1069,7 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
     species_sizes: list[int] = []
     for species in species_list:
         alignment = {
-            (metadata["n_spectra"], metadata["target_sha256"], metadata["target_row_sha256"])
+            (metadata["n_spectra"], metadata["target_row_sha256"])
             for (_model, cache_species), (_arrays, metadata) in keyed.items()
             if cache_species == species
         }
@@ -900,7 +1092,7 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
                 "dataset": dataset,
                 "species": regime,
                 "confidence_available": has_confidence.pop(),
-                "members": [_cache_provenance(metadata) for _arrays, metadata in parts],
+                "members": [metadata for _arrays, metadata in parts],
             },
         )
 
@@ -913,6 +1105,7 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
         num_replicates=num_replicates,
         seed=seed,
         chunk_size=chunk_size,
+        resampling_unit=resampling_unit,
     )
     provenance = {
         "num_replicates": num_replicates,
@@ -926,11 +1119,127 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
         "model_order": model_order,
         "metric_order": list(RACE_METRICS),
         "replicate_keys": list(replicates),
-        "bootstrap_module_sha256": _sha256(Path(__file__)),
+        "resampling_unit": resampling_unit,
         "caches": {model: metadata for model, (_arrays, metadata) in caches.items()},
     }
     output_prefix = Path(output_prefix)
     _atomic_outputs(output_prefix, summary, replicates, provenance)
+    return validate_outputs(output_prefix)
+
+
+def bootstrap_macro_group(  # noqa: C901, PLR0913 - paired overlapping-stratum resampling
+    cache_paths: list[Path],
+    output_prefix: Path,
+    *,
+    replicates: int = 2000,
+    seed: int = 42,
+    fdr: float = 0.05,
+    resampling_unit: str = "backbone",
+) -> pd.DataFrame:
+    """Equal-stratum macro bootstrap with one shared reference-backbone stream.
+
+    A backbone appearing in several strata receives the SAME multiplicity in
+    each. Empty resampled strata make a draw undefined, never silently absent
+    from the macro denominator. Spectrum resampling is a conditional diagnostic.
+    """
+    keyed = _load_model_caches(cache_paths, output_prefix)
+    datasets = {str(meta["dataset"]) for _, meta in keyed.values()}
+    if len(datasets) != 1:
+        raise ValueError("macro caches must belong to one dataset")
+    dataset = datasets.pop()
+    species = sorted({species for _, species in keyed})
+    models = sorted({model for model, _ in keyed})
+    if set(keyed) != {(model, stratum) for model in models for stratum in species}:
+        raise ValueError("macro model cohorts differ across strata")
+    references = []
+    for stratum in species:
+        members = [keyed[(model, stratum)] for model in models]
+        alignment = {(meta["n_spectra"], meta["target_row_sha256"]) for _, meta in members}
+        reference = members[0][0]["backbone_id"]
+        if len(alignment) != 1 or any(not np.array_equal(arrays["backbone_id"], reference) for arrays, _ in members):
+            raise ValueError(f"macro reference alignment differs across models for {stratum}")
+        references.append(reference)
+    all_backbones = np.concatenate(references)
+    inverse, _, n_units = _cluster_layout(all_backbones, resampling_unit)
+    offsets = np.cumsum([0, *map(len, references)])
+    memberships = [inverse[left:right] for left, right in pairwise(offsets)]
+    orders = {
+        key: np.argsort(-arrays["confidence"], kind="stable")
+        for key, (arrays, _) in keyed.items()
+        if "confidence" in arrays and publishes_fdr(model_name=key[0])
+    }
+
+    def reduce_part(model: str, stratum: str, weights: np.ndarray) -> dict[str, float]:
+        arrays = keyed[(model, stratum)][0]
+        values = _reduce(
+            arrays, weights, orders.get((model, stratum)), include_fdr=publishes_fdr(model_name=model), fdr=fdr
+        )
+        return values if weights.sum() else {metric: float("nan") for metric in values}
+
+    points, balanced = {}, {}
+    for model in models:
+        direct_parts, balanced_parts = [], []
+        for stratum, reference in zip(species, references, strict=True):
+            _, weights, _ = _cluster_layout(reference, resampling_unit)
+            direct_parts.append(reduce_part(model, stratum, np.ones(len(reference))))
+            balanced_parts.append(reduce_part(model, stratum, weights))
+        if any(set(part) != set(direct_parts[0]) for part in direct_parts):
+            raise ValueError(f"macro endpoint cohorts differ across strata for {model}")
+        points[model] = {metric: float(np.mean([part[metric] for part in direct_parts])) for metric in direct_parts[0]}
+        balanced[model] = {
+            metric: float(np.mean([part[metric] for part in balanced_parts])) for metric in direct_parts[0]
+        }
+    draws = {f"{model}__{metric}": np.empty(replicates) for model in models for metric in points[model]}
+    index = 0
+    for chunk in _weight_chunks(n_units, replicates, seed, 32):
+        for cluster_weights in chunk:
+            for model in models:
+                parts = [
+                    reduce_part(model, stratum, cluster_weights[membership])
+                    for stratum, membership in zip(species, memberships, strict=True)
+                ]
+                for metric in points[model]:
+                    draws[f"{model}__{metric}"][index] = np.mean([part[metric] for part in parts])
+            index += 1
+    min_units = min(len(np.unique(ref)) if resampling_unit == "backbone" else len(ref) for ref in references)
+    rows = [
+        _summary_row(
+            model,
+            dataset,
+            "macro",
+            metric,
+            point,
+            balanced[model][metric],
+            draws[f"{model}__{metric}"],
+            n_spectra=len(all_backbones),
+            n_backbones=len(np.unique(all_backbones)),
+            n_units=min_units,
+            num_replicates=replicates,
+            seed=seed,
+            resampling_unit=resampling_unit,
+            estimand="equal_stratum_mean_of_spectrum_weighted_metrics",
+        )
+        for model in models
+        for metric, point in points[model].items()
+    ]
+    provenance = {
+        "macro": True,
+        "dataset": dataset,
+        "species": "macro",
+        "species_order": species,
+        "aggregation": "equal_stratum_macro",
+        "num_replicates": replicates,
+        "seed": seed,
+        "fdr": fdr,
+        "n_spectra": len(all_backbones),
+        "resampling_unit": resampling_unit,
+        "model_order": models,
+        "metric_order": list(RACE_METRICS),
+        "replicate_keys": list(draws),
+        "caches": {model: {"members": [keyed[(model, stratum)][1] for stratum in species]} for model in models},
+    }
+    output_prefix = Path(output_prefix)
+    _atomic_outputs(output_prefix, pd.DataFrame(rows), draws, provenance)
     return validate_outputs(output_prefix)
 
 
@@ -952,6 +1261,7 @@ def bootstrap_registered_group(  # noqa: PLR0913
     num_replicates: int = 5000,
     seed: int = 42,
     chunk_size: int = 32,
+    resampling_unit: str = "backbone",
 ) -> pd.DataFrame:
     """Bootstrap one manifest-selected dataset/species group.
 
@@ -968,6 +1278,8 @@ def bootstrap_registered_group(  # noqa: PLR0913
         Root receiving ``<dataset>/<species>/bootstrap`` bundles.
     num_replicates, seed, chunk_size : int
         Shared-draw bootstrap settings forwarded to :func:`bootstrap_group`.
+    resampling_unit : {"backbone", "spectrum"}
+        Backbone clusters by default; spectrum mode is a conditional diagnostic.
 
     Returns
     -------
@@ -1004,6 +1316,7 @@ def bootstrap_registered_group(  # noqa: PLR0913
         num_replicates=num_replicates,
         seed=seed,
         chunk_size=chunk_size,
+        resampling_unit=resampling_unit,
     )
 
 
@@ -1024,6 +1337,7 @@ def build_cache_command(  # noqa: PLR0913
     accept_malformed_pyroglu: bool = False,  # noqa: FBT001, FBT002
     alphabet_contract: Path | None = None,
     target_hdf: Path | None = None,
+    reference_repair: Path | None = None,
 ) -> None:
     """Build one simple aligned model cache."""
     build_cache(
@@ -1039,6 +1353,7 @@ def build_cache_command(  # noqa: PLR0913
         accept_malformed_pyroglu=accept_malformed_pyroglu,
         alphabet_contract=alphabet_contract,
         target_hdf=target_hdf,
+        reference_repair=reference_repair,
     )
     typer.echo(output_path)
 
@@ -1092,20 +1407,22 @@ def build_registered_cache_group_command(
 
 
 @app.command("run")
-def run_command(
+def run_command(  # noqa: PLR0913 - explicit CLI options
     output_prefix: Path,
     cache: list[Path] = typer.Option(..., "--cache"),
     num_replicates: int = 5000,
     seed: int = 42,
     chunk_size: int = 32,
+    resampling_unit: str = "backbone",
 ) -> None:
-    """Run one shared-draw spectrum bootstrap group."""
+    """Run a paired backbone bootstrap (spectrum mode is conditional diagnostic)."""
     summary = bootstrap_group(
         cache,
         output_prefix,
         num_replicates=num_replicates,
         seed=seed,
         chunk_size=chunk_size,
+        resampling_unit=resampling_unit,
     )
     typer.echo(f"{output_prefix}: {len(summary)} summary rows")
 
@@ -1119,6 +1436,7 @@ def run_registered_group_command(  # noqa: PLR0913
     num_replicates: int = 5000,
     seed: int = 42,
     chunk_size: int = 32,
+    resampling_unit: str = "backbone",
 ) -> None:
     """Run one group selected from tracked cache manifests."""
     summary = bootstrap_registered_group(
@@ -1129,6 +1447,7 @@ def run_registered_group_command(  # noqa: PLR0913
         num_replicates=num_replicates,
         seed=seed,
         chunk_size=chunk_size,
+        resampling_unit=resampling_unit,
     )
     typer.echo(f"{group_manifest}:{task_id}: {len(summary)} summary rows")
 
@@ -1142,8 +1461,9 @@ def run_pooled_command(  # noqa: PLR0913 - pooled identity needs every axis name
     num_replicates: int = 5000,
     seed: int = 42,
     chunk_size: int = 32,
+    resampling_unit: str = "backbone",
 ) -> None:
-    """Run one shared-draw spectrum bootstrap over several pooled species."""
+    """Run a paired cluster bootstrap over several spectrum-pooled species."""
     summary = bootstrap_pooled_group(
         cache,
         output_prefix,
@@ -1152,6 +1472,23 @@ def run_pooled_command(  # noqa: PLR0913 - pooled identity needs every axis name
         num_replicates=num_replicates,
         seed=seed,
         chunk_size=chunk_size,
+        resampling_unit=resampling_unit,
+    )
+    typer.echo(f"{output_prefix}: {len(summary)} summary rows")
+
+
+@app.command("run-macro")
+def run_macro_command(  # noqa: PLR0913 - explicit CLI options
+    output_prefix: Path = typer.Option(..., "--output-prefix"),
+    cache_path: list[Path] = typer.Option(..., "--cache-path"),
+    replicates: int = 2000,
+    seed: int = 42,
+    fdr: float = 0.05,
+    resampling_unit: str = "backbone",
+) -> None:
+    """Run an equal-stratum macro with shared backbone weights across strata."""
+    summary = bootstrap_macro_group(
+        cache_path, output_prefix, replicates=replicates, seed=seed, fdr=fdr, resampling_unit=resampling_unit
     )
     typer.echo(f"{output_prefix}: {len(summary)} summary rows")
 

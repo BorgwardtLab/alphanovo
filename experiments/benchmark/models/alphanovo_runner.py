@@ -191,7 +191,7 @@ def run_alphanovo_cell(  # noqa: PLR0913 # decoding config is explicit, not bund
         multi_objective=multi_objective,
     )
     if submit:
-        subprocess.run(cmd, check=True)  # noqa: S603
+        _run_native(cell, out_dir, cmd)
     return results_csv
 
 
@@ -278,5 +278,15 @@ def run_alphanovo_species(  # noqa: PLR0913 # decoding config is explicit, not b
         source_revision=source_revision,
         multi_objective=multi_objective,
     )
-    subprocess.run(cmd, check=True)  # noqa: S603
+    _run_native(species_cell, out_dir, cmd)
     return out_dir / species
+
+
+def _run_native(cell: DatasetCell, out_dir: Path, command: list[str]) -> None:
+    hdf_root = Path(cell.hdf_dir)
+    hdfs = [hdf_root] if hdf_root.is_file() else sorted(hdf_root.glob("*.hdf"))
+    outputs = [out_dir / path.stem / f"{path.stem}_predictions.csv" for path in hdfs]
+    subprocess.run(command, check=True)  # noqa: S603
+    for output in outputs:
+        if not output.is_file() or output.stat().st_size == 0:
+            raise ValueError(f"AlphaNovo did not produce a nonempty prediction file: {output}")

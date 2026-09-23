@@ -45,7 +45,7 @@ def load_piprimenovo_predictions(tsv_path: str) -> pd.DataFrame | None:
     ``label``, ``prediction``, or ``score``, *None* is returned.
     """
     try:
-        df = pd.read_csv(tsv_path, sep="\t")
+        df = pd.read_csv(tsv_path, sep="\t", keep_default_na=False, na_values=["", "null"])
     except (FileNotFoundError, pd.errors.ParserError) as e:
         logger.error(f"Error reading {tsv_path}: {e}")
         return None
@@ -61,17 +61,18 @@ def load_piprimenovo_predictions(tsv_path: str) -> pd.DataFrame | None:
 def _extract_scan_indices(labels: pd.Series) -> list[int]:
     """Extract numeric scan indices from the *label* column.
 
-    Each *label* entry should look like ``Index=123,SourceFile=…``. If the pattern
-    cannot be parsed, ``-1`` is returned for that entry so that the caller can
-    fall back appropriately.
+    Flat labels without any ``Index=`` marker retain row order. Once an index
+    marker occurs, every row must carry a complete nonnegative integer index.
     """
+    values = labels.astype(str).tolist()
+    if not any("Index=" in label for label in values):
+        return [-1] * len(values)
     scan_indices: list[int] = []
-    for lbl in labels.astype(str):
-        match = re.search(r"Index=(\d+)", lbl)
-        if match:
-            scan_indices.append(int(match.group(1)))
-        else:
-            scan_indices.append(-1)
+    for row, label in enumerate(values):
+        match = re.search(r"(?:^|,)Index=(\d+)(?=,|$)", label)
+        if match is None:
+            raise ValueError(f"Malformed or missing PiPrimeNovo spectrum index at row {row}: {label!r}")
+        scan_indices.append(int(match.group(1)))
     return scan_indices
 
 
@@ -110,9 +111,12 @@ def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[floa
     scan_indices = _extract_scan_indices(df["label"])
     valid_indices = [idx for idx in scan_indices if idx >= 0]
 
+    sequences = df["prediction"].fillna("").astype(str).tolist()
+    scores = df["score"].astype(float).tolist()
+    scores = [score if sequence.strip() else float("nan") for sequence, score in zip(sequences, scores, strict=True)]
     if not valid_indices:
         logger.info(f"Loaded {len(df)} predictions from {tsv_path} in TSV row order (no scan index to align on)")
-        return df["prediction"].tolist(), df["score"].astype(float).tolist(), False
+        return sequences, scores, False
 
     max_scan = max(valid_indices)
     sequences_full: list[str] = [""] * (max_scan + 1)
@@ -120,10 +124,7 @@ def process_piprimenovo_predictions(tsv_path: str) -> tuple[list[str], list[floa
 
     seen: set[int] = set()
     n_collisions = 0
-    for seq, conf, idx in zip(df["prediction"], df["score"].astype(float), scan_indices, strict=True):
-        if idx < 0:
-            continue  # unparsable entry - skip alignment
-
+    for seq, conf, idx in zip(sequences, scores, scan_indices, strict=True):
         if idx in seen:
             n_collisions += 1
             continue
@@ -172,7 +173,7 @@ def _load_piprimenovo_predictions_helper(pred_path: str) -> LoadedPredictions | 
 
     conf_tensor = None
     if conf_scores and len(conf_scores) == len(sequences):
-        conf_tensor = torch.tensor(conf_scores, dtype=torch.float32)
+        conf_tensor = torch.tensor(conf_scores, dtype=torch.float64)
 
     return LoadedPredictions(
         sequences=sequences,
@@ -197,6 +198,7 @@ def run(config: EvalRunConfig) -> None:
             _load_piprimenovo_predictions_helper,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
         )
         return
 
@@ -208,6 +210,7 @@ def run(config: EvalRunConfig) -> None:
         _load_piprimenovo_predictions_helper,
         accept_malformed_pyroglu=config.accept_malformed_pyroglu,
         hdf_dir=config.hdf_dir,
+        reference_repair=config.reference_repair,
     )
 
     if config.export_tokenized_with_metrics:
@@ -219,4 +222,5 @@ def run(config: EvalRunConfig) -> None:
             _load_piprimenovo_predictions_helper,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
         )

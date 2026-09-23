@@ -36,8 +36,8 @@ cell="${line%%|*}"; sp="${line##*|}"
 [ -n "$cell" ] && [ -n "$sp" ] || { echo "FATAL: bad manifest line $SLURM_ARRAY_TASK_ID: '$line'"; exit 1; }
 
 mgf_dir="${MGF_DIR:-$(python3 -c "
-import yaml; d=yaml.safe_load(open('experiments/benchmark/config/datasets.yaml'))
-print(d['root']+'/'+d['cells']['$cell']['mgf_dir'])")}"
+from experiments.benchmark.registry import CFG, load_datasets
+print(load_datasets(CFG / 'datasets.yaml')['$cell'].mgf_dir)")}"
 MGF="$mgf_dir/$sp.mgf"
 OUT_DIR="$BENCH/predictions/PiPrimeNovo/$cell"; mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/$sp.tsv"

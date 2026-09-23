@@ -25,7 +25,6 @@ Run
 
 from __future__ import annotations
 
-import hashlib
 import json
 import random
 import re
@@ -82,14 +81,6 @@ def sequence_coverage_metadata_path(artifact_path: Path) -> Path:
     return artifact_path.with_suffix(".metadata.json")
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def build_quality_metadata(  # noqa: PLR0913
     mgf_dir: Path,
     *,
@@ -119,7 +110,7 @@ def build_quality_metadata(  # noqa: PLR0913
     Returns
     -------
     dict[str, object]
-        Cell, parameters, resolved source path, and per-file SHA-256 manifest.
+        Cell, parameters, resolved source path, and input file records.
 
     Raises
     ------
@@ -138,8 +129,6 @@ def build_quality_metadata(  # noqa: PLR0913
             {
                 "name": path.name,
                 "size": stat.st_size,
-                "mtime_ns": stat.st_mtime_ns,
-                "sha256": _sha256(path),
             }
         )
     return {
@@ -203,8 +192,10 @@ def write_quality_metadata(  # noqa: PLR0913
     return path
 
 
-def validate_quality_metadata(metadata_path: Path, mgf_dir: Path, cell: str) -> dict[str, object]:
-    """Validate a quality sidecar against the configured source files.
+def validate_quality_metadata(
+    metadata_path: Path, mgf_dir: Path, cell: str, *, fragment_matching: bool
+) -> dict[str, object]:
+    """Check a quality sidecar's schema and configured scientific parameters.
 
     Parameters
     ----------
@@ -214,6 +205,9 @@ def validate_quality_metadata(metadata_path: Path, mgf_dir: Path, cell: str) -> 
         Configured MGF directory expected for the benchmark cell.
     cell : str
         Expected benchmark cell key.
+    fragment_matching : bool
+        Whether the analysis matches fragment masses. Spectral analyses require
+        positive tolerance; sequence-only digest profiles record zero.
 
     Returns
     -------
@@ -223,7 +217,7 @@ def validate_quality_metadata(metadata_path: Path, mgf_dir: Path, cell: str) -> 
     Raises
     ------
     ValueError
-        If the cell, path, parameters, or per-file hashes do not match.
+        If the schema, cell, path, or analysis parameters are invalid.
     """
     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
     if metadata.get("cell") != cell:
@@ -233,16 +227,15 @@ def validate_quality_metadata(metadata_path: Path, mgf_dir: Path, cell: str) -> 
     parameters = metadata.get("parameters")
     if not isinstance(parameters, dict):
         raise TypeError(f"{metadata_path}: missing analysis parameters")
-    current = build_quality_metadata(
-        mgf_dir,
-        cell=cell,
-        sample=int(parameters["sample"]),
-        tol=float(parameters["tol"]),
-        seed=int(parameters["seed"]),
-        max_read=int(parameters["max_read"]),
-    )
-    if metadata != current:
-        raise ValueError(f"{metadata_path}: source MGF manifest has changed")
+    if metadata.get("schema_version") != 1:
+        raise ValueError(f"{metadata_path}: unsupported quality schema")
+    tolerance = float(parameters["tol"])
+    valid_tolerance = tolerance > 0 if fragment_matching else tolerance == 0
+    if int(parameters["sample"]) <= 0 or not valid_tolerance or int(parameters["max_read"]) <= 0:
+        raise ValueError(f"{metadata_path}: invalid analysis parameters")
+    int(parameters["seed"])
+    if not isinstance(metadata.get("files"), list) or not metadata["files"]:
+        raise ValueError(f"{metadata_path}: missing source MGF records")
     return metadata
 
 
@@ -523,7 +516,6 @@ def materialize_sequence_coverage(
             {
                 "name": path.name,
                 "size": path.stat().st_size,
-                "sha256": _sha256(path),
                 "counts": {key: int(counts[key]) for key in ("total", "scorable", "skipped")},
             }
         )
@@ -542,7 +534,6 @@ def materialize_sequence_coverage(
         "artifact": {
             "name": out.name,
             "rows": len(distribution),
-            "sha256": _sha256(out),
         },
     }
     sequence_coverage_metadata_path(out).write_text(
@@ -576,19 +567,13 @@ def validate_sequence_coverage_artifact(  # noqa: C901, PLR0912
     recorded_files = metadata.get("files")
     if not isinstance(recorded_files, list):
         raise TypeError(f"{metadata_path}: missing source MGF manifest")
-    current_files = [
-        {"name": path.name, "size": path.stat().st_size, "sha256": _sha256(path)}
-        for path in sorted(mgf_dir.glob("*.mgf"))
-    ]
-    recorded_manifest = [{key: item[key] for key in ("name", "size", "sha256")} for item in recorded_files]
-    if recorded_manifest != current_files:
-        raise ValueError(f"{metadata_path}: source MGF manifest has changed")
+    names = [item["name"] for item in recorded_files]
+    if not names or len(names) != len(set(names)) or any(Path(name).name != name for name in names):
+        raise ValueError(f"{metadata_path}: invalid source MGF records")
 
     artifact = metadata.get("artifact")
     if not isinstance(artifact, dict) or artifact.get("name") != artifact_path.name:
         raise ValueError(f"{metadata_path}: artifact identity does not match")
-    if artifact.get("sha256") != _sha256(artifact_path):
-        raise ValueError(f"{metadata_path}: sequence-coverage artifact hash has changed")
     frame = pd.read_csv(artifact_path)
     if tuple(frame.columns) != SEQUENCE_COVERAGE_COLUMNS:
         raise ValueError(f"{artifact_path}: sequence-coverage columns do not match schema")

@@ -19,7 +19,7 @@ REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktre
 BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
 MANIFEST=${1:?usage: instanovo_chunk.sbatch MANIFEST}
 TASK_ID=${SLURM_ARRAY_TASK_ID:?submit as a one-indexed array}
-: "${INSTANOVO_KNAPSACK_PATH:?export INSTANOVO_KNAPSACK_PATH to the validated cache directory}"
+: "${INSTANOVO_KNAPSACK_PATH:?export INSTANOVO_KNAPSACK_PATH to the selected cache directory}"
 
 export PATH="/fs/home/hartout/.pixi/bin:$PATH"
 cd "$REPO"
@@ -29,7 +29,7 @@ if [[ -z "$line" ]]; then
   echo "no chunk manifest row for task $TASK_ID" >&2
   exit 1
 fi
-IFS=$'\t' read -r MODEL ACCELERATOR_PROFILE CELL SPECIES SOURCE_MGF SOURCE_SHA SOURCE_SPECTRA CHUNK_INDEX CHUNK_COUNT START_BYTE END_BYTE CHUNK_SPECTRA PADDING_SPECTRA CHUNK_SHA CHUNK_OUTPUT FINAL_OUTPUT BATCH_SIZE SEED RUNTIME_KEY <<<"$line"
+IFS=$'\t' read -r MODEL ACCELERATOR_PROFILE CELL SPECIES SOURCE_MGF SOURCE_SPECTRA CHUNK_INDEX CHUNK_COUNT START_BYTE END_BYTE CHUNK_SPECTRA PADDING_SPECTRA CHUNK_OUTPUT FINAL_OUTPUT BATCH_SIZE SEED RUNTIME_KEY <<<"$line"
 if [[ "$MODEL" != "InstaNovo" && "$MODEL" != "InstaNovo+" ]]; then
   echo "unsupported chunk model: $MODEL" >&2
   exit 1
@@ -59,7 +59,7 @@ case "$ACCELERATOR_PROFILE" in
     ;;
 esac
 
-if uv run python -m experiments.benchmark.instanovo_chunk validate-output "$MANIFEST" "$TASK_ID"; then
+if uv run --offline --frozen --no-sync python -m experiments.benchmark.instanovo_chunk validate-output "$MANIFEST" "$TASK_ID"; then
   exit 0
 fi
 
@@ -67,7 +67,7 @@ CHUNK_BYTES=$((END_BYTE - START_BYTE))
 REQUIRED_GB=$((CHUNK_BYTES / 1000000000 + 5)) BENCH_TMP_FALLBACK="$BENCH/tmp" source "$REPO/experiments/benchmark/select_tmpdir.sh"
 LOCAL_MGF="$TMPDIR/$SPECIES.mgf"
 LOCAL_OUTPUT="$TMPDIR/prediction.csv"
-uv run python -m experiments.benchmark.instanovo_chunk extract "$MANIFEST" "$TASK_ID" "$LOCAL_MGF"
+uv run --offline --frozen --no-sync python -m experiments.benchmark.instanovo_chunk extract "$MANIFEST" "$TASK_ID" "$LOCAL_MGF"
 
 export INSTANOVO_SEED="$SEED"
 
@@ -77,20 +77,20 @@ else
   unset INSTANOVO_PREDICT_BATCH_SIZE || true
 fi
 
-uv run python - "$MODEL" "$LOCAL_MGF" "$LOCAL_OUTPUT" <<'PY'
+uv run --offline --frozen --no-sync python - "$MODEL" "$LOCAL_MGF" "$LOCAL_OUTPUT" <<'PY'
 import subprocess
 import sys
 from pathlib import Path
 
 from experiments.benchmark.models.competitor_runner import build_run_command
-from experiments.benchmark.registry import load_models
+from experiments.benchmark.registry import CFG, load_models
 
 model_name, mgf, output = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
-model = load_models("experiments/benchmark/config/models.yaml")[model_name]
+model = load_models(CFG / "models.yaml")[model_name]
 command = build_run_command(model, mgf, output)
 print("RUN:", command[-1][:200], flush=True)
 sys.exit(subprocess.run(command).returncode)
 PY
 
-uv run python -m experiments.benchmark.instanovo_chunk publish-output "$MANIFEST" "$TASK_ID" "$LOCAL_OUTPUT"
+uv run --offline --frozen --no-sync python -m experiments.benchmark.instanovo_chunk publish-output "$MANIFEST" "$TASK_ID" "$LOCAL_OUTPUT"
 echo "OK $MODEL/$CELL/$SPECIES chunk $((CHUNK_INDEX + 1))/$CHUNK_COUNT -> $CHUNK_OUTPUT ($CHUNK_SPECTRA rows)"

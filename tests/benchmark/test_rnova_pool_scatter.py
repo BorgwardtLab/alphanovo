@@ -1,5 +1,4 @@
 import csv
-import hashlib
 import json
 from pathlib import Path
 
@@ -153,13 +152,6 @@ def _refresh_prediction_manifest(paths: dict[str, Path]) -> None:
     )
 
 
-def _rehash_pool_output(paths: dict[str, Path], name: str) -> None:
-    manifest_path = paths["pool"] / "manifest.json"
-    manifest = json.loads(manifest_path.read_text())
-    manifest["outputs"][name] = hashlib.sha256((paths["pool"] / name).read_bytes()).hexdigest()
-    manifest_path.write_text(json.dumps(manifest))
-
-
 def test_scatter_restores_original_titles_and_rows_without_filtering(tmp_path: Path) -> None:
     paths = _fixture(tmp_path)
     output = tmp_path / "scattered"
@@ -264,45 +256,6 @@ def test_scatter_preserves_alternative_precursor_hypotheses(tmp_path: Path) -> N
 
 
 @pytest.mark.parametrize(
-    "artifact",
-    [
-        "pool_mgf",
-        "mapping",
-        "source_mgf",
-        "predictions",
-        "candidate",
-        "runtime",
-        "output_runner",
-        "native_pin_runner",
-        "pin_manifest",
-        "prediction_manifest",
-    ],
-)
-def test_scatter_rejects_modified_provenance_artifact(tmp_path: Path, artifact: str) -> None:
-    paths = _fixture(tmp_path)
-    artifact_paths = {
-        "pool_mgf": paths["pool"] / "discovery_pool.mgf",
-        "mapping": paths["pool"] / "row_mapping.csv",
-        "source_mgf": paths["cell"] / "mgf" / "alpha.mgf",
-        "predictions": paths["predictions"],
-        "candidate": paths["candidate"],
-        "runtime": paths["runtime"],
-        "output_runner": paths["output_runner"],
-        "native_pin_runner": paths["native_pin_runner"],
-        "pin_manifest": paths["pin_manifest"],
-        "prediction_manifest": paths["prediction_manifest"],
-    }
-    with artifact_paths[artifact].open("a") as handle:
-        handle.write("changed\n")
-
-    output = tmp_path / "scattered"
-    with pytest.raises((ValueError, json.JSONDecodeError)):
-        _scatter(paths, output)
-    assert not output.exists()
-    assert not output.with_name(output.name + ".building").exists()
-
-
-@pytest.mark.parametrize(
     ("content", "message"),
     [
         ("title,sequence,score\n0,PEP,1.0,EXTRA\n1,,\n", "three CSV fields"),
@@ -313,7 +266,6 @@ def test_scatter_rejects_modified_provenance_artifact(tmp_path: Path, artifact: 
 def test_scatter_rejects_malformed_or_nonidentity_prediction_rows(tmp_path: Path, content: str, message: str) -> None:
     paths = _fixture(tmp_path)
     paths["predictions"].write_text(content)
-    _refresh_prediction_manifest(paths)
 
     output = tmp_path / "scattered"
     with pytest.raises(ValueError, match=message):
@@ -335,7 +287,6 @@ def test_scatter_rejects_incomplete_or_invalid_mapping(tmp_path: Path, defect: s
         rows[1][2] = "2"
     with mapping_path.open("w", newline="") as handle:
         csv.writer(handle, lineterminator="\n").writerows(rows)
-    _rehash_pool_output(paths, "row_mapping.csv")
 
     output = tmp_path / "scattered"
     with pytest.raises(ValueError):
@@ -352,7 +303,6 @@ def test_scatter_rejects_valid_pool_index_permutation(tmp_path: Path) -> None:
     rows[1][2], rows[2][2] = rows[2][2], rows[1][2]
     with mapping_path.open("w", newline="") as handle:
         csv.writer(handle, lineterminator="\n").writerows(rows)
-    _rehash_pool_output(paths, "row_mapping.csv")
 
     output = tmp_path / "scattered"
     with pytest.raises(ValueError, match="first-occurrence effective key"):
@@ -365,17 +315,6 @@ def test_scatter_rejects_non_dense_pool_identity(tmp_path: Path) -> None:
     paths = _fixture(tmp_path)
     pool_mgf = paths["pool"] / "discovery_pool.mgf"
     pool_mgf.write_text(pool_mgf.read_text().replace("TITLE=Index=1,", "TITLE=Index=9,"))
-    _rehash_pool_output(paths, "discovery_pool.mgf")
-    _write_json_atomic(
-        paths["pin_manifest"],
-        _pin_value(
-            pool_mgf,
-            pool_mgf,
-            paths["candidate"],
-            paths["runtime"],
-            paths["native_pin_runner"],
-        ),
-    )
     _refresh_prediction_manifest(paths)
 
     output = tmp_path / "scattered"

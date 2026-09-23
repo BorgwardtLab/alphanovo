@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+export UV_NO_SYNC=1
 
 if [[ $# -ne 12 ]]; then
   echo "usage: $0 <input-hdf-dir> <output-dir> <cell> <checkpoint> <n-beams> <n-return> <method> <batch-size> <multi-objective> <source-root|-> <source-revision|-> <precursor-match-mode>" >&2
@@ -106,14 +107,14 @@ for hdf_path in "${hdf_paths[@]}"; do
   species_hydra_root="$hydra_root/$species"
   (
     cd "$source_root"
-    uv run --offline --frozen python scripts/inference.py \
+    PYTHONPATH="$source_root${PYTHONPATH:+:$PYTHONPATH}" uv run --offline --frozen python scripts/inference.py \
       "hydra.run.dir=$species_hydra_root" \
       "inference.model.checkpoint=$checkpoint" \
       "inference.peak_path=$hdf_path" \
       "inference.output_path=$species_output" \
       "inference.precursor_match_mode=$precursor_match_mode" \
       inference.save_speclib=false \
-      inference.compute_metrics=true \
+      inference.compute_metrics=false \
       model.varlen=false \
       "model.prediction_method=$prediction_method" \
       "model.n_beams=$n_beams" \

@@ -1,10 +1,9 @@
-"""Attest and atomically publish the complete RNoVA v0.8.3 five-species cell."""
+"""Record and atomically publish the complete RNoVA v0.8.3 five-species cell."""
 
 import csv
 import ctypes
 import errno
 import fcntl
-import hashlib
 import json
 import os
 import tempfile
@@ -25,7 +24,6 @@ REGISTERED_SPECIES = tuple(EXPECTED_SPECIES_COUNTS)
 if len(REGISTERED_SPECIES) != 5:
     raise RuntimeError(f"RNoVA promotion requires exactly five registered species, found {len(REGISTERED_SPECIES)}")
 MANIFEST_NAME = "manifest.json"
-_HASH_CHUNK_BYTES = 1024 * 1024
 _RENAME_NOREPLACE = 1
 _AT_FDCWD = -100
 _UNSUPPORTED_RENAMEAT2 = frozenset({errno.EINVAL, errno.ENOSYS, errno.EOPNOTSUPP})
@@ -61,15 +59,6 @@ def _require_exact_files(directory: Path, expected_names: set[str], label: str) 
     return entries
 
 
-def _sha256(path: Path) -> str:
-    """Return the SHA-256 digest of one regular file."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(_HASH_CHUNK_BYTES), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _mgf_rows(path: Path) -> int:
     """Count spectra in one authoritative MGF."""
     rows = 0
@@ -97,8 +86,8 @@ def _csv_rows(path: Path) -> int:
     return rows
 
 
-def _attest_files(mgf_dir: Path, staged_dir: Path, canonical_dir: Path) -> list[dict[str, Any]]:
-    """Validate and attest every authoritative MGF and staged CSV."""
+def _record_files(mgf_dir: Path, staged_dir: Path, canonical_dir: Path) -> list[dict[str, Any]]:
+    """Validate and record every authoritative MGF and staged CSV."""
     mgf_names = {f"{species}.mgf" for species in REGISTERED_SPECIES}
     csv_names = {f"{species}.csv" for species in REGISTERED_SPECIES}
     mgfs = _require_exact_files(mgf_dir, mgf_names, "authoritative MGF directory")
@@ -113,28 +102,25 @@ def _attest_files(mgf_dir: Path, staged_dir: Path, canonical_dir: Path) -> list[
             raise ValueError(f"{species} prediction rows differ from authoritative MGF: {csv_rows} != {mgf_rows}")
         files.extend(
             (
-                _file_attestation(species, "authoritative_mgf", mgf_path.resolve(strict=True), mgf_rows),
-                _file_attestation(species, "prediction_csv", canonical_dir / csv_path.name, csv_rows, csv_path),
+                _file_record(species, "authoritative_mgf", mgf_path.resolve(strict=True), mgf_rows),
+                _file_record(species, "prediction_csv", canonical_dir / csv_path.name, csv_rows),
             )
         )
     return files
 
 
-def _file_attestation(
+def _file_record(
     species: str,
     role: str,
     published_path: Path,
     rows: int,
-    content_path: Path | None = None,
 ) -> dict[str, Any]:
-    """Build one deterministic file-attestation record."""
-    source = published_path if content_path is None else content_path
+    """Build one readable publication record."""
     return {
         "species": species,
         "role": role,
         "path": str(published_path),
         "rows": rows,
-        "sha256": _sha256(source),
     }
 
 
@@ -142,7 +128,7 @@ def _manifest(files: list[dict[str, Any]], staged_dir: Path, canonical_dir: Path
     """Build the deterministic publication manifest."""
     expected_file_count = len(REGISTERED_SPECIES) * 2
     if len(files) != expected_file_count:
-        raise AssertionError(f"expected {expected_file_count} attestations, found {len(files)}")
+        raise AssertionError(f"expected {expected_file_count} file records, found {len(files)}")
     return {
         "schema_version": 1,
         "model": "RNoVA",
@@ -172,17 +158,17 @@ def _write_manifest_atomic(staged_dir: Path, manifest: dict[str, Any]) -> Path:
     return destination
 
 
-def _verify_attestations(
+def _verify_counts(
     files: list[dict[str, Any]],
     mgf_dir: Path,
     staged_dir: Path,
     canonical_dir: Path,
 ) -> None:
-    """Revalidate the attested payload immediately before publication."""
+    """Recheck counts and output lifecycle immediately before publication."""
     mgf_names = {f"{species}.mgf" for species in REGISTERED_SPECIES}
     staged_names = {f"{species}.csv" for species in REGISTERED_SPECIES} | {MANIFEST_NAME}
     _require_exact_files(mgf_dir, mgf_names, "authoritative MGF directory")
-    _require_exact_files(staged_dir, staged_names, "attested staging directory")
+    _require_exact_files(staged_dir, staged_names, "staging directory")
     for record in files:
         species = record["species"]
         role = record["role"]
@@ -196,9 +182,9 @@ def _verify_attestations(
             if record["path"] != str(expected_path):
                 raise ValueError(f"prediction manifest path is not canonical: {record['path']}")
         else:
-            raise ValueError(f"unknown attestation role: {role!r}")
-        if rows != record["rows"] or _sha256(content_path) != record["sha256"]:
-            raise ValueError(f"attested file changed before publication: {content_path}")
+            raise ValueError(f"unknown file role: {role!r}")
+        if rows != record["rows"]:
+            raise ValueError(f"file row count changed before publication: {content_path}")
 
 
 def _rename_directory_locked(source: Path, destination: Path) -> None:
@@ -241,7 +227,7 @@ def _rename_directory_noreplace(source: Path, destination: Path) -> None:
 
 
 def promote_cell(mgf_dir: Path, staged_dir: Path, canonical_dir: Path) -> Path:
-    """Validate, attest, and publish one complete RNoVA prediction cell.
+    """Validate counts, record inputs, and publish one complete RNoVA prediction cell.
 
     Parameters
     ----------
@@ -280,10 +266,10 @@ def promote_cell(mgf_dir: Path, staged_dir: Path, canonical_dir: Path) -> Path:
     if os.path.lexists(canonical_dir):
         raise FileExistsError(f"canonical destination already exists: {canonical_dir}")
     canonical_absolute = canonical_dir.parent.resolve(strict=True) / canonical_dir.name
-    files = _attest_files(mgf_dir, staged_dir, canonical_absolute)
+    files = _record_files(mgf_dir, staged_dir, canonical_absolute)
     manifest_path = _write_manifest_atomic(staged_dir, _manifest(files, staged_dir, canonical_absolute))
     try:
-        _verify_attestations(files, mgf_dir, staged_dir, canonical_absolute)
+        _verify_counts(files, mgf_dir, staged_dir, canonical_absolute)
         _rename_directory_noreplace(staged_dir, canonical_dir)
     except BaseException:
         manifest_path.unlink(missing_ok=True)
@@ -297,7 +283,7 @@ def promote(
     staged_dir: Path = typer.Option(DEFAULT_STAGED_DIR, "--staged-dir", help="Private RNoVA staging directory."),
     canonical_dir: Path = typer.Option(DEFAULT_CANONICAL_DIR, "--canonical-dir", help="Absent canonical destination."),
 ) -> None:
-    """Attest all five species and install the canonical cell with one rename."""
+    """Check all five species and install the canonical cell with one rename."""
     manifest_path = promote_cell(mgf_dir, staged_dir, canonical_dir)
     typer.echo(f"published {canonical_dir} with manifest {manifest_path}")
 

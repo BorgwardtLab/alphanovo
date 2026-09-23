@@ -9,9 +9,9 @@ a resubmit skips them.
 Splitting and reassembly here preserve order but the full RNoVA pipeline must
 not run independently per chunk: stage 4 derives a global top-k PTM vocabulary,
 which feeds SeqFiller. ``rnova_resumable.sbatch`` therefore pins that vocabulary
-from the whole species with stages 1-4, then chunks only stage 5. Every reusable
-pin and prediction artifact is content-addressed against its input, runtime,
-candidate vocabulary, and output bytes; cardinality alone never authorizes reuse.
+from the whole species with stages 1-4, then chunks only stage 5. Reusable products
+are explicitly managed in their run directories with recorded input paths and
+row-count checks; their files and runtime are not content-authenticated.
 """
 
 from __future__ import annotations

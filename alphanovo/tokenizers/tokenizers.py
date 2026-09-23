@@ -167,26 +167,8 @@ class Alphabet:
         return masses_dict
 
     @staticmethod
-    def _round_masses(masses_dict: dict[str, float]) -> dict[str, float]:
-        """Round masses to 4 decimal places for consistency.
-
-        Parameters
-        ----------
-        masses_dict : dict[str, float]
-            Dictionary of token masses.
-
-        Returns
-        -------
-        dict[str, float]
-            Dictionary with rounded masses.
-        """
-        for mod, mass in masses_dict.items():
-            masses_dict[mod] = round(mass, 4)
-        return masses_dict
-
-    @staticmethod
     def _generate_masses(amino_acids: list[str], modifications: dict[str, float]) -> dict[str, float]:
-        """Generate complete dictionary of token masses.
+        """Generate the full-precision dictionary of token masses.
 
         This includes amino acid masses, modification masses, and special tokens
         (which have mass 0).
@@ -208,7 +190,7 @@ class Alphabet:
         # Add special tokens with mass 0
         for token in Alphabet.SPECIAL_TOKENS:
             masses_dict[token] = 0.0
-        return Alphabet._round_masses(masses_dict)
+        return masses_dict
 
     @staticmethod
     def _generate_mass_equivalences(masses: dict[str, float]) -> dict[str, str]:
@@ -218,13 +200,10 @@ class Alphabet:
         places) and maps them to a representative token. This is used during decoding
         to handle mass-based equivalences.
 
-        Note: Masses are already rounded to 4 decimal places by `_round_masses` before
-        being passed to this function, so exact equality comparison is sufficient.
-
         Parameters
         ----------
         masses : dict[str, float]
-            Dictionary mapping tokens to their masses (already rounded to 4 decimal places).
+            Dictionary mapping tokens to their full-precision masses.
 
         Returns
         -------
@@ -239,11 +218,11 @@ class Alphabet:
             if token.startswith("<") and token.endswith(">"):
                 continue
 
-            # Since masses are already rounded to 4 decimal places, exact equality is sufficient
-            if mass in mass_groups:
-                mass_groups[mass].append(token)
+            grouped_mass = round(mass, 4)
+            if grouped_mass in mass_groups:
+                mass_groups[grouped_mass].append(token)
             else:
-                mass_groups[mass] = [token]
+                mass_groups[grouped_mass] = [token]
 
         for group_tokens in mass_groups.values():
             if len(group_tokens) > 1:

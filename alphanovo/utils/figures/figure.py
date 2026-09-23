@@ -4,10 +4,15 @@ from typing import cast
 
 import matplotlib.pyplot as plt
 from alphapepttools.pl.figure import AxisManager, label_axes, save_figure, stylize
+from alphapepttools.pl.figure import config as _alphapepttools_config
 from alphapepttools.pl.figure import create_figure as _create_figure
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
+
+# alphapepttools snapshots its own 0.17 pt hairline at import time and reapplies it
+# whenever AxisManager returns an axes. Bind that styling seam to the manuscript band.
+_alphapepttools_config["linewidths"].update(plot_settings.linewidths)
 
 __all__ = ["AxisManager", "create_figure", "label_axes", "save_figure", "stylize"]
 

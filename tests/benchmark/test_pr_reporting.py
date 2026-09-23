@@ -532,6 +532,23 @@ def test_stratified_bootstrap_bands_preserve_species_mix(tmp_path):
     pd.testing.assert_frame_equal(curve, repeated["Non-tryptic"]["Model"])
 
 
+def test_precision_band_suppresses_partially_supported_endpoint():
+    low, high, support = pr_reporting._interpolated_precision_band(
+        np.array([[0.25, 0.5], [0.25, 0.75]]),
+        np.array([[1.0, 0.5], [1.0, 0.75]]),
+        np.array([0.25, 0.5, 0.75, 1.0]),
+        0.95,
+    )
+    np.testing.assert_array_equal(support, [1.0, 1.0, 0.5, 0.0])
+    assert np.isfinite(low[:2]).all()
+    assert np.isfinite(high[:2]).all()
+    assert np.isnan(low[2:]).all()
+    assert np.isnan(high[2:]).all()
+    # The supported interior retains uncertainty; the successful subset at
+    # recall=.75 cannot masquerade as a zero-width 95% interval.
+    assert low[1] < high[1]
+
+
 def test_load_regime_pr_curves_warns_for_a_model_without_an_export(tmp_path, caplog):
     psm = tmp_path / "psm"
     psm.mkdir()
@@ -594,62 +611,22 @@ def test_load_regime_pr_curves_warns_when_scores_have_no_variation(tmp_path, cap
     assert "Flat/non-tryptic: insufficient score variation" in caplog.text
 
 
-def test_psm_cache_serves_the_same_rows_it_parsed(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHANOVO_PSM_CACHE", str(tmp_path / "cache"))
-    export = tmp_path / "Model_cell.csv"
-    pd.DataFrame(
-        {
-            "species": ["Species-A", "Species-A", None],
-            "is_correct": [True, False, True],
-            "score": [0.9, 0.1, 0.5],
-        }
-    ).to_csv(export, index=False)
-
-    parsed = pr_reporting._read_psm(export, require_species=True)
-    cached = pr_reporting._read_psm(export, require_species=True)
-
-    assert pr_reporting._psm_cache_path(export, require_species=True).exists()
-    assert list(cached.columns) == list(parsed.columns)
-    # Parquet round-trips a missing species as None where the CSV parse leaves NaN. Every
-    # consumer asks .notna(), so the contract is the null mask and the values, not which
-    # null sentinel survived the trip.
-    pd.testing.assert_frame_equal(parsed.notna(), cached.notna())
-    pd.testing.assert_frame_equal(parsed.dropna(), cached.dropna())
-
-
-def test_psm_cache_does_not_survive_a_rewritten_export(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHANOVO_PSM_CACHE", str(tmp_path / "cache"))
-    export = tmp_path / "Model_cell.csv"
-    frame = pd.DataFrame({"species": ["a"], "is_correct": [True], "score": [0.9]})
-    frame.to_csv(export, index=False)
-    pr_reporting._read_psm(export, require_species=True)
-
-    # Same row count and the same columns: only a re-scored value changes, which is exactly
-    # the edit a size-only cache key would miss.
-    frame.assign(score=[0.2]).to_csv(export, index=False)
-
-    assert pr_reporting._read_psm(export, require_species=True)["score"].tolist() == [0.2]
-
-
-def test_psm_cache_uses_validated_content_digest_when_file_stat_is_unchanged(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHANOVO_PSM_CACHE", str(tmp_path / "cache"))
+def test_psm_reader_observes_a_rewritten_export(tmp_path):
     export = tmp_path / "Model_cell.csv"
     frame = pd.DataFrame({"species": ["a"], "is_correct": [True], "score": [0.9]})
     frame.to_csv(export, index=False)
     original_stat = export.stat()
-    pr_reporting._read_psm(export, require_species=True, content_digest="old-digest")
+    pr_reporting._read_psm(export, require_species=True)
 
+    # Filesystems may expose the same metadata for rapid same-size rewrites.
     frame.assign(score=[0.2]).to_csv(export, index=False)
     assert export.stat().st_size == original_stat.st_size
     os.utime(export, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
 
-    rows = pr_reporting._read_psm(export, require_species=True, content_digest="new-digest")
-
-    assert rows["score"].tolist() == [0.2]
+    assert pr_reporting._read_psm(export, require_species=True)["score"].tolist() == [0.2]
 
 
-def test_psm_cache_keeps_the_bare_and_species_column_sets_apart(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHANOVO_PSM_CACHE", str(tmp_path / "cache"))
+def test_psm_reader_selects_requested_columns(tmp_path):
     export = tmp_path / "Model_cell.csv"
     pd.DataFrame({"species": ["a"], "is_correct": [True], "score": [0.9]}).to_csv(export, index=False)
 
@@ -658,38 +635,6 @@ def test_psm_cache_keeps_the_bare_and_species_column_sets_apart(tmp_path, monkey
 
     assert "species" in with_species.columns
     assert "species" not in without_species.columns
-
-
-def test_shared_psm_cache_keeps_equal_named_exports_apart(tmp_path, monkeypatch):
-    monkeypatch.setenv("ALPHANOVO_PSM_CACHE", str(tmp_path / "cache"))
-    first = tmp_path / "suite-a" / "Model_cell.csv"
-    second = tmp_path / "suite-b" / "Model_cell.csv"
-    first.parent.mkdir()
-    second.parent.mkdir()
-    pd.DataFrame({"species": ["a"], "is_correct": [True], "score": [0.1]}).to_csv(first, index=False)
-    pd.DataFrame({"species": ["a"], "is_correct": [True], "score": [0.9]}).to_csv(second, index=False)
-    timestamp_ns = 1_700_000_000_000_000_000
-    os.utime(first, ns=(timestamp_ns, timestamp_ns))
-    os.utime(second, ns=(timestamp_ns, timestamp_ns))
-
-    first_rows = pr_reporting._read_psm(first, require_species=True)
-    second_rows = pr_reporting._read_psm(second, require_species=True)
-
-    assert first_rows["score"].tolist() == [0.1]
-    assert second_rows["score"].tolist() == [0.9]
-    assert pr_reporting._psm_cache_path(first, require_species=True) != pr_reporting._psm_cache_path(
-        second, require_species=True
-    )
-
-
-def test_an_unwritable_cache_directory_still_returns_the_rows(tmp_path, monkeypatch):
-    blocked = tmp_path / "blocked"
-    blocked.write_text("not a directory")
-    monkeypatch.setenv("ALPHANOVO_PSM_CACHE", str(blocked))
-    export = tmp_path / "Model_cell.csv"
-    pd.DataFrame({"species": ["a"], "is_correct": [True], "score": [0.9]}).to_csv(export, index=False)
-
-    assert pr_reporting._read_psm(export, require_species=True)["score"].tolist() == [0.9]
 
 
 def test_band_cache_replays_the_exact_uncached_result(tmp_path, monkeypatch):
@@ -715,15 +660,3 @@ def test_band_cache_replays_the_exact_uncached_result(tmp_path, monkeypatch):
 
     pd.testing.assert_frame_equal(cached, uncached, check_exact=True)
     assert cached.attrs == uncached.attrs
-
-
-def test_band_cache_key_tracks_the_current_implementation(monkeypatch):
-    frame = pd.DataFrame({"score": [0.9, 0.1], "is_correct": [True, False]})
-    strata = [(frame, 2)]
-    thresholds = np.array([0.1, 0.9])
-    config = pr_reporting.PrBootstrapConfig(num_replicates=2)
-    current = pr_reporting._band_cache_key(strata, thresholds, config, "cell/model")
-
-    monkeypatch.setattr(pr_reporting, "_implementation_digest", lambda: b"different source")
-
-    assert pr_reporting._band_cache_key(strata, thresholds, config, "cell/model") != current

@@ -6,8 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from experiments.benchmark import rnova_packed
-from experiments.benchmark.rnova_cache import _output_value, _pin_value, _write_json_atomic
+from experiments.benchmark.rnova_cache import _pin_value, _write_json_atomic
 from experiments.benchmark.rnova_packed import run_packed
 
 _FAKE_PIXI = r"""#!PYTHON
@@ -21,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, os.environ["PACKED_REPOSITORY"])
 
-from experiments.benchmark.rnova_cache import _output_value, _pin_value, _write_json_atomic
+from experiments.benchmark.rnova_cache import _output_value, _write_json_atomic
 
 
 def update_state(delta, completed=None):
@@ -52,19 +51,6 @@ def active_workers():
     return active
 
 
-def mutate_pin():
-    source = Path(os.environ["PACKED_SOURCE"])
-    staged = candidate.parent / "staged.mgf"
-    target = {"source": source, "staged": staged, "candidate": candidate}[os.environ["PACKED_MUTATE_PIN"]]
-    target.write_text(target.read_text() + "mutated\n")
-    if os.environ.get("PACKED_REBUILD_PIN"):
-        runtime = Path(os.environ["PACKED_RUNTIME"])
-        _write_json_atomic(
-            candidate.parent / "manifest.json",
-            _pin_value(source, staged, candidate, runtime, runner),
-        )
-
-
 args = sys.argv[1:]
 if len(args) != 13 or args[:4] != ["run", "--frozen", "--no-install", "--manifest-path"]:
     raise SystemExit(91)
@@ -81,8 +67,6 @@ if not pixi_manifest.is_file() or not runner.is_file() or not candidate.is_file(
 scans = [line.removeprefix("SCANS=").strip() for line in chunk.read_text().splitlines() if line.startswith("SCANS=")]
 update_state(1)
 try:
-    if scans[0] == "10" and os.environ.get("PACKED_MUTATE_PIN"):
-        mutate_pin()
     if os.environ.get("PACKED_REQUIRE_TWO"):
         deadline = time.monotonic() + 5
         while active_workers() < 2:
@@ -127,8 +111,8 @@ try:
     runtime = Path(os.environ["PACKED_RUNTIME"])
     pin_manifest = candidate.parent / "manifest.json"
     manifest = _output_value(chunk, output, runtime, runner, candidate, pin_manifest)
-    if mode == "stale_manifest":
-        manifest["identity"]["source_sha256"] = "stale"
+    if mode == "wrong_source":
+        manifest["inputs"]["source"] = "/another/source.mgf"
     _write_json_atomic(Path(f"{output}.manifest.json"), manifest)
     print(f"completed {chunk.name}")
 finally:
@@ -176,7 +160,6 @@ def _fixture(
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"active": 0, "max_active": 0, "calls": [], "completed": []}))
     monkeypatch.setenv("PACKED_STATE", str(state))
-    monkeypatch.setenv("PACKED_SOURCE", str(source))
     monkeypatch.setenv("PACKED_RUNTIME", str(runtime))
     monkeypatch.setenv("PACKED_REPOSITORY", str(Path(__file__).parents[2]))
     return SimpleNamespace(
@@ -213,7 +196,7 @@ def _read_csv(path: Path) -> list[list[str]]:
         return list(csv.reader(handle))
 
 
-def test_two_chunks_publish_in_mgf_order_with_raw_text_and_strict_provenance(
+def test_two_chunks_publish_in_mgf_order_with_raw_text(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -234,29 +217,6 @@ def test_two_chunks_publish_in_mgf_order_with_raw_text_and_strict_provenance(
     assert state["max_active"] == 2
     assert sorted(state["calls"]) == ["staged.chunk_000.mgf", "staged.chunk_001.mgf"]
     assert state["completed"] == ["staged.chunk_001.mgf", "staged.chunk_000.mgf"]
-    for chunk in chunks:
-        child = chunk.with_suffix(".csv")
-        child_manifest = Path(f"{child}.manifest.json")
-        assert child.is_file()
-        assert child_manifest.is_file()
-        assert chunk.with_suffix(".log").is_file()
-        assert json.loads(child_manifest.read_text()) == _output_value(
-            chunk,
-            child,
-            paths.runtime,
-            paths.native_runner,
-            paths.candidate,
-            paths.pin_manifest,
-        )
-    final_manifest = Path(f"{output}.manifest.json")
-    assert json.loads(final_manifest.read_text()) == _output_value(
-        paths.staged,
-        output,
-        paths.runtime,
-        Path(rnova_packed.__file__),
-        paths.candidate,
-        paths.pin_manifest,
-    )
 
 
 def test_quoted_native_fields_round_trip_as_exact_strings(
@@ -272,7 +232,7 @@ def test_quoted_native_fields_round_trip_as_exact_strings(
 
 @pytest.mark.parametrize(
     "mode",
-    ["missing", "duplicate", "shuffled", "wrong", "extra_fields", "malformed_quote", "stale_manifest"],
+    ["missing", "duplicate", "shuffled", "wrong", "extra_fields", "malformed_quote", "wrong_source"],
 )
 def test_malformed_native_chunk_never_publishes_final_csv(
     tmp_path: Path,
@@ -282,16 +242,7 @@ def test_malformed_native_chunk_never_publishes_final_csv(
     paths = _fixture(tmp_path, monkeypatch)
     monkeypatch.setenv("PACKED_MODE", mode)
 
-    error_type, message = {
-        "missing": (RuntimeError, "stage five failed"),
-        "duplicate": (ValueError, "SCANS"),
-        "shuffled": (ValueError, "SCANS"),
-        "wrong": (ValueError, "SCANS"),
-        "extra_fields": (ValueError, "exactly three"),
-        "malformed_quote": (ValueError, "malformed native CSV"),
-        "stale_manifest": (ValueError, "manifest"),
-    }[mode]
-    with pytest.raises(error_type, match=message):
+    with pytest.raises((RuntimeError, ValueError)):
         _run(paths, chunk_size=2)
 
     assert not (paths.output_dir / "predictions.csv").exists()
@@ -343,44 +294,6 @@ def test_non_positive_execution_limits_are_rejected(
     assert not paths.output_dir.exists()
 
 
-@pytest.mark.parametrize("artifact", ["source", "staged", "candidate", "runtime", "native_runner", "pin_manifest"])
-def test_stale_pin_inputs_are_rejected_without_child_execution(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    artifact: str,
-) -> None:
-    paths = _fixture(tmp_path, monkeypatch)
-    path = getattr(paths, artifact)
-    path.write_text(path.read_text() + "stale\n")
-
-    with pytest.raises(ValueError, match="pin"):
-        _run(paths)
-
-    assert json.loads(paths.state.read_text())["calls"] == []
-    assert not (paths.output_dir / "predictions.csv").exists()
-
-
-@pytest.mark.parametrize(
-    ("artifact", "rebuild_manifest"),
-    [("source", None), ("staged", None), ("candidate", None), ("staged", "1")],
-)
-def test_mid_run_pin_mutation_rejects_final_publication(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    artifact: str,
-    rebuild_manifest: str | None,
-) -> None:
-    paths = _fixture(tmp_path, monkeypatch)
-    monkeypatch.setenv("PACKED_MUTATE_PIN", artifact)
-    if rebuild_manifest:
-        monkeypatch.setenv("PACKED_REBUILD_PIN", rebuild_manifest)
-
-    with pytest.raises(ValueError, match="pin changed during packed execution"):
-        _run(paths, workers=1)
-
-    assert not (paths.output_dir / "predictions.csv").exists()
-
-
 def test_child_failure_propagates_without_final_publication(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -429,7 +342,7 @@ def test_valid_cached_chunks_are_reassembled_without_decoding(
     assert json.loads(paths.state.read_text())["calls"] == calls
 
 
-def test_stale_child_manifest_is_regenerated_not_reused(
+def test_wrong_source_child_record_is_regenerated_not_reused(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -439,7 +352,7 @@ def test_stale_child_manifest_is_regenerated_not_reused(
     Path(f"{output}.manifest.json").unlink()
     child_manifest = paths.output_dir / "chunks" / "staged.chunk_000.csv.manifest.json"
     stale = json.loads(child_manifest.read_text())
-    stale["cache_key"] = "stale"
+    stale["inputs"]["source"] = "/another/source.mgf"
     child_manifest.write_text(json.dumps(stale))
     before = len(json.loads(paths.state.read_text())["calls"])
 

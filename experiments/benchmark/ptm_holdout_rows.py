@@ -41,6 +41,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     ordered_strata,
     stratum_labels,
     validate_legend_height,
+    write_panel_evidence,
 )
 from experiments.immunopeptidomics.shared.panel_style import (
     apply_panel_style,
@@ -88,6 +89,7 @@ def rows(
     apply_panel_style()
     frame, _ = load_panel_data(runtag, cell_root, min_psms)
     intervals = load_intervals(runtag)
+    write_panel_evidence(frame, out_dir)
     strata = ordered_strata(frame, family)
     if not strata:
         raise ValueError(f"no strata in family {family!r}")

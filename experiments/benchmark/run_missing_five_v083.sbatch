@@ -49,7 +49,7 @@ from experiments.benchmark.derive_five_v083_predictions import (
     applicable_competitors,
 )
 from experiments.benchmark.models.competitor_runner import build_run_command, output_ext
-from experiments.benchmark.registry import ModelSpec, load_models
+from experiments.benchmark.registry import CFG, ModelSpec, load_models
 
 CELL = "five_deleaked"
 SOURCE_CELL = "five_leaked"
@@ -57,7 +57,7 @@ SUITE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_
 CURATED_ROOT = SUITE_ROOT / "curated" / "five_v083_deleaked"
 MISSING_MGF_ROOT = CURATED_ROOT / "missing_mgf"
 OUTPUT_ROOT = SUITE_ROOT / "predictions" / f".{CELL}_missing"
-MODELS_PATH = Path("experiments/benchmark/config/models.yaml")
+MODELS_PATH = CFG / "models.yaml"
 EXPECTED_MODELS = EXPECTED_DERIVED_MODELS
 MISSING_SPECIES = (
     ("Chromera_Velia", 236),

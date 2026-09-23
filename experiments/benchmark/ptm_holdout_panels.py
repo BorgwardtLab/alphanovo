@@ -34,6 +34,7 @@ import numpy as np
 import pandas as pd
 import typer
 from loguru import logger
+from matplotlib.axes import Axes
 from matplotlib.container import ErrorbarContainer
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
@@ -45,6 +46,8 @@ from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.layout import POINTS_PER_INCH
 from experiments.benchmark.crosscheck_novobench import normalize_metric_names
 from experiments.benchmark.plotting import MAIN_FIGURE_EXCLUDED_MODEL_KEYS
+from experiments.benchmark.ptm_holdout_bootstrap import validate_bootstrap_cell
+from experiments.benchmark.registry import CFG, load_models
 from experiments.benchmark.staging import bench_root
 from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
@@ -63,7 +66,7 @@ app = typer.Typer(add_completion=False, help=__doc__)
 CELL = "ptm_holdout"
 DEFAULT_OUT = Path("outputs/supplementary_figures/ptm_holdout_v083")
 
-DecoderCapability = Literal["fixed", "open", "unsupported"]
+DecoderCapability = Literal["fixed", "open", "unsupported", "mass_only"]
 
 
 #: Residue-, position- and mass-specific capabilities shared by the pinned fixed-vocabulary
@@ -101,6 +104,8 @@ _FIXED_DECODER_SUPPORT: dict[str, frozenset[str]] = {
     "instanovo": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
     "casanovo": _COMMON_FIXED_SUPPORT,
     "modanovo": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT | _MODANOVO_EXTRA_SUPPORT,
+    "instanovop": _COMMON_FIXED_SUPPORT | _PHOSPHO_FIXED_SUPPORT,
+    "primenovoptm": _COMMON_FIXED_SUPPORT,
     "primenovo": _COMMON_FIXED_SUPPORT,
     "adanovo": _COMMON_FIXED_SUPPORT,
     "contranovo": _COMMON_FIXED_SUPPORT,
@@ -123,6 +128,8 @@ def decoder_capability(model_key: str, modification: str) -> DecoderCapability:
         return "fixed"
     if model_key in _OPEN_DISCOVERY_MODELS:
         return "open"
+    if model_key == "primenovoptm" and modification in _PHOSPHO_FIXED_SUPPORT:
+        return "mass_only"
     support = _FIXED_DECODER_SUPPORT.get(model_key)
     if support is None:
         raise ValueError(f"no decoder capability contract for model {model_key!r}")
@@ -134,8 +141,8 @@ def decoder_capability(model_key: str, modification: str) -> DecoderCapability:
 #: here. FDR and AUC are deliberately absent -- they are the only metrics that would need a
 #: trustworthy per-spectrum confidence, and they are not published.
 METRICS: dict[str, tuple[str, str]] = {
-    "pep_recall": ("Peptide recall", "mass-matched peptides / labelled spectra"),
-    "pep_precision": ("Peptide precision", "mass-matched peptides / predicted spectra"),
+    "pep_recall": ("Peptide mass recall", "mass-matched peptides / labelled spectra"),
+    "pep_precision": ("Peptide mass precision", "mass-matched peptides / predicted spectra"),
 }
 
 _FAMILY_TITLE = {
@@ -276,7 +283,14 @@ def stratum_labels(frame: pd.DataFrame, strata: list[str]) -> list[str]:
     wants to *measure* the labels before sizing a page has to come through here, or the reserved
     band is sized from strings the figure never draws.
     """
-    return list(frame.groupby("stratum").modification.first().reindex(strata))
+    labels = list(frame.groupby("stratum").modification.first().reindex(strata))
+    if "n_backbones" in frame:
+        counts = frame.groupby("stratum").n_backbones.first().reindex(strata)
+        labels = [
+            f"{label} [B=?]" if pd.isna(n) else f"{label} [B={int(n)}{' (low)' if n < 32 else ''}]"
+            for label, n in zip(labels, counts, strict=True)
+        ]
+    return labels
 
 
 def _decoder_modification_labels(frame: pd.DataFrame, strata: list[str]) -> list[str]:
@@ -316,10 +330,8 @@ def filter_main_figure_models(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.loc[~panel_keys.isin(MAIN_FIGURE_EXCLUDED_MODEL_KEYS)].copy()
 
 
-#: Default display floor, in PSMs. The cell itself is built with no floor -- all 78 modifications
-#: carrying any held-out data are materialized and scored -- so this is purely what the figure
-#: draws. 200 reproduces the original panels; the strata below it hold 928 PSMs between them
-#: (0.15% of the cell) and their intervals are too wide to read as a result.
+#: Display floor only, not an inference eligibility or an independent-sample threshold.
+#: The audited materialized inventory contains 75 strata; all must remain in coverage exports.
 DEFAULT_MIN_PSMS = 200
 
 
@@ -364,7 +376,51 @@ def load_panel_data(
         right_on="stratum",
         how="inner",
     )
+    population = manifest[["stratum", "modification", "psms_emitted"]]
+    grid = pd.MultiIndex.from_product(
+        [frame.model.unique(), population.stratum, list(METRICS)],
+        names=["model", "stratum", "short_metric"],
+    ).to_frame(index=False)
+    frame = grid.merge(
+        frame.drop(columns=["modification", "psms_emitted"]),
+        on=["model", "stratum", "short_metric"],
+        how="left",
+        validate="one_to_one",
+    ).merge(population, on="stratum", validate="many_to_one")
     frame["panel_key"] = frame.model.map(_panel_key)
+    intervals = load_intervals(runtag)
+    if intervals is None:
+        frame["n_spectra"] = frame.psms_emitted
+        frame["n_backbones"] = np.nan
+        frame["interval_status"] = "unavailable"
+        frame["resampling_unit"] = "unknown"
+    else:
+        metadata_columns = [
+            "panel_key",
+            "stratum",
+            "n_spectra",
+            "n_backbones",
+            "resampling_unit",
+            "interval_status",
+            "pep_recall_backbone_balanced",
+            "pep_precision_backbone_balanced",
+            "pep_recall_interval_status",
+            "pep_precision_interval_status",
+        ]
+        frame = frame.merge(
+            intervals[metadata_columns], on=["panel_key", "stratum"], how="left", validate="many_to_one"
+        )
+        population_counts = intervals.groupby("stratum")[["n_spectra", "n_backbones"]]
+        if not population_counts.agg(lambda values: values.eq(values.iloc[0]).all()).all().all():
+            raise ValueError("bootstrap models disagree on the reference population")
+        counts = population_counts.first()
+        expected_counts = frame.stratum.map(counts.n_spectra)
+        if ((expected_counts.notna()) & (expected_counts != frame.psms_emitted)).any():
+            raise ValueError("bootstrap reference counts disagree with the stratum manifest")
+        frame["n_backbones"] = frame.stratum.map(counts.n_backbones)
+        frame["interval_status"] = frame.interval_status.fillna("unavailable")
+        frame["resampling_unit"] = frame.resampling_unit.fillna("backbone")
+    frame["estimand"] = "spectrum_weighted"
     if len(thin):
         logger.info(
             f"{len(thin)} strata below the {min_psms}-PSM display floor are scored but not drawn: "
@@ -397,11 +453,12 @@ CAP_SIZE = 1.6
 #: Unsupported markers draw first so a fixed-vocabulary dot lands on top where glyphs collide.
 _CAPABILITY_STYLES: dict[DecoderCapability, tuple[str, bool, str]] = {
     "unsupported": ("x", False, "unsupported"),
-    "open": ("D", False, "open support"),
+    "open": ("D", False, "discovered candidates"),
     "fixed": ("o", True, "fixed support"),
+    "mass_only": ("s", False, "mass-only token"),
 }
-_CAPABILITY_LEGEND_ORDER: tuple[DecoderCapability, ...] = ("fixed", "open", "unsupported")
-_CAPABILITY_GRID_STATES: tuple[DecoderCapability, ...] = ("open", "unsupported")
+_CAPABILITY_LEGEND_ORDER: tuple[DecoderCapability, ...] = ("fixed", "open", "mass_only", "unsupported")
+_CAPABILITY_GRID_STATES: tuple[DecoderCapability, ...] = ("open", "mass_only", "unsupported")
 
 
 def model_dot_handles(keys: list[str]) -> list[Patch]:
@@ -443,34 +500,72 @@ def load_intervals(runtag: str, cell: str = "ptm_holdout") -> pd.DataFrame | Non
     if not path.exists():
         logger.warning(f"no bootstrap intervals at {path}; drawing point estimates only")
         return None
-    frame = pd.read_parquet(path)
+    frame = validate_bootstrap_cell(path)
+    required = {"n_backbones", "resampling_unit", "interval_status"}
+    if not required.issubset(frame):
+        raise ValueError(f"bootstrap lacks population metadata: {sorted(required - set(frame))}")
+    if not frame.resampling_unit.eq("backbone").all():
+        raise ValueError("PTM publication intervals require backbone-cluster resampling")
     frame = filter_main_figure_models(frame)
     frame["panel_key"] = frame.model.map(_panel_key)
     return frame
 
 
-def _interval_arms(
+def _interval_bounds(
     intervals: pd.DataFrame | None,
     key: str,
     metric: str,
     strata: list[str],
     values: np.ndarray,
 ) -> np.ndarray | None:
-    """Return the ``(2, n)`` asymmetric error-bar arms for one model, or None.
-
-    Bootstrap bounds are percentiles, so they are not symmetric about the point estimate and must
-    be passed as distances rather than a single sigma. Clipped at zero because a percentile can
-    land marginally the wrong side of the estimate on a discrete grid, and matplotlib rejects a
-    negative arm outright.
-    """
+    """Validate point agreement and return actual percentile endpoints, never clipped arms."""
     if intervals is None:
         return None
     subset = intervals[intervals.panel_key == key].set_index("stratum")
     if subset.empty:
         return None
-    low = subset[f"{metric}_lo"].reindex(strata).to_numpy(dtype=float)
-    high = subset[f"{metric}_hi"].reindex(strata).to_numpy(dtype=float)
-    return np.vstack([np.clip(values - low, 0.0, None), np.clip(high - values, 0.0, None)])
+    if subset.index.has_duplicates:
+        raise ValueError(f"duplicate bootstrap strata for {key}")
+    subset = subset.reindex(strata)
+    points = subset[metric].to_numpy(dtype=float)
+    comparable = np.isfinite(values) & np.isfinite(points)
+    if not np.allclose(values[comparable], points[comparable], atol=5e-5, rtol=0):
+        raise ValueError(f"stale bootstrap points for {key}/{metric}; regenerate from current scoring")
+    low = subset[f"{metric}_lo"].to_numpy(dtype=float)
+    high = subset[f"{metric}_hi"].to_numpy(dtype=float)
+    finite = np.isfinite(low) & np.isfinite(high)
+    if np.any(finite & ((low > high) | (low < 0) | (high > 1))):
+        raise ValueError(f"invalid bootstrap bounds for {key}/{metric}")
+    status_column = f"{metric}_interval_status"
+    status = subset[status_column] if status_column in subset else subset["interval_status"]
+    estimable = status.eq("estimable").to_numpy()
+    if np.any(finite & ~estimable):
+        raise ValueError(f"non-estimable bootstrap interval has finite bounds for {key}/{metric}")
+    if np.any(estimable & ~finite):
+        raise ValueError(f"estimable bootstrap interval has missing bounds for {key}/{metric}")
+    visible = finite & comparable
+    return np.vstack([np.where(visible, low, np.nan), np.where(visible, high, np.nan)])
+
+
+def _draw_intervals(
+    ax: Axes, positions: Sequence[float], bounds: np.ndarray | None, color: str, *, horizontal: bool = False
+) -> None:
+    """Draw percentile segments independently of point markers (a percentile may exclude its point)."""
+    if bounds is None:
+        return
+    low, high = bounds
+    midpoint = (low + high) / 2
+    kwargs = {"xerr" if horizontal else "yerr": (high - low) / 2}
+    ax.errorbar(
+        midpoint if horizontal else positions,
+        positions if horizontal else midpoint,
+        fmt="none",
+        ecolor=color,
+        elinewidth=plot_settings.linewidths["large"],
+        capsize=CAP_SIZE,
+        capthick=plot_settings.linewidths["large"],
+        **kwargs,
+    )
 
 
 #: Height of one availability row, in axis fractions of the host panel. Thin on purpose: the strip
@@ -514,7 +609,7 @@ def availability_rows(
         Model keys in legend order, and each model's covered strata.
     """
     subset = frame[frame.short_metric == metric]
-    present = {key: set(group.stratum) for key, group in subset.groupby("panel_key")}
+    present = {key: set(group.loc[group.value.notna(), "stratum"]) for key, group in subset.groupby("panel_key")}
     rows = [key for key in MODEL_ORDER if key in present]
     if exceptions_only:
         rows = [key for key in rows if not set(strata).issubset(present[key])]
@@ -598,7 +693,7 @@ def draw_availability(gax: plt.Axes, frame: pd.DataFrame, strata: list[str], met
                 continue
             marker, _, _ = _CAPABILITY_STYLES[capability]
             color = model_color(key)
-            if capability == "open":
+            if capability in {"open", "mass_only"}:
                 gax.scatter(
                     state_positions,
                     [y + 0.5] * len(state_positions),
@@ -703,14 +798,14 @@ def draw_metric(
     series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("panel_key")}
     for key in draw_order(series):
         values = series[key].to_numpy()
-        arms = _interval_arms(intervals, key, metric, strata, values)
+        bounds = _interval_bounds(intervals, key, metric, strata, values)
+        _draw_intervals(ax, list(positions), bounds, model_color(key))
         # Markers only, no connecting line. The x axis is an unordered set of modifications, not a
         # length or a dose. Shape states whether this decoder can represent the target modification.
-        for marker, filled, mask, plotted in _capability_series(key, modification_names, values):
+        for marker, filled, _mask, plotted in _capability_series(key, modification_names, values):
             ax.errorbar(
                 list(positions),
                 plotted,
-                yerr=None if arms is None else np.where(mask, arms, np.nan),
                 linestyle="none",
                 color=model_color(key),
                 marker=marker,
@@ -814,12 +909,12 @@ def draw_metric_horizontal(
     series = {key: group.set_index("stratum").value.reindex(strata) for key, group in subset.groupby("panel_key")}
     for key in draw_order(series):
         values = series[key].to_numpy()
-        arms = _interval_arms(intervals, key, metric, strata, values)
-        for marker, filled, mask, plotted in _capability_series(key, modification_names, values):
+        bounds = _interval_bounds(intervals, key, metric, strata, values)
+        _draw_intervals(ax, y, bounds, model_color(key), horizontal=True)
+        for marker, filled, _mask, plotted in _capability_series(key, modification_names, values):
             ax.errorbar(
                 plotted,
                 y,
-                xerr=None if arms is None else np.where(mask, arms, np.nan),
                 linestyle="none",
                 color=model_color(key),
                 marker=marker,
@@ -854,7 +949,7 @@ def coverage_labels(
 
     A missing error bar is easier to miss still, and worse: the marker is drawn either way, so a
     model with no interval reads as a model whose interval is too small to see. When bootstrap
-    rows are absent, :func:`_interval_arms` returns None. Saying so in the key distinguishes an
+    rows are absent, :func:`_interval_bounds` returns None. Saying so in the key distinguishes an
     absent measurement and a precise one.
 
     Parameters
@@ -866,26 +961,38 @@ def coverage_labels(
     total_strata : int
         Stratum count of the cell, the denominator every model is judged against.
     intervals : pd.DataFrame or None, optional
-        Loaded bootstrap intervals. When given, any key absent from it is marked ``no CI``.
-        When None no interval annotation is made, because then no model has whiskers and
-        the absence is uniform rather than a difference between models.
+        Loaded bootstrap status metadata. Missing or non-estimable intervals are always
+        disclosed, including when every model lacks uncertainty.
 
     Returns
     -------
     list[str]
-        One label per key, suffixed ``(n/total strata)`` and/or ``(no CI)`` as applicable.
+        One label per key, suffixed with partial cohort and unavailable-CI counts.
     """
-    covered = frame.groupby("panel_key").stratum.nunique()
-    with_intervals = None if intervals is None else set(intervals.panel_key.unique())
+    measured = frame[frame.value.notna()] if "value" in frame else frame
+    covered = measured.groupby("panel_key").stratum.nunique()
     labels = []
     for key in keys:
         count = int(covered.get(key, 0))
         notes = []
         if count < total_strata:
             notes.append(f"{count}/{total_strata} strata")
-        if with_intervals is not None and key not in with_intervals:
-            notes.append("no CI")
-        suffix = f" ({', '.join(notes)})" if notes else ""
+        selected = (
+            None
+            if intervals is None
+            else intervals[(intervals.panel_key == key) & intervals.stratum.isin(frame.stratum)]
+        )
+        estimable = 0
+        if selected is not None:
+            metrics = frame.short_metric.unique() if "short_metric" in frame else []
+            status_columns = [f"{metric}_interval_status" for metric in metrics]
+            if status_columns and all(column in selected for column in status_columns):
+                estimable = int(selected[status_columns].eq("estimable").all(axis=1).sum())
+            else:
+                estimable = int(selected.interval_status.eq("estimable").sum())
+        if estimable < count:
+            notes.append(f"CI unavailable: {count - estimable}/{count}")
+        suffix = "".join(f" ({note})" for note in notes)
         labels.append(f"{MODEL_DISPLAY.get(key, key)}{suffix}")
     return labels
 
@@ -894,7 +1001,7 @@ def panel_legend_entries(
     frame: pd.DataFrame,
     keys: list[str],
     intervals: pd.DataFrame | None = None,
-) -> tuple[list[Patch | Line2D], list[str]]:
+) -> tuple[list[Patch], list[str]]:
     """Return ordered model swatches and coverage labels."""
     ordered = [key for key in MODEL_ORDER if key in set(keys)]
     return model_dot_handles(ordered), coverage_labels(frame, ordered, frame.stratum.nunique(), intervals)
@@ -946,8 +1053,10 @@ def draw_panel_legends(
     width_pt, height_pt = fig.get_size_inches() * POINTS_PER_INCH
     gap_pt = plot_settings.font_sizes["small"]
     support_box = support.get_window_extent()
-    model_width, model_height = model_box.size / fig.dpi * POINTS_PER_INCH
-    support_width, support_height = support_box.size / fig.dpi * POINTS_PER_INCH
+    model_width = float(model_box.width) / fig.dpi * POINTS_PER_INCH
+    model_height = float(model_box.height) / fig.dpi * POINTS_PER_INCH
+    support_width = float(support_box.width) / fig.dpi * POINTS_PER_INCH
+    support_height = float(support_box.height) / fig.dpi * POINTS_PER_INCH
     if support_width > width_pt:
         raise ValueError("support legend does not fit the canvas")
     if model_width + gap_pt + support_width <= width_pt:
@@ -1020,6 +1129,33 @@ def add_legend(  # noqa: PLR0913 - figure, data, keys, intervals and both reserv
     fig.tight_layout(rect=(reserve_left, strip + _LEGEND_GAP + reserve_below, 1.0, 1.0))
 
 
+def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
+    """Export availability and distinct estimands without pretending balanced points have intervals."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    frame.to_csv(out_dir / "ptm_population_availability.csv", index=False)
+    sensitivity = frame.copy()
+    sensitivity["estimand"] = "backbone_balanced"
+    sensitivity["value"] = [
+        row.get(f"{row['short_metric']}_backbone_balanced", np.nan) for row in frame.to_dict("records")
+    ]
+    sensitivity["interval_status"] = "not_computed_for_balanced_estimand"
+    pd.concat([frame, sensitivity], ignore_index=True).to_csv(out_dir / "ptm_estimand_sensitivity.csv", index=False)
+    models = load_models(CFG / "models.yaml")
+    capability = frame[["model", "panel_key", "stratum", "modification"]].drop_duplicates().copy()
+    capability["decoder_support"] = [
+        decoder_capability(row.panel_key, row.modification) for row in capability.itertuples(index=False)
+    ]
+    capability["checkpoint"] = capability.model.map(
+        lambda name: dict(models[name].checkpoint_overrides).get(CELL, models[name].checkpoint)
+    )
+    capability["endpoint"] = np.where(
+        capability.panel_key.eq("rnova"), "discovery_and_sequencing", "supported_modification_sequencing"
+    )
+    capability["evidence"] = "ptm_fixed_vs_discovery.md#checkpoint-capability-evidence"
+    capability["training_independence"] = "unverified"
+    capability.to_csv(out_dir / "ptm_checkpoint_capabilities.csv", index=False)
+
+
 @app.command()
 def render(
     runtag: str = typer.Option("20260628", help="Suite run tag"),
@@ -1037,6 +1173,7 @@ def render(
     frame, _ = load_panel_data(runtag, cell_root, min_psms)
     intervals = load_intervals(runtag)
     out_dir.mkdir(parents=True, exist_ok=True)
+    write_panel_evidence(frame, out_dir)
 
     plotted: set[str] = set()
     written: list[Path] = []
@@ -1053,6 +1190,16 @@ def render(
         chunks = [strata[i : i + MAX_STRATA_PER_PANEL] for i in range(0, len(strata), MAX_STRATA_PER_PANEL)]
         for part, chunk in enumerate(chunks, start=1):
             width = COL_W if len(chunk) <= 12 else DBL_W
+            explanation = (
+                "supported-modification sequencing / discovery; overlapping strata; bars=N spectra; B=backbones"
+            )
+            single_width, single_height = _text_extents_pt([explanation], plot_settings.axes["label_size"], 0.0)[0]
+            if single_width > width * POINTS_PER_INCH:
+                explanation = (
+                    "supported-modification sequencing / discovery;\noverlapping strata; bars=N spectra; B=backbones"
+                )
+            explanation_height = measure_text_height_pt(explanation, plot_settings.axes["label_size"], 0.0)
+            explanation_extra_in = max(0.0, explanation_height - single_height) / POINTS_PER_INCH
             suffix = "" if len(chunks) == 1 else f"_part{part}"
             # The rotated name stack is the tallest thing on the panel and its height is set by the
             # data, not by the layout: 61 characters of `Pro->` substitution is 107 pt at 5 pt.
@@ -1065,7 +1212,7 @@ def render(
                 # panel being squeezed. Its height is the row count plus the grid title.
                 grid_rows, _ = availability_rows(frame, chunk, metric)
                 grid_h = grid_rows_height_in(len(grid_rows))
-                height = COL_W * 0.80 + grid_h + band_in
+                height = COL_W * 0.80 + grid_h + band_in + explanation_extra_in
                 if height > plot_settings.max_figure_height_mm / 25.4:
                     raise ValueError(
                         f"{family} {metric}{suffix}: {height * 25.4:.1f} mm exceeds the "
@@ -1089,7 +1236,7 @@ def render(
                 ax.set_title(f"{title} \u2014 {family_label}; {len(chunk)} modifications{span}")
                 ax.set_ylabel(ylabel)
                 draw_availability(gax, frame, chunk, metric)
-                gax.set_xlabel("modification (strata overlap; bars are spectra per stratum)")
+                gax.set_xlabel(explanation)
                 add_legend(fig, frame[frame.stratum.isin(chunk)], keys, intervals=intervals)
                 fig.canvas.draw()
                 validate_stroke_widths(fig)

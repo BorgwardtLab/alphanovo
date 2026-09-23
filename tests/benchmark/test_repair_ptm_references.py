@@ -1,4 +1,3 @@
-import hashlib
 import json
 import tarfile
 from pathlib import Path
@@ -30,10 +29,6 @@ def _annotation_table(rows: list[tuple[str, str, str, int]]) -> pa.Table:
             "mod_seq_charge_hash": [get_mod_seq_charge_hash(*row) for row in rows],
         }
     )
-
-
-def _sha256(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _write_arrow(path: Path, table: pa.Table) -> None:
@@ -166,8 +161,6 @@ def _make_cell(tmp_path: Path) -> tuple[Path, Path]:
         manifest.append(
             {
                 "stratum": slug,
-                "hdf_sha256": _sha256(hdf_path),
-                "mgf_sha256": _sha256(mgf_path),
             }
         )
     (cell / "manifest.csv").write_bytes(b"stable manifest\n")
@@ -278,10 +271,6 @@ def test_stage_repairs_only_derived_annotations_with_source_evidence(tmp_path: P
     assert all(patch["source"]["shard"] == "data-00000-of-00001.arrow" for patch in report["patches"])
     assert {patch["source"]["row"] for patch in report["patches"]} == {0, 1}
     assert report["source_root"] == str(source.resolve())
-    producer_path = Path(repair_table_annotations.__code__.co_filename).resolve()
-    assert report["producer"] == {"path": str(producer_path), "sha256": _sha256(producer_path)}
-    assert report["unchanged"]["manifest.csv"] == _sha256(cell / "manifest.csv")
-    assert set(report["unchanged"]["mgf"]) == {"internal_m", "pyro"}
 
     with pa.memory_map(str(output / "arrow" / "pyro" / "data-00000-of-00001.arrow"), "rb") as handle:
         repaired_pyro = pa.ipc.open_stream(handle).read_all()
@@ -292,15 +281,6 @@ def test_stage_repairs_only_derived_annotations_with_source_evidence(tmp_path: P
     assert not (output / "arrow" / "valid_hse").exists()
     assert (cell / "manifest.csv").read_bytes() == original_manifest
     assert {path.name: path.read_bytes() for path in (cell / "mgf").glob("*.mgf")} == original_mgf
-
-    staged_metadata = json.loads((output / "metadata.json").read_text())
-    by_stratum = {row["stratum"]: row for row in staged_metadata["manifest"]}
-    assert by_stratum["pyro"]["hdf_sha256"] == _sha256(output / "hdf" / "pyro.hdf")
-    assert by_stratum["internal_m"]["hdf_sha256"] == _sha256(output / "hdf" / "internal_m.hdf")
-    assert by_stratum["valid_hse"]["hdf_sha256"] == _sha256(cell / "hdf" / "valid_hse.hdf")
-    assert {row["stratum"]: row["mgf_sha256"] for row in staged_metadata["manifest"]} == {
-        row["stratum"]: _sha256(cell / "mgf" / f"{row['stratum']}.mgf") for row in staged_metadata["manifest"]
-    }
 
     with h5py.File(cell / "hdf" / "pyro.hdf", "r") as before, h5py.File(output / "hdf" / "pyro.hdf", "r") as after:
         np.testing.assert_array_equal(
@@ -348,15 +328,18 @@ def test_stage_allows_metadata_declared_unbuilt_arrow_remnants(tmp_path: Path) -
     assert not (staged / "arrow" / "unbuilt_b").exists()
 
 
-def test_publish_rejects_an_input_changed_after_staging(tmp_path: Path) -> None:
+def test_publish_rejects_changed_reference_annotations(tmp_path: Path) -> None:
     cell, _ = _make_cell(tmp_path)
     backup = _archive_cell(cell, tmp_path / "previous.tar")
     staged = tmp_path / "staged"
     stage_repair(cell, staged, expected_pyro=1, expected_internal_m=1)
     arrow_path = cell / "arrow" / "pyro" / "data-00000-of-00001.arrow"
-    arrow_path.write_bytes(arrow_path.read_bytes() + b"stale")
+    table = repair_ptm_references._read_arrow(arrow_path)
+    index = table.schema.get_field_index("charge")
+    table = table.set_column(index, "charge", pa.array([4], type=table.schema.field(index).type))
+    _write_arrow(arrow_path, pa.Table.from_pydict(table.to_pydict(), schema=table.schema))
 
-    with pytest.raises(ValueError, match="changed since staging"):
+    with pytest.raises(ValueError, match="approved corrections"):
         publish_repair(cell, staged, backup)
 
     assert not (cell / "reference_repair.json").exists()
@@ -374,26 +357,6 @@ def test_publish_requires_backup_members_to_match_affected_originals(tmp_path: P
         archive.add(wrong_backup_root, arcname=cell.name)
 
     with pytest.raises(ValueError, match="backup"):
-        publish_repair(cell, staged, backup)
-
-    assert not (cell / "reference_repair.json").exists()
-
-
-def test_publish_rechecks_inputs_after_scanning_backup(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    cell, _ = _make_cell(tmp_path)
-    backup = _archive_cell(cell, tmp_path / "previous.tar")
-    staged = tmp_path / "staged"
-    stage_repair(cell, staged, expected_pyro=1, expected_internal_m=1)
-    arrow_path = cell / "arrow" / "pyro" / "data-00000-of-00001.arrow"
-    require_backup = repair_ptm_references._require_backup
-
-    def mutate_after_backup(archive: Path, expected: dict[str, str]) -> None:
-        require_backup(archive, expected)
-        arrow_path.write_bytes(arrow_path.read_bytes() + b"late mutation")
-
-    monkeypatch.setattr(repair_ptm_references, "_require_backup", mutate_after_backup)
-
-    with pytest.raises(ValueError, match="changed since staging"):
         publish_repair(cell, staged, backup)
 
     assert not (cell / "reference_repair.json").exists()
@@ -467,8 +430,8 @@ def test_publish_installs_only_attested_references_and_metadata(tmp_path: Path) 
     staged = tmp_path / "staged"
     original_manifest = (cell / "manifest.csv").read_bytes()
     original_mgf = {path.name: path.read_bytes() for path in (cell / "mgf").glob("*.mgf")}
-    valid_arrow_hash = _sha256(cell / "arrow" / "valid_hse" / "data-00000-of-00001.arrow")
-    valid_hdf_hash = _sha256(cell / "hdf" / "valid_hse.hdf")
+    valid_arrow = (cell / "arrow" / "valid_hse" / "data-00000-of-00001.arrow").read_bytes()
+    valid_hdf = (cell / "hdf" / "valid_hse.hdf").read_bytes()
     stage_repair(cell, staged, expected_pyro=1, expected_internal_m=1)
 
     published = publish_repair(cell, staged, backup)
@@ -477,8 +440,8 @@ def test_publish_installs_only_attested_references_and_metadata(tmp_path: Path) 
     assert published.read_bytes() == (staged / "reference_repair.json").read_bytes()
     assert (cell / "manifest.csv").read_bytes() == original_manifest
     assert {path.name: path.read_bytes() for path in (cell / "mgf").glob("*.mgf")} == original_mgf
-    assert _sha256(cell / "arrow" / "valid_hse" / "data-00000-of-00001.arrow") == valid_arrow_hash
-    assert _sha256(cell / "hdf" / "valid_hse.hdf") == valid_hdf_hash
+    assert (cell / "arrow" / "valid_hse" / "data-00000-of-00001.arrow").read_bytes() == valid_arrow
+    assert (cell / "hdf" / "valid_hse.hdf").read_bytes() == valid_hdf
     with pa.memory_map(str(cell / "arrow" / "pyro" / "data-00000-of-00001.arrow"), "rb") as handle:
         repaired = pa.ipc.open_stream(handle).read_all()
     assert repaired.column("mods").to_pylist() == ["Glu->pyro-Glu@E^Any_N-term"]

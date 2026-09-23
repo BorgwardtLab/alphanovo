@@ -15,7 +15,6 @@ from experiments.benchmark import ptm_holdout_composite as composite
 from experiments.benchmark.ptm_holdout_panels import (
     _capability_series,
     _decoder_modification_labels,
-    capability_legend_entries,
     coverage_labels,
     decoder_capability,
     filter_main_figure_models,
@@ -168,6 +167,8 @@ class TestDecoderCapability:
             ("casanovo", "Phospho@S", "unsupported"),
             ("instanovoplus", "Phospho@S", "fixed"),
             ("instanovoplus", "GG@K", "unsupported"),
+            ("instanovop", "Phospho@S", "fixed"),
+            ("primenovoptm", "Phospho@S", "mass_only"),
             ("modanovo", "GG@K", "fixed"),
             ("modanovo", "TMT6plex@K", "unsupported"),
         ],
@@ -185,10 +186,6 @@ class TestDecoderCapability:
 
 class TestCapabilityLegendAndMissingValues:
     """Every layout explains capability markers, and missing results stay marker-free."""
-
-    def test_legend_names_all_capability_states(self) -> None:
-        _, labels = capability_legend_entries()
-        assert labels == ["fixed support", "open support", "unsupported"]
 
     def test_missing_value_stays_nan_in_every_capability_series(self) -> None:
         values = np.array([np.nan, 0.5])
@@ -226,6 +223,45 @@ class TestCoverageLabels:
     def test_absent_model_reports_zero(self, uneven_coverage: pd.DataFrame) -> None:
         labels = coverage_labels(uneven_coverage, ["casanovo"], 3)
         assert "(0/3 strata)" in labels[0]
+
+
+def test_percentile_bounds_are_not_clipped_to_the_point():
+    from experiments.benchmark.ptm_holdout_panels import _interval_bounds
+
+    intervals = pd.DataFrame(
+        {
+            "panel_key": ["alphanovo"],
+            "stratum": ["rare"],
+            "pep_recall": [0.1],
+            "pep_recall_lo": [0.2],
+            "pep_recall_hi": [0.4],
+            "interval_status": ["estimable"],
+        }
+    )
+    bounds = _interval_bounds(intervals, "alphanovo", "pep_recall", ["rare"], np.array([0.1]))
+    np.testing.assert_allclose(bounds[:, 0], [0.2, 0.4])
+    with pytest.raises(ValueError, match="stale bootstrap points"):
+        _interval_bounds(intervals, "alphanovo", "pep_recall", ["rare"], np.array([0.8]))
+
+
+def test_non_estimable_bounds_are_unavailable_not_point_intervals():
+    from experiments.benchmark.ptm_holdout_panels import _interval_bounds
+
+    intervals = pd.DataFrame(
+        {
+            "panel_key": ["alphanovo"],
+            "stratum": ["rare"],
+            "pep_recall": [0.1],
+            "pep_recall_lo": [np.nan],
+            "pep_recall_hi": [np.nan],
+            "interval_status": ["insufficient_units"],
+        }
+    )
+    bounds = _interval_bounds(intervals, "alphanovo", "pep_recall", ["rare"], np.array([0.1]))
+    assert np.isnan(bounds).all()
+    intervals[["pep_recall_lo", "pep_recall_hi"]] = 0.1
+    with pytest.raises(ValueError, match="non-estimable"):
+        _interval_bounds(intervals, "alphanovo", "pep_recall", ["rare"], np.array([0.1]))
 
 
 class TestPageBudget:

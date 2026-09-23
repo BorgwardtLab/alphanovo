@@ -11,7 +11,6 @@ from typing import Any
 
 import pandas as pd
 import torch
-from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
 from external_model_evals._common import (
@@ -51,7 +50,7 @@ def load_instanovo_predictions(csv_path: str, prediction_column: str) -> list[st
         must fail loudly rather than yield empty (and therefore invisible)
         InstaNovo metrics.
     """
-    df = pd.read_csv(csv_path)
+    df = pd.read_csv(csv_path, keep_default_na=False, na_values=["", "null"])
     if prediction_column not in df.columns:
         raise KeyError(
             f"Column '{prediction_column}' not found in {csv_path}; available columns: {df.columns.tolist()}"
@@ -59,212 +58,127 @@ def load_instanovo_predictions(csv_path: str, prediction_column: str) -> list[st
     return df[prediction_column].fillna("").astype(str).tolist()
 
 
-def _try_load_column(csv_path: str, column: str) -> list | None:
-    """Try to load a specific column from CSV file."""
-    try:
-        df = pd.read_csv(csv_path)
-
-        if column not in df.columns:
-            logger.warning(f"Column '{column}' not found in {csv_path}")
-            return None
-
-        return df[column].tolist()
-
-    except Exception as e:  # noqa: BLE001
-        logger.error(f"Error loading column {column} from {csv_path}: {e}")
-        return None
-
-
-def load_instanovo_token_log_probs(csv_path: str) -> list[Any]:
-    """Load token log probabilities from InstaNovo csv file.
-
-    Parameters
-    ----------
-    csv_path : str
-        Path to csv file with predictions
-
-    Returns
-    -------
-    list
-        List of token log probability values. Returns empty list on error or if column not found.
-    """
-    candidate_columns = [
-        "transformer_token_log_probabilities",
-        "token_log_probabilities",
-        "token_log_probs",
-    ]
-
-    for column in candidate_columns:
-        result = _try_load_column(csv_path, column)
-        if result is not None:
-            return result
-
-    logger.warning(
-        f"No token log probability column found or successfully read in {csv_path} from candidates: {candidate_columns}"
-    )
-    return []
-
-
-def _parse_string_log_probs(log_prob_str: str) -> float:
-    """Parse string representation of log probabilities."""
-    try:
-        token_probs = ast.literal_eval(log_prob_str)
-
-        if not isinstance(token_probs, list) or not token_probs:
-            return float("-inf")
-
-        numeric_log_probs = [p for p in token_probs if isinstance(p, (int, float)) and not math.isnan(p)]
-
-        if not numeric_log_probs:
-            return float("-inf")
-
-        return sum(numeric_log_probs)
-
-    except (ValueError, SyntaxError):
-        logger.debug(f"Could not parse token_log_prob_item: {log_prob_str}")
-        return float("-inf")
-
-
-def _parse_token_confidence(log_prob_item: Any) -> float:
-    """Parse a single token log probability item into a confidence score."""
-    sum_log_probs = float("-inf")
-
-    if isinstance(log_prob_item, str) and log_prob_item.startswith("["):
-        sum_log_probs = _parse_string_log_probs(log_prob_item)
-
-    elif isinstance(log_prob_item, float) and math.isnan(log_prob_item):
-        sum_log_probs = float("-inf")
-
-    elif isinstance(log_prob_item, (int, float)):
-        sum_log_probs = float(log_prob_item)
-
-    return math.exp(sum_log_probs)
-
-
-def _calculate_instanovo_confidence(pred_path: str, num_sequences: int) -> torch.Tensor | None:
-    """Calculate confidence scores from InstaNovo token log probabilities."""
-    raw_token_log_probs = load_instanovo_token_log_probs(pred_path)
-
-    if not raw_token_log_probs:
-        return None
-    if all(
-        item is None or (isinstance(item, float) and math.isnan(item)) or (isinstance(item, str) and not item.strip())
-        for item in raw_token_log_probs
-    ):
-        return None
-
-    if len(raw_token_log_probs) != num_sequences:
-        logger.warning(f"Mismatch: {num_sequences} predictions vs {len(raw_token_log_probs)} token log probabilities")
-        return None
-
-    peptide_confidences = []
-    for log_prob_item in raw_token_log_probs:
-        confidence = _parse_token_confidence(log_prob_item)
-        peptide_confidences.append(confidence)
-
-    return torch.tensor(peptide_confidences, dtype=torch.float32)
-
-
+TOKEN_LOG_PROB_COLUMNS = (
+    "transformer_token_log_probabilities",
+    "token_log_probabilities",
+    "token_log_probs",
+)
 PEPTIDE_LOG_PROB_COLUMNS = (
     "log_probs",
     "transformer_log_probs",
     "prediction_log_probability",
 )
-PEPTIDE_PROBABILITY_COLUMNS = ("score",)
+NATIVE_SCORE_COLUMNS = ("score",)
 
 
-def _coerce_scalar_column(csv_path: str, column: str) -> list[float] | None:
-    """Read ``column`` from ``csv_path`` as a list of scalar floats.
-
-    Returns ``None`` when the column is absent or contains any value that is not
-    a plain scalar number (e.g. RNoVA's semicolon-delimited per-token ``score``
-    strings, which are not a peptide-level confidence). Genuine empty/NaN cells
-    are preserved as ``float('nan')`` so downstream masking still works.
-    """
+def load_instanovo_token_log_probs(csv_path: str) -> list[Any]:
+    """Read the first native token-score column; missing columns return []."""
     df = pd.read_csv(csv_path)
-    if column not in df.columns:
-        return None
+    for column in TOKEN_LOG_PROB_COLUMNS:
+        if column in df:
+            return df[column].tolist()
+    return []
 
-    values: list[float] = []
-    for raw in df[column].tolist():
-        if isinstance(raw, (int, float)):
-            values.append(float(raw))
-            continue
-        if raw is None:
-            values.append(float("nan"))
-            continue
+
+def _missing_score(raw: Any) -> bool:
+    return raw is None or (isinstance(raw, str) and not raw.strip()) or (isinstance(raw, float) and math.isnan(raw))
+
+
+def _scalar_score(raw: Any) -> float:
+    """Parse a native ranking score, retaining negative infinity as bottom rank."""
+    if isinstance(raw, bool):
+        raise ValueError(f"Invalid peptide confidence: {raw!r}")  # noqa: TRY004 - malformed confidence data share one public error contract
+    try:
+        value = float(raw)
+    except (ValueError, TypeError) as error:
+        raise ValueError(f"Invalid peptide confidence: {raw!r}") from error
+    if math.isnan(value) or value == math.inf:
+        raise ValueError(f"Invalid peptide confidence: {raw!r}")
+    return value
+
+
+def _parse_token_confidence(raw: Any) -> float:
+    """Sum token log probabilities without exponentiation or dropping bad tokens."""
+    if _missing_score(raw):
+        return math.nan
+    if isinstance(raw, str):
         try:
-            values.append(float(str(raw).strip()))
-        except (TypeError, ValueError):
-            return None
-    return values
+            raw = ast.literal_eval(raw.strip())
+        except (SyntaxError, ValueError) as error:
+            raise ValueError(f"Malformed token log probabilities: {raw!r}") from error
+    if isinstance(raw, (list, tuple)):
+        if not raw:
+            return math.nan
+        values = [_scalar_score(value) for value in raw]
+        if any(value > 0 for value in values):
+            raise ValueError(f"Positive token log probability: {raw!r}")
+        return -math.inf if -math.inf in values else math.fsum(values)
+    value = _scalar_score(raw)
+    if value > 0:
+        raise ValueError(f"Positive token log probability: {raw!r}")
+    return value
 
 
-def _confidence_from_peptide_log_prob(pred_path: str, num_sequences: int) -> torch.Tensor | None:
-    """Confidence from a peptide-level summed log-probability column.
+def _calculate_peptide_confidence(  # noqa: C901, PLR0912 - preserve native score precedence and error semantics
+    pred_path: str, num_sequences: int, *, emitted: list[bool] | None = None
+) -> torch.Tensor | None:
+    """Read native ranking scores with per-row token-to-scalar log fallback.
 
-    InstaNovo and InstaNovo+ write a scalar ``log_probs`` per spectrum (the sum
-    of the token log-probabilities). Exponentiating maps it to a probability in
-    ``(0, 1]`` so the ``conf >= threshold`` gate (threshold 0) never drops a
-    prediction while still providing a genuine ranking for the FDR/AUC curves.
+    Log probabilities stay on the native log scale in float64, preserving ranks
+    even for very unlikely peptides. No probability-range inference or clipping
+    is performed: a native scalar column is an uncalibrated ranking, not a
+    declared probability. Blank token cells (including empty lists) may fall
+    through to scalar log columns, but malformed populated cells fail loudly.
+    A native ``score`` column is used only when the export has no populated log
+    scores: mixing arbitrary score units and log units across rows is invalid.
+    NaN denotes missing confidence, never an invented low-probability prediction.
     """
-    for column in PEPTIDE_LOG_PROB_COLUMNS:
-        values = _coerce_scalar_column(pred_path, column)
-        if values is None:
+    df = pd.read_csv(pred_path)
+    if len(df) != num_sequences:
+        raise ValueError(f"Prediction/confidence row count differs in {pred_path}")
+    if emitted is not None and len(emitted) != num_sequences:
+        raise ValueError(f"Prediction/confidence row count differs in {pred_path}")
+    log_columns = [column for column in (*TOKEN_LOG_PROB_COLUMNS, *PEPTIDE_LOG_PROB_COLUMNS) if column in df]
+    score_columns = [column for column in NATIVE_SCORE_COLUMNS if column in df]
+    if not log_columns and not score_columns:
+        return None
+    scores: list[float] = []
+    for row_index, row in df.iterrows():
+        if emitted is not None and not emitted[row_index]:
+            scores.append(math.nan)
             continue
-        if len(values) != num_sequences:
-            logger.warning(f"Mismatch: {num_sequences} predictions vs {len(values)} '{column}' values in {pred_path}")
-            continue
-        finite = [v for v in values if math.isfinite(v)]
-        if finite and any(v > 0 for v in finite) and min(finite) >= 0.0 and max(finite) <= 1.0:
-            return torch.tensor(values, dtype=torch.float32)
-        confidences = [math.exp(min(v, 0.0)) if math.isfinite(v) else float("nan") for v in values]
-        return torch.tensor(confidences, dtype=torch.float32)
-    return None
-
-
-def _confidence_from_peptide_probability(pred_path: str, num_sequences: int) -> torch.Tensor | None:
-    """Confidence from a native scalar peptide-score column.
-
-    ContraNovo and RefineNovo write a scalar ``score`` that can be used directly
-    as confidence. ContraNovo subtracts one when the predicted peptide misses
-    the precursor-mass tolerance, so valid scores may be negative. Non-scalar
-    values are still rejected, which excludes RNoVA's per-token score strings.
-    """
-    for column in PEPTIDE_PROBABILITY_COLUMNS:
-        values = _coerce_scalar_column(pred_path, column)
-        if values is None:
-            continue
-        if len(values) != num_sequences:
-            logger.warning(f"Mismatch: {num_sequences} predictions vs {len(values)} '{column}' values in {pred_path}")
-            continue
-        finite = [v for v in values if math.isfinite(v)]
-        if not finite or min(finite) < -1.0 or max(finite) > 1.5:
-            continue
-        return torch.tensor(values, dtype=torch.float32)
-    return None
-
-
-def _calculate_peptide_confidence(pred_path: str, num_sequences: int) -> torch.Tensor | None:
-    """Derive a per-peptide confidence from whatever score column the model wrote.
-
-    Tries, in order: token-level log-probability lists (InstaNovo
-    ``token_log_probs``), a peptide-level summed log-probability
-    (``log_probs``), and a peptide-level probability (``score`` for ContraNovo /
-    RefineNovo). RNoVA's Q-scores use a dedicated adapter. Returns ``None`` when
-    no usable scalar score column is present, in which case the caller still reports
-    the unbatched precision/recall because those metrics fall back to counting
-    every prediction when confidence is absent.
-    """
-    conf = _calculate_instanovo_confidence(pred_path, num_sequences)
-    if conf is not None:
-        return conf
-
-    conf = _confidence_from_peptide_log_prob(pred_path, num_sequences)
-    if conf is not None:
-        return conf
-
-    return _confidence_from_peptide_probability(pred_path, num_sequences)
+        value = math.nan
+        for column in log_columns:
+            raw = row[column]
+            if _missing_score(raw):
+                continue
+            try:
+                value = _parse_token_confidence(raw) if column in TOKEN_LOG_PROB_COLUMNS else _scalar_score(raw)
+            except ValueError as error:
+                raise ValueError(f"{pred_path}, row {row_index}, column {column}: {error}") from error
+            if not math.isnan(value):
+                break
+        scores.append(value)
+    if any(not math.isnan(value) for value in scores):
+        if any(
+            math.isnan(value)
+            and (emitted is None or emitted[index])
+            and any(not _missing_score(df.iloc[index][column]) for column in score_columns)
+            for index, value in enumerate(scores)
+        ):
+            raise ValueError(f"Cannot mix native score and log-score units across rows in {pred_path}")
+    else:
+        for index, row in df.iterrows():
+            if emitted is not None and not emitted[index]:
+                continue
+            for column in score_columns:
+                if not _missing_score(row[column]):
+                    try:
+                        scores[index] = _scalar_score(row[column])
+                    except ValueError as error:
+                        raise ValueError(f"{pred_path}, row {index}, column {column}: {error}") from error
+                    break
+    return torch.tensor(scores, dtype=torch.float64)
 
 
 def _load_instanovo_predictions_helper(pred_path: str, instanovo_column: str) -> LoadedPredictions | None:
@@ -282,8 +196,8 @@ def _load_instanovo_predictions_helper(pred_path: str, instanovo_column: str) ->
     LoadedPredictions | None
         Parsed amino-acid sequences, the modification details from the
         Casanovo-format parse, and per-peptide confidence scores derived from
-        whichever score column the model wrote (token/peptide log-probabilities
-        or a peptide probability), or None when no predictions can be loaded
+        whichever score column the model wrote (token/peptide log ranks or native
+        scalar ranks), or None when no predictions can be loaded
         from the file. InstaNovo CSVs carry no scan index, so the payload always
         reports ``index_addressed=False``: the rows are flat CSV file order, and
         a shortfall against the MGF is a positional shift that must fail loudly
@@ -295,7 +209,9 @@ def _load_instanovo_predictions_helper(pred_path: str, instanovo_column: str) ->
 
     sequences, mods, mod_sites, _parse_failed = extract_aa_sequence_and_mod_details(raw_predictions, prediction=True)
 
-    conf_tensor = _calculate_peptide_confidence(pred_path, len(sequences))
+    conf_tensor = _calculate_peptide_confidence(
+        pred_path, len(sequences), emitted=[bool(raw.strip()) for raw in raw_predictions]
+    )
 
     return LoadedPredictions(
         sequences=sequences,
@@ -323,6 +239,7 @@ def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN)
             load_predictions_func,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
         )
         return
 
@@ -334,6 +251,7 @@ def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN)
         load_predictions_func,
         accept_malformed_pyroglu=config.accept_malformed_pyroglu,
         hdf_dir=config.hdf_dir,
+        reference_repair=config.reference_repair,
     )
 
     if config.export_tokenized_with_metrics:
@@ -345,4 +263,5 @@ def run(config: EvalRunConfig, instanovo_column: str = DEFAULT_INSTANOVO_COLUMN)
             load_predictions_func,
             accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
+            reference_repair=config.reference_repair,
         )

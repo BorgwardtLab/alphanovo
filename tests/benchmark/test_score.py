@@ -1,6 +1,5 @@
 import math
 from pathlib import Path
-from types import SimpleNamespace
 
 import pandas as pd
 import pytest
@@ -123,36 +122,39 @@ def test_to_long_drops_stale_rnova_fdr_but_preserves_other_models(tmp_path):
     assert "test/mass_recall_at_fdr" in casanovo_metrics
 
 
-def test_score_cell_requests_only_rnova_published_metrics(tmp_path, monkeypatch):
+def test_score_species_treats_missing_native_target_as_unavailable(tmp_path, monkeypatch, repaired_reference_pair):
+    paths = repaired_reference_pair
     model = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", "rnova", None)
-    cell = DatasetCell("cell", "five", tmp_path, tmp_path)
-    captured = {}
-    pair = SimpleNamespace(
-        predictions=["PEP"],
-        targets=["PEP"],
-        alphabet=object(),
-        precursor_mz=[500.0],
-        charge=[2],
-        confidence=[6.0],
+    cell = DatasetCell(
+        "ptm_holdout", "ptm_holdout", paths["hdf"].parent, paths["mgf"].parent, reference_repair=paths["manifest"]
     )
     monkeypatch.setattr(score_cell, "load_models", lambda _path: {model.name: model})
     monkeypatch.setattr(score_cell, "load_datasets", lambda _path: {cell.key: cell})
     monkeypatch.setattr(score_cell, "bench_root", lambda _runtag: tmp_path)
-    monkeypatch.setattr(score_cell, "_target_hdf", lambda *_args: tmp_path / "target.hdf")
-    monkeypatch.setattr(score_cell, "prepare_ground_truth", lambda *_args, **_kwargs: SimpleNamespace(sequence=["PEP"]))
-    monkeypatch.setattr(score_cell, "_prediction_path", lambda *_args: tmp_path / "prediction.csv")
-    monkeypatch.setattr(score_cell, "prepare_file_pair", lambda *_args, **_kwargs: pair)
+    predictions = score_cell.prediction_dir(tmp_path, model.name, cell.key)
+    predictions.mkdir(parents=True)
+    native = tmp_path / "native-rnova.csv"
+    (predictions / "repaired.csv").symlink_to(native)
+    shards = tmp_path / "shards"
+    shards.mkdir()
+    psm = shards / "RNoVA.repaired.psm.csv"
 
-    def calculate_metrics(*_args, metric_names):
-        captured["metric_names"] = metric_names
-        return {"raw": 0.5}
+    unavailable = score_cell.score_species(
+        cell.key, "repaired", str(paths["mgf"]), "run", str(shards), accept_malformed_pyroglu=False
+    )
+    assert unavailable == {}
+    assert not psm.exists()
 
-    monkeypatch.setattr(score_cell, "calculate_metrics", calculate_metrics)
-    monkeypatch.setattr(score_cell, "psm_rows", lambda *_args: [])
-
-    score_cell.score_species("cell", "homo", "target.mgf", "run", str(tmp_path), accept_malformed_pyroglu=False)
-
-    assert captured["metric_names"] == ("test/mass_precision_recall_batched",)
+    native.write_text(
+        "title,sequence,score\nfirst,PEPTIDE,1;1;1;1;1;1;1\nsecond,PEPTIDE,1;1;1;1;1;1;1\nthird,PEPTIDE,1;1;1;1;1;1;1\n"
+    )
+    available = score_cell.score_species(
+        cell.key, "repaired", str(paths["mgf"]), "run", str(shards), accept_malformed_pyroglu=False
+    )
+    metrics = available[model.name]
+    assert float(metrics["test/mass_precision_recall_batched"]["pep_recall"]) == pytest.approx(1 / 3)
+    assert "test/mass_recall_at_fdr" not in metrics
+    assert len(pd.read_csv(psm)) == 3
 
 
 def test_target_hdf_resolves_canonical_species_name(tmp_path: Path) -> None:

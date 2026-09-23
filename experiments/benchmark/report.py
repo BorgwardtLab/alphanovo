@@ -35,12 +35,11 @@ from experiments.benchmark.pr_reporting import (
     load_mgf_spectrum_counts,
     load_species_pr_curves,
 )
-from experiments.benchmark.registry import DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import HEADLINE_METRICS as METRICS
 from experiments.benchmark.staging import bench_root, normalize_species
 from external_model_evals._common import publishes_fdr
 
-CFG = Path("experiments/benchmark/config")
 _PR_CURVE_SETTINGS = PrCurveSettings(n_points=400, bootstrap=PrBootstrapConfig())
 # Scored metric CSVs preserve four decimal places; cache-derived bootstrap
 # points retain full precision. Half a display unit is therefore equivalent.
@@ -52,11 +51,11 @@ DIRECT_POINT_ATOL = 5.1e-5
 # from only part of the field.
 
 METRIC_LABELS = {
-    "pep_recall": "Peptide recall",
-    "pep_precision": "Peptide precision",
-    "aa_recall": "Amino-acid recall",
-    "aa_precision": "Amino-acid precision",
-    "fdr_recall": "Recall at FDR",
+    "pep_recall": "Peptide mass recall",
+    "pep_precision": "Peptide mass precision",
+    "aa_recall": "Residue mass recall",
+    "aa_precision": "Residue mass precision",
+    "fdr_recall": "Retrospective mass recall at FDR",
 }
 
 # The model this report is built to showcase. It gets deliberate visual emphasis
@@ -341,7 +340,9 @@ def _reconcile_direct_interval(
     if metric == "fdr_recall" and not publishes_fdr(model_name=identity[0]):
         return
     point, low, high = float(raw_point), float(raw_low), float(raw_high)
-    if not np.isfinite((point, low, high)).all() or not low <= point <= high:
+    finite_bounds = np.isfinite((low, high)).all() and 0 <= low <= high <= 1
+    unavailable_bounds = np.isnan((low, high)).all()
+    if not np.isfinite(point) or not 0 <= point <= 1 or not (finite_bounds or unavailable_bounds):
         raise ValueError(f"invalid direct bootstrap interval: {'/'.join(direct_key)}")
 
     position = positions[identity]
@@ -365,6 +366,8 @@ def reconcile_direct_intervals(table: pd.DataFrame, direct: pd.DataFrame) -> pd.
     Missing master-table metrics are filled from validated bootstrap points.
     Existing observations are retained when the bootstrap point agrees within
     :data:`DIRECT_POINT_ATOL`; a disagreement is treated as a stale bundle.
+    Nonestimable intervals retain NaN bounds. Percentile bounds need not contain
+    the observed point, so reconciliation never clips them to force containment.
 
     Parameters
     ----------
@@ -500,7 +503,7 @@ def load_quality(
                 logger.warning(f"{candidate}: provenance sidecar is missing; omitting spectral-quality figure")
                 continue
             try:
-                metadata = validate_quality_metadata(metadata_path, expected_mgf_dir, cell)
+                metadata = validate_quality_metadata(metadata_path, expected_mgf_dir, cell, fragment_matching=True)
             except (KeyError, OSError, TypeError, ValueError) as error:
                 logger.warning(f"{candidate}: provenance validation failed ({error}); omitting spectral-quality figure")
                 continue
@@ -593,7 +596,7 @@ def load_digest_profile(
             metadata = {}
         else:
             try:
-                metadata = validate_quality_metadata(metadata_path, expected_mgf_dir, cell)
+                metadata = validate_quality_metadata(metadata_path, expected_mgf_dir, cell, fragment_matching=False)
             except (KeyError, OSError, TypeError, ValueError) as error:
                 logger.warning(
                     f"{candidate}: provenance validation failed ({error}); omitting the digest-profile figure"
@@ -661,13 +664,7 @@ def species_lead_takeaway(
         else:
             other_leaders.update(leaders)
 
-    metric_label = {
-        "pep_recall": "peptide recall",
-        "pep_precision": "peptide precision",
-        "aa_recall": "amino-acid recall",
-        "aa_precision": "amino-acid precision",
-        "fdr_recall": "recall at FDR",
-    }.get(metric, metric.replace("_", " "))
+    metric_label = METRIC_LABELS.get(metric, metric.replace("_", " ")).lower()
     sentence = f"{focal_model} has the highest {metric_label} in {focal_leads} of {compared_species} species"
     remaining = compared_species - focal_leads
     if remaining:
@@ -890,9 +887,9 @@ def _regime_panel_records(  # noqa: PLR0913 - each panel is identified by every 
         key = regime_column_key(column[1], is_species=column[2])
         column_label = _display_name(key) if column[2] else "pooled non-tryptic species"
         source = (
-            "its own per-species bootstrap"
+            "its own per-species backbone-cluster bootstrap"
             if column[2]
-            else "the spectrum-pooled bootstrap over the concatenated non-tryptic species"
+            else "the shared backbone-cluster bootstrap over concatenated non-tryptic species"
         )
         for metric, metric_label in METRIC_LABELS.items():
             tasks.append(
@@ -1002,8 +999,10 @@ def _species_race_tasks(
                     maximum_n = int(selected_intervals["n_spectra"].max())
                     n_text = f"N={minimum_n:,}" if minimum_n == maximum_n else f"N={minimum_n:,} to {maximum_n:,}"
                     interval_note = (
-                        " Horizontal lines are two-sided 95% spectrum-bootstrap percentile intervals "
-                        f"(B={int(replicate_counts[0]):,}, seed={int(seeds[0])}, {n_text} spectra)."
+                        " Horizontal lines are two-sided 95% "
+                        f"{'/'.join(sorted(selected_intervals['resampling_unit'].unique()))}-resampling "
+                        "percentile intervals "
+                        f"(replicates={int(replicate_counts[0]):,}, seed={int(seeds[0])}, {n_text} spectra)."
                     )
             header, _ = availability_header(table, metric, cell)
             coverage_note = header.replace("\n", "; ")
@@ -1062,23 +1061,6 @@ def discover_supplementary_records(output_dir: Path) -> list[FigureRecord]:
         exist and are nonempty.
     """
     specifications = (
-        {
-            "stem": "five_species_v08/peptide_recall_five_species_v08",
-            "slug": "five-species-v08",
-            "dataset": "five_deleaked",
-            "species": None,
-            "metric": "pep_recall",
-            "variant": "five-species-v08",
-            "title": "Five-species architecture comparison",
-            "question": "How does AlphaNovo's corrected 800-peak configuration compare across distinct acquisition regimes?",
-            "takeaway": (
-                "Performance is species dependent; separating tryptic, phospho-rich, and non-specific-digest "
-                "regimes exposes where the four models converge or separate."
-            ),
-            "interpretation": "Species are grouped by tryptic, phospho-rich, and non-specific-digest regimes; model color is shared with the benchmark figures.",
-            "caveat": "This focused comparison contains AlphaNovo, Casanovo, InstaNovo, and PiPrimeNovo because those corrected real-data exports were available together.",
-            "alt": "Grouped bars compare peptide recall for four models across five species and three acquisition regimes.",
-        },
         {
             "stem": "speed/speed_comparison",
             "slug": "throughput-comparison",
@@ -1442,8 +1424,8 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     f"Per species — {per_species}. Source: {coverage.attrs['source_path']} from the configured "
                     f"five_deleaked MGF directory; tolerance={metadata['tolerance_da']} Da; the per-file SHA-256 "
                     "manifest and artifact schema were validated.",
-                    "alt": "Aligned panels compare model peptide recall by five-species benchmark organism with neutral "
-                    "horizontal distributions of per-spectrum sequence coverage, interquartile intervals, and medians.",
+                    "alt": "Aligned panels compare model peptide recall across four test organisms with neutral horizontal "
+                    "distributions of per-spectrum sequence coverage, interquartile intervals, and medians.",
                     "section": "main",
                     "dataset": "five_deleaked",
                     "species": None,
@@ -1481,8 +1463,8 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     f"Source: {quality_source} from the configured five_deleaked MGF set; "
                     f"sample={quality_parameters['sample']}, tolerance={quality_parameters['tol']} Da, "
                     f"seed={quality_parameters['seed']}; the SHA-256 source manifest was validated.",
-                    "alt": "Aligned panels compare model peptide recall by five-species benchmark organism with "
-                    "sequence coverage and tryptic, non-tryptic, or phospho-rich labels.",
+                    "alt": "Aligned panels compare model peptide recall across four test organisms with sequence coverage "
+                    "and tryptic, non-tryptic, or phospho-rich labels.",
                     "section": "supplement",
                     "dataset": "five_deleaked",
                     "species": None,
@@ -1495,8 +1477,8 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
         logger.warning("five_deleaked sampled spectral quality is unavailable; omitting the supplementary mean figure")
 
     digest = load_digest_profile(root, "five_deleaked", expected_mgf_dir=five_deleaked_mgf)
-    five_species = dataset_species.get("five_deleaked") if dataset_species is not None else None
-    if digest is not None and bootstrap_evidence is not None and five_species:
+    test_species = dataset_species.get("five_deleaked") if dataset_species is not None else None
+    if digest is not None and bootstrap_evidence is not None and test_species:
         from experiments.benchmark.gallery_figures import plot_five_species_regime_summary, plot_five_species_summary
 
         if pooled_evidence is None:
@@ -1508,29 +1490,29 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
         catalog_tasks.append(
             (
                 plot_five_species_summary,
-                (bootstrap_evidence.direct, _SharedRef("table"), digest, "five_deleaked", five_species),
+                (bootstrap_evidence.direct, _SharedRef("table"), digest, "five_deleaked", test_species),
                 output_dir,
                 {
                     "filename": "five_deleaked_species_summary",
-                    "slug": "five-species-summary",
-                    "title": "Five species: benchmark and digestion profile",
-                    "question": "How does each five-species organism's model performance relate to its digestion regime "
-                    "and PTM enrichment?",
-                    "takeaway": "Every configured species is shown across two stacks: five benchmark-metric rows, then its PTM "
-                    "breakdown and C-terminal residue fingerprint.",
+                    "slug": "four-test-species-summary",
+                    "title": "Four test species: benchmark and digestion profile",
+                    "question": "How does each test organism's model performance relate to its digestion regime and PTM "
+                    "enrichment?",
+                    "takeaway": "Every configured test species is shown across two stacks: five benchmark-metric rows, "
+                    "then its PTM breakdown and C-terminal residue fingerprint.",
                     "interpretation": "Columns are species in configured order. The first stack is per-model point-and-interval bars "
                     "for each benchmark metric; the second gives the fraction of peptides carrying each "
                     "modification and the C-terminal residue distribution.",
                     "caveat": "The C-terminal residue distribution stands in for the protease; the benchmark records no "
                     f"enzyme name. Digest profile source: {digest.attrs['source_path']} with a validated SHA-256 "
                     "MGF manifest.",
-                    "alt": "Five-species benchmark-metric bars, then per-species PTM breakdowns and C-terminal "
+                    "alt": "Four-test-species benchmark-metric bars, then per-species PTM breakdowns and C-terminal "
                     "residue distributions.",
                     "section": "supplement",
                     "dataset": "five_deleaked",
                     "species": None,
                     "metric": None,
-                    "variant": "five-species-summary",
+                    "variant": "four-test-species-summary",
                 },
             )
         )
@@ -1543,22 +1525,22 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     _SharedRef("table"),
                     digest,
                     "five_deleaked",
-                    five_species,
+                    test_species,
                 ),
                 output_dir,
                 {
                     "filename": "five_deleaked_regime_summary",
-                    "slug": "five-species-regime-summary",
-                    "title": "Five species: compact digest-regime profile",
+                    "slug": "four-test-species-regime-summary",
+                    "title": "Four test species: compact digest-regime profile",
                     "question": "How do the models compare across digest regimes when non-tryptic species are pooled?",
                     "takeaway": "A compressed companion to the per-species summary: non-tryptic species are pooled into one "
                     "column, with a single C-terminal residue bar and a single modified-fraction bar per regime.",
                     "interpretation": "Columns are digest regimes (non-tryptic species pooled, then phospho-rich and tryptic "
-                    "species). Metric bars show per-model point estimates with two-sided 95% spectrum-bootstrap "
+                    "species). Metric bars show per-model point estimates with two-sided 95% backbone-cluster bootstrap "
                     "percentile intervals; the lower rows give the pooled C-terminal residue composition and the "
                     "fraction of peptides carrying any modification.",
-                    "caveat": "The pooled column is a spectrum-level bootstrap over the concatenated non-tryptic species, so "
-                    "each species contributes in proportion to its spectrum count rather than equally, and its "
+                    "caveat": "The pooled point is spectrum-weighted across the concatenated non-tryptic species; shared "
+                    "backbones are resampled together rather than treated as independent spectra. Retrospective "
                     "recall at FDR uses one confidence ranking across the pooled cell. Digest profile source: "
                     f"{digest.attrs['source_path']} with a validated SHA-256 MGF manifest.",
                     "alt": "Compact regime-column grid of model metric bars over pooled C-terminal residue and "
@@ -1567,7 +1549,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     "dataset": "five_deleaked",
                     "species": None,
                     "metric": None,
-                    "variant": "five-species-regime-summary",
+                    "variant": "four-test-species-regime-summary",
                 },
             )
         )
@@ -1577,7 +1559,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                 pooled_evidence,
                 table,
                 digest,
-                list(five_species),
+                list(test_species),
                 output_dir,
                 workers=workers,
             )
@@ -1615,18 +1597,18 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                 {
                     "filename": "precision_coverage_by_leakage",
                     "slug": "precision-coverage",
-                    "title": "Peptide precision\N{EN DASH}coverage by dataset leakage",
-                    "question": "How does peptide precision change as each model predicts a larger share of test spectra?",
-                    "takeaway": "Casanovo-style coverage separates confidence ranking from attainable recall across paired "
-                    "source and maximal-de-leaked datasets.",
+                    "title": "Peptide mass precision\N{EN DASH}coverage by reference filtering",
+                    "question": "How does peptide mass precision change as each model predicts a larger share of test spectra?",
+                    "takeaway": "Coverage separates confidence ranking from attainable recall across source and "
+                    "reference-filtered datasets; filtering does not certify checkpoint training independence.",
                     "interpretation": "Coverage is the number of scored predictions retained at a threshold divided by "
-                    "every spectrum in the panel's MGF files. Peptide precision is the correct retained predictions "
-                    "divided by all retained predictions. Tied scores enter together. Shading is a 95% pointwise "
-                    "interval from 5,000 bootstrap resamples drawn within species.",
+                    "every spectrum in the panel's MGF files. Peptide mass precision is the mass-matched retained predictions "
+                    "divided by all retained predictions. Tied scores enter together. Shading is a conditional "
+                    "spectrum-resampling diagnostic with full replicate support, not peptide-level uncertainty.",
                     "caveat": "A curve ending below 100% means the completed model export lacks a non-NaN ranking score "
                     "for some spectra. Nine-species v2 uses its balanced source cell because no v2 cell is named "
                     "leaked. RNoVA uses summed native token Q-scores, not native target-decoy calibration.",
-                    "alt": "Square peptide precision-coverage panels pairing source and maximal-de-leaked datasets, one "
+                    "alt": "Peptide mass precision-coverage panels pairing source and reference-filtered datasets, one "
                     "stack per dataset version, with shared zero-to-one axes.",
                     "section": "main",
                     "dataset": None,
@@ -1644,18 +1626,18 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                 {
                     "filename": "precision_recall_by_leakage",
                     "slug": "precision-recall",
-                    "title": "Precision\N{EN DASH}recall by dataset leakage",
-                    "question": "How do source and maximal-de-leaked confidence trade-offs compare across dataset versions?",
-                    "takeaway": "Paired rows expose how maximal training-set exclusion changes attainable recall and confidence "
-                    "ordering for five species, nine species v1, and nine species v2.",
+                    "title": "Mass precision\N{EN DASH}recall by reference filtering",
+                    "question": "How do source and reference-filtered confidence trade-offs compare across dataset versions?",
+                    "takeaway": "Paired rows expose the effect of reference-corpus exclusion on attainable mass recall and "
+                    "confidence ordering; they do not establish independence from a checkpoint's unknown training lineage.",
                     "interpretation": "Recall counts every spectrum in each panel's MGF files, including spectra for which a model "
                     "declines to predict. Curves use measured confidence thresholds; tied scores enter together. "
                     "The added zero-recall, 100%-precision origin represents accepting no predictions. Shading is a "
-                    "95% pointwise interval from 5,000 bootstrap resamples drawn within species.",
+                    "conditional spectrum-resampling diagnostic, not peptide-level uncertainty.",
                     "caveat": "Every plotted export is atomic, marked observed, and bounded by exact per-species MGF spectrum "
                     "counts. Nine-species v2 uses its balanced source cell because no v2 cell is named leaked. RNoVA "
                     "uses summed native token Q-scores, not native target-decoy calibration.",
-                    "alt": "Square precision-recall panels pairing source and maximal-de-leaked datasets, one stack per "
+                    "alt": "Mass precision-recall panels pairing source and reference-filtered datasets, one stack per "
                     "dataset version, with shared percentage axes and one model legend.",
                     "section": "main",
                     "dataset": None,
@@ -1737,8 +1719,8 @@ def _asset_file_uri(path: Path) -> str:
 def _display_name(value: str) -> str:
     """Turn an internal benchmark key into concise report copy."""
     labels = {
-        "five_deleaked": "Five species · deleaked",
-        "five_leaked": "Five species · leaked control",
+        "five_deleaked": "Four test species · deleaked",
+        "five_leaked": "Four test species · leaked control",
         "nine_species": "Nine species · leaked control",
     }
     return labels.get(value, value.replace("_", " ").title())
@@ -1786,7 +1768,10 @@ def _metric_status_html(rows: pd.DataFrame, metric: str) -> str:
 
 
 def _interval_html(row: object, *, include_coverage: bool) -> str:
-    value = f"{float(row.point):.3f} [{float(row.ci_low):.3f}, {float(row.ci_high):.3f}]"
+    if np.isfinite((row.ci_low, row.ci_high)).all():
+        value = f"{float(row.point):.3f} [{float(row.ci_low):.3f}, {float(row.ci_high):.3f}]"
+    else:
+        value = f"{float(row.point):.3f} (CI unavailable)"
     coverage = ""
     if include_coverage and int(row.n_observed) < int(row.n_expected):
         coverage = f' <small class="coverage">{int(row.n_observed)}/{int(row.n_expected)} partial</small>'
@@ -1927,9 +1912,9 @@ def _pr_availability_html(pr_availability: pd.DataFrame, datasets: Sequence[str]
 def _appendix_value(value: object, column: str) -> str:
     if pd.isna(value):
         return "Missing"
-    if column in {"point", "bootstrap_mean", "bootstrap_std", "ci_low", "ci_high"}:
+    if column in {"point", "point_backbone_balanced", "bootstrap_mean", "bootstrap_std", "ci_low", "ci_high"}:
         return f"{float(value):.3f}"
-    if column in {"n_spectra", "num_replicates", "seed"}:
+    if column in {"n_spectra", "n_backbones", "num_replicates", "seed"}:
         return f"{int(value):,}"
     return html.escape(str(value))
 
@@ -1964,11 +1949,16 @@ def _bootstrap_appendix_html(
         "model",
         "metric",
         "point",
+        "point_backbone_balanced",
+        "estimand",
         "bootstrap_mean",
         "bootstrap_std",
         "ci_low",
         "ci_high",
+        "interval_status",
+        "resampling_unit",
         "n_spectra",
+        "n_backbones",
         "num_replicates",
         "seed",
     )
@@ -2430,6 +2420,7 @@ def main(  # noqa: PLR0913 - CLI paths remain explicit
     pooled_regime_root: Path | None = None,
     bootstrap_summary_path: Path | None = None,
     exclude_bootstrap_metric: list[str] | None = None,
+    workers: int = typer.Option(1, min=1, help="Independent panel and precision-curve worker processes."),
 ) -> None:
     """Build the benchmark HTML report and publication figure bundles.
 
@@ -2457,6 +2448,8 @@ def main(  # noqa: PLR0913 - CLI paths remain explicit
         Bootstrap metrics to omit from reconciliation, intervals, and gallery
         evidence. The current master-table point remains visible with its
         confidence interval marked unavailable.
+    workers : int, default=1
+        Independent processes used for precision curves and panel rendering.
     """
     if bootstrap_summary and bootstrap_root is not None:
         raise ValueError("supply either bootstrap_summary or bootstrap_root, not both")
@@ -2477,7 +2470,11 @@ def main(  # noqa: PLR0913 - CLI paths remain explicit
             exclude_bootstrap_metric or (),
         )
         table = reconcile_direct_intervals(table, bootstrap_evidence.direct)
-        aggregate_intervals = aggregate_dataset_intervals(bootstrap_evidence, dataset_species)
+        aggregate_intervals = aggregate_dataset_intervals(
+            bootstrap_evidence,
+            dataset_species,
+            macro_prefixes={dataset: root / "metrics/bootstrap" / f"{dataset}_macro" for dataset in dataset_species},
+        )
         status_columns = [f"status_{metric}" for metric in METRICS if f"status_{metric}" in table]
         evaluated_rows = table.loc[
             table[status_columns].eq("observed").any(axis=1),
@@ -2488,7 +2485,7 @@ def main(  # noqa: PLR0913 - CLI paths remain explicit
             root,
             dataset_species,
             list(load_models(CFG / "models.yaml")),
-            settings=_PR_CURVE_SETTINGS,
+            settings=replace(_PR_CURVE_SETTINGS, workers=workers),
             requirements=PrCurveRequirements(evaluated_pairs=evaluated_pairs),
         )
         regime_root = _resolve_regime_root(pooled_regime_root, bootstrap_root)
@@ -2512,6 +2509,7 @@ def main(  # noqa: PLR0913 - CLI paths remain explicit
         aggregate_intervals=aggregate_intervals,
         dataset_species=dataset_species,
         pooled_evidence=pooled_evidence,
+        workers=workers,
     )
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(

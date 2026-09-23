@@ -277,82 +277,25 @@ def test_load_bootstrap_evidence_rejects_replicate_key_provenance_mismatch(
         gallery_data.load_bootstrap_evidence([prefix])
 
 
-def test_aggregate_dataset_intervals_uses_observed_species_only():
-    direct = pd.DataFrame(
-        {
-            "model": ["AlphaNovo", "AlphaNovo"],
-            "dataset": ["cell", "cell"],
-            "species": ["species_a", "species_b"],
-            "metric": ["pep_recall", "pep_recall"],
-            "point": [0.2, 0.6],
-            "bootstrap_mean": [0.2, 0.6],
-            "bootstrap_std": [0.0, 0.0],
-            "ci_low": [0.2, 0.6],
-            "ci_high": [0.2, 0.6],
-            "num_replicates": [4, 4],
-            "n_spectra": [10, 20],
-            "seed": [42, 42],
-        }
-    )
-    evidence = gallery_data.BootstrapEvidence(
-        direct=direct,
-        replicates={
-            ("cell", "species_a", "AlphaNovo", "pep_recall"): np.full(4, 0.2),
-            ("cell", "species_b", "AlphaNovo", "pep_recall"): np.full(4, 0.6),
-        },
-        provenance=pd.DataFrame(),
-    )
-
-    result = gallery_data.aggregate_dataset_intervals(
-        evidence,
-        {"cell": ["species_a", "species_b", "species_c"]},
-    )
-    row = result.iloc[0]
-
-    assert list(result.columns) == [
-        "model",
-        "dataset",
-        "metric",
-        "point",
-        "bootstrap_mean",
-        "bootstrap_std",
-        "ci_low",
-        "ci_high",
-        "num_replicates",
-        "seed",
-        "n_observed",
-        "n_expected",
-        "coverage_status",
-    ]
-    assert row.point == pytest.approx(0.4)
-    assert row.bootstrap_mean == pytest.approx(0.4)
-    assert row.ci_low == pytest.approx(0.4)
-    assert row.ci_high == pytest.approx(0.4)
-    assert (row.n_observed, row.n_expected, row.coverage_status) == (2, 3, "partial")
+def test_incomplete_macro_keeps_coverage_without_available_case_estimate(paired_evidence):
+    result = gallery_data.aggregate_dataset_intervals(paired_evidence, {"cell": ["species_a", "species_b", "missing"]})
+    assert result.point.isna().all()
+    assert result.ci_low.isna().all()
+    assert result.n_observed.eq(2).all()
+    assert result.n_expected.eq(3).all()
+    assert result.coverage_status.eq("partial").all()
 
 
-def test_aggregate_dataset_intervals_is_deterministic(paired_evidence: gallery_data.BootstrapEvidence):
-    expected = {"cell": ["species_a", "species_b"]}
-
-    first = gallery_data.aggregate_dataset_intervals(paired_evidence, expected)
-    second = gallery_data.aggregate_dataset_intervals(paired_evidence, expected)
-
-    pd.testing.assert_frame_equal(first, second)
+def test_independent_stratum_draws_cannot_supply_macro_uncertainty(paired_evidence):
+    with pytest.raises(ValueError, match="joint macro bootstrap bundle required"):
+        gallery_data.aggregate_dataset_intervals(paired_evidence, {"cell": ["species_a", "species_b"]})
 
 
-def test_aggregate_dataset_intervals_preserves_within_species_model_pairing(
-    paired_evidence: gallery_data.BootstrapEvidence,
-):
-    result = gallery_data.aggregate_dataset_intervals(
-        paired_evidence,
-        {"cell": ["species_a", "species_b"]},
-    ).set_index("model")
-    alpha = result.loc["AlphaNovo"]
-    paired = result.loc["PairedModel"]
-
-    for column in ("point", "bootstrap_mean", "ci_low", "ci_high"):
-        assert paired[column] - alpha[column] == pytest.approx(15.0)
-    assert paired.bootstrap_std == pytest.approx(alpha.bootstrap_std)
-    assert (alpha.n_observed, alpha.n_expected, alpha.coverage_status) == (2, 2, "complete")
-    assert alpha.num_replicates == 4
-    assert alpha.seed == 42
+def test_unequal_model_cohorts_do_not_publish_comparable_macro_points(paired_evidence):
+    direct = paired_evidence.direct
+    direct = direct[~((direct.model == "PairedModel") & (direct.species == "species_b"))]
+    evidence = gallery_data.BootstrapEvidence(direct, paired_evidence.replicates, pd.DataFrame())
+    result = gallery_data.aggregate_dataset_intervals(evidence, {"cell": ["species_a", "species_b"]})
+    assert result.point.isna().all()
+    assert result.set_index("model").loc["AlphaNovo", "coverage_status"] == "complete"
+    assert result.set_index("model").loc["PairedModel", "coverage_status"] == "partial"

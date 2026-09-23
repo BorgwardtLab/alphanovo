@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Multi-GPU RNovA: native code is single-GPU (local_rank hardcoded 0), but PathSearcher/SeqFiller
-# process a list of MGFs independently, so we shard files across N GPUs (one process per GPU, pinned
-# via CUDA_VISIBLE_DEVICES). The FDR/clustering stages are CPU + global, so they run once.
+# process a list of MGFs independently, so we shard files across N pinned GPU processes.
+# Internal path-quality filtering and discovery stay global; final peptide FDR is not applied.
 # Usage: rnova_sharded.sh <in_dir> <useunimod:true|false> <k> <ngpu>
 set -euo pipefail
 
@@ -16,7 +16,7 @@ wait_all() {  # wait on all pids, fail if any nonzero
   [ "$rc" -eq 0 ] || { echo "ERROR: a sharded process failed" >&2; exit 1; }
 }
 
-echo "Step 1/6: decoy gen (per-file; RNovA's generator only emits the last file of a folder) $(date +%T)"
+echo "Step 1/5: decoy gen (per-file; RNovA's generator only emits the last file of a folder) $(date +%T)"
 gen_decoy() {  # one decoy per target, via a single-file temp folder; skip if already present
   local mgf="$1"
   local out="$RNOVA_DECOY_DIR/$(basename "$mgf").decoy_random0.40.mgf"
@@ -33,7 +33,7 @@ echo "  decoys: $(ls "$decoy_dir"/*.decoy_random0.40.mgf 2>/dev/null | wc -l) of
 mapfile -t ALL < <(ls "$in_dir"/*.mgf "$decoy_dir"/*.mgf)
 echo "total mgfs: ${#ALL[@]} sharded across $NGPU GPUs"
 
-echo "Step 2/6: PathSearcher (sharded, resumable) $(date +%T)"
+echo "Step 2/5: PathSearcher (sharded, resumable) $(date +%T)"
 pushd RNovA_PathSearcher_Inference >/dev/null
 pids=()
 for ((g=0; g<NGPU; g++)); do
@@ -48,27 +48,35 @@ done
 [ ${#pids[@]} -gt 0 ] && wait_all "${pids[@]}"
 popd >/dev/null
 
-echo "Step 3/6: FDR stage 1 $(date +%T)"
+echo "Step 3/5: internal path-quality FDR $(date +%T)"
 python FDR_stage1.py "$in_dir" "$decoy_dir"
-# RNovA release name mismatch: FDR_stage1 writes *_rnova_denovo_path_001fdr.csv, but workflow.py and
-# FDR-stage2 read *_rnova_denovo_path_node_path001fdr.csv (identical content). Bridge with symlinks.
+# The native workflow reads the longer spelling of the stage-one output path.
 for f in "$in_dir"/*_rnova_denovo_path_001fdr.csv; do
   [ -e "$f" ] && ln -sf "$(basename "$f")" "${f/_path_001fdr.csv/_path_node_path001fdr.csv}"
 done
 
 workflow_args=(--topk-ptm "$k")
 [ "$useunimod" == "true" ] && workflow_args=(--use-unimod --topk-ptm "$k")
-echo "Step 4/6: clustering/alignment $(date +%T)"
-# workflow.py (open-PTM clustering) crashes with "No objects to concatenate" on data with no PTMs
-# (HLA peptides are largely unmodified). Tolerate it and fall back to the standard residue set --
-# we only need RNovA's backbone sequencing for this comparison, not its open-PTM discovery.
-# workflow.py takes a SINGLE pep_path glob string and globs internally; pass it quoted so the shell
-# doesn't expand 39 files into 39 positional args ("unrecognized arguments").
-topk_ptm=$(python workflow.py "$in_dir/*_rnova_denovo_path_node_path001fdr.csv" "${workflow_args[@]}" 2>/dev/null \
-  | awk -F': ' '/^topk_ptm_annotation: /{print $2}' || true)
+echo "Step 4/5: clustering/alignment $(date +%T)"
+# Discovery failures cannot be relabelled as evidence for an unmodified vocabulary.
+python workflow.py "$in_dir/*_rnova_denovo_path_node_path001fdr.csv" "${workflow_args[@]}" \
+  2>&1 | tee "$in_dir/discovery.log"
+topk_ptm=$(python - "$in_dir/discovery.log" <<'PY'
+import sys
+from pathlib import Path
+
+lines = Path(sys.argv[1]).read_text().splitlines()
+values = [line.partition(":")[2].strip() for line in lines if line.startswith("topk_ptm_annotation:")]
+if len(values) != 1:
+    raise ValueError("native discovery must report exactly one candidate annotation")
+print(values[0])
+PY
+)
+printf '%s\n' "$in_dir"/*_rnova_denovo_path_node_path001fdr.csv > "$in_dir/discovery_inputs.txt"
 cand="A;C|UniMod:4;D;E;F;G;H;K;L;M;N;P;Q;R;S;T;V;W;Y"
 [ -n "$topk_ptm" ] && cand="$cand;${topk_ptm}"
-echo "Step 5/6: SeqFiller (sharded) topk_ptm='${topk_ptm:-<none, standard residues>}' $(date +%T)"
+printf 'use_unimod=%s\ntopk=%s\ncandidates=%s\n' "$useunimod" "$k" "$cand" > "$in_dir/discovery_candidates.txt"
+echo "Step 5/5: SeqFiller (sharded), candidates recorded in discovery_candidates.txt $(date +%T)"
 pushd RNovA_SeqFiller_Inference >/dev/null
 pids=()
 for ((g=0; g<NGPU; g++)); do
@@ -83,6 +91,4 @@ done
 [ ${#pids[@]} -gt 0 ] && wait_all "${pids[@]}"
 popd >/dev/null
 
-echo "Step 6/6: FDR stage 2 $(date +%T)"
-python FDR-stage2.py "$in_dir" "$decoy_dir"
 echo "RNovA sharded pipeline DONE $(date +%T)"

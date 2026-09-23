@@ -50,6 +50,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     ordered_strata,
     stratum_labels,
     validate_legend_height,
+    write_panel_evidence,
 )
 from experiments.immunopeptidomics.shared.panel_style import (
     MODEL_ORDER,
@@ -391,9 +392,9 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
         0.5,
         3.0 / page_h_pt,
         (
-            "AlphaNovo: fixed vocabulary; RNoVA: open discovery"
+            "AlphaNovo: supported-modification sequencing; RNoVA: discovery + sequencing; B=backbones"
             if performance_only
-            else "modification (strata overlap; bars are spectra per stratum)"
+            else "overlapping strata; spectrum-weighted scores; bars=N spectra; B=backbones"
         ),
         ha="center",
         fontsize=plot_settings.font_sizes["small"] if performance_only else plot_settings.axes["label_size"],
@@ -453,6 +454,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
     apply_panel_style()
     frame, _ = load_panel_data(runtag, cell_root, min_psms)
     intervals = load_intervals(runtag)
+    write_panel_evidence(frame, out_dir)
     rows = row_specs(frame, COMPOSITE_STRATA_PER_ROW, family)
     if not rows:
         raise ValueError("no strata to composite")

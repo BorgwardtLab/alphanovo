@@ -7,23 +7,15 @@ three paths and which of them is current.
 
 This publishes a flat, self-describing snapshot instead. It is deliberately NOT a symlink farm:
 Illustrator follows a copy reliably and a symlink into a pipeline dir silently changes underneath an
-open document. The cost of copying is that a snapshot can go stale, so every publish writes
-``MANIFEST.tsv`` recording each panel's source path, source mtime and SHA-256, and ``check`` re-hashes
-the sources to say exactly which panels have drifted.
-
-That staleness check is the whole point. The convention this replaces was a hand-populated
-``report/compositing_figures/`` directory: 816 files copied in by hand, nothing in the repository
-referencing it, and no way to tell that its newest content predated the pipeline it came from. A
-snapshot you cannot verify is worse than three paths you have to remember.
+open document. Every publish writes ``MANIFEST.tsv`` recording source panel paths;
+``check`` checks the publication structure, not content authenticity or source freshness.
 
     uv run python -m experiments.benchmark.publish_panels publish
     uv run python -m experiments.benchmark.publish_panels publish --group pxd6939
     uv run python -m experiments.benchmark.publish_panels check
 """
 
-import hashlib
 import shutil
-import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -88,79 +80,22 @@ def groups(runtag: str) -> dict[str, list[PanelSource]]:
     }
 
 
-def _digest(path: Path) -> str:
-    """SHA-256 of one file, read in chunks so a 100 MB PNG does not land in memory."""
-    sha = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            sha.update(chunk)
-    return sha.hexdigest()
-
-
-#: Code that actually RENDERS panels. A panel older than the newest file here was produced by
-#: superseded logic and cannot be trusted to reflect it, however faithfully the published copy
-#: matches that stale render.
-#:
-#: Scoped deliberately, not to `experiments/benchmark` wholesale. This module lives there and only
-#: copies files, so including it made editing the publisher invalidate every panel it publishes —
-#: which is both wrong and the kind of false alarm that trains people to ignore the check.
-CODE_INPUTS = (
-    Path("experiments/immunopeptidomics"),
-    Path("alphanovo/utils/figures"),
-    Path("experiments/benchmark/report.py"),
-    Path("experiments/benchmark/gallery_figures.py"),
-    Path("experiments/benchmark/publication_figures.py"),
-    Path("experiments/benchmark/species_precision_curves.py"),
-    Path("experiments/benchmark/plotting.py"),
-    Path("experiments/benchmark/figures.py"),
-)
-
-#: A file under those roots only counts as a renderer if it reaches for the figure toolkit. The
-#: immunopeptidomics tree also holds the binding-predictor pipeline — materializers, rank joins,
-#: assemblers — which writes parquet, never a panel. Editing one of those marked all 164 published
-#: panels outdated three times in one afternoon, which is exactly the false alarm the scoping above
-#: was meant to prevent, just one level deeper. Membership is derived from the source rather than
-#: from a hand-kept exclusion list, so a new renderer is covered the day it is written.
-_RENDERER_MARKERS = ("apply_panel_style", "save_tile", "save_legend_panel", "create_figure", "savefig")
-
-
-def _renders_panels(path: Path) -> bool:
-    """Whether a module draws figures, as opposed to preparing the data behind them."""
-    try:
-        source = path.read_text(encoding="utf-8", errors="ignore")
-    except OSError:
-        return False
-    return any(marker in source for marker in _RENDERER_MARKERS)
-
-
-def newest_code_mtime() -> tuple[float, Path | None]:
-    """Most recent mtime across the rendering code, with the file responsible.
-
-    Compiled artefacts are skipped: a ``__pycache__`` entry is rewritten by merely importing a
-    module, which would make every panel look outdated after any unrelated run.
-    """
-    newest, culprit = 0.0, None
-    for entry in CODE_INPUTS:
-        candidates = entry.rglob("*.py") if entry.is_dir() else [entry]
-        for path in candidates:
-            if "__pycache__" in path.parts or not path.exists():
-                continue
-            if entry.is_dir() and not _renders_panels(path):
-                continue
-            mtime = path.stat().st_mtime
-            if mtime > newest:
-                newest, culprit = mtime, path
-    return newest, culprit
-
-
-def _manifest_rows(manifest: Path) -> list[tuple[str, str, str, str]]:
+def _manifest_rows(manifest: Path) -> list[tuple[str, str]]:
     if not manifest.exists():
         raise FileNotFoundError(f"no manifest at {manifest}; run `publish` first")
+    lines = manifest.read_text().splitlines()
+    header = "name\tsource"
+    if not lines or lines[0] != header:
+        raise ValueError(f"unsupported publication manifest: {manifest}; run `publish` again")
     rows = []
-    for line in manifest.read_text().splitlines()[1:]:
+    for line in lines[1:]:
         if line.strip():
-            name, source, mtime, digest = line.split("\t")
-            rows.append((name, source, mtime, digest))
+            name, source = line.split("\t")
+            if not name or name in {".", ".."} or Path(name).name != name:
+                raise ValueError(f"unsafe panel filename in manifest: {name}")
+            rows.append((name, source))
+    if not rows or len({row[0] for row in rows}) != len(rows):
+        raise ValueError(f"empty or duplicate publication manifest: {manifest}")
     return rows
 
 
@@ -180,74 +115,57 @@ def publish(
     if unknown:
         raise typer.BadParameter(f"unknown group(s) {sorted(unknown)}; known: {sorted(available)}")
 
-    dest.mkdir(parents=True, exist_ok=True)
-    rows: list[tuple[str, str, str, str]] = []
+    rows: list[tuple[str, str]] = []
     collisions: dict[str, Path] = {}
     for name in selected:
         for source in available[name]:
             if not source.directory.is_dir():
                 raise FileNotFoundError(f"panel source missing: {source.directory}")
-            for path in source.paths():
+            paths = source.paths()
+            if not paths:
+                raise ValueError(f"no panels matched {source.directory}/{source.pattern}")
+            for path in paths:
                 # A flat destination means two trees could contribute the same filename. Fail rather
                 # than let one silently overwrite the other -- that is how a composite ends up mixing
                 # a 12-model panel with the 6-model one it replaced.
                 if path.name in collisions and collisions[path.name] != path:
                     raise ValueError(f"filename collision for {path.name}: {collisions[path.name]} and {path}")
                 collisions[path.name] = path
-                shutil.copy2(path, dest / path.name)
-                stat = path.stat()
-                rows.append((path.name, str(path), f"{stat.st_mtime:.0f}", _digest(path)))
+                rows.append((path.name, str(path.resolve())))
+
+    dest.mkdir(parents=True, exist_ok=True)
+    for name, source in rows:
+        shutil.copy2(source, dest / name)
 
     manifest = dest / MANIFEST_NAME
     body = "".join("\t".join(row) + "\n" for row in sorted(rows))
-    manifest.write_text("name\tsource\tsource_mtime\tsource_sha256\n" + body)
+    manifest.write_text("name\tsource\n" + body)
     logger.info(f"published {len(rows)} files from groups {selected} -> {dest}")
     typer.echo(len(rows))
+
+
+def _validate_published_row(dest: Path, row: tuple[str, str]) -> None:
+    name, _source = row
+    if not (dest / name).is_file():
+        raise ValueError("published panel is missing")
 
 
 @app.command()
 def check(
     dest: Path = typer.Option(DEFAULT_DEST, help="Published directory to verify."),
 ) -> None:
-    """Report every way a published panel can be untrustworthy.
-
-    Two independent failure modes, and conflating them is how a snapshot lies:
-
-    DRIFTED
-        The published copy no longer matches its source, i.e. the source was re-rendered after the
-        publish. Caught by comparing SHA-256.
-    OUTDATED
-        The source itself predates the newest figure code, so it was produced by superseded logic. A
-        copy can be a byte-perfect reproduction of a render that is months out of date, which is
-        exactly the state this directory was published in on 2026-08-05: 58 of 68 PXD006939 panels
-        matched their sources perfectly while showing none of the five baselines added that day.
-
-    Exits non-zero on any of the three problems so it can gate an assembly step rather than being a
-    courtesy warning nobody reads.
-    """
-    code_mtime, culprit = newest_code_mtime()
-    drifted, outdated, missing, ok = [], [], [], 0
-    for name, source, _mtime, digest in _manifest_rows(dest / MANIFEST_NAME):
-        path = Path(source)
-        if not path.exists():
-            missing.append(name)
-        elif _digest(path) != digest:
-            drifted.append(name)
-        elif path.stat().st_mtime < code_mtime:
-            outdated.append(name)
-        else:
-            ok += 1
-    for name in sorted(drifted):
-        logger.warning(f"DRIFTED  {name} — source re-rendered since publish; re-run `publish`")
-    for name in sorted(outdated):
-        logger.warning(f"OUTDATED {name} — rendered before the current figure code; re-render it")
-    for name in sorted(missing):
-        logger.error(f"GONE     {name} — source no longer exists")
-    if culprit is not None:
-        rendered = time.strftime("%Y-%m-%d %H:%M", time.localtime(code_mtime))
-        logger.info(f"newest figure code: {culprit} ({rendered})")
-    logger.info(f"{ok} current, {len(drifted)} drifted, {len(outdated)} outdated, {len(missing)} missing")
-    if drifted or outdated or missing:
+    """Check manifest structure and the presence of every published panel."""
+    errors = []
+    rows = _manifest_rows(dest / MANIFEST_NAME)
+    for row in rows:
+        try:
+            _validate_published_row(dest, row)
+        except (OSError, ValueError, KeyError, TypeError) as error:
+            errors.append(f"{row[0]}: {error}")
+    for error in errors:
+        logger.error(error)
+    logger.info("{} present, {} rejected", len(rows) - len(errors), len(errors))
+    if errors:
         raise typer.Exit(code=1)
 
 

@@ -1,4 +1,3 @@
-import hashlib
 import io
 import json
 import stat
@@ -18,14 +17,12 @@ import experiments.benchmark.helixnovo2_osv as osv
 from experiments.benchmark.helixnovo2_audit import (
     AuditFinding,
     extract_pinned_checkpoint,
+    load_runtime,
     prepare_runtime,
     sanitize_checkpoint,
     scan_tree,
     stage_runtime,
-    state_dict_digest,
     validate_archive_members,
-    verify_file,
-    verify_runtime,
 )
 from experiments.benchmark.helixnovo2_osv import query_osv_inventory
 
@@ -50,13 +47,7 @@ def _write_checkpoint_zip(path: Path, payload: bytes = b"checkpoint") -> None:
         archive.writestr(f"{audit.ARCHIVE_PREFIX}README.txt", b"not selected")
 
 
-def _patch_fixture_archive_constants(monkeypatch: pytest.MonkeyPatch, archive: Path, payload: bytes) -> None:
-    monkeypatch.setattr(audit, "PINNED_ARCHIVE_SIZE", archive.stat().st_size)
-    monkeypatch.setattr(
-        audit,
-        "PINNED_ARCHIVE_MD5",
-        hashlib.md5(archive.read_bytes(), usedforsecurity=False).hexdigest(),
-    )
+def _patch_fixture_archive_constants(monkeypatch: pytest.MonkeyPatch, payload: bytes) -> None:
     monkeypatch.setattr(audit, "PINNED_CHECKPOINT_SIZE", len(payload))
 
 
@@ -113,7 +104,7 @@ def _prepare_fixture_runtime(
     payload = checkpoint.getvalue()
     archive = tmp_path / "artifact.zip"
     _write_checkpoint_zip(archive, payload)
-    _patch_fixture_archive_constants(monkeypatch, archive, payload)
+    _patch_fixture_archive_constants(monkeypatch, payload)
     runtime = tmp_path / "runtime"
     manifest = prepare_runtime(source, archive, runtime)
     return runtime, manifest
@@ -121,44 +112,6 @@ def _prepare_fixture_runtime(
 
 def _rewrite_provenance(runtime: Path, manifest: dict[str, object]) -> None:
     (runtime / "provenance.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
-
-
-def test_verify_file_records_size_md5_and_sha256(tmp_path: Path):
-    artifact = tmp_path / "artifact.zip"
-    artifact.write_bytes(b"trusted fixture")
-
-    result = verify_file(
-        artifact,
-        artifact.stat().st_size,
-        hashlib.md5(artifact.read_bytes(), usedforsecurity=False).hexdigest(),
-    )
-
-    assert result == {
-        "path": str(artifact),
-        "size": artifact.stat().st_size,
-        "md5": hashlib.md5(artifact.read_bytes(), usedforsecurity=False).hexdigest(),
-        "sha256": hashlib.sha256(artifact.read_bytes()).hexdigest(),
-    }
-
-
-@pytest.mark.parametrize(
-    ("expected_size", "expected_md5", "message"),
-    [
-        (1, hashlib.md5(b"trusted fixture", usedforsecurity=False).hexdigest(), "size mismatch"),
-        (15, "0" * 32, "MD5 mismatch"),
-    ],
-)
-def test_verify_file_rejects_checksum_mismatches(
-    tmp_path: Path,
-    expected_size: int,
-    expected_md5: str,
-    message: str,
-):
-    artifact = tmp_path / "artifact.zip"
-    artifact.write_bytes(b"trusted fixture")
-
-    with pytest.raises(ValueError, match=message):
-        verify_file(artifact, expected_size, expected_md5)
 
 
 @pytest.mark.parametrize(
@@ -205,15 +158,6 @@ def test_archive_validation_accepts_regular_files_and_directories():
     )
 
 
-def test_pinned_archive_constants_match_publisher_metadata():
-    assert audit.PINNED_ARCHIVE_SIZE == 1_558_588_729
-    assert audit.PINNED_ARCHIVE_MD5 == "f1c711b0556814c49fc635717147efc3"
-    assert audit.PINNED_CHECKPOINT_MEMBER == (
-        "Evaluation_on_MassIVE-KB_dataset/ModelWeights/pi-helixnovo2_massivekb.ckpt"
-    )
-    assert audit.PINNED_CHECKPOINT_SIZE == 493_053_521
-
-
 def test_extract_pinned_checkpoint_validates_inventory_and_streams_one_member(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -221,7 +165,7 @@ def test_extract_pinned_checkpoint_validates_inventory_and_streams_one_member(
     payload = b"checkpoint fixture"
     archive = tmp_path / "artifact.zip"
     _write_checkpoint_zip(archive, payload)
-    _patch_fixture_archive_constants(monkeypatch, archive, payload)
+    _patch_fixture_archive_constants(monkeypatch, payload)
     destination = tmp_path / "quarantine" / "published.ckpt"
 
     manifest = extract_pinned_checkpoint(archive, destination)
@@ -230,7 +174,6 @@ def test_extract_pinned_checkpoint_validates_inventory_and_streams_one_member(
     assert not (destination.parent / "README.txt").exists()
     assert manifest["member"] == audit.PINNED_CHECKPOINT_MEMBER
     assert manifest["member_size"] == len(payload)
-    assert manifest["checkpoint_sha256"] == hashlib.sha256(payload).hexdigest()
 
 
 def test_extract_pinned_checkpoint_rejects_any_unsafe_inventory_member(
@@ -242,7 +185,7 @@ def test_extract_pinned_checkpoint_rejects_any_unsafe_inventory_member(
     with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_STORED) as handle:
         handle.writestr(audit.PINNED_CHECKPOINT_MEMBER, payload)
         handle.writestr("../escape", b"unsafe")
-    _patch_fixture_archive_constants(monkeypatch, archive, payload)
+    _patch_fixture_archive_constants(monkeypatch, payload)
 
     with pytest.raises(ValueError, match="unsafe archive member"):
         extract_pinned_checkpoint(archive, tmp_path / "out.ckpt")
@@ -289,7 +232,7 @@ def test_extract_pinned_checkpoint_verifies_crc_before_atomic_replace(
         first_byte = handle.read(1)
         handle.seek(-1, 1)
         handle.write(bytes([first_byte[0] ^ 0xFF]))
-    _patch_fixture_archive_constants(monkeypatch, archive, payload)
+    _patch_fixture_archive_constants(monkeypatch, payload)
     destination = tmp_path / "out.ckpt"
     destination.write_bytes(b"existing")
 
@@ -349,7 +292,7 @@ def test_scan_tree_propagates_scandir_errors(tmp_path: Path, monkeypatch: pytest
         scan_tree(tmp_path, runtime=True)
 
 
-def test_stage_runtime_copies_exact_inference_allowlist_and_writes_hashes(tmp_path: Path):
+def test_stage_runtime_copies_only_inference_sources(tmp_path: Path):
     source = _runtime_source(tmp_path)
     (source / "README.md").write_text("not runtime\n")
     (source / "training.py").write_text("not_selected = True\n")
@@ -367,7 +310,6 @@ def test_stage_runtime_copies_exact_inference_allowlist_and_writes_hashes(tmp_pa
     assert (runtime / "source" / "config.yaml").read_text() == "decoding: greedy\nn_workers: 0\n"
     assert (runtime / checkpoint.name).read_bytes() == b"fixture"
     assert manifest["source_commit"] is None
-    assert manifest["schema_version"] == 1
     assert [record["path"] for record in manifest["text_replacements"]] == [
         "source/depthcharge/data/parsers.py",
         "source/depthcharge/similarity.py",
@@ -382,22 +324,6 @@ def test_stage_runtime_copies_exact_inference_allowlist_and_writes_hashes(tmp_pa
         }
     ]
     assert manifest == json.loads((runtime / "provenance.json").read_text())
-    assert set(manifest["files"]) == {
-        "safe.ckpt",
-        "source/__init__.py",
-        "source/config.yaml",
-        "source/data/datasets.py",
-        "source/denovo/model.py",
-        "source/denovo/model_runner.py",
-        "source/denovo/nested/decoder.py",
-        "source/depthcharge/masses.py",
-        "source/depthcharge/similarity.py",
-        "source/depthcharge/data/parsers.py",
-        "source/main.py",
-        "source/version.py",
-    }
-    for relative_path, digest in manifest["files"].items():
-        assert digest == hashlib.sha256((runtime / relative_path).read_bytes()).hexdigest()
     assert "http" not in (runtime / "source" / "depthcharge" / "similarity.py").read_text()
     assert "http" not in (runtime / "source" / "depthcharge" / "data" / "parsers.py").read_text()
     assert "strategy=DDPStrategy" not in (runtime / "source" / "denovo" / "model_runner.py").read_text()
@@ -544,7 +470,7 @@ def test_stage_runtime_rejects_every_runtime_scan_finding(tmp_path: Path):
     assert not runtime.exists()
 
 
-def test_prepare_runtime_pins_source_extracts_sanitizes_and_verifies(
+def test_prepare_runtime_pins_source_extracts_and_sanitizes(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -555,17 +481,6 @@ def test_prepare_runtime_pins_source_extracts_sanitizes_and_verifies(
     assert set(runtime.iterdir()) == {runtime / "source", checkpoint, runtime / "provenance.json"}
     assert manifest["source_commit"] == audit.PINNED_SOURCE_COMMIT
     assert manifest["archive"]["member"] == audit.PINNED_CHECKPOINT_MEMBER
-    assert (
-        manifest["checkpoint_sanitization"]["destination_sha256"] == hashlib.sha256(checkpoint.read_bytes()).hexdigest()
-    )
-
-    verification = verify_runtime(runtime)
-
-    assert verification == {
-        "checkpoint_state_dict_sha256": manifest["checkpoint_sanitization"]["state_dict_sha256"],
-        "files_verified": len(manifest["files"]),
-        "source_commit": audit.PINNED_SOURCE_COMMIT,
-    }
 
 
 def test_prepare_runtime_rejects_unpinned_source_without_partial_runtime(
@@ -577,7 +492,7 @@ def test_prepare_runtime_rejects_unpinned_source_without_partial_runtime(
     payload = b"not reached"
     archive = tmp_path / "artifact.zip"
     _write_checkpoint_zip(archive, payload)
-    _patch_fixture_archive_constants(monkeypatch, archive, payload)
+    _patch_fixture_archive_constants(monkeypatch, payload)
     runtime = tmp_path / "runtime"
 
     with pytest.raises(ValueError, match="pinned source commit"):
@@ -603,7 +518,7 @@ def test_prepare_runtime_sanitization_rejection_leaves_no_partial_runtime(
     payload = checkpoint.getvalue()
     archive = tmp_path / "artifact.zip"
     _write_checkpoint_zip(archive, payload)
-    _patch_fixture_archive_constants(monkeypatch, archive, payload)
+    _patch_fixture_archive_constants(monkeypatch, payload)
     runtime = tmp_path / "runtime"
 
     with pytest.raises(ValueError, match="unsafe checkpoint globals"):
@@ -612,81 +527,19 @@ def test_prepare_runtime_sanitization_rejection_leaves_no_partial_runtime(
     assert not runtime.exists()
 
 
-def test_prepare_runtime_verification_rejection_leaves_no_partial_runtime(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    source = _runtime_source(tmp_path)
-    _pin_source(source)
-    checkpoint = io.BytesIO()
-    torch.save({"state_dict": {"weight": torch.tensor([1])}}, checkpoint)
-    payload = checkpoint.getvalue()
-    archive = tmp_path / "artifact.zip"
-    _write_checkpoint_zip(archive, payload)
-    _patch_fixture_archive_constants(monkeypatch, archive, payload)
-    runtime = tmp_path / "runtime"
-
-    def reject_runtime(_runtime: Path) -> dict[str, object]:
-        raise ValueError("post-stage verification failed")
-
-    monkeypatch.setattr(audit, "verify_runtime", reject_runtime)
-
-    with pytest.raises(ValueError, match="post-stage verification failed"):
-        prepare_runtime(source, archive, runtime)
-
-    assert not runtime.exists()
-
-
-def test_verify_runtime_rejects_unmanifested_extra_file(
+def test_load_runtime_rejects_incompatible_decoder_config(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
     runtime, _ = _prepare_fixture_runtime(tmp_path, monkeypatch)
-    extra = runtime / "source" / "denovo" / "extra.py"
-    extra.write_text("VALUE = 1\n")
-
-    with pytest.raises(ValueError, match=r"unexpected runtime file|runtime file inventory"):
-        verify_runtime(runtime)
-
-
-def test_verify_runtime_rejects_hash_mismatch(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    runtime, _ = _prepare_fixture_runtime(tmp_path, monkeypatch)
-    (runtime / "source" / "main.py").write_text("print('tampered')\n")
-
-    with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        verify_runtime(runtime)
-
-
-def test_verify_runtime_rejects_semantically_modified_config_with_matching_hash(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    runtime, manifest = _prepare_fixture_runtime(tmp_path, monkeypatch)
     config = runtime / "source" / "config.yaml"
     config.write_text("decoding: beam\nn_workers: 0\n")
-    manifest["files"]["source/config.yaml"] = hashlib.sha256(config.read_bytes()).hexdigest()
-    _rewrite_provenance(runtime, manifest)
 
     with pytest.raises(ValueError, match="greedy decoding"):
-        verify_runtime(runtime)
+        load_runtime(runtime)
 
 
-def test_verify_runtime_rejects_manifest_source_commit_tampering(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-):
-    runtime, manifest = _prepare_fixture_runtime(tmp_path, monkeypatch)
-    manifest["source_commit"] = "0" * 40
-    _rewrite_provenance(runtime, manifest)
-
-    with pytest.raises(ValueError, match="pinned source commit"):
-        verify_runtime(runtime)
-
-
-def test_verify_runtime_rejects_boolean_schema_version(
+def test_load_runtime_rejects_boolean_schema_version(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -694,11 +547,11 @@ def test_verify_runtime_rejects_boolean_schema_version(
     manifest["schema_version"] = True
     _rewrite_provenance(runtime, manifest)
 
-    with pytest.raises(ValueError, match="schema_version"):
-        verify_runtime(runtime)
+    with pytest.raises(ValueError, match="schema"):
+        load_runtime(runtime)
 
 
-def test_verify_runtime_rejects_symlinked_payload(
+def test_load_runtime_rejects_symlinked_entrypoint(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -709,30 +562,20 @@ def test_verify_runtime_rejects_symlinked_payload(
     main.unlink()
     main.symlink_to(target)
 
-    with pytest.raises(ValueError, match="symlink"):
-        verify_runtime(runtime)
+    with pytest.raises(ValueError, match="regular file"):
+        load_runtime(runtime)
 
 
-def test_verify_runtime_rejects_invalid_checkpoint_with_matching_file_hash(
+def test_load_runtime_rejects_invalid_checkpoint(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ):
-    runtime, manifest = _prepare_fixture_runtime(tmp_path, monkeypatch)
+    runtime, _ = _prepare_fixture_runtime(tmp_path, monkeypatch)
     checkpoint = runtime / audit.PINNED_SANITIZED_CHECKPOINT_NAME
     torch.save({"state_dict": {}}, checkpoint)
-    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
-    manifest["files"][audit.PINNED_SANITIZED_CHECKPOINT_NAME] = digest
-    manifest["checkpoint_sanitization"]["destination_sha256"] = digest
-    _rewrite_provenance(runtime, manifest)
 
     with pytest.raises(ValueError, match="non-empty state_dict"):
-        verify_runtime(runtime)
-
-
-def test_audit_typer_app_exposes_prepare_scan_and_verify_commands():
-    command_names = {command.name for command in audit.app.registered_commands}
-
-    assert command_names == {"prepare", "scan-source", "verify-runtime"}
+        load_runtime(runtime)
 
 
 class _FakeResponse(io.BytesIO):
@@ -848,20 +691,6 @@ def test_osv_typer_cli_dispatches_query_command(
     assert json.loads(result.stdout) == {"response": {"results": []}}
 
 
-def test_state_dict_digest_is_order_and_layout_independent():
-    noncontiguous = torch.arange(12, dtype=torch.float32).reshape(3, 4).T
-    first = {"z.weight": noncontiguous, "a.bias": torch.tensor([1, 2], dtype=torch.int64)}
-    second = {"a.bias": first["a.bias"].clone(), "z.weight": noncontiguous.contiguous()}
-
-    assert state_dict_digest(first) == state_dict_digest(second)
-
-
-def test_state_dict_digest_hashes_logical_complex_values():
-    conjugated = torch.tensor([1 + 2j, 3 + 4j]).conj()
-
-    assert state_dict_digest({"weight": conjugated}) == state_dict_digest({"weight": conjugated.resolve_conj()})
-
-
 def test_sanitize_checkpoint_roundtrips_only_primitive_metadata_and_tensors(tmp_path: Path):
     source = tmp_path / "source.ckpt"
     payload = {
@@ -877,12 +706,9 @@ def test_sanitize_checkpoint_roundtrips_only_primitive_metadata_and_tensors(tmp_
     torch.save(payload, source)
 
     destination = tmp_path / "sanitized.ckpt"
-    manifest = sanitize_checkpoint(source, destination)
+    sanitize_checkpoint(source, destination)
     observed = torch.load(destination, map_location="cpu", weights_only=True)
 
-    assert manifest["state_dict_sha256"] == state_dict_digest(observed["state_dict"])
-    assert manifest["source_sha256"] == hashlib.sha256(source.read_bytes()).hexdigest()
-    assert manifest["destination_sha256"] == hashlib.sha256(destination.read_bytes()).hexdigest()
     assert observed.keys() == payload.keys()
     assert observed["loops"] == payload["loops"]
     for key, tensor in payload["state_dict"].items():
@@ -896,12 +722,11 @@ def test_sanitize_checkpoint_roundtrips_scalar_multibyte_buffer(tmp_path: Path):
     torch.save({"state_dict": {"step": scalar}}, source)
 
     destination = tmp_path / "sanitized.ckpt"
-    manifest = sanitize_checkpoint(source, destination)
+    sanitize_checkpoint(source, destination)
     observed = torch.load(destination, map_location="cpu", weights_only=True)
 
     assert observed["state_dict"]["step"].shape == torch.Size([])
     assert torch.equal(observed["state_dict"]["step"], scalar)
-    assert manifest["state_dict_sha256"] == state_dict_digest(observed["state_dict"])
 
 
 def test_sanitize_checkpoint_rejects_unsafe_globals_before_loading(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):

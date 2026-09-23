@@ -36,10 +36,9 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from experiments.benchmark.registry import load_datasets
+from experiments.benchmark.registry import CFG, load_datasets
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
 
-CFG = Path("experiments/benchmark/config")
 _INDEX = re.compile(r"Index=(\d+)")
 _SCAN = re.compile(r"scan=(\d+)")
 

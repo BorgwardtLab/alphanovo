@@ -2,6 +2,7 @@
 
 from collections.abc import Callable
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Final
 
 LOG_LEVELS: Final[tuple[str, ...]] = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
@@ -66,6 +67,7 @@ class EvalRunConfig:
     mgf_dir: str
     output: str
     hdf_dir: str | None = None
+    reference_repair: Path | None = None
     export_tokenized_only: bool = False
     export_tokenized_with_metrics: bool = False
     output_tokenized: str | None = None

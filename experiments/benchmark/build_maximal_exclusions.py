@@ -8,7 +8,7 @@ MassIVE-KB v2.0.15 multi-enzyme). This module downloads only the peptide-label
 columns of those public corpora (train + validation splits — the corpus's own
 peptide-disjoint test split was never trained on), normalizes them to the same
 bare-peptide form ``deleak_v2`` uses, and writes one de-duplicated text cache per
-source plus a SHA-256 provenance manifest.
+source plus a path-and-count provenance manifest.
 
 Spectra are never downloaded: parquet column projection over
 :class:`huggingface_hub.HfFileSystem` transfers only the peptide column.
@@ -16,7 +16,6 @@ Spectra are never downloaded: parquet column projection over
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import zipfile
@@ -35,7 +34,7 @@ from pyarrow import csv as pacsv
 
 from experiments.benchmark import deleak_v2
 from experiments.benchmark.deleak_v2 import bare_sequence
-from experiments.benchmark.registry import load_datasets
+from experiments.benchmark.registry import CFG, load_datasets
 
 DEFAULT_OUT_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/maximal")
 
@@ -129,14 +128,6 @@ app = typer.Typer(add_completion=False, help="Build maximal per-model training-p
 @app.callback()
 def _main() -> None:
     """Build maximal per-model training-peptide exclusion caches."""
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 def _normalize_into(values: Iterator[object], target: set[str]) -> tuple[int, int]:
@@ -289,12 +280,11 @@ def _collect_mgf_corpus(spec: dict, source_dir: Path | None = None) -> tuple[set
     }
 
 
-def _write_cache(peptides: set[str], out_path: Path) -> str:
+def _write_cache(peptides: set[str], out_path: Path) -> None:
     out_path.parent.mkdir(parents=True, exist_ok=True)
     with out_path.open("w") as handle:
         for peptide in sorted(peptides):
             handle.write(f"{peptide}\n")
-    return _sha256(out_path)
 
 
 def _record(name: str, spec: dict, peptides: set[str], provenance: dict, out_path: Path) -> dict:
@@ -303,17 +293,16 @@ def _record(name: str, spec: dict, peptides: set[str], provenance: dict, out_pat
             f"exclusion source {name!r} yielded no peptides: the upstream corpus layout changed and a "
             "maximal de-leak built from this cache would silently retain every spectrum it must exclude"
         )
-    sha = _write_cache(peptides, out_path)
+    _write_cache(peptides, out_path)
     entry = {
         "name": name,
         "models": list(spec["models"]),
         "note": spec["note"],
         "unique_peptides": len(peptides),
         "output": str(out_path),
-        "sha256": sha,
         **provenance,
     }
-    logger.info(f"wrote {len(peptides)} unique peptides to {out_path} (sha256={sha})")
+    logger.info(f"wrote {len(peptides)} unique peptides to {out_path}")
     return entry
 
 
@@ -416,9 +405,7 @@ def _species_bare_sequences(hdf_path: Path) -> list[str]:
 
 @app.command("audit")
 def audit(
-    datasets_yaml: Path = typer.Option(
-        Path("experiments/benchmark/config/datasets.yaml"), "--datasets", help="Dataset registry."
-    ),
+    datasets_yaml: Path = typer.Option(CFG / "datasets.yaml", "--datasets", help="Dataset registry."),
     cells: list[str] = typer.Option(
         ["nine_species", "five_leaked", "nine_species"], "--cell", help="Cells to audit (repeatable)."
     ),

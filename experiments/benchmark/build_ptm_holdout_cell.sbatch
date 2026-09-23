@@ -1,10 +1,8 @@
 #!/bin/bash
 # Materialize the per-modification benchmark cell from the v0.8.3 PTM holdout, then verify it.
 #
-# CPU-only and I/O-bound: it reads ~2 GB of Arrow, fans 496,200 PSMs into ~88 strata, and writes an
-# Arrow shard, an HDF and an MGF per stratum plus a sha256 for each. Peak memory is bounded by the
-# per-stratum cap rather than the corpus — `arrow_to_hdf` materializes one stratum at a time — so
-# the source table plus one 5,000-row stratum is the working set, not 88 of them.
+# CPU-only and I/O-bound: each stratum emits Arrow, HDF and MGF data with path/count
+# records. Memory is bounded by the source table and one materialized stratum.
 #
 # `verify` runs in the same job on purpose: an unverified cell is the input to ~990 downstream
 # inference tasks, and finding a stratum whose MGF and HDF disagree after those have been submitted

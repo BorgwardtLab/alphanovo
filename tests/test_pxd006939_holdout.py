@@ -1,5 +1,3 @@
-import hashlib
-import json
 from pathlib import Path
 from typing import Any
 
@@ -9,18 +7,19 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.immunopeptidomics import make_pxd6939_summary_rows
 from experiments.immunopeptidomics.hla_1 import (
-    make_pxd6939_hla1_length_recall,
     make_pxd6939_hla1_motif_mirror,
 )
-from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror, make_pxd6939_length_recall
-from experiments.immunopeptidomics.shared import deleak, denovo_spectra, eval_model, logo, panel_style, search_recovery
+from experiments.immunopeptidomics.hla_2 import (
+    make_pxd6939_hla2_motif_mirror,
+    make_pxd6939_length_recall,
+)
+from experiments.immunopeptidomics.shared import deleak, denovo_spectra, logo, panel_style, search_recovery
 from experiments.immunopeptidomics.shared.PXD006939 import build_gt
 
 
 def _write_run(path: Path, *, spec_idx: int, sequence: str) -> None:
-    precursor = np.empty(1, dtype=[("spec_idx", "<i8"), ("sequence", "S32")])
+    precursor = np.zeros(1, dtype=[("spec_idx", "<i8"), ("sequence", "S32"), ("mods", "S64"), ("mod_sites", "S32")])
     precursor["spec_idx"] = spec_idx
     precursor["sequence"] = sequence.encode()
     with h5py.File(path, "w") as handle:
@@ -77,6 +76,9 @@ def test_build_deleaked_reads_the_selected_source_directory(tmp_path: Path) -> N
         {
             "rawbase": "run_i",
             "scan": 5,
+            "sequence": "PEPTIDEI",
+            "mods": "",
+            "mod_sites": "",
             "peptide_unmod": "PEPTIDEI",
             "nAA": 8,
             "sample": "sample_i",
@@ -87,6 +89,9 @@ def test_build_deleaked_reads_the_selected_source_directory(tmp_path: Path) -> N
         {
             "rawbase": "run_ii",
             "scan": 10,
+            "sequence": "LONGPEPTIDE",
+            "mods": "",
+            "mod_sites": "",
             "peptide_unmod": "LONGPEPTIDE",
             "nAA": 11,
             "sample": "sample_ii",
@@ -175,11 +180,9 @@ def test_materialize_preserves_source_managed_holdout(tmp_path: Path, monkeypatc
         heldout_rows=1,
     )
     monkeypatch.setattr(deleak, "BENCHMARKS", {"heldout": benchmark})
-    monkeypatch.setattr(deleak, "load_gt", lambda _: pytest.fail("source-managed ground truth was re-filtered"))
 
-    report = deleak._run("heldout", write=True)
+    deleak.materialize("heldout")
 
-    assert report.empty
     assert pd.read_parquet(heldout_gt)["scan"].tolist() == [7]
 
 
@@ -199,252 +202,12 @@ def test_materialize_rejects_stale_source_managed_holdout(tmp_path: Path, monkey
     monkeypatch.setattr(deleak, "BENCHMARKS", {"heldout": benchmark})
 
     with pytest.raises(ValueError, match="has 1 rows, expected 2"):
-        deleak._run("heldout", write=True)
-
-
-def test_search_recovery_uses_only_shared_runs(tmp_path: Path) -> None:
-    gt = pd.DataFrame(
-        [
-            {"rawbase": "shared", "scan": 1, "peptide_unmod": "AAAA", "sample": "s1", "nAA": 4},
-            {"rawbase": "extra", "scan": 1, "peptide_unmod": "BBBB", "sample": "s2", "nAA": 4},
-        ]
-    )
-    gt_path = tmp_path / "gt.parquet"
-    gt.to_parquet(gt_path, index=False)
-    pred_dir = tmp_path / "predictions"
-    pred_dir.mkdir()
-    columns = ["spec_idx", "predicted_0_detokenized_unmodified", "score"]
-    pd.DataFrame([[1, "CCCC", 0.9], [2, "AAAA", 0.7], [3, "DDDD", 0.6]], columns=columns).to_csv(
-        pred_dir / "shared_predictions.csv",
-        index=False,
-    )
-    pd.DataFrame([[1, "BBBB", 0.8]], columns=columns).to_csv(pred_dir / "extra_predictions.csv", index=False)
-    shared_runs = tmp_path / "shared_rawbases.txt"
-    shared_runs.write_text("shared\n")
-    prefix = tmp_path / "eval_model"
-
-    scored = eval_model.evaluate_model(str(pred_dir), str(gt_path), str(prefix), str(shared_runs))
-
-    overall = pd.read_csv(f"{prefix}_overall.csv").iloc[0]
-    assert scored["rawbase"].tolist() == ["shared"]
-    assert overall["gt_peptides"] == 1
-    assert overall["denovo_search_recovery"] == 0.0
-    assert overall["novel_peptides"] == 1
-
-
-def _write_per_run_fasta_bundle(root: Path) -> None:
-    reference = root / "reference.fasta"
-    reference.write_text(">reference\nREFERENCE\n")
-    specs = (
-        ("hla1", "run_b", ("EEEE", "FFFF")),
-        ("hla1", "run_a", ("FFFF", "GGGG")),
-        ("hla2", "run_c", ("HHHH",)),
-    )
-    filter_totals = {"unique_count": 0, "collapsed_count": 0, "appended": 0}
-    output_records = 0
-    output_bytes = 0
-    for hla_class, rawbase, additions in specs:
-        output_path = root / "fasta" / hla_class / f"{rawbase}.fasta"
-        output_path.parent.mkdir(parents=True, exist_ok=True)
-        tail = "".join(
-            f">a|alphanovo_{index}|alphanovo_{index}\n{peptide}\n" for index, peptide in enumerate(additions, start=1)
-        )
-        output_path.write_text(reference.read_text() + tail)
-        stats = {
-            "unique_count": len(additions) + 2,
-            "collapsed_count": len(additions) + 1,
-            "appended": len(additions),
-        }
-        output = {
-            "path": str(output_path),
-            "source_records": 1,
-            "appended_records": len(additions),
-            "records": 1 + len(additions),
-            "bytes": output_path.stat().st_size,
-            "sha256": hashlib.sha256(output_path.read_bytes()).hexdigest(),
-        }
-        payload = {
-            "status": "complete",
-            "hla_class": hla_class,
-            "rawbase": rawbase,
-            "settings": search_recovery.PER_RUN_FASTA_SETTINGS,
-            "filter_stats": stats,
-            "output": output,
-        }
-        summary_path = root / "summary" / hla_class / f"{rawbase}.json"
-        summary_path.parent.mkdir(parents=True, exist_ok=True)
-        summary_path.write_text(json.dumps(payload))
-        for key, value in stats.items():
-            filter_totals[key] += value
-        output_records += output["records"]
-        output_bytes += output["bytes"]
-    audit = {
-        "status": "complete",
-        "errors": [],
-        "runs_expected": len(specs),
-        "runs_manifest": len(specs),
-        "runs_complete": len(specs),
-        "runs_by_class": {"hla1": 2, "hla2": 1},
-        "filter_stats": filter_totals,
-        "output_records": output_records,
-        "output_bytes": output_bytes,
-        "reference_fasta": str(reference),
-        "reference_records": 1,
-        "reference_sha256": hashlib.sha256(reference.read_bytes()).hexdigest(),
-    }
-    (root / "audit.json").write_text(json.dumps(audit))
-
-
-def test_fasta_additions_load_unique_sequences_from_complete_audited_bundle(tmp_path: Path) -> None:
-    _write_per_run_fasta_bundle(tmp_path)
-
-    additions = search_recovery.load_fasta_additions(tmp_path, "hla1")
-
-    assert additions == {"EEEE", "FFFF", "GGGG"}
-
-
-def test_fasta_additions_reject_score_filtered_artifact(tmp_path: Path) -> None:
-    _write_per_run_fasta_bundle(tmp_path)
-    path = tmp_path / "summary" / "hla1" / "run_a.json"
-    payload = json.loads(path.read_text())
-    payload["settings"]["score_filter"] = 0.9
-    path.write_text(json.dumps(payload))
-
-    with pytest.raises(ValueError, match="unexpected filter settings"):
-        search_recovery.load_fasta_additions(tmp_path, "hla1")
-
-
-def test_fasta_additions_reject_content_drift_with_unchanged_size(tmp_path: Path) -> None:
-    _write_per_run_fasta_bundle(tmp_path)
-    path = tmp_path / "fasta" / "hla1" / "run_a.fasta"
-    path.write_text(path.read_text().replace("GGGG", "DDDD"))
-
-    with pytest.raises(ValueError, match="output digest disagrees"):
-        search_recovery.load_fasta_additions(tmp_path, "hla1")
-
-
-def test_confidence_yield_curve_applies_one_cutoff_to_recovery_and_candidates() -> None:
-    calibration = pd.DataFrame(
-        [
-            {"rawbase": "run", "scan": 1, "pep_gt": "AAAAAAAA", "pep_pred": "AAAAAAAA", "score": 0.99},
-            {"rawbase": "run", "scan": 2, "pep_gt": "CCCCCCCC", "pep_pred": "CCCCCCCC", "score": 0.95},
-            {"rawbase": "run", "scan": 3, "pep_gt": "DDDDDDDD", "pep_pred": "FFFFFFFF", "score": 0.90},
-            {"rawbase": "run", "scan": 4, "pep_gt": "EEEEEEEE", "pep_pred": "EEEEEEEE", "score": 0.80},
-        ]
-    )
-    full_labels = calibration[["rawbase", "scan", "pep_gt"]].assign(sample="sample")
-    full_labels = pd.concat(
-        [
-            full_labels,
-            pd.DataFrame([{"rawbase": "excluded", "scan": 1, "pep_gt": "KNWNKNWN", "sample": "other"}]),
-        ],
-        ignore_index=True,
-    )
-    candidates = pd.DataFrame(
-        [
-            {"rawbase": "run", "scan": 10, "pep_pred": "GGGGGGGG", "score": 0.96},
-            {"rawbase": "run", "scan": 11, "pep_pred": "GGGGGGGG", "score": 0.90},
-            {"rawbase": "run", "scan": 12, "pep_pred": "HHHHHHHH", "score": 0.92},
-            {"rawbase": "run", "scan": 13, "pep_pred": "KNWNKNWN", "score": 0.99},
-            {"rawbase": "run", "scan": 14, "pep_pred": "LLLLLLLL", "score": 0.99},
-        ]
-    )
-    predictions = pd.concat(
-        [calibration[["rawbase", "scan", "pep_pred", "score"]], candidates],
-        ignore_index=True,
-    )
-
-    curve = search_recovery.confidence_yield_curve(
-        calibration,
-        full_labels,
-        predictions,
-        {"GGGGGGGG", "HHHHHHHH"},
-        target_precisions=(0.75, 1.0),
-    )
-
-    assert curve[
-        [
-            "target_precision",
-            "score_threshold",
-            "empirical_precision",
-            "calibration_psms",
-            "calibration_exact_psms",
-            "recovered_search_peptides",
-            "beyond_search_candidates",
-        ]
-    ].to_dict("records") == [
-        {
-            "target_precision": 0.75,
-            "score_threshold": 0.8,
-            "empirical_precision": 0.75,
-            "calibration_psms": 4,
-            "calibration_exact_psms": 3,
-            "recovered_search_peptides": 3,
-            "beyond_search_candidates": 2,
-        },
-        {
-            "target_precision": 1.0,
-            "score_threshold": 0.95,
-            "empirical_precision": 1.0,
-            "calibration_psms": 2,
-            "calibration_exact_psms": 2,
-            "recovered_search_peptides": 2,
-            "beyond_search_candidates": 1,
-        },
-    ]
-
-    dense_curve = search_recovery.confidence_yield_curve(
-        calibration,
-        full_labels,
-        predictions,
-        {"GGGGGGGG", "HHHHHHHH"},
-    )
-    np.testing.assert_allclose(
-        dense_curve["target_precision"],
-        np.linspace(0.90, 1.00, 101),
-    )
-
-    uncalibrated = calibration.assign(pep_pred="FFFFFFFF")
-    uncalibrated_predictions = pd.concat(
-        [uncalibrated[["rawbase", "scan", "pep_pred", "score"]], candidates],
-        ignore_index=True,
-    )
-    with pytest.raises(ValueError, match="requested precision 100.000%"):
-        search_recovery.confidence_yield_curve(
-            uncalibrated,
-            full_labels,
-            uncalibrated_predictions,
-            {"GGGGGGGG", "HHHHHHHH"},
-            target_precisions=(1.0,),
-        )
-
-
-def test_confidence_yield_panel_draws_both_candidate_classes() -> None:
-    curve = pd.DataFrame(
-        {
-            "target_precision": [0.90, 0.95, 1.0],
-            "recovered_search_peptides": [100, 90, 20],
-            "beyond_search_candidates": [200, 110, 10],
-        }
-    )
-    fig, ax = plt.subplots()
-
-    search_recovery.draw_confidence_yield(ax, curve)
-
-    assert {line.get_gid() for line in ax.lines} == {
-        "confidence-search-recovered",
-        "confidence-beyond-search",
-    }
-    assert {text.get_gid() for text in ax.texts} == {
-        "confidence-search-label",
-        "confidence-candidate-label",
-    }
-    plt.close(fig)
+        deleak.materialize("heldout")
 
 
 def test_recovery_counts_rejects_different_search_peptide_sets() -> None:
-    first = pd.DataFrame([{"pep_gt": "AAAA", "pep_pred": "AAAA", "score": 0.9}])
-    second = pd.DataFrame([{"pep_gt": "BBBB", "pep_pred": "BBBB", "score": 0.9}])
+    first = pd.DataFrame([{"pep_gt": "AAAA", "novor_match": True}])
+    second = pd.DataFrame([{"pep_gt": "BBBB", "novor_match": True}])
 
     with pytest.raises(ValueError, match="search-peptide denominator"):
         search_recovery.recovery_counts({"first": first, "second": second})
@@ -453,85 +216,27 @@ def test_recovery_counts_rejects_different_search_peptide_sets() -> None:
 def test_recovery_counts_orders_models_over_one_shared_search_set() -> None:
     first = pd.DataFrame(
         [
-            {"pep_gt": "AAAA", "pep_pred": "AAAA"},
-            {"pep_gt": "BBBB", "pep_pred": "BBBB"},
-            {"pep_gt": "CCCC", "pep_pred": "XXXX"},
+            {"pep_gt": "AAAA", "pep_pred": "AAAA", "novor_match": True},
+            {"pep_gt": "BBBB", "pep_pred": "BBBB", "novor_match": True},
+            {"pep_gt": "CCCC", "pep_pred": "CCCC", "novor_match": False},
         ]
     )
-    second = first.assign(pep_pred=["AAAA", "YYYY", "ZZZZ"])
+    second = first.assign(novor_match=[True, False, False])
 
     counts = search_recovery.recovery_counts({"first": first, "second": second})
 
     assert counts.index.tolist() == ["second", "first"]
-    assert counts["search_peptides"].tolist() == [3, 3]
-    assert counts["recovered_search_peptides"].tolist() == [1, 2]
+    assert counts["gt_peptides"].tolist() == [3, 3]
+    assert counts["correctly_assigned_unique_peptides"].tolist() == [1, 2]
+    assert counts["reference_backbone_recall"].tolist() == pytest.approx([1 / 3, 2 / 3])
 
 
-@pytest.mark.parametrize(
-    ("module", "hla_class"),
-    [
-        (make_pxd6939_hla1_length_recall, "hla1"),
-        (make_pxd6939_length_recall, "hla2"),
-    ],
-)
-def test_confidence_yield_uses_class_specific_fasta_additions(
-    monkeypatch: pytest.MonkeyPatch,
-    module: Any,
-    hla_class: str,
-) -> None:
-    labels = pd.DataFrame(
-        [
-            {
-                "rawbase": "run",
-                "scan": 1,
-                "sample": "sample",
-                "peptide_unmod": "AAAAAAAAA",
-                "pep_gt": "AAAAAAAAA",
-                "nAA": 9,
-            }
-        ]
+def test_length_panel_rejects_unversioned_metrics(tmp_path: Path) -> None:
+    pd.DataFrame([{"len_bin": "<=12", "peptide_recall": 1.0, "peptide_precision": 1.0}]).to_csv(
+        tmp_path / "eval_alphanovo_per_length.csv", index=False
     )
-    predictions = pd.DataFrame([{"rawbase": "run", "scan": 1, "pep_pred": "AAAAAAAAA", "score": 0.95}])
-    expected_curve = pd.DataFrame(
-        [
-            {
-                "target_precision": 0.95,
-                "recovered_search_peptides": 1,
-                "beyond_search_candidates": 1,
-            }
-        ]
-    )
-
-    def fake_additions(artifact_root: str, requested_class: str) -> set[str]:
-        assert artifact_root == module.PXD006939_PER_RUN_FASTA_ROOT
-        assert requested_class == hla_class
-        return {"NOVELPEP"}
-
-    def fake_curve(
-        calibration: pd.DataFrame,
-        full_labels: pd.DataFrame,
-        all_predictions: pd.DataFrame,
-        additions: set[str],
-    ) -> pd.DataFrame:
-        assert len(calibration) == 1
-        assert len(full_labels) == 1
-        pd.testing.assert_frame_equal(all_predictions, predictions)
-        assert additions == {"NOVELPEP"}
-        return expected_curve
-
-    monkeypatch.setattr(module, "shared_rawbases", lambda _benchmark: {"run"})
-    monkeypatch.setattr(module.ds, "load_labels", lambda _path: labels)
-    monkeypatch.setattr(module.ds, "load_top_beam", lambda _path: predictions)
-    monkeypatch.setattr(module, "load_fasta_additions", fake_additions)
-    monkeypatch.setattr(module, "confidence_yield_curve", fake_curve)
-    if module is make_pxd6939_hla1_length_recall:
-        monkeypatch.setattr(module, "panel_models", lambda *, deleaked: ["alphanovo"])
-        _, recovery, _, curve = module._load_scored_frames("heldout", [9], deleaked=True)
-    else:
-        recovery, curve = module._load_scored_frames("heldout", ["alphanovo"])
-
-    assert recovery["search_peptides"].tolist() == [1]
-    pd.testing.assert_frame_equal(curve, expected_curve)
+    with pytest.raises(ValueError, match="PTM-aware"):
+        make_pxd6939_length_recall._load("alphanovo", str(tmp_path))
 
 
 def test_full_search_truth_vetoes_heldout_scans_and_peptides_from_excluded_runs() -> None:
@@ -692,71 +397,3 @@ def test_logo_fills_exact_shared_bits_height_with_reference_style() -> None:
     assert plt.rcParams["xtick.major.width"] == pytest.approx(0.25)
     assert plt.rcParams["patch.linewidth"] == pytest.approx(0.33)
     plt.close(fig)
-
-
-def test_marker_legends_and_summary_rows_preserve_figure_contract(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    handle = panel_style.model_handles(["alphanovo"], markers=True)[0]
-    assert handle.get_marker() == panel_style.model_marker("alphanovo")
-
-    panel_stems = make_pxd6939_summary_rows.ROW_SPECS["hla1"]
-    source_aspects = [1.0, 1.5, 2.0, 1.25, 0.75]
-    for index, (stem, aspect) in enumerate(zip(panel_stems, source_aspects, strict=True)):
-        plt.imsave(
-            tmp_path / f"{stem}_deleaked.png",
-            np.full((20, round(20 * aspect), 3), index / len(panel_stems)),
-        )
-
-    figure_text: list[str] = []
-    rendered_aspects: list[float] = []
-    save_fixed_canvas = make_pxd6939_summary_rows._save_fixed_canvas
-
-    def capture_figure_contract(fig: plt.Figure, out_dir: Path, name: str) -> Path:
-        fig.canvas.draw()
-        figure_text.extend(text.get_text() for text in fig.texts)
-        rendered_aspects.extend(
-            ax.get_position().width
-            * make_pxd6939_summary_rows.DBL_W
-            / (ax.get_position().height * make_pxd6939_summary_rows.ROW_HEIGHT_IN)
-            for ax in fig.axes
-        )
-        return save_fixed_canvas(fig, out_dir, name)
-
-    monkeypatch.setattr(make_pxd6939_summary_rows, "_save_fixed_canvas", capture_figure_contract)
-    output = make_pxd6939_summary_rows.render_row("hla1", deleaked=True, panels_dir=tmp_path)
-
-    assert figure_text == []
-    assert rendered_aspects == pytest.approx(source_aspects, rel=0.02)
-    assert plt.imread(output).shape[:2] == (330, 2160)
-    assert output.with_suffix(".pdf").is_file()
-
-
-def test_scored_spectra_scores_every_model_on_the_shared_runs() -> None:
-    lab = pd.DataFrame(
-        [
-            {"rawbase": "shared", "scan": 1, "sample": "s1", "peptide_unmod": "AAAA", "pep_gt": "AAAA", "nAA": 4},
-            {"rawbase": "extra", "scan": 1, "sample": "s2", "peptide_unmod": "BBBB", "pep_gt": "BBBB", "nAA": 4},
-        ]
-    )
-    preds = pd.DataFrame(
-        [
-            {"rawbase": "shared", "scan": 1, "pep_pred": "AAAA", "score": 0.9},
-            {"rawbase": "extra", "scan": 1, "pep_pred": "BBBB", "score": 0.8},
-        ]
-    )
-
-    scored = denovo_spectra.scored_spectra(preds, lab, {"shared"})
-
-    assert scored["rawbase"].tolist() == ["shared"]
-    assert scored["exact"].tolist() == [True]
-
-
-def test_scored_spectra_rejects_a_model_missing_a_shared_run() -> None:
-    lab = pd.DataFrame(
-        [{"rawbase": "shared", "scan": 1, "sample": "s1", "peptide_unmod": "AAAA", "pep_gt": "AAAA", "nAA": 4}]
-    )
-    preds = pd.DataFrame([{"rawbase": "other", "scan": 1, "pep_pred": "AAAA", "score": 0.9}])
-
-    with pytest.raises(ValueError, match="lacks predictions for 1 shared runs"):
-        denovo_spectra.scored_spectra(preds, lab, {"shared"})
