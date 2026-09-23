@@ -17,6 +17,7 @@ from experiments.benchmark.crosscheck_novobench import (
     load_scope_from_metrics,
     normalize_metric_names,
 )
+from experiments.benchmark.score import SCORING_SCHEMA_VERSION
 
 METRIC = "test/mass_precision_recall_batched_pep_recall"
 
@@ -108,7 +109,7 @@ def test_loader_reads_every_numeric_repr(tmp_path):
         "\"{'recall': np.float64(4.1694462975316875e-05), 'threshold': np.float32(0.9389192)}\"\n"
     )
     (metrics / "Casanovo_nine_v1_leaked.csv.provenance.json").write_text(
-        json.dumps({"scoring_schema_version": "benchmark-metrics-v3"})
+        json.dumps({"scoring_schema_version": SCORING_SCHEMA_VERSION})
     )
 
     long = load_scope_from_metrics(metrics, "nine_v1_leaked")

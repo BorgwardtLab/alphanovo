@@ -1,18 +1,4 @@
-"""Publish a materialized table so a concurrent reader never sees a partial file.
-
-Every aggregate in the predictor campaigns -- ``classI_predictors.parquet``, ``classI_predictors_mf.parquet``,
-``nmii_cores.parquet``, ``nmii_cores_mix.parquet`` -- is overwritten in place by a rerun while
-``render_panels.sbatch`` reads it, and a bare ``DataFrame.to_parquet`` onto a live path lets a reader
-observe a truncated file. Under the render's ``set -e`` that aborts every panel after the failure,
-including panels with nothing to do with the campaign. It has cost two renders.
-
-The same defect shape as the hand-maintained model lists this campaign removed: a producer and a consumer
-disagreeing about an invariant nobody had written down. There it was which models exist; here it is whether
-a file is safe to read while it is being written.
-
-Stdlib + pandas only, deliberately: ``hla_1/add_mhcflurry_ranks.py`` runs in an isolated MHCflurry pixi
-environment with no repo dependencies, so anything it needs cannot reach into the rest of the tree.
-"""
+"""Atomically publish tables and metadata so concurrent readers never see partial files."""
 
 import os
 import stat

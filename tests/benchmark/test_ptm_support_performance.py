@@ -66,12 +66,7 @@ def test_relationship_frame_joins_checkpoint_training_support(tmp_path: Path, mo
     assert result.training_unique_sequences.tolist() == [100, 200]
 
 
-def test_holm_adjustment_controls_support_tests() -> None:
-    adjusted = ptm_support_performance._holm_adjust(np.array([0.01, 0.04, 0.03]))
-    np.testing.assert_allclose(adjusted, [0.03, 0.06, 0.06])
-
-
-def test_correlation_tests_report_two_sided_spearman_and_holm() -> None:
+def test_overlapping_strata_association_has_no_independent_sample_p_values() -> None:
     data = pd.DataFrame(
         {
             "training_psms": np.arange(1, 9),
@@ -85,5 +80,5 @@ def test_correlation_tests_report_two_sided_spearman_and_holm() -> None:
     assert result.predictor.tolist() == ["training_psms", "training_unique_sequences"]
     np.testing.assert_allclose(result.spearman_rho, [1.0, -1.0])
     assert result.n_modifications.tolist() == [8, 8]
-    assert (result.p_value_holm >= result.p_value_two_sided).all()
-    assert result.multiple_testing_correction.tolist() == ["Holm", "Holm"]
+    assert not any(column.startswith("p_value") for column in result)
+    assert result.inference_status.eq("descriptive_only_overlapping_strata").all()

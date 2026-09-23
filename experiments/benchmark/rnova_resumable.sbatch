@@ -14,14 +14,15 @@
 #
 # Resumable RNoVA runner. Pin discovery once per (cell,species), then decode
 # batch_size=1 in fixed-size MGF chunks so requeue loses only in-flight chunks.
-# Completed artifacts persist on GPFS and are reused only after
-# content/runtime/candidate validation.
+# Completed products persist in explicitly managed GPFS run directories and
+# are reused after input-path and row-count checks.
 #
 # Usage: sbatch --array=0-N%K rnova_resumable.sbatch <manifest> [chunk_size]
 #   manifest: one "<cell>|<species>" per line.
 #   chunk_size: spectra per chunk (default 100000). Species at or below this run
 #               whole, exactly as the non-chunked runner did.
 set -uo pipefail
+export UV_NO_SYNC=1
 export PATH=/fs/home/hartout/.pixi/bin:$PATH
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
 BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
@@ -48,7 +49,7 @@ if [[ ! "$SHARD_COUNT" =~ ^[1-9][0-9]*$ ]] || [[ ! "$SHARD_INDEX" =~ ^[0-9]+$ ]]
 fi
 
 requeue_before_timeout() {
-  echo "USR1: requeueing $SLURM_JOB_ID; completed content-addressed chunks will resume"
+  echo "USR1: requeueing $SLURM_JOB_ID; completed chunks will resume"
   scontrol requeue "$SLURM_JOB_ID" || exit 1
   exit 0
 }
@@ -67,9 +68,8 @@ cell="${line%%|*}"; sp="${line##*|}"
 [ -n "$cell" ] && [ -n "$sp" ] || { echo "FATAL: bad manifest line $SLURM_ARRAY_TASK_ID: '$line'"; exit 1; }
 
 mgf_dir=$(python3 -c "
-import yaml
-c=yaml.safe_load(open('experiments/benchmark/config/datasets.yaml'))
-print(c['root']+'/'+c['cells']['$cell']['mgf_dir'])")
+from experiments.benchmark.registry import CFG, load_datasets
+print(load_datasets(CFG / 'datasets.yaml')['$cell'].mgf_dir)")
 MGF="$mgf_dir/$sp.mgf"
 
 # RNoVA stages whole MGFs and decoys under mktemp. Never inherit the shared login
@@ -121,14 +121,14 @@ if [ "$SHARD_COUNT" -gt 1 ]; then
 fi
 
 # Pin the global top-k PTM vocabulary once for every species, including small
-# species. Reuse requires an exact content-addressed provenance match.
+# species. Reuse checks that the managed discovery products are complete.
 PINNED_CALL "pin $(printf %q "$MGF") $(printf %q "$PIN_DIR")" \
   || { echo "FAIL $cell/$sp pin (stages 1-4)"; exit 1; }
 [ -s "$PIN_DIR/candidate.txt" ] && [ -s "$PIN_DIR/staged.mgf" ] && [ -s "$PIN_DIR/manifest.json" ] \
   || { echo "FAIL $cell/$sp: pin produced incomplete artifacts"; exit 1; }
 
 # Small species run stage 5 once over the pinned, SCANS-injected whole MGF.
-# cmd_seqfill itself validates source/runtime/candidate/output hashes before reuse.
+# cmd_seqfill checks the source/output row counts and product record before reuse.
 if [ "$SHARD_COUNT" -gt 1 ] && [ "$WANT" -le "$CHUNK_SIZE" ]; then
   echo "FATAL: stage-five sharding requires more than one chunk; got $WANT spectra with chunk size $CHUNK_SIZE" >&2
   exit 1
@@ -144,12 +144,12 @@ if [ "$WANT" -le "$CHUNK_SIZE" ]; then
 fi
 
 # Big species split only stage 5. The fixed vocabulary preserves whole-file
-# semantics; each chunk cache is accepted by hashes, never by row count alone.
+# semantics; each chunk's row counts and source paths are checked before reuse.
 if [ -s "$OUT" ] && [ -s "${OUT}.manifest.json" ] \
-  && CACHE_CALL validate-output "$PIN_DIR/staged.mgf" "$OUT" "$RUNTIME_MANIFEST" \
+  && CACHE_CALL check-output "$PIN_DIR/staged.mgf" "$OUT" "$RUNTIME_MANIFEST" \
        "$RESUME_RUNNER" "${OUT}.manifest.json" \
        --candidate "$PIN_DIR/candidate.txt" --pin-manifest "$PIN_DIR/manifest.json"; then
-  echo "skip: content-validated complete output ($WANT spectra)"
+  echo "skip: complete managed output ($WANT spectra)"
   exit 0
 fi
 
@@ -165,7 +165,7 @@ echo "split shard $SHARD_INDEX/$SHARD_COUNT into ${#CHUNKS[@]} chunks"
 
 # 3. Stage 5 per chunk. Independent batch-one processes share one GPU without
 # changing any spectrum's decoding inputs, and every output keeps its own
-# content-addressed manifest. Useful concurrency follows the allocated cores.
+# product record. Useful concurrency follows the allocated cores.
 run_chunk() {
   local chunk="$1" ccsv="$2" cbase cwant cgot
   cbase=$(basename "$chunk" .mgf)

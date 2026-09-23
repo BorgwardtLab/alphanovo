@@ -47,20 +47,11 @@ if [[ -n "${REFINENOVO_PREDICT_BATCH_SIZE:-}" ]]; then
   config_args=(--config="$config")
 fi
 
-
-# RefineNovo's decoder JIT-compiles `torch_imputer` on first import (model.py:9, unguarded) into the
-# SHARED cache ~/.cache/torch_extensions/py310_cu121/imputer_fn. torch's JIT version hash does NOT
-# include the auto-detected GPU arch, so without a fixed list the first node to build wins: an H100
-# leaves an sm_90-only cubin that an L40S/RTX 5000 then loads straight into "no kernel image is
-# available for execution on the device", and a non-Hopper node that does rebuild poisons it the
-# other way. Pinning one fat arch list makes build.ninja's command line byte-identical on every
-# card, so after the first build ninja is always a no-op and no node needs nvcc at all. Build-only
-# knob: it selects which cubins are emitted and changes no decoding numerics.
-export TORCH_CUDA_ARCH_LIST="7.5;8.0;8.6;8.9;9.0"
+# The imputer is staged before inference. Loading the compiled
+# artifact directly avoids ninja rewriting it when a frozen environment moves;
+# pinning CUDA architectures alone cannot make a JIT cache immutable.
+# Retain the author's CUDA toolkit availability for its separate CuPy decoder.
 module load cuda/12.8 2>/dev/null || true
-# `module` is best-effort above and does not exist on every node, so give torch an explicit nvcc.
-# A failed JIT is fatal here (that top-level import has no CPU fallback), so do not let it depend on
-# the module system being present.
 if ! command -v nvcc >/dev/null 2>&1 && [[ -z "${CUDA_HOME:-}" ]]; then
   for cuda_root in /mpcdf/soft/SLE_15/packages/x86_64/cuda/12.8.1 \
                    /fs/pool/pool-hartout/.software/cuda/128/toolkit; do
@@ -72,8 +63,8 @@ if ! command -v nvcc >/dev/null 2>&1 && [[ -z "${CUDA_HOME:-}" ]]; then
   done
 fi
 cd "$work_dir"
-PYTHONPATH="$source_dir${PYTHONPATH:+:$PYTHONPATH}" \
-  python -m RefineNovo.RefineNovo \
+PYTHONPATH="$source_dir:$PIXI_PROJECT_ROOT/../../../..${PYTHONPATH:+:$PYTHONPATH}" \
+  python -B -m experiments.benchmark.refinenovo_native run -- \
     --mode=denovo \
     --peak_path="$mgf" \
     --model="$checkpoint" \

@@ -40,14 +40,6 @@ class _HdfRow(NamedTuple):
     rt: float
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _json_sha256(value: object) -> str:
     payload = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode()
     return hashlib.sha256(payload).hexdigest()
@@ -263,8 +255,8 @@ def _process_stratum(  # noqa: PLR0913 - all arguments are explicit streaming st
     stratum = record["stratum"]
     hdf_path = cell_root / "hdf" / f"{stratum}.hdf"
     mgf_path = cell_root / "mgf" / f"{stratum}.mgf"
-    inputs[f"hdf/{stratum}.hdf"] = _sha256(hdf_path)
-    inputs[f"mgf/{stratum}.mgf"] = _sha256(mgf_path)
+    inputs[f"hdf/{stratum}.hdf"] = str(hdf_path.resolve())
+    inputs[f"mgf/{stratum}.mgf"] = str(mgf_path.resolve())
     mapping_writer = csv.writer(mapping_handle)
     row_count = 0
     stratum_physical: set[tuple[str | float, ...]] = set()
@@ -336,7 +328,7 @@ def build_pool(cell_root: Path, output_dir: Path) -> None:
     staging.mkdir()
     pool_path = staging / "discovery_pool.mgf"
     mapping_path = staging / "row_mapping.csv"
-    inputs = {"metadata.json": _sha256(metadata_path)}
+    inputs = {"metadata.json": str(metadata_path.resolve())}
     seen: dict[tuple[str | float | int, ...], tuple[int, str]] = {}
     physical_hypotheses: dict[tuple[str | float, ...], set[tuple[float, int]]] = {}
     physical_peak_hashes: dict[tuple[str | float, ...], str] = {}
@@ -375,7 +367,6 @@ def build_pool(cell_root: Path, output_dir: Path) -> None:
             "schema_version": 2,
             "producer": {
                 "path": "experiments/benchmark/rnova_discovery_pool.py",
-                "sha256": _sha256(Path(__file__).resolve()),
             },
             "source_root": str(cell_root.resolve()),
             "identity_fields": list(IDENTITY_FIELDS),
@@ -402,8 +393,8 @@ def build_pool(cell_root: Path, output_dir: Path) -> None:
             "per_stratum": per_stratum,
             "inputs": dict(sorted(inputs.items())),
             "outputs": {
-                "discovery_pool.mgf": _sha256(pool_path),
-                "row_mapping.csv": _sha256(mapping_path),
+                "discovery_pool.mgf": str((output_dir / "discovery_pool.mgf").resolve()),
+                "row_mapping.csv": str((output_dir / "row_mapping.csv").resolve()),
             },
         }
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")

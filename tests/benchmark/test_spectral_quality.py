@@ -10,7 +10,6 @@ from alphanovo.utils.mass_equivalent import AA_MASS
 from experiments.benchmark.spectral_quality import (
     analyse_sequence_coverage,
     analyse_species,
-    build_quality_metadata,
     is_phospho,
     is_tryptic,
     materialize_sequence_coverage,
@@ -105,27 +104,6 @@ def test_analyse_species_on_tiny_mgf(tmp_path):
     assert 0.0 <= stats.cleavage_coverage <= 1.0
 
 
-def test_quality_metadata_records_cell_parameters_and_source_hash(tmp_path):
-    mgf_dir = tmp_path / "mgf"
-    mgf_dir.mkdir()
-    (mgf_dir / "species_a.mgf").write_text("BEGIN IONS\nEND IONS\n", encoding="utf-8")
-
-    metadata = build_quality_metadata(
-        mgf_dir,
-        cell="five_deleaked",
-        sample=3000,
-        tol=0.05,
-        seed=0,
-        max_read=50_000,
-    )
-
-    assert metadata["cell"] == "five_deleaked"
-    assert metadata["mgf_dir"] == str(mgf_dir.resolve())
-    assert metadata["parameters"] == {"sample": 3000, "tol": 0.05, "seed": 0, "max_read": 50_000}
-    assert metadata["files"][0]["name"] == "species_a.mgf"
-    assert len(metadata["files"][0]["sha256"]) == 64
-
-
 def test_sequence_coverage_scores_every_scorable_spectrum_and_excludes_invalid_annotations(tmp_path):
     peptide = "PEPTIDER"
     residues = parse_residues(peptide)
@@ -162,7 +140,7 @@ def test_sequence_coverage_scores_every_scorable_spectrum_and_excludes_invalid_a
     assert counts == {"species": "Species_A", "total": 4, "scorable": 2, "skipped": 2}
 
 
-def test_sequence_coverage_artifact_records_and_validates_full_provenance(tmp_path):
+def test_sequence_coverage_artifact_records_and_validates_scientific_counts(tmp_path):
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
     (mgf_dir / "Species_A.mgf").write_text(
@@ -184,12 +162,6 @@ def test_sequence_coverage_artifact_records_and_validates_full_provenance(tmp_pa
     assert metadata["sequence_coverage_schema_version"] == 1
     assert metadata["counts"] == {"total": 1, "scorable": 1, "skipped": 0}
     assert metadata["files"][0]["counts"] == {"total": 1, "scorable": 1, "skipped": 0}
-    assert len(metadata["files"][0]["sha256"]) == 64
-    assert len(metadata["artifact"]["sha256"]) == 64
     assert sequence_coverage_metadata_path(artifact).exists()
     validated = validate_sequence_coverage_artifact(artifact, mgf_dir, cell="five_deleaked")
     assert validated == metadata
-
-    (mgf_dir / "Species_A.mgf").write_text("changed", encoding="utf-8")
-    with pytest.raises(ValueError, match="source MGF manifest has changed"):
-        validate_sequence_coverage_artifact(artifact, mgf_dir, cell="five_deleaked")

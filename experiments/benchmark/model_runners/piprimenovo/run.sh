@@ -39,7 +39,8 @@ if [[ ! "$beams" =~ ^[1-9][0-9]*$ ]]; then
   exit 64
 fi
 repo="$work_dir/pi-PrimeNovo"
-cp -a "$source_dir" "$repo"
+mkdir -p "$repo"
+cp -a "$source_dir/." "$repo/"
 config="$repo/PrimeNovo/config.yaml"
 sed -i -E "s/^n_beams: .*/n_beams: ${beams}  # benchmark: enforced by run.sh/" "$config"
 grep -q "^n_beams: ${beams}\b" "$config" || {
@@ -50,7 +51,7 @@ echo "PiPrimeNovo config: $(grep '^n_beams:' "$config")"
 
 cd "$work_dir"
 PYTHONPATH="$repo${PYTHONPATH:+:$PYTHONPATH}" \
-  python -m PrimeNovo.PrimeNovo \
+  python "$PIXI_PROJECT_ROOT/../../primenovo_native.py" \
     --mode=denovo \
     --peak_path="$mgf" \
     --model="$checkpoint"

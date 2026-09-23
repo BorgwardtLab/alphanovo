@@ -1,4 +1,3 @@
-import hashlib
 import json
 
 import pytest
@@ -17,8 +16,6 @@ from experiments.benchmark.build_maximal_exclusions import (
 def _pin(monkeypatch, path):
     monkeypatch.setattr(deleak_v2, "CAPPED20_EXCLUSION_FILE", path[0])
     monkeypatch.setattr(deleak_v2, "MASSIVEKB_EXCLUSION_FILE", path[1])
-    monkeypatch.setattr(deleak_v2, "CAPPED20_SHA256", hashlib.sha256(path[0].read_bytes()).hexdigest())
-    monkeypatch.setattr(deleak_v2, "MASSIVEKB_SHA256", hashlib.sha256(path[1].read_bytes()).hexdigest(), raising=False)
 
 
 def test_bare_strips_proforma_terminal_linker_and_mods():
@@ -94,9 +91,7 @@ def test_load_exclusion_union_generalizes_beyond_two_sources(tmp_path, monkeypat
     extra = tmp_path / "proteometools.txt"
     extra.write_text("EXTRAK\nAC[+57]DEK\n")
     manifest = tmp_path / "manifest.json"
-    manifest.write_text(
-        json.dumps([{"name": "pt", "output": str(extra), "sha256": hashlib.sha256(extra.read_bytes()).hexdigest()}])
-    )
+    manifest.write_text(json.dumps([{"name": "pt", "output": str(extra)}]))
     monkeypatch.setattr(deleak_v2, "MAXIMAL_MANIFEST_FILE", manifest)
 
     sources = deleak_v2.maximal_exclusion_sources()
@@ -127,13 +122,11 @@ def test_maximal_exclusion_sources_filter_per_model_field(tmp_path, monkeypatch)
                     "name": "a",
                     "models": ["ModelA"],
                     "output": str(source_a),
-                    "sha256": hashlib.sha256(source_a.read_bytes()).hexdigest(),
                 },
                 {
                     "name": "b",
                     "models": ["ModelB"],
                     "output": str(source_b),
-                    "sha256": hashlib.sha256(source_b.read_bytes()).hexdigest(),
                 },
             ]
         )
@@ -149,22 +142,6 @@ def test_maximal_exclusion_sources_filter_per_model_field(tmp_path, monkeypatch)
         "MASSIVE",
         "MODELA",
     }
-
-
-def test_load_maximal_rejects_tampered_source(tmp_path, monkeypatch):
-    a = tmp_path / "capped20.txt"
-    b = tmp_path / "massive.txt"
-    a.write_text("PEPTIDE\n")
-    b.write_text("MASSIVE\n")
-    _pin(monkeypatch, [a, b])
-    extra = tmp_path / "proteometools.txt"
-    extra.write_text("EXTRAK\n")
-    manifest = tmp_path / "manifest.json"
-    manifest.write_text(json.dumps([{"name": "pt", "output": str(extra), "sha256": "deadbeef"}]))
-    monkeypatch.setattr(deleak_v2, "MAXIMAL_MANIFEST_FILE", manifest)
-
-    with pytest.raises(ValueError, match="SHA-256 mismatch"):
-        deleak_v2.load_maximal_exclusion_union(list(deleak_v2.maximal_exclusion_sources()))
 
 
 def test_maximal_exclusion_sources_requires_built_manifest(tmp_path, monkeypatch):

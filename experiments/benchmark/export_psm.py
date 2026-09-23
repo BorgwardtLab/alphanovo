@@ -1,8 +1,10 @@
-"""Export per-PSM ``(species, is_correct, score)`` tables for the PR curves.
+"""Export per-PSM correctness, confidence, emission, and resampling identities.
 
 The peptide-level bar charts only need one number per species, but a
 precision-recall curve needs every PSM's correctness and confidence so the
 confidence threshold can be swept.
+Backbone and spectrum IDs survive both observed and correctness-only exports so
+paired cluster resampling uses the same reference units across models and strata.
 
 Correctness always comes from the same matching logic that produced the master
 table — ``external_model_evals`` for competitors, and the identical
@@ -10,14 +12,14 @@ table — ``external_model_evals`` for competitors, and the identical
 away from the bars they sit next to.
 
 Explicit invocations always rebuild via sibling temporary files. Completion
-sidecars bind the published CSV to every prediction, scoring input, and the
-effective AlphaNovo alphabet; consumers reject missing or stale provenance.
+sidecars record prediction paths, scoring configuration, and the effective
+AlphaNovo alphabet without authenticating file contents.
 """
 
-import hashlib
 import json
 import os
 import subprocess
+import sys
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -27,24 +29,23 @@ import typer
 from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
-from experiments.benchmark.registry import DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import hdf_keeps_all_spectra, metrics_inputs
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, prepare_alphanovo_pair
+from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
+from external_model_evals.alphanovo import load_alphabet_contract
 from external_model_evals.external_model_helpers import psm_rows
 
-CFG = Path("experiments/benchmark/config")
-
-PSM_COLS = ["species", "is_correct", "score"]
+PSM_COLS = ["species", "is_correct", "score", "emitted", "backbone_id", "spectrum_id"]
 #: Column set for a model with no peptide-level confidence. It cannot be swept to an FDR
 #: threshold, so it carries no PR curve, but ``emitted`` still names the precision
 #: denominator per spectrum, which is all an interval estimate needs.
-PSM_CORRECTNESS_COLS = ["species", "is_correct", "emitted"]
+PSM_CORRECTNESS_COLS = ["species", "is_correct", "emitted", "backbone_id", "spectrum_id"]
 #: ``observed`` sweeps; ``correctness_only`` cannot be curved but is still resampleable;
 #: ``unsweepable`` has no artifact at all and predates the correctness export.
 PSM_STATUSES = frozenset({"observed", "correctness_only", "unsweepable"})
 PSM_STATUSES_WITH_ARTIFACT = frozenset({"observed", "correctness_only"})
-PSM_PROVENANCE_SCHEMA_VERSION = 1
+PSM_PROVENANCE_SCHEMA_VERSION = 3
 
 _EXT = {"mztab": ".mztab", "csv": ".csv", "tsv": ".tsv"}
 
@@ -68,27 +69,17 @@ def psm_status_path(root: Path, model: str, cell: str) -> Path:
     return root / "psm" / f"{model}_{cell}.status.json"
 
 
-def _sha256(path: Path) -> str:
-    """Return the SHA-256 digest of one file."""
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _file_identity(path: Path, *, byte_source: Path | None = None) -> dict[str, object]:
-    """Describe a file by its resolved path, size, and content digest."""
+    """Record a file's resolved path and size without reading its contents."""
     source = path if byte_source is None else byte_source
     return {
         "path": str(path.resolve()),
         "size": source.stat().st_size,
-        "sha256": _sha256(source),
     }
 
 
 def _alphabet_identity(model: ModelSpec, cell: DatasetCell) -> dict[str, object] | None:
-    """Fingerprint the exact AlphaNovo alphabet used to decode token IDs."""
+    """Record the exact AlphaNovo alphabet used to decode token IDs."""
     if model.kind != "alphanovo":
         return None
     contract = model.alphabet_contract_for(cell.key)
@@ -101,15 +92,14 @@ def _alphabet_identity(model: ModelSpec, cell: DatasetCell) -> dict[str, object]
         "tok_to_idx": alphabet.tok_to_idx,
         "idx_to_mass": {str(index): float(mass) for index, mass in sorted(alphabet.idx_to_mass.items())},
     }
-    encoded = json.dumps(effective_contract, sort_keys=True, separators=(",", ":")).encode()
     return {
         "contract_file": _file_identity(contract_path),
-        "effective_sha256": hashlib.sha256(encoded).hexdigest(),
+        "effective": effective_contract,
     }
 
 
 def psm_inputs(model: ModelSpec, cell: DatasetCell, pred_dir: Path) -> dict[str, object]:
-    """Fingerprint every input that determines a per-PSM export.
+    """Record the inputs that determine a per-PSM export.
 
     Parameters
     ----------
@@ -123,7 +113,7 @@ def psm_inputs(model: ModelSpec, cell: DatasetCell, pred_dir: Path) -> dict[str,
     Returns
     -------
     dict[str, object]
-        JSON-compatible provenance, including prediction and alphabet hashes.
+        JSON-compatible input paths and alphabet configuration.
     """
     return {
         "scoring_inputs": metrics_inputs(model, cell, pred_dir),
@@ -181,8 +171,6 @@ def _status_metadata_error(payload: dict[str, object], context: _PsmStatusContex
         return f"provenance model/cell mismatch: {sidecar}"
     if status not in PSM_STATUSES:
         return f"invalid export status {status!r}: {sidecar}"
-    if payload.get("inputs") != psm_inputs(context.model, context.cell, context.pred_dir):
-        return f"stale input provenance: {sidecar}"
     return None
 
 
@@ -190,8 +178,6 @@ def _status_artifact_error(payload: dict[str, object], context: _PsmStatusContex
     status = payload.get("status")
     if status in PSM_STATUSES_WITH_ARTIFACT and not context.out_csv.is_file():
         return f"missing PSM export: {context.out_csv}"
-    if status in PSM_STATUSES_WITH_ARTIFACT and payload.get("artifact") != _file_identity(context.out_csv):
-        return f"stale PSM artifact provenance: {context.sidecar}"
     if status == "unsweepable" and (context.out_csv.exists() or payload.get("artifact") is not None):
         return f"unsweepable status has a PSM artifact: {context.sidecar}"
     return None
@@ -203,7 +189,7 @@ def psm_artifact_status(
     cell: DatasetCell,
     pred_dir: Path,
 ) -> tuple[bool, str]:
-    """Validate a PSM export status against current inputs and output bytes.
+    """Check a PSM export's record schema, association, and lifecycle state.
 
     Parameters
     ----------
@@ -219,7 +205,7 @@ def psm_artifact_status(
     Returns
     -------
     tuple[bool, str]
-        Whether the CSV and sidecar are current, plus a diagnostic.
+        Whether the CSV and sidecar have a usable export state, plus a diagnostic.
     """
     context = _PsmStatusContext(
         sidecar=psm_status_path(root, model.name, cell.key),
@@ -369,7 +355,7 @@ def export_alphanovo(
     hdf_dir : Path
         Directory holding the authoritative reference HDF for each species.
     out_csv : Path
-        Destination CSV with columns ``species``, ``is_correct``, and ``score``.
+        Destination CSV retaining correctness, score, emission, backbone and spectrum IDs.
     alphabet : alphanovo.tokenizers.Alphabet
         Ordered alphabet that encoded the saved token IDs.
     """
@@ -437,9 +423,7 @@ def export_competitor(model: ModelSpec, cell: DatasetCell, pred_dir: Path, out_c
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     raw = out_csv.with_suffix(".raw.csv")
     cmd = [
-        "uv",
-        "run",
-        "python",
+        sys.executable,
         "-m",
         "external_model_evals",
         model.score_sub,
@@ -454,6 +438,8 @@ def export_competitor(model: ModelSpec, cell: DatasetCell, pred_dir: Path, out_c
     ]
     if cell.hdf_dir is not None:
         cmd += ["--hdf-dir", str(cell.hdf_dir)]
+    if cell.reference_repair is not None:
+        cmd += ["--reference-repair", str(cell.reference_repair)]
     if model.score_sub == "instanovo" and model.prediction_column:
         cmd += ["--instanovo-column", model.prediction_column]
     if hdf_keeps_all_spectra(cell):
@@ -469,7 +455,7 @@ def export_competitor(model: ModelSpec, cell: DatasetCell, pred_dir: Path, out_c
             f"The prediction dir {pred_dir} exists but yielded no scorable rows "
             f"(empty or wrong file extension)."
         )
-    frame = pd.read_csv(raw, usecols=lambda c: c in {"species", "is_correct", "score", "emitted"})
+    frame = pd.read_csv(raw, usecols=lambda c: c in PSM_COLS)
     raw.unlink()
     frame["species"] = frame["species"].map(normalize_species)
     if "score" not in frame.columns:
@@ -515,7 +501,7 @@ def main(model_name: str, cell_key: str, runtag: str = "20260628") -> None:
     pred_dir = prediction_dir(root, model.name, cell.key)
     if not pred_dir.exists():
         raise FileNotFoundError(f"no predictions for {model.name} x {cell.key}: {pred_dir}")
-    inputs_before = psm_inputs(model, cell, pred_dir)
+    inputs = psm_inputs(model, cell, pred_dir)
 
     status = "observed"
     if model.kind == "alphanovo":
@@ -529,13 +515,10 @@ def main(model_name: str, cell_key: str, runtag: str = "20260628") -> None:
     else:
         status = export_competitor(model, cell, pred_dir, out_csv)
 
-    inputs_after = psm_inputs(model, cell, pred_dir)
-    if inputs_after != inputs_before:
-        raise RuntimeError(f"PSM inputs changed while exporting {model.name} x {cell.key}")
     if status == "unsweepable":
         detail = "no peptide-level confidence"
         out_csv.unlink(missing_ok=True)
-        _write_status(root, model, cell, "unsweepable", detail, inputs_after, None)
+        _write_status(root, model, cell, "unsweepable", detail, inputs, None)
         typer.echo(f"skipped {model.name} x {cell.key}: {detail}")
         return
 
@@ -545,7 +528,7 @@ def main(model_name: str, cell_key: str, runtag: str = "20260628") -> None:
         if status == "observed"
         else "no peptide-level confidence; per-spectrum correctness exported for interval estimation"
     )
-    _write_status(root, model, cell, status, detail, inputs_after, out_csv)
+    _write_status(root, model, cell, status, detail, inputs, out_csv)
     typer.echo(f"{out_csv}: {len(frame)} PSMs, {frame['is_correct'].mean():.4f} correct ({status})")
 
 

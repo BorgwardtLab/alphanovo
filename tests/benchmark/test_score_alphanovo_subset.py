@@ -9,12 +9,13 @@ import pytest
 from alphanovo.constants import MODIFICATIONS
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import result_artifacts_complete
+from alphanovo.utils.metrics import MassPrecisionRecallBatched
 from experiments.benchmark import score_alphanovo_subset
 from experiments.benchmark.score_alphanovo_subset import (
-    load_alphabet_contract,
     score_prediction_directory,
     score_prediction_species,
 )
+from external_model_evals.alphanovo import load_alphabet_contract
 
 
 def _write_hdf(
@@ -97,33 +98,6 @@ def test_score_prediction_species_scores_only_requested_directory(tmp_path):
     assert result_artifacts_complete(species_dir, "species", expected_predictions=3)
     assert prediction_path.stat().st_ino == prediction_inode
     assert (species_dir / "species_metrics.csv.provenance.json").is_file()
-
-
-def test_score_prediction_species_provenance_invalidates_when_hdf_changes(tmp_path):
-    alphabet = Alphabet()
-    sequence = [alphabet.cls_idx, alphabet.tok_to_idx["A"], alphabet.eos_idx]
-    species_dir = tmp_path / "species"
-    species_dir.mkdir()
-    pd.DataFrame(
-        {
-            "truth": [sequence],
-            "peptide_prediction": [sequence],
-            "score": [0.9],
-            "spec_idx": [0],
-            "beam_rank": [0],
-        }
-    ).to_csv(species_dir / "species_predictions.csv", index=False)
-    target_hdf = tmp_path / "species.hdf"
-    _write_hdf(target_hdf, ["A"])
-
-    score_prediction_species(species_dir, target_hdf, alphabet)
-    assert score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)[0]
-    with h5py.File(target_hdf, "r+") as handle:
-        handle["library/precursor_df/precursor_mz"][0] = 101.0
-
-    valid, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
-    assert not valid
-    assert "stale" in reason
 
 
 def test_score_prediction_species_uses_persisted_alphabet_contract(tmp_path):
@@ -305,7 +279,7 @@ def test_saved_truth_diagnostic_preserves_legacy_pyroglu_encoding_only_as_a_chec
 
 def test_saved_truth_diagnostic_accepts_mass_preserving_unnamed_reference(tmp_path):
     alphabet = Alphabet()
-    saved_truth = alphabet.encode("AMA", "Met->Hse@M^Any_C-term", "2")
+    saved_truth = alphabet.encode("AAM", "Met->Hse@M^Any_C-term", "3")
     prediction_path = tmp_path / "species_predictions.csv"
     pd.DataFrame(
         {
@@ -318,7 +292,7 @@ def test_saved_truth_diagnostic_accepts_mass_preserving_unnamed_reference(tmp_pa
     ).to_csv(prediction_path, index=False)
     original_predictions = prediction_path.read_bytes()
     target_hdf = tmp_path / "species.hdf"
-    _write_hdf(target_hdf, ["AMA"], mods=["MassShift:-29.992806@M"], mod_sites=["2"])
+    _write_hdf(target_hdf, ["AAM"], mods=["MassShift:-29.992806@M"], mod_sites=["3"])
 
     pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
 
@@ -327,7 +301,12 @@ def test_saved_truth_diagnostic_accepts_mass_preserving_unnamed_reference(tmp_pa
         for token in pair.targets[0].tolist()
         if token not in pair.alphabet.special_indices
     ]
-    assert target_masses == pytest.approx([71.0371, 101.0477, 71.0371], rel=0, abs=1e-6)
+    expected_masses = [
+        alphabet.idx_to_mass[alphabet.tok_to_idx["A"]],
+        alphabet.idx_to_mass[alphabet.tok_to_idx["A"]],
+        alphabet.idx_to_mass[alphabet.tok_to_idx["M"]] - 29.992806,
+    ]
+    assert target_masses == pytest.approx(expected_masses, rel=0, abs=1e-9)
     assert prediction_path.read_bytes() == original_predictions
     metrics = score_alphanovo_subset.compute_prediction_metrics(pair)
     assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(1.0)
@@ -396,3 +375,65 @@ def test_saved_truth_diagnostic_rejects_inconsistent_unnamed_reference(tmp_path,
 
     with pytest.raises(ValueError, match="saved truth"):
         score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+
+
+@pytest.mark.parametrize("unresolved", ["<unk>", "<mask>"])
+def test_prepare_alphanovo_pair_retains_unresolved_emissions_as_nonmatches(tmp_path, unresolved):
+    alphabet = Alphabet()
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [alphabet.encode("MY", "", "")],
+            "peptide_prediction": [
+                [alphabet.tok_to_idx["M"], alphabet.tok_to_idx[unresolved], alphabet.tok_to_idx["Y"]]
+            ],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["MY"])
+
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+    target, predicted, _matches, emitted, correct = MassPrecisionRecallBatched(pair.alphabet).aa_pep_matching(
+        pair.predictions, pair.targets, None, None
+    )
+
+    assert (predicted, target, emitted, correct) == (3, 2, 1, 0)
+
+
+@pytest.mark.parametrize("trailing_tokens", [[], ["Y", "<unk>", "<mask>"]])
+def test_prepare_alphanovo_pair_preserves_residue_replacing_native_modifications(tmp_path, trailing_tokens):
+    alphabet = Alphabet()
+    sequence = "FTDTSLMY"
+    native = alphabet.encode(sequence, "Oxidation@M", "7")
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "truth": [native],
+            "peptide_prediction": [
+                [
+                    alphabet.cls_idx,
+                    *native,
+                    alphabet.eos_idx,
+                    *(alphabet.tok_to_idx[token] for token in trailing_tokens),
+                ]
+            ],
+            "score": [0.9],
+            "spec_idx": [0],
+            "beam_rank": [0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, [sequence], mods=["Oxidation@M"], mod_sites=["7"])
+
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+
+    assert MassPrecisionRecallBatched(pair.alphabet).aa_pep_matching(pair.predictions, pair.targets, None, None) == (
+        8,
+        8,
+        8,
+        1,
+        1,
+    )

@@ -82,3 +82,4 @@ cells:
     execution: direct
     hdf_dir: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_full/hdf
     mgf_dir: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_full/mgf
+    reference_repair: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_full/reference_repair.json

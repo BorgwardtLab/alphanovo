@@ -18,9 +18,10 @@ from loguru import logger
 
 from alphanovo.utils.data import result_artifacts_complete
 from experiments.benchmark.aggregate import build_master_table, write_master
-from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
     SEQ_KEY,
+    _prediction_files,
     metrics_artifact_status,
     metrics_inputs,
     publish_metrics_artifact,
@@ -28,7 +29,7 @@ from experiments.benchmark.score import (
     score_competitor,
     to_long,
 )
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, species_metrics_artifact_status
+from experiments.benchmark.score_alphanovo_subset import species_metrics_artifact_status
 from experiments.benchmark.staging import (
     bench_root,
     metrics_path,
@@ -36,8 +37,8 @@ from experiments.benchmark.staging import (
     prediction_dir,
     temporary_sibling,
 )
+from external_model_evals.alphanovo import load_alphabet_contract
 
-CFG = Path("experiments/benchmark/config")
 _TENSOR = re.compile(r"tensor\(\s*([-+0-9.eE]+)\s*\)")
 
 
@@ -55,7 +56,9 @@ def _alphanovo_cell_csv(pred_dir: Path, cell: DatasetCell, model: ModelSpec) -> 
     }
     rows = []
     for species, sub in _complete_alphanovo_species(pred_dir, cell).items():
-        valid, reason = species_metrics_artifact_status(sub, source_hdfs[species], alphabet)
+        valid, reason = species_metrics_artifact_status(
+            sub, source_hdfs[species], alphabet, reference_repair=cell.reference_repair
+        )
         if not valid:
             logger.warning("Rejecting unattested AlphaNovo species metrics: {}", reason)
             return None
@@ -177,7 +180,6 @@ def build_coverage_records(
     records: list[dict] = []
     for model in models.values():
         for cell in cells.values():
-            pred_dir = prediction_dir(root, model.name, cell.key)
             expected_species = sorted(
                 {normalize_species(p.name) for p in Path(cell.mgf_dir).glob("*.mgf") if not p.name.startswith(".")}
             )
@@ -196,6 +198,7 @@ def build_coverage_records(
                 )
                 continue
 
+            pred_dir = prediction_dir(root, model.name, cell.key)
             if not pred_dir.exists():
                 missing_species = expected_species
                 logger.warning(
@@ -224,8 +227,7 @@ def build_coverage_records(
             if model.kind == "alphanovo":
                 found = set(_complete_alphanovo_species(pred_dir, cell))
             else:
-                ext = {"mztab": "mztab", "csv": "csv", "tsv": "tsv"}[model.output_format]
-                found = {normalize_species(p.name) for p in pred_dir.glob(f"*.{ext}") if not p.name.startswith(".")}
+                found = {normalize_species(path.name) for path in _prediction_files(model, pred_dir)}
             done = len(found)
 
             missing_species = sorted(s for s in expected_species if s not in found)

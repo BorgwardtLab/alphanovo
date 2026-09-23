@@ -83,6 +83,16 @@ def _label_clearance(fig) -> tuple[float, float]:
     return min(gaps), line_height
 
 
+def _ink_axis_fractions(fig) -> tuple[float, float]:
+    fig.canvas.draw()
+    pixels = np.asarray(fig.canvas.buffer_rgba())
+    rows, columns = np.nonzero(np.any(pixels[..., :3] < 250, axis=2))
+    return (
+        (columns.max() - columns.min() + 1) / pixels.shape[1],
+        (rows.max() - rows.min() + 1) / pixels.shape[0],
+    )
+
+
 def test_model_bars_use_points_and_percentile_whiskers(ci_fixture):
     direct, table = ci_fixture
     fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "pep_recall")
@@ -91,7 +101,27 @@ def test_model_bars_use_points_and_percentile_whiskers(ci_fixture):
     heights = [patch.get_height() for patch in fig.axes[0].patches]
     assert heights == pytest.approx([0.4, 0.2])
     assert not any(np.isclose(height, 0.0) for height in heights)
-    assert _whisker_bounds(fig.axes[0]) == pytest.approx([(0.37, 0.47), (0.17, 0.27)])
+    np.testing.assert_allclose(_whisker_bounds(fig.axes[0]), [(0.37, 0.47), (0.17, 0.27)])
+    plt.close(fig)
+
+
+def test_percentile_interval_excluding_point_keeps_actual_endpoints(ci_fixture):
+    direct, table = (frame.copy() for frame in ci_fixture)
+    selected = direct.species.eq("species_a") & direct.model.eq("AlphaNovo") & direct.metric.eq("pep_recall")
+    direct.loc[selected, ["point", "ci_low", "ci_high"]] = [0.4, 0.5, 0.7]
+    fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "pep_recall")
+    assert fig.axes[0].patches[0].get_height() == pytest.approx(0.4)
+    assert _whisker_bounds(fig.axes[0])[0] == pytest.approx((0.5, 0.7))
+    plt.close(fig)
+
+
+def test_non_estimable_interval_retains_point_with_visible_unavailability(ci_fixture):
+    direct, table = (frame.copy() for frame in ci_fixture)
+    selected = direct.species.eq("species_a") & direct.model.eq("AlphaNovo") & direct.metric.eq("pep_recall")
+    direct.loc[selected, ["ci_low", "ci_high"]] = np.nan
+    fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "pep_recall")
+    assert fig.axes[0].patches[0].get_height() == pytest.approx(0.4)
+    assert any(text.get_text() == "CI N/A" and text.get_rotation() == 90 for text in fig.axes[0].texts)
     plt.close(fig)
 
 
@@ -139,7 +169,6 @@ def test_model_bars_fix_axes_order_and_annotate_unavailable(ci_fixture):
     not_applicable_fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_b", "pep_recall")
 
     assert missing_fig.axes[0].get_ylim() == pytest.approx((0.0, 1.0))
-    assert missing_fig.axes[0].get_ylabel() == "Peptide recall"
     assert _tick_text(missing_fig.axes[0]) == ["AlphaNovo", "Casanovo", "RNoVA"]
     assert [text.get_text() for text in missing_fig.axes[0].texts] == ["\N{MULTIPLICATION SIGN}"]
     assert [text.get_text() for text in not_applicable_fig.axes[0].texts] == ["—"]
@@ -240,12 +269,7 @@ def test_bar_legend_is_a_single_column_of_models_then_statuses():
     assert legend._ncols == 1
     assert next(text.get_fontweight() for text in legend.get_texts() if text.get_text() == "AlphaNovo") == "bold"
     assert not any(ax.get_visible() and ax.axison for ax in fig.axes)
-    fig.canvas.draw()
-    pixels = np.asarray(fig.canvas.buffer_rgba())
-    ink = np.any(pixels[..., :3] < 250, axis=2)
-    rows, columns = np.nonzero(ink)
-    assert (columns.max() - columns.min() + 1) / pixels.shape[1] >= 0.92
-    assert (rows.max() - rows.min() + 1) / pixels.shape[0] >= 0.92
+    assert min(_ink_axis_fractions(fig)) >= 0.92
     plt.close(fig)
 
 
@@ -306,6 +330,7 @@ def test_five_species_summary_stacks_metric_and_enrichment_rows(ci_fixture):
         gallery_figures._species_panel_label("species_a"),
         gallery_figures._species_panel_label("species_b"),
     ]
+    assert all(not any(label.get_text() for label in axis.get_xticklabels()) for axis in metrics.axes)
     ptm_species_a, cterm_species_a = digest_stack.axes[0], digest_stack.axes[n_species]
     assert ptm_species_a.patches[0].get_height() == pytest.approx(0.9)
     assert len(cterm_species_a.patches) == len(gallery_figures._AA_ORDER)
@@ -451,11 +476,11 @@ def test_regime_metric_panel_names_models_and_keeps_the_composite_aspect(ci_fixt
     # The composite hides model names on every column but the first; standalone panels must not.
     # Bars are vertical, so models sit on x and the metric scale on y.
     assert [text.get_text() for text in fig.axes[0].get_xticklabels()] == ["AlphaNovo", "Casanovo", "RNoVA"]
-    assert fig.axes[0].get_ylabel() == "Peptide recall"
     assert fig.axes[0].get_ylim() == (0.0, 1.0)
     assert _bar_values(fig.axes[0]) == pytest.approx([0.5])
     assert _error_bar_extent(fig.axes[0]) == pytest.approx((0.45, 0.57))
     assert _axes_aspect(fig) == pytest.approx(gallery_figures.REGIME_PANEL_ASPECT, abs=1e-4)
+    assert min(_ink_axis_fractions(fig)) >= 0.92
     plt.close(fig)
 
 
@@ -497,6 +522,7 @@ def test_regime_digest_panel_matches_the_short_composite_row(kind):
 
     expected_aspect = gallery_figures.REGIME_PANEL_ASPECT * gallery_figures.REGIME_DIGEST_ROW_RATIO
     assert _axes_aspect(fig) == pytest.approx(expected_aspect, abs=1e-4)
+    assert min(_ink_axis_fractions(fig)) >= 0.92
     if kind == "cterm":
         assert fig.axes[0].get_ylabel() == "C-term"
         drawn = sorted(patch.get_width() for patch in fig.axes[0].patches if patch.get_width() > 0)

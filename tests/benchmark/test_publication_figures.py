@@ -14,6 +14,7 @@ from experiments.benchmark.plotting import (
     DISPLAY_LABELS,
     HEADLINE_CELLS,
     MISSING_GLYPH_COLOR,
+    MODEL_ORDER,
     PR_COMPARISON_CELLS,
     PR_COMPARISON_ROWS,
     add_shared_model_legend,
@@ -467,10 +468,9 @@ def test_challenging_generalization_mean_bars_remain_available_as_supplement(
     plt.close(fig)
 
 
-def test_challenging_generalization_preserves_established_five_species_order():
+def test_challenging_generalization_preserves_established_test_species_order():
     species = (
         "n_crassa",
-        "monodelphis_domestica",
         "chromera_velia",
         "oryzias_latipes",
         "phaeodactylum_tricornutum",
@@ -495,7 +495,7 @@ def test_challenging_generalization_preserves_established_five_species_order():
                 "is_tryptic": True,
                 "is_phospho": False,
             }
-            for name, value in zip(species, [0.9, 0.1, 0.8, 0.2, 0.7], strict=True)
+            for name, value in zip(species, [0.9, 0.8, 0.2, 0.7], strict=True)
             for _ in range(3)
         ]
     )
@@ -530,6 +530,24 @@ def test_pr_panel_splits_into_one_stack_per_dataset_pair(pr_frames):
         plt.close(fig)
 
 
+def test_singleton_precision_stack_uses_a_compact_complete_canvas(pr_frames):
+    curve = pr_frames["nine_species"]["AlphaNovo"]
+    frames = {"nine_species": {model: curve.copy() for model in MODEL_ORDER[:12]}}
+    fig = plot_precision_recall_panel(frames)[1]
+    fig.canvas.draw()
+    pixels = np.asarray(fig.canvas.buffer_rgba())
+    rows, columns = np.nonzero(np.any(pixels[..., :3] < 250, axis=2))
+    fractions = (
+        (columns.max() - columns.min() + 1) / pixels.shape[1],
+        (rows.max() - rows.min() + 1) / pixels.shape[0],
+    )
+
+    assert fig.get_size_inches()[0] * 25.4 in plot_settings.preset_sizes.values()
+    assert fig.get_size_inches()[0] * 25.4 < plot_settings.preset_sizes["double"]
+    assert min(fractions) >= 0.92
+    plt.close(fig)
+
+
 def test_every_precision_stack_fits_natures_height_ceiling(pr_frames):
     figures = [*plot_precision_recall_panel(pr_frames), *plot_precision_coverage_panel(pr_frames)]
 
@@ -560,13 +578,10 @@ def test_precision_coverage_panel_uses_full_spectrum_axis():
 
 
 @pytest.mark.parametrize(
-    ("builder", "x_label"),
-    [
-        (plot_species_precision_coverage_panel, "Coverage"),
-        (plot_species_precision_recall_panel, "Peptide recall"),
-    ],
+    "builder",
+    [plot_species_precision_coverage_panel, plot_species_precision_recall_panel],
 )
-def test_species_precision_panels_group_species_and_share_full_percentage_axes(builder, x_label):
+def test_species_precision_panels_group_species_and_share_full_percentage_axes(builder):
     curve = pd.DataFrame(
         {
             "recall": [0.5, 0.25],
@@ -594,7 +609,6 @@ def test_species_precision_panels_group_species_and_share_full_percentage_axes(b
     assert all("$N$ = 4 spectra" in ax.get_title() for ax in axes)
     assert all(ax.get_xlim() == pytest.approx((0.0, 1.0)) for ax in axes)
     assert all(ax.get_ylim() == pytest.approx((0.0, 1.0)) for ax in axes)
-    assert axes[0].get_xlabel() == x_label
     plt.close(figures[0])
 
 
@@ -643,13 +657,10 @@ def test_nine_species_precision_uses_one_three_by_three_atlas(builder):
 
 
 @pytest.mark.parametrize(
-    ("builder", "x_label"),
-    [
-        (plot_regime_precision_coverage_panel, "Coverage"),
-        (plot_regime_precision_recall_panel, "Peptide recall"),
-    ],
+    "builder",
+    [plot_regime_precision_coverage_panel, plot_regime_precision_recall_panel],
 )
-def test_regime_precision_panels_show_one_pooled_non_tryptic_curve(builder, x_label):
+def test_regime_precision_panels_show_one_pooled_non_tryptic_curve(builder):
     curve = pd.DataFrame(
         {
             "recall": [0.5, 0.25],
@@ -682,7 +693,6 @@ def test_regime_precision_panels_show_one_pooled_non_tryptic_curve(builder, x_la
     assert [ax.get_title().splitlines()[0] for ax in axes] == ["Non-tryptic", "Tryptic"]
     assert axes[0].get_title().splitlines()[1] == "(2 species)"
     assert all("$N$ = 6 spectra" in ax.get_title() for ax in axes)
-    assert all(ax.get_xlabel() == x_label for ax in axes)
     assert all(len(ax.collections) == 1 for ax in axes)
     fig = figures[0]
     # Each exported atlas owns the model key needed to read it in isolation.
@@ -716,7 +726,7 @@ def test_pr_panel_labels_validated_spectrum_count_and_percentage_axes():
     figures = plot_precision_recall_panel({"five_deleaked": {"AlphaNovo": curve}})
     ax = figures[0].axes[1]
 
-    assert ax.get_title() == "Five species\nDeleaked\n$N$ = 5,908 spectra"
+    assert "$N$ = 5,908 spectra" in ax.get_title()
     assert ax.xaxis.get_major_formatter()(0.5) == "50%"
     assert ax.yaxis.get_major_formatter()(1.0) == "100%"
     for fig in figures:

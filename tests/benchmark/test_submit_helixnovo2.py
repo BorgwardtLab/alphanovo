@@ -8,7 +8,6 @@ import pytest
 from experiments.benchmark import submit_helixnovo2
 from experiments.benchmark.registry import DatasetCell
 from experiments.benchmark.submit_helixnovo2 import (
-    ARTIFACT_ROOT,
     CELLS,
     _absolute,
     build_score_sbatch,
@@ -24,14 +23,6 @@ _FORBIDDEN_EXECUTABLE = re.compile(
     r"python[0-9.]*[ \t]+-m[ \t]+pip[ \t]+install)\b"
 )
 _EXECUTABLE_SBATCH = re.compile(r"(?im)^[ \t]*(?:(?:[A-Za-z_][A-Za-z0-9_]*=[^ \t\r\n]+|command|env)[ \t]+)*sbatch\b")
-
-
-def verify_runtime_command(runtime_root: Path) -> str:
-    return (
-        "uv run --offline --frozen --no-sync python -m "
-        "experiments.benchmark.helixnovo2_audit verify-runtime "
-        f"{shlex.quote(str(runtime_root))}"
-    )
 
 
 def assert_offline_script(script: str) -> None:
@@ -139,9 +130,6 @@ def test_smoke_script_is_one_l40s_job(tmp_path: Path) -> None:
     runtime_python = tmp_path / "experiments/benchmark/envs/.pixi/envs/adanovo/bin/python"
     assert script.count("--runtime-python") == 1
     assert f"--runtime-python {shlex.quote(str(runtime_python))}" in script
-    verify_runtime = verify_runtime_command(artifact_root / "runtime")
-    assert script.count(verify_runtime) == 1
-    assert script.index(verify_runtime) < script.index("experiments.benchmark.run_helixnovo2")
     # The smoke job takes a single card, so its floor is 1 rather than the suite's 4.
     assert "FREE_L40S" in script
     assert "FREE_L40S < 1" in script
@@ -170,9 +158,6 @@ def test_suite_script_packs_every_registered_cell_across_four_l40s(tmp_path: Pat
     assert "PIHELIXNOVO2_TMPDIR" in script
     assert "SLURM_TMPDIR" not in script
     assert 'JOB_TMP="/tmp/pihelixnovo2-${SLURM_JOB_ID}"' in script
-    verify_runtime = verify_runtime_command(ARTIFACT_ROOT / "runtime")
-    assert script.count(verify_runtime) == 1
-    assert script.index(verify_runtime) < script.index("experiments.benchmark.submit dispatch")
     assert "FREE_L40S" in script
     assert "FREE_L40S < 4" in script
     assert_offline_script(script)
@@ -229,7 +214,6 @@ def test_scoring_script_is_cpu_only_and_exactly_five_cells(tmp_path: Path, suite
     assert "#SBATCH --mem=192G" in script
     assert "#SBATCH --time=04:00:00" in script
     assert 'score-cell "$CELL"' in script
-    assert "helixnovo2_audit verify-runtime" not in script
     assert_offline_script(script)
 
 

@@ -49,6 +49,7 @@ _BAR_PANEL_HEIGHT_IN = 2.4
 _BAR_ATLAS_LABEL_ROTATION = 60.0
 _BAR_ATLAS_LABEL_GAP_PT = 1.0
 _LEGEND_PAD_PT = 1.0
+_UNAVAILABLE_ANNOTATION_Y = 0.78
 # Width for the standalone model-bar and regime panels. None keeps the historical
 # content-driven width; a str keys into plot_settings.preset_sizes; a float is a literal
 # width in mm, for fractions the presets do not name (e.g. 183/6 = 30.5 mm for a six-up
@@ -67,7 +68,7 @@ def _bar_width_in() -> float | None:
     return mm / 25.4
 
 
-# Row heights for the five-species stacks: 5 metric rows reach 168.9 mm and the
+# Row heights for the cross-species stacks: 5 metric rows reach 168.9 mm and the
 # 2 digest rows 91.4 mm, both inside Nature's 170 mm ceiling.
 _METRIC_ROW_IN = 1.15
 _DIGEST_ROW_IN = 1.35
@@ -130,7 +131,9 @@ def _intervals_from(
     intervals: dict[tuple[str, str], tuple[float, float, float]] = {}
     for row in rows[["species", "model", "point", "ci_low", "ci_high"]].itertuples(index=False):
         point, low, high = float(row.point), float(row.ci_low), float(row.ci_high)
-        if np.isfinite([point, low, high]).all() and low <= point <= high:
+        if np.isfinite(low) != np.isfinite(high) or (np.isfinite(low) and not 0 <= low <= high <= 1):
+            raise ValueError(f"invalid bootstrap endpoints for {row.species}/{row.model}")
+        if np.isfinite(point):
             intervals[(str(row.species), str(row.model))] = (point, low, high)
     return intervals
 
@@ -208,11 +211,22 @@ def _draw_bar_panel(
     for position, model in enumerate(models):
         status, interval = _availability(species, model, statuses, intervals)
         if interval is None:
-            draw_missing_mark(ax, position, 0.98, status)
+            draw_missing_mark(ax, position, _UNAVAILABLE_ANNOTATION_Y, status)
             represented_statuses.add(status)
             continue
 
         point, low, high = interval
+        if not np.isfinite([low, high]).all():
+            ax.text(
+                position,
+                _UNAVAILABLE_ANNOTATION_Y,
+                "CI N/A",
+                ha="center",
+                va="top",
+                rotation=90,
+                rotation_mode="anchor",
+                fontsize=plot_settings.font_sizes["small"],
+            )
         ax.bar(
             position,
             point,
@@ -227,11 +241,11 @@ def _draw_bar_panel(
         positions.append(position)
 
     if points:
-        point_values = np.asarray(points)
-        errors = np.vstack([point_values - lows, np.asarray(highs) - point_values])
+        midpoint = (np.asarray(lows) + np.asarray(highs)) / 2
+        errors = (np.asarray(highs) - np.asarray(lows)) / 2
         ax.errorbar(
             positions,
-            point_values,
+            midpoint,
             yerr=errors,
             fmt="none",
             ecolor="#2e3440",
@@ -541,7 +555,7 @@ def plot_five_species_summary(
     dataset: str,
     species_order: Sequence[str],
 ) -> list[Figure]:
-    """Plot the per-species benchmark and digest summary for a five-species cell.
+    """Plot the per-species benchmark and digest summary for a cross-species cell.
 
     Columns are species in configured order. The two stacks are exported apart
     because one figure carrying all seven rows stands 237 mm tall, past the
@@ -598,6 +612,7 @@ def _plot_metric_stack(
             ax = axes[row][col]
             represented_statuses.update(_draw_bar_panel(ax, species_name, models, statuses, intervals))
             ax.set_xlabel("")
+            ax.tick_params(axis="x", labelbottom=False)
             ax.tick_params(axis="y", labelleft=False)
             if col == 0:
                 ax.set_ylabel(_metric_panel_label(metric))
@@ -781,10 +796,21 @@ def _regime_bar_panel(
         interval = resolved.get(model)
         if interval is None:
             status = fallbacks.get(model, "missing")
-            draw_missing_mark(ax, position, 0.98, status)
+            draw_missing_mark(ax, position, _UNAVAILABLE_ANNOTATION_Y, status)
             represented.add(status)
             continue
         point, low, high = interval
+        if not np.isfinite([low, high]).all():
+            ax.text(
+                position,
+                _UNAVAILABLE_ANNOTATION_Y,
+                "CI N/A",
+                ha="center",
+                va="top",
+                rotation=90,
+                rotation_mode="anchor",
+                fontsize=plot_settings.font_sizes["small"],
+            )
         ax.bar(
             position,
             point,
@@ -797,7 +823,7 @@ def _regime_bar_panel(
             # Bars are vertical, so the value sits just above the upper CI cap. Near the
             # ceiling there is no room, so the label drops inside the bar instead of
             # overflowing the axes.
-            outside = high + 0.03
+            outside = (high if np.isfinite(high) else point) + 0.03
             flip = outside > 0.99
             ax.text(
                 position,
@@ -816,11 +842,11 @@ def _regime_bar_panel(
         positions.append(position)
 
     if points:
-        point_values = np.asarray(points)
-        errors = np.vstack([point_values - lows, np.asarray(highs) - point_values])
+        midpoint = (np.asarray(lows) + np.asarray(highs)) / 2
+        errors = (np.asarray(highs) - np.asarray(lows)) / 2
         ax.errorbar(
             positions,
-            point_values,
+            midpoint,
             yerr=errors,
             fmt="none",
             ecolor="#2e3440",
@@ -1059,11 +1085,34 @@ def _standalone_panel(aspect: float) -> tuple[Figure, Axes]:
 
 
 def _trim_standalone(fig: Figure) -> Figure:
-    """Shrink the figure to its drawn content, keeping the enforced axes box aspect."""
+    """Compact the authored canvas while keeping content inside the fixed page."""
+    layout = fig.get_layout_engine()
+    if layout is None:
+        raise ValueError("standalone panel requires an active layout engine")
+    layout.set(w_pad=1 / 72, h_pad=1 / 72)
+    target = 0.95
+    for _ in range(12):
+        fig.canvas.draw()
+        content = fig.get_tightbbox(fig.canvas.get_renderer())
+        width, height = (float(value) for value in fig.get_size_inches())
+        fraction = content.height / height
+        if fraction >= target - 0.001:
+            break
+        fig.set_size_inches(width, height * fraction / target)
     fig.canvas.draw()
     content = fig.get_tightbbox(fig.canvas.get_renderer())
-    fig.set_size_inches(fig.get_size_inches()[0], content.height)
-    fig.canvas.draw()
+    width, height = (float(value) for value in fig.get_size_inches())
+    tolerance = 0.5 / plot_settings.resolution["dpi"]
+    fractions = content.width / width, content.height / height
+    if (
+        min(fractions) < 0.92
+        or content.x0 < -tolerance
+        or content.y0 < -tolerance
+        or content.x1 > width + tolerance
+        or content.y1 > height + tolerance
+    ):
+        raise ValueError(f"standalone panel does not fill its canvas without overflow: {fractions}")
+    fig.set_layout_engine(None)
     return fig
 
 

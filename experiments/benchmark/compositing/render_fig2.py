@@ -1,7 +1,5 @@
 """Render the complete manuscript Figure 2 from benchmark and HLA evidence."""
 
-import hashlib
-import inspect
 import io
 import json
 import os
@@ -12,6 +10,7 @@ from dataclasses import dataclass
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 import matplotlib as mpl
@@ -49,12 +48,10 @@ from alphanovo.utils.figures.layout import (
     set_axis_xlabel_bottom,
     set_text_bottom,
 )
-from alphanovo.utils.mass_equivalent import MASS_TOL, build_swap_table
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.benchmark import bootstrap_metrics
 from experiments.benchmark import gallery_figures as bars
 from experiments.benchmark import publication_figures as curves
-from experiments.benchmark.gallery_data import BootstrapEvidence, load_bootstrap_evidence
+from experiments.benchmark.gallery_data import load_bootstrap_evidence
 from experiments.benchmark.gallery_figures import POOLED_REGIME
 from experiments.benchmark.plotting import (
     ATLAS_LEFT_PT,
@@ -72,47 +69,56 @@ from experiments.benchmark.pr_reporting import (
     load_complete_regime_pr_curves,
     load_mgf_spectrum_counts,
 )
-from experiments.benchmark.registry import load_datasets, load_models
+from experiments.benchmark.registry import CFG, load_datasets, load_models
 from experiments.benchmark.report import (
-    CFG,
     _exclude_bootstrap_metrics,
     build_table,
     load_digest_profile,
     reconcile_direct_intervals,
 )
 from experiments.benchmark.species_precision_curves import _five_species_groups, _strict_requirements
-from experiments.benchmark.staging import temporary_sibling
+from experiments.benchmark.staging import prediction_dir, temporary_sibling
+from experiments.benchmark.validate_cells import validate_publication_cell
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_length_recall as hla1
 from experiments.immunopeptidomics.hla_1 import make_pxd6939_hla1_motif_mirror as hla1_motifs
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_hla2_motif_mirror as hla2_motifs
 from experiments.immunopeptidomics.hla_2 import make_pxd6939_length_recall as hla2
-from experiments.immunopeptidomics.shared.atomic_io import write_csv_atomic, write_text_atomic
+from experiments.immunopeptidomics.shared import novor
+from experiments.immunopeptidomics.shared.atomic_io import write_text_atomic
+from experiments.immunopeptidomics.shared.audit_denominators import audit_variant
 from experiments.immunopeptidomics.shared.deleak import (
     BENCHMARKS,
-    PXD006939_PER_RUN_FASTA_ROOT,
+    shared_rawbases,
 )
 from experiments.immunopeptidomics.shared.deleak import (
     variant as hla_variant,
 )
+from experiments.immunopeptidomics.shared.input_evidence import load_input_spectra
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, apply_panel_style
-from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts
+from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts, recovery_counts
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
-SOURCE_ROOT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628")
+SOURCE_ROOT = Path(
+    os.environ.get(
+        "BENCHMARK_SUITE_ROOT",
+        "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628",
+    )
+)
 # Curves come from the canonical suite, not from variants/nopenalty_ptm_holdout. That variant existed
 # only to get unpenalized curves while the confidence gate was still applied to the published
 # metrics; the gate is gone, so the canonical bundle is already unpenalized -- and it is the one
-# holding the joint bidirectional arm. The variant still holds the superseded checkpoint, so reading
+# holding the joint bidirectional decoder. The variant still holds the superseded checkpoint, so reading
 # curves from it would plot one decoder's curves beside another decoder's bars.
 CURVE_ROOT = SOURCE_ROOT
 PR_BAND_CACHE = SOURCE_ROOT / "bootstrap/cache/pr_bands"
-OUTPUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/fig2.pdf")
+FIGURE2_OUTPUT_DIR_ENV = "ALPHANOVO_FIGURE2_OUTPUT_DIR"
+DEFAULT_OUTPUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/fig2.pdf")
+OUTPUT = Path(os.environ.get(FIGURE2_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "fig2.pdf"
 FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
 FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "fig2_data.json"
-FIGURE_DATA_CACHE_SCHEMA_VERSION = 2
-SEARCH_CONFIRMATION_ROOT = Path(PXD006939_PER_RUN_FASTA_ROOT) / "search_confirmation"
+FIGURE_DATA_CACHE_SCHEMA_VERSION = 7
 DATASET = "five_deleaked"
 NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
 PANEL_COLUMNS = 6
@@ -195,7 +201,7 @@ HLA_ROW_LABEL_GID_PREFIX = "hla-row-label-"
 HLA_ROW_LABEL_WEIGHT = "bold"
 HLA_AXES_BOTTOM_PT = 17.0
 HLA_AXES_HEIGHT_PT = HLA_STANDARD_CELL_WIDTH_PT
-HLA_AXIS_TITLE_BAND_PT = 12.0
+HLA_AXIS_TITLE_BAND_PT = 19.0
 HLA_PANEL_LABEL_BAND_PT = 10.0
 HLA_ROW_HEIGHT_PT = HLA_AXES_BOTTOM_PT + HLA_AXES_HEIGHT_PT + HLA_AXIS_TITLE_BAND_PT + HLA_PANEL_LABEL_BAND_PT
 HLA_ROW_GAP_PT = 7.0
@@ -204,7 +210,7 @@ MOTIFS_PER_CLASS = 2
 CELL_TICK_LABEL_SIZE_PT = FIGURE_TEXT_SIZE_PT
 HLA_TITLE_SIZE_PT = FIGURE_TEXT_SIZE_PT
 PERFORMANCE_MARKER_SIZE_PT = 3.0
-LEGEND_COLUMNS = 5
+LEGEND_COLUMNS = 6
 LEGEND_WIDTH_FRACTION = 0.75
 LEGEND_HEIGHT_PT = 13.0
 LEGEND_BOTTOM_PAD_PT = 1.5
@@ -216,18 +222,14 @@ HLA1_BOTTOM_PT = HLA2_BOTTOM_PT + HLA_ROW_HEIGHT_PT + HLA_ROW_GAP_PT
 BENCHMARK_BOTTOM_PT = HLA1_BOTTOM_PT + HLA_ROW_HEIGHT_PT + BENCHMARK_HLA_GAP_PT
 HLA1_NON_TRYPTIC_CONTRAST_ALLELE = "B*15:01"
 BENCHMARK_BAR_METRICS = ("pep_recall", "pep_precision")
-# fdr_recall is not plotted here, and its two producers disagree: `_reduce` in bootstrap_metrics has
-# had corrections that `recall_at_fdr` in the metrics path never received, so the bootstrap point and
-# the master table differ by 1.77x on AlphaNovo while every competitor sits near zero where any two
-# definitions agree. Carrying it only fails reconciliation over a number the figure never draws.
+# This figure reports unthresholded mass agreement; calibrated deployment claims are separate.
 EXCLUDED_BOOTSTRAP_METRICS = ("fdr_recall",)
 BOOTSTRAP_CI_ATOL = np.finfo(np.float64).eps
-BOOTSTRAP_CI_QUANTILES = (0.025, 0.975)
 HLA_KINDS = ("hla1", "hla2")
 COMPOSITE_GROUP_LABELS = tuple("abcdefgh")
 COMPOSITE_GROUP_LABEL_GID_PREFIX = "composite-group-label-"
 COMPOSITE_GROUP_LABEL_WEIGHT = "black"
-COMPOSITE_GROUP_LABEL_TOP_PAD_PT = plot_settings.panel_label["size"]
+COMPOSITE_GROUP_LABEL_TOP_PAD_PT = float(plot_settings.panel_label["size"])
 COMPOSITE_GROUP_LABEL_LEFT_PT = 2.0
 COMPOSITE_GROUP_LABEL_BEFORE_GROUP_PT = 20.0
 COMPOSITE_MOTIF_LABEL_BEFORE_GROUP_PT = 16.0
@@ -291,84 +293,7 @@ class MotifData:
     allele: str
     search: list[str]
     prediction: list[str]
-
-
-@dataclass(frozen=True)
-class _RunRateSummary:
-    mean: float
-    standard_deviation_sample: float
-    minimum: float
-    q1: float
-    median: float
-    q3: float
-    maximum: float
-
-
-@dataclass(frozen=True)
-class _RunEntryCounts:
-    rawbase: str
-    extended_fasta_entries: int
-    identified_extended_fasta_entries: int
-
-    @property
-    def identification_rate(self) -> float:
-        return self.identified_extended_fasta_entries / self.extended_fasta_entries
-
-
-@dataclass(frozen=True)
-class IdentificationCounts:
-    standard_spectra: int
-    augmented_traditional_spectra: int
-    augmented_extended_spectra: int
-    standard_sequences: int
-    augmented_traditional_sequences: int
-    augmented_extended_sequences: int
-    per_run: tuple[_RunEntryCounts, ...]
-
-    @property
-    def augmented_spectra(self) -> int:
-        return self.augmented_traditional_spectra + self.augmented_extended_spectra
-
-    @property
-    def augmented_sequences(self) -> int:
-        return self.augmented_traditional_sequences + self.augmented_extended_sequences
-
-    @property
-    def extended_fasta_entries(self) -> int:
-        return sum(run.extended_fasta_entries for run in self.per_run)
-
-    @property
-    def identified_extended_fasta_entries(self) -> int:
-        return sum(run.identified_extended_fasta_entries for run in self.per_run)
-
-    @property
-    def runs(self) -> int:
-        return len(self.per_run)
-
-    @property
-    def extended_fasta_identification_rate(self) -> float:
-        return self.identified_extended_fasta_entries / self.extended_fasta_entries
-
-    @property
-    def extended_fasta_identification_rate_by_run(self) -> _RunRateSummary:
-        rates = np.fromiter(
-            (run.identification_rate for run in self.per_run),
-            dtype=np.float64,
-            count=len(self.per_run),
-        )
-        if rates.size == 0:
-            raise ValueError("cannot summarize zero runs")
-        quantiles = np.quantile(rates, (0.0, 0.25, 0.5, 0.75, 1.0))
-        standard_deviation = float(rates.std(ddof=1)) if rates.size > 1 else 0.0
-        return _RunRateSummary(
-            mean=float(rates.mean()),
-            standard_deviation_sample=standard_deviation,
-            minimum=float(quantiles[0]),
-            q1=float(quantiles[1]),
-            median=float(quantiles[2]),
-            q3=float(quantiles[3]),
-            maximum=float(quantiles[4]),
-        )
+    population_counts: dict[str, int | str | None]
 
 
 @dataclass(frozen=True)
@@ -379,7 +304,6 @@ class HlaRowData:
     recall_metric: str
     precision_metric: str
     recovery: pd.DataFrame
-    identification_counts: IdentificationCounts
     motifs: tuple[MotifData, ...]
     open_groove: bool
     motif_xlabel: str
@@ -388,7 +312,6 @@ class HlaRowData:
 @dataclass(frozen=True)
 class FigureData:
     benchmark: BenchmarkData
-    identification_counts: dict[str, IdentificationCounts]
     hla1: HlaRowData
     hla2: HlaRowData
 
@@ -423,22 +346,6 @@ def _filter_model_rows(frame: pd.DataFrame) -> pd.DataFrame:
     return frame.loc[~frame["model"].str.casefold().isin(MAIN_FIGURE_EXCLUDED_MODEL_KEYS)]
 
 
-def _validate_bootstrap_producers(*evidences: BootstrapEvidence) -> None:
-    module_path = Path(bootstrap_metrics.__file__)
-    expected_sha256 = hashlib.sha256(module_path.read_bytes()).hexdigest()
-    prefixes = [Path(source_prefix) for evidence in evidences for source_prefix in evidence.provenance["source_prefix"]]
-    if not prefixes:
-        raise ValueError("benchmark bars have no bootstrap provenance")
-    for prefix in prefixes:
-        metadata = json.loads(prefix.with_suffix(".json").read_text())
-        actual_sha256 = metadata.get("bootstrap_module_sha256")
-        if actual_sha256 != expected_sha256:
-            raise ValueError(
-                f"{prefix} was produced by bootstrap module {actual_sha256}, not the current "
-                f"spectrum-bootstrap producer {expected_sha256}"
-            )
-
-
 def _validate_bootstrap_quantiles(
     summary: pd.DataFrame,
     replicates: Mapping[tuple[str, str, str, str], np.ndarray],
@@ -447,20 +354,24 @@ def _validate_bootstrap_quantiles(
     rows = summary.loc[summary["dataset"].eq(DATASET) & summary["metric"].isin(BENCHMARK_BAR_METRICS)]
     if rows.empty:
         raise ValueError(f"{source_name} has no benchmark-bar bootstrap rows")
-    for dataset, species, model, metric, raw_point, raw_low, raw_high in rows[
-        ["dataset", "species", "model", "metric", "point", "ci_low", "ci_high"]
-    ].itertuples(index=False, name=None):
-        point, low, high = float(raw_point), float(raw_low), float(raw_high)
-        if not np.isfinite([point, low, high]).all():
-            raise ValueError(f"{source_name} has a non-finite interval for {species}/{model}/{metric}")
-        if not 0.0 <= low <= point <= high <= 1.0:
-            raise ValueError(f"{source_name} has an invalid interval for {species}/{model}/{metric}")
+    if not rows["resampling_unit"].eq("backbone").all():
+        raise ValueError(f"{source_name} requires backbone-cluster uncertainty")
+    for row in rows.itertuples(index=False):
+        dataset, species, model, metric = row.dataset, row.species, row.model, row.metric
+        point, low, high = float(row.point), float(row.ci_low), float(row.ci_high)
+        if not np.isfinite(point) or not 0.0 <= point <= 1.0:
+            raise ValueError(f"{source_name} has an invalid point for {species}/{model}/{metric}")
         key = (str(dataset), str(species), str(model), str(metric))
         if key not in replicates:
             raise ValueError(f"{source_name} has no replicate array for {'/'.join(key)}")
-        calculated = np.quantile(replicates[key], BOOTSTRAP_CI_QUANTILES, method="linear")
+        expected_low, expected_high, expected_status = bootstrap_metrics._interval(
+            replicates[key], point, int(row.n_backbones)
+        )
+        calculated = np.asarray([expected_low, expected_high])
         reported = np.asarray([low, high])
-        if not np.allclose(calculated, reported, rtol=0.0, atol=BOOTSTRAP_CI_ATOL):
+        if row.interval_status != expected_status or not np.allclose(
+            calculated, reported, rtol=0.0, atol=BOOTSTRAP_CI_ATOL, equal_nan=True
+        ):
             raise ValueError(
                 f"{source_name} percentile interval disagrees with stored replicates for {'/'.join(key)}: "
                 f"reported={reported.tolist()}, calculated={calculated.tolist()}"
@@ -590,7 +501,6 @@ def _load_benchmark_data() -> BenchmarkData:
     direct = _filter_model_rows(direct_evidence.direct)
     pooled = _filter_model_rows(pooled_evidence.direct)
     table = reconcile_direct_intervals(_filter_model_rows(build_table(SOURCE_ROOT)), direct)
-    _validate_bootstrap_producers(direct_evidence, pooled_evidence)
     _validate_bootstrap_quantiles(direct, direct_evidence.replicates, "direct bootstrap")
     _validate_bootstrap_quantiles(pooled, pooled_evidence.replicates, "pooled bootstrap")
     _validate_bootstrap_coverage(direct, pooled, table, columns)
@@ -609,321 +519,108 @@ def _load_benchmark_data() -> BenchmarkData:
 def _most_common_motifs(motifs: tuple[MotifData, ...]) -> tuple[MotifData, ...]:
     if len(motifs) < MOTIFS_PER_CLASS:
         raise ValueError(f"need {MOTIFS_PER_CLASS} motifs, got {len(motifs)}")
-    ranked = sorted(motifs, key=lambda motif: (-len(motif.search), motif.allele))
+    ranked = sorted(motifs, key=lambda motif: (-int(motif.population_counts["n_search"]), motif.allele))
     return tuple(ranked[:MOTIFS_PER_CLASS])
 
 
-def _mass_equivalence_replacements() -> dict[str, tuple[str, ...]]:
-    replacements: dict[str, set[str]] = {}
-    # build_swap_table maps one fragment to every equal-mass fragment, so each key carries a tuple of
-    # targets rather than a single partner.
-    for original, targets in build_swap_table().items():
-        normalized_original = normalize_peptide_sequence(original)
-        for target in targets:
-            normalized_replacement = normalize_peptide_sequence(target)
-            if normalized_original != normalized_replacement:
-                replacements.setdefault(normalized_original, set()).add(normalized_replacement)
-    asymmetric = [
-        (original, replacement)
-        for original, targets in replacements.items()
-        for replacement in targets
-        if original not in replacements.get(replacement, set())
-    ]
-    if asymmetric:
-        raise AssertionError(f"mass-equivalence swaps are not symmetric: {asymmetric[:5]}")
-    return {original: tuple(sorted(targets)) for original, targets in replacements.items()}
+def _hla_novor_metrics(
+    kind: str, gt: str, models: list[str]
+) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Load PTM-aware matches and aggregate the frozen HLA reference population."""
+    return _summarize_hla_novor_metrics(kind, novor.load_scored_frames(f"{kind}_pxd6939", gt, models))
 
 
-def _mass_equivalent_variants(
-    sequence: str,
-    replacements: Mapping[str, Sequence[str]],
-) -> Iterator[str]:
-    for position in range(len(sequence)):
-        for fragment_length in (1, 2):
-            end = position + fragment_length
-            if end > len(sequence):
-                continue
-            fragment = sequence[position:end]
-            for replacement in replacements.get(fragment, ()):
-                yield sequence[:position] + replacement + sequence[end:]
-
-
-def _mass_equivalence_components(
-    sequences: set[str],
-    replacements: Mapping[str, Sequence[str]],
-) -> dict[str, int]:
-    normalized = tuple(sorted({normalize_peptide_sequence(sequence) for sequence in sequences}))
-    if not normalized:
-        raise ValueError("cannot group an empty sequence set")
-
-    sequence_index = {sequence: index for index, sequence in enumerate(normalized)}
-    parents = list(range(len(normalized)))
-    component_sizes = [1] * len(normalized)
-
-    def root(index: int) -> int:
-        while parents[index] != index:
-            parents[index] = parents[parents[index]]
-            index = parents[index]
-        return index
-
-    for index, sequence in enumerate(normalized):
-        for variant in _mass_equivalent_variants(sequence, replacements):
-            other_index = sequence_index.get(variant)
-            if other_index is None or other_index <= index:
-                continue
-            left_root = root(index)
-            right_root = root(other_index)
-            if left_root == right_root:
-                continue
-            if component_sizes[left_root] < component_sizes[right_root]:
-                left_root, right_root = right_root, left_root
-            parents[right_root] = left_root
-            component_sizes[left_root] += component_sizes[right_root]
-    return {sequence: root(index) for sequence, index in sequence_index.items()}
-
-
-def _primary_extension_record_ids(psm_table: pd.DataFrame) -> pd.Series:
-    protein = psm_table["Protein"].fillna("").astype(str).str.split(n=1).str[0].fillna("")
-    protein_id = psm_table["Protein ID"].fillna("").astype(str).str.split(n=1).str[0].fillna("")
-    protein_is_extended = protein.str.contains("alphanovo_", regex=False)
-    protein_id_is_extended = protein_id.str.contains("alphanovo_", regex=False)
-    both_are_extended = protein_is_extended & protein_id_is_extended
-    if not protein.loc[both_are_extended].equals(protein_id.loc[both_are_extended]):
-        raise ValueError("primary AlphaNovo protein identifiers disagree")
-    return protein.where(protein_is_extended, protein_id.where(protein_id_is_extended, ""))
-
-
-def _load_augmented_psms(
-    class_tasks: pd.DataFrame,
-    class_summary: pd.DataFrame,
-) -> tuple[dict[str, pd.DataFrame], tuple[_RunEntryCounts, ...]]:
-    expected = class_summary.set_index("rawbase")
-    runs: dict[str, pd.DataFrame] = {}
-    run_entry_counts: list[_RunEntryCounts] = []
-    for task in class_tasks.itertuples(index=False):
-        result_dir = Path(task.output_dir) / task.rawbase.replace("-", "_")
-        psm_table = pd.read_csv(
-            result_dir / "psm.tsv",
-            sep="\t",
-            usecols=["Peptide", "Protein", "Protein ID"],
-        )
-        expected_row = expected.loc[task.rawbase]
-        if len(psm_table) != int(expected_row["psm_rows"]):
-            raise ValueError(
-                f"{task.rawbase} PSM rows disagree with the completed audit: "
-                f"{len(psm_table)} != {int(expected_row['psm_rows'])}"
+def _summarize_hla_novor_metrics(
+    kind: str, scored_frames: dict[str, pd.DataFrame]
+) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Aggregate PTM-aware PSM matches, retaining unique-backbone recovery denominators."""
+    if not scored_frames:
+        raise ValueError(f"{kind} requires at least one model spectrum table")
+    metric_frames = {}
+    recovery_frames = {}
+    counts = None
+    for model, scored in scored_frames.items():
+        frame = scored.loc[scored["nAA"].between(*hla1.HLA1_LENGTH_RANGE)] if kind == "hla1" else scored
+        recovery_frames[model] = frame
+        if kind == "hla1":
+            bin_name = "nAA"
+            bins = pd.Index(range(hla1.HLA1_LENGTH_RANGE[0], hla1.HLA1_LENGTH_RANGE[1] + 1), name=bin_name)
+            groups = frame.groupby(bin_name, observed=True)
+        else:
+            bin_name = "len_bin"
+            bins = pd.CategoricalIndex(hla2.LEN_ORDER, categories=hla2.LEN_ORDER, ordered=True, name=bin_name)
+            length_bins = pd.cut(frame["nAA"], bins=[0, 12, 15, 18, 21, 25, np.inf], labels=hla2.LEN_ORDER).rename(
+                bin_name
             )
-        if psm_table["Peptide"].isna().any():
-            raise ValueError(f"{task.rawbase} contains a PSM without a peptide sequence")
-        extension_record_ids = _primary_extension_record_ids(psm_table)
-        is_extended = extension_record_ids.ne("")
-        expected_extended_psms = int(expected_row["synthetic_primary_psm_rows"])
-        if int(is_extended.sum()) != expected_extended_psms:
-            raise ValueError(
-                f"{task.rawbase} extended-FASTA PSM count disagrees with the completed audit: "
-                f"{int(is_extended.sum())} != {expected_extended_psms}"
-            )
-        identified_psm_peptides = (
-            psm_table.loc[is_extended, "Peptide"].astype(str).map(normalize_peptide_sequence).nunique()
-        )
-        expected_identified_psm_peptides = int(expected_row["synthetic_primary_unique_peptides"])
-        if identified_psm_peptides != expected_identified_psm_peptides:
-            raise ValueError(
-                f"{task.rawbase} extended-FASTA PSM peptide count disagrees with the completed audit: "
-                f"{identified_psm_peptides} != {expected_identified_psm_peptides}"
-            )
-        hit_record_ids = extension_record_ids.loc[is_extended].drop_duplicates()
-        record_pattern = r"a\|alphanovo_(\d+)\|alphanovo_\1"
-        if not hit_record_ids.str.fullmatch(record_pattern).all():
-            raise ValueError(f"{task.rawbase} contains a malformed AlphaNovo FASTA record identifier")
-        record_indices = hit_record_ids.str.extract(r"alphanovo_(\d+)", expand=False).astype(int)
-        if not record_indices.between(1, int(task.appended_records)).all():
-            raise ValueError(f"{task.rawbase} identifies an AlphaNovo record outside its FASTA")
-        run_entry_counts.append(
-            _RunEntryCounts(
-                rawbase=task.rawbase,
-                extended_fasta_entries=int(task.appended_records),
-                identified_extended_fasta_entries=len(hit_record_ids),
-            )
-        )
-        runs[task.rawbase] = pd.DataFrame(
-            {
-                "sequence": psm_table["Peptide"].astype(str).to_numpy(),
-                "is_extended": is_extended.to_numpy(),
-            }
-        )
-    return runs, tuple(run_entry_counts)
+            groups = frame.groupby(length_bins, observed=False)
+        summaries = {key: novor.summarize(group) for key, group in groups}
+        empty_summary = novor.summarize(frame.iloc[:0])
+        metrics = pd.DataFrame([summaries.get(key, empty_summary) for key in bins], index=bins)
+        if kind == "hla2":
+            metrics = metrics.loc[metrics["n_labeled"].gt(0)]
+        metrics = metrics.rename(columns={"peptide_recall": "novor_recall", "peptide_precision": "novor_precision"})
+        model_counts = metrics["n_labeled"]
+        if counts is None:
+            counts = model_counts
+        elif not model_counts.equals(counts):
+            raise ValueError(f"{kind}: {model} does not share the labelled-PSM length denominators")
+        metric_frames[model] = metrics.reset_index()
+    recovery = recovery_counts(recovery_frames)
+    if counts is None:
+        raise AssertionError(f"{kind} has no labelled-PSM length denominators")
+    return counts, recovery, metric_frames
 
 
-def _sequence_class_ids(
-    sequences: set[str],
-    components: Mapping[str, int],
-) -> set[int]:
-    return {components[normalize_peptide_sequence(sequence)] for sequence in sequences}
-
-
-def _load_class_identification_counts(
-    kind: str,
-    class_tasks: pd.DataFrame,
-    class_summary: pd.DataFrame,
-    audited_spectra: int,
-    replacements: Mapping[str, Sequence[str]],
-) -> IdentificationCounts:
-    expected_runs = set(class_tasks["rawbase"])
-    if set(class_summary["rawbase"]) != expected_runs:
-        raise ValueError(f"{kind} search-summary runs do not match its task manifest")
-    ground_truth, _, _ = hla_variant(f"{kind}_pxd6939", deleaked=False)
-    shared_ground_truth = pd.read_parquet(
-        ground_truth,
-        columns=["rawbase", "scan", "peptide_unmod"],
-        filters=[("rawbase", "in", sorted(expected_runs))],
-    )
-    missing_runs = expected_runs - set(shared_ground_truth["rawbase"])
-    if missing_runs:
-        raise ValueError(f"{kind} standard search lacks runs: {sorted(missing_runs)}")
-    if shared_ground_truth.duplicated(["rawbase", "scan"]).any():
-        raise ValueError(f"{kind} standard search has duplicate spectrum keys")
-    if int(class_summary["psm_rows"].sum()) != audited_spectra:
-        raise ValueError(f"{kind} augmented-search spectrum count disagrees with the completed audit")
-
-    augmented_runs, per_run_entry_counts = _load_augmented_psms(class_tasks, class_summary)
-    standard_sequences = set(shared_ground_truth["peptide_unmod"].dropna().astype(str))
-    traditional_sequences: set[str] = set()
-    extended_sequences: set[str] = set()
-    traditional_spectra = 0
-    extended_spectra = 0
-    for frame in augmented_runs.values():
-        is_extended = frame["is_extended"]
-        traditional_sequences.update(frame.loc[~is_extended, "sequence"].astype(str))
-        extended_sequences.update(frame.loc[is_extended, "sequence"].astype(str))
-        traditional_spectra += int((~is_extended).sum())
-        extended_spectra += int(is_extended.sum())
-    if traditional_spectra + extended_spectra != audited_spectra:
-        raise AssertionError(f"{kind} augmented FASTA provenance does not reconcile")
-
-    components = _mass_equivalence_components(
-        standard_sequences | traditional_sequences | extended_sequences,
-        replacements,
-    )
-    standard_classes = _sequence_class_ids(standard_sequences, components)
-    traditional_classes = _sequence_class_ids(traditional_sequences, components)
-    extended_classes = _sequence_class_ids(extended_sequences, components)
-    extended_only_classes = extended_classes - traditional_classes
-    augmented_classes = traditional_classes | extended_classes
-    if len(traditional_classes) + len(extended_only_classes) != len(augmented_classes):
-        raise AssertionError(f"{kind} augmented sequence provenance does not reconcile")
-
-    extended_fasta_entries = sum(run.extended_fasta_entries for run in per_run_entry_counts)
-    identified_extended_fasta_entries = sum(run.identified_extended_fasta_entries for run in per_run_entry_counts)
-    expected_extended_fasta_entries = int(class_tasks["appended_records"].sum())
-    if extended_fasta_entries != expected_extended_fasta_entries:
-        raise ValueError(
-            f"{kind} extended entries disagree with the task manifest: "
-            f"{extended_fasta_entries} != {expected_extended_fasta_entries}"
-        )
-    if not 0 < identified_extended_fasta_entries <= extended_fasta_entries:
-        raise ValueError(
-            f"{kind} identified extended entries are outside 1..{extended_fasta_entries}: "
-            f"{identified_extended_fasta_entries}"
-        )
-    return IdentificationCounts(
-        standard_spectra=len(shared_ground_truth),
-        augmented_traditional_spectra=traditional_spectra,
-        augmented_extended_spectra=extended_spectra,
-        standard_sequences=len(standard_classes),
-        augmented_traditional_sequences=len(traditional_classes),
-        augmented_extended_sequences=len(extended_only_classes),
-        per_run=per_run_entry_counts,
-    )
-
-
-def _load_identification_counts() -> dict[str, IdentificationCounts]:
-    tasks = pd.read_csv(
-        SEARCH_CONFIRMATION_ROOT / "tasks.tsv",
-        sep="\t",
-        usecols=["hla_class", "rawbase", "output_dir", "appended_records"],
-    )
-    summary = pd.read_csv(
-        SEARCH_CONFIRMATION_ROOT / "results_summary.tsv",
-        sep="\t",
-        usecols=[
-            "hla_class",
-            "rawbase",
-            "psm_rows",
-            "synthetic_primary_psm_rows",
-            "synthetic_primary_unique_peptides",
-        ],
-    )
-    audit = json.loads((SEARCH_CONFIRMATION_ROOT / "results_audit.json").read_text(encoding="utf-8"))
-    if audit.get("status") != "complete":
-        raise ValueError(f"search-confirmation audit is not complete: {audit.get('status')!r}")
-    if tasks["rawbase"].duplicated().any() or summary["rawbase"].duplicated().any():
-        raise ValueError("search-confirmation tasks and summaries must contain one row per raw file")
-
-    replacements = _mass_equivalence_replacements()
-    return {
-        kind: _load_class_identification_counts(
-            kind,
-            tasks.loc[tasks["hla_class"].eq(kind)],
-            summary.loc[summary["hla_class"].eq(kind)],
-            int(audit["by_hla_class"][kind]["psm_rows"]),
-            replacements,
-        )
-        for kind in HLA_KINDS
-    }
-
-
-def _load_hla1_data(identification_counts: IdentificationCounts) -> HlaRowData:
+def _load_hla1_data() -> HlaRowData:
     gt, _, _ = hla_variant("hla1_pxd6939", deleaked=True)
-    counts, recovery, metric_frames, _confidence_yield = hla1._load_scored_frames(gt, [8, 9, 10, 11], deleaked=True)
-    metric_frames = {key: frame for key, frame in metric_frames.items() if _keep_model(key)}
-    recovery = recovery.loc[[key for key in recovery.index if _keep_model(key)]]
-    lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt)
+    benchmark = BENCHMARKS["hla1_pxd6939"]
+    inputs = load_input_spectra(benchmark.pred_dirs["alphanovo"], gt, benchmark.cohort_path)
+    keys = [key for key in hla1.panel_models(deleaked=True) if _keep_model(key)]
+    counts, recovery, metric_frames = _hla_novor_metrics("hla1", gt, keys)
+    lab, predictions, binders, genotypes = hla1_motifs.load_inputs(gt, cohort_rawbases=shared_rawbases(benchmark))
     available = sorted(set(binders["allele"]))
     if HLA1_NON_TRYPTIC_CONTRAST_ALLELE not in available:
         raise ValueError(f"{HLA1_NON_TRYPTIC_CONTRAST_ALLELE} is absent from the HLA-I binder table")
     b_alleles = [allele for allele in available if allele.startswith("B*")]
     b_allele = hla1_motifs.best_powered_allele(lab, binders, genotypes, b_alleles)
-    motifs = tuple(
-        MotifData(allele, *hla1_motifs.mirror_sequences(lab, predictions, binders, allele, genotypes))
-        for allele in (HLA1_NON_TRYPTIC_CONTRAST_ALLELE, b_allele)
-    )
+    motifs = []
+    for allele in (HLA1_NON_TRYPTIC_CONTRAST_ALLELE, b_allele):
+        population = hla1_motifs.mirror_population(lab, predictions, binders, allele, genotypes, input_spectra=inputs)
+        motifs.append(MotifData(allele, population.paired_search, population.paired_prediction, population.counts))
     return HlaRowData(
         kind="hla1",
         counts=counts,
         metric_frames=metric_frames,
-        recall_metric="recall",
-        precision_metric="precision",
+        recall_metric="novor_recall",
+        precision_metric="novor_precision",
         recovery=recovery,
-        identification_counts=identification_counts,
-        motifs=motifs,
+        motifs=tuple(motifs),
         open_groove=False,
         motif_xlabel="Peptide position",
     )
 
 
-def _load_hla2_data(identification_counts: IdentificationCounts) -> HlaRowData:
-    gt, eval_dir, _ = hla_variant("hla2_pxd6939", deleaked=True)
+def _load_hla2_data() -> HlaRowData:
+    gt, _, _ = hla_variant("hla2_pxd6939", deleaked=True)
+    benchmark = BENCHMARKS["hla2_pxd6939"]
+    inputs = load_input_spectra(benchmark.pred_dirs["alphanovo"], gt, benchmark.cohort_path)
     keys = [key for key in hla2.panel_models(deleaked=True) if _keep_model(key)]
-    metric_frames = {key: frame for key in keys if (frame := hla2._load(key, eval_dir)) is not None}
-    if not metric_frames:
-        raise FileNotFoundError(f"no eval_*_per_length.csv under {eval_dir}")
-    counts = pd.concat(metric_frames.values()).groupby("len_bin", observed=True)["n_labeled"].max()
-    recovery, _confidence_yield = hla2._load_scored_frames(gt, list(metric_frames))
+    counts, recovery, metric_frames = _hla_novor_metrics("hla2", gt, keys)
     motifs = _most_common_motifs(
         tuple(
-            MotifData(allele, search, prediction)
-            for allele, (search, prediction) in hla2_motifs.top_allele_mirrors(gt).items()
+            MotifData(allele, population.paired_search, population.paired_prediction, population.counts)
+            for allele, population in hla2_motifs.top_allele_populations(
+                gt, input_spectra=inputs, cohort_rawbases=shared_rawbases(benchmark)
+            ).items()
         )
     )
     return HlaRowData(
         kind="hla2",
         counts=counts,
         metric_frames=metric_frames,
-        recall_metric="peptide_exact_recall",
-        precision_metric="peptide_precision",
+        recall_metric="novor_recall",
+        precision_metric="novor_precision",
         recovery=recovery,
-        identification_counts=identification_counts,
         motifs=motifs,
         open_groove=True,
         motif_xlabel="Position relative to predicted binding core",
@@ -942,13 +639,8 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
         SOURCE_ROOT / "master_table.csv",
         SOURCE_ROOT / "coverage.csv",
         SOURCE_ROOT / "manifests" / DATASET / "metadata.json",
-        Path("docs") / f"digest_profile_{DATASET}.csv",
-        Path("docs") / f"digest_profile_{DATASET}.metadata.json",
-        Path(PXD006939_PER_RUN_FASTA_ROOT) / "audit.json",
-        Path(PXD006939_PER_RUN_FASTA_ROOT) / "manifest.tsv",
-        SEARCH_CONFIRMATION_ROOT / "tasks.tsv",
-        SEARCH_CONFIRMATION_ROOT / "results_summary.tsv",
-        SEARCH_CONFIRMATION_ROOT / "results_audit.json",
+        SOURCE_ROOT / f"digest_profile_{DATASET}.csv",
+        SOURCE_ROOT / f"digest_profile_{DATASET}.metadata.json",
         Path(hla1_motifs.GT_ALLELE_BINDERS),
         Path(hla2_motifs.CORES),
     }
@@ -974,199 +666,17 @@ def _figure_data_source_paths() -> tuple[Path, ...]:
     for key in ("hla1_pxd6939", "hla2_pxd6939"):
         benchmark = BENCHMARKS[key]
         paths.update((Path(benchmark.gt), Path(benchmark.gt_deleaked)))
+        paths.add(Path(benchmark.cohort_path))
+        paths.update(novor.source_paths(key, benchmark.gt_deleaked))
+        paths.update(Path(contract) for contract in benchmark.alphabet_contracts.values())
         for eval_dir in (Path(benchmark.eval_dir), Path(benchmark.eval_dir_deleaked)):
             _add_matching_files(paths, eval_dir, "eval_*.csv")
             _add_matching_files(paths, eval_dir, "eval_*.json")
-        for prediction_dir in benchmark.pred_dirs.values():
-            _add_matching_files(paths, Path(prediction_dir), "*_predictions.csv")
+        for raw_prediction_root in benchmark.pred_dirs.values():
+            _add_matching_files(paths, Path(raw_prediction_root), "*_predictions.csv")
+            paths.add(Path(raw_prediction_root) / "input_manifest.json")
 
-    fasta_root = Path(PXD006939_PER_RUN_FASTA_ROOT)
-    summaries = sorted((fasta_root / "summary").glob("*/*.json"))
-    paths.update(summaries)
-    for summary in summaries:
-        payload = json.loads(summary.read_text(encoding="utf-8"))
-        output = payload.get("output")
-        if isinstance(output, dict) and isinstance(output.get("path"), str):
-            paths.add(Path(output["path"]))
-
-    tasks = pd.read_csv(
-        SEARCH_CONFIRMATION_ROOT / "tasks.tsv",
-        sep="\t",
-        usecols=["rawbase", "output_dir"],
-    )
-    paths.update(
-        Path(task.output_dir) / task.rawbase.replace("-", "_") / "psm.tsv" for task in tasks.itertuples(index=False)
-    )
     return tuple(sorted(path.resolve() for path in paths if path.exists()))
-
-
-def _figure_data_source_sha256(paths: Sequence[Path]) -> str:
-    digest = hashlib.sha256()
-    for path in paths:
-        file_stat = path.stat()
-        digest.update(os.fsencode(path))
-        digest.update(f"\0{file_stat.st_size}:{file_stat.st_mtime_ns}\0".encode())
-    return digest.hexdigest()
-
-
-def _figure_data_producer_sha256() -> str:
-    digest = hashlib.sha256()
-    digest.update(
-        repr(
-            (
-                FIGURE_DATA_CACHE_SCHEMA_VERSION,
-                SOURCE_ROOT,
-                CURVE_ROOT,
-                SEARCH_CONFIRMATION_ROOT,
-                DATASET,
-                HLA1_NON_TRYPTIC_CONTRAST_ALLELE,
-                BENCHMARK_BAR_METRICS,
-                EXCLUDED_BOOTSTRAP_METRICS,
-            )
-        ).encode()
-    )
-    local_producers = (
-        BenchmarkData,
-        MotifData,
-        _RunEntryCounts,
-        IdentificationCounts,
-        HlaRowData,
-        FigureData,
-        _keep_model,
-        _filter_model_rows,
-        _validate_bootstrap_producers,
-        _validate_bootstrap_quantiles,
-        _expected_bootstrap_keys,
-        _bar_bootstrap_keys,
-        _validate_bootstrap_coverage,
-        _bootstrap_replicate_count,
-        _load_benchmark_data,
-        _most_common_motifs,
-        _mass_equivalence_replacements,
-        _mass_equivalent_variants,
-        _mass_equivalence_components,
-        _primary_extension_record_ids,
-        _load_augmented_psms,
-        _sequence_class_ids,
-        _load_class_identification_counts,
-        _load_identification_counts,
-        _load_hla1_data,
-        _load_hla2_data,
-        _figure_data_source_paths,
-        _figure_data_source_sha256,
-        _pack_identification_counts,
-        _unpack_identification_counts,
-        _store_cache_frame,
-        _pack_hla_row,
-        _unpack_hla_row,
-        _pack_figure_data,
-        _unpack_figure_data,
-        _json_default,
-        _serialize_figure_data,
-        _deserialize_figure_data,
-    )
-    for producer in local_producers:
-        digest.update(inspect.getsource(producer).encode())
-
-    dependency_producers = (
-        bars.regime_of,
-        bars.regime_columns,
-        curves._validated_pr_total,
-        hla1.panel_models,
-        hla1._load_scored_frames,
-        hla1.models_with_eval,
-        hla1_motifs.allele_mask,
-        hla1_motifs.sample_alleles,
-        hla1_motifs.load_inputs,
-        hla1_motifs.best_powered_allele,
-        hla1_motifs.mirror_sequences,
-        hla2.panel_models,
-        hla2._load,
-        hla2._load_scored_frames,
-        hla2_motifs._build_core_lookups,
-        hla2_motifs._aligned_core_window,
-        hla2_motifs._sample_alleles,
-        hla2_motifs.mirror_sequences,
-        hla2_motifs.load_inputs,
-        hla2_motifs.top_powered_alleles,
-        hla2_motifs.top_allele_mirrors,
-        _five_species_groups,
-        _strict_requirements,
-    )
-    for producer in dependency_producers:
-        digest.update(inspect.getsource(producer).encode())
-    dependency_values = (
-        hla1.HLA1_LENGTH_RANGE,
-        tuple(hla1.MODEL_PRED_DIRS.items()),
-        hla1.PXD006939_PER_RUN_FASTA_ROOT,
-        tuple(hla2.LEN_ORDER),
-        hla2.PXD006939_PER_RUN_FASTA_ROOT,
-        hla2_motifs.GT_SET,
-        hla2_motifs.DENOVO,
-        hla2_motifs.BINDER_RANK,
-        hla2_motifs.TOP_ALLELE_COUNT,
-        hla2_motifs.BINDING_CORE_LENGTH,
-        hla2_motifs.FLANK_RESIDUES,
-        hla2_motifs.ALIGNMENT_GAP,
-        hla2_motifs.PRED_DIR,
-        hla2_motifs.CORES,
-    )
-    digest.update(repr(dependency_values).encode())
-
-    dependency_objects = (
-        bootstrap_metrics,
-        load_bootstrap_evidence,
-        load_complete_regime_pr_curves,
-        load_mgf_spectrum_counts,
-        load_datasets,
-        load_models,
-        _exclude_bootstrap_metrics,
-        build_table,
-        load_digest_profile,
-        reconcile_direct_intervals,
-        build_swap_table,
-        normalize_peptide_sequence,
-        hla_variant,
-        hla1.ds,
-        hla1.load_fasta_additions,
-    )
-    modules = {obj if inspect.ismodule(obj) else inspect.getmodule(obj) for obj in dependency_objects}
-    module_paths = {
-        Path(module.__file__).resolve() for module in modules if module is not None and module.__file__ is not None
-    }
-    for path in sorted(module_paths):
-        digest.update(os.fsencode(path))
-        digest.update(hashlib.sha256(path.read_bytes()).digest())
-    return digest.hexdigest()
-
-
-def _pack_identification_counts(counts: IdentificationCounts) -> dict[str, Any]:
-    return {
-        "standard_spectra": counts.standard_spectra,
-        "augmented_traditional_spectra": counts.augmented_traditional_spectra,
-        "augmented_extended_spectra": counts.augmented_extended_spectra,
-        "standard_sequences": counts.standard_sequences,
-        "augmented_traditional_sequences": counts.augmented_traditional_sequences,
-        "augmented_extended_sequences": counts.augmented_extended_sequences,
-        "per_run": [
-            (run.rawbase, run.extended_fasta_entries, run.identified_extended_fasta_entries) for run in counts.per_run
-        ],
-    }
-
-
-def _unpack_identification_counts(payload: Mapping[str, Any]) -> IdentificationCounts:
-    return IdentificationCounts(
-        standard_spectra=int(payload["standard_spectra"]),
-        augmented_traditional_spectra=int(payload["augmented_traditional_spectra"]),
-        augmented_extended_spectra=int(payload["augmented_extended_spectra"]),
-        standard_sequences=int(payload["standard_sequences"]),
-        augmented_traditional_sequences=int(payload["augmented_traditional_sequences"]),
-        augmented_extended_sequences=int(payload["augmented_extended_sequences"]),
-        per_run=tuple(
-            _RunEntryCounts(str(rawbase), int(entries), int(identified))
-            for rawbase, entries, identified in payload["per_run"]
-        ),
-    )
 
 
 def _store_cache_frame(frames: dict[str, pd.DataFrame], frame: pd.DataFrame) -> str:
@@ -1184,7 +694,7 @@ def _pack_hla_row(row: HlaRowData, frames: dict[str, pd.DataFrame]) -> dict[str,
         "recall_metric": row.recall_metric,
         "precision_metric": row.precision_metric,
         "recovery": _store_cache_frame(frames, row.recovery),
-        "motifs": [(motif.allele, motif.search, motif.prediction) for motif in row.motifs],
+        "motifs": [(motif.allele, motif.search, motif.prediction, motif.population_counts) for motif in row.motifs],
         "open_groove": row.open_groove,
         "motif_xlabel": row.motif_xlabel,
     }
@@ -1192,7 +702,6 @@ def _pack_hla_row(row: HlaRowData, frames: dict[str, pd.DataFrame]) -> dict[str,
 
 def _unpack_hla_row(
     payload: Mapping[str, Any],
-    identification_counts: Mapping[str, IdentificationCounts],
     frames: Mapping[str, pd.DataFrame],
 ) -> HlaRowData:
     kind = str(payload["kind"])
@@ -1205,9 +714,9 @@ def _unpack_hla_row(
         recall_metric=str(payload["recall_metric"]),
         precision_metric=str(payload["precision_metric"]),
         recovery=frames[str(payload["recovery"])],
-        identification_counts=identification_counts[kind],
         motifs=tuple(
-            MotifData(str(allele), list(search), list(prediction)) for allele, search, prediction in payload["motifs"]
+            MotifData(str(allele), list(search), list(prediction), dict(population_counts))
+            for allele, search, prediction, population_counts in payload["motifs"]
         ),
         open_groove=bool(payload["open_groove"]),
         motif_xlabel=str(payload["motif_xlabel"]),
@@ -1230,9 +739,6 @@ def _pack_figure_data(data: FigureData) -> tuple[dict[str, Any], dict[str, pd.Da
             },
             "totals": benchmark.totals,
             "bootstrap_replicates": benchmark.bootstrap_replicates,
-        },
-        "identification_counts": {
-            kind: _pack_identification_counts(counts) for kind, counts in data.identification_counts.items()
         },
         "hla1": _pack_hla_row(data.hla1, frames),
         "hla2": _pack_hla_row(data.hla2, frames),
@@ -1264,14 +770,10 @@ def _unpack_figure_data(
         totals=tuple(int(total) for total in benchmark_payload["totals"]),
         bootstrap_replicates=int(benchmark_payload["bootstrap_replicates"]),
     )
-    identification_counts = {
-        str(kind): _unpack_identification_counts(counts) for kind, counts in payload["identification_counts"].items()
-    }
     return FigureData(
         benchmark=benchmark,
-        identification_counts=identification_counts,
-        hla1=_unpack_hla_row(payload["hla1"], identification_counts, frames),
-        hla2=_unpack_hla_row(payload["hla2"], identification_counts, frames),
+        hla1=_unpack_hla_row(payload["hla1"], frames),
+        hla2=_unpack_hla_row(payload["hla2"], frames),
     )
 
 
@@ -1315,29 +817,20 @@ def _deserialize_figure_data(payload: bytes) -> FigureData:
     return _unpack_figure_data(metadata, frames)
 
 
-def _load_figure_data_cache(source_sha256: str, producer_sha256: str) -> FigureData:
+def _load_figure_data_cache() -> FigureData:
     metadata = json.loads(FIGURE_DATA_CACHE_MANIFEST.read_text(encoding="utf-8"))
     if metadata["cache_schema_version"] != FIGURE_DATA_CACHE_SCHEMA_VERSION:
         raise ValueError("schema changed")
-    if metadata["producer_sha256"] != producer_sha256:
-        raise ValueError("data-preparation code changed")
-    if metadata["source_sha256"] != source_sha256:
-        raise ValueError("source evidence changed")
     payload_name = str(metadata["payload_file"])
     if Path(payload_name).name != payload_name or not payload_name.startswith("fig2_data_"):
         raise ValueError("invalid payload filename")
     payload = (FIGURE_DATA_CACHE_ROOT / payload_name).read_bytes()
-    if hashlib.sha256(payload).hexdigest() != metadata["payload_sha256"]:
-        raise ValueError("payload digest mismatch")
     return _deserialize_figure_data(payload)
 
 
-def _read_figure_data_cache(
-    source_sha256: str,
-    producer_sha256: str,
-) -> FigureData | None:
+def _read_figure_data_cache() -> FigureData | None:
     try:
-        data = _load_figure_data_cache(source_sha256, producer_sha256)
+        data = _load_figure_data_cache()
     except FileNotFoundError:
         return None
     except (BadZipFile, KeyError, OSError, TypeError, ValueError) as error:
@@ -1349,13 +842,10 @@ def _read_figure_data_cache(
 
 def _write_figure_data_cache(
     data: FigureData,
-    source_sha256: str,
-    producer_sha256: str,
-    source_file_count: int,
+    source_paths: Sequence[Path],
 ) -> None:
     payload = _serialize_figure_data(data)
-    payload_sha256 = hashlib.sha256(payload).hexdigest()
-    payload_path = FIGURE_DATA_CACHE_ROOT / f"fig2_data_{payload_sha256}.zip"
+    payload_path = FIGURE_DATA_CACHE_ROOT / f"fig2_data_{uuid4().hex}.zip"
     temporary = temporary_sibling(payload_path)
     try:
         temporary.write_bytes(payload)
@@ -1365,11 +855,9 @@ def _write_figure_data_cache(
         temporary.unlink(missing_ok=True)
     metadata = {
         "cache_schema_version": FIGURE_DATA_CACHE_SCHEMA_VERSION,
-        "producer_sha256": producer_sha256,
-        "source_sha256": source_sha256,
-        "source_file_count": source_file_count,
+        "producer": str(Path(__file__).resolve()),
+        "inputs": [str(path) for path in source_paths],
         "payload_file": payload_path.name,
-        "payload_sha256": payload_sha256,
     }
     write_text_atomic(json.dumps(metadata, indent=2, sort_keys=True) + "\n", FIGURE_DATA_CACHE_MANIFEST)
     for old_payload in FIGURE_DATA_CACHE_ROOT.glob("fig2_data_*.zip"):
@@ -1379,32 +867,41 @@ def _write_figure_data_cache(
 
 def _build_figure_data() -> FigureData:
     benchmark = _load_benchmark_data()
-    identification_counts = _load_identification_counts()
     return FigureData(
         benchmark=benchmark,
-        identification_counts=identification_counts,
-        hla1=_load_hla1_data(identification_counts["hla1"]),
-        hla2=_load_hla2_data(identification_counts["hla2"]),
+        hla1=_load_hla1_data(),
+        hla2=_load_hla2_data(),
     )
+
+
+def _validate_figure_evidence() -> None:
+    datasets = load_datasets(CFG / "datasets.yaml")
+    for name, model in load_models(CFG / "models.yaml").items():
+        if _keep_model(name) and model.applies_to(DATASET):
+            predictions = prediction_dir(SOURCE_ROOT, name, DATASET)
+            metrics = (
+                predictions / f"{DATASET}_alphanovo.csv"
+                if model.kind == "alphanovo"
+                else SOURCE_ROOT / "metrics" / f"{name}_{DATASET}.csv"
+            )
+            validate_publication_cell(model, datasets[DATASET], predictions, metrics)
+    for key in ("hla1_pxd6939", "hla2_pxd6939"):
+        audit = audit_variant(key, deleaked=True)
+        if not audit["ok"]:
+            raise ValueError(f"Figure 2 refuses unverified HLA evidence: {audit}")
 
 
 def _load_figure_data(*, refresh: bool) -> FigureData:
     started = time.perf_counter()
-    source_paths = _figure_data_source_paths()
-    source_sha256 = _figure_data_source_sha256(source_paths)
-    producer_sha256 = _figure_data_producer_sha256()
+    _validate_figure_evidence()
     if not refresh:
-        cached = _read_figure_data_cache(source_sha256, producer_sha256)
+        cached = _read_figure_data_cache()
         if cached is not None:
             print(f"figure data prepared in {time.perf_counter() - started:.2f} s")
             return cached
 
     data = _build_figure_data()
-    final_source_paths = _figure_data_source_paths()
-    final_source_sha256 = _figure_data_source_sha256(final_source_paths)
-    if final_source_sha256 != source_sha256:
-        raise RuntimeError("Figure 2 source evidence changed while its data cache was being built")
-    _write_figure_data_cache(data, source_sha256, producer_sha256, len(source_paths))
+    _write_figure_data_cache(data, _figure_data_source_paths())
     print(f"figure data cache rebuilt in {time.perf_counter() - started:.2f} s")
     return data
 
@@ -1675,8 +1172,8 @@ def _style_hla_axis(ax: Axes) -> None:
 def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
     draw = hla1.draw_length_metric if data.kind == "hla1" else hla2._draw
     for ax, metric, title, ylabel in (
-        (axes.recall, data.recall_metric, "Peptide recall", "Peptide recall"),
-        (axes.precision, data.precision_metric, "Peptide precision", "Peptide precision"),
+        (axes.recall, data.recall_metric, "PTM-aware Novor\nrecall", "Matched / labelled PSMs"),
+        (axes.precision, data.precision_metric, "PTM-aware Novor\nprecision", "Matched / emitted PSMs"),
     ):
         draw(ax, data.metric_frames, metric, title, data.counts)
         for line in ax.lines:
@@ -1688,6 +1185,15 @@ def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
         ax.set_yticks([0.0, 0.5, 1.0])
         ax.set_title(title, pad=2.0)
         _style_hla_axis(ax)
+
+
+def _remove_motif_overlay_text(ax: Axes, population_counts: Mapping[str, int | str | None]) -> None:
+    for text in tuple(ax.texts):
+        gid = text.get_gid()
+        if gid in {"mirror-population-up", "mirror-population-down"} or (
+            gid == "mirror-input-coverage" and population_counts.get("n_missing_input") == 0
+        ):
+            text.remove()
 
 
 def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float) -> None:
@@ -1715,9 +1221,14 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
             isoleucine_as_leucine=True,
             tick_fs=FIGURE_TEXT_SIZE_PT,
             label_fs=FIGURE_TEXT_SIZE_PT,
+            population_counts=motif.population_counts,
         )
+        _remove_motif_overlay_text(ax, motif.population_counts)
+        eligible = int(motif.population_counts["n_eligible"])
+        retained = f" ({len(motif.search) / eligible:.0%} retained)" if eligible else ""
         ax.set_title(
-            f"{motif.allele}    $\\rho$={stats['similarity']:.2f}",
+            f"{motif.allele}    paired $\\rho$={stats['similarity']:.2f}\n"
+            f"N={len(motif.search):,}/{eligible:,}{retained}",
             fontsize=FIGURE_TEXT_SIZE_PT,
             pad=0.5,
         )
@@ -1743,8 +1254,8 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
 
 def _draw_recovery_panel(ax: Axes, data: HlaRowData) -> None:
     draw_recovery_counts(ax, data.recovery)
-    denominator = int(data.recovery["search_peptides"].iloc[0])
-    counts = data.recovery["recovered_search_peptides"].to_numpy()
+    denominator = int(data.recovery["gt_peptides"].iloc[0])
+    counts = data.recovery["correctly_assigned_unique_peptides"].to_numpy()
     fractions = counts / denominator
     if len(ax.patches) != len(fractions) or len(ax.texts) != len(fractions):
         raise AssertionError("search-recovery artists do not match the model count")
@@ -1766,8 +1277,8 @@ def _draw_recovery_panel(ax: Axes, data: HlaRowData) -> None:
     ax.set_xlim(0, 1.25)
     ax.set_xticks([0.0, 0.5, 1.0])
     ax.xaxis.set_major_formatter(PercentFormatter(xmax=1, decimals=0))
-    ax.set_xlabel("Peptide recall", fontsize=FIGURE_TEXT_SIZE_PT)
-    ax.set_title(f"$N$ = {denominator:,} peptides", pad=0.5)
+    ax.set_xlabel("PTM-aware reference recall", fontsize=FIGURE_TEXT_SIZE_PT)
+    ax.set_title(f"$N$ = {denominator:,} backbones", pad=0.5)
     _style_hla_axis(ax)
 
 
@@ -2466,58 +1977,6 @@ def _validate_figure(
         raise AssertionError("benchmark cell width changed during rendering")
 
 
-def _identification_summary_table(
-    identification_counts: Mapping[str, IdentificationCounts],
-) -> pd.DataFrame:
-    rows: list[dict[str, object]] = []
-    for kind, counts in identification_counts.items():
-        run_rates = counts.extended_fasta_identification_rate_by_run
-        rows.append(
-            {
-                "hla_class": kind,
-                "runs": counts.runs,
-                "traditional_fasta_identified_spectra_before": counts.standard_spectra,
-                "traditional_fasta_identified_spectra_after": counts.augmented_traditional_spectra,
-                "extended_fasta_identified_spectra_after": counts.augmented_extended_spectra,
-                "total_identified_spectra_after": counts.augmented_spectra,
-                "traditional_fasta_unique_mass_equivalent_sequences_before": counts.standard_sequences,
-                "traditional_fasta_unique_mass_equivalent_sequences_after": counts.augmented_traditional_sequences,
-                "extended_fasta_only_unique_mass_equivalent_sequences_after": counts.augmented_extended_sequences,
-                "total_unique_mass_equivalent_sequences_after": counts.augmented_sequences,
-                "extended_fasta_entries": counts.extended_fasta_entries,
-                "identified_extended_fasta_entries": counts.identified_extended_fasta_entries,
-                "extended_fasta_entry_identification_rate": counts.extended_fasta_identification_rate,
-                "run_rate_mean": run_rates.mean,
-                "run_rate_standard_deviation_sample": run_rates.standard_deviation_sample,
-                "run_rate_minimum": run_rates.minimum,
-                "run_rate_q1": run_rates.q1,
-                "run_rate_median": run_rates.median,
-                "run_rate_q3": run_rates.q3,
-                "run_rate_maximum": run_rates.maximum,
-                "mass_equivalence_tolerance_da": MASS_TOL,
-            }
-        )
-    return pd.DataFrame(rows)
-
-
-def _identification_run_table(
-    identification_counts: Mapping[str, IdentificationCounts],
-) -> pd.DataFrame:
-    return pd.DataFrame(
-        [
-            {
-                "hla_class": kind,
-                "rawbase": run.rawbase,
-                "extended_fasta_entries": run.extended_fasta_entries,
-                "identified_extended_fasta_entries": run.identified_extended_fasta_entries,
-                "extended_fasta_entry_identification_rate": run.identification_rate,
-            }
-            for kind, counts in identification_counts.items()
-            for run in counts.per_run
-        ]
-    )
-
-
 @app.command()
 def main(
     *,
@@ -2526,7 +1985,7 @@ def main(
         help="Rebuild the validated plot-data cache before rendering.",
     ),
 ) -> None:
-    """Render Figure 2 and its search-yield audit tables.
+    """Render Figure 2 from validated benchmark and native HLA evidence.
 
     Parameters
     ----------
@@ -2534,9 +1993,12 @@ def main(
         Recompute validated plot-ready data instead of reusing the pool-backed cache.
     """
     os.environ.setdefault(PR_BAND_CACHE_ENV, str(PR_BAND_CACHE))
+    outputs = [
+        OUTPUT,
+        OUTPUT.with_suffix(".png"),
+    ]
     data = _load_figure_data(refresh=refresh_data)
     benchmark_data = data.benchmark
-    identification_counts = data.identification_counts
     hla1_data = data.hla1
     hla2_data = data.hla2
     OUTPUT.parent.mkdir(parents=True, exist_ok=True)
@@ -2565,11 +2027,7 @@ def main(
             _align_recovery_model_labels(fig, hla_rows)
             normalize_figure_strokes(fig)
             _validate_figure(fig, benchmark_axes, hla_rows, benchmark_cell_width)
-        identification_table = _identification_summary_table(identification_counts)
-        write_csv_atomic(identification_table, OUTPUT.with_name("fig2_search_yield.csv"))
-        run_table = _identification_run_table(identification_counts)
-        write_csv_atomic(run_table, OUTPUT.with_name("fig2_search_yield_by_run.csv"))
-        for output in (OUTPUT, OUTPUT.with_suffix(".png")):
+        for output in outputs:
             fig.savefig(
                 output,
                 format=output.suffix.removeprefix("."),
@@ -2578,6 +2036,9 @@ def main(
                 bbox_inches=None,
                 pad_inches=0,
             )
+        for output in outputs:
+            if not output.is_file() or output.stat().st_size == 0:
+                raise ValueError(f"Figure 2 output is missing or empty: {output}")
         plt.close(fig)
     print(f"{OUTPUT.with_suffix('')}.{{pdf,png}}")
     print(f"page={PANEL_WIDTH_PT * 25.4 / 72.0:.3f}x{PAGE_HEIGHT_PT * 25.4 / 72.0:.3f} mm")

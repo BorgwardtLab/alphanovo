@@ -18,9 +18,13 @@ main categories:
    - MassRecallAtFDR: Recall at specified false discovery rate
    - MassMatchesPrecursor: Precursor mass matching accuracy
 
-Mass-based metrics use the NOVOR matching algorithm (cumulative mass alignment)
-and are more appropriate for mass spectrometry applications where amino acids
-with identical masses are indistinguishable (e.g., I/L, K/Q).
+Mass-based metrics use the NOVOR matching algorithm (cumulative mass alignment).
+They measure mass-equivalence at the configured tolerances, not chemical identity:
+I/L have identical masses; K/Q differ by about 0.0364 Da but fall within the
+default 0.1 Da individual tolerance. Cumulative differences must also remain
+below 0.5 Da. Generic terminal deltas fold into adjacent residues only at their
+declared terminus, so terminal and first/last-residue spellings can be
+mass-equivalent without establishing identical modification chemistry.
 
 All metrics inherit from AbstractPeptideMetric and follow the torchmetrics API:
     metric = MetricClass(alphabet=alphabet)
@@ -63,7 +67,7 @@ class PeptideMassView:
     alphabet : Alphabet
         Token semantics. Generic terminal modifications contribute mass but are
         not separate amino acids. Residue-specific terminal tokens already
-        include their residue mass and are left unchanged.
+        include their residue mass and must occupy their declared terminus.
 
     Notes
     -----
@@ -75,10 +79,17 @@ class PeptideMassView:
 
     def __init__(self, alphabet: Alphabet) -> None:
         self.masses = alphabet.idx_to_mass
-        self.special = frozenset(alphabet.special_indices)
+        self.unknown = alphabet.unk_idx
+        self.special = frozenset(alphabet.special_indices - {self.unknown})
         self.nterm = frozenset(alphabet.possible_n_term_mod_tokens.tolist())
         self.cterm = frozenset(alphabet.possible_c_term_mod_tokens.tolist())
         self.terminal = self.nterm | self.cterm
+        self.residue_nterm = frozenset(
+            token for token, name in alphabet.idx_to_tok.items() if "^" in name and "_N-term" in name
+        )
+        self.residue_cterm = frozenset(
+            token for token, name in alphabet.idx_to_tok.items() if "^" in name and "_C-term" in name
+        )
 
     def __call__(self, tokens: Sequence[int]) -> list[float]:
         row = [token for token in tokens if token not in self.special]
@@ -91,20 +102,47 @@ class PeptideMassView:
             end -= 1
         if start == end:
             return [float("nan")]
-        masses = [float("nan") if token in self.terminal else float(self.masses[token]) for token in row[start:end]]
+        masses = [
+            float("nan")
+            if (
+                token == self.unknown
+                or token in self.terminal
+                or (token in self.residue_nterm and index != start)
+                or (token in self.residue_cterm and index != end - 1)
+            )
+            else float(self.masses[token])
+            for index, token in enumerate(row[start:end], start=start)
+        ]
         masses[0] += sum(self.masses[token] for token in row[:start])
         masses[-1] += sum(self.masses[token] for token in row[end:])
         return masses
 
 
-def _novor_match_count(
+def mass_aa_match_count(
     target_masses: Sequence[float],
     prediction_masses: Sequence[float],
     *,
-    cum_mass_threshold: float,
-    ind_mass_threshold: float,
+    cum_mass_threshold: float = 0.5,
+    ind_mass_threshold: float = 0.1,
 ) -> int:
-    """Count amino-acid matches using NOVOR cumulative-mass alignment."""
+    """Count amino-acid matches using Novor cumulative-mass alignment.
+
+    Parameters
+    ----------
+    target_masses : Sequence[float]
+        Reference residue masses with terminal modifications folded in.
+    prediction_masses : Sequence[float]
+        Predicted residue masses. Unknown residues retain nonfinite masses.
+    cum_mass_threshold : float
+        Exclusive tolerance in Da for aligned cumulative masses.
+    ind_mass_threshold : float
+        Exclusive tolerance in Da for individual aligned residue masses.
+
+    Returns
+    -------
+    int
+        Number of aligned residues satisfying both mass tolerances.
+    """
     matches = 0
     target_cumulative = np.cumsum(target_masses)
     prediction_cumulative = np.cumsum(prediction_masses)
@@ -150,7 +188,7 @@ def mass_peptide_match(
     """
     if len(target_masses) == 0 or len(target_masses) != len(prediction_masses):
         return False
-    return len(target_masses) == _novor_match_count(
+    return len(target_masses) == mass_aa_match_count(
         target_masses,
         prediction_masses,
         cum_mass_threshold=cum_mass_threshold,
@@ -348,10 +386,18 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     def pad_and_stack_sequences(
         self, preds: torch.Tensor | list[torch.Tensor], targets: torch.Tensor | list[torch.Tensor]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pad sequences to max_len, supporting both single tensors and lists of tensors.
+        """Pad and stack sequences without truncating any emitted content.
 
-        Note: if a list of tensors is provided, they are stacked into a single tensor.
+        ``max_len`` is a minimum padding width, never a scoring length limit.
+        Lists may contain individual sequences or batches.
         """
+
+        def _width(tensor_like: torch.Tensor | list[torch.Tensor]) -> int:
+            if isinstance(tensor_like, list):
+                return max((item.shape[-1] for item in tensor_like), default=0)
+            return tensor_like.shape[-1]
+
+        length = max(self.max_len, _width(preds), _width(targets))
 
         def _prepare(tensor_like: torch.Tensor | list[torch.Tensor]) -> torch.Tensor:
             if isinstance(tensor_like, list):
@@ -361,11 +407,11 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
                         flattened.append(item)
                     else:
                         flattened.extend(list(item.unbind(dim=0)))
-                return cast("torch.Tensor", self.alphabet.pad_to_length(flattened, self.max_len))
+                return cast("torch.Tensor", self.alphabet.pad_to_length(flattened, length))
             tensor = tensor_like
             if tensor.dim() == 1:
                 tensor = tensor.unsqueeze(0)
-            return cast("torch.Tensor", self.alphabet.pad_to_length(tensor, self.max_len))
+            return cast("torch.Tensor", self.alphabet.pad_to_length(tensor, length))
 
         preds_is_list = isinstance(preds, list)
         targets_is_list = isinstance(targets, list)
@@ -895,7 +941,7 @@ class MassMetrics(AbstractPeptideMetric):
     ind_mass_threshold : float, default=0.1
         Threshold in Daltons for individual amino acid mass matching.
     max_len : int, default=100
-        Maximum sequence length for padding.
+        Minimum padding width; longer sequences are scored in full.
     """
 
     # Whether ``update`` or ``compute_unbatched`` accepts a precomputed ``alignment``.
@@ -1130,7 +1176,7 @@ class MassMetrics(AbstractPeptideMetric):
         masses_pred: list[float],
     ) -> int:
         """Number of AA matches with NOVOR cumulative-mass alignment."""
-        return _novor_match_count(
+        return mass_aa_match_count(
             masses_targ,
             masses_pred,
             cum_mass_threshold=self.cum_mass_threshold,
@@ -1168,7 +1214,7 @@ class MassAUC(MassMetrics):
         *,
         alignment: MassAlignment | None = None,
     ) -> float:
-        """Calculate the peptide-level AUC."""
+        """Calculate peptide AUC, or NaN when no confidence-ranked predictions exist."""
         if conf is None:
             raise ValueError("Confidence vector is not provided")
         assert targs.dim() == 2
@@ -1176,7 +1222,9 @@ class MassAUC(MassMetrics):
         assert conf.dim() == 1
         assert targs.size(0) == preds.size(0)
         assert targs.shape[0] > 2, f"targs must have at least 2 samples, is instead: {targs.shape[0]}"
-        x, y = self._get_pr_curve(targs, preds, conf, alignment=alignment)
+        x, y = self._get_pr_curve(targs, preds, conf)
+        if not x:
+            return float("nan")
         recall, precision = np.array(x)[::-1], np.array(y)[::-1]
 
         width = recall[1:] - recall[:-1]
@@ -1213,7 +1261,7 @@ class MassAUC(MassMetrics):
         # Sample N evenly-spaced thresholds plus the maximum
         n_samples = sorted_idx.shape[0]
         if n_samples == 0:
-            return [0.0], [1.0]
+            return recall_values, precision_values
         sample_positions = (n_samples * np.arange(N) / N).astype(int)
         sampled_idx = torch.cat((sorted_idx[sample_positions], sorted_idx[-1:])).cpu()
 

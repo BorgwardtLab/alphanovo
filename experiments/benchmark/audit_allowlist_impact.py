@@ -21,13 +21,12 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.converters.modification_parser import Modification, ModificationConfig
-from experiments.benchmark.registry import load_datasets
+from experiments.benchmark.registry import CFG, load_datasets
 from experiments.benchmark.staging import normalize_species
 from external_model_evals.external_model_helpers import extract_aa_sequence_and_mod_details, extract_spectrum_info
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
-CFG = Path(__file__).parent / "config"
 
 #: The 18 entries the parser carried before the alphabet-derived list replaced it.
 LEGACY_ALLOWED_MODIFICATIONS: tuple[Modification, ...] = (

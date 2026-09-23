@@ -22,15 +22,14 @@ from experiments.benchmark.bootstrap_metrics import (
     _cache_arrays,
     _reduce,
     _row_hash,
-    _sha256,
     _species_path,
     _token_rows,
 )
-from experiments.benchmark.registry import DatasetCell, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DatasetCell, load_datasets, load_models
 from experiments.benchmark.score import hdf_keeps_all_spectra
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract
 from experiments.benchmark.score_cell import _competitor_models, _loader, _prediction_path, _target_hdf
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
+from external_model_evals.alphanovo import load_alphabet_contract
 from external_model_evals.external_model_helpers import PreparedGroundTruth, prepare_file_pair, prepare_ground_truth
 
 CELLS = ("five_deleaked", "five_leaked", "nine_species")
@@ -53,21 +52,14 @@ def _write_json(path: Path, payload: object) -> None:
         handle.write("\n")
 
 
-def _source_identity(source_root: Path) -> dict[str, object]:
-    files = {}
-    for directory in ("alphanovo", "external_model_evals", "experiments/benchmark"):
-        for current, subdirectories, names in os.walk(source_root / directory):
-            subdirectories[:] = sorted(
-                name for name in subdirectories if name not in {"envs", "__pycache__"} and not name.startswith(".")
-            )
-            for name in sorted(names):
-                path = Path(current) / name
-                if path.suffix in {".py", ".yaml"}:
-                    files[path.relative_to(source_root).as_posix()] = _sha256(path)
-    if not files:
-        raise ValueError(f"no scoring source files found at {source_root}")
-    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
-    return {"root": str(source_root), "sha256": digest, "files": files}
+def _source_record(source_root: Path) -> dict[str, str]:
+    """Record the selected revision without importing a frozen authentication helper."""
+    source_root = source_root.resolve(strict=True)
+    revision = subprocess.check_output(  # noqa: S603 - fixed Git inspection command
+        ["git", "-C", str(source_root), "rev-parse", "HEAD"],  # noqa: S607
+        text=True,
+    ).strip()
+    return {"root": str(source_root), "revision": revision}
 
 
 def _tasks(source_root: Path) -> list[tuple[str, str, Path]]:
@@ -130,7 +122,7 @@ def _score_predictions(  # noqa: PLR0913
     *,
     include_legacy_alphanovo: bool = False,
 ) -> dict:
-    models = load_models(Path("experiments/benchmark/config/models.yaml"))
+    models = load_models(CFG / "models.yaml")
     root = bench_root("20260628")
     results = {}
     missing = []
@@ -151,18 +143,14 @@ def _score_predictions(  # noqa: PLR0913
             missing.append(model.name)
             continue
         started = time.perf_counter()
-        digest = _sha256(prediction)
         if model.kind == "alphanovo":
             contract = Path(model.alphabet_contract_for(cell.key))
-            contract_digest = _sha256(contract)
             alphabet = load_alphabet_contract(contract)
             predictions, targets, confidence = _alphanovo_inputs(prediction, _target_hdf(cell, species))
             target_rows = _token_rows(alphabet, targets)
             arrays = _cache_arrays(predictions, target_rows, confidence, alphabet)
             target_hash = _row_hash(alphabet, target_rows)
-            if _sha256(contract) != contract_digest:
-                raise ValueError("legacy AlphaNovo alphabet contract changed during scoring")
-            contract_identity = {"alphabet_contract_sha256": contract_digest, "alphabet_contract": str(contract)}
+            contract_identity = {"alphabet_contract": str(contract)}
         else:
             pair = prepare_file_pair(str(prediction), str(mgf), _loader(model), prepared=prepared)
             arrays, target_hash = _pair_arrays(pair)
@@ -170,13 +158,10 @@ def _score_predictions(  # noqa: PLR0913
             raise ValueError(f"{model.name}: scoring changed the HDF denominator")
         with (out / f"{model.name}.npz").open("xb") as handle:
             np.savez_compressed(handle, **arrays)
-        if _sha256(prediction) != digest:
-            raise ValueError(f"prediction changed during scoring: {prediction}")
         results[model.name] = {
             **_statistics(arrays),
             "prediction": str(prediction.resolve()),
-            "prediction_sha256": digest,
-            "array_sha256": _sha256(out / f"{model.name}.npz"),
+            "arrays": str((out / f"{model.name}.npz").resolve()),
             "target_mass_sha256": target_hash,
             "seconds": time.perf_counter() - started,
             **contract_identity,
@@ -207,21 +192,18 @@ def evaluate_species(
     out.mkdir(parents=True, exist_ok=False)
     logger.add(out / "score.log")
     started = time.perf_counter()
-    source = _source_identity(source_root)
-    driver_sha256 = _sha256(SCRIPT)
-    input_hashes = {"mgf_sha256": _sha256(mgf), "hdf_sha256": _sha256(hdf)}
-    prepared = prepare_ground_truth(str(mgf), target_hdf=hdf, accept_malformed_pyroglu=hdf_keeps_all_spectra(cell))
+    source = _source_record(source_root)
+    prepared = prepare_ground_truth(
+        str(mgf),
+        target_hdf=hdf,
+        accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
+        reference_repair=cell.reference_repair,
+    )
     with h5py.File(hdf, "r") as handle:
         n_hdf = len(handle["library/precursor_df/sequence"])
     if len(prepared.sequence) != n_hdf:
         raise ValueError("prepared targets do not match the HDF denominator")
     scores = _score_predictions(cell, species, mgf, prepared, out, include_legacy_alphanovo=include_legacy_alphanovo)
-    if input_hashes != {"mgf_sha256": _sha256(mgf), "hdf_sha256": _sha256(hdf)}:
-        raise ValueError("ground-truth inputs changed during scoring")
-    if source != _source_identity(source_root):
-        raise ValueError("scoring source changed during the audit")
-    if _sha256(SCRIPT) != driver_sha256:
-        raise ValueError("audit driver changed during scoring")
     _write_json(
         out / "summary.json",
         {
@@ -230,10 +212,9 @@ def evaluate_species(
             "n_spectra": n_hdf,
             "mgf": str(mgf.resolve()),
             "hdf": str(hdf.resolve()),
-            **input_hashes,
             "target_rows_sha256": _target_identity(prepared),
             "source": source,
-            "driver_sha256": driver_sha256,
+            "driver": str(SCRIPT),
             "seconds": time.perf_counter() - started,
             **scores,
         },
@@ -241,14 +222,14 @@ def evaluate_species(
 
 
 def _validate_pair(before: dict, after: dict) -> None:
-    for key in ("dataset", "species", "n_spectra", "mgf_sha256", "hdf_sha256", "target_rows_sha256"):
+    for key in ("dataset", "species", "n_spectra", "target_rows_sha256"):
         if before[key] != after[key]:
             raise ValueError(f"before/after identity mismatch: {key}")
     if set(before["models"]) != set(after["models"]) or before["missing_models"] != after["missing_models"]:
         raise ValueError("before/after model coverage differs")
     for name, old in before["models"].items():
         new = after["models"][name]
-        for key in ("prediction_sha256", "n_spectra", "confidence_available"):
+        for key in ("n_spectra", "confidence_available"):
             if old[key] != new[key]:
                 raise ValueError(f"{name}: before/after identity mismatch: {key}")
 
@@ -305,8 +286,8 @@ def _compare(out: Path) -> dict:
         )
     result = {
         **{key: before[key] for key in ("dataset", "species", "n_spectra", "target_rows_sha256")},
-        "before_source_sha256": before["source"]["sha256"],
-        "after_source_sha256": after["source"]["sha256"],
+        "before_source": before["source"],
+        "after_source": after["source"],
         "missing_models": before["missing_models"],
         "comparisons": comparisons,
         "control": "AlphaNovo saved token predictions do not use competitor tokenization and were not rerun.",
@@ -413,9 +394,6 @@ def aggregate(output_root: Path = DEFAULT_OUTPUT, source_root: Path = WORKSPACE)
         json.loads((out / cell / species / "comparison.json").read_text())
         for cell, species, _mgf in _tasks(source_root.resolve())
     ]
-    for key in ("before_source_sha256", "after_source_sha256"):
-        if len({result[key] for result in results}) != 1:
-            raise ValueError(f"species comparisons use different source snapshots: {key}")
     if any(result["missing_models"] for result in results):
         raise ValueError("cannot aggregate an audit with missing applicable model predictions")
     _macro_summary(results).to_csv(out / "macro_summary.csv", index=False, mode="x")

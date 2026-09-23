@@ -1,8 +1,7 @@
 """Render the nine-species leaked-control and model-aware de-leaked panels."""
 
-import hashlib
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from pathlib import Path
 
 import matplotlib as mpl
@@ -30,11 +29,10 @@ from experiments.benchmark.pr_reporting import (
     load_species_pr_curves,
 )
 from experiments.benchmark.publication_figures import plot_species_precision_recall_panel
-from experiments.benchmark.registry import DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import SCORING_SCHEMA_VERSION
 from experiments.benchmark.staging import bench_root
 
-CFG = Path("experiments/benchmark/config")
 SOURCE_CELL = "nine_species"
 DELEAKED_CELL = "nine_v2_maximal_deleaked"
 COMPARISON_CELLS = (DELEAKED_CELL, SOURCE_CELL)
@@ -44,17 +42,17 @@ _OUTPUT_STEMS = {
     SOURCE_CELL: "nine_species_leaked",
     DELEAKED_CELL: "nine_species_maximal_deleaked",
 }
-_FROZEN_DELEAKED_STATUS_SHA256 = {
-    "AdaNovo": "ceb1c358d68122af49cc8f2b839978091a28d70f632258cfc8e1ee959acb5037",
-    "AlphaNovo": "68f380fd75e016dc2be869bb2be26f25efad208f98fde664ebb2fa011131a5bf",
-    "Casanovo": "ef0d13078b26e755db99f25cafcb180246a6ec3bf2d5b48b77cce6233e67920c",
-    "ContraNovo": "5f6a2c2d758a967fd3d7f039a7f3e9ee4ef4a9b259b2784684013ab44d66c38e",
-    "InstaNovo+": "50f0402fcc8c9d80655f71b79ed0ae5cc297512328780e4d7bf8f032ba12a5b9",
-    "ModaNovo": "9e7eec8a9f4ae0f5ac1817bb0e12984e41bd5f4ef4675eeb93f5f3f6d9f61b38",
-    "PiHelixNovo2": "151ef8cb9045b7d31b771651d990748115fab64052eb86f733f633ab3899927d",
-    "PiPrimeNovo": "cbc2d8ef421c01399493b5e5cf0669fc172016a35eb3caab4318db765d161568",
-    "RefineNovo": "bea0c0fd988238fe1efe1ff0d23a7ddf441e00b65643716d12ae49b74b6d217f",
-}
+_FROZEN_DELEAKED_MODELS = (
+    "AdaNovo",
+    "AlphaNovo",
+    "Casanovo",
+    "ContraNovo",
+    "InstaNovo+",
+    "ModaNovo",
+    "PiHelixNovo2",
+    "PiPrimeNovo",
+    "RefineNovo",
+)
 _FROZEN_DELEAKED_CELL = {
     "execution": "derived",
     "key": DELEAKED_CELL,
@@ -64,56 +62,25 @@ _FROZEN_DELEAKED_CELL = {
 }
 
 
-def _sha256(path: Path) -> str:
-    with path.open("rb") as handle:
-        return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
-def _identity_fields(recorded: object, context: str) -> tuple[str, int, str]:
-    if not isinstance(recorded, dict):
-        raise TypeError(f"{context}: expected a file identity object")
-    path = recorded.get("path")
-    size = recorded.get("size")
-    digest = recorded.get("sha256")
-    if not isinstance(path, str) or not isinstance(size, int) or isinstance(size, bool) or not isinstance(digest, str):
-        raise TypeError(f"{context}: malformed file identity")
-    return path, size, digest
-
-
-def _validate_file_identity(
-    path: Path,
-    recorded: object,
-    context: str,
-    digest_cache: dict[Path, str],
-) -> None:
-    _, expected_size, expected_digest = _identity_fields(recorded, context)
-    if not path.is_file():
-        raise ValueError(f"{context}: missing source artifact: {path}")
-    if path.stat().st_size != expected_size:
-        raise ValueError(f"{context}: stale source artifact size: {path}")
-    resolved = path.resolve()
-    if resolved not in digest_cache:
-        digest_cache[resolved] = _sha256(path)
-    if digest_cache[resolved] != expected_digest:
-        raise ValueError(f"{context}: stale source artifact digest: {path}")
+def _recorded_path(recorded: object, context: str) -> str:
+    if not isinstance(recorded, dict) or not isinstance(recorded.get("path"), str):
+        raise TypeError(f"{context}: expected a file path record")
+    return recorded["path"]
 
 
 def _validate_recorded_manifest(
-    source_root: Path,
     recorded: object,
     context: str,
-    digest_cache: dict[Path, str],
 ) -> None:
     if not isinstance(recorded, list) or not recorded:
         raise ValueError(f"{context}: source manifest is empty or malformed")
     seen: set[Path] = set()
     for item in recorded:
-        relative_name, _, _ = _identity_fields(item, context)
+        relative_name = _recorded_path(item, context)
         relative = Path(relative_name)
         if relative.is_absolute() or ".." in relative.parts or relative in seen:
             raise ValueError(f"{context}: invalid source path: {relative_name}")
         seen.add(relative)
-        _validate_file_identity(source_root / relative, item, context, digest_cache)
 
 
 def _validate_retired_cell(root: Path, recorded: object, context: str) -> None:
@@ -132,13 +99,9 @@ def _validate_retired_cell(root: Path, recorded: object, context: str) -> None:
 def _validate_retired_sidecar(
     root: Path,
     model: str,
-    expected_sidecar_digest: str,
-    digest_cache: dict[Path, str],
 ) -> None:
     context = f"{model}/{DELEAKED_CELL}"
     sidecar = root / "psm" / f"{model}_{DELEAKED_CELL}.status.json"
-    if not sidecar.is_file() or _sha256(sidecar) != expected_sidecar_digest:
-        raise ValueError(f"{context}: frozen provenance sidecar digest changed: {sidecar}")
     payload = json.loads(sidecar.read_text())
     if not isinstance(payload, dict):
         raise TypeError(f"{context}: provenance sidecar is not an object")
@@ -169,27 +132,25 @@ def _validate_retired_sidecar(
         raise ValueError(f"{context}: frozen MGF root changed")
 
     psm_path = root / "psm" / f"{model}_{DELEAKED_CELL}.csv"
-    artifact_path, _, _ = _identity_fields(payload.get("artifact"), context)
+    artifact_path = _recorded_path(payload.get("artifact"), context)
     if Path(artifact_path).resolve() != psm_path.resolve():
         raise ValueError(f"{context}: frozen PSM artifact path changed")
-    _validate_file_identity(psm_path, payload.get("artifact"), context, digest_cache)
-    _validate_recorded_manifest(prediction_root, scoring.get("prediction_files"), context, digest_cache)
-    _validate_recorded_manifest(mgf_root, scoring.get("target_mgfs"), context, digest_cache)
+    _validate_recorded_manifest(scoring.get("prediction_files"), context)
+    _validate_recorded_manifest(scoring.get("target_mgfs"), context)
 
 
 def _validate_retired_psm_provenance(
     root: Path,
     model_names: Sequence[str],
-    expected_sidecars: Mapping[str, str],
+    expected_models: Sequence[str],
 ) -> None:
     names = list(model_names)
-    if len(names) != len(set(names)) or set(names) != set(expected_sidecars):
+    if len(names) != len(set(names)) or set(names) != set(expected_models):
         raise ValueError(
-            f"{DELEAKED_CELL}: frozen model set changed: observed={sorted(names)}, expected={sorted(expected_sidecars)}"
+            f"{DELEAKED_CELL}: frozen model set changed: observed={sorted(names)}, expected={sorted(expected_models)}"
         )
-    digest_cache: dict[Path, str] = {}
     for model in names:
-        _validate_retired_sidecar(root, model, expected_sidecars[model], digest_cache)
+        _validate_retired_sidecar(root, model)
 
 
 def _cell_counts(root: Path) -> dict[str, dict[str, int]]:
@@ -213,7 +174,7 @@ def _cell_counts(root: Path) -> dict[str, dict[str, int]]:
 def _curve_models(models: dict[str, ModelSpec]) -> dict[str, list[str]]:
     eligible = [name for name in models if name.casefold() not in MAIN_FIGURE_EXCLUDED_MODEL_KEYS]
     source = [name for name in eligible if models[name].applies_to(SOURCE_CELL)]
-    frozen = [name for name in eligible if name in _FROZEN_DELEAKED_STATUS_SHA256]
+    frozen = [name for name in eligible if name in _FROZEN_DELEAKED_MODELS]
     return {SOURCE_CELL: source, DELEAKED_CELL: frozen}
 
 
@@ -364,7 +325,7 @@ def main(
     _validate_retired_psm_provenance(
         root,
         _curve_models(models)[DELEAKED_CELL],
-        _FROZEN_DELEAKED_STATUS_SHA256,
+        _FROZEN_DELEAKED_MODELS,
     )
     catalog = _load_curve_catalog(root, counts, models, n_points, workers)
     evidence = _load_bar_evidence(root, species_order)

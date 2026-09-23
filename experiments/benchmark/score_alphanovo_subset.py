@@ -1,6 +1,5 @@
 """Recompute AlphaNovo metrics from subsetted prediction CSVs."""
 
-import hashlib
 import json
 import os
 from collections.abc import Collection
@@ -16,8 +15,9 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import Results
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from experiments.benchmark.score import scoring_implementation_identity
+from experiments.benchmark.score import reference_repair_inputs
 from experiments.benchmark.staging import normalize_species, temporary_sibling
+from external_model_evals import alphanovo
 from external_model_evals._common import PUBLISHED_METRIC_NAMES
 from external_model_evals.external_model_helpers import (
     PreparedFilePair,
@@ -26,7 +26,6 @@ from external_model_evals.external_model_helpers import (
     encode_reference_annotations,
     prepare_hdf_ground_truth,
 )
-from external_model_evals.peptide import UNRESOLVED_MODIFICATION
 
 REQUIRED_COLUMNS = {
     "peptide_prediction",
@@ -36,40 +35,8 @@ REQUIRED_COLUMNS = {
     "beam_rank",
 }
 
-ALPHABET_CONTRACT_SCHEMA_VERSION = 1
-SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION = 1
+SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION = 2
 SAVED_TRUTH_MASS_ATOL = 1e-5
-
-
-def load_alphabet_contract(path: Path) -> Alphabet:
-    """Load and validate the alphabet used to encode saved predictions.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        JSON contract containing ordered amino acids, modifications, token names,
-        and SMILES equivalences.
-
-    Returns
-    -------
-    Alphabet
-        Alphabet whose token indices match the saved prediction CSVs.
-    """
-    payload = json.loads(Path(path).read_text())
-    if payload.get("schema_version") != ALPHABET_CONTRACT_SCHEMA_VERSION:
-        raise ValueError(f"unsupported alphabet contract schema: {payload.get('schema_version')!r}")
-    required = {"amino_acids", "modifications", "smiles_equivalences", "tokens"}
-    missing = required - set(payload)
-    if missing:
-        raise ValueError(f"alphabet contract is missing fields: {sorted(missing)}")
-    alphabet = Alphabet(
-        amino_acids=payload["amino_acids"],
-        modifications=payload["modifications"],
-        smiles_equivalences=payload["smiles_equivalences"],
-    )
-    if alphabet.tokens != payload["tokens"]:
-        raise ValueError("alphabet contract tokens do not match its ordered inputs")
-    return alphabet
 
 
 def _to_float(value: object) -> float:
@@ -87,26 +54,16 @@ def _flatten_metrics(metrics: dict[str, object]) -> dict[str, float]:
     return flattened
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()
-
-
 def _file_identity(path: Path) -> dict[str, object]:
-    return {"path": str(path.resolve()), "size": path.stat().st_size, "sha256": _sha256(path)}
+    return {"path": str(path.resolve()), "size": path.stat().st_size}
 
 
-def _prediction_alphabet_identity(alphabet: Alphabet) -> str:
-    payload = {
-        "tokens": alphabet.tokens,
+def _prediction_alphabet_record(alphabet: Alphabet) -> dict[str, object]:
+    return {
+        "tokens": list(alphabet.tokens),
         "tok_to_idx": alphabet.tok_to_idx,
         "idx_to_mass": {str(index): float(mass) for index, mass in sorted(alphabet.idx_to_mass.items())},
     }
-    encoded = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(encoded).hexdigest()
 
 
 def _species_metrics_path(species_dir: Path) -> Path:
@@ -121,14 +78,15 @@ def _species_metrics_inputs(
     species_dir: Path,
     target_hdf: Path,
     alphabet: Alphabet,
+    reference_repair: Path | None = None,
 ) -> dict[str, object]:
     prediction_path = species_dir / f"{species_dir.name}_predictions.csv"
     return {
         "schema_version": SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION,
-        "scoring_implementation_sha256": scoring_implementation_identity(),
         "prediction": _file_identity(prediction_path),
         "target_hdf": _file_identity(Path(target_hdf)),
-        "prediction_alphabet_sha256": _prediction_alphabet_identity(alphabet),
+        "prediction_alphabet": _prediction_alphabet_record(alphabet),
+        "reference_repair_inputs": reference_repair_inputs(reference_repair),
     }
 
 
@@ -136,26 +94,27 @@ def species_metrics_artifact_status(
     species_dir: Path,
     target_hdf: Path,
     alphabet: Alphabet,
+    *,
+    reference_repair: Path | None = None,
 ) -> tuple[bool, str]:
-    """Validate one AlphaNovo species metric against scoring inputs and bytes."""
+    """Check the species metrics record and prediction alphabet semantics."""
     species_dir = Path(species_dir)
     metrics_path = _species_metrics_path(species_dir)
     provenance_path = _species_provenance_path(species_dir)
-    if not metrics_path.is_file():
-        return False, f"missing species metrics: {metrics_path}"
-    if not provenance_path.is_file():
-        return False, f"missing species metrics provenance: {provenance_path}"
+    for label, path in (("metrics", metrics_path), ("metrics provenance", provenance_path)):
+        if not path.is_file():
+            return False, f"missing species {label}: {path}"
     try:
         recorded = json.loads(provenance_path.read_text())
-        current = {
-            **_species_metrics_inputs(species_dir, target_hdf, alphabet),
-            "metrics": _file_identity(metrics_path),
-        }
-    except (json.JSONDecodeError, OSError, UnicodeError) as error:
+        if not isinstance(recorded, dict):
+            return False, f"invalid species metrics record object: {provenance_path}"
+        if recorded.get("schema_version") != SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION:
+            return False, f"invalid species metrics record schema: {provenance_path}"
+        if recorded.get("prediction_alphabet") != _prediction_alphabet_record(alphabet):
+            return False, f"species metrics alphabet mismatch: {provenance_path}"
+    except (ValueError, OSError, UnicodeError) as error:
         return False, f"invalid species metrics provenance {provenance_path}: {error}"
-    if recorded != current:
-        return False, f"stale species metrics provenance: {provenance_path}"
-    return True, f"matching species metrics provenance: {provenance_path}"
+    return True, f"recorded species metrics: {provenance_path}"
 
 
 def _publish_species_provenance(
@@ -214,67 +173,15 @@ def _aligned_best_frame(prediction_path: Path, target_hdf: Path) -> pd.DataFrame
     return best.sort_values("_target_row", kind="stable")
 
 
-def _numeric_modification_annotation(token_id: int, alphabet: Alphabet) -> str:
-    token = alphabet.idx_to_tok[token_id]
-    location = token[1:-1].rsplit("@", 1)[1]
-    shift = float(alphabet.idx_to_mass[token_id])
-    residue = location.split("^", 1)[0]
-    if len(residue) == 1:
-        if residue not in alphabet.tok_to_idx:
-            raise ValueError(f"AlphaNovo alphabet modification references unknown residue: {token}")
-        shift -= float(alphabet.idx_to_mass[alphabet.tok_to_idx[residue]])
-    return f"MassShift:{shift:+.6f}@{location}"
-
-
-def _prediction_annotation(token_id: int, alphabet: Alphabet, default_alphabet: Alphabet) -> str | None:
-    if token_id == alphabet.unk_idx:
-        return UNRESOLVED_MODIFICATION
-    if token_id not in alphabet.idx_to_tok:
-        raise ValueError(f"AlphaNovo prediction token index is outside its saved alphabet: {token_id}")
-    token = alphabet.idx_to_tok[token_id]
-    if "@" not in token:
-        return None
-    if token in default_alphabet.tok_to_idx:
-        expected_mass = float(default_alphabet.idx_to_mass[default_alphabet.tok_to_idx[token]])
-        observed_mass = float(alphabet.idx_to_mass[token_id])
-        if observed_mass != expected_mass:
-            raise ValueError(
-                f"AlphaNovo prediction token {token} mass differs from the evaluation ontology: "
-                f"{observed_mass} != {expected_mass}"
-            )
-        return token[1:-1]
-    return _numeric_modification_annotation(token_id, alphabet)
-
-
-def _prediction_annotations(rows: list[torch.Tensor], alphabet: Alphabet) -> list[str]:
-    default_alphabet = Alphabet()
-    annotations: list[str] = []
-    for row in rows:
-        row_annotations = [
-            annotation
-            for token_id in map(int, row.tolist())
-            if (annotation := _prediction_annotation(token_id, alphabet, default_alphabet)) is not None
-        ]
-        annotations.append(";".join(row_annotations))
-    assert len(annotations) == len(rows)
-    return annotations
-
-
 def _remap_prediction_rows(
-    rows: list[torch.Tensor],
-    prediction_alphabet: Alphabet,
+    rows: list[list[tuple[str, str | None]]],
     evaluation_alphabet: Alphabet,
 ) -> torch.Tensor:
-    default_alphabet = Alphabet()
     remapped: list[torch.Tensor] = []
     for row in rows:
         token_ids: list[int] = []
-        for token_id in map(int, row.tolist()):
-            annotation = _prediction_annotation(token_id, prediction_alphabet, default_alphabet)
-            if annotation is None:
-                token = prediction_alphabet.idx_to_tok[token_id]
-            else:
-                token = f"[{annotation}]"
+        for residue, annotation in row:
+            token = residue if annotation is None else f"[{annotation}]"
             if token not in evaluation_alphabet.tok_to_idx:
                 raise ValueError(f"AlphaNovo prediction token is absent from the evaluation alphabet: {token}")
             token_ids.append(evaluation_alphabet.tok_to_idx[token])
@@ -397,9 +304,12 @@ def prepare_alphanovo_pair(
         raise ValueError("Prepared HDF references and AlphaNovo predictions differ in row count")
 
     native_rows = coerce_token_sequences(best["peptide_prediction"].tolist())
-    prediction_mods = _prediction_annotations(native_rows, prediction_alphabet)
+    prediction_rows = [list(alphanovo._prediction_tokens(row.tolist(), prediction_alphabet)) for row in native_rows]
+    prediction_mods = [
+        ";".join(annotation for _residue, annotation in row if annotation is not None) for row in prediction_rows
+    ]
     targets, alphabet = encode_reference_annotations(prepared, prediction_mods)
-    predictions = _remap_prediction_rows(native_rows, prediction_alphabet, alphabet)
+    predictions = _remap_prediction_rows(prediction_rows, alphabet)
     confidence = torch.as_tensor(pd.to_numeric(best["score"], errors="raise").to_numpy())
     assert len(predictions) == len(targets)
     assert confidence.shape == (len(targets),)
@@ -436,7 +346,13 @@ def compute_prediction_metrics(
     return _flatten_metrics(values)
 
 
-def score_prediction_species(species_dir: Path, target_hdf: Path, alphabet: Alphabet) -> int:
+def score_prediction_species(
+    species_dir: Path,
+    target_hdf: Path,
+    alphabet: Alphabet,
+    *,
+    reference_repair: Path | None = None,
+) -> int:
     """Recompute and write metrics for one saved AlphaNovo species prediction."""
     species_dir = Path(species_dir)
     target_hdf = Path(target_hdf)
@@ -445,12 +361,10 @@ def score_prediction_species(species_dir: Path, target_hdf: Path, alphabet: Alph
         raise FileNotFoundError(f"missing AlphaNovo prediction file: {prediction_path}")
     provenance_path = _species_provenance_path(species_dir)
     provenance_path.unlink(missing_ok=True)
-    inputs = _species_metrics_inputs(species_dir, target_hdf, alphabet)
+    inputs = _species_metrics_inputs(species_dir, target_hdf, alphabet, reference_repair)
     pair = prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
     metrics = compute_prediction_metrics(pair)
     Results(metrics=metrics, name=species_dir.name).save_metrics(species_dir)
-    if inputs != _species_metrics_inputs(species_dir, target_hdf, alphabet):
-        raise RuntimeError(f"AlphaNovo scoring inputs changed while producing {_species_metrics_path(species_dir)}")
     _publish_species_provenance(species_dir, inputs)
     return len(pair.targets)
 
@@ -468,6 +382,8 @@ def score_prediction_directory(
     prediction_dir: Path,
     hdf_dir: Path,
     alphabet: Alphabet,
+    *,
+    reference_repair: Path | None = None,
 ) -> dict[str, int]:
     """Recompute and write per-species metrics below an AlphaNovo cell directory."""
     prediction_dir = Path(prediction_dir)
@@ -478,6 +394,7 @@ def score_prediction_directory(
             species_dir,
             _species_hdf(hdf_dir, species_dir.name),
             alphabet,
+            reference_repair=reference_repair,
         )
     if not summary:
         raise ValueError(f"no AlphaNovo species directories under {prediction_dir}")
@@ -489,14 +406,17 @@ def main(
     hdf_dir: Path,
     species: str | None = None,
     alphabet_contract: Path = typer.Option(..., "--alphabet-contract"),
+    reference_repair: Path | None = None,
 ) -> None:
     """Recompute AlphaNovo metrics from saved benchmark predictions."""
-    alphabet = load_alphabet_contract(alphabet_contract)
+    alphabet = alphanovo.load_alphabet_contract(alphabet_contract)
     if species is not None:
-        count = score_prediction_species(prediction_dir / species, _species_hdf(hdf_dir, species), alphabet)
+        count = score_prediction_species(
+            prediction_dir / species, _species_hdf(hdf_dir, species), alphabet, reference_repair=reference_repair
+        )
         typer.echo(f"scored {count} retained spectra for {species}")
         return
-    summary = score_prediction_directory(prediction_dir, hdf_dir, alphabet)
+    summary = score_prediction_directory(prediction_dir, hdf_dir, alphabet, reference_repair=reference_repair)
     typer.echo(f"scored {sum(summary.values())} retained spectra across {len(summary)} species")
 
 

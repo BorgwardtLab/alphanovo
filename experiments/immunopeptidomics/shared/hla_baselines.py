@@ -15,7 +15,7 @@ Two commands drive the campaign:
 
 ``adapt``
     Convert one raw benchmark output into the ``{rawbase}_predictions.csv`` schema
-    ``shared/eval.load_predictions`` reads.
+    consumed by the shared PTM-aware HLA scorer.
 
 Spectrum identity is the delicate part. The HLA MGFs hold a labelled *subset* of each run, so their
 ``TITLE=Index=N`` values are the original spectrum indices and are not contiguous (a run starts at
@@ -26,6 +26,8 @@ otherwise falls back to file position; anything else raises rather than silently
 predictions to ground truth, because a wrong join is indistinguishable from a weak model downstream.
 """
 
+import json
+import os
 import tempfile
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,7 +39,7 @@ from loguru import logger
 from experiments.immunopeptidomics.shared.external_to_predictions import (
     mgf_pos_to_specidx,
     parse_casanovo,
-    strip_mods,
+    prediction_frame,
 )
 
 IMMUNO = Path("/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics")
@@ -85,9 +87,13 @@ class HlaBench:
     mgf_dir: Path
     raw_dir: Path
     _pred_template: str
+    prediction_dirs: dict[str, Path] | None = None
+    native_dirs: dict[str, Path] | None = None
 
     def prediction_dir(self, model: str) -> Path:
         """Directory holding ``{rawbase}_predictions.csv`` for one model."""
+        if self.prediction_dirs is not None:
+            return self.prediction_dirs[model]
         return Path(self._pred_template.format(model=model))
 
     def rawbases(self) -> list[str]:
@@ -100,7 +106,7 @@ _HLA1 = IMMUNO / "pxd6939_hla1_bench"
 
 
 def _external_bench(dataset: str) -> HlaBench:
-    """One ``external_bench/<dataset>`` benchmark; all three share an identical layout."""
+    """The PXD006939 class-II native-output layout."""
     root = IMMUNO / "external_bench" / dataset
     return HlaBench(
         mgf_dir=root / "mgf",
@@ -109,8 +115,6 @@ def _external_bench(dataset: str) -> HlaBench:
     )
 
 
-# CAPTAn and Abelin carry the same non-contiguous ``TITLE=Index=N`` labelled-subset convention as
-# PXD006939, verified against their MGFs, so the adapter needs no per-benchmark special case.
 BENCHES = {
     "hla1": HlaBench(
         mgf_dir=_HLA1 / "mgf_labeled",
@@ -118,9 +122,43 @@ BENCHES = {
         _pred_template=str(_HLA1 / "predictions_{model}"),
     ),
     "hla2": _external_bench("pxd6939"),
-    "captan": _external_bench("captan"),
-    "abelin": _external_bench("abelin"),
 }
+
+
+def _configured_benches(path: str) -> dict[str, HlaBench]:
+    """Read an explicit campaign subset; never mix configured and historical roots."""
+    keys = {
+        "hla1_pxd6939": "hla1",
+        "hla2_pxd6939": "hla2",
+    }
+    with open(path) as handle:
+        payload = json.load(handle)
+    if not isinstance(payload, dict) or not payload or set(payload) - set(keys):
+        raise ValueError("HLA_CAMPAIGN_CONFIG must map known dataset keys to explicit campaign paths")
+    benches = {}
+    for dataset, config in payload.items():
+        if not isinstance(config, dict) or not {"mgf_dir", "native_dirs", "pred_dirs"} <= set(config):
+            raise ValueError(f"{dataset}: campaign requires mgf_dir, native_dirs and pred_dirs")
+        for field in ("native_dirs", "pred_dirs"):
+            paths = config[field]
+            if not isinstance(paths, dict) or set(REGISTRY_NAME) - set(paths):
+                raise ValueError(f"{dataset}: {field} must include all HLA baseline models")
+            if any(not isinstance(value, str) or not value.strip() for value in paths.values()):
+                raise ValueError(f"{dataset}: {field} contains an empty or non-string path")
+        if not isinstance(config["mgf_dir"], str) or not config["mgf_dir"].strip():
+            raise ValueError(f"{dataset}: mgf_dir must be a nonempty path")
+        benches[keys[dataset]] = HlaBench(
+            mgf_dir=Path(config["mgf_dir"]),
+            raw_dir=Path(config["mgf_dir"]).parent,
+            _pred_template="",
+            prediction_dirs={model: Path(value) for model, value in config["pred_dirs"].items()},
+            native_dirs={model: Path(value) for model, value in config["native_dirs"].items()},
+        )
+    return benches
+
+
+if campaign_config := os.environ.get("HLA_CAMPAIGN_CONFIG"):
+    BENCHES = _configured_benches(campaign_config)
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -128,7 +166,8 @@ app = typer.Typer(add_completion=False, help=__doc__)
 def raw_output(bench: HlaBench, model: str, rawbase: str) -> Path:
     """Where the untouched benchmark-format output for one (model, run) is staged."""
     suffix = "mztab" if model == "adanovo" else "csv"
-    return bench.raw_dir / model / f"{rawbase}.{suffix}"
+    directory = bench.native_dirs[model] if bench.native_dirs is not None else bench.raw_dir / model
+    return directory / f"{rawbase}.{suffix}"
 
 
 def resolve_spec_idx(titles: pd.Series, mgf: Path) -> pd.Series:
@@ -183,7 +222,7 @@ def resolve_spec_idx(titles: pd.Series, mgf: Path) -> pd.Series:
 
 def parse_benchmark_csv(path: Path, model: str, mgf: Path) -> pd.DataFrame:
     """Read one benchmark CSV baseline into ``[spec_idx, score, peptide]``."""
-    frame = pd.read_csv(path)
+    frame = pd.read_csv(path, keep_default_na=False)
     title_column, score_column = _TITLE_COLUMN[model], _SCORE_COLUMN[model]
     missing = {title_column, score_column, "prediction"}.difference(frame.columns)
     if missing:
@@ -192,7 +231,7 @@ def parse_benchmark_csv(path: Path, model: str, mgf: Path) -> pd.DataFrame:
         {
             "spec_idx": resolve_spec_idx(frame[title_column], mgf),
             "score": pd.to_numeric(frame[score_column], errors="coerce"),
-            "peptide": frame["prediction"].fillna("").map(strip_mods),
+            "peptide": frame["prediction"],
         }
     )
 
@@ -211,7 +250,7 @@ def parse_benchmark_mztab(path: Path, mgf: Path) -> pd.DataFrame:
         {
             "spec_idx": [expected[position] for position in in_range["pos"]],
             "score": pd.to_numeric(in_range["score"], errors="coerce"),
-            "peptide": in_range["pep"].fillna("").map(strip_mods),
+            "peptide": in_range["pep"],
         }
     )
 
@@ -222,9 +261,7 @@ def adapt_one(bench_key: str, model: str, rawbase: str) -> int:
     mgf = target.mgf_dir / f"{rawbase}.mgf"
     source = raw_output(target, model, rawbase)
     frame = parse_benchmark_mztab(source, mgf) if model == "adanovo" else parse_benchmark_csv(source, model, mgf)
-    frame = frame[frame["peptide"].str.len() > 0].rename(
-        columns={"peptide": "peptide_prediction_detokenized_unmodified"}
-    )
+    frame = prediction_frame(frame, "peptide")
     destination = target.prediction_dir(model)
     destination.mkdir(parents=True, exist_ok=True)
     output = destination / f"{rawbase}_predictions.csv"
@@ -248,9 +285,8 @@ def manifest(
     output: Path = typer.Option(..., help="TSV written for the array driver."),
     arch: str = typer.Option("hopper", help="'hopper' for H100-capable models, 'pre_hopper' for the rest."),
     benches: str = typer.Option(
-        "hla1,hla2,captan,abelin",
-        help="Comma-separated benchmark keys. Safe to leave at the default: rows whose prediction "
-        "CSV already exists are skipped, so a completed benchmark contributes nothing.",
+        "",
+        help="Comma-separated benchmark keys; default is every configured campaign benchmark.",
     ),
 ) -> None:
     """Emit one row per (model, run) whose prediction CSV is still missing."""
@@ -258,7 +294,7 @@ def manifest(
         raise typer.BadParameter("arch must be 'hopper' or 'pre_hopper'")
     selected = PRE_HOPPER_MODELS if arch == "pre_hopper" else set(REGISTRY_NAME).difference(PRE_HOPPER_MODELS)
     rows = []
-    for bench_key in benches.split(","):
+    for bench_key in benches.split(",") if benches else BENCHES:
         target = BENCHES[bench_key]
         for rawbase in target.rawbases():
             mgf = target.mgf_dir / f"{rawbase}.mgf"

@@ -9,15 +9,15 @@ from pathlib import Path
 
 import typer
 
-from experiments.benchmark.registry import DatasetCell, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DatasetCell, load_datasets, load_models
 from experiments.benchmark.run_helixnovo2 import _count_spectra
 from experiments.benchmark.score import score_competitor
 from experiments.benchmark.staging import bench_root, prediction_dir
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ARTIFACT_ROOT = Path("/fs/pool/pool-hartout/benchmark/helixnovo2")
-MODELS_YAML = Path("experiments/benchmark/config/models.yaml")
-DATASETS_YAML = Path("experiments/benchmark/config/datasets.yaml")
+MODELS_YAML = CFG / "models.yaml"
+DATASETS_YAML = CFG / "datasets.yaml"
 MODEL_NAME = "PiHelixNovo2"
 CELLS = (
     "five_deleaked",
@@ -46,11 +46,11 @@ def _existing_log_directory(log_dir: Path) -> Path:
     return log_dir
 
 
-def _verify_runtime_command(runtime_root: Path) -> str:
+def _load_runtime_command(runtime_root: Path) -> str:
     runtime_root = _absolute(runtime_root, "runtime_root")
     return (
         "uv run --offline --frozen --no-sync python -m "
-        "experiments.benchmark.helixnovo2_audit verify-runtime "
+        "experiments.benchmark.helixnovo2_audit load-runtime "
         f"{shlex.quote(str(runtime_root))}"
     )
 
@@ -268,7 +268,7 @@ def build_smoke_sbatch(repo_root: Path, artifact_root: Path) -> str:
         *_common_setup(repo_root),
         *_l40s_capacity_guard(1),
         f'mkdir -p {shlex.quote(str(output.parent))} "$JOB_TMP/pihelixnovo2"',
-        _verify_runtime_command(runtime_root),
+        _load_runtime_command(runtime_root),
         (
             f"{shlex.quote(str(runtime_python))} -c "
             "'import torch; assert torch.cuda.is_available(); "
@@ -338,7 +338,7 @@ def build_suite_sbatch(
         "export RUNTAG",
         "export SLURM_EXPORT_ENV=ALL",
         'mkdir -p "$JOB_TMP/pihelixnovo2"',
-        _verify_runtime_command(ARTIFACT_ROOT / "runtime"),
+        _load_runtime_command(ARTIFACT_ROOT / "runtime"),
         "run_cell() {",
         '  local job="$1"',
         '  local cell="${job#*:}"',

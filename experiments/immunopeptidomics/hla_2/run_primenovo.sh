@@ -1,24 +1,20 @@
 #!/bin/bash
-# Submit the π-PrimeNovo chain (infer -> adapt+eval+binder) for one dataset, reusing existing MGFs.
-# Usage: run_primenovo.sh {captan|pxd6939|abelin} [dep_jobid]
+# Submit the PXD006939-II π-PrimeNovo chain (infer -> adapt+eval+binder), reusing existing MGFs.
+# Usage: run_primenovo.sh [dep_jobid]
 set -euo pipefail
 
-DATASET="$1"; DEP="${2:-}"
+DATASET=pxd6939; DEP="${1:-}"
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/logo-plot-pipeline
 B=/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics
 EXT=$B/external_bench
 D=experiments/immunopeptidomics/hla_2
 SHARED=experiments/immunopeptidomics/shared
 
-case "$DATASET" in
-  captan)  GT=$B/monoallelic_bench/captan_gt.parquet;  NT=8; KIND=mono ;;
-  pxd6939) GT=$B/pxd6939_bench/pxd6939_gt.parquet;     NT=4; KIND=multi ;;
-  abelin)  GT=$B/abelin_bench/abelin_gt.parquet;       NT=8; KIND=mono ;;
-  *) echo "unknown dataset $DATASET"; exit 1 ;;
-esac
+GT=$B/pxd6939_bench/pxd6939_gt.parquet
+NT=4
 
 WORK=$EXT/$DATASET; MGF_DIR=$WORK/mgf; LOG=$WORK/logs
-export REPO MGF_DIR WORK GT KIND
+export REPO MGF_DIR WORK GT
 DEPFLAG=""; [ -n "$DEP" ] && DEPFLAG="--dependency=afterok:$DEP"
 
 # H100 (p.hpcl91): torch 2.0.1+cu118 has sm_90 SASS (L40S sm_89 would need PTX JIT)

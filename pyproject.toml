@@ -75,15 +75,10 @@ figures = [
     "pymupdf>=1.26,<2",
 ]
 
-hla = [
-    "anndata",
-    "scipy",
-    "seaborn",
-]
 
 # Use only alphapepttools' lightweight figure/color modules in this project.
 # The overridden metadata keeps its single-cell analysis stack (scanpy, mudata, bpca ...) out of the
-# environment. anndata is installed deliberately, but via the `hla` extra above and not through this.
+# environment; the retained figures use only its lightweight plotting modules.
 [[tool.uv.dependency-metadata]]
 name = "alphapepttools"
 version = "0.2.1.dev0"
@@ -102,6 +97,9 @@ include = ["alphanovo*"]
 line-length = 120
 target-version = "py313"
 # output-format = "concise"  # for LLM agents
+
+[tool.ruff.per-file-target-version]
+"experiments/benchmark/refinenovo_native.py" = "py310"
 
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"

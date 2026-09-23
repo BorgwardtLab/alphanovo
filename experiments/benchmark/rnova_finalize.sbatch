@@ -16,8 +16,9 @@
 #     --array=0-N rnova_finalize.sbatch <manifest> [chunk_size]
 # A finalizer without the machine-readable shard marker fails before it can
 # publish anything. It invokes the unchanged resumable command contract in
-# unsharded mode, which content-validates every shared chunk before concat.
+# unsharded mode, which checks every shared chunk before concat.
 set -euo pipefail
+export UV_NO_SYNC=1
 export PATH=/fs/home/hartout/.pixi/bin:$PATH
 
 REPO="${RNOVA_REPO:-/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite}"

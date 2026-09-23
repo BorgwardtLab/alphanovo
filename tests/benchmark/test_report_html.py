@@ -108,7 +108,7 @@ def test_report_nests_species_race_in_dataset_hierarchy(tmp_path: Path) -> None:
     race = _record(tmp_path)
     race = FigureRecord(
         slug="race-pep-recall-five-deleaked",
-        title="Five species peptide-recall race",
+        title="Four test species peptide-recall race",
         question=race.question,
         takeaway=race.takeaway,
         interpretation=race.interpretation,
@@ -277,14 +277,10 @@ def test_dataset_table_renders_partial_aggregate_confidence_interval(tmp_path: P
     assert "CI unavailable" in report
 
 
-def test_supplementary_discovery_requires_a_complete_static_bundle(tmp_path: Path) -> None:
+def test_supplementary_discovery_excludes_legacy_validation_species_bundle(tmp_path: Path) -> None:
     stem = tmp_path / "five_species_v08" / "peptide_recall_five_species_v08"
     stem.parent.mkdir(parents=True)
     for suffix in ("pdf", "png"):
         stem.with_suffix(f".{suffix}").write_bytes(b"figure")
 
-    records = discover_supplementary_records(tmp_path)
-
-    assert [record.slug for record in records] == ["five-species-v08"]
-    stem.with_suffix(".png").unlink()
     assert discover_supplementary_records(tmp_path) == []

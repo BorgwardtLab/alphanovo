@@ -12,13 +12,13 @@ import yaml
 
 from experiments.benchmark.models.alphanovo_runner import run_alphanovo_cell, run_alphanovo_species
 from experiments.benchmark.models.competitor_runner import build_run_command, build_run_commands, output_ext
-from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.staging import bench_root, count_mgf_spectra, prediction_dir
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-CFG_DIR = Path("experiments/benchmark/config")
-MODELS_YAML = CFG_DIR / "models.yaml"
-DATASETS_YAML = CFG_DIR / "datasets.yaml"
+
+MODELS_YAML = CFG / "models.yaml"
+DATASETS_YAML = CFG / "datasets.yaml"
 INFERENCE_YAML = REPO_ROOT / "config/inference/benchmark_suite.yaml"
 
 

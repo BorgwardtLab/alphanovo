@@ -24,17 +24,15 @@ set -uo pipefail
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
 BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
 CELL=ptm_holdout
-export BENCHMARK_HASH_CACHE="${BENCHMARK_HASH_CACHE:-$BENCH/cache/file_digests.sqlite}"
 
 cd "$REPO" || exit 1
 
 echo "[$(date +%H:%M:%S)] coverage before scoring"
 uv run --frozen python - <<'PY'
 from pathlib import Path
-from experiments.benchmark.registry import load_datasets, load_models
+from experiments.benchmark.registry import CFG, load_datasets, load_models
 from experiments.benchmark.staging import bench_root, prediction_dir
 
-CFG = Path("experiments/benchmark/config")
 cell = load_datasets(CFG / "datasets.yaml")["ptm_holdout"]
 models = load_models(CFG / "models.yaml")
 expected = len(list(cell.mgf_dir.glob("*.mgf")))
@@ -59,11 +57,11 @@ echo "[$(date +%H:%M:%S)] scoring $CELL AlphaNovo"
 uv run --frozen python - <<'PY' || exit 1
 from pathlib import Path
 
-from experiments.benchmark.registry import load_datasets, load_models
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, score_prediction_directory
+from experiments.benchmark.registry import CFG, load_datasets, load_models
+from experiments.benchmark.score_alphanovo_subset import score_prediction_directory
+from external_model_evals.alphanovo import load_alphabet_contract
 from experiments.benchmark.staging import bench_root, prediction_dir
 
-CFG = Path("experiments/benchmark/config")
 model = load_models(CFG / "models.yaml")["AlphaNovo"]
 cell = load_datasets(CFG / "datasets.yaml")["ptm_holdout"]
 contract = model.alphabet_contract_for(cell.key)
@@ -76,6 +74,7 @@ counts = score_prediction_directory(
     prediction_dir(bench_root("20260628"), "AlphaNovo", cell.key),
     cell.hdf_dir,
     alphabet,
+    reference_repair=cell.reference_repair,
 )
 print(f"AlphaNovo per-species metrics: {len(counts)} strata, {sum(counts.values()):,} spectra")
 PY

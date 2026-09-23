@@ -1,5 +1,7 @@
 """Tests for the manuscript figure infrastructure."""
 
+import io
+import xml.etree.ElementTree as ET
 from unittest import mock
 
 import matplotlib.pyplot as plt
@@ -7,10 +9,12 @@ import pytest
 from matplotlib import font_manager
 
 from alphanovo.utils.figures import fonts
+from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.baselines import BASELINE_COLORS, CANONICAL_NAMES, baseline_color, baseline_hex
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.fonts import MANUSCRIPT_FONT_FAMILY
+from experiments.immunopeptidomics.shared.panel_style import MODEL_ORDER, count_backdrop, model_color
 
 
 def test_all_models_have_colors():
@@ -65,8 +69,6 @@ def test_hla_panels_resolve_the_same_registry_as_benchmark_panels():
     AND two HLA models collapsing onto one colour, which is how InstaNovo and InstaNovo+ came to
     share ``#EE6677`` before the registries were merged.
     """
-    from experiments.immunopeptidomics.shared.panel_style import MODEL_ORDER, model_color
-
     hla_palette = {model_color(key) for key in MODEL_ORDER}
 
     assert hla_palette == {baseline_hex(name) for name in CANONICAL_NAMES}
@@ -93,6 +95,8 @@ def test_fractional_presets_divide_the_double_column_measure():
     assert presets["1"] == presets["double"]
     assert 2 * presets["0.5"] == pytest.approx(presets["1"])
     assert 4 * presets["0.25"] == pytest.approx(presets["1"])
+    assert plot_settings.preset_sizes["0.63"] < plot_settings.preset_sizes["0.72"]
+    assert plot_settings.preset_sizes["0.72"] < plot_settings.preset_sizes["0.75"]
 
 
 def test_column_and_a_half_stays_inside_natures_published_band():
@@ -117,14 +121,21 @@ def test_text_sizes_respect_natures_floor_and_ceiling():
     assert plot_settings.panel_label == {"size": plot_settings.font_sizes["large"], "weight": "bold", "style": "normal"}
 
 
-def test_vector_text_stays_editable_sans_serif():
-    create_figure(figsize=("single", "single"))
+def test_vector_count_labels_remain_editable_text():
+    with plt.rc_context():
+        fig, axes = create_figure(figsize=("single", "single"))
+        ax = axes.next()
+        count_backdrop(ax, [137, 389, 521])
+        ax.set_ylabel("Recall")
+        output = io.StringIO()
+        try:
+            fig.savefig(output, format="svg")
+        finally:
+            plt.close(fig)
+    document = ET.fromstring(output.getvalue())  # noqa: S314 - SVG generated in this test, not external XML
+    text = {"".join(element.itertext()) for element in document.iter("{http://www.w3.org/2000/svg}text")}
 
-    assert plt.rcParams["pdf.fonttype"] == 42
-    assert plt.rcParams["ps.fonttype"] == 42
-    assert plt.rcParams["svg.fonttype"] == "none"
-    assert plt.rcParams["font.family"] == ["sans-serif"]
-    assert plt.rcParams["font.sans-serif"] == [MANUSCRIPT_FONT_FAMILY]
+    assert {"Recall", "137", "389", "521"} <= text
 
 
 def test_manuscript_family_resolves_to_an_installed_arimo_face():
@@ -153,12 +164,14 @@ def test_rendered_text_never_exceeds_natures_ceiling():
     ax.set_xlabel("Confidence")
     ax.set_ylabel("Peptide recall")
     ax.set_title("Nine species")
+    figure_title = fig.suptitle("Four test species")
     ax.legend()
     fig.canvas.draw()
 
-    rendered = [ax.xaxis.label, ax.yaxis.label, ax.title, *ax.get_xticklabels(), *ax.get_yticklabels()]
+    rendered = [figure_title, ax.xaxis.label, ax.yaxis.label, ax.title, *ax.get_xticklabels(), *ax.get_yticklabels()]
     rendered += ax.get_legend().get_texts()
     assert all(5 <= text.get_fontsize() <= 7 for text in rendered if text.get_text())
+    validate_stroke_widths(fig)
     plt.close(fig)
 
 

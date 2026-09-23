@@ -1,3 +1,8 @@
+import json
+
+import pytest
+
+from experiments.benchmark import staging
 from experiments.benchmark.staging import bench_root, metrics_path, normalize_species, prediction_dir
 
 
@@ -30,3 +35,31 @@ def test_paths_layout(tmp_path):
     assert root == tmp_path / "suite_t1"
     assert prediction_dir(root, "Casanovo", "nine_species") == root / "predictions/Casanovo/nine_species"
     assert metrics_path(root, "five_deleaked") == root / "metrics/five_deleaked.csv"
+
+
+def test_declared_missing_prediction_never_falls_back_to_old_output(tmp_path, monkeypatch):
+    legacy = tmp_path / "predictions/Casanovo/cell"
+    legacy.mkdir(parents=True)
+    (legacy / "old.csv").write_text("prediction\nPEPTIDE\n")
+    replacement = tmp_path / "replacement/Casanovo/cell"
+    (tmp_path / "models.yaml").write_text(
+        json.dumps(
+            {
+                "models": {
+                    "Casanovo": {
+                        "kind": "competitor",
+                        "tier": 1,
+                        "output_format": "csv",
+                        "prediction_dirs": {"cell": str(replacement)},
+                    }
+                }
+            }
+        )
+    )
+    monkeypatch.setattr(staging, "CFG", tmp_path)
+
+    selected = prediction_dir(tmp_path, "Casanovo", "cell")
+    assert selected == replacement
+    assert not selected.exists()
+    with pytest.raises(KeyError, match="undeclared"):
+        prediction_dir(tmp_path, "Casanovo", "undeclared")

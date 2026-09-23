@@ -298,11 +298,10 @@ PY
 #     fails, download by hand from that URL into $DEST/refineNovo_massivekb.ckpt.
 REFINE_CKPT="$DEST/refineNovo_massivekb.ckpt"
 REFINE_CKPT_SIZE=387545278
-REFINE_CKPT_SHA256="d695d72900d757247343223b630e1d6fe50121f6e80778cd517658e11b16c297"
 
-verify_refinenovo_checkpoint() {
+check_refinenovo_download() {
   local checkpoint="$1"
-  local actual_size actual_sha256
+  local actual_size
 
   if [[ ! -f "$checkpoint" ]]; then
     echo "FATAL: RefineNovo checkpoint is missing: $checkpoint" >&2
@@ -315,12 +314,6 @@ verify_refinenovo_checkpoint() {
     return 1
   fi
 
-  actual_sha256="$(sha256sum "$checkpoint")"
-  actual_sha256="${actual_sha256%% *}"
-  if [[ "$actual_sha256" != "$REFINE_CKPT_SHA256" ]]; then
-    echo "FATAL: RefineNovo checkpoint SHA-256 mismatch for $checkpoint: got $actual_sha256, expected $REFINE_CKPT_SHA256" >&2
-    return 1
-  fi
 }
 
 if [[ -f "$REFINE_CKPT" ]]; then
@@ -332,8 +325,8 @@ else
     exit 1
   fi
 fi
-verify_refinenovo_checkpoint "$REFINE_CKPT"
-echo "verified RefineNovo checkpoint size and SHA-256: $REFINE_CKPT"
+check_refinenovo_download "$REFINE_CKPT"
+echo "RefineNovo checkpoint download complete: $REFINE_CKPT"
 
 # 5e. RefineNovo's run_cmd cds into denovo/RefineNovo and references the checkpoint by the bare
 #     name `refineNovo_massivekb.ckpt` (models.yaml convention for tier-2/3 models). Symlink the

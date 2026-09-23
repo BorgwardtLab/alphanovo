@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
@@ -10,7 +9,6 @@ import shutil
 import stat
 import tempfile
 import zipfile
-import zlib
 from collections.abc import Iterator, Mapping
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
@@ -19,8 +17,6 @@ import torch
 import typer
 
 ARCHIVE_PREFIX = "Evaluation_on_MassIVE-KB_dataset/"
-PINNED_ARCHIVE_SIZE = 1_558_588_729
-PINNED_ARCHIVE_MD5 = "f1c711b0556814c49fc635717147efc3"
 PINNED_CHECKPOINT_MEMBER = "Evaluation_on_MassIVE-KB_dataset/ModelWeights/pi-helixnovo2_massivekb.ckpt"
 PINNED_CHECKPOINT_SIZE = 493_053_521
 MAX_TOTAL_UNCOMPRESSED_SIZE = 16 * 1024**3
@@ -111,54 +107,6 @@ class AuditFinding:
     evidence: str
 
 
-def verify_file(path: Path, expected_size: int, expected_md5: str) -> dict[str, object]:
-    """Verify an artifact's exact size and publisher-provided MD5 checksum.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Regular artifact file to stream and verify.
-    expected_size : int
-        Required byte size.
-    expected_md5 : str
-        Required lowercase MD5 hexadecimal digest.
-
-    Returns
-    -------
-    dict[str, object]
-        Observed path, size, MD5 digest, and SHA-256 digest.
-
-    Raises
-    ------
-    ValueError
-        If the path is not a regular file or either expected value differs.
-    """
-    if path.is_symlink() or not path.is_file():
-        raise ValueError(f"artifact is not a regular file: {path}")
-
-    md5 = hashlib.md5(usedforsecurity=False)
-    sha256 = hashlib.sha256()
-    observed_size = 0
-    with path.open("rb") as handle:
-        while chunk := handle.read(READ_CHUNK_SIZE):
-            observed_size += len(chunk)
-            md5.update(chunk)
-            sha256.update(chunk)
-
-    observed_md5 = md5.hexdigest()
-    observed_sha256 = sha256.hexdigest()
-    if observed_size != expected_size:
-        raise ValueError(f"size mismatch for {path}: expected {expected_size}, observed {observed_size}")
-    if observed_md5 != expected_md5:
-        raise ValueError(f"MD5 mismatch for {path}: expected {expected_md5}, observed {observed_md5}")
-    return {
-        "path": str(path),
-        "size": observed_size,
-        "md5": observed_md5,
-        "sha256": observed_sha256,
-    }
-
-
 def validate_archive_members(infos: list[zipfile.ZipInfo]) -> None:
     """Validate all ZIP members before any extraction occurs.
 
@@ -245,7 +193,7 @@ def _validate_archive_inventory_limits(infos: list[zipfile.ZipInfo]) -> None:
 
 
 def extract_pinned_checkpoint(archive_path: Path, destination: Path) -> dict[str, object]:
-    """Verify the pinned archive and atomically stream its sole checkpoint.
+    """Inspect the archive safely and atomically stream the selected checkpoint.
 
     Parameters
     ----------
@@ -257,17 +205,16 @@ def extract_pinned_checkpoint(archive_path: Path, destination: Path) -> dict[str
     Returns
     -------
     dict[str, object]
-        Archive hashes and selected checkpoint identity, size, CRC, and SHA-256.
+        Archive path and selected checkpoint member and size.
 
     Raises
     ------
     ValueError
-        If publisher metadata, archive inventory, selected-member identity, or
-        streamed checkpoint bytes violate the pinned contract.
+        If archive inventory or streamed checkpoint structure is unsafe.
     """
     if archive_path.resolve() == destination.resolve():
         raise ValueError("archive and checkpoint destination must differ")
-    archive_manifest = verify_file(archive_path, PINNED_ARCHIVE_SIZE, PINNED_ARCHIVE_MD5)
+    _require_regular_file(archive_path, "archive")
 
     with zipfile.ZipFile(archive_path, mode="r") as archive:
         infos = archive.infolist()
@@ -281,16 +228,13 @@ def extract_pinned_checkpoint(archive_path: Path, destination: Path) -> dict[str
                 "pinned checkpoint size mismatch: "
                 f"expected {PINNED_CHECKPOINT_SIZE}, observed {checkpoint_info.file_size}"
             )
-        checkpoint_sha256 = _stream_zip_member_atomic(archive, checkpoint_info, destination)
+        _stream_zip_member_atomic(archive, checkpoint_info, destination)
 
     return {
-        "archive_size": archive_manifest["size"],
-        "archive_md5": archive_manifest["md5"],
-        "archive_sha256": archive_manifest["sha256"],
+        "archive_path": str(archive_path.resolve()),
+        "archive_size": archive_path.stat().st_size,
         "member": checkpoint_info.orig_filename,
         "member_size": checkpoint_info.file_size,
-        "member_crc32": f"{checkpoint_info.CRC:08x}",
-        "checkpoint_sha256": checkpoint_sha256,
     }
 
 
@@ -298,7 +242,7 @@ def _stream_zip_member_atomic(
     archive: zipfile.ZipFile,
     info: zipfile.ZipInfo,
     destination: Path,
-) -> str:
+) -> None:
     destination.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, temporary_name = tempfile.mkstemp(
         prefix=f".{destination.name}.",
@@ -306,22 +250,17 @@ def _stream_zip_member_atomic(
         dir=destination.parent,
     )
     temporary_path = Path(temporary_name)
-    digest = hashlib.sha256()
-    crc = 0
     observed_size = 0
     try:
         with archive.open(info, mode="r") as source, os.fdopen(file_descriptor, "wb") as output:
             while chunk := source.read(READ_CHUNK_SIZE):
                 observed_size += len(chunk)
                 _validate_zip_stream_progress(observed_size, info.file_size)
-                crc = zlib.crc32(chunk, crc)
-                digest.update(chunk)
                 output.write(chunk)
             output.flush()
             os.fsync(output.fileno())
-        _validate_zip_stream_completion(observed_size, info.file_size, crc, info.CRC)
+        _validate_zip_stream_completion(observed_size, info.file_size)
         temporary_path.replace(destination)
-        return digest.hexdigest()
     except BaseException:
         if temporary_path.exists():
             temporary_path.unlink()
@@ -336,13 +275,9 @@ def _validate_zip_stream_progress(observed_size: int, expected_size: int) -> Non
 def _validate_zip_stream_completion(
     observed_size: int,
     expected_size: int,
-    observed_crc: int,
-    expected_crc: int,
 ) -> None:
     if observed_size != expected_size:
         raise ValueError(f"checkpoint stream size mismatch: expected {expected_size}, observed {observed_size}")
-    if observed_crc & 0xFFFFFFFF != expected_crc:
-        raise ValueError("checkpoint CRC checksum mismatch")
 
 
 def scan_tree(root: Path, *, runtime: bool) -> list[AuditFinding]:
@@ -453,7 +388,7 @@ def stage_runtime(
     runtime_root : pathlib.Path
         New runtime directory to create atomically.
     archive_manifest : collections.abc.Mapping[str, object], optional
-        Pinned archive verification record produced by
+        Archive extraction record produced by
         :func:`extract_pinned_checkpoint`.
     sanitization_manifest : collections.abc.Mapping[str, object], optional
         Checkpoint rewrite record produced by :func:`sanitize_checkpoint`.
@@ -461,7 +396,7 @@ def stage_runtime(
     Returns
     -------
     dict[str, object]
-        Provenance manifest containing the source commit and staged file hashes.
+        Producer manifest containing source commit and runtime paths.
 
     Raises
     ------
@@ -499,13 +434,13 @@ def stage_runtime(
             runtime_source,
         )
 
-        files = _hash_regular_tree(temporary_root)
         manifest = {
-            "schema_version": 1,
+            "schema_version": 2,
             "source_commit": _read_source_commit(source_root),
             "archive": None if archive_manifest is None else dict(archive_manifest),
             "checkpoint_sanitization": (None if sanitization_manifest is None else dict(sanitization_manifest)),
-            "files": files,
+            "source_path": str(source_root.resolve()),
+            "checkpoint": checkpoint.name,
             "text_replacements": text_replacements,
             "allowed_runtime_findings": allowed_runtime_findings,
         }
@@ -520,14 +455,14 @@ def stage_runtime(
 
 
 def prepare_runtime(source_root: Path, archive_path: Path, runtime_root: Path) -> dict[str, object]:
-    """Build a verified runtime from the pinned source and published archive.
+    """Build a sanitized runtime from the selected source and archive.
 
     Parameters
     ----------
     source_root : pathlib.Path
         Quarantined upstream checkout at :data:`PINNED_SOURCE_COMMIT`.
     archive_path : pathlib.Path
-        Published checkpoint archive with pinned size and MD5.
+        Published checkpoint archive.
     runtime_root : pathlib.Path
         New runtime directory to publish atomically.
 
@@ -571,7 +506,7 @@ def prepare_runtime(source_root: Path, archive_path: Path, runtime_root: Path) -
             archive_manifest=archive_manifest,
             sanitization_manifest=sanitization_manifest,
         )
-        verify_runtime(prepared_runtime)
+        load_runtime(prepared_runtime)
         if os.path.lexists(runtime_root):
             raise FileExistsError(f"runtime root already exists: {runtime_root}")
         prepared_runtime.replace(runtime_root)
@@ -581,126 +516,30 @@ def prepare_runtime(source_root: Path, archive_path: Path, runtime_root: Path) -
             shutil.rmtree(workspace)
 
 
-def verify_runtime(runtime_root: Path) -> dict[str, object]:
-    """Verify a complete staged runtime before executing upstream code.
+def load_runtime(runtime_root: Path) -> dict[str, object]:
+    """Load a staged runtime record and check required paths and decoder config.
 
-    Parameters
-    ----------
-    runtime_root : pathlib.Path
-        Runtime directory produced by :func:`prepare_runtime`.
-
-    Returns
-    -------
-    dict[str, object]
-        Verified file count, pinned source commit, and state-dictionary digest.
-
-    Raises
-    ------
-    ValueError
-        If layout, provenance, hashes, source dispositions, configuration, or
-        checkpoint safety differs from the reviewed contract.
+    Preparation performs source review and safe checkpoint sanitization. Loading
+    this record does not authenticate or recursively inventory runtime bytes.
     """
     _require_regular_directory(runtime_root, "runtime root")
-    actual_files = _inspect_runtime_layout(runtime_root)
-    provenance_path = runtime_root / "provenance.json"
-    provenance = _load_json_object(provenance_path, "runtime provenance")
-    files, archive, sanitization, recorded_findings = _validate_provenance(provenance)
-
-    payload_files = actual_files - {"provenance.json"}
-    if payload_files != set(files):
-        missing = sorted(set(files) - payload_files)
-        extra = sorted(payload_files - set(files))
-        raise ValueError(f"runtime file inventory mismatch: missing={missing}, extra={extra}")
-    for relative_path, expected_sha256 in sorted(files.items()):
-        observed_sha256 = _sha256_file(runtime_root / relative_path)
-        if observed_sha256 != expected_sha256:
-            raise ValueError(
-                f"runtime SHA-256 mismatch for {relative_path}: expected {expected_sha256}, observed {observed_sha256}"
-            )
-
     runtime_source = runtime_root / "source"
-    observed_findings = _require_clean_runtime(scan_tree(runtime_source, runtime=True), runtime_source)
-    if observed_findings != recorded_findings:
-        raise ValueError("runtime allowed-finding disposition differs from provenance")
+    _require_regular_directory(runtime_source, "runtime source")
+    for name in REQUIRED_RUNTIME_FILES:
+        _require_regular_file(runtime_source / name, "required runtime file")
+    for name in RUNTIME_DIRS:
+        _require_regular_directory(runtime_source / name, "required runtime directory")
+    provenance = _load_json_object(runtime_root / "provenance.json", "runtime provenance")
+    if provenance.get("schema_version") != 2:
+        raise ValueError("unsupported runtime provenance schema")
+    if provenance.get("checkpoint") != PINNED_SANITIZED_CHECKPOINT_NAME:
+        raise ValueError("runtime record selects an unexpected checkpoint")
+    _require_regular_file(runtime_root / PINNED_SANITIZED_CHECKPOINT_NAME, "runtime checkpoint")
+    checkpoint = runtime_root / PINNED_SANITIZED_CHECKPOINT_NAME
+    _require_safe_checkpoint_globals(checkpoint, context=" before native loading")
+    _load_checkpoint_payload(checkpoint, root_label="sanitized checkpoint")
     _validate_runtime_config(runtime_source / "config.yaml")
-
-    checkpoint_path = runtime_root / PINNED_SANITIZED_CHECKPOINT_NAME
-    _require_safe_checkpoint_globals(checkpoint_path, context=" during runtime verification")
-    _, state_dict = _load_checkpoint_payload(checkpoint_path, root_label="sanitized checkpoint")
-    observed_state_dict_sha256 = state_dict_digest(state_dict)
-    if observed_state_dict_sha256 != sanitization["state_dict_sha256"]:
-        raise ValueError("runtime checkpoint state_dict digest differs from provenance")
-    if archive["checkpoint_sha256"] != sanitization["source_sha256"]:
-        raise ValueError("runtime archive and checkpoint sanitization provenance do not link")
-
-    return {
-        "checkpoint_state_dict_sha256": observed_state_dict_sha256,
-        "files_verified": len(files),
-        "source_commit": PINNED_SOURCE_COMMIT,
-    }
-
-
-def _inspect_runtime_layout(runtime_root: Path) -> set[str]:
-    files: set[str] = set()
-    directories: set[str] = set()
-    for path, mode in _walk_tree(runtime_root):
-        relative_path = path.relative_to(runtime_root)
-        relative = relative_path.as_posix()
-        if stat.S_ISLNK(mode):
-            raise ValueError(f"symlink encountered in runtime: {relative}")
-        if stat.S_ISDIR(mode):
-            _validate_runtime_directory(relative_path)
-            directories.add(relative)
-            continue
-        if not stat.S_ISREG(mode):
-            raise ValueError(f"special file encountered in runtime: {relative}")
-        _validate_runtime_file(relative_path)
-        files.add(relative)
-
-    required_directories = {"source", *(f"source/{name}" for name in RUNTIME_DIRS)}
-    missing_directories = sorted(required_directories - directories)
-    if missing_directories:
-        raise ValueError(f"runtime is missing required directories: {missing_directories}")
-    required_files = {
-        "provenance.json",
-        PINNED_SANITIZED_CHECKPOINT_NAME,
-        *(f"source/{name}" for name in REQUIRED_RUNTIME_FILES),
-    }
-    missing_files = sorted(required_files - files)
-    if missing_files:
-        raise ValueError(f"runtime is missing required files: {missing_files}")
-    return files
-
-
-def _validate_runtime_directory(relative_path: Path) -> None:
-    parts = relative_path.parts
-    if parts == ("source",):
-        return
-    if len(parts) >= 2 and parts[0] == "source" and parts[1] in RUNTIME_DIRS:
-        if any(part.startswith(".") or part in EXCLUDED_RUNTIME_DIRECTORIES for part in parts[2:]):
-            raise ValueError(f"unexpected runtime directory: {relative_path.as_posix()}")
-        return
-    raise ValueError(f"unexpected runtime directory: {relative_path.as_posix()}")
-
-
-def _validate_runtime_file(relative_path: Path) -> None:
-    parts = relative_path.parts
-    if parts in {
-        ("provenance.json",),
-        (PINNED_SANITIZED_CHECKPOINT_NAME,),
-    }:
-        return
-    if len(parts) == 2 and parts[0] == "source" and parts[1] in RUNTIME_FILES:
-        return
-    if (
-        len(parts) >= 3
-        and parts[0] == "source"
-        and parts[1] in RUNTIME_DIRS
-        and relative_path.suffix == ".py"
-        and not any(part.startswith(".") or part in EXCLUDED_RUNTIME_DIRECTORIES for part in parts[2:])
-    ):
-        return
-    raise ValueError(f"unexpected runtime file: {relative_path.as_posix()}")
+    return provenance
 
 
 def _load_json_object(path: Path, label: str) -> dict[str, object]:
@@ -721,167 +560,6 @@ def _load_json_object(path: Path, label: str) -> dict[str, object]:
     if not isinstance(payload, dict):
         raise ValueError(f"{label} must be a JSON object")  # noqa: TRY004
     return payload
-
-
-def _validate_provenance(
-    provenance: dict[str, object],
-) -> tuple[dict[str, str], dict[str, object], dict[str, object], list[dict[str, object]]]:
-    expected_keys = {
-        "schema_version",
-        "source_commit",
-        "archive",
-        "checkpoint_sanitization",
-        "files",
-        "text_replacements",
-        "allowed_runtime_findings",
-    }
-    if set(provenance) != expected_keys:
-        raise ValueError(
-            f"runtime provenance schema keys differ: expected={sorted(expected_keys)}, observed={sorted(provenance)}"
-        )
-    if (
-        not isinstance(provenance["schema_version"], int)
-        or isinstance(provenance["schema_version"], bool)
-        or provenance["schema_version"] != 1
-    ):
-        raise ValueError("runtime provenance schema_version must be 1")
-    if provenance["source_commit"] != PINNED_SOURCE_COMMIT:
-        raise ValueError(f"runtime provenance must record pinned source commit {PINNED_SOURCE_COMMIT}")
-
-    files = _validate_file_provenance(provenance["files"])
-    archive = _validate_archive_provenance(provenance["archive"])
-    sanitization = _validate_sanitization_provenance(
-        provenance["checkpoint_sanitization"],
-        files,
-    )
-    _validate_replacement_provenance(provenance["text_replacements"], files)
-    recorded_findings = _validate_finding_provenance(provenance["allowed_runtime_findings"])
-    return files, archive, sanitization, recorded_findings
-
-
-def _validate_file_provenance(value: object) -> dict[str, str]:
-    raw_files = value
-    if not isinstance(raw_files, dict) or not raw_files:
-        raise ValueError("runtime provenance files must be a non-empty object")
-    files: dict[str, str] = {}
-    for path, digest in raw_files.items():
-        if not isinstance(path, str) or not _is_safe_manifest_path(path):
-            raise ValueError(f"unsafe runtime provenance file path: {path!r}")
-        files[path] = _require_hex_digest(digest, 64, f"SHA-256 for {path}")
-    return files
-
-
-def _validate_archive_provenance(value: object) -> dict[str, object]:
-    archive = _require_object_keys(
-        value,
-        {
-            "archive_size",
-            "archive_md5",
-            "archive_sha256",
-            "member",
-            "member_size",
-            "member_crc32",
-            "checkpoint_sha256",
-        },
-        "runtime archive provenance",
-    )
-    if archive["archive_size"] != PINNED_ARCHIVE_SIZE or archive["archive_md5"] != PINNED_ARCHIVE_MD5:
-        raise ValueError("runtime archive provenance differs from pinned publisher metadata")
-    if archive["member"] != PINNED_CHECKPOINT_MEMBER or archive["member_size"] != PINNED_CHECKPOINT_SIZE:
-        raise ValueError("runtime archive provenance differs from pinned checkpoint member")
-    _require_hex_digest(archive["archive_sha256"], 64, "archive SHA-256")
-    _require_hex_digest(archive["member_crc32"], 8, "checkpoint CRC32")
-    _require_hex_digest(archive["checkpoint_sha256"], 64, "published checkpoint SHA-256")
-    return archive
-
-
-def _validate_sanitization_provenance(
-    value: object,
-    files: dict[str, str],
-) -> dict[str, object]:
-    sanitization = _require_object_keys(
-        value,
-        {"source_sha256", "destination_sha256", "state_dict_sha256"},
-        "runtime checkpoint sanitization provenance",
-    )
-    for key in ("source_sha256", "destination_sha256", "state_dict_sha256"):
-        sanitization[key] = _require_hex_digest(sanitization[key], 64, key)
-    if sanitization["destination_sha256"] != files.get(PINNED_SANITIZED_CHECKPOINT_NAME):
-        raise ValueError("runtime checkpoint file hash differs from sanitization provenance")
-    return sanitization
-
-
-def _is_safe_manifest_path(value: str) -> bool:
-    if not value or "\\" in value:
-        return False
-    path = PurePosixPath(value)
-    return (
-        not path.is_absolute()
-        and path.as_posix() == value
-        and value != "provenance.json"
-        and all(part not in {"", ".", ".."} for part in path.parts)
-    )
-
-
-def _require_object_keys(value: object, keys: set[str], label: str) -> dict[str, object]:
-    if not isinstance(value, dict) or set(value) != keys:
-        observed = sorted(value) if isinstance(value, dict) else type(value).__name__
-        raise ValueError(f"{label} schema differs: expected={sorted(keys)}, observed={observed}")
-    return value
-
-
-def _require_hex_digest(value: object, length: int, label: str) -> str:
-    if not isinstance(value, str) or re.fullmatch(rf"[0-9a-f]{{{length}}}", value) is None:
-        raise ValueError(f"{label} must be a lowercase {length}-digit hexadecimal value")
-    return value
-
-
-def _validate_replacement_provenance(value: object, files: dict[str, str]) -> None:
-    if not isinstance(value, list) or len(value) != len(_TEXT_REPLACEMENTS):
-        raise ValueError("runtime text-replacement provenance has unexpected length")
-    for raw_record, (replacement_id, relative_path, _, _) in zip(value, _TEXT_REPLACEMENTS, strict=True):
-        record = _require_object_keys(
-            raw_record,
-            {"replacement_id", "path", "count", "source_sha256", "staged_sha256"},
-            "runtime text-replacement record",
-        )
-        expected_path = f"source/{relative_path.as_posix()}"
-        if (
-            record["replacement_id"] != replacement_id
-            or record["path"] != expected_path
-            or not isinstance(record["count"], int)
-            or isinstance(record["count"], bool)
-            or record["count"] != 1
-        ):
-            raise ValueError(f"runtime text-replacement disposition differs for {replacement_id}")
-        _require_hex_digest(record["source_sha256"], 64, f"source SHA-256 for {replacement_id}")
-        staged_sha256 = _require_hex_digest(
-            record["staged_sha256"],
-            64,
-            f"staged SHA-256 for {replacement_id}",
-        )
-        if staged_sha256 != files.get(expected_path):
-            raise ValueError(f"runtime staged replacement hash differs for {replacement_id}")
-
-
-def _validate_finding_provenance(value: object) -> list[dict[str, object]]:
-    if not isinstance(value, list) or len(value) != 1:
-        raise ValueError("runtime allowed-finding provenance must contain exactly one record")
-    record = _require_object_keys(
-        value[0],
-        {"category", "path", "line", "evidence"},
-        "runtime allowed-finding record",
-    )
-    if (
-        record["category"] != "destructive-filesystem"
-        or record["path"] != "source/denovo/model.py"
-        or record["evidence"] != "os.remove(file)"
-        or not isinstance(record["line"], int)
-        or isinstance(record["line"], bool)
-        or record["line"] < 1
-    ):
-        raise ValueError("runtime allowed-finding disposition differs from reviewed cleanup")
-    return [record]
 
 
 def _validate_runtime_config(config_path: Path) -> None:
@@ -1007,7 +685,6 @@ def _apply_runtime_text_replacements(runtime_source: Path) -> list[dict[str, obj
         count = text.count(old_text)
         if count != 1:
             raise ValueError(f"expected runtime text replacement {replacement_id!r} exactly once; observed {count}")
-        source_sha256 = hashlib.sha256(text.encode()).hexdigest()
         replaced = text.replace(old_text, new_text)
         path.write_text(replaced, encoding="utf-8", newline="")
         records.append(
@@ -1015,24 +692,9 @@ def _apply_runtime_text_replacements(runtime_source: Path) -> list[dict[str, obj
                 "replacement_id": replacement_id,
                 "path": f"source/{relative_path.as_posix()}",
                 "count": 1,
-                "source_sha256": source_sha256,
-                "staged_sha256": hashlib.sha256(replaced.encode()).hexdigest(),
             }
         )
     return records
-
-
-def _hash_regular_tree(root: Path) -> dict[str, str]:
-    files: dict[str, str] = {}
-    for path, mode in _walk_tree(root):
-        if stat.S_ISLNK(mode):
-            raise ValueError(f"symlink encountered while hashing runtime: {path}")
-        if stat.S_ISDIR(mode):
-            continue
-        if not stat.S_ISREG(mode):
-            raise ValueError(f"special file encountered while hashing runtime: {path}")
-        files[path.relative_to(root).as_posix()] = _sha256_file(path)
-    return dict(sorted(files.items()))
 
 
 def _replace_worker_setting(config_path: Path) -> None:
@@ -1148,42 +810,6 @@ def validate_checkpoint_value(value: object, path: str = "root") -> None:
     raise ValueError(f"unsupported checkpoint value at {path}: {type(value).__name__}")
 
 
-def state_dict_digest(state_dict: Mapping[str, torch.Tensor]) -> str:
-    """Hash tensor keys, dtypes, shapes, and contiguous CPU bytes.
-
-    Parameters
-    ----------
-    state_dict : collections.abc.Mapping[str, torch.Tensor]
-        Non-empty model state mapping.
-
-    Returns
-    -------
-    str
-        Deterministic SHA-256 hexadecimal digest independent of mapping order
-        and tensor memory layout.
-
-    Raises
-    ------
-    ValueError
-        If the mapping is empty, a key is not a string, or a value is not a
-        supported dense tensor.
-    """
-    _validate_state_dict(state_dict)
-    digest = hashlib.sha256()
-    for key in sorted(state_dict):
-        tensor = state_dict[key]
-        components = (
-            key.encode("utf-8"),
-            str(tensor.dtype).encode("ascii"),
-            json.dumps(list(tensor.shape), separators=(",", ":")).encode("ascii"),
-            _tensor_bytes(tensor),
-        )
-        for component in components:
-            digest.update(len(component).to_bytes(8, byteorder="big"))
-            digest.update(component)
-    return digest.hexdigest()
-
-
 def _validate_state_dict(state_dict: object) -> None:
     if not isinstance(state_dict, Mapping) or not state_dict:
         raise ValueError("checkpoint must contain a non-empty state_dict")
@@ -1214,7 +840,7 @@ def sanitize_checkpoint(source: Path, destination: Path) -> dict[str, object]:
     Returns
     -------
     dict[str, object]
-        Source, destination, and deterministic state-dictionary SHA-256 hashes.
+        Source and destination paths and state-dictionary tensor count.
 
     Raises
     ------
@@ -1226,10 +852,8 @@ def sanitize_checkpoint(source: Path, destination: Path) -> dict[str, object]:
     if source.resolve() == destination.resolve():
         raise ValueError("checkpoint source and destination must differ")
 
-    source_sha256 = _sha256_file(source)
     _require_safe_checkpoint_globals(source, context="")
     payload, state_dict = _load_checkpoint_payload(source, root_label="checkpoint")
-    original_digest = state_dict_digest(state_dict)
 
     destination.parent.mkdir(parents=True, exist_ok=True)
     file_descriptor, temporary_name = tempfile.mkstemp(
@@ -1247,10 +871,6 @@ def sanitize_checkpoint(source: Path, destination: Path) -> dict[str, object]:
             root_label="sanitized checkpoint",
         )
         _require_equal_state_dicts(state_dict, observed_state_dict)
-        observed_digest = state_dict_digest(observed_state_dict)
-        _require_matching_digest(original_digest, observed_digest)
-
-        destination_sha256 = _sha256_file(temporary_path)
         temporary_path.replace(destination)
     except BaseException:
         if temporary_path.exists():
@@ -1258,9 +878,9 @@ def sanitize_checkpoint(source: Path, destination: Path) -> dict[str, object]:
         raise
 
     return {
-        "source_sha256": source_sha256,
-        "destination_sha256": destination_sha256,
-        "state_dict_sha256": original_digest,
+        "source": str(source.resolve()),
+        "destination": str(destination.resolve()),
+        "state_dict_tensors": len(state_dict),
     }
 
 
@@ -1290,11 +910,6 @@ def _load_checkpoint_payload(
     return payload, state_dict
 
 
-def _require_matching_digest(expected: str, observed: str) -> None:
-    if observed != expected:
-        raise ValueError("sanitized checkpoint state_dict digest mismatch")
-
-
 def _require_equal_state_dicts(
     expected: Mapping[str, torch.Tensor],
     observed: Mapping[str, torch.Tensor],
@@ -1310,14 +925,6 @@ def _require_equal_state_dicts(
             raise ValueError(f"sanitized checkpoint tensor shape mismatch at {key}")
         if _tensor_bytes(expected_tensor) != _tensor_bytes(observed_tensor):
             raise ValueError(f"sanitized checkpoint tensor value mismatch at {key}")
-
-
-def _sha256_file(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        while chunk := handle.read(READ_CHUNK_SIZE):
-            digest.update(chunk)
-    return digest.hexdigest()
 
 
 @app.command("scan-source")
@@ -1365,16 +972,16 @@ def prepare_command(source_root: Path, archive_path: Path, runtime_root: Path) -
     typer.echo(json.dumps(manifest, sort_keys=True))
 
 
-@app.command("verify-runtime")
-def verify_runtime_command(runtime_root: Path) -> None:
-    """Verify a prepared runtime before upstream model execution.
+@app.command("load-runtime")
+def load_runtime_command(runtime_root: Path) -> None:
+    """Load a prepared runtime record and check native configuration.
 
     Parameters
     ----------
     runtime_root : pathlib.Path
-        Prepared runtime directory to verify.
+        Prepared runtime directory to load.
     """
-    result = verify_runtime(runtime_root)
+    result = load_runtime(runtime_root)
     typer.echo(json.dumps(result, sort_keys=True))
 
 

@@ -1,10 +1,9 @@
 """Materialize per-peptide NetMHCIIpan %Rank_EL + binding core for PXD006939, per DRB1 allele.
 
-Shared data layer for the class-II per-allele figures (rank-distribution ridgeline, core-motif
-mirror). For each DRB1 allele it scores, against that allele, the GT peptides and each model's de
-novo predictions drawn from the samples that carry the allele (the carrying-sample convention used
-in ``binder_by_allele.py`` — samples are multi-allelic so peptides can't be attributed to a single
-DRB1 from metadata). One parquet per allele; ``merge`` concatenates them.
+Data layer for the class-II motif mirror. For each DRB1 allele it scores, against that allele,
+the GT peptides and each model's de novo predictions drawn from samples carrying the allele.
+Samples are multi-allelic, so peptides cannot be attributed to a single DRB1 from metadata.
+One parquet per allele; ``merge`` concatenates them.
 
     # one SLURM array task per allele
     uv run python -m experiments.immunopeptidomics.hla_2.materialize_nmii_cores build \\
@@ -14,20 +13,17 @@ DRB1 from metadata). One parquet per allele; ``merge`` concatenates them.
         --in-dir $IMMUNO/pxd6939_bench/nmii_cores --out $IMMUNO/pxd6939_bench/nmii_cores.parquet
 """
 
-import os
-import sys
 from pathlib import Path
 
 import pandas as pd
 import typer
 from loguru import logger
 
-sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "shared"))
-import eval as ev
-
 from experiments.immunopeptidomics.shared.atomic_io import write_parquet_atomic
 from experiments.immunopeptidomics.shared.campaign import models_with_predictions, pred_dir
-from experiments.immunopeptidomics.shared.nmii import score_peptides, to_nmii
+from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
+from experiments.immunopeptidomics.shared.denovo_spectra import load_top_beam
+from experiments.immunopeptidomics.shared.nmii import score_peptides, to_nmii, unsupported_residues
 
 app = typer.Typer(add_completion=False, help=__doc__)
 
@@ -51,19 +47,40 @@ def _gt_peptides(gt: pd.DataFrame, samples: list[str]) -> list[str]:
     return [p for p in peps if MIN_LEN <= len(p) <= MAX_LEN]
 
 
-def _model_peptides(pred_dir: str, scan_to_sample: dict[tuple[str, int], str], samples: list[str]) -> list[str]:
+def _model_peptides(
+    pred_dir: str,
+    scan_to_sample: dict[tuple[str, int], str],
+    samples: list[str],
+    *,
+    alphabet_contract: str | None = None,
+) -> list[str]:
     """Unique top-beam de novo peptides the model emitted on the carrying samples' spectra."""
-    preds = ev.load_predictions(pred_dir)
-    pep_col = next(c for c in preds.columns if "detokenized_unmodified" in c)
-    preds = preds.rename(columns={"spec_idx": "scan"})
-    if "beam_rank" in preds:
-        preds = preds[preds["beam_rank"] == 0]
-    preds = preds.drop_duplicates(["rawbase", "scan"])
+    preds = load_top_beam(pred_dir, alphabet_contract=alphabet_contract)
     sample_of = [scan_to_sample.get((rb, int(sc))) for rb, sc in zip(preds["rawbase"], preds["scan"], strict=False)]
     preds = preds.assign(sample=sample_of)
     preds = preds[preds["sample"].isin(samples)]
-    peps = preds[pep_col].dropna().astype(str).map(ev.il).unique()
+    peps = preds["pep_pred"].unique()
     return [p for p in peps if MIN_LEN <= len(p) <= MAX_LEN]
+
+
+def _score_peptide_set(
+    peptides: list[str],
+    allele_nmii: str,
+    *,
+    chunk_size: int,
+    jobs: int,
+) -> pd.DataFrame:
+    """Score supported peptides while retaining explicit rows for unsupported residues."""
+    inputs = pd.DataFrame({"peptide": peptides})
+    inputs["scoring_reason"] = inputs["peptide"].map(unsupported_residues)
+    supported = inputs.loc[inputs["scoring_reason"] == "", "peptide"].tolist()
+    scored = score_peptides(supported, allele_nmii, chunk_size=chunk_size, jobs=jobs)
+    result = inputs.merge(scored, on="peptide", how="left", sort=False, validate="one_to_one")
+    result["scoring_status"] = (
+        result["scoring_reason"].map(lambda reason: "scored" if not reason else "unsupported_residue").astype("string")
+    )
+    result["scoring_reason"] = result["scoring_reason"].replace("", pd.NA).astype("string")
+    return result[["peptide", "core", "rank_el", "scoring_status", "scoring_reason"]]
 
 
 @app.command()
@@ -88,7 +105,12 @@ def build(
 
     peptide_sets: dict[str, list[str]] = {"GT": _gt_peptides(gt, samples)}
     for model in models_with_predictions(DATASET):
-        peptide_sets[model] = _model_peptides(pred_dir(DATASET, model), scan_to_sample, samples)
+        peptide_sets[model] = _model_peptides(
+            pred_dir(DATASET, model),
+            scan_to_sample,
+            samples,
+            alphabet_contract=BENCHMARKS[DATASET].alphabet_contract(model),
+        )
 
     frames = []
     for set_name, peps in peptide_sets.items():
@@ -96,7 +118,13 @@ def build(
             logger.warning(f"{allele}/{set_name}: no peptides, skipping")
             continue
         logger.info(f"{allele}/{set_name}: scoring {len(peps):,} peptides")
-        scored = score_peptides(peps, allele_nmii, chunk_size=chunk_size, jobs=jobs)
+        scored = _score_peptide_set(peps, allele_nmii, chunk_size=chunk_size, jobs=jobs)
+        unsupported = int(scored["rank_el"].isna().sum())
+        if unsupported:
+            logger.warning(
+                f"{allele}/{set_name}: retaining {unsupported:,} peptide(s) with unsupported "
+                "NetMHCIIpan residues as explicitly unscored"
+            )
         scored["allele"] = allele
         scored["set"] = set_name
         scored["length"] = scored["peptide"].str.len()

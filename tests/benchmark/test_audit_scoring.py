@@ -1,8 +1,18 @@
 import numpy as np
 import pytest
+import torch
 
-from experiments.benchmark.audit_scoring import authenticated_arrays, paired_recall_interval, pooled_statistics
-from experiments.benchmark.bootstrap_metrics import _sha256
+from experiments.benchmark.audit_scoring import (
+    _mass_rows,
+    paired_recall_interval,
+    pooled_statistics,
+)
+from experiments.benchmark.scoring_validation import (
+    annotation_masses,
+    independent_mass_peptide_match,
+    validate_mass_rows,
+)
+from external_model_evals.peptide import evaluation_alphabet
 
 
 def _arrays(matches, emitted):
@@ -40,12 +50,19 @@ def test_paired_recall_interval_preserves_pairing_and_species_weight():
     assert paired_recall_interval(pairs, seed=5) == (0.5, 0.5)
 
 
-def test_baseline_authentication_rejects_reordered_rows_with_identical_aggregate_metrics(tmp_path):
-    path = tmp_path / "baseline.npz"
-    original = _arrays([1, 0], [1, 1])
-    np.savez_compressed(path, **original)
-    digest = _sha256(path)
-    assert authenticated_arrays(path, digest)["pep_match"].tolist() == [1, 0]
-    np.savez_compressed(path, **{key: value[::-1] for key, value in original.items()})
-    with pytest.raises(ValueError, match="baseline array digest"):
-        authenticated_arrays(path, digest)
+def test_audit_scores_folded_terminal_masses_against_independent_annotations():
+    alphabet = evaluation_alphabet(["Acetyl@Any_N-term", "MassShift:+42.010565@A"])
+    reference = torch.tensor([alphabet.encode("AC", "Acetyl@Any_N-term", "0")])
+    prediction = torch.tensor([alphabet.encode("AC", "MassShift:+42.010565@A", "1")])
+    expected = [annotation_masses("AC", "Acetyl@Any_N-term", "0")]
+    observed = _mass_rows(alphabet, reference)
+    assert validate_mass_rows(expected, observed) == 1
+    assert independent_mass_peptide_match(expected[0], _mass_rows(alphabet, prediction)[0])
+
+
+def test_audit_native_unknown_is_emitted_unmatchable_mass():
+    alphabet = evaluation_alphabet([])
+    observed = _mass_rows(alphabet, [[alphabet.tok_to_idx["A"], alphabet.unk_idx]])
+    assert len(observed[0]) == 2
+    assert np.isnan(observed[0][-1])
+    assert not independent_mass_peptide_match(annotation_masses("A", "", ""), observed[0])

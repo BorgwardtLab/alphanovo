@@ -167,3 +167,40 @@ def test_an_empty_proforma_column_falls_back_to_sequence(tmp_path):
     )
 
     assert process_casanovo_predictions(str(path)) == (["PEPTIDEK"], True)
+
+
+@pytest.mark.parametrize(("first_sequence", "first_score"), [("PEPTIDE", ""), ("", "0.1")])
+def test_duplicate_index_keeps_sequence_and_score_from_the_first_row(tmp_path, first_sequence, first_score):
+    path = tmp_path / "duplicates.mztab"
+    path.write_text(
+        f"{_MZTAB_HEADER}\n"
+        f"PSM\t{first_sequence}\t1\tnull\tnull\tnull\tnull\tCasanovo\t{first_score}\tms_run[1]:index=0\n"
+        "PSM\tPEPTIDER\t2\tnull\tnull\tnull\tnull\tCasanovo\t0.99\tms_run[1]:index=0\n"
+    )
+    assert process_casanovo_predictions(str(path)) == ([first_sequence], True)
+    scores, indexed = process_casanovo_confidence_scores(str(path))
+    assert indexed
+    if first_score:
+        assert scores == [float(first_score)]
+    else:
+        assert math.isnan(scores[0])
+    loaded = _load_casanovo_predictions_helper(str(path))
+    assert loaded.sequences == [first_sequence]
+    if first_score:
+        assert loaded.confidence.tolist() == [float(first_score)]
+    else:
+        assert math.isnan(loaded.confidence[0])
+
+
+@pytest.mark.parametrize("bad_ref", ["sample.mgf", "ms_run[1]:index=bad", "ms_run[1]:index=-1", "ms_run[1]:index=1.5"])
+def test_mixed_malformed_indices_fail_in_both_mztab_value_paths(tmp_path, bad_ref):
+    path = tmp_path / "bad_index.mztab"
+    path.write_text(
+        f"{_MZTAB_HEADER}\n"
+        "PSM\tPEPTIDE\t1\tnull\tnull\tnull\tnull\tCasanovo\t0.9\tms_run[1]:index=0\n"
+        f"PSM\tPEPTIDER\t2\tnull\tnull\tnull\tnull\tCasanovo\t0.8\t{bad_ref}\n"
+    )
+    with pytest.raises(ValueError):
+        process_casanovo_predictions(str(path))
+    with pytest.raises(ValueError):
+        process_casanovo_confidence_scores(str(path))

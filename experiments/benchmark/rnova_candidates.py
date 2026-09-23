@@ -8,7 +8,7 @@ from pathlib import Path
 
 import typer
 
-from experiments.benchmark.rnova_cache import _sha256, _write_json_atomic
+from experiments.benchmark.rnova_cache import _write_json_atomic
 
 app = typer.Typer(add_completion=False)
 _NAMED_RESIDUE = re.compile(r"[A-Z](?:\|(?:UniMod:\d+)?){1,3}")
@@ -95,9 +95,9 @@ def assemble(
             "added_candidates": candidates[len(base) :],
             "observed_named_residue_counts": dict(sorted(observed.items())),
             "discovery_rows": discovery_rows,
-            "filled_sha256": _sha256(filled),
-            "formula_sha256": _sha256(formula),
-            "candidate_sha256": _sha256(output),
+            "filled": str(filled.resolve()),
+            "formula": str(formula.resolve()),
+            "candidate": str(output.resolve()),
         },
     )
     typer.echo(f"retained named candidates: {candidates[len(base) :]}")

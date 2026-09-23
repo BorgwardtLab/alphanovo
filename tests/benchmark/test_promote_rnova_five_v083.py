@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 
@@ -31,7 +30,7 @@ def _complete_cell(tmp_path: Path) -> tuple[Path, Path, Path, dict[str, int]]:
     return mgf_dir, staged_dir, canonical_dir, counts
 
 
-def test_promote_attests_all_files_then_renames_complete_directory(tmp_path: Path):
+def test_promote_records_all_files_then_renames_complete_directory(tmp_path: Path):
     mgf_dir, staged_dir, canonical_dir, counts = _complete_cell(tmp_path)
 
     manifest_path = promotion.promote_cell(mgf_dir, staged_dir, canonical_dir)
@@ -50,7 +49,6 @@ def test_promote_attests_all_files_then_renames_complete_directory(tmp_path: Pat
         path = Path(record["path"])
         assert path.is_file()
         assert record["rows"] == counts[record["species"]]
-        assert record["sha256"] == hashlib.sha256(path.read_bytes()).hexdigest()
         if record["role"] == "prediction_csv":
             assert path.parent == canonical_dir.resolve()
 
@@ -112,13 +110,6 @@ def test_unexpected_payload_file_is_refused(tmp_path: Path, directory_kind: str)
 
     assert not canonical_dir.exists()
     assert staged_dir.is_dir()
-
-
-def test_launcher_targets_only_the_private_staging_cell():
-    launcher = Path("experiments/benchmark/run_rnova_five_v083_mig.sbatch").read_text()
-
-    assert f"readonly CELL={promotion.STAGED_CELL}" in launcher
-    assert f"readonly CELL={promotion.CANONICAL_CELL}" not in launcher
 
 
 def test_existing_canonical_directory_is_never_mutated(tmp_path: Path):

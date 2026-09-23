@@ -1,8 +1,8 @@
-"""Per-species PTM and C-terminal digest profiles for the five-species benchmark.
+"""Per-species PTM and C-terminal profiles for the cross-species benchmark.
 
-The five-species deleaked benchmark deliberately mixes sample-preparation
-regimes: one phospho-enriched species (N. crassa), one fully tryptic species
-(Phaeodactylum), and three non-tryptic digests. This module characterises each
+The validation-excluded benchmark mixes sample-preparation regimes: one
+phospho-enriched species (N. crassa), one fully tryptic species
+(Phaeodactylum), and the remaining non-tryptic digests. This module characterises each
 species directly from the ground-truth ``SEQ=`` annotations of its MGF:
 
 - the fraction of peptides carrying each named modification (phospho,
@@ -10,8 +10,9 @@ species directly from the ground-truth ``SEQ=`` annotations of its MGF:
 - the C-terminal residue distribution, which fingerprints the protease without
   needing an enzyme name recorded anywhere in the data.
 
-The output CSV carries a provenance sidecar (source MGF SHA-256 manifest),
-validated on load exactly like the spectral-quality artifact.
+The output CSV carries source paths and configuration in a provenance sidecar.
+Scientific schema checks match the spectral-quality artifact; refresh explicitly
+after replacing source data.
 """
 
 from __future__ import annotations
@@ -24,14 +25,12 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from experiments.benchmark.registry import load_datasets
+from experiments.benchmark.registry import CFG, load_datasets
 from experiments.benchmark.spectral_quality import (
     iter_spectra,
     parse_residues,
     write_quality_metadata,
 )
-
-CFG = Path("experiments/benchmark/config")
 
 # Named modifications by monoisotopic mass delta (Da). Any non-zero delta that
 # matches none of these within MOD_TOL is bucketed as "Other" so nothing is

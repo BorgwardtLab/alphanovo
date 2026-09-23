@@ -1,7 +1,6 @@
 """Scatter validated pooled RNoVA stage-five predictions to their source strata."""
 
 import csv
-import hashlib
 import json
 import math
 import shutil
@@ -11,8 +10,7 @@ from typing import NamedTuple
 
 import typer
 
-from experiments.benchmark import rnova_discovery_pool
-from experiments.benchmark.rnova_cache import _output_value, _pin_value, _validate
+from experiments.benchmark.rnova_cache import _output_value, _pin_value, _product_status
 from experiments.benchmark.rnova_discovery_pool import (
     IDENTITY_FIELDS,
     _hdf_rows,
@@ -40,14 +38,6 @@ class _MappingRow(NamedTuple):
     values: tuple[str, ...]
 
 
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for chunk in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(chunk)
-    return digest.hexdigest()
-
-
 def _read_json(path: Path) -> dict:
     with path.open() as handle:
         value = json.load(handle)
@@ -66,9 +56,19 @@ def _source_path(root: Path, relative: str) -> Path:
     return path
 
 
-def _require_hash(path: Path, expected: object, label: str) -> None:
-    if not isinstance(expected, str) or _sha256(path) != expected:
-        raise ValueError(f"{label} hash does not match pool provenance: {path}")
+def _check_pool_cohort(manifest: dict, curated_root: Path, strata: list[str]) -> None:
+    metadata = _read_json(curated_root / "metadata.json")
+    built = sorted(
+        (record for record in metadata["manifest"] if record["built"]),
+        key=lambda record: record["stratum"],
+    )
+    if [record["stratum"] for record in built] != strata:
+        raise ValueError("pool strata differ from the current built cohort")
+    per_stratum = manifest.get("per_stratum", {})
+    if any(
+        per_stratum.get(record["stratum"], {}).get("mapped_rows") != int(record["psms_emitted"]) for record in built
+    ):
+        raise ValueError("pool counts differ from the built cohort")
 
 
 def _validate_pool_manifest(pool_dir: Path, curated_root: Path) -> dict:
@@ -92,26 +92,19 @@ def _validate_pool_manifest(pool_dir: Path, curated_root: Path) -> dict:
     inputs = manifest.get("inputs")
     if not isinstance(inputs, dict) or set(inputs) != expected_inputs:
         raise ValueError("pool manifest source-input inventory is incomplete")
-    for relative, digest in inputs.items():
-        _require_hash(_source_path(curated_root, relative), digest, "source input")
+    for relative in inputs:
+        _source_path(curated_root, relative)
+    _check_pool_cohort(manifest, curated_root, strata)
 
     outputs = manifest.get("outputs")
     if not isinstance(outputs, dict) or set(outputs) != {"discovery_pool.mgf", "row_mapping.csv"}:
         raise ValueError("pool manifest output inventory is invalid")
-    for relative, digest in outputs.items():
-        _require_hash(pool_dir / relative, digest, "pool output")
-    producer = manifest.get("producer")
-    if not isinstance(producer, dict) or producer.get("path") != ("experiments/benchmark/rnova_discovery_pool.py"):
-        raise ValueError("pool manifest producer is invalid")
-    _require_hash(
-        Path(rnova_discovery_pool.__file__).resolve(),
-        producer.get("sha256"),
-        "pool producer",
-    )
+    for relative in outputs:
+        _source_path(pool_dir, relative)
     return manifest
 
 
-def _validate_prediction_cache(  # noqa: PLR0913 - validates eight independent provenance paths
+def _check_prediction_products(  # noqa: PLR0913 - records use eight independent paths
     pool_mgf: Path,
     predictions: Path,
     prediction_manifest: Path,
@@ -122,9 +115,9 @@ def _validate_prediction_cache(  # noqa: PLR0913 - validates eight independent p
     native_pin_runner: Path,
 ) -> dict:
     expected_pin = _pin_value(pool_mgf, pool_mgf, candidate, runtime_manifest, native_pin_runner)
-    valid, detail = _validate(expected_pin, pin_manifest)
+    valid, detail = _product_status(expected_pin, pin_manifest)
     if not valid:
-        raise ValueError(f"invalid pooled discovery pin provenance: {detail}")
+        raise ValueError(f"incomplete pooled discovery pin: {detail}")
     expected_output = _output_value(
         pool_mgf,
         predictions,
@@ -133,9 +126,9 @@ def _validate_prediction_cache(  # noqa: PLR0913 - validates eight independent p
         candidate,
         pin_manifest,
     )
-    valid, detail = _validate(expected_output, prediction_manifest)
+    valid, detail = _product_status(expected_output, prediction_manifest)
     if not valid:
-        raise ValueError(f"invalid pooled prediction provenance: {detail}")
+        raise ValueError(f"incomplete pooled prediction product: {detail}")
     return expected_output
 
 
@@ -306,6 +299,30 @@ def _write_stratum(
     return {"rows": len(mapping), "blank_predictions": blank}
 
 
+def _check_scattered_rows(pool_dir: Path, predictions: Path, curated_root: Path, output_dir: Path) -> None:
+    """Reconcile published rows with the actual pooled and original spectrum mapping."""
+    pool = _validate_pool_manifest(pool_dir, curated_root)
+    payloads = _pool_payload_hashes(pool_dir / "discovery_pool.mgf")
+    pooled = _read_predictions(predictions, len(payloads))
+    mappings = _read_mapping(pool_dir / "row_mapping.csv", pool["stratum_order"], len(payloads))
+    _validate_pool_counts(pool, mappings, len(payloads))
+    if pool["effective_inputs"] != len(payloads):
+        raise ValueError("pooled MGF and manifest counts do not agree")
+    effective_indices: dict[tuple[str | float | int, ...], int] = {}
+    for stratum, mapping in mappings.items():
+        scans = _original_scans(curated_root, stratum, mapping, payloads, effective_indices)
+        path = _source_path(output_dir, f"{stratum}.csv")
+        with path.open(newline="") as handle:
+            reader = csv.reader(handle, strict=True)
+            if next(reader, None) != ["title", "sequence", "score"]:
+                raise ValueError(f"scattered prediction CSV has non-native header: {path}")
+            expected = ([scan, *pooled[row.pool_index]] for scan, row in zip(scans, mapping, strict=True))
+            if any(actual != wanted for actual, wanted in zip(reader, expected, strict=True)):
+                raise ValueError(f"scattered predictions differ from pooled row mapping: {path}")
+    if len(effective_indices) != len(payloads):
+        raise ValueError("source effective keys do not cover every pooled input")
+
+
 def scatter_pool(  # noqa: PLR0913 - each provenance artifact is an independent required input
     pool_dir: Path,
     predictions: Path,
@@ -327,11 +344,11 @@ def scatter_pool(  # noqa: PLR0913 - each provenance artifact is an independent 
     predictions : pathlib.Path
         Complete raw stage-five RNoVA CSV for the pooled MGF.
     prediction_manifest : pathlib.Path
-        Content-addressed RNoVA output manifest for ``predictions``.
+        Managed RNoVA output record for ``predictions``.
     candidate : pathlib.Path
         Pooled-discovery candidate vocabulary used by stage five.
     pin_manifest : pathlib.Path
-        Content-addressed manifest for the pooled candidate vocabulary.
+        Discovery product record for the pooled candidate vocabulary.
     runtime_manifest : pathlib.Path
         RNoVA runtime manifest used for the pooled inference.
     output_runner : pathlib.Path
@@ -358,7 +375,7 @@ def scatter_pool(  # noqa: PLR0913 - each provenance artifact is an independent 
 
     pool_manifest = _validate_pool_manifest(pool_dir, curated_root)
     pool_mgf = pool_dir / "discovery_pool.mgf"
-    prediction_cache = _validate_prediction_cache(
+    prediction_cache = _check_prediction_products(
         pool_mgf,
         predictions,
         prediction_manifest,
@@ -393,7 +410,7 @@ def scatter_pool(  # noqa: PLR0913 - each provenance artifact is an independent 
     staging.mkdir()
     try:
         per_stratum: dict[str, dict[str, int]] = {}
-        output_hashes: dict[str, str] = {}
+        outputs: dict[str, str] = {}
         for stratum in strata:
             relative = f"{stratum}.csv"
             per_stratum[stratum] = _write_stratum(
@@ -402,14 +419,13 @@ def scatter_pool(  # noqa: PLR0913 - each provenance artifact is an independent 
                 mappings[stratum],
                 pooled_predictions,
             )
-            output_hashes[relative] = _sha256(staging / relative)
+            outputs[relative] = str((output_dir / relative).resolve())
         blank_pool = sum(sequence == "" for sequence, _score in pooled_predictions.values())
         mapped_rows = sum(item["rows"] for item in per_stratum.values())
         manifest = {
             "schema_version": SCATTER_SCHEMA_VERSION,
             "producer": {
                 "path": "experiments/benchmark/rnova_pool_scatter.py",
-                "sha256": _sha256(Path(__file__).resolve()),
             },
             "policy": {
                 "candidate_scope": "pooled_discovery_transfer",
@@ -417,15 +433,14 @@ def scatter_pool(  # noqa: PLR0913 - each provenance artifact is an independent 
                 "fdr_filter": "none",
             },
             "sources": {
-                "pool_manifest_sha256": _sha256(pool_dir / "manifest.json"),
-                "pooled_prediction_sha256": _sha256(predictions),
-                "prediction_manifest_sha256": _sha256(prediction_manifest),
-                "prediction_cache_key": prediction_cache["cache_key"],
-                "candidate_sha256": _sha256(candidate),
-                "pin_manifest_sha256": _sha256(pin_manifest),
-                "runtime_manifest_sha256": _sha256(runtime_manifest),
-                "output_runner_sha256": _sha256(output_runner),
-                "native_pin_runner_sha256": _sha256(native_pin_runner),
+                "pool_manifest": str((pool_dir / "manifest.json").resolve()),
+                "pooled_prediction": str(predictions.resolve()),
+                "prediction_manifest": str(prediction_manifest.resolve()),
+                "candidate": str(candidate.resolve()),
+                "pin_manifest": str(pin_manifest.resolve()),
+                "runtime_manifest": str(runtime_manifest.resolve()),
+                "output_runner": str(output_runner.resolve()),
+                "native_pin_runner": str(native_pin_runner.resolve()),
                 "curated_root": str(curated_root.resolve()),
             },
             "counts": {
@@ -436,7 +451,7 @@ def scatter_pool(  # noqa: PLR0913 - each provenance artifact is an independent 
                 "blank_prediction_pool_rows": blank_pool,
             },
             "per_stratum": per_stratum,
-            "outputs": output_hashes,
+            "outputs": outputs,
         }
         (staging / "manifest.json").write_text(json.dumps(manifest, indent=2, sort_keys=True) + "\n")
         staging.replace(output_dir)

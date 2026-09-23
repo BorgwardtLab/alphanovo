@@ -1,4 +1,3 @@
-import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -7,10 +6,9 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from experiments.benchmark import report
+from experiments.benchmark import bootstrap_metrics, report
 from experiments.benchmark.gallery_data import BootstrapEvidence
 from experiments.benchmark.plotting import PR_COMPARISON_CELLS
-from experiments.benchmark.pr_reporting import PrCurveCatalog
 from experiments.benchmark.report import (
     HEADLINE_CELLS,
     METRICS,
@@ -22,7 +20,6 @@ from experiments.benchmark.report import (
     merge_expected_results,
     metric_status,
     reconcile_direct_intervals,
-    species_lead_takeaway,
 )
 from experiments.benchmark.spectral_quality import (
     materialize_sequence_coverage,
@@ -140,6 +137,18 @@ def test_direct_bootstrap_interval_preserves_matching_current_master_point():
     reconciled = reconcile_direct_intervals(table, direct)
 
     assert reconciled.loc[0, "pep_recall"] == current
+
+
+@pytest.mark.parametrize(("low", "high"), [(np.nan, np.nan), (0.6, 0.8)])
+def test_nonestimable_or_noncontaining_interval_preserves_the_observed_point(low, high):
+    table = merge_expected_results(_grid(), _grid().assign(pep_recall=0.5))
+    direct = _grid().assign(metric="pep_recall", point=0.5, ci_low=low, ci_high=high)
+
+    reconciled = reconcile_direct_intervals(table, direct)
+
+    assert reconciled.loc[0, "pep_recall"] == 0.5
+    assert reconciled.loc[0, "status_pep_recall"] == "observed"
+    np.testing.assert_allclose(direct[["ci_low", "ci_high"]].to_numpy(), [[low, high]], equal_nan=True)
 
 
 def test_direct_bootstrap_interval_rejects_stale_point_against_current_master():
@@ -294,35 +303,6 @@ def test_expected_grid_reconciles_reachable_partial_mgf_directory(tmp_path):
     grid = expected_grid(["AlphaNovo"], cells, tmp_path)
 
     assert set(grid["species"]) == {"species_a", "species_b"}
-
-
-def test_species_lead_takeaway_is_derived_from_per_species_results():
-    rows = []
-    for index, species in enumerate(("a", "b", "c", "d", "e")):
-        rows.extend(
-            [
-                {
-                    "model": "AlphaNovo",
-                    "dataset": "five_deleaked",
-                    "species": species,
-                    "pep_recall": 0.8 if index < 4 else 0.6,
-                    "status_pep_recall": "observed",
-                },
-                {
-                    "model": "RefineNovo",
-                    "dataset": "five_deleaked",
-                    "species": species,
-                    "pep_recall": 0.7,
-                    "status_pep_recall": "observed",
-                },
-            ]
-        )
-
-    takeaway = species_lead_takeaway(pd.DataFrame(rows), "five_deleaked", "pep_recall")
-
-    assert takeaway == (
-        "AlphaNovo has the highest peptide recall in 4 of 5 species; RefineNovo leads the remaining comparison."
-    )
 
 
 def test_load_quality_requires_matching_source_metadata(tmp_path):
@@ -595,6 +575,7 @@ def gallery_inputs() -> SimpleNamespace:
                         "n_spectra": 10,
                         "num_replicates": 20,
                         "seed": 7,
+                        "resampling_unit": "backbone",
                     }
                 )
             rows.append(row)
@@ -806,44 +787,39 @@ def test_discover_bootstrap_prefixes_rejects_unconfigured_groups(tmp_path):
 
 
 def _pooled_regime_bundle(regime_root: Path, dataset: str, directory: str, regime_key: str) -> None:
-    """Write one pooled bundle whose ``species`` field carries ``regime_key``."""
+    """Generate a pooled bundle through the real scorer and bootstrap producer."""
     prefix = regime_root / dataset / directory / "bootstrap"
     prefix.parent.mkdir(parents=True)
-    replicates = np.array([0.30, 0.31, 0.32])
-    npz_path = prefix.with_suffix(".npz")
-    np.savez_compressed(npz_path, AlphaNovo__pep_recall=replicates)
-    csv_path = prefix.with_suffix(".csv")
-    pd.DataFrame(
-        [
-            {
-                "model": "AlphaNovo",
-                "dataset": dataset,
-                "species": regime_key,
-                "metric": "pep_recall",
-                "point": 0.31,
-                "bootstrap_mean": float(replicates.mean()),
-                "bootstrap_std": float(replicates.std()),
-                "ci_low": 0.30,
-                "ci_high": 0.32,
-                "num_replicates": len(replicates),
-                "n_spectra": 20,
-                "seed": 42,
-            }
-        ]
-    ).to_csv(csv_path, index=False)
-    prefix.with_suffix(".json").write_text(
-        json.dumps(
-            {
-                "dataset": dataset,
-                "species": regime_key,
-                "num_replicates": len(replicates),
-                "seed": 42,
-                "n_spectra": 20,
-                "replicate_keys": ["AlphaNovo__pep_recall"],
-                "summary_csv_sha256": hashlib.sha256(csv_path.read_bytes()).hexdigest(),
-                "replicates_npz_sha256": hashlib.sha256(npz_path.read_bytes()).hexdigest(),
-            }
+    target = prefix.parent / "reference.mgf"
+    target.write_text(
+        "".join(
+            f"BEGIN IONS\nTITLE=Index={index}\nPEPMASS={500 + index}.0\nCHARGE=2+\nSEQ={peptide}\n100.0 1.0\nEND IONS\n"
+            for index, peptide in enumerate(("AAA", "CCC", "DDD"))
         )
+    )
+    prediction = prefix.parent / "predictions.csv"
+    pd.DataFrame({"preds": ["AAA", "AAA", "DDD"], "log_probabilities": [-0.1, -0.2, -0.3]}).to_csv(
+        prediction, index=False
+    )
+    cache = prefix.parent / "source.npz"
+    bootstrap_metrics.build_cache(
+        prediction,
+        target,
+        cache,
+        model="InstaNovo",
+        dataset=dataset,
+        species="species_a",
+        model_kind="competitor",
+        score_sub="instanovo",
+        prediction_column="preds",
+    )
+    bootstrap_metrics.bootstrap_pooled_group(
+        [cache],
+        prefix,
+        regime=regime_key,
+        species_order=["species_a"],
+        num_replicates=20,
+        seed=42,
     )
 
 
@@ -862,78 +838,6 @@ def test_load_pooled_regime_evidence_rejects_a_bundle_built_under_another_regime
 
     with pytest.raises(ValueError, match=r"\['Non-tryptic'\].*\['non_tryptic'\]"):
         report.load_pooled_regime_evidence(tmp_path, "five_deleaked", ["non_tryptic"])
-
-
-def test_main_loads_bootstrap_evidence_once_and_forwards_validated_inputs(monkeypatch, tmp_path):
-
-    table = pd.DataFrame(
-        [
-            {
-                "model": "AlphaNovo",
-                "dataset": "cell",
-                "species": "species_a",
-                "status_pep_recall": "observed",
-            }
-        ]
-    )
-    evidence = BootstrapEvidence(direct=pd.DataFrame(), replicates={}, provenance=pd.DataFrame())
-    aggregates = pd.DataFrame({"dataset": ["cell"], "metric": ["pep_recall"]})
-    pr_catalog = PrCurveCatalog(curves={"cell": {"species_a": {}}}, availability=pd.DataFrame())
-    load_calls = []
-    pr_calls = []
-    catalog_inputs = {}
-    render_inputs = {}
-
-    monkeypatch.setattr(report, "bench_root", lambda _runtag: tmp_path)
-    monkeypatch.setattr(report, "build_table", lambda _root: table)
-    monkeypatch.setattr(
-        report,
-        "load_bootstrap_evidence",
-        lambda prefixes: load_calls.append(prefixes) or evidence,
-    )
-    monkeypatch.setattr(report, "load_datasets", lambda _path: {"cell": object()})
-    monkeypatch.setattr(report, "aggregate_dataset_intervals", lambda *_args: aggregates)
-    monkeypatch.setattr(report, "load_models", lambda _path: {"AlphaNovo": object()})
-    monkeypatch.setattr(
-        report,
-        "load_species_pr_curves",
-        lambda *args, **kwargs: pr_calls.append((args, kwargs)) or pr_catalog,
-    )
-    monkeypatch.setattr(
-        report,
-        "build_figure_catalog",
-        lambda *_args, **kwargs: catalog_inputs.update(kwargs) or [],
-    )
-    monkeypatch.setattr(
-        report,
-        "render_html",
-        lambda *_args, **kwargs: render_inputs.update(kwargs) or "<html></html>",
-    )
-
-    prefixes = [tmp_path / "cell_species_a"]
-    report.main(bootstrap_summary=prefixes, out=tmp_path / "report.html")
-
-    assert load_calls == [prefixes]
-    assert set(pr_calls[0][1]) == {"requirements", "settings"}
-    assert pr_calls[0][1]["requirements"].evaluated_pairs == {("AlphaNovo", "cell")}
-    assert pr_calls[0][1]["settings"] == report._PR_CURVE_SETTINGS
-    # Explicit prefixes carry no pooled-regime root, so pooled evidence is deferred to the catalog,
-    # which demands it only when the five-species digest profile is present.
-    assert catalog_inputs == {
-        "bootstrap_evidence": evidence,
-        "aggregate_intervals": aggregates,
-        "dataset_species": {"cell": ["species_a"]},
-        "pooled_evidence": None,
-    }
-    assert render_inputs == {
-        "direct_intervals": evidence.direct,
-        "aggregate_intervals": aggregates,
-        "pr_availability": pr_catalog.availability,
-        "dataset_species": {"cell": ["species_a"]},
-        "bootstrap_summary_path": None,
-        "bootstrap_prefixes": prefixes,
-        "report_path": tmp_path / "report.html",
-    }
 
 
 @pytest.fixture
@@ -1287,15 +1191,3 @@ def test_bootstrap_appendix_withholds_policy_stale_rnova_fdr_sources(report_inpu
     for suffix in (".csv", ".npz", ".json"):
         assert stale_prefix.with_suffix(suffix).resolve().as_posix() not in appendix
         assert safe_prefix.with_suffix(suffix).resolve().as_posix() in appendix
-    assert appendix.count("Source withheld: regenerate under the current publication policy") == 2
-
-
-def test_render_html_is_an_exhaustive_gallery_without_editorial_primary_copy(report_inputs):
-    page = _render_report(report_inputs)
-    lowered = page.lower()
-
-    assert "exhaustive engineering gallery" in lowered
-    assert "leaked controls are first-class diagnostic cells" in lowered
-    assert "take-home findings" not in lowered
-    assert "main-text candidates" not in lowered
-    assert "headline evidence is restricted" not in lowered

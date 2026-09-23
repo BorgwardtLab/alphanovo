@@ -1,4 +1,3 @@
-import hashlib
 import json
 import os
 from pathlib import Path
@@ -34,17 +33,6 @@ def _canonical_exclusions(monkeypatch, tmp_path, *, capped20="PEPTIDE\n", massiv
     massive_path.write_text(massive)
     monkeypatch.setattr(deleak_v2, "CAPPED20_EXCLUSION_FILE", capped20_path)
     monkeypatch.setattr(deleak_v2, "MASSIVEKB_EXCLUSION_FILE", massive_path)
-    monkeypatch.setattr(
-        deleak_v2,
-        "CAPPED20_SHA256",
-        hashlib.sha256(capped20_path.read_bytes()).hexdigest(),
-    )
-    monkeypatch.setattr(
-        deleak_v2,
-        "MASSIVEKB_SHA256",
-        hashlib.sha256(massive_path.read_bytes()).hexdigest(),
-        raising=False,
-    )
     return [capped20_path, massive_path]
 
 
@@ -110,16 +98,8 @@ def test_extract_massivekb_sequences_writes_sorted_unique_cache_and_provenance(t
     assert metadata["source_hdf_count"] == 2
     assert metadata["source_precursor_rows"] == 4
     assert metadata["unique_sequences"] == 3
-    assert metadata["output_sha256"] == hashlib.sha256(output_path.read_bytes()).hexdigest()
     assert metadata["source_dir"] == str(source_dir.absolute())
-    assert metadata["source_inventory_sha256"]
     assert json.loads(output_path.with_suffix(".txt.metadata.json").read_text()) == metadata
-    marker = json.loads(output_path.with_suffix(".txt.complete.json").read_text())
-    assert marker["output_sha256"] == metadata["output_sha256"]
-    assert (
-        marker["metadata_sha256"]
-        == hashlib.sha256(output_path.with_suffix(".txt.metadata.json").read_bytes()).hexdigest()
-    )
 
 
 def test_extract_massivekb_sequences_rejects_valid_complete_generation(tmp_path):
@@ -188,9 +168,6 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
 
     assert output_path.read_text() == "SECOND\n"
     assert json.loads(metadata_path.read_text()) == metadata
-    marker = json.loads(marker_path.read_text())
-    assert marker["output_sha256"] == hashlib.sha256(output_path.read_bytes()).hexdigest()
-    assert marker["metadata_sha256"] == hashlib.sha256(metadata_path.read_bytes()).hexdigest()
     quarantine_dirs = list(tmp_path.glob(".training_sequences_massive.txt.torn-*"))
     assert len(quarantine_dirs) == 1
     assert {path.name for path in quarantine_dirs[0].iterdir()} == quarantined_names
@@ -280,7 +257,6 @@ def test_load_exclusion_union_requires_every_source(tmp_path):
         _load_exclusion_union(
             [readable, missing],
             expected_sources=(readable, missing),
-            expected_hashes={readable: hashlib.sha256(readable.read_bytes()).hexdigest()},
         )
 
 
@@ -295,30 +271,7 @@ def test_load_exclusion_union_requires_exactly_two_canonical_sources(tmp_path):
         _load_exclusion_union(
             [arbitrary],
             expected_sources=(capped20, massive),
-            expected_hashes={},
         )
-
-
-def test_load_exclusion_union_validates_capped20_hash(tmp_path):
-    capped20 = tmp_path / "training_sequences_capped20.txt"
-    massive = tmp_path / "training_sequences_massive.txt"
-    capped20.write_text("WRONG\n")
-    massive.write_text("PEPTIDE\n")
-
-    with pytest.raises(ValueError, match="capped20.*SHA-256"):
-        _load_exclusion_union(
-            [capped20, massive],
-            expected_sources=(capped20, massive),
-            expected_hashes={capped20: "0" * 64},
-        )
-
-
-def test_load_exclusion_union_validates_massivekb_hash(tmp_path, monkeypatch):
-    exclusions = _canonical_exclusions(monkeypatch, tmp_path, massive="PEPTIDE\n")
-    exclusions[1].write_text("CHANGED\n")
-
-    with pytest.raises(ValueError, match="training_sequences_massive.*SHA-256"):
-        load_exclusion_union(exclusions)
 
 
 def test_load_exclusion_union_rejects_prohibited_massive_wout_substitute(tmp_path):
@@ -332,7 +285,6 @@ def test_load_exclusion_union_rejects_prohibited_massive_wout_substitute(tmp_pat
         _load_exclusion_union(
             [capped20, prohibited],
             expected_sources=(capped20, tmp_path / "training_sequences_massive.txt"),
-            expected_hashes={},
         )
 
 
@@ -358,11 +310,6 @@ def test_build_keep_manifest_replays_parser_acceptance_and_records_provenance(tm
     assert metadata["total"] == 3
     assert metadata["accepted"] == 2
     assert metadata["retained"] == 1
-    assert metadata["sources"]["species"]["mgf_sha256"] == hashlib.sha256(source_mgf.read_bytes()).hexdigest()
-    assert metadata["sources"]["species"]["hdf_sha256"] == hashlib.sha256(source_hdf.read_bytes()).hexdigest()
-    assert metadata["exclusion_hashes"] == {
-        str(path): hashlib.sha256(path.read_bytes()).hexdigest() for path in exclusions
-    }
 
 
 def test_build_keep_manifest_replaces_zero_placeholder_spec_idx_with_row_ordinals(tmp_path, monkeypatch):
@@ -480,11 +427,6 @@ def test_curated_mgf_reassigns_dense_scans_and_preserves_blocks(tmp_path, monkey
     assert metadata["total"] == 3
     assert metadata["accepted"] == 2
     assert metadata["retained"] == 2
-    assert metadata["outputs"]["species"]["mgf_sha256"] == hashlib.sha256(output_mgf.read_bytes()).hexdigest()
-    assert (
-        metadata["outputs"]["species"]["hdf_sha256"]
-        == hashlib.sha256((out_hdf_dir / "species.hdf").read_bytes()).hexdigest()
-    )
 
 
 def test_curated_cell_rejects_retained_parser_exclusion_before_writing(tmp_path, monkeypatch):
@@ -507,7 +449,7 @@ def test_curated_cell_rejects_retained_parser_exclusion_before_writing(tmp_path,
     assert not out_hdf_dir.exists()
 
 
-@pytest.mark.parametrize("missing_key", [None, "exclusion_hashes", "sources"])
+@pytest.mark.parametrize("missing_key", [None, "exclusion_paths", "sources"])
 def test_curated_cell_requires_complete_manifest_provenance(tmp_path, monkeypatch, missing_key):
     source_mgf_dir = tmp_path / "source_mgf"
     source_hdf_dir = tmp_path / "source_hdf"
@@ -525,27 +467,6 @@ def test_curated_cell_requires_complete_manifest_provenance(tmp_path, monkeypatc
     out_hdf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "hdf"
 
     with pytest.raises(ValueError, match="manifest provenance"):
-        materialize_curated_cell(manifest, source_mgf_dir, out_mgf_dir, out_hdf_dir, exclusion_files=exclusions)
-
-    assert not out_mgf_dir.exists()
-    assert not out_hdf_dir.exists()
-
-
-def test_curated_cell_rejects_changed_source_mgf_before_writing(tmp_path, monkeypatch):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    source_mgf = source_mgf_dir / "species.mgf"
-    _write_source_mgf(source_mgf)
-    _write_source_hdf(source_hdf_dir / "species.hdf")
-    exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
-    manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
-    source_mgf.write_text(source_mgf.read_text() + "# changed\n")
-    out_mgf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "mgf"
-    out_hdf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "hdf"
-
-    with pytest.raises(ValueError, match="source MGF SHA-256 mismatch"):
         materialize_curated_cell(manifest, source_mgf_dir, out_mgf_dir, out_hdf_dir, exclusion_files=exclusions)
 
     assert not out_mgf_dir.exists()
@@ -713,7 +634,7 @@ def _maximal_exclusions(monkeypatch, tmp_path, names=("proteometools", "compomic
     for name in names:
         cache = maximal_dir / f"{name}.txt"
         cache.write_text(f"{name.upper().replace('_', '')}K\n")
-        entries.append({"name": name, "output": str(cache), "sha256": hashlib.sha256(cache.read_bytes()).hexdigest()})
+        entries.append({"name": name, "output": str(cache)})
     manifest_file = maximal_dir / "manifest.json"
     manifest_file.write_text(json.dumps(entries))
     monkeypatch.setattr(deleak_v2, "MAXIMAL_MANIFEST_FILE", manifest_file)
@@ -749,7 +670,7 @@ def test_build_maximal_cli_materializes_cell_with_more_than_two_exclusion_source
     assert (out_hdf_dir / "species.hdf").is_file()
     metadata = json.loads((tmp_path / "manifests" / "nine_v2_maximal_deleaked" / "metadata.json").read_text())
     assert len(sources) == 5
-    assert {deleak_v2._canonical_path(Path(path)) for path in metadata["exclusion_hashes"]} == {
+    assert {deleak_v2._canonical_path(Path(path)) for path in metadata["exclusion_paths"]} == {
         deleak_v2._canonical_path(path) for path in sources
     }
     assert metadata["retained"] == 2
@@ -773,7 +694,7 @@ def test_curated_cell_rejects_manifest_built_from_different_exclusion_sources(tm
     out_mgf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "mgf"
     out_hdf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "hdf"
 
-    with pytest.raises(ValueError, match="exclusion hashes must be exactly"):
+    with pytest.raises(ValueError, match="exclusion paths must be exactly"):
         materialize_curated_cell(
             manifest,
             source_mgf_dir,

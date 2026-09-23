@@ -130,15 +130,14 @@ with open(path, "w") as handle:
 print("Patched ContraNovo.py denovo writer wiring.")
 PYEOF
 
-# Fetch the checkpoint (Google Drive). Without a trustworthy published size or
-# digest, an existing final cannot be verified and is deliberately refreshed.
+# Explicit setup refreshes the checkpoint through a private partial download.
 CKPT_PATH="${DEST_DIR}/ContraNovo.ckpt"
 CKPT_PARTIAL="${CKPT_PATH}.partial"
 if [[ -e "$CKPT_PARTIAL" && ( ! -f "$CKPT_PARTIAL" || -L "$CKPT_PARTIAL" ) ]]; then
   echo "FATAL: checkpoint partial is not a regular file: $CKPT_PARTIAL" >&2
   exit 1
 fi
-echo "WARNING: ContraNovo publishes no trustworthy checkpoint checksum or exact size; refreshing the checkpoint." >&2
+echo "Refreshing ContraNovo checkpoint at the requested destination."
 echo "Downloading ContraNovo.ckpt via gdown into ${CKPT_PARTIAL}..."
 "${GDOWN[@]}" --continue "${CKPT_URL}" -O "${CKPT_PARTIAL}" || {
   echo "gdown failed. Download manually from:" >&2

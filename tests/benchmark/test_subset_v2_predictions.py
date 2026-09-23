@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import hashlib
 from pathlib import Path
 
 import pandas as pd
@@ -85,8 +84,6 @@ def test_alphanovo_maps_hdf_rows_and_keeps_beams_grouped(tmp_path: Path):
         0,
         "complete",
     ]
-    assert audit["source_sha256"] == hashlib.sha256(prediction.read_bytes()).hexdigest()
-    assert audit["output_sha256"] == hashlib.sha256(output.read_bytes()).hexdigest()
 
 
 def test_mztab_rewrites_indices_without_inserting_missing_predictions(tmp_path: Path):

@@ -1,10 +1,7 @@
-"""Per-spectrum de novo tables for the PXD006939 figures: labelled spectra, top-beam predictions, metrics.
+"""Backbone tables for HLA motif, binding and novelty analyses.
 
-One loader per concept so the pooled length figure, the per-allele length grid and any future
-spectrum-level panel share a single matching convention instead of re-deriving it. Matching follows
-``shared/eval_model.py``: I/L-merged peptides, modifications stripped, top beam only, and the labelled set
-restricted to the raw files a model actually produced predictions for (a skipped spectrum is a miss, not an
-exclusion).
+Sequencing accuracy is scored by ``shared.novor`` against reference chemistry;
+the normalized backbones here cannot certify a correct spectrum assignment.
 """
 
 import concurrent.futures
@@ -17,20 +14,24 @@ from pathlib import Path
 import pandas as pd
 from loguru import logger
 
-from experiments.immunopeptidomics.shared import eval as ev
+from alphanovo.tokenizers import Alphabet
+from experiments.immunopeptidomics.shared.external_to_predictions import (
+    normalize_alphanovo_prediction,
+    normalize_prediction,
+)
+from external_model_evals.alphanovo import load_alphabet_contract
 
 # A decoder can emit its special tokens inside the peptide string (``AAAA<MASK>``, ``<UNK>GHVVLK``). Those
 # are not sequences: they must never be counted as a peptide the model found, and no predictor can score
 # them. ``I`` is allowed because ground-truth peptides are kept raw while de novo output is I/L-merged.
 AA_ONLY = r"^[ACDEFGHIKLMNPQRSTVWY]+$"
 
-# Reading prediction CSVs dominates every panel that recomputes per-spectrum metrics: for one model on
-# PXD006939 HLA-I, 51 files cost 14.7 s of a 16.7 s load, and captan/abelin carry ~200 files per model
-# across twelve models. The normalised top-beam frame is cached as parquet, which reads back in 0.54 s,
-# keyed on a stat-only fingerprint of the source CSVs so a stale cache cannot outlive its inputs.
+# Cache normalized backbones for motif and binder analyses. The key records input
+# paths and schema, so refresh=True is required after replacing predictions.
 CACHE_ROOT = Path(
     os.environ.get("DENOVO_SPECTRA_CACHE", "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/cache/top_beam")
 )
+CACHE_SCHEMA_VERSION = 1
 
 # The cold read is filesystem-latency bound, not CPU bound, so worker threads overlap rather than contend.
 READ_WORKERS = 8
@@ -53,10 +54,10 @@ def load_labels(gt_parquet: str) -> pd.DataFrame:
     -------
     pd.DataFrame
         Columns ``rawbase``, ``scan``, ``sample``, ``peptide_unmod`` (raw GT sequence, needed to join
-        binding-predictor tables), ``pep_gt`` (I/L-merged, for matching) and ``nAA``.
+        binding-predictor tables), ``pep_gt`` (I/L-merged, for grouping) and ``nAA``.
     """
     gt = pd.read_parquet(gt_parquet)
-    gt["pep_gt"] = gt["peptide_unmod"].map(ev.il)
+    gt["pep_gt"] = gt["peptide_unmod"].fillna("").astype(str).str.upper().str.replace("I", "L", regex=False)
     lab = gt.drop_duplicates(["rawbase", "scan"])[["rawbase", "scan", "sample", "peptide_unmod", "pep_gt"]].copy()
     lab["nAA"] = lab["pep_gt"].str.len()
     return lab
@@ -71,24 +72,11 @@ def has_predictions(pred_dir: str) -> bool:
     return bool(glob.glob(os.path.join(pred_dir, "*_predictions.csv")))
 
 
-def _fingerprint(files: list[str]) -> str:
-    """Stat-only fingerprint of a prediction directory: name, size and mtime of every CSV.
-
-    Costs ~2 ms for 51 files, so it is affordable on every call, and it changes whenever a file is added,
-    removed, replaced or rewritten in place -- the ways a model's output actually changes.
-    """
-    parts = []
-    for f in files:
-        st = os.stat(f)
-        parts.append(f"{os.path.basename(f)}:{st.st_size}:{st.st_mtime_ns}")
-    return hashlib.sha256("\n".join(parts).encode()).hexdigest()[:16]
-
-
 def _read_prediction_csvs(files: list[str]) -> pd.DataFrame:
     """Concatenate prediction CSVs, tagging each row with the raw file it came from."""
 
     def one(f: str) -> pd.DataFrame:
-        d = pd.read_csv(f)
+        d = pd.read_csv(f, keep_default_na=False)
         d["rawbase"] = os.path.basename(f)[: -len("_predictions.csv")]
         return d
 
@@ -97,28 +85,53 @@ def _read_prediction_csvs(files: list[str]) -> pd.DataFrame:
     return pd.concat(frames, ignore_index=True)
 
 
-def _normalise_top_beam(preds: pd.DataFrame) -> pd.DataFrame:
-    """Reduce raw prediction rows to one top-beam row per spectrum with I/L-merged peptides."""
-    pep_col = next(c for c in preds.columns if "detokenized_unmodified" in c)
-    preds = preds.rename(columns={"spec_idx": "scan"})
-    preds["pep_pred"] = preds[pep_col].map(ev.il)
-    preds["score"] = pd.to_numeric(preds["score"], errors="coerce")
-    if "beam_rank" in preds:
-        preds = preds[preds["beam_rank"] == 0]
-    return preds.drop_duplicates(["rawbase", "scan"])[["rawbase", "scan", "pep_pred", "score"]]
+def _normalise_top_beam(preds: pd.DataFrame, *, alphabet: Alphabet | None = None) -> pd.DataFrame:
+    """Normalize native or adapter CSVs to the shared unmodified-backbone endpoint.
 
-
-def _cache_path(pred_dir: str, files: list[str]) -> Path:
-    """Cache path for one prediction directory: readable tail, full-path hash, content fingerprint.
-
-    The tail is for humans reading ``ls``; the path hash is what makes the name unique. Truncating the
-    directory to a readable length alone would let two directories sharing a tail land on the same
-    stem, and since superseded entries are pruned by stem glob they would then evict each other on
-    every alternating call.
+    Native AlphaNovo IDs require the saved alphabet; detokenized columns are never
+    authoritative. External adapters supply preprocessed generic ``prediction_raw``.
     """
+    preds = preds.rename(columns={"spec_idx": "scan"}).copy()
+    if "beam_rank" in preds:
+        preds = preds[pd.to_numeric(preds["beam_rank"], errors="coerce") == 0].copy()
+    native_columns = [column for column in ("peptide_prediction", "predicted_0") if column in preds]
+    if alphabet is not None:
+        if not native_columns:
+            raise ValueError("AlphaNovo prediction table requires saved native token IDs")
+        parsed_values = [normalize_alphanovo_prediction(value, alphabet) for value in preds[native_columns[0]]]
+    else:
+        if native_columns:
+            raise ValueError("AlphaNovo native token IDs require an explicit saved alphabet contract")
+        if "prediction_raw" not in preds:
+            raise ValueError("external prediction table requires adapted prediction_raw; detokenized fields are lossy")
+        parsed_values = [normalize_prediction(value) for value in preds["prediction_raw"]]
+    parsed = pd.DataFrame(
+        parsed_values,
+        index=preds.index,
+        columns=["raw", "pep_pred", "emitted", "valid"],
+    )
+    for column, flag in (("prediction_emitted", "emitted"), ("prediction_valid", "valid")):
+        if column in preds:
+            declared = preds[column].map(lambda value: str(value).strip().lower() if pd.notna(value) else None)
+            present = declared.notna()
+            if (~declared[present].isin(["true", "false"])).any():
+                raise ValueError(f"{column} must contain explicit boolean values")
+            if (declared[present].eq("true") != parsed.loc[present, flag]).any():
+                raise ValueError(f"{column} disagrees with parsed prediction content; regenerate adapter output")
+    preds["pep_pred"] = parsed["pep_pred"].str.replace("I", "L", regex=False)
+    preds["emitted"], preds["valid"] = parsed["emitted"], parsed["valid"]
+    preds["score"] = pd.to_numeric(preds["score"], errors="coerce")
+    return preds.drop_duplicates(["rawbase", "scan"])[["rawbase", "scan", "pep_pred", "score", "emitted", "valid"]]
+
+
+def _cache_path(pred_dir: str, files: list[str], alphabet_contract: str | Path | None = None) -> Path:
+    """Locate a cache by input paths, saved alphabet path, and normalization schema."""
     tail = pred_dir.strip("/").replace("/", "_")[-60:].lstrip("_")
-    where = hashlib.sha256(pred_dir.encode()).hexdigest()[:8]
-    return CACHE_ROOT / f"{tail}-{where}-{_fingerprint(files)}.parquet"
+    where = hashlib.sha256(str(Path(pred_dir).resolve()).encode()).hexdigest()[:8]
+    paths = [str(Path(path).resolve()) for path in sorted(files)]
+    paths.append(str(Path(alphabet_contract).resolve()) if alphabet_contract is not None else "")
+    key = hashlib.sha256("\0".join(paths).encode()).hexdigest()[:24]
+    return CACHE_ROOT / f"{tail}-{where}-v{CACHE_SCHEMA_VERSION}-{key}.parquet"
 
 
 def _store(cache: Path, frame: pd.DataFrame) -> None:
@@ -152,77 +165,48 @@ def _store(cache: Path, frame: pd.DataFrame) -> None:
             old.unlink(missing_ok=True)
 
 
-def load_top_beam(pred_dir: str) -> pd.DataFrame:
+def load_top_beam(pred_dir: str, *, alphabet_contract: str | Path | None = None, refresh: bool = False) -> pd.DataFrame:
     """Top-beam prediction per spectrum for one model, cached across processes.
+
+    The saved vocabulary is loaded on every call. Cached normalization is not
+    authenticated; request refresh after replacing predictions or saved alphabets.
 
     Parameters
     ----------
     pred_dir : str
         Directory of ``*_predictions.csv``, one per raw file.
+    alphabet_contract : str or Path, optional
+        Saved inference alphabet for native AlphaNovo IDs; required for native tables.
+    refresh : bool
+        Recompute and replace the cache instead of reusing a schema-valid entry.
 
     Returns
     -------
     pd.DataFrame
-        ``rawbase``, ``scan``, I/L-merged ``pep_pred`` and the model's own confidence ``score`` (scales are
-        not comparable across models; calibrate before comparing).
+        ``rawbase``, ``scan``, I/L-merged ``pep_pred``, model confidence ``score``, and
+        boolean ``emitted``/``valid``. Invalid emissions have no matchable backbone.
     """
     files = sorted(glob.glob(os.path.join(pred_dir, "*_predictions.csv")))
     if not files:
         raise FileNotFoundError(f"no *_predictions.csv under {pred_dir}")
-    cache = _cache_path(pred_dir, files)
-    if cache.exists():
+    alphabet = load_alphabet_contract(Path(alphabet_contract)) if alphabet_contract is not None else None
+    cache = _cache_path(pred_dir, files, alphabet_contract)
+    if cache.exists() and not refresh:
         try:
-            return pd.read_parquet(cache)
+            frame = pd.read_parquet(cache)
         except (OSError, ValueError) as exc:
             # An entry written by another user before the mode fix is readable only by them, and a
             # truncated one survives from any writer that did not rename into place. Neither is worth
             # failing a figure over when the CSVs are still there.
             logger.warning(f"ignoring unreadable cache {cache.name}: {exc}")
-    frame = _normalise_top_beam(_read_prediction_csvs(files))
+        else:
+            expected = {"rawbase", "scan", "pep_pred", "score", "emitted", "valid"}
+            if set(frame.columns) == expected and not frame.duplicated(["rawbase", "scan"]).any():
+                return frame
+            logger.warning(f"ignoring invalid normalized prediction cache {cache.name}")
+    frame = _normalise_top_beam(_read_prediction_csvs(files), alphabet=alphabet)
     _store(cache, frame)
     return frame
-
-
-def scored_spectra(preds: pd.DataFrame, lab: pd.DataFrame, runs: set[str]) -> pd.DataFrame:
-    """Labelled spectra of ``runs`` left-joined to one model's predictions, with an ``exact`` flag.
-
-    ``runs`` is the head-to-head denominator, normally ``deleak.shared_rawbases``: the runs EVERY compared
-    model predicted on. It is required rather than defaulted to the model's own runs, because the models
-    were not run on the same input set -- AlphaNovo ran on the raw files directly (51 PXD006939-I runs)
-    while the external models ran on the labelled-spectrum MGFs (31). Scoring each model over its own runs
-    puts a different population under every line of the same panel, which is how the HLA-I length panels
-    came to plot AlphaNovo on 840,483 labelled spectra against competitors on 613,310. It is the same
-    denominator ``eval_model.evaluate_model`` enforces for the tables these panels sit beside.
-
-    Parameters
-    ----------
-    preds : pd.DataFrame
-        Output of :func:`load_top_beam`.
-    lab : pd.DataFrame
-        Output of :func:`load_labels`.
-    runs : set[str]
-        Run names every compared model covers.
-
-    Returns
-    -------
-    pd.DataFrame
-        ``lab`` restricted to ``runs``, plus ``pep_pred`` (empty string where the model skipped the
-        spectrum) and boolean ``exact``.
-
-    Raises
-    ------
-    ValueError
-        If the model has no predictions for one of ``runs``; a silently smaller denominator here would be
-        indistinguishable from a model that simply missed every spectrum of that run.
-    """
-    missing = runs - set(preds["rawbase"])
-    if missing:
-        raise ValueError(f"model lacks predictions for {len(missing)} shared runs, e.g. {sorted(missing)[:3]}")
-    scoped = lab[lab["rawbase"].isin(runs)]
-    m = scoped.merge(preds[preds["rawbase"].isin(runs)], on=["rawbase", "scan"], how="left")
-    m["pep_pred"] = m["pep_pred"].fillna("")
-    m["exact"] = m["pep_pred"] == m["pep_gt"]
-    return m
 
 
 def novel_on_unidentified(
@@ -275,38 +259,3 @@ def novel_on_unidentified(
         novel = novel[novel["pep_pred"].str.len().between(lo, hi)]
     novel["sample"] = novel["rawbase"].map(rawbase_sample)
     return novel
-
-
-def per_length(spectra: pd.DataFrame, lengths: list[int]) -> pd.DataFrame:
-    """Recall and precision per exact peptide length for one model.
-
-    Recall is ``exact / labelled`` (a skipped spectrum counts as a miss); precision is
-    ``exact / predicted``. Both are keyed on the ground-truth length, so the two share a population and
-    separate only where a model declines to predict.
-
-    Parameters
-    ----------
-    spectra : pd.DataFrame
-        Output of :func:`scored_spectra`.
-    lengths : list[int]
-        Exact peptide lengths to report, in plot order.
-
-    Returns
-    -------
-    pd.DataFrame
-        One row per length with ``nAA``, ``n_labeled``, ``n_predicted``, ``recall``, ``precision``.
-    """
-    rows = []
-    for length in lengths:
-        d = spectra[spectra["nAA"] == length]
-        made = d[d["pep_pred"] != ""]
-        rows.append(
-            {
-                "nAA": length,
-                "n_labeled": len(d),
-                "n_predicted": len(made),
-                "recall": d["exact"].mean() if len(d) else float("nan"),
-                "precision": made["exact"].mean() if len(made) else float("nan"),
-            }
-        )
-    return pd.DataFrame(rows)

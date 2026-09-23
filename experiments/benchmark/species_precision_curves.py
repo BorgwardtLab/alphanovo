@@ -24,11 +24,10 @@ from experiments.benchmark.publication_figures import (
     plot_species_precision_coverage_panel,
     plot_species_precision_recall_panel,
 )
-from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.report import load_digest_profile
 from experiments.benchmark.staging import bench_root
 
-CFG = Path("experiments/benchmark/config")
 DEFAULT_OUTPUT = Path("outputs/benchmark-report/figures/precision-curves/by-species")
 _REGIME_LABELS = {
     "non-tryptic": "Non-tryptic",
@@ -173,11 +172,11 @@ def main(
     )
     if digest is None:
         raise ValueError("a provenance-validated five_deleaked digest profile is required")
-    # The five-species species list is identical across the leaked and deleaked cells, so
-    # read it from whichever of them is in scope; ALPHANOVO_PR_CELLS may exclude one.
+    # The test-species list is identical across the leaked and deleaked cells, so
+    # read it from whichever is in scope; ALPHANOVO_PR_CELLS may exclude one.
     five_cells = tuple(cell for cell in ("five_leaked", "five_deleaked") if cell in counts)
     if not five_cells:
-        raise ValueError("no five-species cell is in scope; check ALPHANOVO_PR_CELLS")
+        raise ValueError("no cross-species test cell is in scope; check ALPHANOVO_PR_CELLS")
     five_groups = _five_species_groups(digest, list(counts[five_cells[0]]))
     five_requirements = {cell: _strict_requirements(counts, models, cell) for cell in five_cells}
     regime_curves = _load_complete_regime_curves(

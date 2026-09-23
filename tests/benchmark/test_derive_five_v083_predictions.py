@@ -76,8 +76,8 @@ def _complete_audit(model_name: str) -> pd.DataFrame:
                 "written_rows": matched_rows,
                 "missing_rows": 0,
                 "status": "complete",
-                "source_sha256": "source",
-                "output_sha256": "output",
+                "source_path": "source.csv",
+                "output_path": "output.csv",
             }
             for species, (_full_rows, matched_rows) in SMALL_COUNTS.items()
         ]

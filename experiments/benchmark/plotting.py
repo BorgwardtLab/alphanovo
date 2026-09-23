@@ -11,6 +11,7 @@ from matplotlib.figure import Figure
 from matplotlib.legend import Legend
 from matplotlib.lines import Line2D
 
+from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import save_figure
@@ -28,6 +29,8 @@ MODEL_ORDER = (
     "ContraNovo",
     "ModaNovo",
     "RNoVA",
+    "InstaNovo-P",
+    "PrimeNovo-PTM",
 )
 MAIN_FIGURE_EXCLUDED_MODEL_KEYS = frozenset({"instanovo", "pihelixnovo", "helixnovo"})
 STATUS_ORDER = ("missing", "not_evaluated", "not_applicable", "partial")
@@ -248,18 +251,20 @@ if _PR_CELL_FILTER:
 PR_COMPARISON_CELLS = tuple(cell for row in PR_COMPARISON_ROWS for cell in row)
 
 DISPLAY_LABELS = {
-    "five_deleaked": "Five species\nDeleaked",
-    "five_leaked": "Five species\nLeaked",
+    "five_deleaked": "Four test species\nCandidate holdout",
+    "five_leaked": "Four test species\nLeaked control",
     "nine_species": "Nine species",
     "coverage": "Coverage",
-    "pep_recall": "Peptide recall",
-    "pep_precision": "Peptide precision",
-    "aa_recall": "Amino-acid recall",
-    "aa_precision": "Amino-acid precision",
-    "fdr_recall": "Recall at FDR",
+    "pep_recall": "Peptide mass recall",
+    "pep_precision": "Peptide mass precision",
+    "aa_recall": "Residue mass recall",
+    "aa_precision": "Residue mass precision",
+    "fdr_recall": "Retrospective mass recall at FDR",
     "PiPrimeNovo": r"$\pi$-PrimeNovo",
     "PiHelixNovo": r"$\pi$-HelixNovo",
     "PiHelixNovo2": r"$\pi$-HelixNovo 2",
+    "InstaNovo-P": "InstaNovo-P",
+    "PrimeNovo-PTM": r"$\pi$-PrimeNovo-PTM",
     "not_applicable": "Not applicable",
     "not_evaluated": "Not evaluated by policy",
     "missing": "No result",
@@ -282,6 +287,8 @@ MODEL_ABBREVIATIONS = {
     "ContraNovo": "CT",
     "ModaNovo": "MD",
     "RNoVA": "RN",
+    "InstaNovo-P": "IP",
+    "PrimeNovo-PTM": "PP-P",
 }
 
 MISSING_GLYPH_COLOR = "#6b7280"
@@ -329,7 +336,7 @@ def model_legend_handles(models: Iterable[str]) -> list[Line2D]:
                 [],
                 color=BASELINE_COLORS.get(model, plot_settings.na_color),
                 label=DISPLAY_LABELS.get(model, model),
-                linewidth=1.5 if is_alphanovo else 0.8,
+                linewidth=plot_settings.linewidths["emphasis" if is_alphanovo else "large"],
                 marker="o",
                 markersize=4 if is_alphanovo else 3,
             )
@@ -513,6 +520,7 @@ def export_figure_bundle(fig: Figure, name: str, output_dir: Path) -> dict[str, 
     paths = {suffix: output_dir / f"{name}.{suffix}" for suffix in FIGURE_FORMATS}
     fig.canvas.draw()
     fig.set_layout_engine(None)
+    validate_stroke_widths(fig)
     for path in paths.values():
         save_figure(fig, path.name, output_dir, dpi=300, transparent=False)
     return paths

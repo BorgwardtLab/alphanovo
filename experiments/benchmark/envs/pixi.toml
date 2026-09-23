@@ -71,24 +71,6 @@ version = { cmd = "python -c 'import torch, depthcharge, pytorch_lightning, clic
 # Proves the cloned application entry point parses (needs setup.sh to have cloned ./adanovo_v1).
 smoke = { cmd = "python adanovo_v1/adanovo.py --help", cwd = "adanovo" }
 
-# bigmhc — BigMHC EL predictor. The code is a git clone (KarchinLab/bigmhc); this
-# env provides only its runtime deps, then predict.py is run from the clone.
-[feature.bigmhc.dependencies]
-python = "3.11.*"
-
-[feature.bigmhc.pypi-dependencies]
-torch = "*"
-pandas = "*"
-numpy = "*"
-# Imported by bigmhc/src/cli.py but not declared upstream.
-psutil = "*"
-
-[feature.bigmhc.activation.env]
-PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/bigmhc"
-
-[feature.bigmhc.tasks]
-smoke = { cmd = 'python -c "import torch, pandas, numpy, psutil; print(\"bigmhc deps ok, torch\", torch.__version__)"', cwd = "bigmhc" }
-
 # casanovo — Casanovo (Noble-Lab) is a pure pip install; torch is pulled from PyPI
 # with bundled CUDA wheels, so no nvidia/conda CUDA channel is required. The GPU
 # node's driver is used at runtime.
@@ -368,37 +350,6 @@ smoke = { cmd = 'python -c "import instanovo; print(\"instanovo\", instanovo.__v
 # Exercises the real CLI entrypoint used for inference (prints package versions).
 version = { cmd = "instanovo version", cwd = "instanovo" }
 
-# mhcflurry — MHCflurry class-I presentation/affinity predictor. Pure pip install;
-# brings its own tensorflow, which is why it cannot share an env with the other
-# predictors.
-[feature.mhcflurry.dependencies]
-python = "3.11.*"
-
-[feature.mhcflurry.pypi-dependencies]
-mhcflurry = ">=2.2.1"
-
-[feature.mhcflurry.activation.env]
-PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/mhcflurry"
-
-[feature.mhcflurry.tasks]
-smoke = { cmd = 'python -c "import mhcflurry; print(\"mhcflurry\", mhcflurry.__version__)"', cwd = "mhcflurry" }
-
-# mhcnuggets — MHCnuggets (class I + II) LSTM predictor. Needs the legacy keras 2.x API.
-[feature.mhcnuggets.dependencies]
-# Pinned to 3.10: tf 2.15 has no cp312 wheels.
-python = "3.10.*"
-
-[feature.mhcnuggets.pypi-dependencies]
-mhcnuggets = "*"
-# keras 3.x (shipped with tf>=2.16) breaks mhcnuggets' `lr=` optimizer call.
-tensorflow = "==2.15.1"
-
-[feature.mhcnuggets.activation.env]
-PIXI_PROJECT_ROOT = "$PIXI_PROJECT_ROOT/mhcnuggets"
-
-[feature.mhcnuggets.tasks]
-smoke = { cmd = 'python -c "from mhcnuggets.src.predict import predict; print(\"mhcnuggets ok\")"', cwd = "mhcnuggets" }
-
 # modanovo — ModaNovo (gagneurlab/Modanovo), PTM-focused, Casanovo v4.0.0-based.
 # Requires Python 3.10 plus a depthcharge-ms pinned to a specific upstream commit
 # (bd2861f). Both depthcharge and modanovo are installed from source (no PyPI
@@ -540,15 +491,12 @@ smoke = { cmd = 'python -c "import torch, triton, numpy, pandas, networkx, hydra
 # bare environment and fails loudly instead of silently using the wrong stack.
 [environments]
 adanovo = { features = ["adanovo"] }
-bigmhc = { features = ["bigmhc"] }
 casanovo = { features = ["casanovo"] }
 contranovo = { features = ["contranovo"] }
 ctc = { features = ["ctc"] }
 fragpipe = { features = ["fragpipe"] }
 helixnovo = { features = ["helixnovo"] }
 instanovo = { features = ["instanovo"] }
-mhcflurry = { features = ["mhcflurry"] }
-mhcnuggets = { features = ["mhcnuggets"] }
 modanovo = { features = ["modanovo"] }
 peptdeep = { features = ["peptdeep"] }
 rnova = { features = ["rnova"] }

@@ -168,7 +168,6 @@ def test_build_pool_deduplicates_physical_spectra_and_preserves_mapping_order(tm
         "mapped_rows": 2,
         "physical_identities": 2,
     }
-    assert manifest["producer"]["sha256"]
     assert manifest["policy"]["annotation_blindness"] == "sequence_annotation_blind"
     identity_lines = [
         '["project","partition","raw_shared",10.0,500.2]\n',

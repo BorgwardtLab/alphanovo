@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import contextlib
 import hashlib
 import json
 import os
@@ -18,9 +17,8 @@ import numpy as np
 import pandas as pd
 from loguru import logger
 
-from experiments.benchmark.export_psm import CFG as PSM_CFG
 from experiments.benchmark.export_psm import PSM_STATUSES, psm_artifact_status
-from experiments.benchmark.registry import DatasetCell, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.staging import count_mgf_spectra, normalize_species, prediction_dir
 
 AvailabilityStatus = Literal[
@@ -83,6 +81,9 @@ class PrBootstrapConfig:
         Number of stratified spectrum-bootstrap replicates.
     confidence_level : float, default=0.95
         Central pointwise interval coverage.
+        Bounds are shown only where every bootstrap replicate reaches the
+        requested abscissa. Partial-support tails retain their support fraction
+        but have NaN bounds, rather than conditional-on-reaching-tail intervals.
     seed : int, default=42
         Base seed. Each dataset, panel, and model receives a deterministic
         derived seed.
@@ -208,7 +209,7 @@ def precision_band_label(frames: Iterable[pd.DataFrame]) -> str | None:
     method, num_replicates, confidence_level = metadata.pop()
     return (
         f"{confidence_level:.0%} pointwise {method.replace(' bootstrap', '-bootstrap')} bands "
-        f"($B$ = {num_replicates:,})"
+        f"(replicates = {num_replicates:,}; full support; conditional on spectra)"
     )
 
 
@@ -300,7 +301,7 @@ def precision_coverage_curve(
 @cache
 def _psm_registry() -> tuple[dict[str, ModelSpec], dict[str, DatasetCell]]:
     """Load the registries used to validate publication PSM provenance."""
-    return load_models(PSM_CFG / "models.yaml"), load_datasets(PSM_CFG / "datasets.yaml")
+    return load_models(CFG / "models.yaml"), load_datasets(CFG / "datasets.yaml")
 
 
 def _configured_psm_pair(model: str, cell: str) -> tuple[ModelSpec, DatasetCell] | None:
@@ -317,11 +318,10 @@ def _status_sidecar(root: Path, model: str, cell: str) -> Path:
 
 @dataclass(frozen=True)
 class _PsmExportStatus:
-    """Validated export state and the current artifact digest, when provenance was checked."""
+    """Export status after schema and configured scientific checks."""
 
     status: str
     detail: str
-    content_digest: str | None
 
 
 def _read_export_status(root: Path, model: str, cell: str) -> _PsmExportStatus | None:
@@ -336,11 +336,7 @@ def _read_export_status(root: Path, model: str, cell: str) -> _PsmExportStatus |
     if status not in PSM_STATUSES:
         raise ValueError(f"{path} has invalid export status: {status!r}")
     configured = _configured_psm_pair(model, cell)
-    content_digest = None
-    # ALPHANOVO_TRUST_LOCAL_ARTIFACTS also relaxes the digest-profile sidecar check in
-    # report.load_digest_profile; both gates re-hash prediction and MGF trees that a
-    # laptop copy does not hold. Unset -- the default -- provenance is enforced.
-    if configured is not None and not os.environ.get("ALPHANOVO_TRUST_LOCAL_ARTIFACTS"):
+    if configured is not None:
         model_spec, cell_spec = configured
         valid, reason = psm_artifact_status(
             root,
@@ -349,82 +345,15 @@ def _read_export_status(root: Path, model: str, cell: str) -> _PsmExportStatus |
             prediction_dir(root, model, cell),
         )
         if not valid:
-            raise ValueError(f"{model}/{cell}: unusable PSM provenance: {reason}")
-        if status == "observed":
-            artifact = payload.get("artifact")
-            assert isinstance(artifact, dict), "validated observed export has no artifact identity"
-            artifact_digest = artifact.get("sha256")
-            assert isinstance(artifact_digest, str), "validated observed export has no content digest"
-            content_digest = artifact_digest
-    return _PsmExportStatus(str(status), str(detail), content_digest)
-
-
-# Reading the PSM exports dominates a figure run. The corpus is 80 CSVs and 2.5 GB, every
-# consumer parses the same files, and parsing the largest export costs 4.16 s against 0.17 s
-# to read the three columns back from parquet. That ratio is worth a sidecar because the
-# figures are re-rendered for layout work far more often than the PSMs change.
-#
-# Validated production reads use the artifact's content digest; permissive reads fall back to the
-# resolved source path, nanosecond mtime, and size. The current implementation digest invalidates
-# derived frames whenever parsing or species normalization changes.
-_PSM_CACHE_ENV = "ALPHANOVO_PSM_CACHE"
-
-
-@cache
-def _implementation_digest() -> bytes:
-    """Fingerprint this module so changed derived-data code invalidates old entries automatically."""
-    return hashlib.sha256(Path(__file__).read_bytes()).digest()
-
-
-def _psm_cache_path(
-    path: Path,
-    *,
-    require_species: bool,
-    content_digest: str | None = None,
-) -> Path | None:
-    """Sidecar parquet path for *path*, or ``None`` when the source cannot be stat'd."""
-    try:
-        stat = path.stat()
-    except OSError:
-        return None
-    root = Path(os.environ.get(_PSM_CACHE_ENV) or path.parent / ".psm_cache")
-    if content_digest is None:
-        source = hashlib.sha256(os.fsencode(path.resolve())).hexdigest()
-        identity = f"stat-{source}-{stat.st_mtime_ns}-{stat.st_size}"
-    else:
-        identity = f"sha256-{content_digest}"
-    columns = "species" if require_species else "bare"
-    return root / f"{path.stem}-{identity}-{_implementation_digest().hex()}-{columns}.parquet"
-
-
-def _write_psm_cache(cache: Path, frame: pd.DataFrame) -> None:
-    """Write the sidecar atomically. A cache that cannot be written is a slow read, not an error."""
-    temporary = cache.with_name(f"{cache.name}.{os.getpid()}.tmp")
-    try:
-        cache.parent.mkdir(parents=True, exist_ok=True)
-        frame.to_parquet(temporary, index=False)
-        temporary.replace(cache)
-    except OSError as error:
-        logger.warning(f"not caching {cache.name}: {error}")
-        # The directory itself can be the thing that is wrong, in which case removing the
-        # temporary file fails for the same reason writing it did.
-        with contextlib.suppress(OSError):
-            temporary.unlink(missing_ok=True)
+            raise ValueError(f"{model}/{cell}: unusable PSM record: {reason}")
+    return _PsmExportStatus(str(status), str(detail))
 
 
 def _read_psm(
     path: Path,
     *,
     require_species: bool,
-    content_digest: str | None = None,
 ) -> pd.DataFrame:
-    cache = _psm_cache_path(
-        path,
-        require_species=require_species,
-        content_digest=content_digest,
-    )
-    if cache is not None and cache.exists():
-        return pd.read_parquet(cache)
     required = {"is_correct", "score"} | ({"species"} if require_species else set())
     frame = pd.read_csv(path, usecols=lambda column: column in required)
     missing = sorted(required.difference(frame.columns))
@@ -433,8 +362,6 @@ def _read_psm(
     if require_species:
         present = frame["species"].notna()
         frame.loc[present, "species"] = frame.loc[present, "species"].map(normalize_species)
-    if cache is not None:
-        _write_psm_cache(cache, frame)
     return frame
 
 
@@ -576,15 +503,8 @@ def _band_cache_key(
     config: PrBootstrapConfig,
     key: str,
 ) -> str:
-    """Fingerprint every input and the implementation, so a hit cannot be stale.
-
-    The bootstrap is a pure function of the resampled rows, the grid, the denominators and the
-    derived seed, so the digest covers exactly those. ``key`` is included because the seed derives
-    from it: two models with identical scores must still draw different replicates. The source
-    digest replaces a hand-maintained cache version: any implementation change invalidates entries
-    without relying on someone to remember a counter.
-    """
-    digest = hashlib.sha256(_implementation_digest())
+    """Key the bootstrap cache by its in-memory rows, grid, denominators and configuration."""
+    digest = hashlib.sha256(b"pr-band-v1")
     digest.update(f"\0{key}\0".encode())
     digest.update(f"{config.num_replicates}:{config.confidence_level}:{config.seed}:{len(thresholds)}\0".encode())
     digest.update(thresholds.astype("<f8").tobytes())
@@ -670,7 +590,7 @@ def _interpolated_precision_band(
     target_x: np.ndarray,
     confidence_level: float,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Vertically average replicate curves and take pointwise quantiles.
+    """Vertically average replicate curves; suppress partial-support intervals.
 
     Each replicate's achieved ``(x, precision)`` points are interpolated onto
     ``target_x`` before the per-``x`` quantiles are taken, which is vertical
@@ -681,6 +601,11 @@ def _interpolated_precision_band(
     sparse operating points, and tied abscissae collapse to their min/max
     precision envelope, which widens the band rather than narrowing it. The
     residual bias is not quantified.
+
+    Conservative support rule: an interval is reported only if every replicate
+    reaches this abscissa. Quantiles of the surviving subset at a tail condition
+    on an unusually successful draw and are not the advertised bootstrap CI.
+    ``support`` is always returned, including at suppressed abscissae.
 
     References
     ----------
@@ -723,15 +648,15 @@ def _interpolated_precision_band(
     support = (np.isfinite(interpolated_low) & np.isfinite(interpolated_high)).mean(axis=0)
     low = np.full(len(target_x), np.nan)
     high = np.full(len(target_x), np.nan)
-    supported = support > 0
+    supported = support == 1.0
     alpha = (1 - confidence_level) / 2
     if supported.any():
-        low[supported] = np.nanquantile(
+        low[supported] = np.quantile(
             interpolated_low[:, supported],
             alpha,
             axis=0,
         )
-        high[supported] = np.nanquantile(
+        high[supported] = np.quantile(
             interpolated_high[:, supported],
             1 - alpha,
             axis=0,
@@ -818,6 +743,8 @@ def _attach_bootstrap_attrs(curve: pd.DataFrame, config: PrBootstrapConfig) -> N
     curve.attrs["bootstrap_replicates"] = config.num_replicates
     curve.attrs["bootstrap_confidence_level"] = config.confidence_level
     curve.attrs["bootstrap_seed"] = config.seed
+    curve.attrs["bootstrap_support_rule"] = "all_replicates"
+    curve.attrs["bootstrap_inference_scope"] = "conditional_on_spectra"
 
 
 def _availability_row(
@@ -867,8 +794,7 @@ def _read_species_model_frame(
         return None, "unsweepable", export_status.detail
     if _configured_psm_pair(model, cell) is not None and (export_status is None or export_status.status != "observed"):
         raise ValueError(f"{model}/{cell}: PSM export lacks current observed provenance")
-    content_digest = None if export_status is None else export_status.content_digest
-    return _read_psm(csv_path, require_species=True, content_digest=content_digest), None, ""
+    return _read_psm(csv_path, require_species=True), None, ""
 
 
 def _species_model_curves(
@@ -1018,9 +944,8 @@ def load_species_pr_curves(
             (root, cell, model, spec, settings, requirements.evaluated_pairs, species_order)
             for model in dict.fromkeys(cell_models)
         ]
-        # One process per model, not per curve: a model's five species share the PSM read and its
-        # provenance check, which is 3.4 s of the 6.7 s a model costs. Splitting finer would pay that
-        # again per species. Seeds derive from `cell/species/model`, so the split cannot move a number.
+        # One process per model shares the PSM read across species. Seeds derive from
+        # cell/species/model, so partitioning work does not change the result.
         if settings.workers > 1 and len(tasks) > 1:
             with ProcessPoolExecutor(max_workers=min(settings.workers, len(tasks))) as pool:
                 results = list(pool.map(_model_curve_task, tasks))
@@ -1105,19 +1030,16 @@ def _read_cell_psm(
 ) -> pd.DataFrame | None:
     model, path = model_path
     configured = _configured_psm_pair(model, cell)
-    content_digest = None
     if spec.require_complete and not path.exists():
         raise ValueError(f"{model}/{cell}: missing PSM export: {path}")
     if path.exists() and (spec.require_complete or configured is not None):
         status = _read_export_status(root, model, cell)
         if status is None or status.status != "observed":
             raise ValueError(f"{model}/{cell}: expected an observed export status, found {status}")
-        content_digest = status.content_digest
 
     frame = _read_psm(
         path,
         require_species=spec.require_species,
-        content_digest=content_digest,
     )
     if not frame.empty:
         return frame
@@ -1318,8 +1240,7 @@ def load_regime_pr_curves(
             continue
         if _configured_psm_pair(model, dataset) is not None and (status is None or status.status != "observed"):
             raise ValueError(f"{model}/{dataset}: PSM export lacks current observed provenance")
-        content_digest = None if status is None else status.content_digest
-        frame = _read_psm(csv_path, require_species=True, content_digest=content_digest)
+        frame = _read_psm(csv_path, require_species=True)
         for label, group_species in regime_groups:
             wanted = {normalize_species(value) for value in group_species}
             subset = frame.loc[frame["species"].isin(wanted)]

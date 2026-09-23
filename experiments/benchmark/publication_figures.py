@@ -1,13 +1,12 @@
 """Publication figure builders for the de novo benchmark suite."""
 
-from __future__ import annotations
-
 from collections.abc import Mapping, Sequence
-from typing import Literal
+from typing import Literal, cast
 
 import numpy as np
 import pandas as pd
 from matplotlib.axes import Axes
+from matplotlib.collections import PolyCollection
 from matplotlib.colors import ListedColormap
 from matplotlib.figure import Figure
 from matplotlib.patches import Patch
@@ -52,9 +51,8 @@ RACE_WIDTH_PRESET = "1"
 _RACE_ROW_HEIGHT_IN = 0.32
 _RACE_FIXED_HEIGHT_IN = 2.0
 _RACE_HEADER_LINE_HEIGHT_IN = 0.22
-_FIVE_SPECIES_CONTEXT_ORDER = (
+_TEST_SPECIES_CONTEXT_ORDER = (
     "n_crassa",
-    "monodelphis_domestica",
     "chromera_velia",
     "oryzias_latipes",
     "phaeodactylum_tricornutum",
@@ -547,7 +545,7 @@ def plot_challenging_generalization(  # noqa: PLR0915
     table: pd.DataFrame,
     coverage: pd.DataFrame,
 ) -> Figure:
-    """Pair five-species recall with full sequence-coverage distributions.
+    """Pair test-species recall with full sequence-coverage distributions.
 
     Parameters
     ----------
@@ -580,7 +578,7 @@ def plot_challenging_generalization(  # noqa: PLR0915
     )
     context = expected_species.merge(summary, on="species", how="left")
     context["digest_class"] = context.apply(_digest_class, axis=1)
-    order = {name: index for index, name in enumerate(_FIVE_SPECIES_CONTEXT_ORDER)}
+    order = {name: index for index, name in enumerate(_TEST_SPECIES_CONTEXT_ORDER)}
     context["context_order"] = context["species"].map(order).fillna(len(order))
     context = context.sort_values(["context_order", "species"]).reset_index(drop=True)
     species = context["species"].tolist()
@@ -642,21 +640,23 @@ def plot_challenging_generalization(  # noqa: PLR0915
             showmedians=False,
             showextrema=False,
         )
-        body = parts["bodies"][0]
+        body = cast("list[PolyCollection]", parts["bodies"])[0]
         body.set_facecolor(_NEUTRAL_FILL)
         body.set_edgecolor(_NEUTRAL_EDGE)
         body.set_linewidth(0.4)
         body.set_alpha(1.0)
         body.set_gid("sequence-coverage-violin")
         q1, median, q3 = np.quantile(values, [0.25, 0.5, 0.75])
-        iqr = context_ax.hlines(y, q1, q3, color=_NEUTRAL_EDGE, linewidth=2.4, zorder=4)
+        iqr = context_ax.hlines(
+            y, q1, q3, color=_NEUTRAL_EDGE, linewidth=plot_settings.linewidths["emphasis"], zorder=4
+        )
         iqr.set_gid("sequence-coverage-iqr")
         median_mark = context_ax.vlines(
             median,
             y - 0.18,
             y + 0.18,
             color="#2e3440",
-            linewidth=1.2,
+            linewidth=plot_settings.linewidths["large"],
             zorder=5,
         )
         median_mark.set_gid("sequence-coverage-median")
@@ -689,7 +689,7 @@ def plot_challenging_generalization(  # noqa: PLR0915
 
 
 def plot_challenging_generalization_means(table: pd.DataFrame, quality: pd.DataFrame) -> Figure:
-    """Pair five-species recall with mean sequence coverage as a supplement.
+    """Pair test-species recall with mean sequence coverage as a supplement.
 
     Parameters
     ----------
@@ -888,7 +888,7 @@ def _draw_precision_cell(
             x_values,
             precision,
             color=color,
-            linewidth=1.8 if is_alphanovo else 1.0,
+            linewidth=plot_settings.linewidths["emphasis" if is_alphanovo else "large"],
             zorder=4 if is_alphanovo else 3,
         )
         drawn_models.add(model)
@@ -922,6 +922,23 @@ def _shared_upper_limit(
     return 1.0 if max_x == 0 else min(1.0, np.ceil((max_x + 1e-12) * 10) / 10)
 
 
+def _fit_singleton_precision_width(fig: Figure) -> None:
+    """Use the smallest manuscript preset that contains a singleton precision row."""
+    height = float(fig.get_size_inches()[1])
+    minimum = plot_settings.preset_sizes["0.5"]
+    maximum = plot_settings.preset_sizes["double"]
+    candidates = sorted({value for value in plot_settings.preset_sizes.values() if minimum <= value <= maximum})
+    tolerance = 0.1 / 72
+    for width_mm in candidates:
+        fig.set_size_inches(width_mm / 25.4, height)
+        fig.canvas.draw()
+        content = fig.get_tightbbox(fig.canvas.get_renderer())
+        width = float(fig.get_size_inches()[0])
+        if content.width / width >= 0.92 and content.x0 >= -tolerance and content.x1 <= width + tolerance:
+            return
+    raise ValueError("singleton precision row does not fit any manuscript width preset")
+
+
 def _plot_precision_row(
     frames: Mapping[str, Mapping[str, pd.DataFrame]],
     row: Sequence[str],
@@ -929,11 +946,11 @@ def _plot_precision_row(
     upper: float,
 ) -> Figure:
     ncols = len(row)
-    width = plot_settings.preset_sizes["double"] / 25.4
+    full_width = plot_settings.preset_sizes["double"] / 25.4
     fig, axm = create_figure(
         nrows=1,
         ncols=ncols,
-        figsize=(width, width * 0.62),
+        figsize=(full_width, full_width * 0.62),
         subplots_kwargs={"sharex": True, "sharey": True},
     )
     axes = [axm.next() for _ in row]
@@ -963,6 +980,8 @@ def _plot_precision_row(
     band_label = _figure_band_label(frames)
     if band_label is not None:
         fig.suptitle(band_label, fontsize=plot_settings.font_sizes["medium"])
+    if ncols == 1:
+        _fit_singleton_precision_width(fig)
     return fig
 
 

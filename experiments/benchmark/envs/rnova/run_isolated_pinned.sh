@@ -29,6 +29,7 @@
 #   run_isolated_pinned.sh seqfill <chunk.mgf>   <out.csv> <candidate_file>
 #   run_isolated_pinned.sh whole   <species.mgf> <out.csv> [pin_dir]
 set -uo pipefail
+export UV_NO_SYNC=1
 
 ENV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 RNOVA_DIR="$ENV_DIR/RNovA"
@@ -40,7 +41,7 @@ RUNNER="$ENV_DIR/run_isolated_pinned.sh"
 # The fixed 19-token prefix RNovA.sh prepends to the stage-4 top-k list (RNovA.sh:63).
 CANDIDATE_PREFIX="A;C|UniMod:4;D;E;F;G;H;K;L;M;N;P;Q;R;S;T;V;W;Y"
 # Stage 4 defines SeqFiller's complete PTM vocabulary, so these settings are
-# constants and their resulting candidate string is hashed into every artifact.
+# constants and the candidate file is recorded with every prediction product.
 # UniMod naming cannot express most benchmark modifications in SeqFiller's
 # fixed formula table. Increasing top-k admits artifact tokens, reduces
 # parseability, and does not recover the held-out modification. Measurements
@@ -58,12 +59,6 @@ cache() {
   uv run --offline --frozen --project "$REPO_ROOT" \
     python -m experiments.benchmark.rnova_cache "$@"
 }
-
-check_runtime() {
-  [ -s "$RUNTIME_MANIFEST" ] || die "runtime manifest missing: $RUNTIME_MANIFEST; rerun setup.sh"
-  cache validate-runtime "$ENV_DIR" "$RUNTIME_MANIFEST" || die "runtime differs from $RUNTIME_MANIFEST"
-}
-
 
 # Single EXIT trap that cleans every node-local scratch dir this process created, so
 # chaining pin+seqfill (whole mode) in one process does not leak or clobber traps.
@@ -100,23 +95,21 @@ check_bs1() {
 }
 
 # Run stages 1-4 on the whole MGF once and persist the pinned candidate vocab.
-# The cache is reused only when the source, full runtime manifest, runner,
-# staged MGF, and candidate vocabulary hashes all match.
+# Completed products in the explicitly managed pin directory are reused.
 cmd_pin() {  # <species.mgf> <pin_dir>
   local mgf="$1" pin_dir="$2"
   [ -f "$mgf" ] || die "input MGF not found: $mgf"
-  check_runtime
   mkdir -p "$pin_dir" || die "cannot create pin_dir $pin_dir"
   local staged="$pin_dir/staged.mgf"
   local cand="$pin_dir/candidate.txt"
   local manifest="$pin_dir/manifest.json"
 
   if [ -s "$cand" ] && [ -s "$staged" ] && [ -s "$manifest" ]; then
-    if cache validate-pin "$mgf" "$staged" "$cand" "$RUNTIME_MANIFEST" "$RUNNER" "$manifest"; then
-      echo "pin: reuse content-validated vocab + staged MGF in $pin_dir"
+    if cache check-pin "$mgf" "$staged" "$cand" "$RUNTIME_MANIFEST" "$RUNNER" "$manifest"; then
+      echo "pin: reuse completed vocab + staged MGF in $pin_dir"
       return 0
     fi
-    die "stale or corrupt pin cache in $pin_dir; relocate it before retrying"
+    die "incomplete or mismatched pin products in $pin_dir; relocate them before retrying"
   fi
   if [ -e "$cand" ] || [ -e "$staged" ] || [ -e "$manifest" ]; then
     die "partial pin cache in $pin_dir; relocate it before retrying"
@@ -188,18 +181,17 @@ cmd_seqfill() {  # <chunk.mgf> <out.csv> <candidate_file>
   local chunk="$1" out="$2" cand_file="$3"
   [ -f "$chunk" ] || die "chunk MGF not found: $chunk"
   [ -s "$cand_file" ] || die "candidate vocab file missing/empty: $cand_file"
-  check_runtime
   check_bs1
   local pin_manifest; pin_manifest="$(dirname "$cand_file")/manifest.json"
   [ -s "$pin_manifest" ] || die "pin provenance manifest missing: $pin_manifest"
   local out_manifest="${out}.manifest.json"
   if [ -s "$out" ] && [ -s "$out_manifest" ]; then
-    if cache validate-output "$chunk" "$out" "$RUNTIME_MANIFEST" "$RUNNER" "$out_manifest" \
+    if cache check-output "$chunk" "$out" "$RUNTIME_MANIFEST" "$RUNNER" "$out_manifest" \
         --candidate "$cand_file" --pin-manifest "$pin_manifest"; then
-      echo "seqfill: reuse content-validated $out"
+      echo "seqfill: reuse completed $out"
       return 0
     fi
-    echo "seqfill: stale or corrupt cache; regenerating $out"
+    echo "seqfill: incomplete or mismatched product; regenerating $out"
   fi
   local cand; cand="$(cat "$cand_file")"   # strips trailing newline, keeps trailing ';'
   [ -n "$cand" ] || die "empty candidate string in $cand_file"

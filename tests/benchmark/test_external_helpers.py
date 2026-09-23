@@ -29,6 +29,7 @@ from external_model_evals.eval_piprimenovo_predictions import (
     _load_piprimenovo_predictions_helper,
     process_piprimenovo_predictions,
 )
+from external_model_evals.eval_rnova_predictions import load_rnova_predictions
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
     PreparedGroundTruth,
@@ -301,7 +302,7 @@ END IONS
     assert len(prepared.mods) == len(prepared.sequence)
 
 
-def test_prepare_ground_truth_uses_hdf_targets_when_mgf_parser_rejects_a_row(tmp_path):
+def test_unparseable_mgf_cannot_certify_same_count_hdf_identity(tmp_path):
     mgf_path = tmp_path / "targets.mgf"
     mgf_path.write_text(_TINY_MGF)
     hdf_path = tmp_path / "targets.hdf"
@@ -313,11 +314,8 @@ def test_prepare_ground_truth_uses_hdf_targets_when_mgf_parser_rejects_a_row(tmp
         precursor.create_dataset("precursor_mz", data=np.asarray([500.25, 600.0]))
         precursor.create_dataset("charge", data=np.asarray([2, 2]))
 
-    prepared = external_helpers.prepare_ground_truth(str(mgf_path), target_hdf=hdf_path)
-
-    assert prepared.sequence == ["PEPTIDE", "PEPTIDE"]
-    assert prepared.retained_source_rows.tolist() == [0, 1]
-    assert prepared.source_row_excluded.tolist() == [False, False]
+    with pytest.raises(ValueError):
+        external_helpers.prepare_ground_truth(str(mgf_path), target_hdf=hdf_path)
 
 
 def test_export_prediction_folder_uses_hdf_denominator(tmp_path):
@@ -365,6 +363,40 @@ def test_export_prediction_folder_uses_hdf_denominator(tmp_path):
     assert exported["score"].tolist() == pytest.approx([0.9, 0.8])
 
 
+def test_prediction_folder_omits_dangling_aliases(tmp_path):
+    predictions = tmp_path / "predictions"
+    predictions.mkdir()
+    native = tmp_path / "native.csv"
+    native.write_text("title,sequence,score\nspectrum,PEPTIDE,1;1;1;1;1;1;1\n")
+    (predictions / "available.csv").symlink_to(native)
+    (predictions / "unavailable.csv").symlink_to(tmp_path / "missing.csv")
+    mgfs = tmp_path / "mgf"
+    mgfs.mkdir()
+    for species in ("available", "unavailable"):
+        (mgfs / f"{species}.mgf").write_text(
+            "BEGIN IONS\nTITLE=spectrum\nPEPMASS=500\nCHARGE=2+\nSEQ=PEPTIDE\nEND IONS\n"
+        )
+    metrics = tmp_path / "metrics.csv"
+    psms = tmp_path / "psms.csv"
+
+    external_helpers.process_prediction_folder(
+        str(predictions),
+        str(mgfs),
+        str(metrics),
+        ".csv",
+        load_rnova_predictions,
+        metric_names=("test/mass_precision_recall_batched",),
+    )
+    scored = pd.read_csv(metrics)
+    assert scored["species"].tolist() == ["available"]
+    assert "test/mass_recall_at_fdr" not in scored.columns
+
+    external_helpers.export_prediction_folder(str(predictions), str(mgfs), str(psms), ".csv", load_rnova_predictions)
+    exported = pd.read_csv(psms)
+    assert exported["species"].tolist() == ["available"]
+    assert exported["is_correct"].tolist() == [True]
+
+
 def test_prepare_file_pair_returns_aligned_metric_inputs(tmp_path):
     mgf_path = tmp_path / "cell.mgf"
     mgf_path.write_text(_TINY_MGF)
@@ -399,7 +431,6 @@ def test_export_prediction_folder_uses_headline_mass_matching_semantics(tmp_path
         ("M", "Oxidation@M", "1", "M", "Oxidation@M", "1", True),
         ("M", "Oxidation@M", "1", "M", "", "", False),
         ("PEPTIDE", "", "", "", "", "", False),
-        ("", "", "", "", "", "", False),
     ]
     pred_dir = tmp_path / "predictions"
     mgf_dir = tmp_path / "mgf"
@@ -441,6 +472,14 @@ def test_export_prediction_folder_uses_headline_mass_matching_semantics(tmp_path
 
     exported = pd.read_csv(output)
     assert exported["is_correct"].tolist() == [row[6] for row in rows]
+
+
+def test_psm_rows_rejects_empty_reference_backbone():
+    alphabet = external_helpers.evaluation_alphabet()
+    empty = torch.tensor([[alphabet.cls_idx, alphabet.eos_idx]])
+
+    with pytest.raises(ValueError):
+        external_helpers.psm_rows("species", empty, empty, None, alphabet)
 
 
 def test_prepare_file_pair_aligns_reversed_complete_title_export(tmp_path):
@@ -826,7 +865,10 @@ def test_hdf_carbamyl_targets_and_predictions_use_one_mass_alphabet(tmp_path):
     sequence = "HNSYTCEATHK"
     mgf_path = tmp_path / "targets.mgf"
     mgf_path.write_text(
-        "".join(f"BEGIN IONS\nPEPMASS={500 + index}\nCHARGE=2+\nSEQ={sequence}\nEND IONS\n" for index in range(3))
+        "".join(
+            f"BEGIN IONS\nPEPMASS={500 + index}\nCHARGE=2+\nSEQ=[Carbamyl]-HNSYTC[Carbamidomethyl]EATHK\nEND IONS\n"
+            for index in range(3)
+        )
     )
     hdf_path = tmp_path / "targets.hdf"
     with h5py.File(hdf_path, "w") as handle:
@@ -894,14 +936,21 @@ def test_unknown_prediction_residue_fails_instead_of_becoming_an_empty_match():
         prepare_file_pair("pred.csv", "unused.mgf", loader, prepared=prepared)
 
 
-def test_stacked_reference_modifications_match_one_prediction_site():
+@pytest.mark.parametrize(
+    ("modifications", "prediction", "expected_shift"),
+    [
+        ("Oxidation@M;Carbamyl@M", "M[UNIMOD:35][UNIMOD:5]PEPTIDE", 59.00072827599),
+        ("MassShift:+12.345678901@M;MassShift:+0.123456789@M", "M[+12.345678901][+0.123456789]PEPTIDE", 12.469135690),
+    ],
+)
+def test_stacked_reference_modifications_match_one_prediction_site(modifications, prediction, expected_shift):
     prepared = _prepared_reference(
         "MPEPTIDE",
-        "Oxidation@M;Carbamyl@M",
+        modifications,
         "1;1",
     )
     sequence, mods, sites, failed = extract_aa_sequence_and_mod_details(
-        ["M[UNIMOD:35][UNIMOD:5]PEPTIDE"],
+        [prediction],
         prediction=True,
     )
 
@@ -917,9 +966,15 @@ def test_stacked_reference_modifications_match_one_prediction_site():
     pair = prepare_file_pair("pred.csv", "unused.mgf", loader, prepared=prepared)
 
     assert failed == [False]
-    assert torch.equal(pair.predictions, pair.targets)
-    peptide_tokens = pair.alphabet.remove_special_tokens(pair.targets[0])
-    assert len(peptide_tokens) == len("MPEPTIDE")
+    row = external_helpers.psm_rows("species", pair.predictions, pair.targets, None, pair.alphabet)[0]
+    target_masses = json.loads(row["target_masses"])
+    prediction_masses = json.loads(row["pred_masses"])
+    assert prediction_masses == pytest.approx(target_masses, rel=0, abs=1e-9)
+    assert len(target_masses) == len("MPEPTIDE")
+    assert target_masses[0] - pair.alphabet.idx_to_mass[pair.alphabet.tok_to_idx["M"]] == pytest.approx(
+        expected_shift, rel=0, abs=1e-9
+    )
+    assert row["is_correct"]
 
 
 def test_reference_only_local_modification_is_mass_preserved():
@@ -948,3 +1003,215 @@ def test_invalid_reference_annotations_fail_loudly(sequence, mods, sites, messag
 
     with pytest.raises(ValueError, match=message):
         encode_reference_annotations(prepared)
+
+
+@pytest.mark.parametrize(
+    ("modification", "site", "matches"),
+    [("Acetyl@Protein_N-term", "0", True), ("Acetyl@K", "1", False)],
+)
+def test_hdf_alignment_compares_terminal_chemistry_without_losing_localization(tmp_path, modification, site, matches):
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=+42.0106KPEPTIDE\nEND IONS\n")
+    hdf = tmp_path / "targets.hdf"
+    with h5py.File(hdf, "w") as handle:
+        group = handle.create_group("library/precursor_df")
+        for name, values in {
+            "sequence": [b"KPEPTIDE"],
+            "mods": [modification.encode()],
+            "mod_sites": [site.encode()],
+            "charge": [2],
+            "precursor_mz": [500.0],
+        }.items():
+            group.create_dataset(name, data=np.asarray(values))
+
+    if not matches:
+        with pytest.raises(ValueError, match="absent from the parsed MGF row order"):
+            external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+    else:
+        prepared = external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+        assert prepared.retained_source_rows.tolist() == [0]
+        assert prepared.sequence == ["KPEPTIDE"]
+        assert prepared.mod_sites == ["0"]
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_same_size_hdf_requires_reference_and_spectrum_order(tmp_path, reverse):
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text(_TWO_PARSEABLE_MGF)
+    hdf = tmp_path / "targets.hdf"
+    order = [1, 0] if reverse else [0, 1]
+    with h5py.File(hdf, "w") as handle:
+        group = handle.create_group("library/precursor_df")
+        for name, values in {
+            "sequence": [b"PEPTIDE", b"PEPTIDER"],
+            "mods": [b"", b""],
+            "mod_sites": [b"", b""],
+            "charge": [2, 2],
+            "precursor_mz": [500.25, 400.2],
+        }.items():
+            group.create_dataset(name, data=np.asarray(values)[order])
+    if reverse:
+        with pytest.raises(ValueError):
+            external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+    else:
+        prepared = external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+        assert prepared.sequence == ["PEPTIDE", "PEPTIDER"]
+        assert prepared.retained_source_rows.tolist() == [0, 1]
+
+
+@pytest.mark.parametrize(
+    ("field", "replacement"),
+    [("sequence", [b"PEPTIDER", b"PEPTIDER"]), ("charge", [3, 2]), ("precursor_mz", [501.0, 400.2])],
+)
+def test_same_size_hdf_rejects_different_reference_identity(tmp_path, field, replacement):
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text(_TWO_PARSEABLE_MGF)
+    fields = {
+        "sequence": [b"PEPTIDE", b"PEPTIDER"],
+        "mods": [b"", b""],
+        "mod_sites": [b"", b""],
+        "charge": [2, 2],
+        "precursor_mz": [500.25, 400.2],
+    }
+    fields[field] = replacement
+    hdf = tmp_path / "targets.hdf"
+    with h5py.File(hdf, "w") as handle:
+        group = handle.create_group("library/precursor_df")
+        for name, values in fields.items():
+            group.create_dataset(name, data=np.asarray(values))
+    with pytest.raises(ValueError):
+        external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+
+
+@pytest.mark.parametrize("indexed", [False, True])
+def test_piprimenovo_blank_ctc_cell_is_an_abstention(tmp_path, indexed):
+    path = tmp_path / "blank.tsv"
+    labels = ["Index=0,SourceFile=test", "Index=1,SourceFile=test"] if indexed else ["first", "second"]
+    path.write_text(f"label\tprediction\tscore\n{labels[0]}\t\t0.9\n{labels[1]}\tPEPTIDE\t0.8\n")
+    loaded = _load_piprimenovo_predictions_helper(str(path))
+    assert loaded.sequences == ["", "PEPTIDE"]
+    assert loaded.mods == ["", ""]
+    assert loaded.index_addressed == indexed
+    assert math.isnan(loaded.confidence[0])
+    assert loaded.confidence[1] == pytest.approx(0.8)
+
+
+@pytest.mark.parametrize("bad_label", ["bad", "Index=bad", "Index=-1", "Index=1.5"])
+def test_piprimenovo_malformed_index_does_not_disappear(tmp_path, bad_label):
+    path = tmp_path / "bad_index.tsv"
+    path.write_text(f"label\tprediction\tscore\nIndex=0,SourceFile=test\tPEPTIDE\t0.9\n{bad_label}\tPEPTIDER\t0.8\n")
+    with pytest.raises(ValueError):
+        process_piprimenovo_predictions(str(path))
+
+
+def test_reference_glygly_alias_matches_gg_prediction():
+    prepared = _prepared_reference("AK", "GlyGly@K", "2")
+    targets, alphabet = encode_reference_annotations(prepared, ["GG@K"])
+    prediction = alphabet.encode("AK", "GG@K", "2")
+    target = [token for token in targets[0].tolist() if token not in alphabet.special_indices]
+    assert target == prediction
+
+
+def test_backbone_cluster_identity_ignores_ptms_and_il_spelling():
+    alphabet = external_helpers.evaluation_alphabet(["MassShift:+12.345000@K"])
+    modified = alphabet.encode("QIK", "Gln->pyro-Glu@Q^Any_N-term;MassShift:+12.345000@K", "1;3")
+    plain = alphabet.encode("QLK", "", "")
+    acetylated = alphabet.encode("QLK", "Acetyl@Any_N-term", "0")
+    assert external_helpers.target_backbone_id(modified, alphabet) == "QLK"
+    assert external_helpers.target_backbone_id(plain, alphabet) == "QLK"
+    assert external_helpers.target_backbone_id(acetylated, alphabet) == "QLK"
+    with pytest.raises(ValueError):
+        external_helpers.target_backbone_id([alphabet.unk_idx, *plain], alphabet)
+
+
+def test_explicit_repair_keeps_all_source_rows_and_full_precision_chemistry(repaired_reference_pair, tmp_path):
+    fixture = repaired_reference_pair
+    # Campaign inputs are byte copies, not files beneath the recorded cell_root.
+    staged = tmp_path / "staged"
+    staged.mkdir()
+    mgf = staged / fixture["mgf"].name
+    hdf = staged / fixture["hdf"].name
+    mgf.write_bytes(fixture["mgf"].read_bytes())
+    hdf.write_bytes(fixture["hdf"].read_bytes())
+    prepared = external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf, reference_repair=fixture["manifest"])
+    assert prepared.retained_source_rows.tolist() == [0, 1, 2]
+    assert prepared.source_row_excluded.tolist() == [False, False, False]
+    assert prepared.mods == ["Glu->pyro-Glu@E^Any_N-term", "MassShift:-29.992806@M", ""]
+    tokens, alphabet = encode_reference_annotations(prepared)
+    for row, residue, site, shift in ((0, "E", 0, -18.010565), (1, "M", 1, -29.992806)):
+        peptide = alphabet.remove_special_tokens(tokens[row]).tolist()
+        observed = alphabet.idx_to_mass[peptide[site]] - alphabet.idx_to_mass[alphabet.tok_to_idx[residue]]
+        assert observed == pytest.approx(shift, rel=0, abs=1e-6)
+
+
+def test_repaired_pair_without_explicit_certificate_stays_strict(repaired_reference_pair):
+    fixture = repaired_reference_pair
+    with pytest.raises(ValueError):
+        external_helpers.prepare_ground_truth(str(fixture["mgf"]), target_hdf=fixture["hdf"])
+    with pytest.raises(FileNotFoundError):
+        external_helpers.prepare_ground_truth(
+            str(fixture["mgf"]),
+            target_hdf=fixture["hdf"],
+            reference_repair=fixture["manifest"].with_name("missing.json"),
+        )
+
+
+@pytest.mark.parametrize("changed", ["mgf", "hdf"])
+def test_repair_rejects_pair_semantic_mismatch(repaired_reference_pair, changed):
+    fixture = repaired_reference_pair
+    if changed == "mgf":
+        fixture["mgf"].write_text(fixture["mgf"].read_text().replace("PEPMASS=500", "PEPMASS=501"))
+    else:
+        with h5py.File(fixture["hdf"], "r+") as handle:
+            handle["library/precursor_df/charge"][0] = 4
+    with pytest.raises(ValueError):
+        external_helpers.prepare_ground_truth(
+            str(fixture["mgf"]), target_hdf=fixture["hdf"], reference_repair=fixture["manifest"]
+        )
+
+
+@pytest.mark.parametrize(("field", "value"), [("row", 99), ("new_mods", ""), ("sequence", "APEPTIDE")])
+def test_repair_rejects_forged_patch_assertions(repaired_reference_pair, field, value):
+    fixture = repaired_reference_pair
+    fixture["report"]["patches"][0][field] = value
+    fixture["manifest"].write_text(json.dumps(fixture["report"]))
+    with pytest.raises(ValueError):
+        external_helpers.prepare_ground_truth(
+            str(fixture["mgf"]), target_hdf=fixture["hdf"], reference_repair=fixture["manifest"]
+        )
+
+
+@pytest.mark.parametrize("mutation", ["reorder", "shortfall", "undeclared_target", "invalid_annotation"])
+def test_repair_preserves_order_count_and_chemistry_checks(repaired_reference_pair, mutation):
+    fixture = repaired_reference_pair
+    if mutation == "shortfall":
+        text = fixture["mgf"].read_text()
+        fixture["mgf"].write_text(text[: text.rindex("BEGIN IONS")])
+    elif mutation == "reorder":
+        text = fixture["mgf"].read_text()
+        blocks = text.split("BEGIN IONS")[1:]
+        fixture["mgf"].write_text("".join("BEGIN IONS" + block for block in reversed(blocks)))
+    else:
+        with h5py.File(fixture["hdf"], "r+") as handle:
+            group = handle["library/precursor_df"]
+            if mutation == "undeclared_target":
+                group["sequence"][2] = b"PEPTIDK"
+            else:
+                group["mods"][0] = b"Oxidation@M"
+                fixture["report"]["patches"][0]["new_mods"] = "Oxidation@M"
+    fixture["manifest"].write_text(json.dumps(fixture["report"]))
+    with pytest.raises(ValueError):
+        external_helpers.prepare_ground_truth(
+            str(fixture["mgf"]), target_hdf=fixture["hdf"], reference_repair=fixture["manifest"]
+        )
+
+
+def test_repair_cannot_authorize_other_pair_or_unclaimed_chemistry(repaired_reference_pair, tmp_path):
+    fixture = repaired_reference_pair
+    other_hdf = tmp_path / "other.hdf"
+    other_mgf = tmp_path / "other.mgf"
+    other_hdf.write_bytes(fixture["hdf"].read_bytes())
+    other_mgf.write_bytes(fixture["mgf"].read_bytes())
+    for mgf in (fixture["mgf"], other_mgf):
+        with pytest.raises(ValueError):
+            external_helpers.prepare_ground_truth(str(mgf), target_hdf=other_hdf, reference_repair=fixture["manifest"])

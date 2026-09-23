@@ -29,9 +29,6 @@ set -uo pipefail
 REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
 BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
 MANIFEST="${RESCORE_MANIFEST:-$BENCH/manifests/rescore.tsv}"
-# Share provenance digests with every other suite job: the MGFs are immutable
-# and re-hashing them costs minutes per run.
-export BENCHMARK_HASH_CACHE="${BENCHMARK_HASH_CACHE:-$BENCH/cache/file_digests.sqlite}"
 
 cd "$REPO" || exit 1
 
@@ -48,14 +45,15 @@ uv run python - "$MODEL" "$CELL" <<'PY'
 import sys
 
 from experiments.benchmark import export_psm
-from experiments.benchmark.registry import load_datasets, load_models
+from experiments.benchmark.registry import CFG, load_datasets, load_models
 from experiments.benchmark.score import score_competitor
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, score_prediction_directory
+from experiments.benchmark.score_alphanovo_subset import score_prediction_directory
+from external_model_evals.alphanovo import load_alphabet_contract
 from experiments.benchmark.staging import bench_root, metrics_path, prediction_dir
 
 model_name, cell_key = sys.argv[1], sys.argv[2]
-model = load_models("experiments/benchmark/config/models.yaml")[model_name]
-cell = load_datasets("experiments/benchmark/config/datasets.yaml")[cell_key]
+model = load_models(CFG / "models.yaml")[model_name]
+cell = load_datasets(CFG / "datasets.yaml")[cell_key]
 root = bench_root("20260628")
 
 predictions = prediction_dir(root, model.name, cell.key)
@@ -66,7 +64,7 @@ if model.kind == "alphanovo":
     if contract is None:
         raise ValueError(f"{model.name}/{cell.key} requires a saved alphabet contract")
     alphabet = load_alphabet_contract(contract)
-    counts = score_prediction_directory(predictions, cell.hdf_dir, alphabet)
+    counts = score_prediction_directory(predictions, cell.hdf_dir, alphabet, reference_repair=cell.reference_repair)
     print(f"per-species metrics -> {sum(counts.values())} spectra", flush=True)
 else:
     out = metrics_path(root, f"{model.name}_{cell.key}")

@@ -97,7 +97,11 @@ def catalog(  # noqa: PLR0913 - each catalog input stays an explicit CLI option
         figure_dir,
         supplementary_dir,
         bootstrap_evidence=evidence,
-        aggregate_intervals=aggregate_dataset_intervals(evidence, species),
+        aggregate_intervals=aggregate_dataset_intervals(
+            evidence,
+            species,
+            macro_prefixes={dataset: root / "metrics/bootstrap" / f"{dataset}_macro" for dataset in species},
+        ),
         dataset_species=species,
         pooled_evidence=load_pooled_regime_evidence(regime_root, "five_deleaked", [POOLED_REGIME]),
         workers=workers,

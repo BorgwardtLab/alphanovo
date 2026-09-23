@@ -109,12 +109,12 @@ import sys
 from pathlib import Path
 
 from experiments.benchmark.models.competitor_runner import build_run_command
-from experiments.benchmark.registry import load_models
+from experiments.benchmark.registry import CFG, load_models
 from experiments.benchmark.run_helixnovo2 import rerun_and_replace
 
 model_name, mgf, out = sys.argv[1], Path(sys.argv[2]), Path(sys.argv[3])
 expected_rows = int(sys.argv[4])
-model = load_models("experiments/benchmark/config/models.yaml")[model_name]
+model = load_models(CFG / "models.yaml")[model_name]
 if model_name == "PiHelixNovo2":
     rows = rerun_and_replace(model, mgf, out, expected_rows)
     print(f"published atomic PiHelixNovo2 reinference ({rows} rows)", flush=True)

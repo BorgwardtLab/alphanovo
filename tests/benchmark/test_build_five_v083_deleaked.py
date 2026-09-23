@@ -233,7 +233,6 @@ def test_build_writes_missing_metadata_and_validates_exact_counts(tmp_path: Path
     assert (output_root / "missing_mgf" / "Test_species.mgf").read_text().count("BEGIN IONS") == 1
     assert builder.hdf_rows(output_root / "hdf" / "Test_species.hdf") == 2
     assert species_metadata["output_hdf"] == str(output_root / "hdf" / "Test_species.hdf")
-    assert len(species_metadata["output_hdf_sha256"]) == 64
     assert len(pd.read_csv(output_root / "missing_manifests" / "Test_species.csv")) == 1
 
 

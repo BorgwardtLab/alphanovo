@@ -1,10 +1,18 @@
 import json
+import math
 
 import pytest
 import torch
 
-from alphanovo.utils.metrics import MassPrecisionRecallBatched, MassRecallAtFDR, PeptideMassView, mass_peptide_match
+from alphanovo.utils.metrics import (
+    MassPrecisionRecall,
+    MassPrecisionRecallBatched,
+    MassRecallAtFDR,
+    PeptideMassView,
+    mass_peptide_match,
+)
 from experiments.benchmark.bootstrap_metrics import _cache_arrays
+from experiments.benchmark.scoring_validation import annotation_masses, independent_mass_peptide_match
 from external_model_evals.external_model_helpers import psm_rows
 from external_model_evals.peptide import evaluation_alphabet, parse_prediction
 
@@ -81,3 +89,61 @@ def test_invalid_terminal_tokens_remain_emitted_nonmatches(placement):
     assert masses
     assert not mass_peptide_match(masses, masses)
     assert view([alphabet.cls_idx, alphabet.eos_idx, alphabet.padding_idx]) == []
+
+
+@pytest.mark.parametrize("container", ["sequence", "batch", "sequence_list", "batch_list"])
+def test_nonbatched_fdr_never_truncates_full_peptide_correctness(peptide_pair, container):
+    alphabet, targets, predictions = peptide_pair("A" * 100 + "D", "A" * 100 + "G")
+    confidence = torch.tensor([0.9])
+    if container == "sequence":
+        targets, predictions = targets[0], predictions[0]
+    elif container == "sequence_list":
+        targets, predictions = [targets[0]], [predictions[0]]
+    elif container == "batch_list":
+        targets, predictions = [targets], [predictions]
+    metric = MassRecallAtFDR(alphabet)
+    result = metric.compute_unbatched(predictions, targets, None, None, confidence)
+    assert result["recall"] == 0.0
+    assert MassPrecisionRecall(alphabet).compute_unbatched(predictions, targets, None, None, None)["pep_recall"] == 0.0
+    # A second full call after reset must not retain truncated/cached correctness.
+    metric.reset()
+    assert metric.compute_unbatched(targets, targets, None, None, confidence)["recall"] == 1.0
+
+
+def test_long_peptide_mass_oracle_rejects_last_residue_mismatch():
+    assert not independent_mass_peptide_match(
+        annotation_masses("A" * 100 + "D", "", ""),
+        annotation_masses("A" * 100 + "G", "", ""),
+    )
+
+
+def test_native_unknown_token_stays_emitted_and_cannot_be_erased_into_a_match():
+    alphabet = evaluation_alphabet([])
+    aa = alphabet.tok_to_idx["A"]
+    prediction = torch.tensor([[aa, alphabet.unk_idx]])
+    target = torch.tensor([[aa]])
+    view = PeptideMassView(alphabet)
+    assert math.isnan(view([alphabet.unk_idx])[0])
+    counts = MassPrecisionRecallBatched(alphabet).aa_pep_matching(prediction, target, None, None)
+    assert counts[3:] == (1, 0)
+    assert not mass_peptide_match(view([aa]), view([aa, alphabet.unk_idx]))
+
+
+def test_residue_specific_terminal_token_cannot_match_at_an_internal_site():
+    alphabet = evaluation_alphabet(["Gln->pyro-Glu@Q^Any_N-term"])
+    aa = alphabet.tok_to_idx["A"]
+    terminal = alphabet.encode("Q", "Gln->pyro-Glu@Q^Any_N-term", "1")[0]
+    view = PeptideMassView(alphabet)
+    assert all(math.isfinite(mass) for mass in view([terminal, aa]))
+    misplaced = view([aa, terminal])
+    assert any(math.isnan(mass) for mass in misplaced)
+    assert not mass_peptide_match(misplaced, misplaced)
+
+
+def test_mass_endpoint_preserves_kq_tolerance_without_claiming_chemical_identity(peptide_pair):
+    target_masses = annotation_masses("AK", "", "")
+    prediction_masses = annotation_masses("AQ", "", "")
+    assert target_masses != prediction_masses
+    assert independent_mass_peptide_match(target_masses, prediction_masses)
+    alphabet, targets, predictions = peptide_pair("AK", "AQ")
+    assert MassRecallAtFDR(alphabet)._get_peptide_matches(targets, predictions) == [True]

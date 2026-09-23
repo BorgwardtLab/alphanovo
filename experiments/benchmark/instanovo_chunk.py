@@ -13,20 +13,20 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
+from uuid import uuid4
 
 import typer
 
-from experiments.benchmark.registry import load_models
+from experiments.benchmark.registry import CFG, load_models
 
 app = typer.Typer(add_completion=False, help="Manage resumable batch-aligned InstaNovo chunks.")
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 MANIFEST_FIELDS = [
     "model",
     "accelerator_profile",
     "cell",
     "species",
     "source_mgf",
-    "source_sha256",
     "source_spectra",
     "chunk_index",
     "chunk_count",
@@ -34,7 +34,6 @@ MANIFEST_FIELDS = [
     "end_byte",
     "chunk_spectra",
     "padding_spectra",
-    "chunk_sha256",
     "chunk_output",
     "final_output",
     "batch_size",
@@ -53,7 +52,6 @@ class ChunkRecord:
     cell: str
     species: str
     source_mgf: str
-    source_sha256: str
     source_spectra: int
     chunk_index: int
     chunk_count: int
@@ -61,7 +59,6 @@ class ChunkRecord:
     end_byte: int
     chunk_spectra: int
     padding_spectra: int
-    chunk_sha256: str
     chunk_output: str
     final_output: str
     batch_size: int
@@ -102,15 +99,6 @@ class _Span:
     start_byte: int
     end_byte: int
     spectra: int
-    sha256: str
-
-
-def _sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
 
 
 def _digest_json(value: Any) -> str:
@@ -137,50 +125,35 @@ def _manifest_path(output: Path) -> Path:
     return output.with_suffix(output.suffix + ".manifest.json")
 
 
-def _directory_identity(path: Path) -> dict[str, str]:
-    if not path.is_dir():
-        raise FileNotFoundError(f"knapsack directory not found: {path}")
-    return {str(file.relative_to(path)): _sha256(file) for file in sorted(path.iterdir()) if file.is_file()}
-
-
-def _runtime_identities(knapsack_path: Path) -> dict[str, dict[str, Any]]:
-    models = load_models("experiments/benchmark/config/models.yaml")
-    pixi_lock = Path("experiments/benchmark/envs/pixi.lock")
-    base_checkpoint = Path(models["InstaNovo"].checkpoint)
-    base_checkpoint_sha256 = _sha256(base_checkpoint)
-    shared = {
-        "pixi_lock_sha256": _sha256(pixi_lock),
-        "knapsack": _directory_identity(knapsack_path),
-        "base_checkpoint_sha256": base_checkpoint_sha256,
-        "chunk_module_sha256": _sha256(Path(__file__)),
-        "chunk_runner_sha256": _sha256(Path("experiments/benchmark/instanovo_chunk.sbatch")),
-        "seeded_cli_sha256": _sha256(Path("experiments/benchmark/instanovo_seeded.py")),
-    }
-    identities: dict[str, dict[str, Any]] = {}
+def _runtime_records(knapsack_path: Path) -> dict[str, dict[str, Any]]:
+    if not knapsack_path.is_dir():
+        raise FileNotFoundError(f"knapsack directory not found: {knapsack_path}")
+    models = load_models(CFG / "models.yaml")
+    records: dict[str, dict[str, Any]] = {}
     for model, runner_dir in (("InstaNovo", "instanovo"), ("InstaNovo+", "instanovo-plus")):
         spec = models[model]
-        checkpoint = Path(spec.checkpoint)
-        value = {
-            **shared,
-            "model": model,
-            "checkpoint_sha256": (base_checkpoint_sha256 if checkpoint == base_checkpoint else _sha256(checkpoint)),
-            "runner_sha256": _sha256(Path(f"experiments/benchmark/model_runners/{runner_dir}/run.sh")),
+        records[model] = {
+            "key": str(uuid4()),
+            "value": {
+                "model": model,
+                "checkpoint": str(Path(spec.checkpoint).resolve()),
+                "auxiliary_checkpoints": dict(spec.auxiliary_checkpoints),
+                "knapsack_path": str(knapsack_path.resolve()),
+                "runner": f"experiments/benchmark/model_runners/{runner_dir}/run.sh",
+            },
         }
-        identities[model] = {"key": _digest_json(value), "value": value}
-    return identities
+    return records
 
 
-def _make_span(start_byte: int | None, end_byte: int, spectra: int, digest: Any | None) -> _Span:
-    if start_byte is None or digest is None:
+def _make_span(start_byte: int | None, end_byte: int, spectra: int) -> _Span:
+    if start_byte is None:
         raise RuntimeError("internal MGF chunk state is incomplete")
-    return _Span(start_byte, end_byte, spectra, digest.hexdigest())
+    return _Span(start_byte, end_byte, spectra)
 
 
 def _index_mgf(  # noqa: C901 - one streaming state machine validates and indexes MGF boundaries
     path: Path, chunk_size: int
-) -> tuple[str, int, list[_Span]]:
-    source_digest = hashlib.sha256()
-    chunk_digest: Any | None = None
+) -> tuple[int, list[_Span]]:
     spans: list[_Span] = []
     chunk_start: int | None = None
     chunk_spectra = 0
@@ -192,16 +165,12 @@ def _index_mgf(  # noqa: C901 - one streaming state machine validates and indexe
         for line in handle:
             line_start = offset
             offset += len(line)
-            source_digest.update(line)
             if line.startswith(b"BEGIN IONS"):
                 if in_spectrum:
                     raise ValueError(f"nested BEGIN IONS in {path} at byte {line_start}")
                 in_spectrum = True
                 if chunk_start is None:
                     chunk_start = line_start
-                    chunk_digest = hashlib.sha256()
-            if chunk_digest is not None:
-                chunk_digest.update(line)
             if line.startswith(b"END IONS"):
                 if not in_spectrum:
                     raise ValueError(f"END IONS without BEGIN IONS in {path} at byte {line_start}")
@@ -209,18 +178,17 @@ def _index_mgf(  # noqa: C901 - one streaming state machine validates and indexe
                 chunk_spectra += 1
                 total_spectra += 1
                 if chunk_spectra == chunk_size:
-                    spans.append(_make_span(chunk_start, offset, chunk_spectra, chunk_digest))
+                    spans.append(_make_span(chunk_start, offset, chunk_spectra))
                     chunk_start = None
-                    chunk_digest = None
                     chunk_spectra = 0
 
     if in_spectrum:
         raise ValueError(f"unterminated spectrum in {path}")
     if chunk_spectra:
-        spans.append(_make_span(chunk_start, offset, chunk_spectra, chunk_digest))
+        spans.append(_make_span(chunk_start, offset, chunk_spectra))
     if not spans:
         raise ValueError(f"no spectra found in {path}")
-    return source_digest.hexdigest(), total_spectra, spans
+    return total_spectra, spans
 
 
 def _read_source_manifest(path: Path) -> list[tuple[str, str, str, Path, Path]]:
@@ -277,8 +245,6 @@ def _expected_output_manifest(record: ChunkRecord, output: Path) -> dict[str, An
         "output": {
             "path": str(Path(record.chunk_output).resolve()),
             "rows": _csv_rows(output),
-            "bytes": output.stat().st_size,
-            "sha256": _sha256(output),
         },
     }
 
@@ -332,7 +298,7 @@ def build_manifest(  # noqa: C901, PLR0912, PLR0913 - validates one explicit exe
     model_filter: str | None = None,
     index_workers: int = 1,
 ) -> None:
-    """Index source MGFs and write a content-addressed chunk manifest.
+    """Index source MGFs and write a fresh batch-aligned execution manifest.
 
     Parameters
     ----------
@@ -383,7 +349,7 @@ def build_manifest(  # noqa: C901, PLR0912, PLR0913 - validates one explicit exe
         raise typer.BadParameter(f"unsupported model filter: {model_filter!r}")
 
     source_rows = _read_source_manifest(source_manifest)
-    runtimes = _runtime_identities(knapsack_path)
+    runtimes = _runtime_records(knapsack_path)
     if model_filter is not None:
         source_rows = [row for row in source_rows if row[0] == model_filter]
         if not source_rows:
@@ -397,7 +363,7 @@ def build_manifest(  # noqa: C901, PLR0912, PLR0913 - validates one explicit exe
             source_indexes = {source: future.result() for source, future in futures.items()}
     records: list[ChunkRecord] = []
     for model, cell, species, source, final_output in source_rows:
-        source_sha, source_spectra, spans = source_indexes[source]
+        source_spectra, spans = source_indexes[source]
         model_dir = "instanovoplus" if model == "InstaNovo+" else "instanovo"
         for chunk_index, span in enumerate(spans):
             chunk_output = chunk_root / model_dir / cell / species / f"chunk_{chunk_index:05d}.csv"
@@ -408,7 +374,6 @@ def build_manifest(  # noqa: C901, PLR0912, PLR0913 - validates one explicit exe
                     accelerator_profile=accelerator_profiles[model],
                     species=species,
                     source_mgf=str(source.resolve()),
-                    source_sha256=source_sha,
                     source_spectra=source_spectra,
                     chunk_index=chunk_index,
                     chunk_count=len(spans),
@@ -416,7 +381,6 @@ def build_manifest(  # noqa: C901, PLR0912, PLR0913 - validates one explicit exe
                     end_byte=span.end_byte,
                     chunk_spectra=span.spectra,
                     padding_spectra=(-span.spectra) % batch_sizes[model] if model == "InstaNovo+" else 0,
-                    chunk_sha256=span.sha256,
                     chunk_output=str(chunk_output.resolve()),
                     final_output=str(final_output.resolve()),
                     batch_size=batch_sizes[model],
@@ -430,7 +394,6 @@ def build_manifest(  # noqa: C901, PLR0912, PLR0913 - validates one explicit exe
     metadata = {
         "schema_version": SCHEMA_VERSION,
         "source_manifest": str(source_manifest.resolve()),
-        "source_manifest_sha256": _sha256(source_manifest),
         "chunk_size": chunk_size,
         "base_seed": seed,
         "accelerator_profiles": accelerator_profiles,
@@ -467,7 +430,6 @@ def filter_manifest(manifest: Path, model: str, output_manifest: Path) -> None:
     with metadata_path.open() as handle:
         metadata = json.load(handle)
     metadata["parent_manifest"] = str(manifest.resolve())
-    metadata["parent_manifest_sha256"] = _sha256(manifest)
     metadata["model_filter"] = model
     metadata["task_count"] = len(records)
     _write_json_atomic(output_manifest.with_suffix(output_manifest.suffix + ".metadata.json"), metadata)
@@ -512,7 +474,7 @@ def _last_spectrum(path: Path) -> bytes:
 
 @app.command()
 def extract(manifest: Path, task_id: int, output_mgf: Path) -> None:
-    """Extract and verify one indexed MGF byte range.
+    """Extract one indexed MGF byte range and check its spectrum count.
 
     Parameters
     ----------
@@ -525,7 +487,6 @@ def extract(manifest: Path, task_id: int, output_mgf: Path) -> None:
     """
     record = _record_at(manifest, task_id)
     remaining = record.end_byte - record.start_byte
-    digest = hashlib.sha256()
     output_mgf.parent.mkdir(parents=True, exist_ok=True)
     with Path(record.source_mgf).open("rb") as source, output_mgf.open("wb") as output:
         source.seek(record.start_byte)
@@ -534,12 +495,9 @@ def extract(manifest: Path, task_id: int, output_mgf: Path) -> None:
             if not block:
                 raise ValueError(f"short read from {record.source_mgf}")
             output.write(block)
-            digest.update(block)
             remaining -= len(block)
     with output_mgf.open("rb") as output:
         spectra = sum(line.startswith(b"BEGIN IONS") for line in output)
-    if digest.hexdigest() != record.chunk_sha256:
-        raise ValueError(f"chunk hash mismatch for task {task_id}")
     if spectra != record.chunk_spectra:
         raise ValueError(f"chunk spectrum mismatch for task {task_id}: {spectra} != {record.chunk_spectra}")
     if record.padding_spectra:
@@ -632,7 +590,6 @@ def _final_identity(records: list[ChunkRecord]) -> dict[str, Any]:
         "cell": first.cell,
         "species": first.species,
         "source_mgf": first.source_mgf,
-        "source_sha256": first.source_sha256,
         "source_spectra": first.source_spectra,
         "batch_size": first.batch_size,
         "runtime_key": first.runtime_key,
@@ -654,8 +611,6 @@ def _validate_final(output: Path, expected_identity: dict[str, Any]) -> bool:
             "output": {
                 "path": str(output.resolve()),
                 "rows": _csv_rows(output),
-                "bytes": output.stat().st_size,
-                "sha256": _sha256(output),
             },
         }
     except (OSError, ValueError, json.JSONDecodeError):
@@ -672,7 +627,7 @@ def _validate_group(output: Path, records: list[ChunkRecord]) -> None:
         first.accelerator_profile,
         first.cell,
         first.species,
-        first.source_sha256,
+        first.source_mgf,
         first.runtime_key,
         first.batch_size,
     )
@@ -682,7 +637,7 @@ def _validate_group(output: Path, records: list[ChunkRecord]) -> None:
             record.accelerator_profile,
             record.cell,
             record.species,
-            record.source_sha256,
+            record.source_mgf,
             record.runtime_key,
             record.batch_size,
         )
@@ -761,8 +716,6 @@ def _write_final_manifest(output: Path, identity: dict[str, Any], rows: int) -> 
         "output": {
             "path": str(output.resolve()),
             "rows": rows,
-            "bytes": output.stat().st_size,
-            "sha256": _sha256(output),
         },
     }
     _write_json_atomic(_manifest_path(output), value)

@@ -5,9 +5,8 @@
 #SBATCH --mem=48G
 #SBATCH -t 16:00:00
 #SBATCH -o /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench/logs/finalize_%A.log
-# PXD006939 HLA-I results tail: adapt each model's raw output to predictions, eval GT recall, and score
-# NetMHCpan-4.2 per-model binder recovery (best %Rank_EL over each sample's A/B/C). Writes eval_<model>_*
-# and binder_<model>.csv under the bench dir.
+# PXD006939 HLA-I results tail: adapt each model's raw output to predictions and
+# score PTM-aware reference recall. Writes eval_<model>_* under the bench dir.
 set -euo pipefail
 cd /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/logo-plot-pipeline
 SHARED=experiments/immunopeptidomics/shared
@@ -26,13 +25,11 @@ for m in "$BENCH"/modanovo/grp*.mztab; do [ -s "$m" ] && uv run python "$SHARED/
 for t in "$BENCH"/primenovo/*.tsv; do [ -s "$t" ] && uv run python "$SHARED/external_to_predictions.py" primenovo "$t" "$BENCH/predictions_primenovo" "$(basename "$t" .tsv)"; done
 
 echo "=== eval (GT recall) ==="
-uv run python "$SHARED/eval_model.py" "$ALPHANOVO_PRED" "$GT" "$BENCH/eval_alphanovo"
+uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$ALPHANOVO_PRED" "$GT" "$BENCH/eval_alphanovo" \
+  --cohort-path "${COHORT_PATH:-$BENCH/input_cohort.json}" \
+  --alphabet-contract "$(uv run --no-sync python -m "$CAMPAIGN" hla1_pxd6939 --alphabet-contract alphanovo)"
 for m in casanovo instanovoplus modanovo primenovo; do
-  uv run python "$SHARED/eval_model.py" "$BENCH/predictions_$m" "$GT" "$BENCH/eval_$m"
+  uv run --no-sync python -m experiments.immunopeptidomics.shared.eval_model "$BENCH/predictions_$m" "$GT" "$BENCH/eval_$m" --cohort-path "${COHORT_PATH:-$BENCH/input_cohort.json}"
 done
 
-echo "=== NetMHCpan-4.2 binder recovery ==="
-for m in alphanovo casanovo instanovoplus modanovo primenovo; do
-  uv run python "$SHARED/binder_recovery_classI.py" "$m" "$BENCH/binder_$m.csv" || echo "binder $m FAILED"
-done
 echo "HLA1 FINALIZE DONE $(date +%T)"

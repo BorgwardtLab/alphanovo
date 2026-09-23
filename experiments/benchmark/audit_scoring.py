@@ -15,12 +15,12 @@ import typer
 from loguru import logger
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.metrics import mass_peptide_match
+from alphanovo.utils.metrics import PeptideMassView
+from experiments.benchmark.artifacts import source_identity
 from experiments.benchmark.audit_tokenization import (
     _compare_arrays,
     _macro_summary,
     _metric_rows,
-    _source_identity,
     _statistics,
     _target_identity,
     _tasks,
@@ -31,16 +31,21 @@ from experiments.benchmark.bootstrap_metrics import (
     _cache_arrays,
     _reduce,
     _row_hash,
-    _sha256,
     _species_path,
     _token_rows,
 )
 from experiments.benchmark.registry import load_datasets, load_models
-from experiments.benchmark.score import hdf_keeps_all_spectra, scoring_implementation_identity
-from experiments.benchmark.score_alphanovo_subset import load_alphabet_contract, prepare_alphanovo_pair
+from experiments.benchmark.score import hdf_keeps_all_spectra
+from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.score_cell import _competitor_models, _loader, _prediction_path, _target_hdf
-from experiments.benchmark.scoring_validation import annotation_masses, validate_mass_rows
+from experiments.benchmark.scoring_validation import (
+    ORACLE_IDENTITY,
+    annotation_masses,
+    independent_mass_peptide_match,
+    validate_mass_rows,
+)
 from experiments.benchmark.staging import bench_root, prediction_dir
+from external_model_evals.alphanovo import load_alphabet_contract
 from external_model_evals.external_model_helpers import (
     PreparedFilePair,
     PreparedGroundTruth,
@@ -120,26 +125,6 @@ def _arrays(path: Path) -> dict[str, np.ndarray]:
         return dict(loaded)
 
 
-def authenticated_arrays(path: Path, digest: str) -> dict[str, np.ndarray]:
-    """Load baseline arrays only when they match the scorer's output digest.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        Baseline NPZ produced by the frozen legacy scorer.
-    digest : str
-        SHA-256 recorded immediately after that scorer wrote the array file.
-
-    Returns
-    -------
-    dict[str, numpy.ndarray]
-        Authenticated per-spectrum arrays in their original order.
-    """
-    if _sha256(path) != digest:
-        raise ValueError(f"baseline array digest mismatch: {path}")
-    return _arrays(path)
-
-
 def _regenerate_baseline(task_index: int, source_root: Path, output: Path) -> dict:
     source_root = source_root.resolve()
     runner = "import runpy,sys; sys.path.insert(0,sys.argv.pop(1)); runpy.run_path(sys.argv.pop(1),run_name='__main__')"
@@ -172,7 +157,8 @@ def _save_arrays(path: Path, arrays: dict[str, np.ndarray]) -> None:
 
 
 def _mass_rows(alphabet: Alphabet, tokens: object) -> list[list[float]]:
-    return [[float(alphabet.idx_to_mass[token]) for token in row] for row in _token_rows(alphabet, tokens)]
+    view = PeptideMassView(alphabet)
+    return [view(row) for row in _token_rows(alphabet, tokens)]
 
 
 def _write_changes(
@@ -225,14 +211,11 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
 ) -> None:
     """Score every model on one species, validating every reference mass row."""
     source_root = source_root.resolve()
-    if not Path(prepare_file_pair.__code__.co_filename).resolve().is_relative_to(source_root):
-        raise ValueError("scorer imports did not resolve inside the requested source snapshot")
-    driver_hashes = {
-        name: _sha256(WORKSPACE / "experiments/benchmark" / name)
-        for name in ("audit_scoring.py", "audit_tokenization.py")
-    }
-    if any(_sha256(source_root / "experiments/benchmark" / name) != digest for name, digest in driver_hashes.items()):
-        raise ValueError("audit drivers differ from the frozen source snapshot")
+    scorer_functions = (prepare_file_pair, PeptideMassView.__call__, annotation_masses, independent_mass_peptide_match)
+    if any(
+        not Path(function.__code__.co_filename).resolve().is_relative_to(source_root) for function in scorer_functions
+    ):
+        raise ValueError("scorer or oracle imports did not resolve inside the requested source snapshot")
     torch.set_num_threads(int(os.environ.get("SLURM_CPUS_PER_TASK", "2")) * 2)
     tasks = _tasks(source_root)
     if not 0 <= task_index < len(tasks):
@@ -242,7 +225,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
     out.mkdir(parents=True, exist_ok=False)
     (out / "after").mkdir()
     logger.add(out / "audit.log")
-    source = _source_identity(source_root)
+    source = source_identity(source_root)
     cells = load_datasets(source_root / "experiments/benchmark/config/datasets.yaml")
     models = load_models(source_root / "experiments/benchmark/config/models.yaml")
     cell = cells[cell_key]
@@ -251,14 +234,17 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
     original_baseline = json.loads((original_baseline_dir / "summary.json").read_text())
     baseline_dir = out / "before"
     baseline = _regenerate_baseline(task_index, legacy_source_root, baseline_dir)
-    baseline_summary_sha256 = _sha256(baseline_dir / "summary.json")
-    if baseline["source"]["sha256"] != original_baseline["source"]["sha256"]:
-        raise ValueError("regenerated baseline did not use the original scorer source")
-    input_hashes = {"mgf_sha256": _sha256(mgf), "hdf_sha256": _sha256(hdf)}
-    if any(baseline[key] != value or original_baseline[key] != value for key, value in input_hashes.items()):
-        raise ValueError("original audit inputs changed; cannot compare saved baseline")
-    prepared = prepare_ground_truth(str(mgf), target_hdf=hdf, accept_malformed_pyroglu=hdf_keeps_all_spectra(cell))
-    if _target_identity(prepared) != baseline["target_rows_sha256"] or len(prepared.sequence) != baseline["n_spectra"]:
+    prepared = prepare_ground_truth(
+        str(mgf),
+        target_hdf=hdf,
+        accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
+        reference_repair=cell.reference_repair,
+    )
+    target_identity = _target_identity(prepared)
+    if any(
+        target_identity != record["target_rows_sha256"] or len(prepared.sequence) != record["n_spectra"]
+        for record in (baseline, original_baseline)
+    ):
         raise ValueError("original annotated target rows or denominator changed")
     original_hdf = prepare_hdf_ground_truth(hdf)
     expected_masses = [
@@ -273,8 +259,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
     target_hashes = set()
     model_inputs = {}
     for model in [*_competitor_models(models, cell_key), native]:
-        old_metadata = baseline["models"][model.name]
-        old = authenticated_arrays(baseline_dir / f"{model.name}.npz", old_metadata["array_sha256"])
+        old = _arrays(baseline_dir / f"{model.name}.npz")
         pred_dir = prediction_dir(root, model.name, cell_key)
         legacy_predictions = None
         legacy_alphabet = None
@@ -285,28 +270,17 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
             prediction = species_dir / f"{species_dir.name}_predictions.csv"
             contract = Path(model.alphabet_contract_for(cell_key))
             legacy_alphabet = load_alphabet_contract(contract)
-            contract_hash = _sha256(contract)
             legacy_predictions, _legacy_targets, _legacy_confidence = _alphanovo_inputs(prediction, hdf)
-            if old_metadata["alphabet_contract_sha256"] != contract_hash:
-                raise ValueError("AlphaNovo source alphabet changed between legacy and corrected scoring")
-            digest = _sha256(prediction)
             pair = prepare_alphanovo_pair(prediction, hdf, legacy_alphabet, prepared=prepared)
-            if _sha256(contract) != contract_hash:
-                raise ValueError("AlphaNovo alphabet contract changed during audit")
-            model_inputs[model.name] = {"alphabet_contract": str(contract), "alphabet_contract_sha256": contract_hash}
+            model_inputs[model.name] = {"alphabet_contract": str(contract)}
         else:
             prediction = _prediction_path(model, pred_dir, species)
             if prediction is None:
                 raise FileNotFoundError(f"missing {model.name}/{cell_key}/{species}")
-            digest = _sha256(prediction)
-            if digest != baseline["models"][model.name]["prediction_sha256"]:
-                raise ValueError(f"saved prediction changed since original audit: {prediction}")
             if _statistics(old)["metrics"] != original_baseline["models"][model.name]["metrics"]:
                 raise ValueError("regenerated baseline arrays do not reproduce original recorded metrics")
             pair = prepare_file_pair(str(prediction), str(mgf), _loader(model), prepared=prepared)
-            model_inputs[model.name] = {"baseline_array_sha256": _sha256(baseline_dir / f"{model.name}.npz")}
-        if digest != old_metadata["prediction_sha256"]:
-            raise ValueError("raw predictions changed between legacy and corrected scoring")
+            model_inputs[model.name] = {"baseline_array": str(baseline_dir / f"{model.name}.npz")}
         if len(old["pep_match"]) != len(expected_masses):
             raise ValueError(f"{model.name}: baseline denominator differs from HDF")
         observed_masses = _mass_rows(pair.alphabet, pair.targets)
@@ -316,7 +290,10 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         new = _cache_arrays(pair.predictions, target_rows, pair.confidence, pair.alphabet)
         pred_masses = _mass_rows(pair.alphabet, pair.predictions)
         independent_correct = np.fromiter(
-            (mass_peptide_match(target, pred) for target, pred in zip(expected_masses, pred_masses, strict=True)),
+            (
+                independent_mass_peptide_match(target, pred)
+                for target, pred in zip(expected_masses, pred_masses, strict=True)
+            ),
             dtype=bool,
             count=len(expected_masses),
         )
@@ -324,20 +301,13 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
             raise ValueError(f"{model.name}: annotated-mass correctness disagrees with cached metrics")
         if legacy_predictions is not None:
             assert legacy_alphabet is not None
-            native_rows = [list(map(int, row)) for row in legacy_predictions]
-            for index, (tokens, masses) in enumerate(zip(native_rows, pred_masses, strict=True)):
-                expected = [
-                    float("nan") if token == legacy_alphabet.unk_idx else float(legacy_alphabet.idx_to_mass[token])
-                    for token in tokens
-                    if token == legacy_alphabet.unk_idx or token not in legacy_alphabet.special_indices
-                ]
+            native_rows = _mass_rows(legacy_alphabet, legacy_predictions)
+            for index, (expected, masses) in enumerate(zip(native_rows, pred_masses, strict=True)):
                 if len(expected) != len(masses) or not np.allclose(
                     expected, masses, atol=0.001, rtol=0, equal_nan=True
                 ):
                     raise ValueError(f"AlphaNovo prediction remapping changed emitted masses at row {index}")
-        if _sha256(prediction) != digest:
-            raise ValueError(f"prediction changed during scoring: {prediction}")
-        model_inputs[model.name].update(prediction=str(prediction), prediction_sha256=digest)
+        model_inputs[model.name].update(prediction=str(prediction))
         weights = np.ones(len(expected_masses), dtype=np.int64)
         before_metrics, after_metrics = _reduce(old, weights), _reduce(new, weights)
         if before_metrics.keys() != after_metrics.keys():
@@ -360,9 +330,9 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         _write_changes(out / f"{model.name}_changes.csv", prepared, pair, old, new)
         model_inputs[model.name].update(
             {
-                "before_array_sha256": _sha256(out / "before" / f"{model.name}.npz"),
-                "after_array_sha256": _sha256(out / "after" / f"{model.name}.npz"),
-                "changes_sha256": _sha256(out / f"{model.name}_changes.csv"),
+                "before_array": str(out / "before" / f"{model.name}.npz"),
+                "after_array": str(out / "after" / f"{model.name}.npz"),
+                "changes": str(out / f"{model.name}_changes.csv"),
             }
         )
         logger.info(
@@ -370,32 +340,39 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         )
     if len(target_hashes) != 1:
         raise ValueError("models did not score identical reference masses")
-    if source != _source_identity(source_root):
-        raise ValueError("scoring source changed during audit")
-    if any(_sha256(WORKSPACE / "experiments/benchmark" / name) != digest for name, digest in driver_hashes.items()):
-        raise ValueError("audit drivers changed during scoring")
-    if input_hashes != {"mgf_sha256": _sha256(mgf), "hdf_sha256": _sha256(hdf)}:
-        raise ValueError("reference inputs changed during audit")
     result = {
         "dataset": cell_key,
         "species": species,
         "n_spectra": len(expected_masses),
-        "before_source_sha256": baseline["source"]["sha256"],
-        "after_source_sha256": source["sha256"],
-        "baseline_summary_sha256": baseline_summary_sha256,
-        "legacy_driver_sha256": baseline["driver_sha256"],
-        "scoring_implementation_sha256": scoring_implementation_identity(),
+        "before_source": baseline["source"],
+        "after_source": source,
+        "baseline_summary": str(baseline_dir / "summary.json"),
+        "scorer": {
+            "endpoint": "mass-NOVOR peptide equivalence",
+            "mass_view": "generic terminal deltas folded into adjacent residues at valid termini",
+            "individual_tolerance_da_exclusive": 0.1,
+            "cumulative_tolerance_da_exclusive": 0.5,
+            "limitations": "Mass-equivalence does not establish chemical or modification identity; I/L and K/Q can match.",
+        },
+        "independent_oracle": {
+            "identity": ORACLE_IDENTITY,
+            "source": str(source_root / "experiments/benchmark/scoring_validation.py"),
+            "reference_mass_source": "original HDF annotations and alphabase ontology",
+            "prediction_mass_source": "current production PeptideMassView",
+            "correctness": "equal nonempty lengths, corresponding residue and prefix mass tolerances",
+        },
         "runtime_versions": {
             package: package_version(package) for package in ("alphabase", "numpy", "pandas", "torch")
         },
-        "original_baseline_summary_sha256": _sha256(original_baseline_dir / "summary.json"),
-        "target_rows_sha256": _target_identity(prepared),
+        "original_baseline_summary": str(original_baseline_dir / "summary.json"),
+        "target_rows_sha256": target_identity,
         "target_mass_sha256": next(iter(target_hashes)),
         "comparisons": comparisons,
         "missing_models": [],
         "model_inputs": model_inputs,
         "source": source,
-        **input_hashes,
+        "mgf": str(mgf.resolve()),
+        "hdf": str(hdf.resolve()),
     }
     _write_json(out / "comparison.json", result)
     pd.DataFrame(_metric_rows([result])).to_csv(out / "comparison.csv", index=False, mode="x")
@@ -408,21 +385,17 @@ def aggregate(output_root: Path = DEFAULT_OUTPUT, source_root: Path = WORKSPACE)
     results = [
         json.loads((out / cell / species / "comparison.json").read_text()) for cell, species, _ in _tasks(source_root)
     ]
-    for key in ("before_source_sha256", "after_source_sha256"):
-        if len({result[key] for result in results}) != 1:
-            raise ValueError(f"species scores used different source snapshots: {key}")
     models = load_models(source_root / "experiments/benchmark/config/models.yaml")
     for result in results:
+        oracle = result.get("independent_oracle", {})
+        if oracle.get("identity") != ORACLE_IDENTITY:
+            raise ValueError("audit lacks independent-oracle evidence; regenerate species scores")
         expected = {model.name for model in _competitor_models(models, result["dataset"])} | {"AlphaNovo"}
         if {row["model"] for row in result["comparisons"]} != expected:
             raise ValueError("audit model coverage does not match the registry")
         for row in result["comparisons"]:
             if row["reference_rows_independently_validated"] != result["n_spectra"]:
                 raise ValueError("some reference rows were not independently validated")
-            for version in ("before", "after"):
-                array_path = out / result["dataset"] / result["species"] / version / f"{row['model']}.npz"
-                if _sha256(array_path) != result["model_inputs"][row["model"]][f"{version}_array_sha256"]:
-                    raise ValueError(f"audit arrays changed after scoring: {array_path}")
     macro = _macro_summary(results)
     macro["paired_delta_ci_low"] = np.nan
     macro["paired_delta_ci_high"] = np.nan

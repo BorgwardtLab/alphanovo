@@ -446,9 +446,6 @@ experiments/benchmark/envs/*/STATUS.md
 experiments/benchmark/envs/*/build.log
 experiments/benchmark/envs/*/*/
 experiments/benchmark/envs/rnova/runtime_manifest.json
-# but keep hand-written RNoVA HLA run drivers (not vendored artifacts)
-!experiments/benchmark/envs/rnova/hla/
-!experiments/benchmark/envs/rnova/hla/*
 
 # stray wheels pulled into the repo root by env setup (gdown et al.)
 /*.whl
