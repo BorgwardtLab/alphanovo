@@ -31,7 +31,7 @@ def test_jbmr_species_profile_composes(hydra_config) -> None:
     )
 
     assert config.jbmr.species == "E_coli"
-    assert config.paths.reference_fasta.endswith("/E_coli_UP000000625.fasta")
+    assert config.paths.reference_fastas[0].endswith("/E_coli_UP000000625.fasta")
     assert config.paths.hdf_dir.endswith("/JBMR/E_coli/hdf")
     assert config.paths.dia_name == "E_coli"
     assert len(config.paths.dia_files) == 1

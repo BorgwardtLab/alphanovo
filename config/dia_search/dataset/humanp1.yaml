@@ -1,7 +1,8 @@
 # @package _global_
 paths:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
-  reference_fasta: /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
+  reference_fastas:
+    - /fs/pool/pool-mann-projects/Maria_Wahle/Projects/deNovo/New_FASTA/combined_human_reference.fasta
   hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/hdf
   predictions:
     - /fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/alphanovo_37243492/*_predictions.csv

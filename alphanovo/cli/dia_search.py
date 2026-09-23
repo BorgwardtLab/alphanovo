@@ -474,6 +474,12 @@ def read_dia_files(config: DictConfig) -> list[Path]:
     return files
 
 
+def _reference_fasta_paths(config: DictConfig) -> list[Path]:
+    if not config.paths.reference_fastas:
+        raise ValueError("paths.reference_fastas must contain at least one reference FASTA.")
+    return [Path(path) for path in config.paths.reference_fastas]
+
+
 def _static_inputs(
     config: DictConfig, steps: tuple[DiaSearchStep, ...]
 ) -> tuple[list[tuple[str, Path]], list[Path], list[Path]]:
@@ -486,7 +492,7 @@ def _static_inputs(
         hdf_files = inference_inputs(config)
         static_paths.extend(("HDF input", hdf_file) for hdf_file in hdf_files)
     if DiaSearchStep.EXTEND_FASTA in steps:
-        static_paths.append(("reference FASTA", Path(config.paths.reference_fasta)))
+        static_paths.extend(("reference FASTA", path) for path in _reference_fasta_paths(config))
     if DiaSearchStep.SPECLIB in steps and config.speclib.binding_model is not None:
         static_paths.append(("binding model", Path(config.speclib.binding_model)))
     raw_files: list[Path] = []
@@ -608,7 +614,7 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     result = extend_fasta(
         config.paths.predictions,
-        Path(config.paths.reference_fasta),
+        _reference_fasta_paths(config),
         output_path,
         FilterOptions(
             score_min=float(config.filter.min_score),
@@ -621,11 +627,13 @@ def _run_extend_fasta_job(config: DictConfig, repository_root: Path) -> None:
 
 
 def _run_speclib_job(config: DictConfig, repository_root: Path) -> None:
-    """Run the PEP 723 spectral-library generator."""
+    """Generate a library with reference-only digestion and intact AlphaNovo additions."""
     script = repository_root / "scripts" / "dia_search" / "generate_speclib.py"
     command = [
         "uv",
         "run",
+        "--python",
+        "3.11",
         "--script",
         str(script),
         "--fasta",
