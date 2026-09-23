@@ -316,7 +316,7 @@ def _extend_analysis_predictions(
         ]
         return extend_fasta(
             [str(path) for path in eligible_paths],
-            background,
+            [background],
             output,
             FilterOptions(
                 score_min=filters.min_score,
@@ -476,12 +476,10 @@ def _load_screen(output_root: Path, space: str) -> pd.DataFrame:
 def _apply_depth2_screen(fasta: Path, screen: pd.DataFrame, background: Path) -> tuple[int, int]:
     """Drop the appended entries the depth-two screen reaches; return how many were kept and dropped.
 
-    The merged screen covers the pooled appended set. A per-run build appends entries the
-    pooled build did not, because extend_fasta collapses and matches candidates over the
-    rows it is given, so those entries are screened here against the background with the
-    same depth-two families and their result is written beside the FASTA. Every appended
-    entry that remains is therefore absent from the background at depth two, whichever
-    table screened it.
+    The merged screen covers the pooled appended set. If another candidate cohort
+    contains entries outside that coverage, screen those entries against the same
+    background and write their results beside the FASTA. Every retained appended
+    entry is therefore absent from the background at depth two.
     """
     reached = dict(zip(screen["peptide"], screen["hit"], strict=True))
     uncovered = [peptide for peptide in _appended_peptides(fasta) if peptide not in reached]
@@ -623,7 +621,7 @@ def build_fasta(  # noqa: PLR0913
     stats = result.stats
     logger.info(
         f"{space}: rows={stats.rows_total:,} score_pass={stats.rows_passed_score:,} "
-        f"unique={stats.peptide_count_unique:,} collapsed={stats.peptide_count_collapsed:,} "
+        f"unique={stats.peptide_count_unique:,} "
         f"exact={stats.match_exact:,} mass_equiv={stats.match_mass_equiv:,} appended={stats.appended:,}"
     )
     if definition["mass_equiv_depth"] == 2 and not unscreened:
