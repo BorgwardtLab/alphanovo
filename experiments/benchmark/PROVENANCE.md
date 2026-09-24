@@ -252,6 +252,8 @@ PXD006939 de novo evaluation, reference-backbone recall, binding and motifs rema
 with their native, mass, cohort, metric and denominator gates unchanged. Standalone
 FASTA-derived confidence-yield producers were removed with the augmented-search workflow;
 completed companion CSVs remain historical artifacts, not current regeneration targets.
+The shared `alphanovo/cli/extend_fasta.py` CLI is outside this benchmark's scope;
+FASTA-export behavior follows `main`, without a benchmark-specific peptide-validity filter.
 
 Run the product commands below from the separately frozen product source:
 

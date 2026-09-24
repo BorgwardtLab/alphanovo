@@ -39,7 +39,6 @@ from alphanovo.utils.mass_equivalent import (
 )
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
-PEPTIDE_PATTERN = re.compile(r"^[A-Z]+$")
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
 
 
@@ -161,12 +160,9 @@ def _load_filtered_peptides(
 
     if options.require_full_coverage:
         df = df[~df[PREDICTION_COLUMN_BAGS].astype(str).str.contains(r"\[", regex=True, na=False)]
-    peptides = df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str).map(normalize_peptide_sequence)
-    valid_peptides = peptides.str.fullmatch(PEPTIDE_PATTERN)
-    df = df[valid_peptides]
-    peptides = peptides[valid_peptides].tolist()
     rows_passed_coverage = len(df)
 
+    peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]
     bags = df[PREDICTION_COLUMN_BAGS].astype(str).str.strip().tolist() if load_bags else []
     modified = df[PREDICTION_COLUMN_PEPTIDE_MODIFIED].astype(str).str.strip().tolist() if load_modified else []
 

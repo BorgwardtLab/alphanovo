@@ -107,33 +107,6 @@ def test_extend_fasta_appends_only_novel_peptides(
     assert len(entries) == 3
 
 
-def test_extend_fasta_rejects_decoder_tokens_before_substring_collapse(
-    extend_fasta_paths: tuple[Path, Path, Path],
-) -> None:
-    fasta_path, predictions_path, output_path = extend_fasta_paths
-    write_fasta(fasta_path, {"prot1": "REFERENCE"})
-    pd.DataFrame(
-        {
-            "peptide_prediction_detokenized_unmodified": ["NEWPEP", "NEWPEP<MASK>"],
-            "score": [0.95, 0.99],
-        }
-    ).to_csv(predictions_path, index=False)
-
-    invoke_extend_fasta(
-        predictions_path,
-        fasta_path,
-        output_path,
-        min_score="0.9",
-        use_anchor_bags=False,
-        mass_equiv=False,
-    )
-
-    novel_entries = {
-        key: sequence for key, sequence in read_fasta_entries(output_path).items() if key.startswith("a|alphanovo_")
-    }
-    assert list(novel_entries.values()) == ["NEWPEP"]
-
-
 def test_extend_fasta_no_peptides_pass_filter(extend_fasta_paths: tuple[Path, Path, Path], test_peptide_with_k) -> None:
     fasta_path, predictions_path, output_path = extend_fasta_paths
     write_fasta(fasta_path, {"prot1": test_peptide_with_k})
