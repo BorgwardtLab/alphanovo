@@ -432,8 +432,8 @@ def _search_mass_equivalents(
     reference : Mapping[str, str]
         Parsed FASTA as ``{protein_id: sequence}``.
     max_substitutions : int
-        Substitutions composed per variant, forwarded to
-        :func:`alphanovo.utils.mass_equivalent.generate_variants`.
+        Maximum swap-table substitutions or carbamidomethyl-site conversions
+        per variant. The two variant families are generated separately.
     chunk_size : int
         Peptides whose variants are searched together.
 
@@ -451,7 +451,7 @@ def _search_mass_equivalents(
             for variant in generate_variants(peptide, swap_table, max_substitutions):
                 variant_to_forms[variant].add(form)
             if modified:
-                for variant in generate_modified_mass_equivalent_variants(modified):
+                for variant in generate_modified_mass_equivalent_variants(modified, max_substitutions):
                     variant_to_forms[normalize_peptide_sequence(variant)].add(form)
         if not variant_to_forms:
             continue

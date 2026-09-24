@@ -189,31 +189,37 @@ def _modified_token_residue(token: str) -> str:
     raise ValueError(f"Modified peptide token does not identify a residue: [{token}]")
 
 
-def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
+def generate_modified_mass_equivalent_variants(modified: str, max_substitutions: int = 2) -> set[str]:
     """Generate mass-equivalent variants from a modified peptide string.
 
     Carbamidomethylated cysteine is expanded independently into ``CG`` and
     ``GC`` at each modified site. Other residue-specific modification tokens are
     restored to their underlying amino acid, so ``[Oxidation@M]`` contributes
-    ``M`` instead of being stripped.
+    ``M`` instead of being stripped. Every carbamidomethyl site requires one
+    conversion; no variant is returned when their number exceeds the depth limit.
 
     Parameters
     ----------
     modified : str
         Detokenized peptide containing bracketed modification tokens such as
         ``PEP[Carbamidomethyl@C][Oxidation@M]IDE``.
+    max_substitutions : int
+        Maximum number of carbamidomethyl-site conversions. Must be at least 1.
 
     Returns
     -------
     set[str]
-        All generated variants.
+        Generated variants within the conversion limit.
 
     Raises
     ------
     ValueError
         If a bracketed modification token is malformed or does not encode a
-        residue/terminal location.
+        residue/terminal location, or the substitution limit is less than 1.
     """
+    if max_substitutions < 1:
+        raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
+    conversions = 0
     alternatives: list[tuple[str, ...]] = []
     index = 0
     while index < len(modified):
@@ -226,9 +232,12 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
         end = _closing_bracket(modified, index)
         token = modified[index + 1 : end]
         if token == CAM_MODIFICATION:
+            conversions += 1
             alternatives.append(("CG", "GC"))
         else:
             alternatives.append((_modified_token_residue(token),))
         index = end + 1
 
+    if conversions > max_substitutions:
+        return set()
     return {"".join(parts) for parts in product(*alternatives)}

@@ -615,3 +615,18 @@ def test_cli_wires_contaminants_and_canonical_prefixes(tmp_path: Path, reference
     assert "appended_novel=1 | appended_noncanonical=0" in result.output
     assert appended(read_fasta_records(output), prefix="novel") == [("a|novel_1|novel_1 samples=C3", NOVEL_A)]
     assert json.loads(manifest_path(output).read_text(encoding="utf-8")).keys() == {"novel_1"}
+
+
+@pytest.mark.parametrize(("depth", "expected_canonical"), [(1, 0), (2, 1)])
+def test_cam_canonical_exclusion_obeys_configured_depth(run_extend, reference_fasta: Path, depth, expected_canonical):
+    write_fasta(reference_fasta, [(CANONICAL_ID, "WWACGDCGEWW")])
+    candidate = row(1, 0, "ACDCE", 0.95)
+    candidate["peptide_prediction_detokenized"] = "A[Carbamidomethyl@C]D[Carbamidomethyl@C]E"
+
+    result, records, _ = run_extend(
+        {"HumanP1_A1": [candidate]},
+        options=FilterOptions(mass_equiv_max_substitutions=depth),
+    )
+
+    assert result.stats.discarded_canonical == expected_canonical
+    assert appended_sequences(records) == ([] if expected_canonical else ["ACDCE"])

@@ -82,3 +82,29 @@ def test_modified_variants_tolerate_brackets_inside_modification_names():
     )
 
     assert variants == {"PEPTCGK", "PEPTGCK"}
+
+
+@pytest.mark.parametrize("depth", [1, 2])
+def test_three_cam_conversions_are_excluded_below_depth_three(depth: int) -> None:
+    variants = generate_modified_mass_equivalent_variants(
+        "A[Carbamidomethyl@C]D[Carbamidomethyl@C]E[Carbamidomethyl@C]F",
+        max_substitutions=depth,
+    )
+
+    assert variants == set()
+
+
+def test_three_cam_conversions_are_available_at_depth_three() -> None:
+    variants = generate_modified_mass_equivalent_variants(
+        "A[Carbamidomethyl@C]D[Carbamidomethyl@C]E[Carbamidomethyl@C]F",
+        max_substitutions=3,
+    )
+
+    assert "ACGDCGECGF" in variants
+    assert "AGCDGCEGCF" in variants
+    assert len(variants) == 8
+
+
+def test_modified_variants_reject_zero_substitutions() -> None:
+    with pytest.raises(ValueError, match="at least 1"):
+        generate_modified_mass_equivalent_variants("PEP[Carbamidomethyl@C]IDE", max_substitutions=0)
