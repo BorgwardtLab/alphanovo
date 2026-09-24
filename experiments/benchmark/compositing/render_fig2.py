@@ -1172,8 +1172,8 @@ def _style_hla_axis(ax: Axes) -> None:
 def _draw_length_panels(axes: HlaAxes, data: HlaRowData) -> None:
     draw = hla1.draw_length_metric if data.kind == "hla1" else hla2._draw
     for ax, metric, title, ylabel in (
-        (axes.recall, data.recall_metric, "PTM-aware Novor\nrecall", "Matched / labelled PSMs"),
-        (axes.precision, data.precision_metric, "PTM-aware Novor\nprecision", "Matched / emitted PSMs"),
+        (axes.recall, data.recall_metric, "Recall", "Matched / labelled PSMs"),
+        (axes.precision, data.precision_metric, "Precision", "Matched / emitted PSMs"),
     ):
         draw(ax, data.metric_frames, metric, title, data.counts)
         for line in ax.lines:
