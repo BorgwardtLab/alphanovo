@@ -630,3 +630,116 @@ def test_cam_canonical_exclusion_obeys_configured_depth(run_extend, reference_fa
 
     assert result.stats.discarded_canonical == expected_canonical
     assert appended_sequences(records) == ([] if expected_canonical else ["ACDCE"])
+
+
+def test_candidate_table_lists_all_beams_of_participating_spectra_and_top_beams_of_skipped_ones(
+    tmp_path: Path, reference_fasta: Path, contaminant_fasta: Path
+):
+    rows = [
+        row(1, 0, NOVEL_A, 0.95),
+        row(1, 1, CANONICAL_PEPTIDE, 0.3),
+        row(2, 0, NUORF_PREDICTED, 0.96),
+        row(2, 1, NOVEL_B, 0.5),
+        row(3, 0, NOVEL_C, 0.97),
+        row(4, 1, CONTAMINANT_PEPTIDE, 0.2),
+        row(4, 0, NOVEL_B, 0.4),
+        row(5, 0, CANONICAL_PEPTIDE, 0.99),
+        row(6, 0, CONTAMINANT_PEPTIDE, 0.95),
+    ]
+    for entry in rows:
+        entry.update(prec_charge=2, prec_mz=500.25)
+    prediction_dir = tmp_path / "predictions"
+    prediction_dir.mkdir()
+    write_predictions(prediction_dir / "HumanP1_A1_predictions.csv", rows)
+    table_path = tmp_path / "candidates.parquet"
+
+    result = extend_fasta(
+        [str(prediction_dir / "HumanP1_A1_predictions.csv")],
+        reference_fasta,
+        tmp_path / "extended.fasta",
+        0.9,
+        FilterOptions(),
+        contaminant_paths=[contaminant_fasta],
+        candidate_table=table_path,
+    )
+    table = pd.read_parquet(table_path).sort_values(["spec_idx", "beam_rank"]).reset_index(drop=True)
+
+    assert [entry.sequence for entry in result.appended] == [NOVEL_C, NUORF_REFERENCE]
+    assert table[["spec_idx", "beam_rank"]].to_numpy().tolist() == [
+        [1, 0],
+        [1, 1],
+        [2, 0],
+        [2, 1],
+        [3, 0],
+        [4, 0],
+        [5, 0],
+        [6, 0],
+    ]
+    assert table["participates"].tolist() == [True, True, True, True, True, False, True, True]
+    # The contaminant fixture repeats CANONICAL_ID, so hits on it count as contaminant hits.
+    assert table["spectrum_verdict"].tolist() == [
+        "discarded_contaminant",
+        "discarded_contaminant",
+        "explained_noncanonical",
+        "explained_noncanonical",
+        "unexplained",
+        "skipped_no_candidate",
+        "discarded_contaminant",
+        "discarded_contaminant",
+    ]
+    assert table["match_kind"].tolist() == [
+        "unmatched",
+        "contaminant",
+        "noncanonical",
+        "unmatched",
+        "unmatched",
+        "unmatched",
+        "contaminant",
+        "contaminant",
+    ]
+    assert table["match_layer"].tolist() == ["", "exact", "exact", "", "", "", "exact", "exact"]
+    assert table["matched_proteins"].tolist() == [
+        "",
+        CANONICAL_ID,
+        NUORF_ID,
+        "",
+        "",
+        "",
+        CANONICAL_ID,
+        "sp|cRAP001|P00330|ADH1_YEAST",
+    ]
+    assert table["appended_sequence"].tolist() == ["", "", NUORF_REFERENCE, "", NOVEL_C, "", "", ""]
+    assert table["sample"].unique().tolist() == ["A1"]
+    assert table["prediction"].tolist() == [
+        NOVEL_A,
+        CANONICAL_PEPTIDE,
+        NUORF_PREDICTED,
+        NOVEL_B,
+        NOVEL_C,
+        NOVEL_B,
+        CANONICAL_PEPTIDE,
+        CONTAMINANT_PEPTIDE,
+    ]
+    assert table["prec_charge"].eq(2).all()
+    assert table["prec_mz"].eq(500.25).all()
+
+
+def test_candidate_table_reports_missing_precursor_columns_as_nan(run_extend, tmp_path: Path, reference_fasta: Path):
+    prediction_dir = tmp_path / "predictions"
+    prediction_dir.mkdir()
+    write_predictions(prediction_dir / "HumanP1_B2_predictions.csv", [row(1, 0, NOVEL_A, 0.95)])
+    table_path = tmp_path / "candidates.parquet"
+
+    extend_fasta(
+        [str(prediction_dir / "HumanP1_B2_predictions.csv")],
+        reference_fasta,
+        tmp_path / "extended.fasta",
+        0.9,
+        FilterOptions(),
+        candidate_table=table_path,
+    )
+    table = pd.read_parquet(table_path)
+
+    assert table["prec_charge"].isna().all()
+    assert table["prec_mz"].isna().all()
+    assert table["appended_sequence"].tolist() == [NOVEL_A]

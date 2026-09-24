@@ -19,6 +19,12 @@ across spectra.
 Pass multiple prediction files by repeating ``--predictions`` once per file, or by giving a single
 quoted glob pattern (e.g. ``--predictions "results/*/predictions.csv"``) which the tool expands
 internally.
+
+``--candidate-table`` additionally writes a parquet table with one row per candidate the run looked
+at: every candidate of every participating spectrum and the top-ranked candidate of every spectrum
+that was skipped, each with its reference match (layer, kind, entries reached), its spectrum's
+verdict, and the sequence it was appended as. The skipped spectra's top candidates are classified
+for the table only; they never change the appended entries.
 """
 
 import gzip
@@ -49,6 +55,7 @@ from alphanovo.utils.peptides import normalize_peptide_sequence
 
 REQUIRED_COLUMNS = ("peptide_prediction_detokenized_unmodified", "score", "spec_idx")
 OPTIONAL_COLUMNS = ("beam_rank", "sequence_with_bags", "peptide_prediction_detokenized")
+DETAIL_COLUMNS = ("prec_charge", "prec_mz")
 CAM_MARKER = f"[{CAM_MODIFICATION}]"
 UNKNOWN_MARKER = "<"
 DEFAULT_CANONICAL_PREFIXES = ("sp|", "tr|", "NP_")
@@ -59,6 +66,8 @@ LAYERS = ("exact", "anchor_bag", "mass_equiv")
 UNMATCHED = 0
 NONCANONICAL = 1
 CANONICAL = 2
+KIND_LABELS = {UNMATCHED: "unmatched", NONCANONICAL: "noncanonical", CANONICAL: "canonical"}
+VERDICT_LABELS = {UNMATCHED: "unexplained", NONCANONICAL: "explained_noncanonical", CANONICAL: "discarded_canonical"}
 
 WELL_POSITION_PATTERN = re.compile(r"_([A-H]\d{1,2})(?:_|$)")
 
@@ -259,7 +268,9 @@ class _CandidateTable:
     peptides: _Interner
     bags: _Interner
     modified: _Interner
+    predictions: _Interner
     samples: list[str]
+    files: list[str]
     summary_entries: list[str]
     total_rows: int
 
@@ -272,7 +283,7 @@ def _optional_text(frame: pd.DataFrame, column: str, marker: str) -> np.ndarray:
     return text.where(text.str.contains(marker, regex=False), "").to_numpy()
 
 
-def _read_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFrame, int]:
+def _read_prediction_rows(path: Path, options: FilterOptions, *, details: bool = False) -> tuple[pd.DataFrame, int]:
     """Load the candidate rows of one prediction CSV.
 
     Rows with a missing sequence, score or spectrum index and rows whose sequence
@@ -280,12 +291,15 @@ def _read_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFr
     strings are kept only when they carry a bag or a carbamidomethyl token, since
     those are the only forms the matching layers use. The precursor penalty is
     recorded from the stored score before ``remove_precursor_penalty`` lifts it.
+    With ``details`` the rows also carry the prediction as written and the precursor
+    charge and m/z, which only the candidate table reads.
     """
     available = set(pd.read_csv(path, nrows=0).columns)
     missing = [column for column in REQUIRED_COLUMNS if column not in available]
     if missing:
         raise ValueError(f"{path} lacks required prediction columns: {', '.join(missing)}")
-    columns = [*REQUIRED_COLUMNS, *(column for column in OPTIONAL_COLUMNS if column in available)]
+    optional = [*OPTIONAL_COLUMNS, *(DETAIL_COLUMNS if details else ())]
+    columns = [*REQUIRED_COLUMNS, *(column for column in optional if column in available)]
     frame = pd.read_csv(path, usecols=columns)
     total = len(frame)
     frame = frame.dropna(subset=list(REQUIRED_COLUMNS))
@@ -313,6 +327,11 @@ def _read_prediction_rows(path: Path, options: FilterOptions) -> tuple[pd.DataFr
             "modified": _optional_text(frame, "peptide_prediction_detokenized", CAM_MARKER),
         }
     )
+    if details:
+        written = frame.get("peptide_prediction_detokenized", frame["peptide_prediction_detokenized_unmodified"])
+        rows["prediction"] = written.astype(str).str.strip().to_numpy()
+        for column in DETAIL_COLUMNS:
+            rows[column] = frame[column].astype(float).to_numpy() if column in frame else np.nan
     return rows, total
 
 
@@ -338,30 +357,35 @@ def build_summary_line(label: str, total: int, candidates: int, spectra: int) ->
     return f"- {label}: rows={total:,} | candidates={candidates:,} | spectra={spectra:,}"
 
 
-def _aggregate_candidates(prediction_paths: list[Path], options: FilterOptions) -> _CandidateTable:
+def _aggregate_candidates(
+    prediction_paths: list[Path], options: FilterOptions, *, details: bool = False
+) -> _CandidateTable:
     """Load every prediction file into one interned candidate table."""
-    peptides, bags, modified = _Interner(), _Interner(), _Interner()
+    peptides, bags, modified, predictions = _Interner(), _Interner(), _Interner(), _Interner()
     frames: list[pd.DataFrame] = []
     samples: list[str] = []
+    files: list[str] = []
     summary_entries: list[str] = []
     total_rows = 0
     for file_code, path in enumerate(prediction_paths):
-        rows, file_total = _read_prediction_rows(path, options)
-        frames.append(
-            pd.DataFrame(
-                {
-                    "file": np.full(len(rows), file_code, dtype=np.int64),
-                    "spec_idx": rows["spec_idx"].to_numpy(),
-                    "beam_rank": rows["beam_rank"].to_numpy(),
-                    "score": rows["score"].to_numpy(),
-                    "penalised": rows["penalised"].to_numpy(),
-                    "peptide": peptides.encode(rows["peptide"]),
-                    "bag": bags.encode(rows["bag"]),
-                    "modified": modified.encode(rows["modified"]),
-                }
-            )
-        )
+        rows, file_total = _read_prediction_rows(path, options, details=details)
+        columns = {
+            "file": np.full(len(rows), file_code, dtype=np.int64),
+            "spec_idx": rows["spec_idx"].to_numpy(),
+            "beam_rank": rows["beam_rank"].to_numpy(),
+            "score": rows["score"].to_numpy(),
+            "penalised": rows["penalised"].to_numpy(),
+            "peptide": peptides.encode(rows["peptide"]),
+            "bag": bags.encode(rows["bag"]),
+            "modified": modified.encode(rows["modified"]),
+        }
+        if details:
+            columns["prediction"] = predictions.encode(rows["prediction"])
+            for column in DETAIL_COLUMNS:
+                columns[column] = rows[column].to_numpy()
+        frames.append(pd.DataFrame(columns))
         samples.append(_extract_sample_id(path))
+        files.append(path.name)
         summary_entries.append(build_summary_line(path.name, file_total, len(rows), rows["spec_idx"].nunique()))
         total_rows += file_total
         logger.info(f"Loaded {path.name}: {len(rows):,} candidates from {file_total:,} rows")
@@ -370,7 +394,9 @@ def _aggregate_candidates(prediction_paths: list[Path], options: FilterOptions) 
         peptides=peptides,
         bags=bags,
         modified=modified,
+        predictions=predictions,
         samples=samples,
+        files=files,
         summary_entries=summary_entries,
         total_rows=total_rows,
     )
@@ -475,18 +501,18 @@ def _flag_codes(codes: Iterable[int], size: int) -> np.ndarray:
 
 
 def _classify_candidates(
-    table: _CandidateTable, reference: Mapping[str, str], options: FilterOptions
+    table: _CandidateTable, rows: pd.DataFrame, reference: Mapping[str, str], options: FilterOptions
 ) -> _ReferenceHits:
-    """Explain every candidate form through the three matching layers in order.
+    """Explain every candidate form of ``rows`` through the three matching layers in order.
 
     A row is handed to the next layer unless the previous one reached a canonical
     entry for it, so a non-canonical match is still checked for a canonical
     explanation: the exact layer works on the peptide, the anchor-bag layer on the
     row's own bag pattern, and the mass-equivalent layer on the peptide together with
-    its carbamidomethylated forms.
+    its carbamidomethylated forms. ``rows`` are interned against ``table`` and may
+    extend beyond ``table.rows``.
     """
     peptide_values = table.peptides.strings
-    rows = table.rows
 
     def canonical_hits(hits: dict[int, set[str]]) -> dict[int, set[str]]:
         return {
@@ -751,8 +777,10 @@ def _predicted_in_bounds(table: _CandidateTable, options: FilterOptions) -> np.n
     return by_code[table.rows["peptide"].to_numpy()]
 
 
-def _drop_spectra_without_candidates(table: _CandidateTable, min_score: float, options: FilterOptions) -> int:
-    """Remove spectra none of whose candidates could be appended; return how many were dropped.
+def _drop_spectra_without_candidates(
+    table: _CandidateTable, min_score: float, options: FilterOptions, *, keep_skipped_top: bool = False
+) -> tuple[int, pd.DataFrame | None]:
+    """Remove spectra none of whose candidates could be appended.
 
     The length test uses the candidate's own sequence, because the reference spelling of
     a non-canonical match is not known before classification. A spectrum with one passing
@@ -760,36 +788,47 @@ def _drop_spectra_without_candidates(table: _CandidateTable, min_score: float, o
     explanation check. Under coverage scope ``novel`` a bagged candidate lets its spectrum
     take part, so a non-canonical match on it can be appended; a novel entry still needs an
     unbagged candidate.
+
+    Returns the number of spectra dropped and, with ``keep_skipped_top``, the top-ranked
+    candidate row of each dropped spectrum for the candidate table.
     """
     passing = _participation_gate(table, min_score, options) & _predicted_in_bounds(table, options)
     grouped = pd.Series(passing).groupby([table.rows["file"], table.rows["spec_idx"]])
-    table.rows = table.rows.loc[grouped.transform("any").to_numpy()].reset_index(drop=True)
+    participates = grouped.transform("any").to_numpy()
+    skipped_top = None
+    if keep_skipped_top:
+        skipped_rows = table.rows.loc[~participates].sort_values(["file", "spec_idx", "beam_rank"], kind="stable")
+        skipped_top = skipped_rows.drop_duplicates(["file", "spec_idx"]).reset_index(drop=True)
+    table.rows = table.rows.loc[participates].reset_index(drop=True)
     per_spectrum = grouped.any()
     skipped = int((~per_spectrum).sum())
     logger.info(f"Spectra without a passing candidate: {skipped:,} of {len(per_spectrum):,} skipped")
-    return skipped
+    return skipped, skipped_top
 
 
-def _select_per_spectrum(  # noqa: PLR0913, PLR0915
+@dataclass
+class _RowMatches:
+    """Reference match of each candidate row.
+
+    ``layer`` is the first layer that reached the reference (1 exact, 2 anchor bag, 3
+    mass-equivalent, 0 none), ``kind`` the strongest kind reached by any layer, and
+    ``codes`` the row's hit codes per layer (peptide, bag pattern, mass form).
+    """
+
+    layer: np.ndarray
+    kind: np.ndarray
+    contaminant: np.ndarray
+    codes: tuple[np.ndarray, np.ndarray, np.ndarray]
+
+
+def _match_rows(
+    rows: pd.DataFrame,
     table: _CandidateTable,
     hits: _ReferenceHits,
-    reference: Mapping[str, str],
-    min_score: float,
     options: FilterOptions,
     contaminant_ids: frozenset[str],
-) -> tuple[list[AppendedPeptide], dict[str, int]]:
-    """Apply the per-spectrum rule and return one candidate per surviving spectrum.
-
-    A candidate explained by non-canonical entries is appended in the reference's own
-    spelling, sliced from the first matched entry where its match locates; the length
-    bounds are checked on that slice, so the next-best candidate of the spectrum is
-    tried when the slice falls outside them. When ``sibling_requires_precursor_fit`` is
-    set, penalised candidates contribute nothing to the spectrum verdict; their own
-    match still keeps them out of the novel entries. The coverage scope decides whether a
-    candidate with an unresolved bag may be appended as a novel entry (scope ``none``) or
-    through a non-canonical match (scopes ``none`` and ``novel``).
-    """
-    rows = table.rows
+) -> _RowMatches:
+    """Resolve the per-code hits of the three layers into a per-row match."""
     peptide_values = table.peptides.strings
 
     def is_canonical(protein_id: str) -> bool:
@@ -814,13 +853,49 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
     )
     kind = np.maximum.reduce([exact_kind[peptide], bag_kind[bag], mass_kind[mass_form]])
     contaminant = exact_contaminant[peptide] | bag_contaminant[bag] | mass_contaminant[mass_form]
+    return _RowMatches(layer, kind, contaminant, (peptide, bag, mass_form))
 
+
+def _explaining(
+    rows: pd.DataFrame, matches: _RowMatches, options: FilterOptions
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Per-row kind and contaminant flag as they count towards the spectrum verdict, and the rows ignored.
+
+    With ``sibling_requires_precursor_fit`` a penalised row counts as unmatched, so it
+    neither discards nor explains its spectrum.
+    """
     if options.sibling_requires_precursor_fit:
         ignored = rows["penalised"].to_numpy()
     else:
         ignored = np.zeros(len(rows), dtype=bool)
-    explaining_kind = np.where(ignored, UNMATCHED, kind)
-    explaining_contaminant = contaminant & ~ignored
+    return np.where(ignored, UNMATCHED, matches.kind), matches.contaminant & ~ignored, ignored
+
+
+def _select_per_spectrum(  # noqa: PLR0913
+    table: _CandidateTable,
+    hits: _ReferenceHits,
+    reference: Mapping[str, str],
+    min_score: float,
+    options: FilterOptions,
+    contaminant_ids: frozenset[str],
+) -> tuple[list[AppendedPeptide], dict[str, int], dict[int, str]]:
+    """Apply the per-spectrum rule and return one candidate per surviving spectrum.
+
+    A candidate explained by non-canonical entries is appended in the reference's own
+    spelling, sliced from the first matched entry where its match locates; the length
+    bounds are checked on that slice, so the next-best candidate of the spectrum is
+    tried when the slice falls outside them. When ``sibling_requires_precursor_fit`` is
+    set, penalised candidates contribute nothing to the spectrum verdict; their own
+    match still keeps them out of the novel entries. The coverage scope decides whether a
+    candidate with an unresolved bag may be appended as a novel entry (scope ``none``) or
+    through a non-canonical match (scopes ``none`` and ``novel``). The third result maps
+    the index of each selected row in ``table.rows`` to the sequence it was appended as.
+    """
+    rows = table.rows
+    peptide_values = table.peptides.strings
+    matches = _match_rows(rows, table, hits, options, contaminant_ids)
+    layer, kind = matches.layer, matches.kind
+    explaining_kind, explaining_contaminant, ignored = _explaining(rows, matches, options)
 
     spectrum_keys = [rows["file"], rows["spec_idx"]]
     spectrum_kind = pd.Series(explaining_kind).groupby(spectrum_keys).transform("max").to_numpy()
@@ -857,11 +932,14 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
     entries: list[AppendedPeptide] = [
         make_entry(row, peptide_values[row.peptide], None, None, []) for row in novel.itertuples(index=False)
     ]
+    selected: dict[int, str] = {
+        int(index): peptide_values[code] for index, code in zip(novel.index, novel["peptide"], strict=True)
+    }
 
     layer_hits = {1: hits.exact, 2: hits.anchor_bag, 3: hits.mass_equiv}
     normalized_cache: dict[str, str] = {}
     taken: set[tuple[int, int]] = set()
-    for row in ordered.loc[ordered["kind"] == NONCANONICAL].itertuples(index=False):
+    for row in ordered.loc[ordered["kind"] == NONCANONICAL].itertuples():
         spectrum = (row.file, row.spec_idx)
         if spectrum in taken:
             continue
@@ -881,6 +959,7 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
             continue
         taken.add(spectrum)
         entries.append(make_entry(row, sequence, matched_protein, layer_name, proteins))
+        selected[int(row.Index)] = sequence
 
     verdict = (
         pd.DataFrame({"kind": explaining_kind, "contaminant": explaining_contaminant})
@@ -896,7 +975,86 @@ def _select_per_spectrum(  # noqa: PLR0913, PLR0915
         "unexplained": int((verdict["kind"] == UNMATCHED).sum()),
         "selected": len(entries),
     }
-    return entries, counts
+    return entries, counts, selected
+
+
+def _matched_proteins(
+    matches: _RowMatches, hits: _ReferenceHits, options: FilterOptions, contaminant_ids: frozenset[str]
+) -> np.ndarray:
+    """Reference entries each matched row reached, canonical and contaminant entries first, capped like headers."""
+    layer_hits = (hits.exact, hits.anchor_bag, hits.mass_equiv)
+
+    def leading(protein_id: str) -> bool:
+        return protein_id.startswith(options.canonical_prefixes) or protein_id in contaminant_ids
+
+    cache: dict[tuple[int, int, int], str] = {}
+    text = np.full(len(matches.kind), "", dtype=object)
+    for index in np.flatnonzero(matches.kind > UNMATCHED):
+        key = tuple(int(codes[index]) for codes in matches.codes)
+        formatted = cache.get(key)
+        if formatted is None:
+            reached = set().union(*(layer.get(code, set()) for layer, code in zip(layer_hits, key, strict=True)))
+            ordered = sorted(reached, key=lambda name: (not leading(name), name))
+            shown = ordered[:MAX_HEADER_PROTEINS]
+            extra = len(ordered) - len(shown)
+            formatted = cache[key] = ";".join(shown) + (f"+{extra}" if extra else "")
+        text[index] = formatted
+    return text
+
+
+def _write_candidate_table(  # noqa: PLR0913
+    path: Path,
+    table: _CandidateTable,
+    rows: pd.DataFrame,
+    participates: np.ndarray,
+    hits: _ReferenceHits,
+    options: FilterOptions,
+    contaminant_ids: frozenset[str],
+    selected: Mapping[int, str],
+) -> None:
+    """Write one row per classified candidate with its match, its spectrum's verdict and its appended sequence.
+
+    ``rows`` are the participating rows followed by the top candidate of every skipped
+    spectrum; ``participates`` marks the former and ``selected`` maps positions of the
+    former to the sequence they were appended as. Skipped spectra carry the verdict
+    ``skipped_no_candidate`` whatever their top candidate matched.
+    """
+    matches = _match_rows(rows, table, hits, options, contaminant_ids)
+    explaining_kind, explaining_contaminant, _ = _explaining(rows, matches, options)
+    spectrum_keys = [rows["file"], rows["spec_idx"]]
+    spectrum_kind = pd.Series(explaining_kind).groupby(spectrum_keys).transform("max")
+    spectrum_contaminant = pd.Series(explaining_contaminant).groupby(spectrum_keys).transform("any").to_numpy()
+    verdict = spectrum_kind.map(VERDICT_LABELS).to_numpy(dtype=object)
+    verdict[spectrum_contaminant] = "discarded_contaminant"
+    verdict[~participates] = "skipped_no_candidate"
+    match_kind = pd.Series(matches.kind).map(KIND_LABELS).to_numpy(dtype=object)
+    match_kind[matches.contaminant] = "contaminant"
+    appended = pd.Series(dict(selected)).reindex(range(len(rows))).fillna("").to_numpy(dtype=object)
+    frame = pd.DataFrame(
+        {
+            "sample": np.array(table.samples, dtype=object)[rows["file"].to_numpy()],
+            "file": np.array(table.files, dtype=object)[rows["file"].to_numpy()],
+            "spec_idx": rows["spec_idx"].to_numpy(),
+            "beam_rank": rows["beam_rank"].to_numpy(),
+            "score": rows["score"].to_numpy(),
+            "penalised": rows["penalised"].to_numpy(),
+            "prec_charge": rows["prec_charge"].to_numpy(),
+            "prec_mz": rows["prec_mz"].to_numpy(),
+            "prediction": np.array(table.predictions.strings, dtype=object)[rows["prediction"].to_numpy()],
+            "peptide": np.array(table.peptides.strings, dtype=object)[rows["peptide"].to_numpy()],
+            "bag_pattern": np.array(table.bags.strings, dtype=object)[rows["bag"].to_numpy()],
+            "participates": participates,
+            "match_layer": np.array(["", *LAYERS], dtype=object)[matches.layer],
+            "match_kind": match_kind,
+            "matched_proteins": _matched_proteins(matches, hits, options, contaminant_ids),
+            "spectrum_verdict": verdict,
+            "appended_sequence": appended,
+        }
+    )
+    frame.to_parquet(path, index=False)
+    logger.info(
+        f"Candidate table: {len(frame):,} rows ({int(participates.sum()):,} of participating spectra) to {path}"
+    )
 
 
 def _empty_result(
@@ -927,12 +1085,13 @@ def _empty_result(
     return FilterResult(appended=[], stats=stats, summary_entries=table.summary_entries, options=options)
 
 
-def filter_novel_peptides(
+def filter_novel_peptides(  # noqa: PLR0913
     prediction_paths: list[Path],
     fasta: dict[str, str],
     min_score: float,
     options: FilterOptions,
     contaminant_ids: frozenset[str] = frozenset(),
+    candidate_table: Path | None = None,
 ) -> FilterResult:
     """Run the full peptide filtering pipeline.
 
@@ -956,24 +1115,35 @@ def filter_novel_peptides(
     contaminant_ids : frozenset[str]
         Protein IDs in ``fasta`` that are contaminants. They count as canonical
         and are reported separately.
+    candidate_table : Path | None
+        When given, every candidate of the participating spectra and the top candidate
+        of every skipped spectrum are written there as a parquet table with their match
+        and verdict. The skipped spectra's candidates are classified for that table only.
 
     Returns
     -------
     FilterResult
         Appended entries, statistics, and per-file summary lines.
     """
-    table = _aggregate_candidates(prediction_paths, options)
+    details = candidate_table is not None
+    table = _aggregate_candidates(prediction_paths, options, details=details)
     if table.rows.empty:
         logger.warning("No candidate rows found in the prediction files.")
         return _empty_result(table, options, candidate_rows=0, skipped_no_candidate=0)
     candidate_rows = len(table.rows)
-    skipped = _drop_spectra_without_candidates(table, min_score, options)
+    skipped, skipped_top = _drop_spectra_without_candidates(table, min_score, options, keep_skipped_top=details)
     if table.rows.empty:
         logger.warning("No spectrum has a candidate passing the gate.")
         return _empty_result(table, options, candidate_rows=candidate_rows, skipped_no_candidate=skipped)
 
-    hits = _classify_candidates(table, fasta, options)
-    entries, counts = _select_per_spectrum(table, hits, fasta, min_score, options, contaminant_ids)
+    classified = table.rows if skipped_top is None else pd.concat([table.rows, skipped_top], ignore_index=True)
+    hits = _classify_candidates(table, classified, fasta, options)
+    entries, counts, selected = _select_per_spectrum(table, hits, fasta, min_score, options, contaminant_ids)
+    if candidate_table is not None:
+        participates = np.arange(len(classified)) < len(table.rows)
+        _write_candidate_table(
+            candidate_table, table, classified, participates, hits, options, contaminant_ids, selected
+        )
 
     novel = _fold([entry for entry in entries if entry.entry_class == "novel"], key=lambda entry: entry.sequence)
     noncanonical = _fold(
@@ -1298,6 +1468,7 @@ def extend_fasta(  # noqa: PLR0913
     options: FilterOptions,
     prefix: str = "alphanovo",
     contaminant_paths: Sequence[Path] = (),
+    candidate_table: Path | None = None,
 ) -> FilterResult:
     """Extend a reference FASTA with the predictions it does not explain.
 
@@ -1317,6 +1488,8 @@ def extend_fasta(  # noqa: PLR0913
         Prefix used in synthetic FASTA headers and manifest keys.
     contaminant_paths : Sequence[pathlib.Path]
         Contaminant FASTAs joining the canonical reference and written into the output.
+    candidate_table : pathlib.Path | None
+        Destination of the per-candidate parquet table; see :func:`filter_novel_peptides`.
 
     Returns
     -------
@@ -1346,7 +1519,7 @@ def extend_fasta(  # noqa: PLR0913
     for header, sequence in contaminants:
         reference[header.split(maxsplit=1)[0]] = sequence
 
-    result = filter_novel_peptides(prediction_paths, reference, min_score, options, contaminant_ids)
+    result = filter_novel_peptides(prediction_paths, reference, min_score, options, contaminant_ids, candidate_table)
     entries = fasta_entries(result.appended, prefix)
     _append_to_fasta(input_fasta_path, output_fasta_path, entries, contaminants=contaminants)
     _write_manifest(manifest_path(output_fasta_path), result.appended, entries)
@@ -1415,6 +1588,12 @@ def main(  # noqa: PLR0913
         help="Ignore candidates penalised for precursor-mass disagreement (negative stored score) in the "
         "explanation check, so such a candidate neither discards nor explains its spectrum.",
     ),
+    candidate_table: Path | None = typer.Option(
+        None,
+        help="Write a parquet table with every candidate of the participating spectra and the top candidate "
+        "of every skipped spectrum: reference match (layer, kind, entries reached), spectrum verdict and "
+        "appended sequence. Does not change the FASTA or the manifest.",
+    ),
 ) -> None:
     """Explain every candidate against the reference and append the unexplained spectra's best peptides."""
     output_fasta_path = output_fasta.resolve()
@@ -1441,6 +1620,7 @@ def main(  # noqa: PLR0913
             options,
             prefix=prefix,
             contaminant_paths=[path.resolve() for path in contaminants],
+            candidate_table=candidate_table.resolve() if candidate_table is not None else None,
         )
     except (FileNotFoundError, ValueError) as error:
         logger.error(str(error))
