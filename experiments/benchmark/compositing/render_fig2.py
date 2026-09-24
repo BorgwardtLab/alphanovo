@@ -1224,11 +1224,8 @@ def _draw_motifs(fig: Figure, axes: HlaAxes, data: HlaRowData, row_bottom: float
             population_counts=motif.population_counts,
         )
         _remove_motif_overlay_text(ax, motif.population_counts)
-        eligible = int(motif.population_counts["n_eligible"])
-        retained = f" ({len(motif.search) / eligible:.0%} retained)" if eligible else ""
         ax.set_title(
-            f"{motif.allele}    paired $\\rho$={stats['similarity']:.2f}\n"
-            f"N={len(motif.search):,}/{eligible:,}{retained}",
+            f"{motif.allele}    paired $\\rho$={stats['similarity']:.2f}\nN={len(motif.search):,}",
             fontsize=FIGURE_TEXT_SIZE_PT,
             pad=0.5,
         )

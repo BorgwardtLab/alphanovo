@@ -1287,6 +1287,9 @@ All scored references still come from the strictly validated original/repaired H
   publication worker use that same directory for `fig2.pdf`, `fig2.png`, backups and publication
   records. Relative overrides resolve from the repository root in repair workers. Keep the input
   registry, suite, HLA campaign and binding/core overrides from the selected generation.
+- **Figure 2 motif labels:** `N` reports only the paired spectra contributing to the
+  displayed motifs. Panel titles omit eligible-population totals and retention
+  percentages; the underlying population accounting is unchanged.
 
 ### Historical spectrum-conditional publications
 
