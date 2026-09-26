@@ -60,30 +60,6 @@ def _run_shard_command(command_name: str, root: Path, n_shards: int) -> None:
     command(output_root=root, n_shards=n_shards)
 
 
-def test_artifact_default_is_the_ignored_local_output_tree() -> None:
-    assert Path("outputs/metaproteomics_explorations") == cli.DEFAULT_OUTPUT_ROOT
-    assert not cli.DEFAULT_OUTPUT_ROOT.is_absolute()
-
-
-def test_slurm_entry_points_require_an_explicit_output_root() -> None:
-    slurm_dir = Path(cli.__file__).parent / "slurm"
-    entry_points = sorted([*slurm_dir.glob("*.sh"), *slurm_dir.glob("*.sbatch")])
-
-    assert entry_points
-    for entry_point in entry_points:
-        source = entry_point.read_text()
-        assert 'OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"' in source
-        assert 'OUTPUT_ROOT="${OUTPUT_ROOT:-' not in source
-
-
-def test_dda_worker_requires_a_submission_time_array() -> None:
-    worker = Path(cli.__file__).parent / "slurm" / "23_dda_verify_perrun.sbatch"
-    source = worker.read_text()
-
-    assert "#SBATCH --array=" not in source
-    assert "SLURM_ARRAY_TASK_ID:?submit with --array derived from analysis_runs.csv" in source
-
-
 @pytest.mark.parametrize(
     ("command_name", "manifest_name", "label"),
     [

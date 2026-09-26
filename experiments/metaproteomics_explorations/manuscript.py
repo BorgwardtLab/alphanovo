@@ -14,7 +14,9 @@ from pathlib import Path
 import matplotlib as mpl
 
 mpl.use("Agg")
+import matplotlib.figure
 from matplotlib.colors import to_hex
+from PIL import Image
 
 from alphanovo.utils.figures.colors import BaseColors, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
@@ -37,7 +39,7 @@ DOUBLE_COLUMN_MM = plot_settings.preset_sizes["1"]
 # The target journal's artwork ceiling. Nothing here chooses a height from it -- the composite
 # solves its own -- but a solved height that crosses it is a layout bug, not a tall figure.
 MAX_FIGURE_HEIGHT_MM = 170
-# Screen preview raster; the journal PNG is 600 dpi and the vector files carry the real artwork.
+# The preview uses fewer pixels than the publication raster; vector text remains editable.
 PREVIEW_DPI = 200
 # Every panel in this experiment is a dense tile, so its body type sits at the bottom of the
 # journal's 5-7 pt band rather than in the middle of it: the shared manuscript rcParams put
@@ -84,22 +86,24 @@ def export_matplotlib_publication_figure(
     output_stem: Path,
     preview: Path | None = None,
 ) -> dict[str, Path]:
-    """Export Matplotlib artwork as editable PDF/SVG plus a 600 dpi PNG and an optional preview.
+    """Export editable PDF/SVG plus a publication-resolution PNG and an optional preview.
 
-    Every raster and vector file a figure produces is written from inside the manuscript rc
-    context, including the screen preview. A Text artist resolves ``sans-serif`` against the
-    rcParams live at DRAW time, not at creation time, so a preview saved outside this context
-    is laid out on Arimo metrics and then drawn in DejaVu Sans, which is wider: the measured
-    fits then under-shift and the preview clips strings the journal artifact renders in full.
+    Render publication artifacts inside the manuscript font context. Derive the preview
+    from the publication PNG rather than drawing the figure again: raster font metrics
+    change with DPI, which can clip a tightly fitted legend at the preview resolution.
     """
     paths = {suffix: output_stem.with_suffix(f".{suffix}") for suffix in ("pdf", "svg", "png")}
     paths["pdf"].parent.mkdir(parents=True, exist_ok=True)
     with manuscript_style():
         save_figure(fig, paths["pdf"].name, paths["pdf"].parent)
         save_figure(fig, paths["svg"].name, paths["svg"].parent)
-        save_figure(fig, paths["png"].name, paths["png"].parent, dpi=600)
-        if preview is not None:
-            save_figure(fig, preview.name, preview.parent, dpi=PREVIEW_DPI)
+        save_figure(fig, paths["png"].name, paths["png"].parent, dpi=plot_settings.resolution["dpi"])
+    if preview is not None:
+        preview.parent.mkdir(parents=True, exist_ok=True)
+        scale = PREVIEW_DPI / plot_settings.resolution["dpi"]
+        with Image.open(paths["png"]) as image:
+            size = (round(image.width * scale), round(image.height * scale))
+            image.resize(size, Image.Resampling.LANCZOS).save(preview, dpi=(PREVIEW_DPI, PREVIEW_DPI))
     return paths
 
 

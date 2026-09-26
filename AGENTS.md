@@ -58,7 +58,24 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Only cancel jobs that you explicitly started in the current session.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
 - Submit jobs in parallel unless explicitly told to run them sequentially.
-- Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
+- For metaproteomics CPU mapping, use one multi-CPU allocation with a bounded process pool
+  over one single-CPU job per partition. Bind workers to allocated logical CPUs, verify SMT
+  sibling use, and budget memory per worker; two SMT threads do not imply twice the throughput.
+  Do not leave allocated logical CPUs unused without a measured throughput or memory reason.
+  Avoid loading the same large read-only index independently in every worker when it can be shared safely.
+- For metaproteomics mapping, prioritize time to results and efficient high core counts on
+  `p.hpcl94c` over minimizing RAM. Provision ample memory for throughput; do not choose
+  smaller chunks or low worker counts merely to save memory. Keep resource probes brief
+  and use measured physical-core/SMT throughput to choose production settings.
+- When a metaproteomics search cohort changes, retain all identifications from the requested search.
+  Reuse completed mapping coverage when the native constraints, mass windows, references, and engine
+  provenance establish exact equivalence; scan only uncovered constraints or mass-window regions.
+  Peptide identity alone is not sufficient evidence for reusing a spectrum-constrained mapping.
+- For long-running metaproteomics mapping, log meaningful stage changes and aggregate progress
+  approximately once per minute. Keep progress lightweight: avoid per-query logging, directory
+  rescans, or repeatedly rewriting growing completion manifests just to emit a heartbeat.
+- Estimate resources before submission and avoid OOM. For workloads other than the
+  throughput-prioritized metaproteomics mapping above, start small when uncertain.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
@@ -90,6 +107,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
 - Experiments and analyses must reuse existing package and CLI behavior, especially `alphanovo/cli/extend_fasta.py`, instead of moving analysis-specific policy into package modules. If the existing API cannot support an analysis without a package behavior change, discuss that change with the user first; otherwise keep eligibility preprocessing under `experiments/`.
+- Keep metaproteomics analysis changes narrow and minimize custom code. Use native tools such as DuckDB to replace custom processing, not to add another framework, database abstraction, worker pool, or permanent benchmarking system. Reuse the existing scientific attribution code.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.
@@ -227,16 +245,31 @@ https://www.nature.com/nature/for-authors/final-submission
   whether a swing sits on 300 spectra or 300,000. Panels that share a bin population repeat the labels rather
   than dropping them.
 - State the denominator wherever a rate is plotted, in the axis label, the panel title, or a bar label.
+- Name biological counting units explicitly: **spectra** or **distinct peptides**, never "rows".
+  Verify spectrum identity or peptide deduplication before choosing the label; repeated observations
+  of one peptide are not distinct peptides.
 - **Iterate in place on canonical figure artifacts.** Regenerate the documented filenames in
   the existing output root. Do not create alternate figure stems, debug image names, or
   scratch figure directories unless the user explicitly requests them. Remove temporary
   visual probes before yielding.
+- For Figure 5 artwork requests, deliver a regenerated `fig5.pdf`, not only a code
+  change or synthetic render. When publication to the shared figure directory is
+  requested, confirm the external write, then publish the coherent figure family
+  and its provenance together; verify the shared PDF against the regenerated one.
 - **Standalone panels are never lettered; composites stamp letters in code.** A panel script
   emits no `a`/`b`/`c` label because its order can change. The composite owns final reading
   order and must stamp its complete letter sequence reproducibly.
 - **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.
+- **Legends are keys, not captions.** Keep colour/shape labels and brief symbol definitions only.
+  Put methods, interpretation, caveats and explanatory prose in the figure caption or documentation,
+  not inside standalone or embedded legends.
+- **Keep each legend's columns together under its own title.** Do not interleave different
+  encodings in a shared grid. Prefer native legend layout over manual per-label placement.
+- **Bottom-align neighbouring footer panels and legend blocks by their rendered text.**
+  Axes bottoms and vertical centres are not content baselines. Use the minimum publication
+  text size consistently within a dense footer; retain the figure-wide panel-letter styling.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
