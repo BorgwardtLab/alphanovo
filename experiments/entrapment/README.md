@@ -1,4 +1,4 @@
-# JBMR cross-species entrapment
+# Cross-species entrapment
 
 Measures the false discovery proportion (FDP) of a de novo FASTA extension by appending one
 species' predictions to another species' proteome. Identifications of appended foreign
@@ -95,7 +95,7 @@ uv run python -m experiments.entrapment.dda analyze --panel-prefix screened
 uv run python -m experiments.entrapment.dda panels
 ```
 
-`prepare` reads the archived `screened_*` panels from `--panel-root` (the existing JBMR
+`prepare` reads the archived `screened_*` panels from `--panel-root` (the prediction
 input root by default). To search a newly built generation, pass its output root as
 `--panel-root` to `prepare`, and its prefix as `--panel-prefix` to both `prepare` and
 `analyze`. Use the same `--output-root` for `prepare`, `analyze`, and `panels`.
