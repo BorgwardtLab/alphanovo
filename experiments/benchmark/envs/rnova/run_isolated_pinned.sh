@@ -42,10 +42,8 @@ RUNNER="$ENV_DIR/run_isolated_pinned.sh"
 CANDIDATE_PREFIX="A;C|UniMod:4;D;E;F;G;H;K;L;M;N;P;Q;R;S;T;V;W;Y"
 # Stage 4 defines SeqFiller's complete PTM vocabulary, so these settings are
 # constants and the candidate file is recorded with every prediction product.
-# UniMod naming cannot express most benchmark modifications in SeqFiller's
-# fixed formula table. Increasing top-k admits artifact tokens, reduces
-# parseability, and does not recover the held-out modification. Measurements
-# and rejected alternatives are recorded in PROVENANCE.md.
+# Retain the benchmark's uniform discovery policy, including supported named
+# residues observed upstream. See ../../README.md, "RNoVA discovery policy".
 USE_UNIMOD=false
 TOPK_PTM=3
 # Environment.__init__ (SeqFiller data/environment_greedy.py:53-56) builds its knapsack

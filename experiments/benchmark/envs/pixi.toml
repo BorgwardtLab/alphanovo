@@ -3,9 +3,8 @@
 # One manifest, one `pixi.lock`, one named environment per tool. Pixi solves each
 # environment independently (no shared solve-group), so the mutually incompatible
 # Python/torch/tensorflow stacks below coexist in a single lockfile without any
-# cross-environment unification. Every pin is transcribed verbatim from the
-# per-directory manifests this file replaces; see ../PROVENANCE.md for why each one
-# exists. Do not float them.
+# cross-environment unification. Runtime constraints are documented in
+# ../README.md and the per-tool setup files. Do not float the pins.
 #
 # Select an environment explicitly — the `default` environment is deliberately empty:
 #
@@ -81,8 +80,7 @@ python = "3.11.*"
 # 5.2.1 is required. In 5.2.0 the N-terminal placement branches in
 # denovo/model.py::_finish_beams were swapped while the reverse tokenizer was
 # active, so valid N-terminal modifications were discarded. Upstream fixed the
-# decoder without changing the checkpoint weights; benchmark measurements are
-# recorded in PROVENANCE.md.
+# decoder without changing the checkpoint weights.
 casanovo = ">=5.2.1,<5.3"
 
 [feature.casanovo.activation.env]
@@ -233,7 +231,7 @@ smoke = { cmd = "java -version", cwd = "fragpipe" }
 #
 # torch 1.13.1+cu117 MUST NOT be upgraded: its gencode list stops
 # at sm_86 and ships no PTX, so the benchmark's decode behaviour is only defined on
-# sm_86/sm_89 GPUs (L40S, RTX 5000) — see ../PROVENANCE.md "PiHelixNovo / Hardware".
+# sm_86/sm_89 GPUs (L40S, RTX 5000) — see ../README.md, "Models and native inference".
 [feature.helixnovo.dependencies]
 python = "3.8.16.*"
 

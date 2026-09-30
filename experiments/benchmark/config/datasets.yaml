@@ -3,7 +3,7 @@ cells:
   # The official v0.8.3 Arrow validation split defines the 82,993-spectrum
   # publication holdout. Its MGF is materialized from those authoritative Arrow
   # rows, so AlphaNovo and every competitor are scored on the same spectra in
-  # the same order. See PROVENANCE.md for the exact-row audit.
+  # the same order. See ../README.md for cohort and alignment requirements.
   #
   # AlphaNovo reads the `_isowin` HDF and bounds the precursor by the per-spectrum isolation window.
   # That HDF is a byte copy of the published one plus the three isolation-window columns, backfilled

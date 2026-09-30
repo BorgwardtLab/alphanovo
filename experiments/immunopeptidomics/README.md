@@ -45,7 +45,7 @@ The source holdout was constructed for MetaPTCM `v0.8.3_holdout10`. That source-
 does not certify a particular checkpoint's training, initialization or selection independence;
 checkpoint-linked records and selection exposure must be assessed separately. Binding-predictor
 agreement is computational plausibility, not experimental binding validation. See
-`../benchmark/PROVENANCE.md` for the evidence boundaries.
+the [benchmark guide](../benchmark/README.md#what-the-results-support) for the evidence boundaries.
 
 ## Configuration and regeneration
 

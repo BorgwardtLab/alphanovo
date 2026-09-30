@@ -7,6 +7,12 @@ configuration. DIA generates a spectral library and searches with DIA-NN; DDA
 uses stock FragPipe with the same digestion of added AlphaNovo entries.
 See the [DDA workflow](docs/dda_search_workflow.md) for configuration and commands.
 
+## Benchmark
+
+See the [benchmark guide](experiments/benchmark/README.md) for the PTM and Figure 2
+comparisons, scoring definitions, evidence limits, reproduction workflow, and shared outputs.
+
+
 ## Development - to get started
 
 Here're the instructions for getting this project to run for now:

@@ -44,9 +44,9 @@ while producing **one** lockfile that pins every competitor's exact resolution.
 
 Layout inside `pixi.toml`:
 
-- `[feature.<env>.dependencies]` / `[feature.<env>.pypi-dependencies]` — the pins, transcribed
-  verbatim from the standalone manifests. `../PROVENANCE.md` records why each pin exists; do not
-  float them.
+- `[feature.<env>.dependencies]` / `[feature.<env>.pypi-dependencies]` — pinned tool
+  stacks. The [benchmark guide](../README.md#models-and-native-inference) and
+  per-tool setup files explain runtime constraints; do not float the pins.
 - `[feature.<env>.tasks]` — the per-tool `version` / `smoke` checks, each with `cwd` pinned to its
   own directory so relative commands (`python adanovo_v1/adanovo.py`, `cd src && …`) still resolve.
 - `[feature.<env>.activation.env]` — re-exports `PIXI_PROJECT_ROOT` as

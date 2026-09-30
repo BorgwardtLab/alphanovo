@@ -465,8 +465,8 @@ docs/plans/
 docs/pihelixnovo2_benchmark_progress.md
 docs/rnova_batchsize_infeasibility.md
 docs/rnova_reproduction_analysis.md
-# competitor audit working notes: the durable findings live in
-# experiments/benchmark/PROVENANCE.md and in the code they changed
+# competitor audit working notes: current contracts live in
+# experiments/benchmark/README.md; historical findings remain in Git history
 docs/competitor_audit_handoff.md
 docs/competitor_benchmark_validation.md
 docs/competitor_documented_performance.md
