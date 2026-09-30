@@ -302,7 +302,7 @@ def _read_diann_version(config: DictConfig) -> str:
             check=False,
             capture_output=True,
             text=True,
-            timeout=120,
+            timeout=120,  # seconds
             env=diann_environment(config),
         )
     except subprocess.TimeoutExpired as error:
