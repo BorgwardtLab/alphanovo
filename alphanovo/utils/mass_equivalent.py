@@ -247,6 +247,11 @@ def _variant_map(
     peptide_to_modified: dict[str, set[str]] | None,
     options: MassEquivalentSearchOptions,
 ) -> dict[str, set[str]]:
+    """Map normalized search variants to the original peptides that generated them.
+
+    Includes substitution and modification-derived variants, plus exact sequences
+    when requested, so shared variant hits can be attributed to every source peptide.
+    """
     variant_to_peptides: dict[str, set[str]] = {}
     for peptide in peptides:
         normalized = normalize_peptide_sequence(peptide)
