@@ -1,42 +1,38 @@
 # JBMR cross-species entrapment
 
-Measures the false discovery proportion of a de novo FASTA extension. One species'
-predictions are appended to another species' proteome, and every identification landing on
-an appended foreign peptide is counted as an error. FDP is measured; DIA-NN's `Q.Value` is
-an estimate, and the two differ because a set-level average hides a tail of individually
-weak identifications.
+Measures the false discovery proportion (FDP) of a de novo FASTA extension by appending one
+species' predictions to another species' proteome. Identifications of appended foreign
+peptides count as errors. The analysis compares entrapment FDP estimates with DIA-NN's
+`Q.Value`.
 
 ## What counts as novel
 
 A prediction is novel only if neither the reference FASTA nor the contaminant databases can
 explain it. The panel build attributes a prediction to the reference or a contaminant when it
 matches exactly, through an anchor bag, or through up to **two composed mass-equivalent
-substitutions** — equal-mass rewritings such as N against GG, and one-directional deamidation
-reversions (a predicted `D` may be a deamidated `N`, which is mass-identical). Attribution
-*raises* measured FDP, because safe target-side members leave the denominator; the resulting
-number is the FDP of the genuinely novel remainder rather than of a set padded with known
-peptidoforms. Contaminant screening at build keeps physically present material — protease
-autolysis products, keratins, bovine serum proteins — out of both panel sides, where it would
-otherwise absorb its spectra and be counted as false discovery.
+substitutions**. These include equal-mass rewritings such as N against GG and one-directional
+deamidation reversions (a predicted `D` may be a deamidated `N`, which is mass-identical).
+Removing explained target predictions reduces the denominator and raises FDP for the novel
+remainder. Contaminant screening removes protease autolysis products, keratins and bovine
+serum proteins from both panel sides so their spectra do not count as false discoveries.
 
 ## Inputs
 
 | Input | Provisioning |
 | --- | --- |
-| Reference proteomes | `bash experiments/entrapment/fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. Accessions and the record counts at capture are in `contaminants/proteomes.tsv`; UniProt releases change the counts. |
-| Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, committed here and screened against at panel build. `haogroup_universal` explains most contaminant matches — including the Achromobacter Lys-C whose autolysis products dominate unscreened panels; cRAP alone is close to a subset of it. |
-| Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. The existing default is `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`; these source files stay in place. |
-| Spectra | Per-species DIA raw paths selected from the single `config/dia_search/dataset/jbmr.yaml` profile. Existing prediction CSVs make the HDF inputs unnecessary for this rerun. |
+| Reference proteomes | `bash experiments/entrapment/fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. `contaminants/proteomes.tsv` records accessions and counts for the captured release. |
+| Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, screened at panel build. `haogroup_universal` explains most contaminant matches, including Achromobacter Lys-C autolysis products. |
+| Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
+| Spectra | Per-species DIA raw paths from `config/dia_search/dataset/jbmr.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
 
-The entrapment workflow has its own output root:
-`/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`. `--jbmr-root` selects prediction
-inputs; `--output-root` selects where new panel FASTAs, spectral libraries, searches,
-logs and FDP reports are written. Reference proteomes and raw spectra retain their
-existing locations. The workflow uses the general FASTA-extension and DIA-search code.
+The default output root is `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`.
+`--jbmr-root` selects prediction inputs; `--output-root` selects where panel FASTAs,
+spectral libraries, searches, logs and FDP reports are written. The workflow uses the
+general FASTA-extension and DIA-search code.
 
 ## Running it
 
-From the repository root, the default command is fire-and-forget:
+Run from the repository root:
 
 ```bash
 uv run python -m experiments.entrapment.workflow run
@@ -55,19 +51,18 @@ The final job writes `entrapment_fdp_stack.csv` under the output root. Its job I
 complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
 locale from the shared runner, so no shell environment setup is required.
 
-Shuffled controls are enabled by default; pass `--no-include-shuffled` for a foreign-only
-generation. The default generation never reuses an existing directory or receipt. For another independent
-generation, pass a new `--panel-prefix`. After inspecting a failed or interrupted search chain,
-restart only incomplete stages and regenerate the result tables with:
+Shuffled controls are enabled by default; pass `--no-include-shuffled` for foreign panels
+only. Each generation requires unused panel directories and receipts. Pass a new
+`--panel-prefix` for another generation. After inspecting a failed or interrupted search
+chain, restart incomplete stages and regenerate the result tables with:
 
 ```bash
 uv run python -m experiments.entrapment.workflow resubmit-incomplete
 ```
 
-To provision a different proteome directory, run
+To use a different proteome directory, run
 `bash experiments/entrapment/fetch_proteomes.sh <output-dir>` and pass
-that directory with `--proteome-dir`; the cluster experiment paths in the default profile need
-no overrides.
+that directory with `--proteome-dir`.
 
 ## Reading the result
 
@@ -77,14 +72,12 @@ no overrides.
 the combined target and entrapment discovery list. The uncorrected entrapment
 fraction is only a lower bound and cannot establish successful FDR control.
 
-`fdp_report.py` reports three stages: the panel as built, then the contaminant screen —
-a residual check, since the build already screens against the same databases — then the
-accept-list. The accept-list keeps an identification only when `Q.Value <= 0.01`
-**and** `PEP <= 0.01`. `PEP` is per-identification where `Q.Value` is a set-level average,
-so the accept-list bounds each accepted identification's own error probability rather than
-the average over the list.
+`fdp_report.py` reports three stages: the built panel, a residual contaminant screen against
+the build databases, and the accept-list. The accept-list requires `Q.Value <= 0.01`
+**and** `PEP <= 0.01`. `PEP` estimates each identification's error probability;
+`Q.Value` estimates the FDR of the accepted set.
 
-D_radiodurans shares predictions with its acquisition batch-mate G_tundricola that neither
+D_radiodurans shares predictions with G_tundricola from the same acquisition batch that neither
 proteome contains. It also shows a high rate of unresolved `<unk>` residues in its predictions,
 so its FDP is an upper bound on material that may be physically present in the sample.
 
@@ -93,8 +86,8 @@ so its FDP is an upper bound on material that may be physically present in the s
 `dda.py` searches the same panels with MSFragger, Percolator and Philosopher on the DDA run each
 target's candidates were predicted from, using the metaproteome searches' workflow with
 ProteinProphet off and PSM, ion and peptide FDR filtering. Philosopher's filter is rerun at
-every level of a fixed FDR grid, and the same estimators are read per level, with the
-per-peptide filter at Percolator probability ≥ 0.99 standing in for PEP ≤ 0.01.
+every level of a fixed FDR grid. Each level uses the shared FDP estimators and a
+per-peptide cutoff of Percolator probability ≥ 0.99 (PEP ≤ 0.01).
 
 ```bash
 uv run python -m experiments.entrapment.dda prepare --cluster hpcl10 --panel-prefix screened
@@ -109,7 +102,8 @@ input root by default). To search a newly built generation, pass its output root
 
 `prepare` writes `<output-root>/<target>/dda_<prefix>_<donor>/` with the panel FASTA and
 receipt, the mzML symlink, the FragPipe workflow, manifest and sbatch script, and submits the
-job through the cluster's login node; the run directory reproduces the search on its own.
+job through the cluster's login node. The run directory contains the files needed to reproduce
+the search.
 `analyze` writes `dda_qsweep.csv` under the output root, and `panels` renders the four
 calibration tiles in the Figure 3b-e style through `experiments/entrapment/calibration.py`.
 

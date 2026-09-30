@@ -12,11 +12,11 @@ flowchart LR
 
 `config/dia_search.yaml` gives each fixed stage its own `hydra-submitit-launcher` configuration. The workflow uses direct Submitit orchestration because one Hydra multirun cannot assign heterogeneous resources and dependencies to its array members. Do not add `-m`; the entry point submits the chain itself.
 
-The previous first-search array was removed because its `.quant` files were not consumed when `diann.use_quant=false`. The remaining scalar search preserves the former final-search semantics, including DIA-NN's automatic mass-accuracy and scan-window selection when their configured values are zero.
+The workflow submits one DIA-NN search job. DIA-NN selects mass accuracy and scan windows automatically when their configured values are zero.
 
 ## Run a workflow
 
-Dataset configs live under [`config/dia_search/dataset/`](../config/dia_search/dataset/). Select one through Hydra:
+Dataset configs are in [`config/dia_search/dataset/`](../config/dia_search/dataset/). Select one through Hydra:
 
 ```bash
 uv run python scripts/dia_search.py dia_search/dataset=humanp1
@@ -49,12 +49,12 @@ uv run python scripts/dia_search.py \
   workflow.hardware.cpu_partition=p.hpcl94c
 ```
 
-Inference array concurrency remains capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` share the CoC's combined co-tenant limit; check availability and leave headroom before using either profile during working hours.
+Inference arrays are capped at 10 GPUs. `p.hpcl8` and `p.hpcl93` share the CoC's combined co-tenant limit; check availability and leave headroom before using either profile during working hours.
 
 The command validates static inputs before submitting anything and prints each stage's SLURM job ID as it is created. Submitit logs are written below `paths.output_dir/logs/submitit/`.
 The latest submission chain is also written atomically to `paths.output_dir/dia_search_submission.json`; a partial submission retains every accepted job ID if a later submission fails.
 
-The `humanp1`, `humanp2`, and `mouse` dataset configs contain only the Hydra overrides needed to load their HDF inputs at the validated batch size. Model architecture, decoding, preprocessing, and output behavior remain owned by the normal model and inference defaults. Checkpoint, input HDF, and output paths remain workflow-derived overrides for each submitted array task. Datasets that reuse existing predictions keep an empty override list.
+The `humanp1`, `humanp2`, and `mouse` profiles set HDF-loading overrides and batch size. The workflow supplies checkpoint, input, and output paths; model and inference settings use the standard defaults.
 
 ## Restart or isolate stages
 
@@ -90,7 +90,7 @@ uv run python scripts/dia_search.py \
   diann.scan_window=8
 ```
 
-Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `speclib.max_len`, `speclib.charge_min`, and `speclib.charge_max`. HLA dataset configs explicitly retain the established DIA-NN charge range of 1–4.
+Peptide-length and precursor-charge defaults resolve from `speclib.min_len`, `speclib.max_len`, `speclib.charge_min`, and `speclib.charge_max`. HLA dataset configs use DIA-NN charges 1–4.
 
 Stage resources use the Hydra Submitit launcher vocabulary. For example:
 
@@ -111,19 +111,19 @@ Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_nod
 `build_diann_command` sets DIA-NN's `--threads` to `len(os.sched_getaffinity(0))`,
 the number of hardware threads available in the job's CPU affinity mask.
 
-This matters because SLURM allocates whole cores under `CR_CORE_MEMORY`. On a hyperthreaded node
+SLURM allocates whole cores under `CR_CORE_MEMORY`. On a hyperthreaded node
 such as `p.hpcl94c` (`ThreadsPerCore=2`), `cpus_per_task=64` yields a 128-CPU mask and DIA-NN runs
 128 threads; on a non-hyperthreaded node such as `p.hpcl8` the same request yields 64. Deriving the
-count from the mask keeps both correct without a per-partition constant.
+count from the mask gives DIA-NN the available hardware-thread count on either node.
 
 The search launcher sets `setup: ["export SLURM_CPU_BIND=none"]`. Submitit runs each stage under
 `srun`, which otherwise binds the step to one hardware thread per core and would strand half of a
-hyperthreaded allocation. Note that `--hint=multithread` does not lift this binding and
+hyperthreaded allocation. `--hint=multithread` does not change this binding, and
 `srun --threads-per-core` is rejected when it exceeds the job allocation.
 
 ## Reference and contaminant FASTAs
 
-The extension CLI accepts repeated `--fasta` options. Supply the reference proteome and both contaminant databases directly; no manual merge is needed:
+Supply the reference proteome and contaminant databases with repeated `--fasta` options:
 
 ```bash
 uv run python -m alphanovo.cli.extend_fasta \
@@ -135,9 +135,9 @@ uv run python -m alphanovo.cli.extend_fasta \
   --score-min 0.9
 ```
 
-All supplied references participate in exact, anchor-bag, and mass-equivalence matching according to the selected filtering options. Their original records are copied in input order to one plain-text extended FASTA before novel AlphaNovo peptides are appended. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for the same protein ID across files are rejected instead of silently dropping a reference; the output must not overwrite an input.
+Peptides are filtered against all supplied references using the selected matching options. Reference records are copied in input order, followed by novel AlphaNovo peptides. Plain and gzip-compressed inputs can be mixed. Conflicting sequences for a protein ID and output paths that overwrite an input are rejected.
 
-In the Hydra workflow, `paths.reference_fastas` is a list, replacing the former scalar `paths.reference_fasta`:
+In Hydra, set `paths.reference_fastas`:
 
 ```bash
 uv run python scripts/dia_search.py \
@@ -146,26 +146,26 @@ uv run python scripts/dia_search.py \
   'paths.reference_fastas=[reference.fasta,crap.fasta,ccp.fasta.gz]'
 ```
 
-Dataset defaults still include only their existing reference FASTA; contaminants are not added implicitly. When supplied here, contaminant proteins reach library generation as reference proteins: tryptic mode digests them, and HLA mode applies the reference binding filter.
+Dataset defaults include their reference FASTA. Add contaminant FASTAs through `paths.reference_fastas`; library generation treats their proteins as references, digesting them in tryptic mode and applying the reference binding filter in HLA mode.
 
-This is distinct from JBMR panel screening, which already reads `crap_ccp.fasta` and `haogroup_universal.fasta` separately as filter-only references. It is also distinct from AlphaBase's `include_contaminants` flag: that flag adds AlphaBase's bundled `contaminants.fasta`, not either curated database. Library generation does not enable that flag.
+JBMR screening uses `crap_ccp.fasta` and `haogroup_universal.fasta` for filtering only. Library generation disables AlphaBase's `include_contaminants` flag, which adds its bundled `contaminants.fasta`.
 
 ## Search modes
 
 The `speclib.mode` setting selects library generation and DIA-NN digestion behavior:
 
 - `hla` selects reference peptides with an MHC binding classifier, predicts spectra with the HLA peptdeep models, and uses a non-specific 20-residue DIA-NN cut with the Cysteinyl modification.
-- `tryptic` digests canonical/reference proteins with trypsin and predicts spectra with the generic peptdeep models. Reference missed-cleavage, N-terminal methionine-excision, modification and charge/m/z rules remain unchanged.
+- `tryptic` digests reference proteins with trypsin and predicts spectra with the generic peptdeep models.
 
-AlphaNovo FASTA additions are peptide inputs in both modes: they are never re-digested, and internal K/R sites do not fragment or exclude an otherwise eligible AN peptide.
+Both modes use AlphaNovo additions as intact peptides, including those with internal K/R sites.
 
-FASTA extension retains distinct normalized predictions even when one is contained in another. For example, novel predictions `PEPTIDEK` and `MPEPTIDEK` are both retained. Exact duplicate sequences (including I/L-equivalent predictions) still merge, with sample IDs combined only for that same peptide. Score, coverage, and reference-matching rules remain unchanged, but each peptide is filtered independently: a reference match or unsearchable anchor-bag pattern for the shorter prediction does not remove the longer one.
+FASTA extension filters each prediction independently, retaining overlapping novel peptides such as `PEPTIDEK` and `MPEPTIDEK`. Duplicate sequences, including I/L-equivalent predictions, merge with their sample IDs.
 
-Leading methionines are retained in AlphaNovo peptides; there is no AN methionine-excision option. Existing peptide-length and precursor m/z limits still apply, without shortening an out-of-range prediction to make it eligible. Reference-protein methionine handling is unchanged.
+AlphaNovo peptides retain leading methionines and must meet peptide-length and precursor m/z limits.
 
-Tryptic AN additions retain their existing terminal-modification eligibility. Reference and AN evidence stay separate through modification expansion; only identical processed peptidoform/charge candidates merge, preserving all source associations without giving a reference protein an AN-only terminal modification.
+Reference and AlphaNovo inputs use separate modification rules. Identical peptidoform/charge candidates merge while preserving their source associations.
 
-Apply this change by regenerating the extended FASTA, spectral library, and DIA search outputs. Existing reports and published results are not rewritten.
+Regenerate the extended FASTA, spectral library, and DIA search outputs to use these peptide-handling rules.
 
 For HLA mode, CAM-to-CG/GC variants are part of mass-equivalence matching. `filter.mass_equiv=false` disables all mass-equivalent matching.
 
@@ -177,13 +177,13 @@ uv run python scripts/dia_search.py \
   tools.dotnet_root=/path/to/dotnet/root
 ```
 
-The workflow isolates .NET CLI state in a mode-`0700`, per-user directory below `TMPDIR` (or the system temporary directory) rather than writing beneath `paths.output_dir` or the SDK installation. First-time experience, logo, and telemetry output are disabled.
+The workflow stores .NET CLI state in a mode-`0700`, per-user directory below `TMPDIR` (or the system temporary directory). First-time experience, logo, and telemetry output are disabled.
 
 ## Spectral-library environment
 
 [`scripts/dia_search/generate_speclib.py`](../scripts/dia_search/generate_speclib.py) is an isolated PEP 723 entry point with a sibling `peptide_inputs.py` helper. It pins Python 3.11 and declares `peptdeep[hla]`, CUDA PyTorch, pandas, Typer, and Loguru independently of the repository's Python 3.13 environment; it does not require installing the `alphanovo` package.
 
-The `speclib` stage launches it with `uv run --python 3.11 --script`, explicitly selecting the script's interpreter rather than the repository's `.python-version`. The first run provisions the environment; later runs reuse uv's cache. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
+The `speclib` stage launches it with `uv run --python 3.11 --script`. The first run provisions the environment; later runs reuse uv's cache. The workflow requests a GPU for peptdeep prediction; the standalone generator also accepts `--device cpu` for small smoke runs.
 
 In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrained HLA model. To use another peptdeep-compatible HLA classifier checkpoint, pass `speclib.binding_model=/path/to/model`; the workflow loads that path with peptdeep's `HLA1_Binding_Classifier.load` method.
 
@@ -191,8 +191,8 @@ In HLA mode, `speclib.binding_model=null` uses peptdeep's built-in human pretrai
 
 The workflow writes its main artifacts below `paths.output_dir`:
 
-- `predictions/` — AlphaNovo inference outputs.
-- `extended.fasta` — reference FASTA plus accepted AlphaNovo peptides.
-- `speclib.tsv` — predicted spectral library.
-- `search_<dia-file-list-stem>_diann/` — DIA-NN report, generated library, matrices, and related search outputs.
-- `dia_search_report.txt` — concise analysis summary.
+- `predictions/`: AlphaNovo inference outputs.
+- `extended.fasta`: reference FASTA plus accepted AlphaNovo peptides.
+- `speclib.tsv`: predicted spectral library.
+- `search_<dia-file-list-stem>_diann/`: DIA-NN report, generated library, matrices, and related search outputs.
+- `dia_search_report.txt`: concise analysis summary.
