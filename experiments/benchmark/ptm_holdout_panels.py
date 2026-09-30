@@ -1151,7 +1151,7 @@ def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
     capability["endpoint"] = np.where(
         capability.panel_key.eq("rnova"), "discovery_and_sequencing", "supported_modification_sequencing"
     )
-    capability["evidence"] = "ptm_fixed_vs_discovery.md#checkpoint-capability-evidence"
+    capability["evidence"] = "experiments/benchmark/README.md#checkpoint-capability-evidence"
     capability["training_independence"] = "unverified"
     capability.to_csv(out_dir / "ptm_checkpoint_capabilities.csv", index=False)
 

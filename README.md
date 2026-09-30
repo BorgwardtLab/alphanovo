@@ -1,5 +1,10 @@
 # alphanovo
 
+## Benchmark
+
+See the [benchmark guide](experiments/benchmark/README.md) for the PTM and Figure 2
+comparisons, scoring definitions, evidence limits, reproduction workflow, and shared outputs.
+
 ## Development - to get started
 
 Here're the instructions for getting this project to run for now:
