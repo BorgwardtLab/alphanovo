@@ -5,7 +5,7 @@
 Tables and figures are stored on the shared filesystem. Run from the repository root:
 
 ```bash
-uv run --frozen --extra dev --with pymupdf==1.28.2 python results/trustability_panels/trustability_figure.py
+uv run --frozen --extra dev --with pymupdf==1.28.2 python -m experiments.trustability.trustability_figure
 ```
 
 Install missing Arimo fonts from
@@ -34,7 +34,7 @@ Source data are under `/fs/pool/pool-mann-projects/Lebedev/dark/`:
 These 63 scientific inputs are listed in `inputs.sha256`:
 
 ```bash
-sha256sum --check results/trustability_panels/inputs.sha256
+sha256sum --check experiments/trustability/inputs.sha256
 ```
 
 `setfacl -R -m g:b_borgwardt:rwx` was applied to these files and verified.
@@ -45,10 +45,9 @@ Their parent directories within `Lebedev` also grant `b_borgwardt:rwx`.
 From the repository root:
 
 ```bash
-D=results/trustability_panels
 uv run --frozen python -m experiments.entrapment.panel_bcde_calibration
-uv run --frozen python "$D/panel_hj_rt_cv.py"
-uv run --frozen python "$D/panel_i_fragment_agreement.py" prep
+uv run --frozen python -m experiments.trustability.panel_hj_rt_cv
+uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement prep
 ```
 
 `prep` writes intermediate tables to the ignored `data/trustability_panels/dia_agreement_work/` directory.
@@ -66,9 +65,9 @@ export DOTNET_ROOT=/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8
 export PYTHONNET_RUNTIME=coreclr
 export ALPHARAW_DOTNET_RUNTIME=coreclr
 sbatch --partition=p.hpcl8 --cpus-per-task=8 --mem=24G --time=00:45:00 --array=0-22%4 \
-  --wrap='uv run --no-project --python 3.11 --with-requirements results/trustability_panels/raw_requirements.txt python results/trustability_panels/dia_evidence.py slice --part "$SLURM_ARRAY_TASK_ID" --n-parts 23'
+  --wrap='uv run --no-project --python 3.11 --with-requirements experiments/trustability/raw_requirements.txt python -m experiments.trustability.dia_evidence slice --part "$SLURM_ARRAY_TASK_ID" --n-parts 23'
 sbatch --partition=p.hpcl8 --cpus-per-task=8 --mem=24G --time=00:45:00 \
-  --wrap='uv run --no-project --python 3.11 --with-requirements results/trustability_panels/raw_requirements.txt python results/trustability_panels/dia_evidence.py exemplar'
+  --wrap='uv run --no-project --python 3.11 --with-requirements experiments/trustability/raw_requirements.txt python -m experiments.trustability.dia_evidence exemplar'
 ```
 
 Use a short writable temporary directory for Python multiprocessing's Unix sockets.
@@ -77,9 +76,9 @@ main process to avoid a Thermo runtime hang during worker shutdown.
 After the jobs finish:
 
 ```bash
-uv run --frozen python "$D/panel_i_fragment_agreement.py" merge
-uv run --frozen python "$D/panel_g_sequence_coverage.py"
-uv run --frozen --extra dev --with pymupdf==1.28.2 python "$D/trustability_figure.py"
+uv run --frozen python -m experiments.trustability.panel_i_fragment_agreement merge
+uv run --frozen python -m experiments.trustability.panel_g_sequence_coverage
+uv run --frozen --extra dev --with pymupdf==1.28.2 python -m experiments.trustability.trustability_figure
 ```
 
 The slicer uses 30 ppm, predicted fragment intensity >0.01 and b/y ions; the precursor

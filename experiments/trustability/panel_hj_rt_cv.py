@@ -6,7 +6,8 @@ from pathlib import Path
 import pandas as pd
 import typer
 from loguru import logger
-from mpnst_inputs import (
+
+from experiments.trustability.mpnst_inputs import (
     ACCEPTANCE_RULE,
     DEFAULT_DETECTIONS,
     DEFAULT_REPORT,

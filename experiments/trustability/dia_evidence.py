@@ -14,9 +14,10 @@ from alphabase.spectral_library.base import SpecLibBase
 from alphabase.spectral_library.flat import SpecLibFlat
 from alphadia.raw_data.alpharaw_wrapper import Thermo
 from loguru import logger
-from mpnst_inputs import DEFAULT_WORK, OUT_DIR
 from peptdeep.pretrained_models import ModelManager
 from src.slicer import SpectrumSlicer
+
+from experiments.trustability.mpnst_inputs import DEFAULT_WORK, OUT_DIR
 
 DEFAULT_RAW_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DIA/raw")
 FRAG_KINDS = ["b", "y", "b_modloss", "y_modloss", "b_H2O", "y_H2O", "b_NH3", "y_NH3"]
