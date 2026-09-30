@@ -1,4 +1,4 @@
-"""Validate and submit the enzyme-filtered JBMR entrapment workflows."""
+"""Validate and submit the enzyme-filtered cross-species entrapment workflows."""
 
 import json
 import math
@@ -24,8 +24,8 @@ from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
-    DEFAULT_JBMR_ROOT,
     DEFAULT_OUTPUT_ROOT,
+    DEFAULT_PREDICTION_ROOT,
     DEFAULT_PROTEOME_DIR,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     _filter_options,
@@ -71,7 +71,7 @@ def output_specs(
     Parameters
     ----------
     output_root : pathlib.Path
-        Root of the JBMR experiment outputs.
+        Root of the entrapment experiment outputs.
     panel_prefix : str
         Directory prefix of the panel under each target, so a rebuilt panel generation is
         submitted from its own directories without disturbing an earlier one.
@@ -97,7 +97,7 @@ def build_all_panels(  # noqa: PLR0913
     contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
     panel_prefix: str = DEFAULT_PANEL_PREFIX,
     *,
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    prediction_root: Path = DEFAULT_PREDICTION_ROOT,
     include_shuffled: bool = DEFAULT_INCLUDE_SHUFFLED,
 ) -> list[Path]:
     """Build every panel of a fresh generation.
@@ -112,7 +112,7 @@ def build_all_panels(  # noqa: PLR0913
         Contaminant FASTAs screened against during panel filtering.
     panel_prefix : str
         Directory prefix identifying this panel generation.
-    jbmr_root : pathlib.Path
+    prediction_root : pathlib.Path
         Existing root containing each species' prediction CSV.
     include_shuffled : bool
         Also build each target's shuffled-entrapment control.
@@ -134,7 +134,7 @@ def build_all_panels(  # noqa: PLR0913
 
     for target, entrap, _ in specs:
         if entrap != "shuffled":
-            validate_foreign_panel_inputs(target, entrap, jbmr_root, proteome_dir, contaminant_fastas)
+            validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
 
     ordered = sorted(specs, key=lambda spec: spec[1] != "shuffled")
     with ProcessPoolExecutor(max_workers=PANEL_BUILD_WORKERS) as pool:
@@ -144,7 +144,7 @@ def build_all_panels(  # noqa: PLR0913
                 target,
                 entrap,
                 output_dir,
-                jbmr_root,
+                prediction_root,
                 proteome_dir,
                 contaminant_fastas,
             ): (
@@ -276,7 +276,7 @@ def validate_all(
     Parameters
     ----------
     output_root : pathlib.Path
-        Root of the JBMR experiment outputs.
+        Root of the entrapment experiment outputs.
     panel_prefix : str
         Directory prefix identifying the panel generation.
     include_shuffled : bool
@@ -295,7 +295,7 @@ def validate_all(
     return receipts
 
 
-DEFAULT_DATASET = "jbmr"
+DEFAULT_DATASET = "cross_species"
 
 
 def _compose_workflow_config(
@@ -310,7 +310,7 @@ def _compose_workflow_config(
             config_name="dia_search",
             overrides=[
                 f"dia_search/dataset={dataset}",
-                f"jbmr.species={target}",
+                f"cross_species.species={target}",
                 f"paths.output_dir={output_dir}",
                 "workflow.from_stage=speclib",
                 f"workflow.hardware.cpu_partition={cpu_partition}",
@@ -331,9 +331,9 @@ def compose_workflow_configs(
     Parameters
     ----------
     output_root : pathlib.Path
-        Root of the JBMR experiment outputs.
+        Root of the entrapment experiment outputs.
     dataset : str
-        JBMR panel dataset profile. Species metadata is composed separately.
+        Cross-species dataset profile. Species metadata is composed separately.
     cpu_partition : str
         SLURM partition for the DIA-NN search and analysis stages.
     panel_prefix : str
@@ -399,7 +399,7 @@ def _submit_fdp_reports(
     panel_prefix: str,
 ) -> str:
     launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis.launcher, resolve=True))
-    launcher.name = "jbmr-fdp-report"
+    launcher.name = "entrapment-fdp-report"
     launcher.submitit_folder = str(output_root / f"{panel_prefix}_fdp_logs" / "%j")
     launcher.timeout_min = 360
     launcher.cpus_per_task = 4
@@ -447,7 +447,7 @@ def _submit_workflows_and_reports(
 
 def _run_generation(  # noqa: PLR0913
     output_root: Path,
-    jbmr_root: Path,
+    prediction_root: Path,
     proteome_dir: Path,
     contaminant_fastas: Sequence[Path],
     dataset: str,
@@ -461,7 +461,7 @@ def _run_generation(  # noqa: PLR0913
         proteome_dir,
         contaminant_fastas,
         panel_prefix,
-        jbmr_root=jbmr_root,
+        prediction_root=prediction_root,
         include_shuffled=include_shuffled,
     )
     validate_all(output_root, panel_prefix, include_shuffled=include_shuffled)
@@ -478,7 +478,7 @@ def _run_generation(  # noqa: PLR0913
 @app.command()
 def run(  # noqa: PLR0913
     output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT, help="Destination for entrapment outputs."),
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT, help="Existing JBMR prediction inputs."),
+    prediction_root: Path = typer.Option(DEFAULT_PREDICTION_ROOT, help="Prediction input root."),
     proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
     contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
     dataset: str = typer.Option(DEFAULT_DATASET),
@@ -509,7 +509,7 @@ def run(  # noqa: PLR0913
     configs: list[DictConfig] = []
     for target, entrap, output_dir in specs:
         if entrap != "shuffled":
-            validate_foreign_panel_inputs(target, entrap, jbmr_root, proteome_dir, contaminant_fastas)
+            validate_foreign_panel_inputs(target, entrap, prediction_root, proteome_dir, contaminant_fastas)
         config = _compose_workflow_config(target, output_dir, dataset, cpu_partition)
         validate_static_inputs(config, select_steps(config))
         configs.append(config)
@@ -517,7 +517,7 @@ def run(  # noqa: PLR0913
     output_root.mkdir(parents=True, exist_ok=True)
     config = configs[0]
     launcher = OmegaConf.create(OmegaConf.to_container(config.workflow.stages.analysis.launcher, resolve=True))
-    launcher.name = "jbmr-build-submit"
+    launcher.name = "entrapment-build-submit"
     launcher.submitit_folder = str(output_root / f"{panel_prefix}_coordinator_logs" / "%j")
     launcher.timeout_min = 1440
     launcher.cpus_per_task = PANEL_BUILD_CPUS
@@ -526,7 +526,7 @@ def run(  # noqa: PLR0913
     job = executor.submit(
         _run_generation,
         output_root,
-        jbmr_root,
+        prediction_root,
         proteome_dir,
         tuple(contaminant_fastas),
         dataset,

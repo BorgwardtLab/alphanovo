@@ -29,6 +29,7 @@ Available datasets are:
 - `humanp1_ifng`
 - `mouse`
 - `lab_cohort_tryptic`
+- `cross_species` (set `cross_species.species`, for example `E_coli`)
 
 `humanp1_ifng` and `lab_cohort_tryptic` reuse existing prediction files and do not configure inference inputs. Start those profiles at `extend_fasta` or a later stage, for example:
 
@@ -148,7 +149,7 @@ uv run python scripts/dia_search.py \
 
 Dataset defaults include their reference FASTA. Add contaminant FASTAs through `paths.reference_fastas`; library generation treats their proteins as references, digesting them in tryptic mode and applying the reference binding filter in HLA mode.
 
-JBMR screening uses `crap_ccp.fasta` and `haogroup_universal.fasta` for filtering only. Library generation disables AlphaBase's `include_contaminants` flag, which adds its bundled `contaminants.fasta`.
+Entrapment screening uses `crap_ccp.fasta` and `haogroup_universal.fasta` for filtering only. Library generation disables AlphaBase's `include_contaminants` flag, which adds its bundled `contaminants.fasta`.
 
 ## Search modes
 

@@ -22,11 +22,11 @@ serum proteins from both panel sides so their spectra do not count as false disc
 | --- | --- |
 | Reference proteomes | `bash experiments/entrapment/fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. `contaminants/proteomes.tsv` records accessions and counts for the captured release. |
 | Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, screened at panel build. `haogroup_universal` explains most contaminant matches, including Achromobacter Lys-C autolysis products. |
-| Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
-| Spectra | Per-species DIA raw paths from `config/dia_search/dataset/jbmr.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
+| Predictions | Per-species `*_predictions.csv` under `<prediction-root>/<species>/tryptic/predictions/`. Default root: `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`. |
+| Spectra | Per-species DIA raw paths from `config/dia_search/dataset/cross_species.yaml`. The workflow uses prediction CSVs and requires no HDF inputs. |
 
 The default output root is `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`.
-`--jbmr-root` selects prediction inputs; `--output-root` selects where panel FASTAs,
+`--prediction-root` selects prediction inputs; `--output-root` selects where panel FASTAs,
 spectral libraries, searches, logs and FDP reports are written. The workflow uses the
 general FASTA-extension and DIA-search code.
 

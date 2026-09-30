@@ -88,7 +88,7 @@ in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`.
 
 ## Populations and summaries
 
-Panels b–e use the archived `screened_*` JBMR searches: nine foreign and nine shuffled
+Panels b–e use the archived `screened_*` cross-species searches: nine foreign and nine shuffled
 panels. `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent
 peptides of length ≥9, excludes reference-shared assignments, and writes per-panel FDP
 estimates. `experiments/entrapment/calibration.py` averages those estimates across panels

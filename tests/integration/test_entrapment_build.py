@@ -1,4 +1,4 @@
-"""Panel-construction invariants for the JBMR entrapment experiment."""
+"""Panel-construction invariants for the cross-species entrapment experiment."""
 
 import json
 from dataclasses import asdict
@@ -261,10 +261,10 @@ def test_run_submits_one_coordinator_and_returns(tmp_path, monkeypatch) -> None:
 
     workflow.run(
         output_root=outputs,
-        jbmr_root=sources,
+        prediction_root=sources,
         proteome_dir=proteome_dir,
         contaminant_fastas=[contaminant_fasta],
-        dataset="jbmr",
+        dataset="cross_species",
         cpu_partition="cpu",
         panel_prefix="fresh",
     )

@@ -1,4 +1,4 @@
-"""DDA entrapment of the FragPipe workflow on the JBMR panels.
+"""DDA entrapment of the FragPipe workflow on the cross-species panels.
 
 The DIA entrapment searches behind the manuscript's error assessment append candidates and
 entrapment sequences to nine species references and search them with DIA-NN. This module
@@ -38,7 +38,7 @@ from matplotlib.lines import Line2D
 
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.logging import configure_logging
-from experiments.entrapment.build import DEFAULT_JBMR_ROOT, DEFAULT_OUTPUT_ROOT
+from experiments.entrapment.build import DEFAULT_OUTPUT_ROOT, DEFAULT_PREDICTION_ROOT
 from experiments.entrapment.calibration import (
     ESTIMATOR_STYLE,
     FIGURE3_RCPARAMS,
@@ -170,7 +170,7 @@ def prepare_run(panel_dir: Path, run_dir: Path, mzml: Path, cluster: dict[str, s
 @app.command()
 def prepare(
     cluster: str = typer.Option("hpcl10", help=f"One of {sorted(CLUSTERS)}."),
-    panel_root: Path = typer.Option(DEFAULT_JBMR_ROOT, help="Root holding <target>/<prefix>_<donor>/ panels."),
+    panel_root: Path = typer.Option(DEFAULT_PREDICTION_ROOT, help="Root holding <target>/<prefix>_<donor>/ panels."),
     output_root: Path = typer.Option(DEFAULT_OUTPUT_ROOT),
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX),
 ) -> None:
@@ -180,7 +180,7 @@ def prepare(
     for receipt_path in sorted(panel_root.glob(f"*/{panel_prefix}_*/entrapment_sets.json")):
         panel_dir = receipt_path.parent
         target = panel_dir.parent.name
-        mzmls = sorted((DEFAULT_JBMR_ROOT / target / "mzML").glob("*_DDA.mzML"))
+        mzmls = sorted((DEFAULT_PREDICTION_ROOT / target / "mzML").glob("*_DDA.mzML"))
         if len(mzmls) != 1:
             raise FileNotFoundError(f"expected one DDA mzML for {target}, found {mzmls}")
         script = prepare_run(panel_dir, output_root / target / f"dda_{panel_dir.name}", mzmls[0], slurm)

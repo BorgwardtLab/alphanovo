@@ -1,5 +1,5 @@
 # @package _global_
-jbmr:
+cross_species:
   species: ???
   accessions:
     D_radiodurans: UP000002524
@@ -27,14 +27,14 @@ jbmr:
 paths:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/ms9_pp2_comp02_pd_retr/model-epoch12-step058020-peprecall0.5156.ckpt
   reference_fastas:
-    - /fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr/${jbmr.species}_${jbmr.accessions.${jbmr.species}}.fasta
-  hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${jbmr.species}/hdf
+    - /fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr/${cross_species.species}_${cross_species.accessions.${cross_species.species}}.fasta
+  hdf_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${cross_species.species}/hdf
   predictions:
     - ${paths.output_dir}/predictions/*_predictions.csv
-  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${jbmr.species}/tryptic
+  output_dir: /fs/pool/pool-mann-projects/Lebedev/dark/JBMR/${cross_species.species}/tryptic
   dia_files:
-    - ${jbmr.raw_files.${jbmr.species}}
-  dia_name: ${jbmr.species}
+    - ${cross_species.raw_files.${cross_species.species}}
+  dia_name: ${cross_species.species}
 
 tools:
   diann_exe: /fs/pool/pool-mann-projects/diann_executable/DIA-NN-2.3.2-Academia-Linux/diann-2.3.2/diann-linux

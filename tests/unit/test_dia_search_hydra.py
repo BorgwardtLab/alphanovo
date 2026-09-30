@@ -24,13 +24,13 @@ def test_dataset_profiles_use_shared_accessible_dotnet_root(hydra_config, datase
     assert config.tools.dotnet_root == "/fs/pool/pool-mann-borgwardt/alphanovo/tools/dotnet8"
 
 
-def test_jbmr_species_profile_composes(hydra_config) -> None:
+def test_cross_species_profile_composes(hydra_config) -> None:
     config = hydra_config(
         config_name="dia_search",
-        overrides=["dia_search/dataset=jbmr", "jbmr.species=E_coli"],
+        overrides=["dia_search/dataset=cross_species", "cross_species.species=E_coli"],
     )
 
-    assert config.jbmr.species == "E_coli"
+    assert config.cross_species.species == "E_coli"
     assert config.paths.reference_fastas[0].endswith("/E_coli_UP000000625.fasta")
     assert config.paths.hdf_dir.endswith("/JBMR/E_coli/hdf")
     assert config.paths.dia_name == "E_coli"

@@ -68,7 +68,7 @@ def prepare_tryptic_library(
 
     Reference and contaminant proteins must be present in the extended FASTA.
     ``include_contaminants`` adds AlphaBase's bundled database only; it does not
-    load the curated contaminant FASTAs used by the JBMR screening workflow.
+    load the curated contaminant FASTAs used by the Entrapment screening workflow.
     """
     fasta_files = [str(fasta)]
     if speclib.include_contaminants:

@@ -1,4 +1,4 @@
-"""Build contaminant-screened JBMR foreign and shuffled entrapment FASTAs."""
+"""Build contaminant-screened foreign and shuffled entrapment FASTAs."""
 
 import hashlib
 import json
@@ -25,7 +25,7 @@ SHUFFLED_SEED = 20260722
 SCORE_BINS = 40
 MAX_SHUFFLE_FILTER_ATTEMPTS = 20
 UNIVERSE_MATCH_DIRECTION = "target_prediction_to_candidate"
-DEFAULT_JBMR_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
+DEFAULT_PREDICTION_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 DEFAULT_OUTPUT_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR")
 DEFAULT_PROTEOME_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/databases/proteomes/jbmr")
 CONTAMINANT_DIR = Path(__file__).resolve().parent / "contaminants"
@@ -49,8 +49,8 @@ def _proteome_path(species: str, proteome_dir: Path) -> Path:
     return matches[0]
 
 
-def _prediction_path(species: str, jbmr_root: Path) -> Path:
-    matches = sorted((jbmr_root / species / "tryptic" / "predictions").glob("*_predictions.csv"))
+def _prediction_path(species: str, prediction_root: Path) -> Path:
+    matches = sorted((prediction_root / species / "tryptic" / "predictions").glob("*_predictions.csv"))
     if len(matches) != 1:
         raise ValueError(f"Expected one prediction CSV for {species}, found {len(matches)}")
     return matches[0]
@@ -59,7 +59,7 @@ def _prediction_path(species: str, jbmr_root: Path) -> Path:
 def validate_foreign_panel_inputs(
     target: str,
     entrap: str,
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    prediction_root: Path = DEFAULT_PREDICTION_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
     contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
 ) -> tuple[Path, Path, Path]:
@@ -71,7 +71,7 @@ def validate_foreign_panel_inputs(
         Species whose reference proteome and predictions form the target side.
     entrap : str
         Species supplying the entrapment predictions.
-    jbmr_root : pathlib.Path
+    prediction_root : pathlib.Path
         Root containing each species' prediction CSV.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
@@ -86,12 +86,14 @@ def validate_foreign_panel_inputs(
     load_contaminant_records(contaminant_fastas)
     return (
         _proteome_path(target, proteome_dir),
-        _prediction_path(target, jbmr_root),
-        _prediction_path(entrap, jbmr_root),
+        _prediction_path(target, prediction_root),
+        _prediction_path(entrap, prediction_root),
     )
 
 
-def _universe_paths(species: str, universe_root: Path | None, jbmr_root: Path, universe_subdir: str) -> list[Path]:
+def _universe_paths(
+    species: str, universe_root: Path | None, prediction_root: Path, universe_subdir: str
+) -> list[Path]:
     """Prediction CSVs defining a species' whole prediction universe.
 
     An entrapment peptide must be absent from the target's predictions at *any* score and *any*
@@ -100,7 +102,7 @@ def _universe_paths(species: str, universe_root: Path | None, jbmr_root: Path, u
     selection of a wider candidate pool, that pool is the universe, so it is passed separately.
     """
     if universe_root is None:
-        return [_prediction_path(species, jbmr_root)]
+        return [_prediction_path(species, prediction_root)]
     matches = sorted((universe_root / species / universe_subdir / "predictions").glob("*_predictions.csv"))
     if not matches:
         raise ValueError(f"No universe prediction CSV for {species} under {universe_root}")
@@ -324,12 +326,12 @@ def _write_augmented_fastas(
 
 def _base_context(
     target: str,
-    jbmr_root: Path,
+    prediction_root: Path,
     proteome_dir: Path,
     contaminant_fastas: Sequence[Path],
 ) -> tuple[Path, Path, dict[str, str], FilterResult]:
     target_proteome = _proteome_path(target, proteome_dir)
-    target_predictions = _prediction_path(target, jbmr_root)
+    target_predictions = _prediction_path(target, prediction_root)
     target_records = parse_fasta(target_proteome)
     contaminant_records = load_contaminant_records(contaminant_fastas)
     filter_reference = build_filter_reference(target_records, contaminant_records)
@@ -360,7 +362,7 @@ def build_foreign_panel(  # noqa: PLR0913
     target: str,
     entrap: str,
     out_dir: Path,
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    prediction_root: Path = DEFAULT_PREDICTION_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
     contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
     universe_root: Path | None = None,
@@ -376,7 +378,7 @@ def build_foreign_panel(  # noqa: PLR0913
         Species supplying the entrapment predictions.
     out_dir : pathlib.Path
         Fresh destination for the receipt and augmented FASTA files.
-    jbmr_root : pathlib.Path
+    prediction_root : pathlib.Path
         Root containing each species' prediction CSV.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
@@ -389,11 +391,11 @@ def build_foreign_panel(  # noqa: PLR0913
     """
     target_proteome, target_predictions, filter_reference, target_result = _base_context(
         target,
-        jbmr_root,
+        prediction_root,
         proteome_dir,
         contaminant_fastas,
     )
-    entrap_predictions = _prediction_path(entrap, jbmr_root)
+    entrap_predictions = _prediction_path(entrap, prediction_root)
     entrap_result = filter_novel_peptides(
         [entrap_predictions],
         filter_reference,
@@ -403,7 +405,7 @@ def build_foreign_panel(  # noqa: PLR0913
     target_peptides = sorted({normalize_peptide_sequence(peptide) for peptide in target_result.novel_peptides})
     target_scores_all = _best_score_map(target_predictions)
     entrap_scores_all = _best_score_map(entrap_predictions)
-    universe_paths = _universe_paths(target, universe_root, jbmr_root, universe_subdir)
+    universe_paths = _universe_paths(target, universe_root, prediction_root, universe_subdir)
     target_prediction_universe = _peptide_universe(universe_paths)
     all_entrapment_candidates = {normalize_peptide_sequence(peptide) for peptide in entrap_result.novel_peptides}
     target_predicted = _explained_by_universe(all_entrapment_candidates, target_prediction_universe)
@@ -460,7 +462,7 @@ def foreign(  # noqa: PLR0913
     target: str = typer.Option(...),
     entrap: str = typer.Option(...),
     out_dir: Path = typer.Option(...),
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
+    prediction_root: Path = typer.Option(DEFAULT_PREDICTION_ROOT),
     proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
     contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
     universe_root: Path = typer.Option(
@@ -473,7 +475,7 @@ def foreign(  # noqa: PLR0913
         target,
         entrap,
         out_dir,
-        jbmr_root,
+        prediction_root,
         proteome_dir,
         contaminant_fastas,
         universe_root,
@@ -564,7 +566,7 @@ def _build_filtered_shuffles(
     dropped_targets: set[str] = set()
     audit: list[dict[str, object]] = []
 
-    with tempfile.TemporaryDirectory(prefix="jbmr-shuffle-filter-") as temp_dir:
+    with tempfile.TemporaryDirectory(prefix="entrapment-shuffle-filter-") as temp_dir:
         directory = Path(temp_dir)
         for iteration in range(100):
             for target in sorted(active_targets):
@@ -610,7 +612,7 @@ def _build_filtered_shuffles(
 def build_shuffled_panel(  # noqa: PLR0913
     target: str,
     out_dir: Path,
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    prediction_root: Path = DEFAULT_PREDICTION_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
     contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
     universe_root: Path | None = None,
@@ -624,7 +626,7 @@ def build_shuffled_panel(  # noqa: PLR0913
         Species whose spectra and reference proteome are searched.
     out_dir : pathlib.Path
         Fresh destination for the receipt and augmented FASTA files.
-    jbmr_root : pathlib.Path
+    prediction_root : pathlib.Path
         Root containing each species' prediction CSV.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
@@ -637,14 +639,14 @@ def build_shuffled_panel(  # noqa: PLR0913
     """
     target_proteome, target_predictions, filter_reference, target_result = _base_context(
         target,
-        jbmr_root,
+        prediction_root,
         proteome_dir,
         contaminant_fastas,
     )
     target_peptides = sorted({normalize_peptide_sequence(peptide) for peptide in target_result.novel_peptides})
     all_scores = _best_score_map(target_predictions)
     target_scores = {peptide: all_scores[peptide] for peptide in target_peptides}
-    universe_paths = _universe_paths(target, universe_root, jbmr_root, universe_subdir)
+    universe_paths = _universe_paths(target, universe_root, prediction_root, universe_subdir)
     target_prediction_universe = _peptide_universe(universe_paths)
     pairs, shuffle_audit, dropped_targets = _build_filtered_shuffles(
         target_peptides,
@@ -697,7 +699,7 @@ def build_panel(  # noqa: PLR0913
     target: str,
     entrap: str,
     out_dir: Path,
-    jbmr_root: Path = DEFAULT_JBMR_ROOT,
+    prediction_root: Path = DEFAULT_PREDICTION_ROOT,
     proteome_dir: Path = DEFAULT_PROTEOME_DIR,
     contaminant_fastas: Sequence[Path] = DEFAULT_CONTAMINANT_FASTAS,
 ) -> None:
@@ -714,7 +716,7 @@ def build_panel(  # noqa: PLR0913
         Donor species, or ``shuffled`` for the paired control.
     out_dir : pathlib.Path
         Fresh destination for the receipt and augmented FASTA files.
-    jbmr_root : pathlib.Path
+    prediction_root : pathlib.Path
         Root containing each species' prediction CSV.
     proteome_dir : pathlib.Path
         Directory containing the reference proteome FASTA files.
@@ -722,16 +724,16 @@ def build_panel(  # noqa: PLR0913
         Contaminant FASTAs screened against during filtering.
     """
     if entrap == "shuffled":
-        build_shuffled_panel(target, out_dir, jbmr_root, proteome_dir, contaminant_fastas)
+        build_shuffled_panel(target, out_dir, prediction_root, proteome_dir, contaminant_fastas)
     else:
-        build_foreign_panel(target, entrap, out_dir, jbmr_root, proteome_dir, contaminant_fastas)
+        build_foreign_panel(target, entrap, out_dir, prediction_root, proteome_dir, contaminant_fastas)
 
 
 @app.command()
 def shuffled(  # noqa: PLR0913
     target: str = typer.Option(...),
     out_dir: Path = typer.Option(...),
-    jbmr_root: Path = typer.Option(DEFAULT_JBMR_ROOT),
+    prediction_root: Path = typer.Option(DEFAULT_PREDICTION_ROOT),
     proteome_dir: Path = typer.Option(DEFAULT_PROTEOME_DIR),
     contaminant_fastas: list[Path] = typer.Option(list(DEFAULT_CONTAMINANT_FASTAS)),
     universe_root: Path = typer.Option(
@@ -743,7 +745,7 @@ def shuffled(  # noqa: PLR0913
     build_shuffled_panel(
         target,
         out_dir,
-        jbmr_root,
+        prediction_root,
         proteome_dir,
         contaminant_fastas,
         universe_root,

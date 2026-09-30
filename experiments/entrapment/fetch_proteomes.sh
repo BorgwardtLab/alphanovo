@@ -1,5 +1,5 @@
 #!/bin/bash
-# Download the eleven JBMR reference proteomes from UniProt by proteome accession.
+# Download the eleven cross-species reference proteomes from UniProt by proteome accession.
 # Usage: fetch_proteomes.sh <output-dir>
 set -euo pipefail
 

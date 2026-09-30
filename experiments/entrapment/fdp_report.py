@@ -1,4 +1,4 @@
-"""Score the false discovery proportion of the JBMR entrapment panels.
+"""Score the false discovery proportion of the cross-species entrapment panels.
 
 ``stack`` reports FDP at each stage of the filter cascade: the panel as built,
 then the contaminant screen, then the per-identification accept-list. Every

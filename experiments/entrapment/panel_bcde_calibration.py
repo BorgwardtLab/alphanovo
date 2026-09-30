@@ -31,7 +31,7 @@ from loguru import logger
 
 from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 
-JBMR_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
+DEFAULT_PANEL_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis")
 DEFAULT_PANEL_PREFIX = "screened"
 MIN_LENGTH = 9
@@ -90,11 +90,13 @@ def sweep_panel(run_dir: Path, panel_prefix: str) -> list[dict]:
 @app.command()
 def main(
     panel_prefix: str = typer.Option(DEFAULT_PANEL_PREFIX, help="Directory prefix of the panel generation."),
-    jbmr_root: Path = typer.Option(JBMR_ROOT, help="Root holding <target>/<prefix>_<donor>/ panel directories."),
+    panel_root: Path = typer.Option(
+        DEFAULT_PANEL_ROOT, help="Root holding <target>/<prefix>_<donor>/ panel directories."
+    ),
     out_dir: Path = typer.Option(OUT_DIR, help="Destination of panel_bcde_calibration.csv."),
 ) -> None:
     """Sweep every searched panel of one generation and write the long-form estimator table."""
-    run_dirs = sorted(jbmr_root.glob(f"*/{panel_prefix}_*"))
+    run_dirs = sorted(panel_root.glob(f"*/{panel_prefix}_*"))
     table = pd.DataFrame([row for run_dir in run_dirs for row in sweep_panel(run_dir, panel_prefix)])
     out_path = out_dir / "panel_bcde_calibration.csv"
     table.to_csv(out_path, index=False)
