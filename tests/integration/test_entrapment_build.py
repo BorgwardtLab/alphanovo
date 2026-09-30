@@ -8,9 +8,8 @@ from unittest.mock import Mock
 import pytest
 from omegaconf import OmegaConf
 
-from alphanovo.utils.entrapment import combined_fdp, panel_sides
-from experiments.jbmr_entrapment import workflow
-from experiments.jbmr_entrapment.build import (
+from experiments.entrapment import workflow
+from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     MIN_SCORE,
@@ -21,7 +20,8 @@ from experiments.jbmr_entrapment.build import (
     build_filter_reference,
     load_contaminant_records,
 )
-from experiments.jbmr_entrapment.workflow import (
+from experiments.entrapment.estimators import combined_fdp, panel_sides
+from experiments.entrapment.workflow import (
     _assert_filter_options,
     _assert_universe_screen,
     output_specs,

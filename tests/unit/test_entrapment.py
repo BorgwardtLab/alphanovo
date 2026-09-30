@@ -1,6 +1,6 @@
 import pytest
 
-from alphanovo.utils.entrapment import (
+from experiments.entrapment.estimators import (
     classify_entrapment_proteins,
     combined_fdp,
     lower_bound_fdp,

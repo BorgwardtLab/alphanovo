@@ -46,7 +46,7 @@ From the repository root:
 
 ```bash
 D=results/trustability_panels
-uv run --frozen python "$D/panel_bcde_calibration.py"
+uv run --frozen python -m experiments.entrapment.panel_bcde_calibration
 uv run --frozen python "$D/panel_hj_rt_cv.py"
 uv run --frozen python "$D/panel_i_fragment_agreement.py" prep
 ```
@@ -89,14 +89,16 @@ in run `20251126_OA3_Eno03_16p3min_MW_DIA_HumanP1_2_C7`.
 ## Populations and summaries
 
 Panels b–e retain the archived `screened_*` JBMR searches: nine foreign and nine shuffled
-panels. `panel_bcde_calibration.py` counts distinct I/L-equivalent peptides of length ≥9,
-excludes reference-shared assignments, and averages panel-specific FDP estimates.
+panels. `experiments/entrapment/panel_bcde_calibration.py` counts distinct I/L-equivalent
+peptides of length ≥9, excludes reference-shared assignments, and writes per-panel FDP
+estimates. `experiments/entrapment/calibration.py` averages those estimates across panels
+when drawing the curves.
 Foreign entrapment ratios are measured after filtering (0.954–1.067); shuffled ratios are
 one. The paired estimator ranks by PEP. Panels d/e additionally require PEP ≤0.01 at
 every q-value threshold. At q≤0.01 the combined estimates are 1.28%/0.89% before and
 0.48%/0.12% after that filter, with 88.03% pooled retention. Regenerating these curves
 reads the archived reports in their existing location. The independent
-`experiments.jbmr_entrapment.workflow` writes new experiments under
+`experiments.entrapment.workflow` writes new experiments under
 `/fs/pool/pool-mann-projects/Lebedev/entrapment/JBMR`; those searches are separate from
 the archived manuscript calibration.
 
@@ -133,5 +135,4 @@ existing DIA extraction exactly, and the mirror intensities agree with the integ
 chromatograms. The correlation is 0.9721 across 14 fragments; the PEP is 0.0002279265.
 At 300 and 600 dpi, only the mirror changes from the previous figure. The rebuilt article
 and an independently pdfLaTeX-included renderer output match with zero differing pixels.
-All 41 focused entrapment, mass-equivalence and DIA-report tests pass. Effective
-`b_borgwardt:rwx` ACLs were verified on the 63 existing scientific inputs and 13 shared artifacts.
+Effective `b_borgwardt:rwx` ACLs were verified on the 63 existing scientific inputs and 13 shared artifacts.

@@ -23,7 +23,7 @@ otherwise absorb its spectra and be counted as false discovery.
 
 | Input | Provisioning |
 | --- | --- |
-| Reference proteomes | `./fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. Accessions and the record counts at capture are in `contaminants/proteomes.tsv`; UniProt releases change the counts. |
+| Reference proteomes | `bash experiments/entrapment/fetch_proteomes.sh <dir>` downloads all eleven from UniProt by proteome accession. Accessions and the record counts at capture are in `contaminants/proteomes.tsv`; UniProt releases change the counts. |
 | Contaminant databases | `contaminants/crap_ccp.fasta` and `contaminants/haogroup_universal.fasta`, committed here and screened against at panel build. `haogroup_universal` explains most contaminant matches — including the Achromobacter Lys-C whose autolysis products dominate unscreened panels; cRAP alone is close to a subset of it. |
 | Predictions | Per-species `*_predictions.csv` under `<jbmr-root>/<species>/tryptic/predictions/`. The existing default is `/fs/pool/pool-mann-projects/Lebedev/dark/JBMR`; these source files stay in place. |
 | Spectra | Per-species DIA raw paths selected from the single `config/dia_search/dataset/jbmr.yaml` profile. Existing prediction CSVs make the HDF inputs unnecessary for this rerun. |
@@ -39,13 +39,13 @@ existing locations. The workflow uses the general FASTA-extension and DIA-search
 From the repository root, the default command is fire-and-forget:
 
 ```bash
-uv run python -m experiments.jbmr_entrapment.workflow run
+uv run python -m experiments.entrapment.workflow run
 ```
 
 The command immediately submits a CPU coordinator and writes
 `<output-root>/entrapment_launch.json` with its job ID. The coordinator:
 
-1. builds nine fresh target-specific foreign-proteome panels with two composed
+1. builds nine foreign panels and nine shuffled controls with two composed
    mass-equivalent substitutions;
 2. validates every receipt, FASTA, panel source, raw file, executable, and search configuration;
 3. submits the independent `speclib -> search -> analysis` chains; and
@@ -55,15 +55,17 @@ The final job writes `entrapment_fdp_stack.csv` under the output root. Its job I
 complete search job graph are recorded in `entrapment_submissions.json`. DIA-NN receives a valid C
 locale from the shared runner, so no shell environment setup is required.
 
-The default generation never reuses an existing directory or receipt. For another independent
+Shuffled controls are enabled by default; pass `--no-include-shuffled` for a foreign-only
+generation. The default generation never reuses an existing directory or receipt. For another independent
 generation, pass a new `--panel-prefix`. After inspecting a failed or interrupted search chain,
 restart only incomplete stages and regenerate the result tables with:
 
 ```bash
-uv run python -m experiments.jbmr_entrapment.workflow resubmit-incomplete
+uv run python -m experiments.entrapment.workflow resubmit-incomplete
 ```
 
-To provision a different proteome directory, run `fetch_proteomes.sh <output-dir>` and pass
+To provision a different proteome directory, run
+`bash experiments/entrapment/fetch_proteomes.sh <output-dir>` and pass
 that directory with `--proteome-dir`; the cluster experiment paths in the default profile need
 no overrides.
 
@@ -75,7 +77,7 @@ no overrides.
 the combined target and entrapment discovery list. The uncorrected entrapment
 fraction is only a lower bound and cannot establish successful FDR control.
 
-`fdp_report stack` reports three stages: the panel as built, then the contaminant screen —
+`fdp_report.py` reports three stages: the panel as built, then the contaminant screen —
 a residual check, since the build already screens against the same databases — then the
 accept-list. The accept-list keeps an identification only when `Q.Value <= 0.01`
 **and** `PEP <= 0.01`. `PEP` is per-identification where `Q.Value` is a set-level average,
@@ -95,13 +97,31 @@ every level of a fixed FDR grid, and the same estimators are read per level, wit
 per-peptide filter at Percolator probability ≥ 0.99 standing in for PEP ≤ 0.01.
 
 ```bash
-uv run python -m experiments.jbmr_entrapment.dda prepare --cluster hpcl10 --panel-prefix screened
-uv run python -m experiments.jbmr_entrapment.dda analyze --panel-prefix screened
-uv run python -m experiments.jbmr_entrapment.dda panels
+uv run python -m experiments.entrapment.dda prepare --cluster hpcl10 --panel-prefix screened
+uv run python -m experiments.entrapment.dda analyze --panel-prefix screened
+uv run python -m experiments.entrapment.dda panels
 ```
+
+`prepare` reads the archived `screened_*` panels from `--panel-root` (the existing JBMR
+input root by default). To search a newly built generation, pass its output root as
+`--panel-root` to `prepare`, and its prefix as `--panel-prefix` to both `prepare` and
+`analyze`. Use the same `--output-root` for `prepare`, `analyze`, and `panels`.
 
 `prepare` writes `<output-root>/<target>/dda_<prefix>_<donor>/` with the panel FASTA and
 receipt, the mzML symlink, the FragPipe workflow, manifest and sbatch script, and submits the
 job through the cluster's login node; the run directory reproduces the search on its own.
 `analyze` writes `dda_qsweep.csv` under the output root, and `panels` renders the four
-calibration tiles in the Figure 3b-e style through `alphanovo/utils/figures/calibration.py`.
+calibration tiles in the Figure 3b-e style through `experiments/entrapment/calibration.py`.
+
+## Shared estimators and calibration plots
+
+`estimators.py` contains the shared FDP estimators, hit classification, and panel scoring
+used by the DIA and DDA analyses. `calibration.py` draws their calibration tiles.
+The archived manuscript DIA sweep runs from the repository root with:
+
+```bash
+uv run python -m experiments.entrapment.panel_bcde_calibration
+```
+
+This reads the archived panels and writes `panel_bcde_calibration.csv` to the configured
+`--out-dir`; it does not submit searches.

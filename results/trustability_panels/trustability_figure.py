@@ -18,9 +18,9 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import FancyBboxPatch
 from scipy.stats import gaussian_kde
 
-from alphanovo.utils.figures.calibration import ESTIMATOR_STYLE, calibration_tile
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
+from experiments.entrapment.calibration import ESTIMATOR_STYLE, calibration_tile
 
 MPNST_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
 ENTRAPMENT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment")

@@ -72,7 +72,7 @@ def calibration_tile(  # noqa: PLR0913
     -------
     >>> import matplotlib.pyplot as plt
     >>> import pandas as pd
-    >>> from alphanovo.utils.figures.calibration import calibration_tile
+    >>> from experiments.entrapment.calibration import calibration_tile
     >>> sweep = pd.DataFrame(
     ...     {
     ...         "target": ["a", "a", "b", "b"],

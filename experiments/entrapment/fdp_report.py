@@ -21,14 +21,14 @@ import typer
 from loguru import logger
 
 from alphanovo.utils.dia_report import read_diann_report
-from alphanovo.utils.entrapment import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
-from experiments.jbmr_entrapment.build import (
+from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
     MASS_EQUIV_MAX_SUBSTITUTIONS,
     load_contaminant_records,
 )
+from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 
 REPORT_COLUMNS = [
     "PEP",

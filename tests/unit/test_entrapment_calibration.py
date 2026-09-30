@@ -5,7 +5,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import pytest
 
-from alphanovo.utils.figures.calibration import CALIBRATION_AXIS_MAX, ESTIMATOR_STYLE, calibration_tile
+from experiments.entrapment.calibration import CALIBRATION_AXIS_MAX, ESTIMATOR_STYLE, calibration_tile
 
 
 @pytest.fixture

@@ -1,6 +1,6 @@
 import pytest
 
-from experiments.jbmr_entrapment.dda import load_accepted, sweep_rows
+from experiments.entrapment.dda import load_accepted, sweep_rows
 
 PSM_HEADER = "Peptide\tProbability\tProtein\tMapped Proteins\n"
 

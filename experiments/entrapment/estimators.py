@@ -96,7 +96,7 @@ def combined_fdp(n_target: int, n_entrapment: int, entrapment_ratio: float) -> f
 
     Example
     -------
-    >>> from alphanovo.utils.entrapment import combined_fdp
+    >>> from experiments.entrapment.estimators import combined_fdp
     >>> round(combined_fdp(99, 1, 1.0), 3)
     2.0
     """
@@ -243,7 +243,7 @@ def estimate_panel(  # noqa: PLR0913
     Example
     -------
     >>> import pandas as pd
-    >>> from alphanovo.utils.entrapment import estimate_panel
+    >>> from experiments.entrapment.estimators import estimate_panel
     >>> hits = pd.DataFrame(
     ...     {
     ...         "peptide": ["AAAAAAAAAK", "KAAAAAAAAA", "CCCCCCCCCK"],

@@ -22,7 +22,7 @@ from alphanovo.cli.dia_search import (
 )
 from alphanovo.utils.fasta_mapping import parse_fasta
 from alphanovo.utils.peptides import normalize_peptide_sequence
-from experiments.jbmr_entrapment.build import (
+from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_JBMR_ROOT,
     DEFAULT_OUTPUT_ROOT,
@@ -33,7 +33,7 @@ from experiments.jbmr_entrapment.build import (
     build_panel,
     validate_foreign_panel_inputs,
 )
-from experiments.jbmr_entrapment.fdp_report import stack
+from experiments.entrapment.fdp_report import stack
 
 PAIRS = (
     ("E_coli", "G_max"),

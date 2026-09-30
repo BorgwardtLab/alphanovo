@@ -29,7 +29,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.entrapment import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
 
 JBMR_ROOT = Path("/fs/pool/pool-mann-projects/Lebedev/dark/JBMR")
 OUT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment/analysis")

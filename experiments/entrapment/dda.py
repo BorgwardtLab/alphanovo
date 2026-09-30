@@ -36,18 +36,18 @@ import typer
 from loguru import logger
 from matplotlib.lines import Line2D
 
-from alphanovo.utils.entrapment import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
-from alphanovo.utils.figures.calibration import (
+from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.logging import configure_logging
+from experiments.entrapment.build import DEFAULT_JBMR_ROOT, DEFAULT_OUTPUT_ROOT
+from experiments.entrapment.calibration import (
     ESTIMATOR_STYLE,
     FIGURE3_RCPARAMS,
     INK,
     WORKING_LEVEL,
     calibration_tile,
 )
-from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.logging import configure_logging
-from experiments.jbmr_entrapment.build import DEFAULT_JBMR_ROOT, DEFAULT_OUTPUT_ROOT
-from experiments.jbmr_entrapment.workflow import REPOSITORY_ROOT
+from experiments.entrapment.estimators import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from experiments.entrapment.workflow import REPOSITORY_ROOT
 
 FRAGPIPE_ROOT = Path("/fs/pool/pool-mann-projects/Peter/FragPipe-22.0-new/fragpipe")
 FRAGPIPE_BIN = FRAGPIPE_ROOT / "bin" / "fragpipe"
@@ -136,7 +136,7 @@ def _sbatch_script(run_dir: Path, cluster: dict[str, str]) -> str:
             f"export JAVA_HOME={JAVA_HOME}",
             'export PATH="$JAVA_HOME/bin:$PATH"',
             f"cd {REPOSITORY_ROOT}",
-            f".venv/bin/python -m experiments.jbmr_entrapment.dda search --run-dir {run_dir}",
+            f".venv/bin/python -m experiments.entrapment.dda search --run-dir {run_dir}",
             "",
         ]
     )
