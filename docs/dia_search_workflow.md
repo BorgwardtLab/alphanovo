@@ -108,9 +108,8 @@ Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_nod
 
 ## Search CPU allocation
 
-DIA-NN is never told a thread count directly. `build_diann_command` passes `--threads` from
-`diann_threads()`, which reads the job's CPU affinity mask, so the search always sizes itself to
-the allocation SLURM actually granted.
+`build_diann_command` sets DIA-NN's `--threads` to `len(os.sched_getaffinity(0))`,
+the number of hardware threads available in the job's CPU affinity mask.
 
 This matters because SLURM allocates whole cores under `CR_CORE_MEMORY`. On a hyperthreaded node
 such as `p.hpcl94c` (`ThreadsPerCore=2`), `cpus_per_task=64` yields a 128-CPU mask and DIA-NN runs
