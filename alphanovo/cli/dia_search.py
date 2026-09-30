@@ -35,7 +35,6 @@ DOTNET_VERSION_PATTERN = re.compile(
 )
 EXPECTED_DIANN_VERSION_PREFIX = "2.3."
 MINIMUM_DOTNET_VERSION = (8, 0, 407)
-_DIANN_VERSION_CACHE: dict[Path, str] = {}
 
 
 class SpecLibMode(StrEnum):
@@ -293,9 +292,6 @@ def build_diann_command(
 
 def _read_diann_version(config: DictConfig) -> str:
     diann_exe = Path(config.tools.diann_exe)
-    cached = _DIANN_VERSION_CACHE.get(diann_exe)
-    if cached is not None:
-        return cached
     try:
         result = subprocess.run(  # noqa: S603
             [str(diann_exe), "--version"],
@@ -310,9 +306,7 @@ def _read_diann_version(config: DictConfig) -> str:
     match = DIANN_VERSION_PATTERN.search(f"{result.stdout}\n{result.stderr}")
     if match is None:
         raise RuntimeError(f"Could not determine DIA-NN version from {diann_exe}.")
-    version = match.group(1)
-    _DIANN_VERSION_CACHE[diann_exe] = version
-    return version
+    return match.group(1)
 
 
 def _assert_supported_diann_version(config: DictConfig) -> None:

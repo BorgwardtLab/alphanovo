@@ -306,7 +306,6 @@ def test_diann_environment_isolates_dotnet_cli_writes(hydra_config, tmp_path: Pa
 def test_diann_version_probe_uses_runtime_environment(dia_config, monkeypatch) -> None:
     run = Mock(return_value=SimpleNamespace(stdout="DIA-NN 2.3.2", stderr=""))
     monkeypatch.setattr(dia_search.subprocess, "run", run)
-    monkeypatch.setattr(dia_search, "_DIANN_VERSION_CACHE", {})
 
     assert dia_search._read_diann_version(dia_config) == "2.3.2"
     environment = run.call_args.kwargs["env"]
@@ -314,8 +313,11 @@ def test_diann_version_probe_uses_runtime_environment(dia_config, monkeypatch) -
     assert environment["LANG"] == "C"
     assert environment["DOTNET_ROOT"] == dia_config.tools.dotnet_root
 
-    assert dia_search._read_diann_version(dia_config) == "2.3.2"
     run.assert_called_once()
+    run.return_value = SimpleNamespace(stdout="DIA-NN 2.4.0", stderr="")
+    with pytest.raises(ValueError, match=r"2.3.x is required.*2.4.0"):
+        dia_search._assert_supported_diann_version(dia_config)
+    assert run.call_count == 2
 
 
 @pytest.mark.parametrize("executable_state", ["missing", "not_executable"])
