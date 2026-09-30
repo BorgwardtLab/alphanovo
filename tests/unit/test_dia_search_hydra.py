@@ -214,7 +214,7 @@ def test_diann_threads_track_the_slurm_affinity_mask(
     assert command[command.index("--threads") + 1] == expected
 
 
-def test_diann_threads_saturate_a_hyperthreaded_allocation(monkeypatch) -> None:
+def test_diann_threads_saturate_a_hyperthreaded_allocation(dia_config, monkeypatch) -> None:
     """A 64-core allocation binds both hardware threads of every core."""
     monkeypatch.setattr(
         dia_search.os,
@@ -223,7 +223,9 @@ def test_diann_threads_saturate_a_hyperthreaded_allocation(monkeypatch) -> None:
         raising=False,
     )
 
-    assert dia_search.diann_threads() == 128
+    command = dia_search.build_diann_command(dia_config, [Path("sample.raw")])
+
+    assert command[command.index("--threads") + 1] == "128"
 
 
 def test_search_step_is_not_bound_to_one_thread_per_core(dia_config, submitit_spy) -> None:
