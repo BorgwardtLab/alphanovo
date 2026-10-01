@@ -23,8 +23,13 @@ qualified by its original provenance.
 
 The post-search coordinator is
 [`figure5_pipeline.py`](figure5_pipeline.py). It freezes the producer closure
-before submission, verifies the effective SLURM allocation, and releases stages
-through successful-job dependencies. Freezing and submission both import the
+before submission. New plans use Submitit-managed SLURM jobs through `sbatch`.
+Compatible sibling assessment batches share one array submission, with a bounded
+concurrency cap; profile gates and other stages use ordinary jobs. The coordinator
+verifies the effective allocation and releases stages through successful-job
+dependencies.
+The serialized command uses the frozen source and Python environment, streams
+logs and disables automatic requeue. Freezing and submission both import the
 actual stage modules and exercise their CLI help in the bound Python environment.
 Every imported local producer must appear in `SOURCE.json`; the mapping runner
 also requires its native C++ source. Missing dependencies stop submission before
@@ -54,13 +59,33 @@ uv run --no-sync python -m experiments.metaproteomics_explorations.figure5_pipel
 
 Every queued generation has immutable `PLAN.json` and `SOURCE.json` records
 and a `SUBMITTED.json` journal. Dynamically released child plans have their own
-submission journals. Full reference partitions and complete owner blocks gate
+submission journals. New journals bind native Submitit submission scripts and
+serialized payloads before allocation verification, including every task returned
+by an array submission. Each stage's submission receipt identifies its task,
+submission script and serialized payload. Submitit logs combine stdout and stderr.
+Full reference partitions and complete owner blocks gate
 resource sizing; profiles do not certify absence. The two validation populations
 register their final report jobs under a shared producer-bound lock, and the
 second registration releases one validation-artwork job after both reports.
 New panels and editable assemblies are staged under the search generation's
 `artwork/`; the canonical shared `summary/` retains its previous lineage until
 the fresh bundle passes scientific and artwork review.
+
+New validation plans use [`figure5_assessments.py`](figure5_assessments.py) to
+supervise bounded, isolated single-worker child processes within each allocation.
+Worker concurrency and full owner blocks per job are configurable, defaulting to
+eight workers and sixteen blocks per array task. Grouping the blocks reduces the
+number of scheduled allocations; the array groups compatible allocations into one
+submission. A complete middle owner block qualifies execution;
+a complete fresh parallel batch then gates the remaining batched fanout. Aggregate
+sampled proportional set size (PSS), CPU time, wall time and CPU topology inform
+allocation sizing, including a smaller final allocation for the remaining blocks.
+This preserves every unit's
+scientific outputs and completion certificate. Invalid and incomplete states remain
+explicit. Scoped retries reuse only units whose plan, command, native coverage and
+artifact identities validate; batch completion certifies execution, not scientific
+absence. Existing frozen runs and submitted jobs retain their original execution.
+The batching workflow has no measured speedup yet.
 
 New pipeline definitions specify scheduling separately from scientific inputs:
 `"placement": {"partition": "p.hpcl94c", "nodes": []}`. Explicitly authorized

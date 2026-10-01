@@ -65,6 +65,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Only cancel jobs that you explicitly started in the current session.
 - Always use `sbatch` to submit jobs. Never SSH to partition names.
 - Submit jobs in parallel unless explicitly told to run them sequentially.
+- Prefer fewer, larger jobs: batch independent samples, variants or owner blocks into each allocation and run bounded parallel workers inside it. Prefer Submitit arrays for compatible batches, retaining an explicit concurrency cap. Size batches, CPUs, memory and wall time from representative full-batch measurements, and preserve per-unit outputs and completion records for scoped retries. Group work within each array task to reduce the number of scheduled allocations.
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Optimize CPU-intensive metaproteomics work for throughput and hardware utilization across `p.hpcl93` and `p.hpcl94c` as needed; use measured CPU, memory and I/O profiles to size workers and allocations.
 - Minimize shared-filesystem I/O: avoid repeated file opens and small random writes, use bounded RAM processing when measured memory permits, and publish completed artifacts sequentially. Benchmark a full representative shard before large parallel fan-out; a small prefix can hide growing-index I/O costs.

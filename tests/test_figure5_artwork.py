@@ -1,6 +1,8 @@
 import copy
 import json
 import math
+import subprocess
+from collections import Counter
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -9,9 +11,10 @@ import pytest
 from lxml import etree
 from matplotlib.patches import Rectangle
 from typer.main import get_command
+from typer.testing import CliRunner
 
 from experiments.metaproteomics_explorations import figure5_artwork as artwork
-from experiments.metaproteomics_explorations import figure5_pipeline, uhgp_clustering_align
+from experiments.metaproteomics_explorations import figure5_assessments, figure5_pipeline, uhgp_clustering_align
 
 
 @pytest.fixture
@@ -254,37 +257,402 @@ def execution_profile():
         "cpu_user_seconds": 2400,
         "cpu_system_seconds": 600,
         "allocated_cpus": 8,
+        "cpu_topology": {"logical_cpus": 8, "physical_cpus": 4, "threads_per_core": 2},
     }
 
 
-@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
-def test_full_block_gate_preserves_all_assessments_and_registers_render(tmp_path, scope, execution_profile):
-    path = tmp_path / (
+@pytest.fixture
+def parallel_profile():
+    return {
+        "elapsed_seconds": 3600,
+        "cpu_user_seconds": 24_000,
+        "cpu_system_seconds": 4_800,
+        "sampled_peak_pss_bytes": 64 * 1024**3,
+        "cpu_topology": {"logical_cpus": 8, "physical_cpus": 4, "threads_per_core": 2},
+        "workers": 8,
+        "blocks": 16,
+        "fresh_blocks": 16,
+    }
+
+
+@pytest.fixture
+def resource_gate_validation(monkeypatch):
+    original = figure5_assessments.validate_unit, figure5_assessments.validate_batch
+
+    def unit(plan, identity, name):
+        value = artwork._json(Path(plan["actions"][name]["certificate"]))
+        assert value["plan"] == identity
+        assert value["stage"] == name
+        return value
+
+    def batch(plan, identity, name):
+        value = artwork._json(Path(plan["batches"][name]["certificate"]))
+        assert value["plan"] == identity
+        assert value["batch"] == name
+        return value
+
+    monkeypatch.setattr(figure5_assessments, "validate_unit", unit)
+    monkeypatch.setattr(figure5_assessments, "validate_batch", batch)
+    return original
+
+
+def _expanded_owners(root: Path, scope: str, count: int, *, workers: int = 8, blocks_per_job: int = 16) -> dict:
+    path = root / (
         "results/assessment_inputs/COMPLETE.json" if scope == "reinjection" else "spectra/MASS_OWNER_INPUTS.json"
     )
-    artwork._write(path, {"blocks" if scope == "reinjection" else "shards": 3})
-    artwork.expand_validation(scope, tmp_path)
-    initial = artwork._json(tmp_path / "EXPANDED_PLAN.json")
+    artwork._write(path, {"blocks" if scope == "reinjection" else "shards": count})
+    artwork.expand_validation(scope, root, workers, blocks_per_job)
+    return artwork._json(root / "EXPANDED_PLAN.json")
+
+
+def _qualified_middle(root: Path, scope: str, initial: dict, profile: dict, *, reused: bool = False) -> dict:
     gate = initial["full_block_profile_gate"]
-    assert gate.endswith("0001")
-    assert len([row for row in initial["stages"] if "-assess-" in row["name"]]) == 1
-    registration = initial["stages"][-1]
-    assert registration["argv"][2] == "register-validation"
-    assert registration["needs"] == [scope + "-release-fanout"]
-    figure5_pipeline._ordered_stages(
-        initial["stages"], {"expand-reinjection" if scope == "reinjection" else "expand-clustering": "1"}
+    artwork._write(
+        Path(initial["actions"][gate]["certificate"]),
+        {
+            "status": "complete",
+            "plan": artwork.peptide_inputs.file_identity(root / "EXPANDED_PLAN.json"),
+            "stage": gate,
+            "execution_profile": profile,
+            "native_reused": reused,
+        },
+    )
+    artwork.finish_profile(scope, root)
+    return artwork._json(root / ("BATCH_PROFILE_PLAN.json" if initial["remaining_blocks"] else "FANOUT_PLAN.json"))
+
+
+def _qualified_parallel(root: Path, scope: str, measured: dict, profile: dict) -> dict:
+    gate = measured["parallel_profile_gate"]
+    artwork._write(
+        Path(measured["batches"][gate]["certificate"]),
+        {
+            "status": "complete",
+            "plan": artwork.peptide_inputs.file_identity(root / "BATCH_PROFILE_PLAN.json"),
+            "batch": gate,
+            "execution_profile": profile,
+        },
+    )
+    artwork.finish_batch_profile(scope, root)
+    return artwork._json(root / "FANOUT_PLAN.json")
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_two_complete_profile_gates_preserve_every_owner_once(
+    tmp_path, scope, execution_profile, parallel_profile, resource_gate_validation
+):
+    initial = _expanded_owners(tmp_path, scope, 66)
+    gate = initial["full_block_profile_gate"]
+    assert gate.endswith("0032")
+    assert [row["name"] for row in initial["stages"] if "-assess-" in row["name"]] == [gate]
+    assert initial["batch_policy"] == {"workers": 8, "blocks_per_job": 16}
+    assert initial["stages"][-1]["name"] == scope + "-release-batch-profile"
+    assert initial["stages"][-1]["needs"] == [scope + "-profile-complete"]
+    previous = "expand-reinjection" if scope == "reinjection" else "expand-clustering"
+    figure5_pipeline._ordered_stages(initial["stages"], {previous: "1"})
+    measured = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    assert not (tmp_path / "FANOUT_PLAN.json").exists()
+    pilot = measured["parallel_profile_gate"]
+    selected = measured["batches"][pilot]["blocks"]
+    assert len(selected) == 16
+    assert selected[0] == initial["remaining_blocks"][0]
+    assert selected[-1] == initial["remaining_blocks"][-1]
+    assert gate not in selected
+    assert measured["stages"][0]["needs"] == [gate]
+    assert measured["stages"][-1]["needs"] == [scope + "-release-fanout"]
+    assert measured["stages"][-1]["argv"][2] == "register-validation"
+    figure5_pipeline._ordered_stages(measured["stages"], {gate: "1"})
+    fanout = _qualified_parallel(tmp_path, scope, measured, parallel_profile)
+    emitted = [gate, *selected, *(name for batch in fanout["batches"].values() for name in batch["blocks"])]
+    expected = [name for name in initial["actions"] if "-assess-" in name]
+    assert Counter(emitted) == dict.fromkeys(expected, 1)
+    assert [len(batch["blocks"]) for batch in fanout["batches"].values()] == [16, 16, 16, 1]
+    assert len(expected) == 66
+    merge = next(row for row in fanout["stages"] if row["name"].endswith("-merge"))
+    assert merge["needs"] == [gate, pilot, *fanout["batches"]]
+    assert fanout["stages"][-1]["needs"] == [merge["name"]]
+    assert fanout["actions"] == initial["actions"]
+    assert all(str(tmp_path / "FANOUT_PLAN.json") in row["argv"] for row in fanout["stages"])
+    assert all(row["needs"] == [pilot] for row in fanout["stages"] if row["name"] in fanout["batches"])
+    figure5_pipeline._ordered_stages(fanout["stages"], {gate: "1", pilot: "2"})
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+@pytest.mark.parametrize("threads_per_core", [1, 2])
+def test_complete_batch_topology_and_tail_control_actual_stage_resources(
+    tmp_path, scope, threads_per_core, execution_profile, parallel_profile, resource_gate_validation
+):
+    for profile in (execution_profile, parallel_profile):
+        profile["cpu_topology"].update(physical_cpus=8 // threads_per_core, threads_per_core=threads_per_core)
+    initial = _expanded_owners(tmp_path, scope, 66)
+    measured = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    pilot = measured["stages"][0]
+    assert pilot["resources"]["cpus"] == 8 // threads_per_core
+    assert pilot["resources"]["memory_gb"] >= 8 * 12
+    assert pilot["resources"]["hours"] >= 6
+    fanout = _qualified_parallel(tmp_path, scope, measured, parallel_profile)
+    batch_stages = [row for row in fanout["stages"] if row["name"] in fanout["batches"]]
+    assert batch_stages[0]["resources"] == {"cpus": 8 // threads_per_core, "memory_gb": 104, "hours": 2}
+    assert batch_stages[-1]["resources"] == {"cpus": 1, "memory_gb": 24, "hours": 1}
+    tail = fanout["batches"][batch_stages[-1]["name"]]
+    assert tail["workers"] == len(tail["blocks"]) == 1
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_single_owner_requires_only_the_complete_middle_gate(
+    tmp_path, scope, execution_profile, resource_gate_validation
+):
+    initial = _expanded_owners(tmp_path, scope, 1)
+    gate = initial["full_block_profile_gate"]
+    assert gate.endswith("0000")
+    assert initial["remaining_blocks"] == []
+    assert initial["stages"][-1]["name"] == scope + "-register-validation"
+    assert initial["stages"][-1]["needs"] == [scope + "-release-fanout"]
+    fanout = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    assert not (tmp_path / "BATCH_PROFILE_PLAN.json").exists()
+    assert fanout["batches"] == {}
+    assert fanout["parallel_profile_gate"] is None
+    assert len(fanout["stages"]) == 2
+    assert fanout["stages"][0]["needs"] == [gate]
+    assert fanout["stages"][1]["needs"] == [fanout["stages"][0]["name"]]
+    figure5_pipeline._ordered_stages(fanout["stages"], {gate: "1"})
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_large_owner_population_uses_fewer_scheduler_stages_without_losing_blocks(
+    tmp_path, scope, execution_profile, parallel_profile, resource_gate_validation
+):
+    initial = _expanded_owners(tmp_path, scope, 512)
+    measured = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    fanout = _qualified_parallel(tmp_path, scope, measured, parallel_profile)
+    blocks = [initial["full_block_profile_gate"]]
+    blocks.extend(measured["batches"][measured["parallel_profile_gate"]]["blocks"])
+    blocks.extend(name for batch in fanout["batches"].values() for name in batch["blocks"])
+    assert len(blocks) == len(set(blocks)) == 512
+    assert set(blocks) == {name for name in initial["actions"] if "-assess-" in name}
+    assert 1 + len(measured["batches"]) + len(fanout["batches"]) == 33
+    assert len(initial["stages"]) + len(measured["stages"]) + len(fanout["stages"]) == 40
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+@pytest.mark.parametrize("count", [17, 66])
+@pytest.mark.parametrize("failure", ["cached", "time", "memory", "topology"])
+def test_unqualified_parallel_profile_never_releases_even_an_empty_fanout(
+    tmp_path, scope, count, failure, execution_profile, parallel_profile, resource_gate_validation
+):
+    initial = _expanded_owners(tmp_path, scope, count)
+    measured = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    assert bool(measured["remaining_blocks"]) == (count == 66)
+    if failure == "cached":
+        parallel_profile["fresh_blocks"] -= 1
+    elif failure == "time":
+        parallel_profile["elapsed_seconds"] = 0
+    elif failure == "memory":
+        parallel_profile["sampled_peak_pss_bytes"] = 0
+    else:
+        parallel_profile["cpu_topology"]["threads_per_core"] = 0
+    with pytest.raises(ValueError):
+        _qualified_parallel(tmp_path, scope, measured, parallel_profile)
+    assert not (tmp_path / "FANOUT_PLAN.json").exists()
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_reused_middle_block_cannot_supply_fresh_resource_measurements(
+    tmp_path, scope, execution_profile, resource_gate_validation
+):
+    initial = _expanded_owners(tmp_path, scope, 1)
+    with pytest.raises(ValueError, match="fresh full-block"):
+        _qualified_middle(tmp_path, scope, initial, execution_profile, reused=True)
+    assert not (tmp_path / "BATCH_PROFILE_PLAN.json").exists()
+    assert not (tmp_path / "FANOUT_PLAN.json").exists()
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_incomplete_middle_certificate_stops_before_any_child_plan(tmp_path, scope):
+    initial = _expanded_owners(tmp_path, scope, 3)
+    gate = initial["full_block_profile_gate"]
+    artwork._write(Path(initial["actions"][gate]["certificate"]), {"status": "incomplete"})
+    with pytest.raises(ValueError, match="another plan or block"):
+        artwork.finish_profile(scope, tmp_path)
+    assert not (tmp_path / "BATCH_PROFILE_PLAN.json").exists()
+    assert not (tmp_path / "FANOUT_PLAN.json").exists()
+
+
+@pytest.mark.parametrize(
+    ("option", "value"),
+    [("--workers", "0"), ("--workers", "65"), ("--blocks-per-job", "0"), ("--blocks-per-job", "257")],
+)
+def test_validation_cli_rejects_unbounded_batch_configuration_before_owner_access(tmp_path, option, value):
+    result = CliRunner().invoke(
+        artwork.app, ["expand-validation", "--scope", "pooled", "--root", str(tmp_path), option, value]
+    )
+    assert result.exit_code == 2
+    assert "Invalid value" in result.output
+    assert not (tmp_path / "EXPANDED_PLAN.json").exists()
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_custom_batch_configuration_preserves_small_populations_and_worker_limit(
+    tmp_path, scope, execution_profile, resource_gate_validation
+):
+    initial = _expanded_owners(tmp_path, scope, 3, workers=8, blocks_per_job=2)
+    assert initial["batch_policy"] == {"workers": 2, "blocks_per_job": 2}
+    measured = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    specification = measured["batches"][measured["parallel_profile_gate"]]
+    assert len(specification["blocks"]) == specification["workers"] == 2
+    assert measured["remaining_blocks"] == []
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_incomplete_parallel_certificate_stops_before_fanout(
+    tmp_path, scope, execution_profile, resource_gate_validation, monkeypatch
+):
+    initial = _expanded_owners(tmp_path, scope, 17)
+    measured = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    gate = measured["parallel_profile_gate"]
+    artwork._write(Path(measured["batches"][gate]["certificate"]), {"status": "incomplete"})
+    monkeypatch.setattr(figure5_assessments, "validate_batch", resource_gate_validation[1])
+    with pytest.raises(ValueError, match="another plan"):
+        artwork.finish_batch_profile(scope, tmp_path)
+    assert not (tmp_path / "FANOUT_PLAN.json").exists()
+
+
+def _pipeline_parent(path: Path, definition: dict, source: Path, external: dict[str, str]) -> None:
+    artwork._write(
+        path,
+        {
+            "run_root": str(path.parent / "run"),
+            "source_manifest": figure5_pipeline._identity(source),
+            "placement": {"partition": figure5_pipeline.PARTITION, "nodes": []},
+            "external_dependencies": external,
+            "external_certificates": {name: str(path.parent / f"{name}.json") for name in external},
+            "stages": definition["stages"],
+            "logs": str(path.parent / "logs"),
+        },
     )
     artwork._write(
-        Path(initial["actions"][gate]["certificate"]), {"status": "complete", "execution_profile": execution_profile}
+        path.parent / "SUBMITTED.json",
+        {
+            "plan": figure5_pipeline._identity(path),
+            "jobs": {row["name"]: {"job_id": str(700000 + index)} for index, row in enumerate(definition["stages"])},
+        },
     )
-    artwork.finish_profile(scope, tmp_path)
-    fanout = artwork._json(tmp_path / "FANOUT_PLAN.json")
-    assessments = [row for row in fanout["stages"] if "-assess-" in row["name"]]
-    assert len(assessments) == 2
-    assert all(row["resources"]["memory_gb"] == 32 for row in assessments)
-    merge = next(row for row in fanout["stages"] if row["name"].endswith("-merge"))
-    assert set(merge["needs"]) == {gate, *(row["name"] for row in assessments)}
-    assert all(str(tmp_path / "FANOUT_PLAN.json") in row["argv"] for row in fanout["stages"])
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_normal_child_release_preserves_both_profile_producers_and_coordinator(
+    tmp_path, scope, execution_profile, parallel_profile, resource_gate_validation, monkeypatch
+):
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    initial = _expanded_owners(tmp_path, scope, 66)
+    measured = _qualified_middle(tmp_path, scope, initial, execution_profile)
+    fanout = _qualified_parallel(tmp_path, scope, measured, parallel_profile)
+    source = tmp_path / "SOURCE.json"
+    artwork._write(source, {"status": "complete", "source": str(tmp_path / "source"), "files": []})
+    previous = "expand-reinjection" if scope == "reinjection" else "expand-clustering"
+    parent = tmp_path / "pipeline/PLAN.json"
+    _pipeline_parent(parent, initial, source, {previous: "600000"})
+    whole = initial["full_block_profile_gate"]
+    artwork._write(parent.parent / "stages" / whole / "COMPLETE.json", {"status": "complete", "outputs": []})
+
+    def submit(plan_path):
+        configuration = artwork._json(plan_path)
+        figure5_pipeline._ordered_stages(configuration["stages"], configuration["external_dependencies"])
+        receipt = {
+            "status": "submitted",
+            "plan": figure5_pipeline._identity(plan_path),
+            "jobs": {row["name"]: {"job_id": str(800000 + index)} for index, row in enumerate(configuration["stages"])},
+        }
+        artwork._write(plan_path.parent / "SUBMITTED.json", receipt)
+        return receipt
+
+    monkeypatch.setattr(figure5_pipeline, "submit_plan", submit)
+    parallel = figure5_pipeline.release_plan(parent, tmp_path / "BATCH_PROFILE_PLAN.json", "profile")
+    parallel_plan = artwork._json(parallel)
+    assert parallel_plan["external_dependencies"] == {whole: None}
+    assert parallel_plan["external_certificates"][whole] == str(parent.parent / "stages" / whole / "COMPLETE.json")
+    pilot = measured["parallel_profile_gate"]
+    artwork._write(parallel.parent / "stages" / pilot / "COMPLETE.json", {"status": "complete", "outputs": []})
+    coordinator = scope + "-batch-profile-complete"
+    monkeypatch.setenv("SLURM_JOB_ID", "800001")
+    monkeypatch.setenv("FIGURE5_STAGE", coordinator)
+    remaining = figure5_pipeline.release_plan(parallel, tmp_path / "FANOUT_PLAN.json", "fanout")
+    configuration = artwork._json(remaining)
+    assert configuration["external_dependencies"] == {whole: None, pilot: None, "coordinator": "800001"}
+    assert configuration["external_certificates"][whole] == parallel_plan["external_certificates"][whole]
+    assert configuration["external_certificates"][pilot] == str(parallel.parent / "stages" / pilot / "COMPLETE.json")
+    assert configuration["external_certificates"]["coordinator"] == str(
+        parallel.parent / "stages" / coordinator / "COMPLETE.json"
+    )
+    assert configuration["parent_plan"] == figure5_pipeline._identity(parallel)
+    assert configuration["source_manifest"] == parallel_plan["source_manifest"] == figure5_pipeline._identity(source)
+    assert len(configuration["stages"]) == len(fanout["stages"])
+    assert all(row["needs"][-1] == "coordinator" for row in configuration["stages"])
+
+
+@pytest.mark.parametrize("scope", ["reinjection", "pooled"])
+def test_completed_native_assessment_with_wrong_ownership_never_gets_a_wrapper_marker(tmp_path, scope, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    initial = _expanded_owners(tmp_path, scope, 1)
+    gate = initial["full_block_profile_gate"]
+    action = initial["actions"][gate]
+    native = Path(action["native_certificates"][0])
+    if scope == "reinjection":
+        artwork._write(native, {"status": "complete", "shard": 99, "outputs": {}})
+    else:
+        artwork._write(native, {"complete": True, "reference": {"path": str(tmp_path / "other-reference.json")}})
+        for path in (
+            native.with_suffix(".parquet"),
+            native.with_name(native.stem + "_local.parquet"),
+            native.with_name(native.stem + "_examples.json"),
+        ):
+            path.write_text("unvalidated scientific output")
+
+    def forbidden(*_args, **_kwargs):
+        pytest.fail("Completed native results must be validated without rerunning a producer")
+
+    monkeypatch.setattr(artwork.subprocess, "run", forbidden)
+    with pytest.raises(ValueError, match=r"owner block|bound reference"):
+        artwork.execute(tmp_path / "EXPANDED_PLAN.json", gate)
+    destination = Path(action["certificate"])
+    assert not destination.exists()
+    assert (destination.parent / "STARTED.json").exists()
+
+
+def test_interrupted_execution_requires_explicit_compatible_resume_and_keeps_evidence(tmp_path, monkeypatch):
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
+    plan, native = tmp_path / "PLAN.json", tmp_path / "native.json"
+    destination = tmp_path / "execution/ordinary-stage/COMPLETE.json"
+    action = {"argv": ["-m", "example.helper"], "certificate": str(destination), "native_certificates": [str(native)]}
+    artwork._write(plan, {"actions": {"ordinary-stage": action}})
+    invocations = []
+
+    def run(argv, **kwargs):
+        invocations.append(argv)
+        kwargs["stdout"].write("attempt evidence\n")
+        if len(invocations) == 1:
+            raise subprocess.CalledProcessError(17, argv)
+        artwork._write(native, {"status": "complete"})
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(artwork.subprocess, "run", run)
+    with pytest.raises(subprocess.CalledProcessError):
+        artwork.execute(plan, "ordinary-stage")
+    assert not destination.exists()
+    before = (destination.parent / "STARTED.json").read_bytes()
+    with pytest.raises(FileExistsError, match="--resume"):
+        artwork.execute(plan, "ordinary-stage")
+    artwork.execute(plan, "ordinary-stage", resume=True)
+    completed = artwork._json(destination)
+    assert completed["plan"] == artwork.peptide_inputs.file_identity(plan)
+    assert completed["native_reused"] is False
+    assert completed["native"][str(native)]["identity"] == artwork.peptide_inputs.file_identity(native)
+    archives = list((tmp_path / "interrupted/execution/ordinary-stage").iterdir())
+    assert len(archives) == 1
+    assert (archives[0] / "STARTED.json").read_bytes() == before
+    assert (archives[0] / "stage.log").read_text() == "attempt evidence\n"
+    assert len(invocations) == 2
+    with pytest.raises(ValueError, match="completed scientific stage"):
+        artwork.execute(plan, "ordinary-stage", resume=True)
 
 
 @pytest.fixture

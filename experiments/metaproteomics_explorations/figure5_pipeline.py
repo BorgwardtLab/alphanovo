@@ -10,11 +10,13 @@ import shlex
 import shutil
 import subprocess
 import sys
+import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated
 
+import submitit
 import typer
 from loguru import logger
 
@@ -27,6 +29,7 @@ NEW_MODULES = (
     "figure5_search_results.py",
     "figure5_taxonomy.py",
     "figure5_artwork.py",
+    "figure5_assessments.py",
     "figure5_pipeline.py",
     "figure5_publication.py",
 )
@@ -164,6 +167,49 @@ class Stage:
                 raise ValueError("Taxonomy workers require at least as many allocated physical CPUs")
 
 
+@dataclass(frozen=True)
+class StageCommand:
+    """Run a frozen stage without buffering output or restarting on preemption.
+
+    Parameters
+    ----------
+    command : tuple of str
+        Reviewed invocation of the frozen pipeline's stage executor.
+    source : pathlib.Path
+        Immutable producer source and Python environment.
+    """
+
+    command: tuple[str, ...]
+    source: Path
+
+    def __call__(self) -> None:
+        environment = dict(os.environ)
+        environment.update(
+            PYTHONPATH=str(self.source),
+            PYTHONDONTWRITEBYTECODE="1",
+            FIGURE5_SOURCE_ASSETS=str(self.source / "figure5_assets"),
+            SLURM_CPU_BIND="none",
+        )
+        executable = shutil.which(self.command[0])
+        if executable is None:
+            raise FileNotFoundError(f"Required executable is unavailable: {self.command[0]}")
+        # The command is bound to the immutable stage plan; output streams to the allocation's log.
+        subprocess.run([executable, *self.command[1:]], check=True, cwd=self.source, env=environment)  # noqa: S603
+
+    def checkpoint(self) -> None:
+        """Refuse automatic retries; scoped recovery requires a fresh submission."""
+
+
+class ArrayStageRunner:
+    """Run each frozen array command while explicitly refusing automatic retries."""
+
+    def __call__(self, command: StageCommand) -> None:
+        command()
+
+    def checkpoint(self, command: StageCommand) -> None:
+        """Refuse preemption retries, including Submitit's default function requeue."""
+
+
 def _read(path: Path) -> dict:
     return json.loads(path.read_text())
 
@@ -196,12 +242,16 @@ def _validate_identity(value: dict) -> None:
         raise ValueError(f"Bound pipeline input changed: {value['path']}")
 
 
-def _execute(argv: list[str], *, capture: bool = True, cwd: Path | None = None) -> subprocess.CompletedProcess:
+def _execute(
+    argv: list[str], *, capture: bool = True, cwd: Path | None = None, env: dict[str, str] | None = None
+) -> subprocess.CompletedProcess:
     executable = shutil.which(argv[0])
     if executable is None:
         raise FileNotFoundError(f"Required executable is unavailable: {argv[0]}")
     # Arguments come from the immutable, reviewed stage plan; never invoke a shell.
-    return subprocess.run([executable, *argv[1:]], check=True, capture_output=capture, text=True, cwd=cwd)  # noqa: S603
+    return subprocess.run(  # noqa: S603 -- executable and argv come from bound stage commands
+        [executable, *argv[1:]], check=True, capture_output=capture, text=True, cwd=cwd, env=env
+    )
 
 
 def _run_provenance(run_root: Path) -> Path:
@@ -503,11 +553,10 @@ def freeze_source(
     return manifest
 
 
-def _script(plan: Path, stage: dict, source: Path, logs: Path, placement: Placement) -> str:
-    resource = Resources(**stage["resources"])
+def _stage_command(plan: Path, stage: dict, source: Path) -> StageCommand:
     overlay = [argument for package in stage.get("packages", ()) for argument in ("--with", package)]
-    invocation = shlex.join(
-        [
+    return StageCommand(
+        (
             "uv",
             "run",
             "--no-sync",
@@ -517,35 +566,60 @@ def _script(plan: Path, stage: dict, source: Path, logs: Path, placement: Placem
             "experiments.metaproteomics_explorations.figure5_pipeline",
             "run-stage",
             "--plan",
-            str(plan),
+            str(plan.resolve(strict=True)),
             "--stage",
             stage["name"],
-        ]
+        ),
+        source,
     )
-    return "\n".join(
-        [
-            "#!/bin/bash -l",
-            f"#SBATCH --partition={placement.partition}",
-            *([f"#SBATCH --nodelist={','.join(placement.nodes)}"] if placement.nodes else []),
-            f"#SBATCH --account={ACCOUNT}",
-            "#SBATCH --nodes=1",
-            "#SBATCH --ntasks=1",
-            f"#SBATCH --cpus-per-task={resource.cpus}",
-            f"#SBATCH --mem={resource.memory_gb}G",
-            f"#SBATCH --time={resource.hours}:00:00",
-            f"#SBATCH --job-name=fig5_{stage['name']}",
-            f"#SBATCH --output={logs}/%x_%j.log",
+
+
+@dataclass(frozen=True)
+class ExecutorSettings:
+    """Submission paths, reviewed placement, dependencies and array throttle."""
+
+    logs: Path
+    placement: Placement
+    dependencies: tuple[str, ...]
+    array_parallelism: int | None = None
+
+
+def _stage_executor(stage: dict, source: Path, settings: ExecutorSettings) -> submitit.SlurmExecutor:
+    resources = Resources(**stage["resources"])
+    executor = submitit.SlurmExecutor(
+        folder=settings.logs / stage["name"] / ("%A" if settings.array_parallelism is not None else "%j"),
+        max_num_timeout=0,
+        python=shlex.quote(str(source / ".venv/bin/python")),
+    )
+    parameters = {
+        "partition": settings.placement.partition,
+        "account": ACCOUNT,
+        "nodes": 1,
+        "ntasks_per_node": 1,
+        "cpus_per_task": resources.cpus,
+        "mem": f"{resources.memory_gb}G",
+        "time": resources.hours * 60,
+        "job_name": f"fig5_{stage['name']}",
+        "use_srun": False,
+        "stderr_to_stdout": True,
+        "additional_parameters": {"kill-on-invalid-dep": "yes", "no-requeue": True},
+        "setup": [
             "set -euo pipefail",
-            f"TASK_SOURCE={shlex.quote(str(source))}",
-            'export PYTHONPATH="$TASK_SOURCE"',
+            f"export PYTHONPATH={shlex.quote(str(source))}",
             "export PYTHONDONTWRITEBYTECODE=1",
-            'export FIGURE5_SOURCE_ASSETS="$TASK_SOURCE/figure5_assets"',
+            f"export FIGURE5_SOURCE_ASSETS={shlex.quote(str(source / 'figure5_assets'))}",
             "export SLURM_CPU_BIND=none",
-            'cd "$TASK_SOURCE"',
-            invocation,
-            "",
-        ]
-    )
+            f"cd {shlex.quote(str(source))}",
+        ],
+    }
+    if settings.dependencies:
+        parameters["dependency"] = f"afterok:{':'.join(settings.dependencies)}"
+    if settings.placement.nodes:
+        parameters["nodelist"] = ",".join(settings.placement.nodes)
+    if settings.array_parallelism is not None:
+        parameters["array_parallelism"] = settings.array_parallelism
+    executor.update_parameters(**parameters)
+    return executor
 
 
 def _seconds(value: str) -> int:
@@ -577,7 +651,10 @@ def verify_allocation(job_id: str, resources: Resources, placement: Placement) -
     dict
         Effective scheduler fields and their original output.
     """
-    output = _execute(["scontrol", "show", "job", job_id, "-o"]).stdout
+    output = _execute(
+        ["scontrol", "show", "job", job_id, "-o"],
+        env=os.environ | {"SLURM_BITSTR_LEN": "0"} if "_" in job_id else None,
+    ).stdout
     fields = dict(re.findall(r"(?:^|\s)([A-Za-z/]+)=([^\s]+)", output))
     memory = fields["MinMemoryNode"]
     match = re.fullmatch(r"([\d.]+)([KMGT]?)", memory)
@@ -605,11 +682,207 @@ def verify_allocation(job_id: str, resources: Resources, placement: Placement) -
     return {"job_id": job_id, "fields": fields, "scontrol": output.strip()}
 
 
-def _submitted_id(output: str) -> str:
-    job_id = output.strip().split(";", 1)[0]
+def _stage_job_id(job_id: str) -> str:
     if re.fullmatch(r"\d+", job_id) is None:
-        raise ValueError(f"SLURM did not return a job ID: {output}")
+        raise ValueError(f"Expected one numeric Submitit stage job ID: {job_id}")
     return job_id
+
+
+def _array_task_id(job_id: str) -> tuple[str, int]:
+    match = re.fullmatch(r"([1-9]\d*)_(0|[1-9]\d*)", job_id)
+    if match is None:
+        raise ValueError(f"Expected a native Submitit array base_task job ID: {job_id}")
+    return match[1], int(match[2])
+
+
+def _allocation_job_id() -> str:
+    raw = _stage_job_id(os.environ["SLURM_JOB_ID"])
+    fields = ("SLURM_ARRAY_JOB_ID", "SLURM_ARRAY_TASK_ID")
+    if any(field in os.environ for field in fields):
+        if not all(field in os.environ for field in fields):
+            raise ValueError("Incomplete SLURM array allocation identity")
+        logical = f"{os.environ[fields[0]]}_{os.environ[fields[1]]}"
+        _array_task_id(logical)
+        return logical
+    return raw
+
+
+def _assessment_array_key(stage: dict) -> str | None:
+    argv = stage["argv"]
+    if argv[:3] != ["-m", "experiments.metaproteomics_explorations.figure5_assessments", "execute"] or stage[
+        "name"
+    ].endswith("-profile"):
+        return None
+    if argv.count("--batch") != 1 or argv.count("--plan") != 1:
+        raise ValueError("Assessment array tasks require an explicit batch and native plan")
+    normalized = list(argv)
+    index = argv.index("--batch") + 1
+    if index == len(argv) or argv.index("--plan") + 1 == len(argv):
+        raise ValueError("Assessment array batch and native plan options require values")
+    normalized[index] = "{batch}"
+    return json.dumps(
+        {
+            "argv": normalized,
+            "resources": stage["resources"],
+            "needs": sorted(stage["needs"]),
+            "packages": stage.get("packages", ()),
+        },
+        sort_keys=True,
+    )
+
+
+def _submission_groups(ordered: list[dict]) -> list[list[dict]]:
+    groups, indexes = [], {}
+    for row in ordered:
+        key = _assessment_array_key(row)
+        if key is None or key not in indexes:
+            if key is not None:
+                indexes[key] = len(groups)
+            groups.append([row])
+        else:
+            groups[indexes[key]].append(row)
+    return groups
+
+
+def _array_parallelism(plan: dict, tasks: int) -> int:
+    limit = plan.get("array_parallelism", tasks)
+    if type(limit) is not int or limit < 1:
+        raise ValueError("Assessment array_parallelism must be a positive integer")
+    return min(limit, tasks)
+
+
+def _array_indexes(value: str, tasks: int) -> tuple[set[int], int | None]:
+    selection, separator, throttle = value.partition("%")
+    result = set()
+    for item in selection.split(","):
+        match = re.fullmatch(r"(\d+)(?:-(\d+))?", item)
+        if match is None:
+            raise ValueError(f"Invalid effective array task selection: {value}")
+        lower = int(match[1])
+        upper = lower if match[2] is None else int(match[2])
+        if not 0 <= lower <= upper < tasks:
+            raise ValueError(f"Effective array task selection exceeds the reviewed task set: {value}")
+        current = set(range(lower, upper + 1))
+        if current & result:
+            raise ValueError("Effective array task selection repeats a task")
+        result.update(current)
+    return result, int(throttle) if separator else None
+
+
+def _verify_array(array: dict) -> dict:
+    base, tasks, cap = array["base_job_id"], len(array["stages"]), array["parallelism"]
+    output = _execute(["scontrol", "show", "job", base, "-o"], env=os.environ | {"SLURM_BITSTR_LEN": "0"}).stdout
+    seen, limits = set(), set()
+    for line in output.splitlines():
+        fields = dict(re.findall(r"(?:^|\s)([A-Za-z/]+)=([^\s]+)", line))
+        if not {"ArrayJobId", "ArrayTaskId"} <= fields.keys():
+            raise ValueError("Scheduler did not report the effective native array identity")
+        if fields["ArrayJobId"] != base:
+            raise ValueError("Effective array belongs to another base job")
+        indexes, throttle = _array_indexes(fields["ArrayTaskId"], tasks)
+        if indexes & seen:
+            raise ValueError("Effective array readback repeats a task")
+        seen.update(indexes)
+        if throttle is not None:
+            limits.add(throttle)
+        if "ArrayTaskThrottle" in fields:
+            limits.add(int(fields["ArrayTaskThrottle"]))
+    if seen != set(range(tasks)) or limits != {cap}:
+        raise ValueError("Effective array task set or concurrency differs from the reviewed submission")
+    return {"base_job_id": base, "task_indexes": sorted(seen), "parallelism": cap, "scontrol": output.strip()}
+
+
+def _submission_proofs(submitted: dict) -> None:
+    for label in ("script", "submitted_pickle"):
+        if label not in submitted:
+            submitted[label] = _identity(Path(submitted[f"{label}_path"]))
+        _validate_identity(submitted[label])
+
+
+def _validate_array_member(receipt: dict, row: dict) -> dict:
+    submitted = receipt["jobs"][row["name"]]
+    group = receipt["arrays"][submitted["array_group"]]
+    stages = group["stages"]
+    if len(stages) < 2 or len(stages) != len(set(stages)) or len(group["job_ids"]) != len(stages):
+        raise ValueError("Native assessment array returned an incomplete or duplicate task set")
+    base, task = _array_task_id(submitted["job_id"])
+    if (
+        base != group["base_job_id"]
+        or task >= len(stages)
+        or stages[task] != row["name"]
+        or submitted["job_id"] != group["job_ids"][task]
+    ):
+        raise ValueError("Native assessment array returned other base/index task identities")
+    return group
+
+
+def _submit_assessment_array(plan_path: Path, rows: list[dict], context: dict, receipt: dict) -> None:
+    keys = {_assessment_array_key(row) for row in rows}
+    if len(rows) < 2 or None in keys or len(keys) != 1:
+        raise ValueError("Only compatible sibling assessment batches may share a native array")
+    batches = [row["argv"][row["argv"].index("--batch") + 1] for row in rows]
+    if len(batches) != len(set(batches)):
+        raise ValueError("Assessment array siblings cannot repeat a native batch")
+    source = context["source"]
+    cap = _array_parallelism(context["plan"], len(rows))
+    commands = [_stage_command(plan_path, row, source) for row in rows]
+    settings = ExecutorSettings(context["logs"], context["placement"], tuple(context["dependencies"]), cap)
+    executor = _stage_executor(rows[0], source, settings)
+    returned = executor.map_array(ArrayStageRunner(), commands)
+    group = rows[0]["name"]
+    receipt.setdefault("arrays", {})[group] = {
+        "base_job_id": str(returned[0].job_id).split("_", 1)[0] if returned else "",
+        "stages": [row["name"] for row in rows],
+        "job_ids": [str(job.job_id) for job in returned],
+        "parallelism": cap,
+        "returned_tasks": [
+            {
+                "job_id": str(job.job_id),
+                "script_path": str(job.paths.submission_file),
+                "submitted_pickle_path": str(job.paths.submitted_pickle),
+            }
+            for job in returned
+        ],
+    }
+    for row, command, job in zip(rows, commands, returned, strict=False):
+        receipt["jobs"][row["name"]] = {
+            "job_id": str(job.job_id),
+            "array_group": group,
+            "dependencies": context["dependencies"],
+            "command": list(command.command),
+            "script_path": str(job.paths.submission_file),
+            "submitted_pickle_path": str(job.paths.submitted_pickle),
+            "submitted_utc": datetime.now(UTC).isoformat(),
+        }
+    receipt_path = plan_path.parent / "SUBMITTED.json"
+    _replace(receipt_path, receipt)
+    for task in receipt["arrays"][group]["returned_tasks"]:
+        _submission_proofs(task)
+    for row, task in zip(rows, receipt["arrays"][group]["returned_tasks"], strict=False):
+        receipt["jobs"][row["name"]].update({label: task[label] for label in ("script", "submitted_pickle")})
+    _replace(receipt_path, receipt)
+    if len(returned) != len(rows):
+        raise ValueError("Native assessment array returned a different number of tasks")
+
+
+def _resume_array(receipt: dict, rows: list[dict], receipt_path: Path) -> None:
+    group = receipt["arrays"][rows[0]["name"]]
+    if group["stages"] != [row["name"] for row in rows] or len(group["returned_tasks"]) != len(rows):
+        raise ValueError("Recorded assessment array has an incomplete or different task set")
+    for row, task in zip(rows, group["returned_tasks"], strict=True):
+        member = receipt["jobs"][row["name"]]
+        _validate_array_member(receipt, row)
+        if task["job_id"] != member["job_id"]:
+            raise ValueError("Recorded assessment array returned other task identities")
+        _submission_proofs(task)
+        for label in ("script", "submitted_pickle"):
+            if label in member and member[label] != task[label]:
+                raise ValueError("Recorded assessment array proofs differ from its task journal")
+            member[label] = task[label]
+    _replace(receipt_path, receipt)
+    if "effective_array" not in group:
+        group["effective_array"] = _verify_array(group)
+        _replace(receipt_path, receipt)
 
 
 def _submission_source(plan: dict, stages: list[dict]) -> Path:
@@ -620,7 +893,97 @@ def _submission_source(plan: dict, stages: list[dict]) -> Path:
         ("experiments.metaproteomics_explorations.figure5_pipeline", *(row["argv"][1] for row in stages)),
     )
     _validate_identity(plan["source_manifest"])
-    return Path(_read(manifest)["source"])
+    source = Path(_read(manifest)["source"])
+    relative = Path("experiments/metaproteomics_explorations/figure5_pipeline.py")
+    if _identity(source / relative)["sha256"] != _identity(Path(__file__))["sha256"]:
+        raise ValueError("Submitit stage callable must match its frozen pipeline producer")
+    return source
+
+
+def _submit_stage(
+    command: StageCommand, stage: dict, logs: Path, placement: Placement, dependencies: list[str]
+) -> dict:
+    executor = _stage_executor(stage, command.source, ExecutorSettings(logs, placement, tuple(dependencies)))
+    job = executor.submit(command)
+    return {
+        "job_id": str(job.job_id),
+        "dependencies": dependencies,
+        "command": list(command.command),
+        "script": _identity(job.paths.submission_file),
+        "submitted_pickle": _identity(job.paths.submitted_pickle),
+        "submitted_utc": datetime.now(UTC).isoformat(),
+    }
+
+
+def _resume_stage(receipt: dict, row: dict, placement: Placement, receipt_path: Path) -> None:
+    submitted = receipt["jobs"][row["name"]]
+    array = _validate_array_member(receipt, row) if "array_group" in submitted else None
+    if array is None:
+        _stage_job_id(submitted["job_id"])
+    _validate_identity(submitted["script"])
+    _validate_identity(submitted["submitted_pickle"])
+    if "effective_allocation" not in submitted:
+        allocation = verify_allocation(submitted["job_id"], Resources(**row["resources"]), placement)
+        if array is not None:
+            _verify_array_task(allocation["fields"], submitted["job_id"], array)
+        submitted["effective_allocation"] = allocation
+        _replace(receipt_path, receipt)
+
+
+def _verify_array_task(fields: dict, job_id: str, array: dict) -> None:
+    base, task = _array_task_id(job_id)
+    if not {"ArrayJobId", "ArrayTaskId"} <= fields.keys():
+        raise ValueError("Scheduler did not report the effective native array task identity")
+    if fields["ArrayJobId"] != base:
+        raise ValueError("Effective task allocation belongs to another array")
+    indexes, throttle = _array_indexes(fields["ArrayTaskId"], len(array["stages"]))
+    if task not in indexes or (throttle is not None and throttle != array["parallelism"]):
+        raise ValueError("Effective allocation belongs to another array task or concurrency")
+    if "ArrayTaskThrottle" in fields and int(fields["ArrayTaskThrottle"]) != array["parallelism"]:
+        raise ValueError("Effective task concurrency differs from the reviewed array")
+
+
+def _submit_group(plan_path: Path, rows: list[dict], context: dict, receipt: dict) -> None:
+    if len(rows) > 1:
+        _submit_assessment_array(plan_path, rows, context, receipt)
+    else:
+        row = rows[0]
+        receipt["jobs"][row["name"]] = _submit_stage(
+            _stage_command(plan_path, row, context["source"]),
+            row,
+            context["logs"],
+            context["placement"],
+            context["dependencies"],
+        )
+        _replace(plan_path.parent / "SUBMITTED.json", receipt)
+
+
+def _submit_stages(plan_path: Path, receipt: dict, ordered: list[dict], source: Path, placement: Placement) -> None:
+    plan = _read(plan_path)
+    receipt_path = plan_path.parent / "SUBMITTED.json"
+    jobs = {**plan["external_dependencies"], **{name: value["job_id"] for name, value in receipt["jobs"].items()}}
+    for rows in _submission_groups(ordered):
+        recorded = [row for row in rows if row["name"] in receipt["jobs"]]
+        array_recorded = rows[0]["name"] in receipt.get("arrays", {})
+        if not recorded and not array_recorded:
+            dependencies = sorted({jobs[name] for name in rows[0]["needs"] if jobs[name] is not None})
+            context = {
+                "plan": plan,
+                "source": source,
+                "logs": Path(plan["logs"]),
+                "placement": placement,
+                "dependencies": dependencies,
+            }
+            _submit_group(plan_path, rows, context, receipt)
+        elif len(recorded) != len(rows):
+            raise ValueError("Assessment cohort is only partially journaled; recorded tasks cannot be resubmitted")
+        if len(rows) > 1 and rows[0]["name"] in receipt.get("arrays", {}):
+            _resume_array(receipt, rows, receipt_path)
+        for row in rows:
+            _resume_stage(receipt, row, placement, receipt_path)
+            submitted = receipt["jobs"][row["name"]]
+            jobs[row["name"]] = submitted["job_id"]
+            logger.info("Queued {} as {} after {}", row["name"], submitted["job_id"], submitted["dependencies"])
 
 
 def submit_plan(plan_path: Path) -> dict:
@@ -639,6 +1002,7 @@ def submit_plan(plan_path: Path) -> dict:
     plan = _read(plan_path)
     placement = Placement(plan["placement"]["partition"], tuple(plan["placement"]["nodes"]))
     ordered = _ordered_stages(plan["stages"], plan["external_dependencies"])
+    _array_parallelism(plan, max(1, len(ordered)))
     source = _submission_source(plan, ordered)
     logs = Path(plan["logs"])
     logs.mkdir(parents=True, exist_ok=True)
@@ -659,47 +1023,9 @@ def submit_plan(plan_path: Path) -> dict:
                 "jobs": {},
             }
         try:
-            jobs = {
-                **plan["external_dependencies"],
-                **{name: value["job_id"] for name, value in receipt["jobs"].items()},
-            }
-            for row in ordered:
-                if row["name"] in receipt["jobs"]:
-                    if "effective_allocation" not in receipt["jobs"][row["name"]]:
-                        receipt["jobs"][row["name"]]["effective_allocation"] = verify_allocation(
-                            receipt["jobs"][row["name"]]["job_id"],
-                            Resources(**row["resources"]),
-                            placement,
-                        )
-                        _replace(receipt_path, receipt)
-                    continue
-                dependencies = sorted({jobs[name] for name in row["needs"] if jobs[name] is not None})
-                script_path = plan_path.parent / "scripts" / f"{row['name']}.sbatch"
-                script_path.parent.mkdir(exist_ok=True)
-                if not script_path.exists():
-                    script_path.write_text(_script(plan_path.resolve(), row, source, logs, placement))
-                    script_path.chmod(0o444)
-                command = ["sbatch", "--parsable", "--kill-on-invalid-dep=yes"]
-                if dependencies:
-                    command.append(f"--dependency=afterok:{':'.join(dependencies)}")
-                command.append(str(script_path))
-                submitted = _execute(command)
-                job_id = _submitted_id(submitted.stdout)
-                receipt["jobs"][row["name"]] = {
-                    "job_id": job_id,
-                    "dependencies": dependencies,
-                    "command": command,
-                    "script": _identity(script_path),
-                    "submitted_utc": datetime.now(UTC).isoformat(),
-                }
-                jobs[row["name"]] = job_id
-                _replace(receipt_path, receipt)
-                receipt["jobs"][row["name"]]["effective_allocation"] = verify_allocation(
-                    job_id, Resources(**row["resources"]), placement
-                )
-                _replace(receipt_path, receipt)
-                logger.info("Queued {} as {} after {}", row["name"], job_id, dependencies)
+            _submit_stages(plan_path, receipt, ordered, source, placement)
             receipt["status"] = "submitted"
+            receipt.pop("error", None)
         except Exception as error:
             receipt["status"] = "partial"
             receipt["error"] = str(error)
@@ -762,6 +1088,7 @@ def release_plan(parent_path: Path, definition_path: Path, generation: str) -> P
     if re.fullmatch(r"[a-zA-Z0-9_-]+", generation) is None:
         raise ValueError("Invalid child pipeline generation")
     parent, specification = _read(parent_path), _read(definition_path)
+    _array_parallelism(specification, max(1, len(specification["stages"])))
     receipt = _read(parent_path.parent / "SUBMITTED.json")
     if receipt["plan"] != _identity(parent_path):
         raise ValueError("Parent job receipt belongs to another pipeline")
@@ -796,6 +1123,7 @@ def release_plan(parent_path: Path, definition_path: Path, generation: str) -> P
         "run_root": parent["run_root"],
         "parent_plan": _identity(parent_path),
         "definition": _identity(definition_path),
+        **({"array_parallelism": specification["array_parallelism"]} if "array_parallelism" in specification else {}),
         "source_manifest": parent["source_manifest"],
         "placement": parent["placement"],
         "external_dependencies": external,
@@ -1232,6 +1560,7 @@ def freeze(
     if re.fullmatch(r"[a-zA-Z0-9_-]+", generation) is None:
         raise ValueError("Invalid pipeline generation name")
     specification = _read(definition)
+    _array_parallelism(specification, max(1, len(specification["stages"])))
     placement = Placement(specification["placement"]["partition"], tuple(specification["placement"]["nodes"]))
     external = {**search_prerequisites(run_root), **specification["external_dependencies"]}
     _ordered_stages(specification["stages"], external)
@@ -1247,6 +1576,11 @@ def freeze(
             "run_root": str(run_root.resolve()),
             "created_utc": datetime.now(UTC).isoformat(),
             "definition": _identity(definition),
+            **(
+                {"array_parallelism": specification["array_parallelism"]}
+                if "array_parallelism" in specification
+                else {}
+            ),
             "source_manifest": _identity(manifest),
             "placement": asdict(placement),
             "external_dependencies": external,
@@ -1317,6 +1651,57 @@ def _result_certificate(path: Path) -> dict:
     return _identity(path)
 
 
+def _validate_stage_allocation(submission: dict, stage: str) -> str:
+    job_id = _allocation_job_id()
+    if submission["jobs"][stage]["job_id"] != job_id:
+        raise ValueError("Stage is running in an allocation not owned by its submitted plan")
+    if "_" in job_id:
+        if "array_group" not in submission["jobs"][stage]:
+            raise ValueError("Array stage has no durable task-group binding")
+        _validate_array_member(submission, {"name": stage})
+    return job_id
+
+
+def _submission_ready(receipt: dict, expected: dict, stage: str) -> bool:
+    if receipt["plan"] != expected:
+        raise ValueError("Submitted stage plan changed or belongs to another generation")
+    status = receipt["status"]
+    if status not in ("submitting", "submitted", "partial"):
+        raise ValueError("Unexpected stage submission journal status")
+    if stage in receipt["jobs"]:
+        job_id = _validate_stage_allocation(receipt, stage)
+        row = receipt["jobs"][stage]
+        ready = {"script", "submitted_pickle", "effective_allocation"} <= row.keys()
+        if "array_group" in row:
+            ready = ready and "effective_array" in receipt["arrays"][row["array_group"]]
+        if ready:
+            if row["effective_allocation"]["job_id"] != job_id:
+                raise ValueError("Stage readiness allocation belongs to another submitted task")
+            for label in ("script", "submitted_pickle"):
+                _validate_identity(row[label])
+            return True
+    if status != "submitting":
+        raise ValueError(f"Submission journal has no verified allocation and proofs for {stage}: {status}")
+    return False
+
+
+def _stage_submission(plan: Path, stage: str, *, timeout_seconds: float = 60) -> dict:
+    if not math.isfinite(timeout_seconds) or timeout_seconds <= 0:
+        raise ValueError("Submission readiness requires a finite positive timeout")
+    expected = _identity(plan)
+    deadline = time.monotonic() + timeout_seconds
+    path = plan.parent / "SUBMITTED.json"
+    while True:
+        if path.exists():
+            receipt = _read(path)
+            if _submission_ready(receipt, expected, stage):
+                return receipt
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError(f"Submitted stage journal did not become ready: {stage}")
+        time.sleep(min(0.25, remaining))
+
+
 @app.command()
 def run_stage(
     plan: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
@@ -1325,11 +1710,10 @@ def run_stage(
     """Run one frozen module and certify all its durable result records."""
     if "SLURM_JOB_ID" not in os.environ:
         raise RuntimeError("Figure 5 production stages require an sbatch allocation")
-    submission = _read(plan.parent / "SUBMITTED.json")
-    if submission["plan"] != _identity(plan):
-        raise ValueError("Submitted stage plan changed or belongs to another generation")
-    if submission["jobs"][stage]["job_id"] != os.environ["SLURM_JOB_ID"]:
-        raise ValueError("Stage is running in an allocation not owned by its submitted plan")
+    submission = _stage_submission(plan, stage)
+    logical_job_id = _validate_stage_allocation(submission, stage)
+    _validate_identity(submission["jobs"][stage]["script"])
+    _validate_identity(submission["jobs"][stage]["submitted_pickle"])
     configuration = _read(plan)
     _validate_identity(configuration["source_manifest"])
     manifest = _read(Path(configuration["source_manifest"]["path"]))
@@ -1371,7 +1755,8 @@ def run_stage(
             "outputs": outputs,
             "started_utc": started,
             "finished_utc": datetime.now(UTC).isoformat(),
-            "slurm_job_id": os.environ["SLURM_JOB_ID"],
+            "slurm_job_id": logical_job_id,
+            "slurm_raw_job_id": os.environ["SLURM_JOB_ID"],
             "hardware_threads": len(os.sched_getaffinity(0)),
             "execution_argv": arguments,
             "scratch_root": str(scratch),

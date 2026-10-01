@@ -490,6 +490,10 @@ import sys
 from pathlib import Path
 from unittest.mock import patch
 
+from submitit import SlurmExecutor
+from submitit.core import utils as submitit_utils
+from submitit.slurm import slurm as submitit_slurm
+
 from experiments.metaproteomics_explorations import figure5_pipeline as pipeline
 from experiments.metaproteomics_explorations import figure5_publication as publication
 from experiments.metaproteomics_explorations import figure5_search_results as results
@@ -501,15 +505,30 @@ scope = {name: publication.ReleasedScope(**{key: Path(value) for key, value in p
 paths = publication.PublicationPaths(**{key: Path(value) for key, value in payload["publication"].items()})
 plan = publication.prepare_publication(scope["reinjection"], scope["pooled"], paths)
 commands = []
+class FakeSlurmExecutor(SlurmExecutor):
+    @classmethod
+    def affinity(cls):
+        return 2
+
+    def _submit_command(self, command):
+        job = self.job_class(folder=self.folder, job_id="900003", tasks=[0])
+        job.paths.folder.mkdir(parents=True, exist_ok=True)
+        job.paths.submission_file.write_text(self._make_submission_file_text(command, "publication-test"))
+        commands.append(["submitit", f"--dependency={self.parameters['dependency']}",
+                         str(job.paths.submission_file)])
+        return job
+
 def scheduler(argv, **kwargs):
     commands.append(argv)
-    if argv[0] == "sbatch":
-        return subprocess.CompletedProcess(argv, 0, "900003;hyde\\n", "")
     assert argv[:3] == ["scontrol", "show", "job"]
     return subprocess.CompletedProcess(argv, 0,
         "Partition=p.hpcl94c Account=b_borgwardt NumNodes=1 NumCPUs=8 CPUs/Task=4 "
         "MinMemoryNode=32G TimeLimit=02:00:00 ReqTRES=cpu=8,mem=32G,node=1 ReqNodeList=(null)", "")
-with patch.object(pipeline, "_execute", scheduler):
+with (patch.object(pipeline.submitit, "SlurmExecutor", FakeSlurmExecutor),
+      patch.object(submitit_slurm, "SlurmExecutor", FakeSlurmExecutor),
+      patch.object(pipeline, "_execute", scheduler),
+      patch.object(submitit_utils.CommandFunction, "__call__",
+                   side_effect=AssertionError("Real scheduler commands are forbidden in this test"))):
     receipt = pipeline.submit_plan(plan)
 print(json.dumps({"imports": [str(Path(module.__file__).resolve()) for module in (pipeline, publication, results)],
                   "receipt": receipt, "commands": commands}))
@@ -535,12 +554,20 @@ print(json.dumps({"imports": [str(Path(module.__file__).resolve()) for module in
     assert list(receipt["jobs"]) == [publication.STAGE]
     assert receipt["jobs"][publication.STAGE]["dependencies"] == ["900001", "900002"]
     queued = checked["commands"][0]
-    assert queued[:3] == ["sbatch", "--parsable", "--kill-on-invalid-dep=yes"]
+    assert queued[0] == "submitit"
     assert "--dependency=afterok:900001:900002" in queued
     batch = Path(receipt["jobs"][publication.STAGE]["script"]["path"]).read_text()
-    assert f"TASK_SOURCE={source}" in batch
-    assert "experiments.metaproteomics_explorations.figure5_pipeline" in batch
-    assert f"--stage {publication.STAGE}" in batch
+    assert f"export PYTHONPATH={source}" in batch
+    assert f"cd {source}" in batch
+    assert f"{source}/.venv/bin/python -u -m submitit.core._submit" in batch
+    assert "#SBATCH --dependency=afterok:900001:900002" in batch
+    assert "#SBATCH --no-requeue" in batch
+    command = receipt["jobs"][publication.STAGE]["command"]
+    assert command[:5] == ["uv", "run", "--no-sync", "--with", "pypdf==6.19.0"]
+    assert "experiments.metaproteomics_explorations.figure5_pipeline" in command
+    assert command[command.index("--stage") + 1] == publication.STAGE
+    pipeline._validate_identity(receipt["jobs"][publication.STAGE]["script"])
+    pipeline._validate_identity(receipt["jobs"][publication.STAGE]["submitted_pickle"])
     plan = _load(Path(payload["publication"]["plan"]))
     assert plan["stages"][0]["argv"][:3] == ["-m", publication.MODULE, "render"]
     assert str(manifest) == plan["source_manifest"]["path"]

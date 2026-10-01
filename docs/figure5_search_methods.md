@@ -436,14 +436,44 @@ unique protein accession and preserves both IDs for auditing. Literal peptide
 spellings are restored from the bound original discovery observations before
 measuring literal and I/L-normalized recovery. Historical observation negatives are
 not reused as measurements of new accepted observations. Invalid or incomplete
-assessments remain explicit. A complete representative owner block gates the
-remaining assessment work, without limiting scientific coverage.
+assessments remain explicit.
+
+New assessment plans use
+[`figure5_assessments.py`](../experiments/metaproteomics_explorations/figure5_assessments.py)
+to supervise bounded, isolated child processes inside each allocation. Each child
+uses one CPU worker and executes an unchanged full owner block. Worker concurrency
+and owner blocks per job are configurable; the defaults are eight workers and
+sixteen full blocks per allocation. Compatible allocations share a Submitit array
+with an explicit concurrency cap. A complete middle owner block first qualifies
+the single-block execution. A complete fresh parallel batch then measures concurrent
+execution before the remaining batched work can be released. Its sampled aggregate
+proportional set size (PSS), CPU time, wall time and allocated CPU topology inform
+resource sizing. The final partial batch receives a smaller allocation sized to
+its actual block count.
+
+Each owner block retains its individual scientific outputs, completion certificate
+and explicit invalid or incomplete states. Completed units are reused only after
+their plan, command, native coverage and artifact identities validate. An
+interrupted batch can therefore recover through an explicitly scoped retry while
+retaining validated unit completions. Batch completion records technical execution;
+it does not turn incomplete scientific states into absence claims. No measured
+speedup has yet been established for this batching workflow.
 
 [`figure5_pipeline.py`](../experiments/metaproteomics_explorations/figure5_pipeline.py)
-freezes each tested producer closure and submits stages with `sbatch` success
-dependencies. Run-specific `PLAN.json`, `SOURCE.json` and `SUBMITTED.json`
-records beneath shared `provenance/` identify the actual code, allocations,
-dependencies and outputs. New artwork is staged under the corrected generation's
+freezes each tested producer closure. New plans use Submitit-managed SLURM jobs
+through `sbatch` and successful-job dependencies. Compatible sibling assessment
+batches share one array submission; profile gates, smaller tail allocations and
+other stages retain their own jobs. The serialized stage command runs from the
+frozen source and Python environment, streams its output and disables automatic
+requeue.
+Run-specific `PLAN.json`, `SOURCE.json` and `SUBMITTED.json` records beneath shared
+`provenance/` identify the actual code, allocations, dependencies and outputs.
+The submission journal binds each native Submitit submission script and serialized
+payload for every returned task before effective-allocation verification. Per-stage
+receipts retain each array task's identity and dependencies. Submitit logs merge
+stdout and stderr.
+Existing frozen runs, source snapshots and submitted jobs retain their original
+execution and provenance. New artwork is staged under the corrected generation's
 `artwork/` for verification; the canonical `summary/` bundle retains its previous
 lineage until the new scientific inputs and artwork have been checked.
 The fresh downstream plan lets reinjection validation consume its own completed

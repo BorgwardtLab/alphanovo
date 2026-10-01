@@ -33,6 +33,7 @@ from PIL import Image
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.metaproteomics_explorations import (
+    figure5_assessments,
     figures,
     reinjection_catalog,
     reinjection_index,
@@ -1392,6 +1393,30 @@ class _PlanBuilder:
             "certificate": str(certificate),
         }
 
+    def add_batch(self, name: str, blocks: list[str], workers: int, needs: list[str], resources: dict) -> dict:
+        certificate = str(self.root / "execution" / name / "COMPLETE.json")
+        specification = {"blocks": blocks, "workers": min(workers, len(blocks)), "certificate": certificate}
+        self.stages.append(
+            {
+                "name": name,
+                "argv": [
+                    "-m",
+                    PREFIX + "figure5_assessments",
+                    "execute",
+                    "--plan",
+                    str(self.plan),
+                    "--batch",
+                    name,
+                    "--scratch",
+                    "{scratch}",
+                ],
+                "needs": needs,
+                "resources": resources,
+                "certificates": [certificate],
+            }
+        )
+        return specification
+
 
 def _release_stage(name: str, definition: Path, previous: str, generation: str, receipt: Path) -> dict:
     return {
@@ -2205,8 +2230,15 @@ def audit_links(root: Annotated[Path, typer.Option()]) -> None:
 
 
 @app.command("expand-validation")
-def expand_validation(scope: Annotated[str, typer.Option()], root: Annotated[Path, typer.Option()]) -> None:
-    """Expand every prepared whole-owner block into assessment and merge stages."""
+def expand_validation(
+    scope: Annotated[str, typer.Option()],
+    root: Annotated[Path, typer.Option()],
+    workers: Annotated[int, typer.Option(min=1, max=64)] = 8,
+    blocks_per_job: Annotated[int, typer.Option(min=1, max=256)] = 16,
+) -> None:
+    """Preserve owner units while gating larger allocations on complete profiles."""
+    if not 1 <= workers <= 64 or not 1 <= blocks_per_job <= 256:
+        raise ValueError("Assessment workers and job size must respect their resource bounds")
     plan, stages, actions = root / "EXPANDED_PLAN.json", [], {}
     builder = _PlanBuilder(root, plan, stages, actions)
     if scope == "reinjection":
@@ -2216,9 +2248,20 @@ def expand_validation(scope: Annotated[str, typer.Option()], root: Annotated[Pat
         for shard in range(blocks):
             builder.add(
                 f"reinjection-assess-{shard:04d}",
-                ["reinjection_results", "assess", root, index, proof, "--shard", shard, "--block-size", 2048],
+                [
+                    "reinjection_results",
+                    "assess",
+                    root,
+                    index,
+                    proof,
+                    "--shard",
+                    shard,
+                    "--block-size",
+                    2048,
+                    "--resume",
+                ],
                 [previous],
-                (8, 64, 12),
+                (1, 8, 2),
                 [root / f"results/assessment_parts/{shard}/COMPLETE.json"],
             )
         builder.add(
@@ -2243,7 +2286,7 @@ def expand_validation(scope: Annotated[str, typer.Option()], root: Annotated[Pat
                 f"clustering-assess-{shard:04d}",
                 ["uhgp_clustering_spectra", "assess", "--root", root, "--shard", shard],
                 [previous],
-                (8, 64, 12),
+                (1, 64, 12),
                 [root / f"spectra/catalog_assess/{shard:03d}.json"],
             )
         builder.add(
@@ -2263,49 +2306,34 @@ def expand_validation(scope: Annotated[str, typer.Option()], root: Annotated[Pat
     else:
         raise ValueError("Unknown validation scope")
     assessments = [stage for stage in stages if "-assess-" in stage["name"]]
-    profile = None
     if not assessments:
         raise ValueError("No full owner block is available for representative resource profiling")
     profile = assessments[(len(assessments) - 1) // 2]
-    deferred = [stage for stage in stages if stage is not profile]
+    remaining = [stage["name"] for stage in assessments if stage is not profile]
+    final_stages = [stage for stage in stages if stage not in assessments]
     stages = [profile]
     builder = _PlanBuilder(root, plan, stages, actions)
-    for stage in deferred:
-        if "-assess-" in stage["name"]:
-            stage["needs"] = [profile["name"]]
     name = scope + "-profile-complete"
+    definition = root / ("BATCH_PROFILE_PLAN.json" if remaining else "FANOUT_PLAN.json")
     builder.add(
         name,
         ["figure5_artwork", "finish-profile", "--scope", scope, "--root", root],
         [profile["name"]],
         (1, 4, 1),
-        [root / "FANOUT_PLAN.json"],
+        [definition],
     )
-    stages.append(
-        _release_stage(
-            scope + "-release-fanout", root / "FANOUT_PLAN.json", name, "assessment-fanout", root / "FANOUT_QUEUED.json"
+    if remaining:
+        stages.append(
+            _release_stage(
+                scope + "-release-batch-profile",
+                definition,
+                name,
+                "assessment-batch-profile",
+                root / "BATCH_PROFILE_QUEUED.json",
+            )
         )
-    )
-    registration = {
-        "name": scope + "-register-validation",
-        "argv": [
-            "-m",
-            PREFIX + "figure5_pipeline",
-            "register-validation",
-            "--parent",
-            "{plan}",
-            "--receipt",
-            str(root / "FANOUT_QUEUED.json"),
-            "--scope",
-            scope,
-            "--output",
-            str(root / "ARTWORK_REGISTERED.json"),
-        ],
-        "needs": [scope + "-release-fanout"],
-        "resources": {"cpus": 1, "memory_gb": 4, "hours": 1},
-        "certificates": [str(root / "ARTWORK_REGISTERED.json")],
-    }
-    stages.append(registration)
+    else:
+        stages.extend(_fanout_release(scope, root, name))
     _write(
         plan,
         {
@@ -2313,11 +2341,13 @@ def expand_validation(scope: Annotated[str, typer.Option()], root: Annotated[Pat
             "status": "complete",
             "scope": scope,
             "stages": stages,
-            "deferred_stages": deferred,
+            "remaining_blocks": remaining,
+            "final_stages": final_stages,
             "actions": actions,
-            "full_block_profile_gate": profile["name"] if profile else None,
-            "profile_selection": "Complete middle native-mass owner block; remaining blocks require its successful execution",
-            "resource_policy": "Provisional allocations; use full-block execution profile before releasing remaining jobs",
+            "batch_policy": {"workers": min(workers, blocks_per_job), "blocks_per_job": blocks_per_job},
+            "full_block_profile_gate": profile["name"],
+            "profile_selection": "Complete middle native-mass owner block, then a fresh parallel batch spanning remaining masses",
+            "resource_policy": "Complete aggregate batch memory, CPU and wall measurements gate remaining allocations",
             "owners": peptide_inputs.file_identity(
                 root
                 / (
@@ -2330,45 +2360,132 @@ def expand_validation(scope: Annotated[str, typer.Option()], root: Annotated[Pat
     )
 
 
-def profile_resources(profile: dict) -> dict:
-    """Derive computational reserves from one completed full owner block.
+def _fanout_release(scope: str, root: Path, previous: str) -> list[dict]:
+    return [
+        _release_stage(
+            scope + "-release-fanout",
+            root / "FANOUT_PLAN.json",
+            previous,
+            "assessment-fanout",
+            root / "FANOUT_QUEUED.json",
+        ),
+        {
+            "name": scope + "-register-validation",
+            "argv": [
+                "-m",
+                PREFIX + "figure5_pipeline",
+                "register-validation",
+                "--parent",
+                "{plan}",
+                "--receipt",
+                str(root / "FANOUT_QUEUED.json"),
+                "--scope",
+                scope,
+                "--output",
+                str(root / "ARTWORK_REGISTERED.json"),
+            ],
+            "needs": [scope + "-release-fanout"],
+            "resources": {"cpus": 1, "memory_gb": 4, "hours": 1},
+            "certificates": [str(root / "ARTWORK_REGISTERED.json")],
+        },
+    ]
 
-    Parameters
-    ----------
-    profile : dict
-        Measured subprocess elapsed time, CPU time, peak resident memory and allocation.
 
-    Returns
-    -------
-    dict
-        CPU, memory and wall-time proposals; scientific query coverage is unchanged.
-    """
-    elapsed = profile["elapsed_seconds"]
-    if elapsed <= 0 or profile["peak_rss_kib"] <= 0:
-        raise ValueError("Full-block execution profile lacks positive resource measurements")
-    average = (profile["cpu_user_seconds"] + profile["cpu_system_seconds"]) / elapsed
-    cpus = min(profile["allocated_cpus"], max(1, math.ceil(average * 1.25)))
-    memory = max(8, math.ceil((profile["peak_rss_kib"] / 1024**2 * 2 + 8) / 8) * 8)
-    return {"cpus": cpus, "memory_gb": memory, "hours": max(1, math.ceil(elapsed * 4 / 3600))}
+def _final_validation_stages(initial: dict, destination: Path, assessments: list[str]) -> list[dict]:
+    stages = copy.deepcopy(initial["final_stages"])
+    for stage in stages:
+        stage["argv"][stage["argv"].index("--plan") + 1] = str(destination)
+        if stage["name"].endswith("-merge"):
+            stage["needs"] = assessments
+    return stages
 
 
 @app.command("finish-profile")
 def finish_profile(scope: Annotated[str, typer.Option()], root: Annotated[Path, typer.Option()]) -> None:
-    """Release the remaining definition only after the whole-block profile completes."""
-    initial = _json(root / "EXPANDED_PLAN.json")
+    """Qualify a complete parallel batch after the initial whole-block profile."""
+    initial_path = root / "EXPANDED_PLAN.json"
+    initial = _json(initial_path)
     if initial["scope"] != scope:
         raise ValueError("Full-block pilot belongs to another validation population")
     gate = initial["full_block_profile_gate"]
-    completed = _json(Path(initial["actions"][gate]["certificate"]))
-    if completed["status"] != "complete":
-        raise ValueError("Representative complete owner-block profile has not succeeded")
-    resources = profile_resources(completed["execution_profile"])
-    stages = copy.deepcopy(initial["deferred_stages"])
-    destination = root / "FANOUT_PLAN.json"
-    for stage in stages:
-        stage["argv"][stage["argv"].index("--plan") + 1] = str(destination)
-        if "-assess-" in stage["name"]:
-            stage["resources"] = resources
+    completed = figure5_assessments.validate_unit(initial, peptide_inputs.file_identity(initial_path), gate)
+    if completed["native_reused"]:
+        raise ValueError("Initial resource profiling requires fresh full-block execution")
+    remaining = initial["remaining_blocks"]
+    actions = copy.deepcopy(initial["actions"])
+    stages, batches = [], {}
+    destination = root / ("BATCH_PROFILE_PLAN.json" if remaining else "FANOUT_PLAN.json")
+    policy = initial["batch_policy"]
+    selected = []
+    if remaining:
+        count = min(policy["blocks_per_job"], len(remaining))
+        selected = [remaining[offset] for offset in np.linspace(0, len(remaining) - 1, count, dtype=int)]
+        name = scope + "-assess-batch-profile"
+        resources = figure5_assessments.batch_resources(
+            completed["execution_profile"],
+            policy["workers"],
+            len(selected),
+            measured_batch=False,
+        )
+        builder = _PlanBuilder(root, destination, stages, actions)
+        batches[name] = builder.add_batch(name, selected, policy["workers"], [gate], resources)
+        finish = scope + "-batch-profile-complete"
+        builder.add(
+            finish,
+            ["figure5_artwork", "finish-batch-profile", "--scope", scope, "--root", root],
+            [name],
+            (1, 4, 1),
+            [root / "FANOUT_PLAN.json"],
+        )
+        stages.extend(_fanout_release(scope, root, finish))
+    else:
+        stages = _final_validation_stages(initial, destination, [gate])
+    _write(
+        destination,
+        {
+            "schema": "figure5_validation_plan/v1",
+            "status": "complete",
+            "scope": scope,
+            "stages": stages,
+            "actions": actions,
+            "batches": batches,
+            "initial_plan": peptide_inputs.file_identity(initial_path),
+            "full_block_profile_gate": gate,
+            "parallel_profile_gate": scope + "-assess-batch-profile" if remaining else None,
+            "remaining_blocks": [name for name in remaining if name not in selected],
+            "completed_full_block": peptide_inputs.file_identity(Path(initial["actions"][gate]["certificate"])),
+            "resource_profile": completed["execution_profile"],
+            "coverage": "Every remaining whole owner block; no sampling or scientific truncation",
+            "reserve_policy": "Bounded whole-block workers; provisional parallel reserve followed by complete batch measurements",
+        },
+    )
+
+
+@app.command("finish-batch-profile")
+def finish_batch_profile(scope: Annotated[str, typer.Option()], root: Annotated[Path, typer.Option()]) -> None:
+    """Size larger assessment allocations from a complete fresh concurrent batch."""
+    path = root / "BATCH_PROFILE_PLAN.json"
+    measured = _json(path)
+    if measured["scope"] != scope:
+        raise ValueError("Parallel profile belongs to another validation population")
+    peptide_inputs.validate_file_identity(measured["initial_plan"], "initial whole-block assessment plan")
+    initial = _json(Path(measured["initial_plan"]["path"]))
+    completed = figure5_assessments.validate_batch(
+        measured, peptide_inputs.file_identity(path), measured["parallel_profile_gate"]
+    )
+    profile = completed["execution_profile"]
+    figure5_assessments.batch_resources(profile, profile["workers"], profile["blocks"], measured_batch=True)
+    policy = initial["batch_policy"]
+    destination, stages, batches = root / "FANOUT_PLAN.json", [], {}
+    builder = _PlanBuilder(root, destination, stages, initial["actions"])
+    gates = [initial["full_block_profile_gate"], measured["parallel_profile_gate"]]
+    for index, blocks in enumerate(
+        figure5_assessments.group_blocks(measured["remaining_blocks"], policy["blocks_per_job"])
+    ):
+        name = f"{scope}-assess-batch-{index:04d}"
+        resources = figure5_assessments.batch_resources(profile, policy["workers"], len(blocks), measured_batch=True)
+        batches[name] = builder.add_batch(name, blocks, policy["workers"], [gates[-1]], resources)
+    stages.extend(_final_validation_stages(initial, destination, [*gates, *batches]))
     _write(
         destination,
         {
@@ -2377,11 +2494,16 @@ def finish_profile(scope: Annotated[str, typer.Option()], root: Annotated[Path, 
             "scope": scope,
             "stages": stages,
             "actions": initial["actions"],
-            "completed_full_block": peptide_inputs.file_identity(Path(initial["actions"][gate]["certificate"])),
-            "resource_profile": completed["execution_profile"],
-            "resource_proposals": resources,
-            "coverage": "Every remaining whole owner block; no sampling or scientific truncation",
-            "reserve_policy": "CPU above measured average, twice resident memory plus process headroom, four times elapsed time",
+            "batches": batches,
+            "batch_policy": policy,
+            "initial_plan": measured["initial_plan"],
+            "parallel_plan": peptide_inputs.file_identity(path),
+            "completed_parallel_batch": peptide_inputs.file_identity(
+                Path(measured["batches"][gates[-1]]["certificate"])
+            ),
+            "resource_profile": profile,
+            "coverage": "Every remaining whole owner block exactly once, alongside both completed profile workloads",
+            "reserve_policy": "Measured process-tree memory and wall margins, worker CPU topology and smaller tail allocations",
         },
     )
 
@@ -2498,17 +2620,49 @@ def prepare_validation_cli(
     prepare_validation(run_root, results_root, output, reference_root, scope)
 
 
+def _assessment_action(action: dict) -> bool:
+    return action["argv"][:3] in (
+        ["-m", PREFIX + "reinjection_results", "assess"],
+        ["-m", PREFIX + "uhgp_clustering_spectra", "assess"],
+    )
+
+
+def _native_outputs(action: dict, native: dict) -> dict:
+    if not _assessment_action(action):
+        return {}
+    if action["argv"][1] == PREFIX + "reinjection_results":
+        record = _json(Path(action["native_certificates"][0]))
+        return {item["path"]: item for item in record["outputs"].values()}
+    path = Path(next(iter(native)))
+    outputs = [
+        path.with_suffix(".parquet"),
+        path.with_name(path.stem + "_local.parquet"),
+        path.with_name(path.stem + "_examples.json"),
+    ]
+    return {str(path.resolve()): peptide_inputs.file_identity(path) for path in outputs}
+
+
 @app.command()
-def execute(plan: Annotated[Path, typer.Option()], stage: Annotated[str, typer.Option()]) -> None:
+def execute(
+    plan: Annotated[Path, typer.Option()],
+    stage: Annotated[str, typer.Option()],
+    *,
+    resume: Annotated[bool, typer.Option()] = False,
+) -> None:
     """Execute one frozen helper stage and certify execution separately from science."""
     identity = peptide_inputs.file_identity(plan)
     record = _json(plan)
     action = record["actions"][stage]
     destination = Path(action["certificate"])
-    destination.parent.mkdir(parents=True, exist_ok=False)
+    root = destination.parent.parent.parent
+    binding = {"plan": identity, "stage": stage, "action": action}
+    reinjection_provenance.start_workspace(destination.parent, root, binding, resume=resume)
     started = time.monotonic()
+    before = resource.getrusage(resource.RUSAGE_CHILDREN)
+    reused = _assessment_action(action) and all(Path(path).is_file() for path in action["native_certificates"])
     with (destination.parent / "stage.log").open("x") as log:
-        subprocess.run([sys.executable, *action["argv"]], check=True, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603
+        if not reused:
+            subprocess.run([sys.executable, *action["argv"]], check=True, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603
     native = {}
     for path in map(Path, action["native_certificates"]):
         value = _json(path)
@@ -2525,27 +2679,30 @@ def execute(plan: Annotated[Path, typer.Option()], stage: Annotated[str, typer.O
     used = resource.getrusage(resource.RUSAGE_CHILDREN)
     profile = {
         "elapsed_seconds": time.monotonic() - started,
-        "cpu_user_seconds": used.ru_utime,
-        "cpu_system_seconds": used.ru_stime,
+        "cpu_user_seconds": used.ru_utime - before.ru_utime,
+        "cpu_system_seconds": used.ru_stime - before.ru_stime,
         "peak_rss_kib": used.ru_maxrss,
-        "filesystem_blocks_in": used.ru_inblock,
-        "filesystem_blocks_out": used.ru_oublock,
+        "filesystem_blocks_in": used.ru_inblock - before.ru_inblock,
+        "filesystem_blocks_out": used.ru_oublock - before.ru_oublock,
         "allocated_cpus": len(os.sched_getaffinity(0)),
+        "cpu_topology": figure5_assessments.cpu_topology(),
     }
-    _write(
-        destination,
-        {
-            "status": "complete",
-            "completion_scope": "successful helper execution; scientific states remain upstream",
-            "plan": identity,
-            "stage": stage,
-            "native": native,
-            "command": action["argv"],
-            "execution_profile": profile,
-            "wall_seconds": time.monotonic() - started,
-            "qualification": QUALIFICATION,
-        },
-    )
+    completed = {
+        "status": "complete",
+        "completion_scope": "successful helper execution; scientific states remain upstream",
+        "plan": identity,
+        "stage": stage,
+        "native": native,
+        "command": action["argv"],
+        "execution_profile": profile,
+        "native_reused": reused,
+        "validated_outputs": _native_outputs(action, native),
+        "wall_seconds": time.monotonic() - started,
+        "qualification": QUALIFICATION,
+    }
+    if _assessment_action(action):
+        figure5_assessments.validate_unit(record, identity, stage, receipt=completed)
+    _write(destination, completed)
 
 
 if __name__ == "__main__":
