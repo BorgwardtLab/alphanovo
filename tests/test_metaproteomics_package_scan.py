@@ -1,6 +1,7 @@
 """Semantic coverage and resume regressions for the public package scan."""
 
 import json
+import os
 import shutil
 import sqlite3
 from collections import Counter
@@ -217,9 +218,19 @@ def test_matching_uniref_requires_full_header_taxonomy(prepared: Path, tmp_path:
 
 
 @pytest.mark.parametrize("include_uncovered", [False, True])
-def test_incremental_query_rebasing_matches_fresh_all_hit_scan(prepared, tmp_path, include_uncovered):
+@pytest.mark.parametrize("relocated", [False, True])
+def test_incremental_query_rebasing_matches_fresh_all_hit_scan(prepared, tmp_path, include_uncovered, relocated):
     historical = tmp_path / "historical"
     scanner.scan(prepared, historical, workers=1, partitions=2, chunk_residues=64)
+    originals = {
+        path: runner.identity(path)
+        for path in (prepared / "PREPARATION.json", historical / "WORK.json", historical / "SCAN.json")
+    }
+    previous_prepared = prepared
+    if relocated:
+        previous_prepared = tmp_path / "relocated_preparation"
+        previous_prepared.mkdir()
+        shutil.copy2(prepared / "PREPARATION.json", previous_prepared / "PREPARATION.json")
     current = tmp_path / "current"
     current.mkdir()
     database = current / "mapping.sqlite"
@@ -247,13 +258,16 @@ def test_incremental_query_rebasing_matches_fresh_all_hit_scan(prepared, tmp_pat
     composite = tmp_path / "composite"
     incremental.run(
         prepared=current,
-        previous_prepared=prepared,
+        previous_prepared=previous_prepared,
         previous_scan=historical,
         output=composite,
         workers=1,
         progress_seconds=1.0,
     )
     actual = runner.read_json(composite / "SCAN.json")
+    coverage = runner.read_json(composite / "COVERAGE.json")
+    assert coverage["history"]["preparation"] == runner.identity(previous_prepared / "PREPARATION.json")
+    assert {path: runner.identity(path) for path in originals} == originals
     fresh = shared.scan(current, tmp_path / "fresh", workers=1, partitions=2, chunk_residues=64)
     for reference in scanner.REFERENCES:
         assert Counter(tuple(sorted(row.items())) for row in _hits(actual, reference)) == Counter(
@@ -264,3 +278,33 @@ def test_incremental_query_rebasing_matches_fresh_all_hit_scan(prepared, tmp_pat
     assert not {60, 80, 90} & {row["query_id"] for row in uniref}
     if include_uncovered:
         assert any(row["query_id"] == 70 and row["taxid"] == 11 for row in uniref)
+
+
+@pytest.mark.parametrize("damage", ["same_size_bytes", "size", "mtime", "work_binding"])
+def test_relocated_preparation_rejects_changed_identity(prepared, tmp_path, damage):
+    historical = tmp_path / "historical"
+    scanner.scan(prepared, historical, workers=1, partitions=1)
+    relocated = tmp_path / "relocated_preparation"
+    relocated.mkdir()
+    destination = relocated / "PREPARATION.json"
+    shutil.copy2(prepared / "PREPARATION.json", destination)
+    state = destination.stat()
+    if damage == "same_size_bytes":
+        destination.write_bytes(
+            destination.read_bytes().replace(b"package_mapping_preparation/v1", b"package_mapping_preparation/v2")
+        )
+        os.utime(destination, ns=(state.st_atime_ns, state.st_mtime_ns))
+        assert destination.stat().st_size == state.st_size
+    elif damage == "size":
+        destination.write_bytes(destination.read_bytes() + b"\n")
+        os.utime(destination, ns=(state.st_atime_ns, state.st_mtime_ns))
+    elif damage == "mtime":
+        os.utime(destination, ns=(state.st_atime_ns, state.st_mtime_ns + 1_000_000_000))
+    else:
+        path = historical / "WORK.json"
+        work = runner.read_json(path)
+        work["preparation"]["path"] = str(destination)
+        runner.write_json(path, work)
+    current = runner.read_json(prepared / "PREPARATION.json")
+    with pytest.raises(ValueError, match="Historical preparation identity differs"):
+        incremental._history(relocated, historical, current)

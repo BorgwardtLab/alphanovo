@@ -528,6 +528,7 @@ def profile_queries(  # noqa: PLR0913 -- explicit cache and allocation controls
     *,
     previous_preparation: Path,
     previous_scan: Path,
+    profile_output: Path | None = None,
     workers: int = 32,
     progress_seconds: float = 60,
 ) -> dict:
@@ -539,6 +540,9 @@ def profile_queries(  # noqa: PLR0913 -- explicit cache and allocation controls
         Frozen relaunch root and optional taxonomy destination.
     previous_preparation, previous_scan : pathlib.Path
         Certified complete full-scan cache; exact matching queries are reused.
+    profile_output : pathlib.Path, optional
+        Fresh profile directory inside the run root. The existing taxonomy
+        preparation remains the input, and all profile artifacts use this directory.
     workers : int
         Allocated CPU count used for index construction and partition workers.
     progress_seconds : float
@@ -551,13 +555,17 @@ def profile_queries(  # noqa: PLR0913 -- explicit cache and allocation controls
     """
     started = time.perf_counter()
     output = _root(run_root, output)
+    directory = output / "profile" if profile_output is None else profile_output.resolve()
+    if profile_output is not None and (
+        directory == run_root.resolve() or not directory.is_relative_to(run_root.resolve())
+    ):
+        raise ValueError("Explicit taxonomy profile output must be below its prepared run root")
     current = _prepared(run_root, output)
-    directory = output / "profile"
-    directory.mkdir()
+    directory.mkdir(parents=True)
     configure_logging(directory / "profile.log")
     progress = queries._Progress(progress_seconds)
     previous, old_scan, history = incremental._history(previous_preparation, previous_scan, current)
-    reference_content = _reference_content(current, output)
+    reference_content = _reference_content(current, output if profile_output is None else directory)
     work, _ = shared._work(output / "preparation", old_scan["partitions"], old_scan["chunk_residues"], progress_seconds)
     delta, route = incremental._route_queries(current, previous, directory, progress)
     execution = None
@@ -831,6 +839,7 @@ def prepare_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation cont
 def profile_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation controls
     run_root: Path = typer.Option(..., exists=True),
     output: Path | None = None,
+    profile_output: Path | None = None,
     previous_preparation: Path = typer.Option(..., exists=True),
     previous_scan: Path = typer.Option(..., exists=True),
     workers: int = 32,
@@ -842,6 +851,7 @@ def profile_command(  # noqa: PLR0913 -- explicit CLI inputs and allocation cont
         output,
         previous_preparation=previous_preparation,
         previous_scan=previous_scan,
+        profile_output=profile_output,
         workers=workers,
         progress_seconds=progress_seconds,
     )

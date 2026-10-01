@@ -40,7 +40,12 @@ def _history(prepared: Path, scan_output: Path, current: dict) -> tuple[dict, di
         raise ValueError("Historical scientific model or query policy differs")
     if not previous["complete"] or not all(scan[key] for key in ("complete", "execution_complete", "queries_consumed")):
         raise ValueError("Historical coverage is incomplete")
-    if scan["preparation"] != runner.identity(preparation_path) or work["preparation"] != scan["preparation"]:
+    preparation_identity = runner.identity(preparation_path)
+    # Relocation leaves historical manifests unchanged; authenticate the consumed bytes and metadata.
+    if (
+        any(scan["preparation"][key] != preparation_identity[key] for key in ("sha256", "size", "mtime_ns"))
+        or work["preparation"] != scan["preparation"]
+    ):
         raise ValueError("Historical preparation identity differs")
     if hashlib.sha256(runner.compact(work).encode()).hexdigest() != scan["work_sha256"]:
         raise ValueError("Historical scan work identity differs")
@@ -63,11 +68,12 @@ def _history(prepared: Path, scan_output: Path, current: dict) -> tuple[dict, di
     # Query-generation source may change: reuse is over the frozen explicit query
     # strings, never inferred from peptide identity or a former owner's constraints.
     reduction._check_scan_shards(previous, scan, reduction._scan_grid(previous, scan))
+    runner.check_identity(preparation_identity)
     return (
         previous,
         scan,
         {
-            "preparation": runner.identity(preparation_path),
+            "preparation": preparation_identity,
             "scan": runner.identity(scan_path),
             "work": runner.identity(work_path),
             "matching_producers": expected_producers,

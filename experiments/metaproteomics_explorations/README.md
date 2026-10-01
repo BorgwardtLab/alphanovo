@@ -87,6 +87,16 @@ artifact identities validate; batch completion certifies execution, not scientif
 absence. Existing frozen runs and submitted jobs retain their original execution.
 The batching workflow has no measured speedup yet.
 
+For an interrupted taxonomy profile, `figure5_taxonomy profile --profile-output
+FRESH_DIRECTORY` reuses the preparation selected by `--output` and writes all
+profile artifacts beneath the fresh directory within the same run root. The
+destination must not already exist. Historical cache reuse authenticates relocated
+preparation bytes, size and modification time while preserving the WORK/SCAN
+binding and scientific checks. Keep failed profiles and historical manifests
+unchanged. Release the complete scan from the new measured profile with explicitly
+bound preparation and aggregate prerequisites; `release-taxonomy` expects the
+standard profile path.
+
 New pipeline definitions specify scheduling separately from scientific inputs:
 `"placement": {"partition": "p.hpcl94c", "nodes": []}`. Explicitly authorized
 CPU backfill selects at most three named co-tenant nodes across `p.hpcl93` and

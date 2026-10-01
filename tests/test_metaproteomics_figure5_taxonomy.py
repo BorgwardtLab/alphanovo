@@ -4,6 +4,7 @@ import json
 import os
 import shutil
 import sqlite3
+from collections.abc import Iterator
 from contextlib import closing
 from pathlib import Path
 
@@ -11,6 +12,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from typer.testing import CliRunner
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import figure5_taxonomy as taxonomy
@@ -102,7 +104,7 @@ def _write_reporting(root: Path, observations: list[dict]) -> None:
 
 
 @pytest.fixture
-def native_reporting(tmp_path: Path, monkeypatch) -> tuple[Path, Path, list[dict]]:
+def native_reporting(tmp_path: Path, monkeypatch) -> Iterator[tuple[Path, Path, list[dict]]]:
     root = tmp_path / "run"
     root.mkdir()
     historical = tmp_path / "historical"
@@ -423,6 +425,8 @@ def test_profile_is_partial_and_cached_delta_matches_full_native_scan(prepared_t
     assert profile["resources"]["max_worker_private_kib"] > 0
     assert profile["timing"]["elapsed_seconds"] > 0
     assert profile["partitions"]["uniref100"]["measured_partitions"] > 0
+    assert profile["reference_content"] == runner.identity(root / "taxonomy/REFERENCE_CONTENT.json")
+    assert runner.read_json(root / "taxonomy/profile/PROFILE.json") == profile
     assert not (root / "taxonomy/scan/SCAN.json").exists()
     assert not (root / "taxonomy/COMPLETE.json").exists()
     result = taxonomy.map_queries(root, previous_preparation=previous, previous_scan=cached_scan, workers=1)
@@ -440,6 +444,97 @@ def test_profile_is_partial_and_cached_delta_matches_full_native_scan(prepared_t
         assert hits(result) == hits(direct)
     assert result["complete"]
     assert result["queries_consumed"]
+
+
+def test_profile_recovers_in_a_new_directory_without_changing_failed_outputs(prepared_taxonomy, tmp_path):
+    root = prepared_taxonomy
+    previous, cached_scan = _cache(root, tmp_path)
+    scan_path = cached_scan / "SCAN.json"
+    original_scan = scan_path.read_bytes()
+    scan_state = scan_path.stat()
+    damaged = runner.read_json(scan_path)
+    damaged["preparation"]["sha256"] = "0" * 64
+    runner.write_json(scan_path, damaged)
+    with pytest.raises(ValueError, match="Historical preparation identity differs"):
+        taxonomy.profile_queries(root, previous_preparation=previous, previous_scan=cached_scan, workers=1)
+    assert (root / "taxonomy/profile/profile.log").exists()
+    assert not (root / "taxonomy/profile/PROFILE.json").exists()
+    scan_path.write_bytes(original_scan)
+    os.utime(scan_path, ns=(scan_state.st_atime_ns, scan_state.st_mtime_ns))
+    originals = {path: runner.identity(path) for path in (root / "taxonomy").rglob("*") if path.is_file()}
+    destination = root / "taxonomy_recovery/profile"
+    result = CliRunner().invoke(
+        taxonomy.app,
+        [
+            "profile",
+            "--run-root",
+            str(root),
+            "--output",
+            str(root / "taxonomy"),
+            "--profile-output",
+            str(destination),
+            "--previous-preparation",
+            str(previous),
+            "--previous-scan",
+            str(cached_scan),
+            "--workers",
+            "1",
+        ],
+    )
+    assert result.exit_code == 0, (result.output, result.exception)
+    profile = runner.read_json(destination / "PROFILE.json")
+    assert profile["status"] == "profile_complete"
+    assert profile["scientific_complete"] is False
+    assert profile["preparation"] == originals[root / "taxonomy/preparation/PREPARATION.json"]
+    assert profile["reference_content"] == runner.identity(destination / "REFERENCE_CONTENT.json")
+    assert profile["coverage"]["cached_queries"] == 2
+    assert profile["coverage"]["uncovered_queries"] > 0
+    assert profile["resources"]["workers_observed"] == 1
+    assert all(record["measured_partitions"] > 0 for record in profile["partitions"].values())
+    for record in (
+        profile["delta"]["database"],
+        profile["coverage"]["route"],
+        profile["execution"]["index"],
+        profile["execution"]["result"],
+    ):
+        assert Path(record["path"]).is_relative_to(destination)
+    assert {path: runner.identity(path) for path in originals} == originals
+    assert {path for path in (root / "taxonomy").rglob("*") if path.is_file()} == set(originals)
+    assert not (root / "taxonomy/REFERENCE_CONTENT.json").exists()
+    assert not (root / "taxonomy/COMPLETE.json").exists()
+    before = runner.identity(destination / "PROFILE.json")
+    with pytest.raises(FileExistsError):
+        taxonomy.profile_queries(
+            root,
+            previous_preparation=previous,
+            previous_scan=cached_scan,
+            profile_output=destination,
+            workers=1,
+        )
+    assert runner.identity(destination / "PROFILE.json") == before
+
+
+@pytest.mark.parametrize("location", ["outside", "run_root", "symlink"])
+def test_profile_output_cannot_leave_the_prepared_run(prepared_taxonomy, tmp_path, location):
+    root = prepared_taxonomy
+    if location == "run_root":
+        destination = root
+    elif location == "symlink":
+        link = root / "outside_link"
+        link.symlink_to(tmp_path / "outside", target_is_directory=True)
+        destination = link / "profile"
+    else:
+        destination = tmp_path / "outside/profile"
+    with pytest.raises(ValueError, match="must be below its prepared run root"):
+        taxonomy.profile_queries(
+            root,
+            previous_preparation=tmp_path / "unused",
+            previous_scan=tmp_path / "unused",
+            profile_output=destination,
+            workers=1,
+        )
+    assert not (tmp_path / "outside").exists()
+    assert not (root / "taxonomy/profile").exists()
 
 
 def test_mutated_reference_or_cached_witness_is_rejected(prepared_taxonomy, tmp_path):

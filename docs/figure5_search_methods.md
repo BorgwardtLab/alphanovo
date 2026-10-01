@@ -427,6 +427,15 @@ new cohort. The original full cache remains a read-only input at its bound
 location; its historical completion records are not rewritten to create a new
 lineage.
 
+Historical preparation relocation is authenticated by its SHA-256, size and
+modification time while preserving the original WORK/SCAN binding and all model,
+policy, reference, database, query-census and scanner-producer checks. The taxonomy
+`profile` command accepts
+`--profile-output` for a fresh directory beneath the same run root, so a failed
+profile can be replaced while reusing the completed preparation. Its technical
+profile and reference-content receipts are written in that new directory; failed
+workspaces and historical manifests remain unchanged.
+
 [`figure5_artwork.py`](../experiments/metaproteomics_explorations/figure5_artwork.py)
 prepares fresh reinjection and pooled clustering validation populations, checks
 complete cached native-reference indexes before reuse, and reconstructs
