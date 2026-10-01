@@ -426,7 +426,9 @@ def _outcome(
         "uhgp_search_complete": bool(search_complete),
         "host_crap_present": bool({"human", "crap"}.intersection(references)),
         "host_crap_search_complete": bool(search_complete),
-        "status": result_status(search_complete, values["taxonomy_complete"], bool(raw_taxids)),
+        "status": result_status(
+            search_complete=search_complete, taxonomy_complete=values["taxonomy_complete"], has_hits=bool(raw_taxids)
+        ),
     }
 
 

@@ -114,7 +114,9 @@ def baseline_case(tmp_path, monkeypatch):
                 "taxonomy_complete": values["taxonomy_complete"],
                 "raw_taxids": json.dumps(raw),
                 "invalid_taxids": json.dumps(values["invalid_taxids"]),
-                "status": runner.result_status(complete, values["taxonomy_complete"], bool(raw)),
+                "status": runner.result_status(
+                    search_complete=complete, taxonomy_complete=values["taxonomy_complete"], has_hits=bool(raw)
+                ),
             }
         )
     psm_path = tmp_path / "psm_maps.tsv"

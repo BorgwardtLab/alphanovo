@@ -136,7 +136,7 @@ def _validate_attribution(table: pd.DataFrame) -> None:
     if not table["taxonomy_complete"].eq(table["invalid_taxid_count"].eq(0)).all():
         raise ValueError("Invalid taxonomy evidence was discarded")
     statuses = [
-        runner.result_status(search, taxonomy, hit)
+        runner.result_status(search_complete=search, taxonomy_complete=taxonomy, has_hits=hit)
         for search, taxonomy, hit in zip(
             table["search_complete"], table["taxonomy_complete"], table["uniref_hit"], strict=True
         )
