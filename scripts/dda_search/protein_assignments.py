@@ -8,9 +8,12 @@ import os
 import re
 import sqlite3
 import subprocess
+import time
 from _hashlib import HASH
-from collections import Counter
+from collections import Counter, deque
 from collections.abc import Callable, Iterator
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -121,7 +124,7 @@ def _outputs(workdir: Path, raw_files: list[Path]) -> list[dict]:
         if raw.stem in seen:
             raise ValueError("Native assignment population repeats an acquisition basename")
         seen.add(raw.stem)
-        record = {"run": raw.stem}
+        record: dict[str, str | Path] = {"run": raw.stem}
         for key, suffix in (("pin", ".pin"), ("pepxml", ".pepXML")):
             matches = list(workdir.rglob(raw.stem + suffix))
             if len(matches) != 1:
@@ -219,6 +222,7 @@ def _fasta(path: Path) -> Iterator[tuple[str, bytes, str]]:
         for line in handle:
             if line.startswith(b">"):
                 if protein is not None:
+                    assert header is not None
                     yield protein, header, b"".join(sequence).decode("ascii")
                 protein = line[1:].split()[0].decode("ascii")
                 header, sequence = line, []
@@ -227,6 +231,7 @@ def _fasta(path: Path) -> Iterator[tuple[str, bytes, str]]:
                     raise ValueError("Native assignment database is not FASTA")
                 sequence.append(line.strip())
         if protein is not None:
+            assert header is not None
             yield protein, header, b"".join(sequence).decode("ascii")
 
 
@@ -235,107 +240,328 @@ class _InventoryRuntime:
     adapter: Path
     java_home: Path
     fields: dict[str, str]
+    workers: int = 1
+    heap_gb: int = 8
+    native_threads: int = 1
 
 
-def _export_inventory(fasta: Path, runtime: _InventoryRuntime) -> tuple[Path, Path]:
+@dataclass(frozen=True)
+class _InventoryChunk:
+    ordinal: int
+    fasta: Path
+    proteins: dict[str, str]
+    production_profile: dict
+
+
+@dataclass(frozen=True)
+class _InventoryContext:
+    runtime: _InventoryRuntime
+    requests: dict
+    global_forms: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _ChunkRequests:
+    path: Path
+    owner_forms: frozenset[tuple[str, str]]
+    forms: frozenset[str]
+
+
+@dataclass(frozen=True)
+class _NativeExport:
+    forms: Path
+    audit: dict
+    identities: dict
+    profile: dict
+
+
+def _phase_start() -> tuple[float, float]:
+    return time.monotonic(), time.thread_time()
+
+
+def _phase_profile(started: tuple[float, float]) -> dict[str, float]:
+    return {"wall_seconds": time.monotonic() - started[0], "cpu_thread_seconds": time.thread_time() - started[1]}
+
+
+def _positive_resources(values: dict[str, int]) -> None:
+    for name, value in values.items():
+        if type(value) is not int or value < 1:
+            raise ValueError(f"Native inventory {name} must be a positive integer")
+
+
+def validate_inventory_resources(
+    *, workers: int, heap_gb: int, native_threads: int, cpus: int, memory_gb: float
+) -> None:
+    """Validate explicit exporter concurrency against a planned allocation.
+
+    Parameters
+    ----------
+    workers, heap_gb, native_threads : int
+        Concurrent chunks, JVM heap GiB per chunk and native threads per JVM.
+    cpus : int
+        Effective hardware threads available to the allocation.
+    memory_gb : float
+        Allocation memory GiB. JVM heaps must leave space for Python and native
+        memory; the caller sizes that headroom from representative measurements.
+    """
+    _positive_resources({"workers": workers, "heap_gb": heap_gb, "native_threads": native_threads, "cpus": cpus})
+    if type(memory_gb) not in (int, float) or not math.isfinite(memory_gb) or memory_gb <= 0:
+        raise ValueError("Native inventory memory budget must be finite and positive")
+    if workers * native_threads > cpus:
+        raise ValueError("Concurrent native inventory threads exceed the allocation CPU budget")
+    if workers * heap_gb >= memory_gb:
+        raise ValueError("Concurrent native inventory heaps leave no allocation memory headroom")
+
+
+def _inventory_resources(runtime: _InventoryRuntime) -> _InventoryRuntime:
+    _positive_resources(
+        {"workers": runtime.workers, "heap_gb": runtime.heap_gb, "native_threads": runtime.native_threads}
+    )
+    affinity = len(os.sched_getaffinity(0))
+    if runtime.workers * runtime.native_threads > affinity:
+        raise ValueError("Concurrent native inventory threads exceed the effective CPU affinity")
+    return runtime
+
+
+def _freeze_requests(connection: sqlite3.Connection, destination: Path) -> dict:
+    with closing(sqlite3.connect(destination)) as snapshot:
+        snapshot.executescript("""
+            PRAGMA journal_mode=OFF;
+            PRAGMA synchronous=OFF;
+            PRAGMA cache_size=-65536;
+            CREATE TABLE requested(form TEXT, protein TEXT, PRIMARY KEY(form, protein)) WITHOUT ROWID;
+        """)
+        snapshot.executemany(
+            "INSERT INTO requested VALUES (?, ?)", connection.execute("SELECT form, protein FROM requested")
+        )
+        snapshot.execute("CREATE INDEX requested_protein ON requested(protein)")
+        snapshot.commit()
+    return peptide_inputs.file_identity(destination)
+
+
+def _chunk_requests(chunk: _InventoryChunk, context: _InventoryContext) -> _ChunkRequests:
+    database = Path(context.requests["path"])
+    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)) as connection:
+        connection.executescript("""
+            PRAGMA temp_store=MEMORY;
+            PRAGMA cache_size=-8192;
+            CREATE TEMP TABLE chunk_proteins(protein TEXT PRIMARY KEY) WITHOUT ROWID;
+        """)
+        connection.executemany("INSERT INTO chunk_proteins VALUES (?)", ((protein,) for protein in chunk.proteins))
+        # The accession index avoids scanning the complete request population for each chunk.
+        requested = frozenset(
+            connection.execute("""
+            SELECT r.form, r.protein FROM chunk_proteins c
+            CROSS JOIN requested r INDEXED BY requested_protein WHERE r.protein = c.protein
+        """)
+        )
+    if any(_candidate(protein) for protein in chunk.proteins):
+        forms = context.global_forms
+    else:
+        forms = frozenset(form for form, _ in requested)
+    path = chunk.fasta.with_suffix(".requests.jsonl")
+    with path.open("x") as handle:
+        handle.writelines(form + "\n" for form in sorted(forms))
+    return _ChunkRequests(path, requested, forms)
+
+
+def _run_native_export(command: list[str], output: Path) -> dict:
+    started = time.monotonic()
+    with (
+        output.with_suffix(".log").open("x") as log,
+        subprocess.Popen(  # noqa: S603
+            command, stdout=log, stderr=subprocess.STDOUT
+        ) as process,
+    ):
+        _, status, usage = os.wait4(process.pid, 0)
+        process.returncode = os.waitstatus_to_exitcode(status)
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, command)
+    return {
+        "command": command,
+        "wall_seconds": time.monotonic() - started,
+        "cpu_user_seconds": usage.ru_utime,
+        "cpu_system_seconds": usage.ru_stime,
+        "peak_rss_kib": usage.ru_maxrss,
+        "filesystem_blocks_in": usage.ru_inblock,
+        "filesystem_blocks_out": usage.ru_oublock,
+    }
+
+
+def _export_inventory(fasta: Path, runtime: _InventoryRuntime, requests: Path) -> _NativeExport:
     private_parameters = fasta.with_suffix(".params")
     rewritten = dict(runtime.fields)
     rewritten["database_name"] = str(fasta)
-    rewritten["num_threads"] = str(min(int(runtime.fields["num_threads"]), len(os.sched_getaffinity(0)), 8))
+    rewritten["num_threads"] = str(runtime.native_threads)
     private_parameters.write_text("".join(f"{key} = {value}\n" for key, value in rewritten.items()))
     output = fasta.with_suffix(".forms.jsonl")
+    identities = {
+        "requests": peptide_inputs.file_identity(requests),
+        "parameters": peptide_inputs.file_identity(private_parameters),
+    }
     command = [
         str(runtime.java_home / "bin/java"),
-        "-Xmx8G",
+        f"-XX:ActiveProcessorCount={runtime.native_threads}",
+        f"-Xmx{runtime.heap_gb}G",
         "-jar",
         str(runtime.adapter),
         "--export-forms",
         str(private_parameters),
         str(output),
+        str(requests),
     ]
-    with output.with_suffix(".log").open("x") as log:
-        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
-    return private_parameters, output
+    profile = _run_native_export(command, output)
+    audit_path = Path(str(output) + ".audit.json")
+    audit = json.loads(audit_path.read_text())
+    if audit["status"] != "complete" or any(audit[name] != identity for name, identity in identities.items()):
+        raise ValueError("Filtered native inventory export changed requests or parameters")
+    for name, identity in identities.items():
+        peptide_inputs.validate_file_identity(identity, f"native inventory export {name}")
+    peptide_inputs.validate_file_identity(audit["output"], "filtered native inventory")
+    if Path(audit["output"]["path"]) != output.resolve():
+        raise ValueError("Filtered native inventory belongs to another chunk")
+    identities.update(output=audit["output"], audit=peptide_inputs.file_identity(audit_path))
+    return _NativeExport(output, audit, identities, profile)
 
 
-def _inventory_chunk(
-    connection: sqlite3.Connection,
-    proteins: dict[str, str],
-    fasta: Path,
-    runtime: _InventoryRuntime,
-) -> dict:
-    private_parameters, output = _export_inventory(fasta, runtime)
-    connection.execute("DELETE FROM chunk_proteins")
-    connection.executemany("INSERT INTO chunk_proteins VALUES (?)", ((protein,) for protein in proteins))
-    requested = set(
-        connection.execute("SELECT r.form, r.protein FROM requested r JOIN chunk_proteins c ON c.protein = r.protein")
+def _occurrence_info(row: dict, owner: dict, proteins: dict[str, str]) -> str:
+    protein = owner["protein_id"]
+    sequence = proteins[protein]
+    start, end = owner["start0"], owner["end0"]
+    if sequence[start:end].replace("I", "L") != row["sequence"].replace("I", "L"):
+        raise ValueError("Native ownership inventory changed the frozen source sequence")
+    if _candidate(protein) and (
+        not sequence.startswith("XK") or start != 2 or end != len(sequence) or owner["protein_nterm"] or row["acetyl"]
+    ):
+        raise ValueError("Native AlphaNovo ownership is not the offered whole internal parent")
+    return json.dumps(
+        {
+            "start0": start,
+            "end0": end,
+            "previous": sequence[start - 1] if start else "-",
+            "following": sequence[end] if end < len(sequence) else "-",
+            "ntt": 2,
+            "nmc": sum(residue in "KR" for residue in row["sequence"][:-1]),
+            "protein_nterm": owner["protein_nterm"],
+        },
+        separators=(",", ":"),
     )
+
+
+def _filter_inventory(
+    connection: sqlite3.Connection,
+    chunk: _InventoryChunk,
+    context: _InventoryContext,
+    requested: _ChunkRequests,
+    exported: _NativeExport,
+) -> Counter:
     counts, pending = Counter(), []
-    with output.open() as handle:
+    with exported.forms.open() as handle:
         for line in handle:
             row = json.loads(line)
             form = _key(row["sequence"], acetyl=row["acetyl"], oxidation=row["oxidation_sites"])
-            counts["native_forms"] += 1
+            if form not in requested.forms:
+                raise ValueError("Filtered native inventory emitted an unrequested chemical form")
+            counts["exported_forms"] += 1
+            counts["exported_occurrences"] += len(row["occurrences"])
             for owner in row["occurrences"]:
                 protein = owner["protein_id"]
-                whole_an = _candidate(protein)
-                if (form, protein) not in requested and not (
-                    whole_an and connection.execute("SELECT 1 FROM requested WHERE form=? LIMIT 1", (form,)).fetchone()
+                if protein not in chunk.proteins:
+                    raise ValueError("Filtered native inventory emitted a foreign source accession")
+                if (form, protein) not in requested.owner_forms and not (
+                    _candidate(protein) and form in context.global_forms
                 ):
                     continue
-                sequence = proteins[protein]
-                start, end = owner["start0"], owner["end0"]
-                if sequence[start:end].replace("I", "L") != row["sequence"].replace("I", "L"):
-                    raise ValueError("Native ownership inventory changed the frozen source sequence")
-                if _candidate(protein) and (
-                    not sequence.startswith("XK")
-                    or start != 2
-                    or end != len(sequence)
-                    or owner["protein_nterm"]
-                    or row["acetyl"]
-                ):
-                    raise ValueError("Native AlphaNovo ownership is not the offered whole internal parent")
-                previous = sequence[start - 1] if start else "-"
-                following = sequence[end] if end < len(sequence) else "-"
-                missed = sum(residue in "KR" for residue in row["sequence"][:-1])
-                info = json.dumps(
-                    {
-                        "start0": start,
-                        "end0": end,
-                        "previous": previous,
-                        "following": following,
-                        "ntt": 2,
-                        "nmc": missed,
-                        "protein_nterm": owner["protein_nterm"],
-                    },
-                    separators=(",", ":"),
-                )
-                pending.append((form, protein, start, info))
+                pending.append((form, protein, owner["start0"], _occurrence_info(row, owner, chunk.proteins)))
                 counts["requested_native_occurrences"] += 1
                 if len(pending) >= 16384:
                     connection.executemany("INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)", pending)
                     pending.clear()
     connection.executemany("INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)", pending)
     connection.commit()
+    return counts
+
+
+def _validate_export_census(exported: _NativeExport, requests: Path, counts: Counter) -> None:
+    with requests.open() as handle:
+        requested_count = sum(1 for _ in handle)
+    census = exported.audit
+    if set(census["counts"]) != {
+        "native_occurrences",
+        "reference_occurrences",
+        "retained_parents",
+        "eligible_parents",
+        "unique_forms",
+    }:
+        raise ValueError("Filtered native inventory has an incomplete full census")
+    for value in (
+        *census["counts"].values(),
+        census["requested_forms"],
+        census["exported_forms"],
+        census["exported_occurrences"],
+    ):
+        if type(value) is not int or value < 0:
+            raise ValueError("Filtered native inventory has an invalid full census")
+    if census["requested_forms"] != requested_count:
+        raise ValueError("Filtered native inventory changed the complete requested form population")
+    if (
+        counts["exported_forms"] != census["exported_forms"]
+        or counts["exported_occurrences"] != census["exported_occurrences"]
+    ):
+        raise ValueError("Filtered native inventory lost exported forms or occurrences")
+    if not 0 <= census["exported_forms"] <= census["counts"]["unique_forms"]:
+        raise ValueError("Filtered native inventory exceeds the full native form census")
+
+
+def _inventory_chunk(
+    chunk: _InventoryChunk,
+    context: _InventoryContext,
+) -> dict:
+    started = _phase_start()
+    requested = _chunk_requests(chunk, context)
+    request_profile = _phase_profile(started)
+    exported = _export_inventory(chunk.fasta, context.runtime, requested.path)
+    rows_path = chunk.fasta.with_suffix(".offered.sqlite")
+    started = _phase_start()
+    with closing(sqlite3.connect(rows_path)) as connection:
+        _offered_table(connection)
+        counts = _filter_inventory(connection, chunk, context, requested, exported)
+        _validate_export_census(exported, requested.path, counts)
+        offered = connection.execute("SELECT COUNT(*) FROM offered").fetchone()[0]
+    filtering_profile = _phase_profile(started)
+    native_counts = Counter()
+    native_counts["native_forms"] = exported.audit["counts"]["unique_forms"]
+    if counts["requested_native_occurrences"]:
+        native_counts["requested_native_occurrences"] = counts["requested_native_occurrences"]
     result = {
-        "database": peptide_inputs.file_identity(fasta),
-        "parameters": peptide_inputs.file_identity(private_parameters),
-        "native_forms": peptide_inputs.file_identity(output),
-        "counts": dict(counts),
+        "ordinal": chunk.ordinal,
+        "database": peptide_inputs.file_identity(chunk.fasta),
+        "parameters": exported.identities["parameters"],
+        "native_forms": exported.identities["output"],
+        "requests": exported.identities["requests"],
+        "request_database": context.requests,
+        "export_audit": exported.identities["audit"],
+        "export_census": exported.audit,
+        "counts": dict(native_counts),
+        "offered_rows": offered,
+        "offered": peptide_inputs.file_identity(rows_path),
+        "profile": {
+            "fasta_production": chunk.production_profile,
+            "request_selection": request_profile,
+            "native_export": exported.profile,
+            "filtering": filtering_profile,
+        },
     }
-    logger.info("Verified native assignment inventory chunk {}: {}", fasta.name, counts)
+    logger.info("Verified native assignment inventory chunk {}: {}", chunk.fasta.name, native_counts)
     return result
 
 
-def _inventory(
-    connection: sqlite3.Connection,
-    database: Path,
-    directory: Path,
-    runtime: _InventoryRuntime,
-) -> dict:
-    requested = {row[0] for row in connection.execute("SELECT DISTINCT protein FROM requested")}
+def _inventory_chunks(
+    database: Path, directory: Path, requested: set[str], coverage: dict
+) -> Iterator[_InventoryChunk]:
+    started = _phase_start()
     remaining = set(requested)
-    chunk, chunks, size, an_counts = {}, [], 0, Counter()
+    chunk, size, an_counts, ordinal = {}, 0, Counter(), 0
     fasta = directory / "chunk-00000.faa"
     handle = fasta.open("xb")
     try:
@@ -353,26 +579,97 @@ def _inventory(
             size += len(header) + len(sequence) + 1
             if size >= CHUNK_BYTES:
                 handle.close()
-                chunks.append(_inventory_chunk(connection, chunk, fasta, runtime))
+                yield _InventoryChunk(ordinal, fasta, chunk, _phase_profile(started))
+                started = _phase_start()
+                ordinal += 1
                 chunk, size = {}, 0
-                fasta = directory / f"chunk-{len(chunks):05}.faa"
+                fasta = directory / f"chunk-{ordinal:05}.faa"
                 handle = fasta.open("xb")
         handle.close()
         if remaining:
             raise ValueError(f"Native output names accessions absent from its database: {sorted(remaining)[:10]}")
         if chunk:
-            chunks.append(_inventory_chunk(connection, chunk, fasta, runtime))
+            yield _InventoryChunk(ordinal, fasta, chunk, _phase_profile(started))
         else:
             fasta.unlink()
     finally:
         handle.close()
+    coverage.update(
+        complete_requested_accession_coverage=True,
+        requested_accessions=len(requested),
+        complete_alphanovo_parent_coverage=dict(an_counts),
+    )
+
+
+def _merge_inventory_chunk(connection: sqlite3.Connection, chunk: dict) -> None:
+    offered = chunk["offered"]
+    peptide_inputs.validate_file_identity(offered, "private offered inventory")
+    with closing(sqlite3.connect(f"{Path(offered['path']).as_uri()}?mode=ro&immutable=1", uri=True)) as source:
+        if source.execute("SELECT COUNT(*) FROM offered").fetchone()[0] != chunk["offered_rows"]:
+            raise ValueError("Private offered inventory row census changed")
+        connection.executemany(
+            "INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)",
+            source.execute("SELECT form, protein, start, info FROM offered"),
+        )
+    connection.commit()
+
+
+def _inventory(connection: sqlite3.Connection, database: Path, directory: Path, runtime: _InventoryRuntime) -> dict:
+    started = _phase_start()
+    runtime = _inventory_resources(runtime)
+    requests = _freeze_requests(connection, directory / "requests.sqlite")
+    requested = {row[0] for row in connection.execute("SELECT DISTINCT protein FROM requested")}
+    global_forms = frozenset(row[0] for row in connection.execute("SELECT DISTINCT form FROM requested"))
+    preparation_profile = _phase_profile(started)
+    context = _InventoryContext(runtime, requests, global_forms)
+    chunks, coverage, pending = [], {}, deque()
+    max_inflight = runtime.workers * 2
+    merge_profile = Counter()
+    started = _phase_start()
+    with (
+        closing(_inventory_chunks(database, directory, requested, coverage)) as producer,
+        ThreadPoolExecutor(max_workers=runtime.workers) as pool,
+    ):
+        for chunk in producer:
+            pending.append(pool.submit(_inventory_chunk, chunk, context))
+            if len(pending) == max_inflight:
+                _consume_inventory_chunk(connection, pending, chunks, merge_profile)
+        while pending:
+            _consume_inventory_chunk(connection, pending, chunks, merge_profile)
+    peptide_inputs.validate_file_identity(requests, "consumed immutable inventory requests")
     return {
-        "complete_requested_accession_coverage": True,
-        "requested_accessions": len(requested),
-        "complete_alphanovo_parent_coverage": dict(an_counts),
+        **coverage,
         "chunks": chunks,
         "offered_owner_forms": connection.execute("SELECT COUNT(*) FROM offered").fetchone()[0],
+        "requests": requests,
+        "resources": {
+            "workers": runtime.workers,
+            "native_threads_per_worker": runtime.native_threads,
+            "java_heap_gib_per_worker": runtime.heap_gb,
+            "max_inflight_chunks": max_inflight,
+            "affinity_cpus": len(os.sched_getaffinity(0)),
+        },
+        "profile": {
+            "preparation": preparation_profile,
+            "inventory": _phase_profile(started),
+            "merge": dict(merge_profile),
+        },
     }
+
+
+def _consume_inventory_chunk(
+    connection: sqlite3.Connection, pending: deque[Future], chunks: list[dict], profile: Counter
+) -> None:
+    chunk = pending.popleft().result()
+    if chunk["ordinal"] != len(chunks):
+        raise ValueError("Native inventory merge changed deterministic FASTA chunk order")
+    started = _phase_start()
+    _merge_inventory_chunk(connection, chunk)
+    for name in ("database", "parameters", "native_forms", "requests", "export_audit", "offered"):
+        Path(chunk[name]["path"]).unlink()
+    Path(chunk["native_forms"]["path"]).with_suffix(".log").unlink()
+    profile.update(_phase_profile(started))
+    chunks.append(chunk)
 
 
 def _digest(digest: HASH, value: dict) -> None:
@@ -695,14 +992,12 @@ def validate_assignment_certificate(workdir: Path, parameters: Path, adapter: Pa
 
 
 def _owner_tables(connection: sqlite3.Connection) -> None:
+    _offered_table(connection)
     connection.executescript("""
         PRAGMA journal_mode=OFF;
         PRAGMA synchronous=OFF;
         PRAGMA cache_size=-65536;
         CREATE TABLE requested(form TEXT, protein TEXT, PRIMARY KEY(form, protein)) WITHOUT ROWID;
-        CREATE TABLE offered(form TEXT, protein TEXT, start INTEGER, info TEXT,
-                             PRIMARY KEY(form, protein, start)) WITHOUT ROWID;
-        CREATE TEMP TABLE chunk_proteins(protein TEXT PRIMARY KEY) WITHOUT ROWID;
         CREATE TABLE row_owners(run TEXT, scan TEXT, rank TEXT, charge TEXT, form TEXT, protein TEXT,
                                PRIMARY KEY(run, scan, rank, charge, form, protein)) WITHOUT ROWID;
         CREATE TABLE primary_owner(run TEXT, scan TEXT, rank TEXT, charge TEXT, form TEXT, protein TEXT, owners TEXT,
@@ -711,9 +1006,20 @@ def _owner_tables(connection: sqlite3.Connection) -> None:
     """)
 
 
+def _offered_table(connection: sqlite3.Connection) -> None:
+    connection.executescript("""
+        PRAGMA journal_mode=OFF;
+        PRAGMA synchronous=OFF;
+        PRAGMA cache_size=-8192;
+        CREATE TABLE offered(form TEXT, protein TEXT, start INTEGER, info TEXT,
+                             PRIMARY KEY(form, protein, start)) WITHOUT ROWID;
+    """)
+
+
 def _durable_inventory(connection: sqlite3.Connection, workdir: Path) -> dict:
     path = workdir / "native_assignment_inventory.jsonl"
-    with path.open("x") as handle:
+    partial = workdir / ".native_assignment_inventory.jsonl.partial"
+    with partial.open("x") as handle:
         for form, protein, info in connection.execute("SELECT form, protein, info FROM offered"):
             handle.write(
                 json.dumps(
@@ -722,6 +1028,10 @@ def _durable_inventory(connection: sqlite3.Connection, workdir: Path) -> dict:
                 )
                 + "\n"
             )
+        handle.flush()
+        os.fsync(handle.fileno())
+    path.hardlink_to(partial)
+    partial.unlink()
     return peptide_inputs.file_identity(path)
 
 
@@ -751,22 +1061,31 @@ def _normalize_files(
 def _normalize_population(
     files: list[dict], database: Path, workdir: Path, runtime: _InventoryRuntime, scratch: Path | str | None
 ) -> tuple[dict, list[tuple]]:
-    rejected, labels = Counter(), {"before": Counter(), "after": Counter()}
+    rejected, labels, profile = Counter(), {"before": Counter(), "after": Counter()}, {}
     with TemporaryDirectory(prefix="dda-assignments-", dir=scratch) as temporary:
         directory = Path(temporary)
-        with sqlite3.connect(directory / "owners.sqlite") as connection:
+        with closing(sqlite3.connect(directory / "owners.sqlite")) as connection:
             _owner_tables(connection)
+            started = _phase_start()
             requests = _requests(connection, files)
+            profile["requests"] = _phase_profile(started)
+            started = _phase_start()
             inventory = _inventory(connection, database, directory, runtime)
+            profile["inventory"] = _phase_profile(started)
+            started = _phase_start()
             inventory["offered_forms"] = _durable_inventory(connection, workdir)
+            profile["durable_inventory"] = _phase_profile(started)
             inventory["execution_inputs_retained"] = False
+            started = _phase_start()
             proofs, staged = _normalize_files(connection, files, {"rejected": rejected, "labels": labels})
+            profile["normalization"] = _phase_profile(started)
     return {
         "requests": requests,
         "inventory": inventory,
         "files": proofs,
         "label_counts": {name: dict(counts) for name, counts in labels.items()},
         "rejected_owners": dict(rejected),
+        "profile": profile,
     }, staged
 
 
@@ -790,6 +1109,9 @@ def normalize_native_outputs(  # noqa: PLR0913
     *,
     raw_files: list[Path],
     temporary_root: Path | None = None,
+    inventory_workers: int = 1,
+    inventory_heap_gb: int = 8,
+    inventory_native_threads: int = 1,
 ) -> dict:
     """Correct source ownership before MSBooster or target/decoy rescoring.
 
@@ -804,6 +1126,10 @@ def normalize_native_outputs(  # noqa: PLR0913
     temporary_root : pathlib.Path or None, optional
         Existing private scratch directory for bounded inventory exports and the
         local ownership database. The offered-form proof remains in ``workdir``.
+    inventory_workers, inventory_heap_gb, inventory_native_threads : int, optional
+        Concurrent inventory chunks, JVM heap GiB per chunk and native threads
+        per JVM. Allocation fit is checked separately before submission; this
+        entry point additionally enforces its effective CPU affinity.
 
     Returns
     -------
@@ -818,36 +1144,59 @@ def normalize_native_outputs(  # noqa: PLR0913
     if (workdir / "COMPLETE.json").exists() or list(workdir.rglob("*_edited.pin")):
         raise ValueError("Native ownership must be corrected in a new workspace before rescoring")
     files, fields = _outputs(workdir, raw_files), _settings(parameters)
-    database = Path(fields["database_name"]).resolve(strict=True)
-    inputs = _normalization_inputs(parameters, adapter, java_home, database)
-    scratch = os.environ.get("TMPDIR") if temporary_root is None else temporary_root
-    population, staged = _normalize_population(
-        files, database, workdir, _InventoryRuntime(adapter, java_home, fields), scratch
+    runtime = _inventory_resources(
+        _InventoryRuntime(adapter, java_home, fields, inventory_workers, inventory_heap_gb, inventory_native_threads)
     )
+    database = Path(fields["database_name"]).resolve(strict=True)
+    started = _phase_start()
+    inputs = _normalization_inputs(parameters, adapter, java_home, database)
+    input_profile = _phase_profile(started)
+    scratch = os.environ.get("TMPDIR") if temporary_root is None else temporary_root
+    population, staged = _normalize_population(files, database, workdir, runtime, scratch)
+    population["profile"]["inputs"] = input_profile
+    started = _phase_start()
     _publish_native_outputs(inputs, population["files"], files, staged)
+    population["profile"]["publication"] = _phase_profile(started)
     result = {
         "schema": "dda_native_assignments/v1",
         "status": "complete",
         "rows_dropped": 0,
         "inputs": inputs,
     } | population
-    with certificate.open("x") as handle:
+    partial = workdir / ".NATIVE_ASSIGNMENTS.json.partial"
+    with partial.open("x") as handle:
         json.dump(result, handle, indent=2, sort_keys=True, allow_nan=False)
         handle.write("\n")
+        handle.flush()
+        os.fsync(handle.fileno())
+    certificate.hardlink_to(partial)
+    partial.unlink()
     return result
 
 
 @app.command()
-def main(
+def main(  # noqa: PLR0913
     parameters: Annotated[Path, typer.Option()],
     adapter: Annotated[Path, typer.Option()],
     java_home: Annotated[Path, typer.Option()],
     workdir: Annotated[Path, typer.Option()],
     raw: Annotated[list[Path], typer.Option()],
+    inventory_workers: Annotated[int, typer.Option(min=1)] = 1,
+    inventory_heap_gb: Annotated[int, typer.Option(min=1)] = 8,
+    inventory_native_threads: Annotated[int, typer.Option(min=1)] = 1,
 ) -> None:
     """Validate and correct a complete private native output population."""
     logger.add(workdir / "native_assignments.log", mode="x")
-    normalize_native_outputs(parameters, adapter, java_home, workdir, raw_files=raw)
+    normalize_native_outputs(
+        parameters,
+        adapter,
+        java_home,
+        workdir,
+        raw_files=raw,
+        inventory_workers=inventory_workers,
+        inventory_heap_gb=inventory_heap_gb,
+        inventory_native_threads=inventory_native_threads,
+    )
 
 
 if __name__ == "__main__":

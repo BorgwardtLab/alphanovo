@@ -81,6 +81,7 @@ def reuse_case(tmp_path, monkeypatch):
             },
             "tools": installed_tools,
             "resources": {"cpus_per_task": 2, "mem_gb": 8, "timeout_min": 30},
+            "native_inventory": {"workers": 1, "heap_gb": 4, "native_threads": 1},
         }
     )
     _original_scoring_files(config, original, raws)
@@ -193,9 +194,21 @@ def _raw_native_files(original, raws):
 
 
 def _normalizer(calls):
-    def normalize(parameters, adapter, java_home, workdir, *, raw_files, temporary_root):
+    def normalize(
+        parameters,
+        adapter,
+        java_home,
+        workdir,
+        *,
+        raw_files,
+        temporary_root,
+        inventory_workers,
+        inventory_heap_gb,
+        inventory_native_threads,
+    ):
         calls["normalizer"].append((parameters, adapter, java_home, workdir, raw_files))
         assert temporary_root.is_dir()
+        assert (inventory_workers, inventory_heap_gb, inventory_native_threads) == (1, 4, 1)
         offered = workdir / "native_assignment_inventory.jsonl"
         offered.write_text('{"protein":"a|alphanovo_1","form":"DQGRFEEEHIR"}\n')
         files = []

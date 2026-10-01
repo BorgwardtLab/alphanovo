@@ -319,6 +319,18 @@ files use node-local `/scratch` when capacity permits. Reports, databases, nativ
 proofs and provenance remain in shared storage. Removing the private scratch
 copies after execution does not remove the original acquisition bindings.
 
+Ownership inventories may process fixed-size FASTA chunks concurrently with
+explicit worker, JVM heap and native thread budgets. Each worker still completes
+native reference digestion, intact AlphaNovo insertion, deduplication and chemical
+expansion before filtering its exported rows to the exact forms requested by the
+complete PIN and pepXML populations. The accompanying audit retains the full
+native census. Reference form/owner eligibility and the complete AlphaNovo parent
+coverage remain unchanged, and chunks merge in their original order. Qualifying
+an accelerated producer requires a complete representative population, byte-identical
+ownership inventory and normalized native files, preserved score fingerprints,
+matching chunk/census records, and measured memory and runtime; a small prefix or
+successful scheduler exit is insufficient.
+
 | Record, relative to the shared root | Use |
 |---|---|
 | `provenance/fig5_intact_searches_20260930T093128Z/PLAN.json` | Scientific change and preserved definitions |

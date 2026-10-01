@@ -78,8 +78,12 @@ def _rewrite_fields(source: Path, destination: Path, replacements: dict[str, str
 def _replace_value(match: re.Match, value: str) -> str:
     original = match[0][len(match[1]) :]
     field, separator, comment = original.partition("#")
-    leading = re.match(r"[ \t]*", field)[0]
-    trailing = re.search(r"[ \t]*$", field)[0]
+    leading_match = re.match(r"[ \t]*", field)
+    trailing_match = re.search(r"[ \t]*$", field)
+    assert leading_match is not None
+    assert trailing_match is not None
+    leading = leading_match[0]
+    trailing = trailing_match[0]
     return match[1] + leading + value + trailing + separator + comment
 
 
@@ -329,6 +333,13 @@ def _validate_resources(config: DictConfig) -> None:
         raise ValueError("FragPipe RAM must be positive and below allocated RAM")
     if config.resources.timeout_min <= 0:
         raise ValueError("Native-hit reuse requires a positive time allocation")
+    protein_assignments.validate_inventory_resources(
+        workers=config.native_inventory.workers,
+        heap_gb=config.native_inventory.heap_gb,
+        native_threads=config.native_inventory.native_threads,
+        cpus=cpus,
+        memory_gb=memory,
+    )
 
 
 def _stage_native_population(original: Path, stage: Path, population: list[dict]) -> list[dict]:
@@ -521,6 +532,9 @@ def _prepare_execution(
         stage,
         raw_files=[Path(identity["path"]) for identity in execution_inputs.values()],
         temporary_root=execution_root,
+        inventory_workers=config.native_inventory.workers,
+        inventory_heap_gb=config.native_inventory.heap_gb,
+        inventory_native_threads=config.native_inventory.native_threads,
     )
     assignment_proof = _validate_assignment_proof(stage, audit, census)
     outputs = {

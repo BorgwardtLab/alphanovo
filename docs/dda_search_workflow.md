@@ -130,6 +130,21 @@ from `cpus_per_task`; inside SLURM it uses the actual CPU affinity mask. The lau
 exports `SLURM_CPU_BIND=none` so the search can use both hardware threads of each
 allocated Hyde core.
 
+The ownership inventory has explicit computational settings under `native_inventory`:
+`workers`, `heap_gb` per Java worker, and `native_threads` per worker. Workers process
+independent, fixed-size FASTA chunks and merge their complete occurrences in input
+order. Their combined CPU and heap requests must fit the allocation with memory
+headroom. Start with a complete representative population and measured peak memory
+before increasing workers. The default is one worker; larger allocations should set
+these values explicitly to keep their CPUs busy.
+
+Each worker performs the complete native digestion and modification expansion, then
+exports only exact chemical forms requested by the full PIN and pepXML populations.
+The export audit retains the complete native census. Reference owners still require
+their requested form/owner pair; every intact AN parent remains eligible for each
+globally requested form. Filtering reduces temporary output without changing search
+coverage, source ownership, normalized scores, or the confidence population.
+
 ```bash
 uv run --no-sync python -m scripts.dda_search \
   paths.target_decoy_fasta=/path/to/inputs/target_decoy.faa \

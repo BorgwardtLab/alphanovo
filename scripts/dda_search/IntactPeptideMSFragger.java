@@ -1,5 +1,7 @@
 import com.google.gson.Gson;
 import com.google.gson.GsonBuilder;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 import com.google.gson.stream.JsonWriter;
 import edu.umich.andykong.msfragger.MSFragger;
 import edu.umich.andykong.msfragger.d;
@@ -7,8 +9,11 @@ import edu.umich.andykong.msfragger.g;
 import edu.umich.andykong.msfragger.t;
 import edu.umich.andykong.msfragger.v;
 import edu.umich.andykong.msfragger.x;
+import java.io.BufferedReader;
 import java.io.BufferedWriter;
+import java.io.IOException;
 import java.io.InputStream;
+import java.io.StringReader;
 import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
 import java.lang.reflect.Method;
@@ -22,10 +27,12 @@ import java.security.MessageDigest;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.HexFormat;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
@@ -39,6 +46,8 @@ public final class IntactPeptideMSFragger {
     private static final String ENGINE_SHA256 = "9a16aa5a9963b26b6a9f60e54a84c19cc08377068e0c062d0825b1418a227ef5";
     private static final String BOUNDARY = "XK";
     private static final int AUDIT_BYTES_PER_OCCURRENCE = 512;
+    private static final int MAX_FORM_SEQUENCE_LENGTH = Byte.toUnsignedInt((byte) -1);
+    private static final int MAX_REQUEST_LINE_LENGTH = 4096;
     private static final Gson JSON = new GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create();
 
     private record Identity(String path, long size, long mtime_ns, String sha256) {}
@@ -52,6 +61,40 @@ public final class IntactPeptideMSFragger {
                             Map<String, Object> proof) {}
     private record Occurrence(String protein_id, int start0, int end0, boolean protein_nterm) {}
     private record Chemistry(List<Integer> oxidationSites, boolean acetyl) {}
+    private record FormKey(String sequence, boolean acetyl, List<Integer> oxidationSites) {}
+    private record RequestFilter(Identity identity, Set<FormKey> forms) {}
+    private record ExportOptions(boolean nativeOnly, Path requests) {}
+    private record FormArrays(int[] starts, int[] packed, float[] masses, byte[] encoded,
+                              Method modifications) {}
+    private record Exported(long forms, long occurrences) {}
+
+    private static final class FormOutput implements AutoCloseable {
+        private final BufferedWriter writer;
+        private JsonWriter json;
+
+        private FormOutput(Path path) throws IOException {
+            writer = Files.newBufferedWriter(path, StandardCharsets.UTF_8);
+        }
+
+        private JsonWriter json() {
+            if (json == null) {
+                json = new JsonWriter(writer);
+                json.setLenient(true);
+            }
+            return json;
+        }
+
+        private void newLine() throws IOException {
+            writer.newLine();
+        }
+
+        @Override
+        public void close() throws IOException {
+            // Empty JSONL has no JSON document for Gson to finish.
+            if (json == null) writer.close();
+            else json.close();
+        }
+    }
 
     private static Field member(Class<?> type, String name) throws Exception {
         Field result = type.getDeclaredField(name);
@@ -484,24 +527,106 @@ public final class IntactPeptideMSFragger {
         return new Chemistry(sites, acetyl);
     }
 
-    private static void writeForm(JsonWriter output, Built built, x config, int position) throws Exception {
+    private static String requestLine(BufferedReader input) throws Exception {
+        StringBuilder line = new StringBuilder();
+        for (int value; (value = input.read()) >= 0;) {
+            if (value == '\n') return line.toString();
+            if (line.length() == MAX_REQUEST_LINE_LENGTH) {
+                throw new IllegalArgumentException("Native form request line exceeds the parser bound");
+            }
+            line.append((char) value);
+        }
+        return line.isEmpty() ? null : line.toString();
+    }
+
+    private static FormKey requestForm(String line) throws Exception {
+        try (JsonReader input = new JsonReader(new StringReader(line))) {
+            input.setLenient(false);
+            input.beginArray();
+            if (input.peek() != JsonToken.STRING) throw new IllegalArgumentException("Request sequence must be a string");
+            String peptide = input.nextString();
+            if (peptide.length() > MAX_FORM_SEQUENCE_LENGTH || !peptide.matches("[A-HJ-Z]+")) {
+                throw new IllegalArgumentException("Request sequence must be bounded uppercase I/L-canonical residues");
+            }
+            if (input.peek() != JsonToken.BOOLEAN) throw new IllegalArgumentException("Request acetyl flag must be boolean");
+            boolean acetyl = input.nextBoolean();
+            List<Integer> sites = new ArrayList<>();
+            input.beginArray();
+            int previous = 0;
+            while (input.hasNext()) {
+                if (input.peek() != JsonToken.NUMBER) throw new IllegalArgumentException("Oxidation site must be an integer");
+                String number = input.nextString();
+                if (number.length() > 3 || !number.matches("[1-9][0-9]*")) {
+                    throw new IllegalArgumentException("Oxidation site must be a bounded positive integer");
+                }
+                int site = Integer.parseInt(number);
+                if (site <= previous || site > peptide.length() || peptide.charAt(site - 1) != 'M') {
+                    throw new IllegalArgumentException("Oxidation sites must be sorted distinct methionine positions");
+                }
+                sites.add(site);
+                previous = site;
+            }
+            input.endArray();
+            input.endArray();
+            if (input.peek() != JsonToken.END_DOCUMENT) throw new IllegalArgumentException("Trailing request content");
+            return new FormKey(peptide, acetyl, List.copyOf(sites));
+        }
+    }
+
+    private static RequestFilter requestFilter(Path path) throws Exception {
+        long budget = Runtime.getRuntime().maxMemory() / 8;
+        if (Files.size(path) > budget) throw new IllegalArgumentException("Native form request file exceeds the heap budget");
+        Identity before = identity(path);
+        Set<FormKey> forms = new HashSet<>();
+        long estimatedBytes = 0, lineNumber = 0;
+        try (BufferedReader input = Files.newBufferedReader(path, StandardCharsets.UTF_8)) {
+            for (String line; (line = requestLine(input)) != null;) {
+                lineNumber++;
+                FormKey form;
+                try {
+                    form = requestForm(line);
+                } catch (Exception error) {
+                    throw new IllegalArgumentException("Malformed native form request " + path + ":" + lineNumber, error);
+                }
+                if (!forms.add(form)) throw new IllegalArgumentException("Repeated native form request " + path + ":" + lineNumber);
+                estimatedBytes = Math.addExact(estimatedBytes, 192L + form.sequence().length() * 2L
+                                               + form.oxidationSites().size() * 32L);
+                if (estimatedBytes > budget) throw new IllegalArgumentException("Native form requests exceed the heap budget");
+            }
+        }
+        if (!before.equals(identity(path))) throw new IllegalStateException("Native form requests changed while reading");
+        return new RequestFilter(before, forms);
+    }
+
+    private static FormArrays formArrays(Built built) throws Exception {
         int[] starts = (int[]) field(built.forms(), "c"), packed = (int[]) field(built.forms(), "d");
         float[] masses = (float[]) field(built.forms(), "e");
-        byte[] encoded = (byte[]) field(built.index(), "c");
-        int start = starts[position], length = Byte.toUnsignedInt(d.a(packed[position]));
-        String peptide = sequence(encoded, start, length);
-        float[] modifications = (float[]) method(built.forms().getClass(), "b", int.class, int.class, byte[].class, int.class)
-            .invoke(built.forms(), start, length, encoded, d.b(packed[position]));
+        if (starts.length != built.counts().unique_forms() || packed.length != starts.length || masses.length != starts.length) {
+            throw new IllegalStateException("Native form arrays disagree with the complete form census");
+        }
+        return new FormArrays(starts, packed, masses, (byte[]) field(built.index(), "c"),
+            method(built.forms().getClass(), "b", int.class, int.class, byte[].class, int.class));
+    }
+
+    private static long writeForm(FormOutput destination, Built built, x config, FormArrays arrays,
+                                  RequestFilter filter, int position) throws Exception {
+        int start = arrays.starts()[position], length = Byte.toUnsignedInt(d.a(arrays.packed()[position]));
+        String peptide = sequence(arrays.encoded(), start, length);
+        float[] modifications = (float[]) arrays.modifications()
+            .invoke(built.forms(), start, length, arrays.encoded(), d.b(arrays.packed()[position]));
         Chemistry chemistry = chemistry(peptide, modifications);
-        List<Occurrence> owners = built.occurrences().get(occurrenceKey(encoded, start, length));
+        if (filter != null && !filter.forms().contains(new FormKey(peptide.replace('I', 'L'),
+                                                                  chemistry.acetyl(), chemistry.oxidationSites()))) return 0;
+        List<Occurrence> owners = built.occurrences().get(occurrenceKey(arrays.encoded(), start, length));
         if (owners == null || owners.isEmpty()) throw new IllegalStateException("Native form lost all digest occurrences");
+        JsonWriter output = destination.json();
         output.beginObject();
         output.name("sequence").value(peptide);
         output.name("oxidation_sites").beginArray();
         for (int site : chemistry.oxidationSites()) output.value(site);
         output.endArray();
         output.name("acetyl").value(chemistry.acetyl());
-        output.name("neutral_mass").value((double) (masses[position] + config.ak + config.al));
+        output.name("neutral_mass").value((double) (arrays.masses()[position] + config.ak + config.al));
         output.name("occurrences").beginArray();
         int written = 0;
         for (Occurrence owner : owners) {
@@ -517,25 +642,57 @@ public final class IntactPeptideMSFragger {
         if (written == 0) throw new IllegalStateException("Protein-terminal chemistry has no eligible source occurrence");
         output.endArray();
         output.endObject();
+        return written;
     }
 
-    private static void exportForms(Path parameters, Path output, boolean nativeOnly) throws Exception {
+    private static Exported writeForms(Path partial, Built built, x config, RequestFilter filter) throws Exception {
+        FormArrays arrays = formArrays(built);
+        long forms = 0, occurrences = 0;
+        try (FormOutput output = new FormOutput(partial)) {
+            for (int position = 0; position < built.counts().unique_forms(); position++) {
+                long written = writeForm(output, built, config, arrays, filter, position);
+                if (written == 0) continue;
+                output.newLine();
+                forms++;
+                occurrences = Math.addExact(occurrences, written);
+            }
+        }
+        if (filter == null && forms != built.counts().unique_forms()) {
+            throw new IllegalStateException("Unfiltered native form export changed the complete form census");
+        }
+        return new Exported(forms, occurrences);
+    }
+
+    private static void exportForms(Path parameters, Path output, ExportOptions options) throws Exception {
         validateParameters(parameters(parameters));
         if (Files.exists(output)) throw new IllegalArgumentException("Refuse to overwrite native form audit: " + output);
+        Path audit = output.resolveSibling(output.getFileName() + ".audit.json");
+        if (options.requests() != null && Files.exists(audit)) throw new IllegalArgumentException("Refuse to overwrite filtered form audit: " + audit);
+        RequestFilter filter = options.requests() == null ? null : requestFilter(options.requests());
+        Identity parameterIdentity = filter == null ? null : identity(parameters);
         x config = new x(parameters.toString(), false);
         ExecutorService workers = Executors.newFixedThreadPool(config.b);
         Path partial = Files.createTempFile(output.getParent(), ".intact-forms-", ".partial");
         try {
-            Built built = build(config, !nativeOnly, true, workers);
-            try (BufferedWriter writer = Files.newBufferedWriter(partial, StandardCharsets.UTF_8);
-                 JsonWriter json = new JsonWriter(writer)) {
-                json.setLenient(true);
-                for (int position = 0; position < built.counts().unique_forms(); position++) {
-                    writeForm(json, built, config, position);
-                    writer.newLine();
-                }
+            Built built = build(config, !options.nativeOnly(), true, workers);
+            Exported exported = writeForms(partial, built, config, filter);
+            if (filter != null && (!filter.identity().equals(identity(options.requests()))
+                    || !parameterIdentity.equals(identity(parameters)))) {
+                throw new IllegalStateException("Filtered native form export inputs changed during expansion");
             }
             Files.move(partial, output, StandardCopyOption.ATOMIC_MOVE);
+            if (filter != null) {
+                Map<String, Object> proof = new LinkedHashMap<>();
+                proof.put("status", "complete");
+                proof.put("counts", built.counts());
+                proof.put("requested_forms", filter.forms().size());
+                proof.put("exported_forms", exported.forms());
+                proof.put("exported_occurrences", exported.occurrences());
+                proof.put("requests", filter.identity());
+                proof.put("parameters", parameterIdentity);
+                proof.put("output", identity(output));
+                writeManifest(audit, proof, false);
+            }
             System.out.println("INTACT_FORMS_EXPORTED\t" + output + "\t" + JSON.toJson(built.counts()));
         } finally {
             workers.shutdownNow();
@@ -543,15 +700,18 @@ public final class IntactPeptideMSFragger {
         }
     }
 
-    private static boolean exportOptions(String[] args) {
+    private static ExportOptions exportOptions(String[] args) {
         boolean nativeOnly = false;
+        Path requests = null;
         for (int position = 3; position < args.length; position++) {
             if (args[position].equals("--native") && !nativeOnly) nativeOnly = true;
             else if (args[position].equals("--partial") && position + 1 < args.length) {
                 if (Integer.parseInt(args[++position]) < 0) throw new IllegalArgumentException("Partial index must be nonnegative");
+            } else if (requests == null && position == 3 && !args[position].startsWith("--")) {
+                requests = Path.of(args[position]).toAbsolutePath();
             } else throw new IllegalArgumentException("Unknown native form audit option: " + args[position]);
         }
-        return nativeOnly;
+        return new ExportOptions(nativeOnly, requests);
     }
 
     private static void validateSearchArgs(String[] args) {
@@ -663,7 +823,7 @@ public final class IntactPeptideMSFragger {
             return;
         }
         if (args[0].equals("--export-forms")) {
-            if (args.length < 3) throw new IllegalArgumentException("Usage: --export-forms PARAMS OUTPUT_JSONL [--native] [--partial N]");
+            if (args.length < 3) throw new IllegalArgumentException("Usage: --export-forms PARAMS OUTPUT_JSONL [REQUEST_JSONL] [--native] [--partial N]");
             exportForms(Path.of(args[1]).toAbsolutePath(), Path.of(args[2]).toAbsolutePath(), exportOptions(args));
             return;
         }

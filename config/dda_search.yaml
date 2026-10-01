@@ -20,6 +20,11 @@ resources:
   mem_gb: ???
   timeout_min: ???
 
+native_inventory:
+  workers: 1
+  heap_gb: 8
+  native_threads: 1
+
 workflow:
   launcher:
     partition: p.hpcl94c

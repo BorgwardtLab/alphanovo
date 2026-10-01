@@ -186,6 +186,13 @@ def validate_dda_search_inputs(config: DictConfig, *, scratch_root: Path | None 
         if not os.access(path, os.X_OK):
             raise PermissionError(f"DDA tool is not executable: {path}")
     _launcher_resources(resolved.workflow.launcher, resolved.tools.ram_gb)
+    protein_assignments.validate_inventory_resources(
+        workers=resolved.native_inventory.workers,
+        heap_gb=resolved.native_inventory.heap_gb,
+        native_threads=resolved.native_inventory.native_threads,
+        cpus=resolved.workflow.launcher.cpus_per_task,
+        memory_gb=resolved.workflow.launcher.mem_gb,
+    )
     _validate_search_workflow(Path(resolved.paths.fragpipe_workflow))
     raw_files = read_fragpipe_manifest(Path(resolved.paths.fragpipe_manifest))
     _validate_output_locations(
@@ -300,7 +307,7 @@ def _execute_search(config: DictConfig, bindings: dict[str, dict], *, scratch_ro
             },
         )
         logger.info("Searching DDA acquisitions with intact AlphaNovo peptides; workspace: {}", stage)
-        _run_fragpipe_phases(phases, stage, adapter_identity, environment, execution_inputs)
+        _run_fragpipe_phases(phases, config, adapter_identity, environment, execution_inputs)
         parameters = stage / "fragger.params"
         protein_assignments.validate_assignment_certificate(
             stage,
@@ -353,11 +360,12 @@ def _search_outputs(stage: Path, workflow: Path, phases: list[dict], database: d
 
 def _run_fragpipe_phases(
     phases: list[dict],
-    stage: Path,
+    config: DictConfig,
     adapter: dict,
     environment: dict[str, str],
     execution_inputs: dict[str, dict],
 ) -> None:
+    stage = Path(config.paths.output_dir)
     raw_files = [Path(identity["path"]) for identity in execution_inputs.values()]
     with (stage / "fragpipe.log").open("x", encoding="utf-8") as log:
         for phase in phases:
@@ -377,6 +385,9 @@ def _run_fragpipe_phases(
                     stage,
                     raw_files=raw_files,
                     temporary_root=Path(environment["TMPDIR"]).parent,
+                    inventory_workers=config.native_inventory.workers,
+                    inventory_heap_gb=config.native_inventory.heap_gb,
+                    inventory_native_threads=config.native_inventory.native_threads,
                 )
                 protein_assignments.validate_assignment_certificate(
                     stage, stage / "fragger.params", Path(adapter["path"]), raw_files

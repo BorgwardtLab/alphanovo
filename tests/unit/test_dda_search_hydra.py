@@ -180,7 +180,19 @@ def fake_search(dda_config, monkeypatch):
         assert kwargs["env"]["ALPHANOVO_DDA_SEARCH_PHASE_ONLY"] == "1"
         return _fake_native_search(stage, fields, calls, kwargs["stdout"])
 
-    def normalize(parameters, adapter, java_home, stage, *, raw_files, temporary_root):
+    def normalize(
+        parameters,
+        adapter,
+        java_home,
+        stage,
+        *,
+        raw_files,
+        temporary_root,
+        inventory_workers,
+        inventory_heap_gb,
+        inventory_native_threads,
+    ):
+        assert (inventory_workers, inventory_heap_gb, inventory_native_threads) == (1, 8, 1)
         calls["normalizations"].append(
             {
                 "parameters": parameters,
@@ -325,6 +337,18 @@ def test_bad_acquisition_manifest_never_submits(dda_config, submit_spy, invalid)
     }
     manifest.write_text(rows[invalid])
     with pytest.raises((ValueError, FileNotFoundError)):
+        dda_search.submit_dda_search(dda_config)
+    submit_spy[0].assert_not_called()
+    assert not Path(dda_config.paths.output_dir).exists()
+
+
+@pytest.mark.parametrize(
+    ("workers", "heap_gb", "native_threads"),
+    [(0, 4, 1), (True, 4, 1), (1, 0, 1), (1, 4, 0), (3, 4, 2), (2, 8, 1)],
+)
+def test_inventory_exceeding_resources_never_submits(dda_config, submit_spy, workers, heap_gb, native_threads):
+    dda_config.native_inventory = {"workers": workers, "heap_gb": heap_gb, "native_threads": native_threads}
+    with pytest.raises(ValueError):
         dda_search.submit_dda_search(dda_config)
     submit_spy[0].assert_not_called()
     assert not Path(dda_config.paths.output_dir).exists()
