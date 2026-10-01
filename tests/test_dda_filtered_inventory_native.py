@@ -1,10 +1,13 @@
 """Prove filtered exports retain exact native chemistry and every source occurrence."""
 
 import json
+import sqlite3
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
+from lxml import etree
 
 from scripts.dda_search import peptide_inputs, protein_assignments
 from tests import test_dda_assignment_join as join_tests
@@ -166,3 +169,92 @@ def test_parallel_inventory_preserves_native_populations_and_restores_whole_an_o
     }
     assert "a|alphanovo_restored" in owners
     assert "a|alphanovo_substring" not in owners
+
+
+def _acquisition_outputs(stage: Path, cases: list[dict], name: str) -> Path:
+    raw = join_tests._raw_outputs(stage, cases)
+    renamed = stage / f"{name}.mgf"
+    for suffix in (".mgf", ".pin", ".pepXML"):
+        raw.with_suffix(suffix).replace(renamed.with_suffix(suffix))
+    return renamed
+
+
+def test_parallel_acquisitions_preserve_complete_union_requests_and_exact_outputs(
+    tmp_path, native_runtime, authentic_cases
+):
+    java, _, adapter = native_runtime
+    entries = [*join_tests._native_parents(authentic_cases), ("a|alphanovo_restored", "NGAGEGK")]
+    results = []
+    for workers in (1, 2):
+        stage = tmp_path / f"acquisition-workers-{workers}"
+        parameters = native_tests._inputs(stage, entries, use_all_mods_in_first_search="0")
+        raw_files = [
+            _acquisition_outputs(stage, cases, name)
+            for cases, name in ((authentic_cases, "first"), (authentic_cases[:2], "second"))
+        ]
+        proof = protein_assignments.normalize_native_outputs(
+            parameters,
+            adapter,
+            java.parent.parent,
+            stage,
+            raw_files=raw_files,
+            inventory_workers=workers,
+            inventory_heap_gb=2,
+            inventory_native_threads=1,
+        )
+        outputs = [raw.with_suffix(suffix).read_bytes() for raw in raw_files for suffix in (".pin", ".pepXML")]
+        results.append((proof, outputs))
+    serial, parallel = [value[0] for value in results]
+    assert results[0][1] == results[1][1]
+    assert serial["requests"] == parallel["requests"]
+    assert serial["requests"]["pin_rows"] == 7
+    assert serial["requests"]["pepxml_hits"] == 7
+    assert serial["label_counts"] == parallel["label_counts"]
+    assert serial["rejected_owners"] == parallel["rejected_owners"]
+    assert serial["inventory"]["offered_forms"]["sha256"] == parallel["inventory"]["offered_forms"]["sha256"]
+    assert [row["run"] for row in parallel["files"]] == ["first", "second"]
+    assert parallel["profile"]["acquisition_workers"] == 2
+    for first, second in zip(serial["files"], parallel["files"], strict=True):
+        for kind in ("pin", "pepxml"):
+            assert first[kind]["counts"] == second[kind]["counts"]
+            assert first[kind]["score_fingerprint"] == second[kind]["score_fingerprint"]
+
+
+@pytest.mark.parametrize("failure", ["requests", "normalization"])
+def test_failed_acquisition_worker_preserves_every_original_native_file(
+    tmp_path, native_runtime, authentic_cases, failure
+):
+    java, _, adapter = native_runtime
+    parameters = native_tests._inputs(
+        tmp_path, join_tests._native_parents(authentic_cases), use_all_mods_in_first_search="0"
+    )
+    cases = deepcopy(authentic_cases[:1])
+    if failure == "requests":
+        cases[0]["pin"]["Peptide"] = "unparseable"
+    else:
+        query = etree.fromstring(cases[0]["pepxml_query"].encode())
+        query.find("{*}search_result").append(deepcopy(query.find(".//{*}search_hit")))
+        cases[0]["pepxml_query"] = etree.tostring(query, encoding="unicode")
+    raw_files = [
+        _acquisition_outputs(tmp_path, authentic_cases, "first"),
+        _acquisition_outputs(tmp_path, cases, "second"),
+    ]
+    before = {
+        raw.with_suffix(suffix): raw.with_suffix(suffix).read_bytes()
+        for raw in raw_files
+        for suffix in (".pin", ".pepXML")
+    }
+    with pytest.raises((ValueError, sqlite3.IntegrityError)):
+        protein_assignments.normalize_native_outputs(
+            parameters,
+            adapter,
+            java.parent.parent,
+            tmp_path,
+            raw_files=raw_files,
+            inventory_workers=2,
+            inventory_heap_gb=2,
+            inventory_native_threads=1,
+        )
+    assert all(path.read_bytes() == contents for path, contents in before.items())
+    assert not (tmp_path / "NATIVE_ASSIGNMENTS.json").exists()
+    assert not (tmp_path / "native_assignment_inventory.jsonl").exists()

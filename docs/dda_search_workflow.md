@@ -140,9 +140,14 @@ these values explicitly to keep their CPUs busy.
 
 Each worker performs the complete native digestion and modification expansion, then
 exports only exact chemical forms requested by the full PIN and pepXML populations.
-The export audit retains the complete native census. Reference owners still require
-their requested form/owner pair; every intact AN parent remains eligible for each
-globally requested form. Filtering reduces temporary output without changing search
+The same bounded worker count parses and normalizes independent acquisitions in
+separate phases. Each acquisition owns a private SQLite database; workers read
+the completed global offered inventory through an immutable connection. Ordered
+merges preserve distinct requests, per-acquisition joins, scores and row counts.
+Every worker must succeed before publishing corrected native files and their
+offered inventory. The export audit retains the complete native census. Reference
+owners still require their requested form/owner pair; every intact AN parent remains
+eligible for each globally requested form. Filtering reduces temporary output without changing search
 coverage, source ownership, normalized scores, or the confidence population.
 
 ```bash

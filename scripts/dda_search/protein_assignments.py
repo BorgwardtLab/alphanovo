@@ -4,6 +4,7 @@ import csv
 import hashlib
 import json
 import math
+import multiprocessing
 import os
 import re
 import sqlite3
@@ -12,7 +13,7 @@ import time
 from _hashlib import HASH
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from functools import lru_cache
@@ -1058,27 +1059,133 @@ def _normalize_files(
     return proofs, staged
 
 
+def _acquisition_tasks(function: Callable, tasks: Iterator[tuple], workers: int) -> Iterator[dict]:
+    assert workers > 0
+    pending = deque()
+    with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
+        for task in tasks:
+            pending.append(pool.submit(function, *task))
+            if len(pending) == 2 * workers:
+                yield pending.popleft().result()
+        while pending:
+            yield pending.popleft().result()
+
+
+def _acquisition_requests(ordinal: int, record: dict, directory: Path) -> dict:
+    database = directory / f"acquisition-{ordinal:05d}.sqlite"
+    started = _phase_start()
+    with closing(sqlite3.connect(database)) as connection:
+        _owner_tables(connection)
+        requests = _requests(connection, [record])
+    return {
+        "ordinal": ordinal,
+        "record": record,
+        "database": database,
+        "requests": requests,
+        "profile": _phase_profile(started),
+    }
+
+
+def _parallel_requests(
+    connection: sqlite3.Connection, files: list[dict], directory: Path, workers: int
+) -> tuple[dict, list[dict]]:
+    counts, acquisitions = Counter(), []
+    tasks = ((ordinal, record, directory) for ordinal, record in enumerate(files))
+    for acquisition in _acquisition_tasks(_acquisition_requests, tasks, workers):
+        assert acquisition["ordinal"] == len(acquisitions)
+        database = acquisition["database"]
+        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)) as source:
+            connection.executemany(
+                "INSERT OR IGNORE INTO requested VALUES (?, ?)",
+                source.execute("SELECT form, protein FROM requested"),
+            )
+        counts.update({key: value for key, value in acquisition["requests"].items() if key != "requested_owner_forms"})
+        acquisitions.append(acquisition)
+    connection.execute("CREATE INDEX requested_protein ON requested(protein)")
+    connection.commit()
+    counts["requested_owner_forms"] = connection.execute("SELECT COUNT(*) FROM requested").fetchone()[0]
+    assert len(acquisitions) == len(files)
+    return dict(counts), acquisitions
+
+
+def _acquisition_normalization(acquisition: dict, offered: Path) -> dict:
+    started = _phase_start()
+    rejected = Counter()
+    labels = {"before": Counter(), "after": Counter()}
+    with closing(sqlite3.connect(acquisition["database"], uri=True)) as connection:
+        connection.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536;")
+        connection.execute("DROP TABLE offered")
+        connection.execute("ATTACH DATABASE ? AS inventory", (f"{offered.as_uri()}?mode=ro&immutable=1",))
+        connection.execute("CREATE TEMP VIEW offered AS SELECT form, protein, start, info FROM inventory.offered")
+        proofs, staged = _normalize_files(connection, [acquisition["record"]], {"rejected": rejected, "labels": labels})
+    assert len(proofs) == 1
+    assert len(staged) == 2
+    return {
+        "ordinal": acquisition["ordinal"],
+        "proof": proofs[0],
+        "staged": staged,
+        "rejected": rejected,
+        "labels": labels,
+        "profile": _phase_profile(started),
+    }
+
+
+def _parallel_normalization(
+    acquisitions: list[dict], offered: Path, workers: int, tallies: dict
+) -> tuple[list[dict], list[tuple], list[dict]]:
+    proofs, staged, profiles = [], [], []
+    tasks = ((acquisition, offered) for acquisition in acquisitions)
+    for normalized in _acquisition_tasks(_acquisition_normalization, tasks, workers):
+        assert normalized["ordinal"] == len(proofs)
+        proofs.append(normalized["proof"])
+        staged.extend(normalized["staged"])
+        tallies["rejected"].update(normalized["rejected"])
+        for name, counts in normalized["labels"].items():
+            tallies["labels"][name].update(counts)
+        profiles.append({"run": normalized["proof"]["run"], **normalized["profile"]})
+    assert len(proofs) == len(acquisitions)
+    assert len(staged) == 2 * len(proofs)
+    return proofs, staged, profiles
+
+
 def _normalize_population(
     files: list[dict], database: Path, workdir: Path, runtime: _InventoryRuntime, scratch: Path | str | None
 ) -> tuple[dict, list[tuple]]:
+    runtime = _inventory_resources(runtime)
+    workers = min(runtime.workers, len(files))
     rejected, labels, profile = Counter(), {"before": Counter(), "after": Counter()}, {}
     with TemporaryDirectory(prefix="dda-assignments-", dir=scratch) as temporary:
         directory = Path(temporary)
-        with closing(sqlite3.connect(directory / "owners.sqlite")) as connection:
+        offered = directory / "owners.sqlite"
+        with closing(sqlite3.connect(offered)) as connection:
             _owner_tables(connection)
             started = _phase_start()
-            requests = _requests(connection, files)
+            if workers > 1:
+                requests, acquisitions = _parallel_requests(connection, files, directory, workers)
+                profile["acquisition_requests"] = [
+                    {"run": item["record"]["run"], **item["profile"]} for item in acquisitions
+                ]
+            else:
+                acquisitions = []
+                requests = _requests(connection, files)
             profile["requests"] = _phase_profile(started)
             started = _phase_start()
             inventory = _inventory(connection, database, directory, runtime)
             profile["inventory"] = _phase_profile(started)
+            inventory["execution_inputs_retained"] = False
+            started = _phase_start()
+            tallies = {"rejected": rejected, "labels": labels}
+            if workers > 1:
+                proofs, staged, profiles = _parallel_normalization(acquisitions, offered, workers, tallies)
+                profile["acquisition_normalization"] = profiles
+            else:
+                proofs, staged = _normalize_files(connection, files, tallies)
+            profile["normalization"] = _phase_profile(started)
+            profile["acquisition_workers"] = workers
+            profile["max_inflight_acquisitions"] = 2 * workers if workers > 1 else 1
             started = _phase_start()
             inventory["offered_forms"] = _durable_inventory(connection, workdir)
             profile["durable_inventory"] = _phase_profile(started)
-            inventory["execution_inputs_retained"] = False
-            started = _phase_start()
-            proofs, staged = _normalize_files(connection, files, {"rejected": rejected, "labels": labels})
-            profile["normalization"] = _phase_profile(started)
     return {
         "requests": requests,
         "inventory": inventory,
@@ -1127,8 +1234,9 @@ def normalize_native_outputs(  # noqa: PLR0913
         Existing private scratch directory for bounded inventory exports and the
         local ownership database. The offered-form proof remains in ``workdir``.
     inventory_workers, inventory_heap_gb, inventory_native_threads : int, optional
-        Concurrent inventory chunks, JVM heap GiB per chunk and native threads
-        per JVM. Allocation fit is checked separately before submission; this
+        Concurrent inventory chunks and acquisitions, JVM heap GiB per chunk,
+        and native threads per JVM. The two parallel phases run separately.
+        Allocation fit is checked separately before submission; this
         entry point additionally enforces its effective CPU affinity.
 
     Returns
