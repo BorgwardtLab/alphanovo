@@ -91,6 +91,36 @@ def test_invalid_dag_never_reaches_scheduler(stage_plan: Path, scheduler, mutati
     assert not scheduler
 
 
+@pytest.mark.parametrize(("command", "cpus", "workers"), [("prepare", 24, 48), ("profile", 16, 32)])
+def test_taxonomy_physical_worker_budget_is_rejected_before_submission(stage_plan, scheduler, command, cpus, workers):
+    plan = json.loads(stage_plan.read_text())
+    stage = plan["stages"][0]
+    stage["argv"] = [
+        "-m",
+        "experiments.metaproteomics_explorations.figure5_taxonomy",
+        command,
+        "--workers",
+        str(workers),
+    ]
+    stage["resources"]["cpus"] = cpus
+    stage_plan.write_text(json.dumps(plan))
+    with pytest.raises(ValueError, match="allocated physical CPUs"):
+        pipeline.submit_plan(stage_plan)
+    assert not scheduler
+
+
+@pytest.mark.parametrize(("command", "workers"), [("prepare", 48), ("profile", 32)])
+def test_taxonomy_stage_accepts_its_complete_physical_worker_allocation(command, workers):
+    stage = pipeline.Stage(
+        "taxonomy",
+        ("-m", "experiments.metaproteomics_explorations.figure5_taxonomy", command, "--workers", str(workers)),
+        (),
+        pipeline.Resources(workers, 256, 2),
+        ("complete.json",),
+    )
+    assert stage.resources.cpus == workers
+
+
 def test_missing_effective_time_limit_is_recorded_as_partial_submission(stage_plan, scheduler, monkeypatch) -> None:
     execute = pipeline._execute
 

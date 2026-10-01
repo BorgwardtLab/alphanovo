@@ -111,6 +111,14 @@ class Stage:
             raise ValueError("A stage must publish a scientific or execution certificate")
         if any(re.fullmatch(r"[a-zA-Z0-9_-]+==[0-9.]+", package) is None for package in self.packages):
             raise ValueError("Additional stage packages must use exact numeric version pins")
+        if (
+            len(self.argv) > 2
+            and self.argv[1] == "experiments.metaproteomics_explorations.figure5_taxonomy"
+            and self.argv[2] in {"prepare", "profile"}
+        ):
+            workers = int(self.argv[self.argv.index("--workers") + 1])
+            if not 0 < workers <= self.resources.cpus:
+                raise ValueError("Taxonomy workers require at least as many allocated physical CPUs")
 
 
 def _read(path: Path) -> dict:
