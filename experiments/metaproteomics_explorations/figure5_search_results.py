@@ -10,7 +10,7 @@ from array import array
 from collections import Counter, defaultdict
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Annotated, BinaryIO
 
@@ -41,6 +41,40 @@ EXPECTED_SEARCHES = (
     "pooled_augmented",
     *(f"crossfit_{fold}_{arm}" for fold in "ABC" for arm in ("standard", "augmented")),
     *(f"all12_{fold}" for fold in "ABC"),
+)
+SCOPED_OUTPUTS = {
+    "reinjection": frozenset(
+        {
+            "reinjection_membership",
+            "sequence_groups",
+            "reinjection_source_groups",
+            "reinjection_yields",
+            "reinjection_yields_table",
+            "identification_yields",
+            "reinjection_observations",
+        }
+    ),
+    "pooled": frozenset(
+        {
+            "pooled_endpoints",
+            "pooled_sequence_groups",
+            "pooled_observations",
+            "pooled_assignments",
+            "pooled_peptide_reports",
+            "pooled_cohort",
+            "pooled_membership",
+        }
+    ),
+}
+REUSE_PRODUCER_INPUTS = frozenset(
+    {
+        "producer",
+        "fragpipe_runtime_source",
+        "protein_assignment_source",
+        "peptide_input_source",
+        "adapter_source",
+        "adapter_entrypoint_source",
+    }
 )
 POLICY = {
     "reinjection_acceptance": reports.JOIN_POLICY,
@@ -146,6 +180,32 @@ class SearchInputs:
     bindings: dict
     reports: dict[str, dict]
     settings: screening.ScreenSettings
+
+
+@dataclass
+class _JoinChecks:
+    identities: dict[Path, dict]
+    digests: set[Path] = field(default_factory=set)
+
+    def validate(self, identity: dict, label: str, *, digest: bool = True) -> Path:
+        path = Path(identity["path"])
+        if path in self.identities and self.identities[path] != identity:
+            raise ValueError(f"Joined inputs declare conflicting identities: {label}")
+        if digest and path not in self.digests:
+            _validated(identity, label)
+            self.digests.add(path)
+        self.identities[path] = dict(identity)
+        state = path.stat()
+        if (state.st_size, state.st_mtime_ns) != (identity["size"], identity["mtime_ns"]):
+            raise ValueError(f"Joined input changed after validation: {label}")
+        return path
+
+
+@dataclass(frozen=True)
+class _JoinedScope:
+    identity: dict
+    completed: dict
+    prepared: dict
 
 
 def _load(path: Path) -> dict:
@@ -1471,6 +1531,273 @@ def aggregate_results(run_root: Path, output: Path | None = None, workers: int =
     return output / "COMPLETE.json"
 
 
+def _join_preparation(identity: dict, checks: _JoinChecks) -> dict:
+    prepared = _load(checks.validate(identity, "joined preparation"))
+    if prepared["schema"] != "fig5_intact_search_preparation/v1" or prepared["status"] != "complete":
+        raise ValueError("Joined results require complete intact search preparations")
+    names = [row["name"] for row in prepared["searches"]]
+    if len(names) != len(EXPECTED_SEARCHES) or set(names) != set(EXPECTED_SEARCHES):
+        raise ValueError("Joined preparation must own exactly the eleven Figure 5 search populations")
+    for label in ("catalog", "common_reference", "original_preparation"):
+        checks.validate(prepared[label], f"joined frozen {label}", digest=label != "common_reference")
+    return prepared
+
+
+def _join_producers(producers: dict, expected: dict, checks: _JoinChecks) -> None:
+    if set(producers) != set(expected):
+        raise ValueError("Joined certificate omits its complete reporting producer closure")
+    for label, identity in producers.items():
+        checks.validate(identity, f"joined producer {label}")
+
+
+def _join_report_lineage(report: dict, row: dict, preparation: dict, checks: _JoinChecks) -> None:
+    completed = _load(checks.validate(report["inputs"]["search_complete"], "joined native search"))
+    matched = _load(checks.validate(report["inputs"]["matched_complete"], "joined matched search"))
+    if completed["status"] != "complete" or matched["status"] != "complete":
+        raise ValueError("Joined report has an incomplete actual search")
+    if (
+        matched["name"] != row["name"]
+        or matched["runs"] != row["runs"]
+        or matched["preparation"] != preparation
+        or matched["search"] != report["inputs"]["search_complete"]
+        or matched["qualification"] != row["qualification"]
+        or completed["inputs"] != row["frozen_inputs"]
+        or report["inputs"]["source_database"] != row["database"]
+        or report["inputs"]["original_parameters"] != row["native_parameters"]
+    ):
+        raise ValueError("Joined report differs from its original matched search ownership")
+    reused = _reused_native_hits(completed)
+    if reused:
+        stage = Path(report["inputs"]["search_complete"]["path"]).parent
+        expected = {str(Path(identity["path"]).relative_to(stage)): identity for identity in report["reports"].values()}
+        if completed["reports"] != expected:
+            raise ValueError("Joined report changed the confidence tables from its completed search")
+    for label in REUSE_PRODUCER_INPUTS & completed["inputs"].keys():
+        checks.validate(completed["inputs"][label], f"joined searched producer {label}")
+    producer_labels = {"peptide_input_source": "peptide_inputs"}
+    if reused:
+        producer_labels.update(
+            {
+                "producer": "native_hit_reuse",
+                "fragpipe_runtime_source": "fragpipe_runtime",
+                "protein_assignment_source": "native_assignment_normalization",
+            }
+        )
+    if any(
+        not _content_equal(completed["inputs"][source], report["producers"][label])
+        for source, label in producer_labels.items()
+    ):
+        raise ValueError("Joined report producers differ from its searched adapter or assignment definition")
+    settings = matched["matched_native_settings"]
+    if (
+        settings["original"] != row["native_parameters"]
+        or settings["executed"] != report["inputs"]["native_parameters"]
+        or settings["executed"] != completed["outputs"]["parameters"]
+        or settings["equal_except"] != ["database_name", "num_threads"]
+    ):
+        raise ValueError("Joined report changes the matched native chemical definition")
+    _native_settings(
+        checks.validate(settings["original"], "joined original chemistry"),
+        checks.validate(settings["executed"], "joined executed chemistry"),
+    )
+
+
+def _join_reports(completed: dict, prepared: dict, checks: _JoinChecks) -> dict[str, dict]:
+    scope = completed["scope"]
+    names = tuple(name for name in EXPECTED_SEARCHES if name.startswith("pooled_") == (scope == "pooled"))
+    bindings = completed["inputs"]["search_reports"]
+    if set(bindings) != set(names):
+        raise ValueError("Joined scope does not contain its exact owned search populations")
+    root = Path(completed["inputs"]["prepared"]["path"]).parent
+    rows = {row["name"]: row for row in prepared["searches"]}
+    stages = {}
+    for name in names:
+        path = checks.validate(bindings[name], f"joined report {name}")
+        if path != root / "reporting/searches" / name / "COMPLETE.json":
+            raise ValueError("Joined report points outside its original generation workspace")
+        report = _load(path)
+        if (report["schema"], report["status"], report["search_name"]) != (REPORT_SCHEMA, "complete", name):
+            raise ValueError("Joined report is incomplete or has incorrect population ownership")
+        if report["inputs"]["prepared"] != completed["inputs"]["prepared"] or report["policy"] != POLICY:
+            raise ValueError("Joined report stages use different preparation or endpoint definitions")
+        row = rows[name]
+        if (
+            report["qualification"] != prepared["qualification"]
+            or report["run_stems"] != row["run_stems"]
+            or report["settings"] != row["settings"]
+            or report["search_inputs"] != row["frozen_inputs"]
+        ):
+            raise ValueError("Joined report changes its frozen scientific population")
+        _join_producers(report["producers"], completed["producers"], checks)
+        if any(
+            not _content_equal(identity, completed["producers"][label])
+            for label, identity in report["producers"].items()
+        ):
+            raise ValueError("Joined scope was aggregated with different report producers")
+        for section in ("inputs", "outputs", "reports"):
+            for label, identity in report[section].items():
+                checks.validate(
+                    identity,
+                    f"joined {name} {section} {label}",
+                    digest=(section, label) != ("inputs", "source_database"),
+                )
+        _join_report_lineage(report, row, completed["inputs"]["prepared"], checks)
+        stages[name] = report
+    return stages
+
+
+def _join_scope(directory: Path, scope: str, checks: _JoinChecks, producers: dict) -> _JoinedScope:
+    identity = peptide_inputs.file_identity(directory / "COMPLETE.json")
+    completed = _load(checks.validate(identity, f"joined {scope} aggregate"))
+    if (completed["schema"], completed["status"], completed["scope"]) != (RESULTS_SCHEMA, "complete", scope):
+        raise ValueError("Joined results require separate complete reinjection and pooled aggregates")
+    if completed["policy"] != POLICY or set(completed["outputs"]) != SCOPED_OUTPUTS[scope]:
+        raise ValueError("Joined aggregate has different endpoint definitions or incomplete scoped outputs")
+    prepared = _join_preparation(completed["inputs"]["prepared"], checks)
+    root = Path(completed["inputs"]["prepared"]["path"]).parent
+    if not directory.is_relative_to(root / "reporting") or completed["qualification"] != prepared["qualification"]:
+        raise ValueError("Joined aggregate differs from its original generation or qualification")
+    _join_producers(completed["producers"], producers, checks)
+    for label, output in completed["outputs"].items():
+        if not checks.validate(output, f"joined {scope} {label}").is_relative_to(directory):
+            raise ValueError("Joined aggregate relabels artifacts from another scientific workspace")
+    reports = _join_reports(completed, prepared, checks)
+    observations = pq.ParquetFile(completed["outputs"][f"{scope}_observations"]["path"])
+    if observations.schema_arrow != OBS_SCHEMA or observations.metadata.num_rows != sum(
+        report["counts"]["accepted_psms"] for report in reports.values()
+    ):
+        raise ValueError("Joined aggregate observations differ from its accepted report census")
+    return _JoinedScope(identity, completed, prepared)
+
+
+def _join_scientific_inputs(first: dict, second: dict) -> None:
+    original = {key: value for key, value in first["frozen_inputs"].items() if key not in REUSE_PRODUCER_INPUTS}
+    selected = {key: value for key, value in second["frozen_inputs"].items() if key not in REUSE_PRODUCER_INPUTS}
+    if set(original) != set(selected) or any(
+        not _content_equal(value, selected[key]) for key, value in original.items()
+    ):
+        raise ValueError("Joined preparations changed acquisition, scorer or source input identities")
+    acquisitions = {Path(value["path"]).stem for key, value in selected.items() if key.startswith("acquisition_")}
+    if acquisitions != set(second["run_stems"]) or len(acquisitions) != second["runs"]:
+        raise ValueError("Joined preparation has an incomplete acquisition population")
+
+
+def _join_scientific_row(first: dict, second: dict, checks: _JoinChecks) -> None:
+    for label in ("runs", "run_stems", "rescoring_population", "qualification", "originals"):
+        if first[label] != second[label]:
+            raise ValueError(f"Joined preparations changed the frozen scientific {label}")
+    for label in ("database", "native_parameters"):
+        if not _content_equal(first[label], second[label]):
+            raise ValueError(f"Joined preparations changed the frozen scientific {label}")
+    workflows = [dict(row["settings"]) for row in (first, second)]
+    for workflow in workflows:
+        workflow.pop("database.db-path")
+        if "msfragger.num_threads" in workflow:
+            workflow.pop("msfragger.num_threads")
+    if workflows[0] != workflows[1]:
+        raise ValueError("Joined preparations changed native chemistry, rescoring or acceptance settings")
+    _native_settings(
+        checks.validate(first["native_parameters"], "joined original native parameters"),
+        checks.validate(second["native_parameters"], "joined selected native parameters"),
+    )
+    _join_scientific_inputs(first, second)
+
+
+def _join_scientific_preparations(first: dict, second: dict, checks: _JoinChecks) -> None:
+    if first["qualification"] != second["qualification"]:
+        raise ValueError("Joined preparations have different historical screening qualification")
+    for label in ("catalog", "common_reference", "original_preparation"):
+        if not _content_equal(first[label], second[label]):
+            raise ValueError(f"Joined preparations have different frozen {label}")
+    if first["historical_acquisitions"] != second["historical_acquisitions"]:
+        raise ValueError("Joined preparations have different original historical acquisitions")
+    rows = {row["name"]: row for row in first["searches"]}
+    for row in second["searches"]:
+        _join_scientific_row(rows[row["name"]], row, checks)
+
+
+def join_results(
+    run_root: Path,
+    reinjection_root: Path,
+    pooled_root: Path,
+    output: Path | None = None,
+) -> Path:
+    """Bind independently completed search populations without copying artifacts.
+
+    Parameters
+    ----------
+    run_root : pathlib.Path
+        New pooled generation owning the publication summary workspace.
+    reinjection_root, pooled_root : pathlib.Path
+        Completed nine-population reinjection and two-population pooled aggregates.
+    output : pathlib.Path or None, optional
+        New certificate directory; defaults to reporting/summary beneath run_root.
+
+    Returns
+    -------
+    pathlib.Path
+        Summary completion binding both original producer and preparation lineages.
+
+    Notes
+    -----
+    Certificates, tables and producer files receive byte-identity validation.
+    Frozen reference/database FASTAs are bound by the original certificates and
+    receive metadata checks because their sequence bodies are not read by the join.
+    """
+    started = time.monotonic()
+    run_root = run_root.resolve()
+    checks = _JoinChecks({})
+    producers = _producers()
+    selected = peptide_inputs.file_identity(run_root / "PREPARED.json")
+    _join_preparation(selected, checks)
+    scopes = {
+        "reinjection": _join_scope(reinjection_root.resolve(), "reinjection", checks, producers),
+        "pooled": _join_scope(pooled_root.resolve(), "pooled", checks, producers),
+    }
+    pooled, reinjection = scopes["pooled"], scopes["reinjection"]
+    if pooled.completed["inputs"]["prepared"] != selected:
+        raise ValueError("Joined summary must belong to the selected pooled preparation")
+    _join_scientific_preparations(reinjection.prepared, pooled.prepared, checks)
+    outputs = {label: identity for source in scopes.values() for label, identity in source.completed["outputs"].items()}
+    if len(outputs) != sum(len(source.completed["outputs"]) for source in scopes.values()):
+        raise ValueError("Joined scopes repeat scientific output names")
+    for path, identity in list(checks.identities.items()):
+        checks.validate(identity, f"joined stable input {path}", digest=path in checks.digests)
+    for identity in producers.values():
+        checks.validate(identity, "joined result producer")
+    output = _new_output(run_root, output, "reporting/summary")
+    completed = {
+        "schema": RESULTS_SCHEMA,
+        "status": "complete",
+        "scope": "all",
+        "execution": "independent_scope_join",
+        "inputs": {
+            "prepared": selected,
+            "preparations": {scope: source.completed["inputs"]["prepared"] for scope, source in scopes.items()},
+            "source_aggregates": {scope: source.identity for scope, source in scopes.items()},
+            "search_reports": {
+                name: identity
+                for source in scopes.values()
+                for name, identity in source.completed["inputs"]["search_reports"].items()
+            },
+        },
+        "outputs": outputs,
+        "producers": producers,
+        "policy": POLICY,
+        "qualification": pooled.prepared["qualification"],
+        "scientific_recomputation": False,
+        "input_verification": {
+            "reporting_artifacts": "byte-validated certificates, tables and producer files",
+            "frozen_search_fastas": "authenticated source certificate identities and size/mtime; sequence bodies not reread",
+            "acquisitions_and_native_caches": "authenticated source certificate identities; not reread",
+        },
+        "wall_seconds": time.monotonic() - started,
+    }
+    _record(output / "COMPLETE.json", completed)
+    logger.info("Joined complete Figure 5 reinjection and pooled results without scientific recomputation")
+    return output / "COMPLETE.json"
+
+
 @app.command("prepare")
 def prepare_cli(
     run_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
@@ -1490,6 +1817,17 @@ def aggregate_cli(
 ) -> None:
     """Aggregate all completed reports and their explicit endpoint populations."""
     typer.echo(aggregate_results(run_root, output, workers, scope))
+
+
+@app.command("join-results")
+def join_results_cli(
+    run_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    reinjection_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    pooled_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    output: Annotated[Path | None, typer.Option()] = None,
+) -> None:
+    """Join independently certified scopes into a producer-bound Figure 5 summary."""
+    typer.echo(join_results(run_root, reinjection_root, pooled_root, output))
 
 
 if __name__ == "__main__":
