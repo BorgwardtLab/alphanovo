@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=8
 #SBATCH --mem=16G
 #SBATCH --time=4:00:00
-#SBATCH --output=logs/%x_%A_%a.log
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%A_%a.log
 set -euo pipefail
 
 # One search per run. That run's own de novo predictions are appended to a basis, so every
@@ -52,6 +52,7 @@ case "$FROZEN_ANALYSIS" in
 esac
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout, not a feature worktree}"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 # Choose a distinct root for each prediction set. The arm directories under
 # verification/perrun/ are keyed by run, not by prediction set, so sharing a root
 # would overwrite the searches the current figure rests on.

@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=32
 #SBATCH --mem=200G
 #SBATCH --time=12:00:00
-#SBATCH --output=logs/%x_%j.log
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%j.log
 set -euo pipefail
 
 # One pooled search over the whole analysed cohort. build-fasta appends every analysed run's
@@ -23,6 +23,7 @@ set -euo pipefail
 # an older cli.py; the root's artifacts are revalidated first.
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout, not a feature worktree}"
 OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 MZML_DIR="${MZML_DIR:?set MZML_DIR to the directory holding every analysed mzML}"
 FROZEN_ANALYSIS="${FROZEN_ANALYSIS:-0}"

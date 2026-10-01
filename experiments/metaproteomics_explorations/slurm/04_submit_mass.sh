@@ -9,7 +9,8 @@ OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 MASS_DEPENDENCY="${MASS_DEPENDENCY:-}"
 cd "$(dirname "$0")"
-mkdir -p logs
+export LOG_ROOT="${LOG_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs}"
+mkdir -p "$LOG_ROOT"
 
 COMMON="ALL,REPO=$REPO,OUTPUT_ROOT=$OUTPUT_ROOT,PREDICTIONS_DIR=$PREDICTIONS_DIR"
 DEPENDENCY_ARGS=()
@@ -25,7 +26,7 @@ for ARM in target decoy; do
         else
             RESOURCES=(--cpus-per-task=1 --mem=10G --time=00:30:00)
         fi
-        JOB=$(sbatch --parsable "${DEPENDENCY_ARGS[@]}" "${RESOURCES[@]}" \
+        JOB=$(sbatch --parsable --output="$LOG_ROOT/%x_%j.log" "${DEPENDENCY_ARGS[@]}" "${RESOURCES[@]}" \
             --job-name="mp_mass_${SOURCE}_${ARM}" \
             --export="$COMMON,SOURCE=$SOURCE,ARM=$ARM,MATCHER_THREADS=2" 04_mass.sbatch)
         echo "04_mass.sbatch ($SOURCE/$ARM) -> $JOB" >&2

@@ -4,13 +4,14 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=18G
 #SBATCH --time=02:00:00
-#SBATCH --output=logs/%x_%j.log
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%j.log
 set -euo pipefail
 
 # One source/arm sweep. Hyde exposes two hardware threads for each requested core; keep
 # native matcher/library thread pools within that allocation.
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout}"
 OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 SOURCE="${SOURCE:?set SOURCE to microbial, human, or contaminant}"
 ARM="${ARM:?set ARM to target or decoy}"

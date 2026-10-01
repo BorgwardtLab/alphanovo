@@ -4,11 +4,12 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=16G
 #SBATCH --time=06:00:00
-#SBATCH --output=%x_%j.log
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%j.log
 set -euo pipefail
 
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout}"
 OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 N_SHARDS="${N_SHARDS:-24}"
 cd "$REPO"
 

@@ -10,11 +10,11 @@ from experiments.metaproteomics_explorations import (
     package_mapping_reduce,
     package_mapping_shared,
 )
+from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
-REPO = Path(__file__).resolve().parents[2]
-DEFAULT_OUTPUT = REPO / "outputs/package_mapping"
-DEFAULT_PREPARATION = REPO / "outputs/anchor_mapping_anplus/mapping/preparation.json"
+DEFAULT_OUTPUT = OUTPUT_ROOT / "package_mapping"
+DEFAULT_PREPARATION = OUTPUT_ROOT / "anchor_mapping_anplus/mapping/preparation.json"
 DEFAULT_ORIGINAL = Path("/fs/pool/pool-mann-projects/Lebedev/metaproteomics/uhgp_root")
 
 

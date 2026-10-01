@@ -1,6 +1,7 @@
 """Exact cached/delta coverage must preserve the native witness multiset."""
 
 import csv
+import os
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -8,12 +9,16 @@ from pathlib import Path
 import pytest
 
 from outputs import anchor_mapping_incremental as incremental
+from outputs import anchor_mapping_incremental_verify as verifier
 from outputs import anchor_mapping_runner as runner
 
 
 @pytest.fixture(scope="session")
-def native_engine():
-    binary, _ = runner.compile_engine(Path("/mpcdf/soft/SLE_15/packages/x86_64/gcc/12.1.0/bin/g++"))
+def native_engine(tmp_path_factory):
+    binary, _ = runner.compile_engine(
+        Path("/mpcdf/soft/SLE_15/packages/x86_64/gcc/12.1.0/bin/g++"),
+        build_root=tmp_path_factory.mktemp("native-engine"),
+    )
     return binary
 
 
@@ -309,3 +314,69 @@ def test_completed_zero_hit_coverage_requires_no_delta_scan(native_case, profile
     assert cached == Counter()
     assert composed == Counter()
     assert delta_queries == []
+
+
+@pytest.mark.parametrize("drop_witness", [False, True])
+def test_gold_check_retains_full_native_witness_multiplicity(
+    native_case, profile, tmp_path, native_engine, drop_witness
+):
+    ga, ea = ([profile[f"AA_{aa}"] for aa in sequence] for sequence in ("GA", "EA"))
+    ga_mass, ea_mass = (sum(values) + profile["WATER"] for values in (ga, ea))
+    ga_query = ("A", 1, ga, [(ga_mass, ga_mass)])
+    ea_query = ("A", 1, ea, [(ea_mass, ea_mass)])
+    expected, _, _ = native_case(
+        [ga_query],
+        [ga_query, ea_query, ga_query],
+        [("repeated", 101, "GAXGA"), ("repeated", 101, "GAXGA"), ("novel", 202, "EA")],
+    )
+    reference = runner.identity(tmp_path / "reference.fasta")
+    preparation = {
+        "files": {
+            name: runner.identity(tmp_path / filename)
+            for name, filename in (("queries.tsv", "new.tsv"), ("mass_profile.tsv", "profile.tsv"))
+        },
+        "references": dict.fromkeys(verifier.KINDS, reference),
+    }
+    plan = {
+        "counts": {"new_searchable_patterns": 3},
+        "files": {name: runner.identity(tmp_path / "plan" / name) for name in ("routes.npy", "delta_to_new.npy")},
+    }
+    original = _query_rows(tmp_path / "composite.tsv")
+    scan = {"references": {}}
+    for kind in verifier.KINDS:
+        path = tmp_path / f"{kind}.tsv"
+        rows = [dict(row) for row in original]
+        if kind == "uhgp90":
+            for row in rows:
+                row["taxid"] = "0"
+        if drop_witness:
+            rows.pop()
+        with path.open("w", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=runner.HIT_HEADER, delimiter="\t", lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+        scan["references"][kind] = {"shard_files": [runner.identity(path)]}
+    output = tmp_path / "verified"
+    output.mkdir()
+    report = {
+        "inputs": {**preparation["files"], "reference": reference, "engine": runner.identity(native_engine)},
+        "references": {},
+        "execution": {
+            "cpu_affinity": sorted(os.sched_getaffinity(0))[:1],
+            "threads": 1,
+            "workers": 1,
+            "native_shards": 1,
+        },
+    }
+    verifier._run_verification(
+        verifier._VerificationContext(report, preparation, scan, output, native_engine), plan, 3, 1729
+    )
+
+    assert report["complete"]
+    assert report["passed"] is (not drop_witness)
+    assert report["status"] == ("failed" if drop_witness else "passed")
+    assert all(report["nonvacuous_by_stratum"].values())
+    for entry in report["references"].values():
+        assert entry["execution_complete"]
+        assert entry["comparison"]["native_rows"] == sum(expected.values())
+        assert entry["comparison"]["missing_rows"] == int(drop_witness)

@@ -11,6 +11,7 @@ from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
 from experiments.metaproteomics_explorations import figures, isobaric_taxonomy, species_contribution
+from experiments.metaproteomics_explorations.artifact_paths import FIGURE_SUMMARY, OUTPUT_ROOT
 from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY
 from outputs import anchor_mapping_runner as runner
 from outputs.anchor_figure_data import _rank_annotations, _species_counts
@@ -18,9 +19,9 @@ from outputs.anchor_mapping_figure import DATA_NAMES, RETIRED_NAMES, artwork_che
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 REPO = Path(__file__).resolve().parents[2]
-DEFAULT_ROOT = REPO / "outputs/package_mapping"
-DEFAULT_SUMMARY = REPO / "outputs/anchor_mapping_full/figure/summary"
-DEFAULT_SOURCE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/summary")
+DEFAULT_ROOT = OUTPUT_ROOT / "package_mapping"
+DEFAULT_SUMMARY = FIGURE_SUMMARY
+DEFAULT_SOURCE = FIGURE_SUMMARY
 BOOLEAN_COLUMNS = (
     "catalogue",
     "appended",
@@ -38,7 +39,7 @@ OUTPUT_NAMES = (*DATA_NAMES, "peptides_by_run.parquet", "mapping_by_assignment.c
 
 
 def _check_template(layout: dict, summary: Path, source_summary: Path) -> None:
-    """Validate the immutable template even after its local source tables are replaced."""
+    """Validate current inputs and artwork before replacing the canonical publication."""
     runner.check_identity(layout["source_figure_provenance"], digest=True)
     for record in layout["outputs"].values():
         runner.check_identity(record, digest=True)
@@ -54,6 +55,23 @@ def _check_template(layout: dict, summary: Path, source_summary: Path) -> None:
             or any(original[field] != record[field] for field in ("size", "mtime_ns", "sha256"))
         ):
             raise ValueError(f"Template has no immutable source for replaced figure input: {path}")
+    if "baseline_layout" in layout:
+        runner.check_identity(layout["baseline_layout"], digest=True)
+
+
+def _baseline_layout(layout: dict, work: Path) -> dict:
+    """Retain historical assertions in an immutable manifest, not a second artwork bundle."""
+    if "baseline_layout" in layout:
+        record = layout["baseline_layout"]
+        runner.check_identity(record, digest=True)
+        return record
+    path = work / "SOURCE_LAYOUT.json"
+    if path.exists():
+        if runner.read_json(path) != layout:
+            raise ValueError("Saved baseline differs from the source layout; use a fresh work directory")
+    else:
+        runner.write_json(path, layout)
+    return runner.identity(path)
 
 
 def _read_completed(prepared: Path, reduced: Path) -> tuple[dict, dict, dict]:
@@ -264,13 +282,16 @@ def _copy_figure_data(data_directory: Path, summary: Path, assignment_records: d
     by_run_name = f"{figures.UHGP90_ASSIGNMENTS_STEM}_by_run.csv"
     if by_run_name not in assignment_records:
         names.discard(by_run_name)
+    assignment_paths = {name: runner.check_identity(record, digest=True) for name, record in assignment_records.items()}
     (summary / "FIGURE_LAYOUT_PROVENANCE.json").unlink(missing_ok=True)
     for name in (set(figures.FIGURE_OUTPUT_NAMES) | RETIRED_NAMES) - names:
         (summary / name).unlink(missing_ok=True)
     for name in DATA_NAMES:
         shutil.copy2(data_directory / name, summary / name)
-    for name, record in assignment_records.items():
-        shutil.copy2(runner.check_identity(record, digest=True), summary / name)
+    for name, source in assignment_paths.items():
+        destination = summary / name
+        if not destination.exists() or not source.samefile(destination):
+            shutil.copy2(source, destination)
     return sorted(names)
 
 
@@ -328,24 +349,29 @@ def render(  # noqa: PLR0913, PLR0915 -- validate, render and bind canonical art
     prepared, reduced : pathlib.Path
         Completed package preparation and reduction directories.
     summary : pathlib.Path
-        Canonical local figure directory; external publication remains separate.
+        Sole shared canonical figure directory.
     work : pathlib.Path
         Figure data, progress and provenance directory, not an alternate artwork root.
     source_summary : pathlib.Path
-        Read-only provenance-bound layout reference. Its scientific tables and artwork
-        are not copied; all affected panels are regenerated from this cohort.
+        Current provenance-bound layout, which may be the canonical summary itself.
+        Historical assertions are retained in an immutable baseline manifest;
+        replaced scientific tables and artwork are not immutable template inputs.
     search_assignments : pathlib.Path, optional
         Measured AN-/AN+ identification counts bound by the cohort input manifest.
         If omitted, use the layout's counts only after validating the AN+ population.
     reuse_data : bool
-        Validate and reuse this package reduction's completed figure tables.
+        Validate and reuse completed tables only while every bound input and producer
+        identity still matches. After producer edits, rebuild in a fresh work directory;
+        historical producer hashes are never replaced with current-code identities.
     """
     job_id = os.environ["SLURM_JOB_ID"]
     prepared, reduced, summary, work, source_summary = (
         path.resolve() for path in (prepared, reduced, summary, work, source_summary)
     )
-    if not summary.is_relative_to(REPO) or not work.is_relative_to(REPO) or summary == source_summary:
-        raise ValueError("Render and stage figure data in the repository, not the shared publication")
+    if summary != FIGURE_SUMMARY.resolve():
+        raise ValueError("Render Figure 5 only in the canonical shared summary")
+    if work == summary or work.is_relative_to(summary) or summary.is_relative_to(work):
+        raise ValueError("Figure work and canonical summary directories must be disjoint")
     work.mkdir(parents=True, exist_ok=True)
     configure_logging(work / "figure.log")
     preparation, reduction, inputs = _read_completed(prepared, reduced)
@@ -367,6 +393,7 @@ def render(  # noqa: PLR0913, PLR0915 -- validate, render and bind canonical art
         runner.check_identity(by_run_record, digest=True)
         assignment_records[f"{figures.UHGP90_ASSIGNMENTS_STEM}_by_run.csv"] = by_run_record
     template_identity = runner.identity(template_path)
+    baseline_identity = _baseline_layout(layout, work)
     data_directory = work / "data"
     data = _load_figure_data(prepared, reduced, data_directory, reuse=reuse_data)
     lca = pd.read_parquet(data_directory / "fig5_peptide_lca.parquet")
@@ -381,7 +408,7 @@ def render(  # noqa: PLR0913, PLR0915 -- validate, render and bind canonical art
         "phase": "rendering",
     }
     runner.write_json(state_path, state)
-    runner.write_json(work / "SOURCE_LAYOUT.json", layout)
+    runner.check_identity(baseline_identity, digest=True)
     started = time.perf_counter()
     try:
         names = _copy_figure_data(data_directory, summary, assignment_records)
@@ -403,7 +430,7 @@ def render(  # noqa: PLR0913, PLR0915 -- validate, render and bind canonical art
             "scientific_model": MODEL,
             "population": inputs["population"],
             "source_figure_provenance": layout["source_figure_provenance"],
-            "baseline_layout": runner.identity(work / "SOURCE_LAYOUT.json"),
+            "baseline_layout": baseline_identity,
             "inputs": {
                 **assignment_records,
                 "anplus_cohort": preparation["cohort_input_manifest"],
@@ -424,7 +451,9 @@ def render(  # noqa: PLR0913, PLR0915 -- validate, render and bind canonical art
         }
         runner.write_json(summary / "FIGURE_LAYOUT_PROVENANCE.json", provenance)
         check_layout(provenance)
-        runner.check_identity(template_identity, digest=True)
+        runner.check_identity(baseline_identity, digest=True)
+        if source_summary != summary:
+            runner.check_identity(template_identity, digest=True)
         state.update(
             complete=True,
             phase="complete",
@@ -433,7 +462,7 @@ def render(  # noqa: PLR0913, PLR0915 -- validate, render and bind canonical art
             artwork_measurements=measurements,
         )
         runner.write_json(state_path, state)
-        logger.info("Updated package-rule AN+ figure: {}; shared publication unchanged", summary)
+        logger.info("Updated canonical shared package-rule AN+ figure: {}", summary)
     except BaseException as error:
         (summary / "FIGURE_LAYOUT_PROVENANCE.json").unlink(missing_ok=True)
         state.update(phase="failed", error=f"{type(error).__name__}: {error}")

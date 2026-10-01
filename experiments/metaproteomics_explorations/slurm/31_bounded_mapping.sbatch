@@ -1,4 +1,5 @@
 #!/bin/bash
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%j.log
 set -euo pipefail
 umask 0007
 
@@ -7,13 +8,10 @@ umask 0007
 : "${STAGE:?set all, prepare, scan, or reduce}"
 : "${SLURM_CPUS_PER_TASK:?submit with an explicit CPU allocation}"
 
-mkdir -p "$OUTPUT_ROOT/logs" "$OUTPUT_ROOT/tmp" "$OUTPUT_ROOT/cache" "$REPO/outputs/.mapping-tmp"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 export PYTHONDONTWRITEBYTECODE=1 PYTHONNOUSERSITE=1
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 NUMBA_NUM_THREADS=1
 export NUMEXPR_NUM_THREADS=1 POLARS_MAX_THREADS=1
-# Keep forkserver socket paths below the AF_UNIX pathname limit.
-export TMPDIR=/proc/self/cwd/outputs/.mapping-tmp
-export SQLITE_TMPDIR="$OUTPUT_ROOT/tmp" XDG_CACHE_HOME="$OUTPUT_ROOT/cache"
 export SLURM_EXPORT_ENV=ALL
 unset SLURM_HINT SBATCH_HINT
 
@@ -53,6 +51,6 @@ case "$STAGE" in
         ;;
 esac
 
-exec srun --chdir="$REPO" --nodes=1 --ntasks=1 --cpus-per-task="$SLURM_CPUS_PER_TASK" \
+srun --chdir="$REPO" --nodelist="$SLURMD_NODENAME" --nodes=1 --ntasks=1 --cpus-per-task="$SLURM_CPUS_PER_TASK" \
     --exact --cpu-bind=none "$REPO/.venv/bin/python" \
     -m experiments.metaproteomics_explorations.package_mapping_bounded "${args[@]}"

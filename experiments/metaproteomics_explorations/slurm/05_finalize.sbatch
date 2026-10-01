@@ -4,11 +4,12 @@
 #SBATCH --cpus-per-task=4
 #SBATCH --mem=64G
 #SBATCH --time=02:00:00
-#SBATCH --output=logs/%x_%j.log
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%j.log
 set -euo pipefail
 
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout}"
 OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 PREDICTIONS_DIR="${PREDICTIONS_DIR:?set PREDICTIONS_DIR to the prediction CSV directory}"
 # Select the exact-only table or one/both completed descriptive rescue layers.
 # The submitter always exports this value so a resume cannot silently choose a mode.

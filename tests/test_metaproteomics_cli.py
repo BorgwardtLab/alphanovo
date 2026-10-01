@@ -297,7 +297,7 @@ def test_load_predictions_filters_saved_rows_and_projects_contract(tmp_path: Pat
         }
     ).to_csv(predictions_dir / "run_a_predictions.csv", index=False)
 
-    frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
+    frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8, temp_root=tmp_path)
 
     assert frame.columns.tolist() == ["sample", "peptide", "pattern", "norm", "modified"]
     assert frame["peptide"].tolist() == ["PEPTIDEK", "IOWBEAMK", "ACDEFGHIK"]
@@ -318,7 +318,7 @@ def test_load_predictions_requires_modified_spelling_column(tmp_path: Path) -> N
     ).to_csv(predictions_dir / "run_a_predictions.csv", index=False)
 
     with pytest.raises(ValueError, match="peptide_prediction_detokenized"):
-        cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
+        cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8, temp_root=tmp_path)
 
 
 def test_load_predictions_preserves_row_with_missing_modified_spelling(tmp_path: Path) -> None:
@@ -335,7 +335,7 @@ def test_load_predictions_preserves_row_with_missing_modified_spelling(tmp_path:
         }
     ).to_csv(predictions_dir / "run_a_predictions.csv", index=False)
 
-    frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8)
+    frame = cli.load_predictions(predictions_dir, min_score=0.9, min_length=8, min_resolved=8, temp_root=tmp_path)
 
     assert frame["peptide"].tolist() == ["PEPTIDEK"]
     assert frame["modified"].isna().all()

@@ -5,10 +5,11 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=12G
 #SBATCH --time=24:00:00
-#SBATCH --output=logs/%x_%j.log
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%j.log
 set -euo pipefail
 : "${REPO:?set AlphaNovo checkout}"
 : "${OUTPUT_ROOT:?set canonical experiment root}"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 : "${STAGE:?set prepare, plan, map, or merge}"
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1
 cd "$REPO"
@@ -36,7 +37,7 @@ case "$STAGE" in
     fi
     : "${SLURM_CPUS_PER_TASK:?allocate one CPU per mapping worker}"
     # Login-shell hints can conflict with explicit thread binding and SMT allocation.
-    env -u SLURM_HINT srun --nodes=1 --ntasks=1 --cpus-per-task="$SLURM_CPUS_PER_TASK" \
+    env -u SLURM_HINT srun --nodelist="$SLURMD_NODENAME" --nodes=1 --ntasks=1 --cpus-per-task="$SLURM_CPUS_PER_TASK" \
       --exact --cpu-bind=verbose,threads \
       uv run --no-sync python -m experiments.metaproteomics_explorations.isobaric_workers \
       --output-root "$OUTPUT_ROOT" --workers "$SLURM_CPUS_PER_TASK"

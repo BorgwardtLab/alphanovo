@@ -9,7 +9,7 @@ mass equivalence tests every remaining peptide. Per-sample summaries partition
 rows as microbial, human, contaminant, shared, unmatched, or unsearchable.
 
 All heavy artifacts (downloaded FASTAs, shards, match tables, plots) live under
-``--output-root`` (default ``outputs/metaproteomics_explorations``) and are never committed.
+``--output-root`` (default shared ``outputs/metaproteomics_explorations``) and are never committed.
 
 Subcommands form the pipeline, wired together by the SLURM scripts in ``slurm/``:
 
@@ -28,6 +28,7 @@ Subcommands form the pipeline, wired together by the SLURM scripts in ``slurm/``
 import gzip
 import hashlib
 import json
+import os
 import random
 import re
 import shutil
@@ -39,6 +40,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 import matplotlib as mpl
+
+from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT, TMP_ROOT
 
 mpl.use("Agg")
 import matplotlib.pyplot as plt
@@ -76,7 +79,7 @@ BAG_BRACKET_PATTERN = r"\[[^\]]*\]"
 RESIDUE_PATTERN = r"[A-Z]"
 PEPTIDE_SEQUENCE_PATTERN = RESIDUE_PATTERN + "+"
 
-DEFAULT_OUTPUT_ROOT = Path("outputs/metaproteomics_explorations")
+DEFAULT_OUTPUT_ROOT = OUTPUT_ROOT / "metaproteomics_explorations"
 DEFAULT_PREDICTIONS_DIR = Path(
     "/fs/pool/pool-mann-projects/Peter/Masters_Thesis_RAW_files/alphanovo_inference_2026_07_03"
 )
@@ -514,6 +517,7 @@ def load_predictions(
     min_score: float,
     min_length: int,
     min_resolved: int,
+    temp_root: Path | None = None,
 ) -> pd.DataFrame:
     """Load eligible predictions with the FASTA-extension filter.
 
@@ -531,6 +535,9 @@ def load_predictions(
         Minimum unmodified peptide length to keep.
     min_resolved : int
         Minimum number of residue letters outside anchor bags.
+    temp_root : pathlib.Path, optional
+        Temporary prediction-materialization directory. Defaults to ``TMPDIR``
+        when set, otherwise the shared metaproteomics temporary workspace.
 
     Returns
     -------
@@ -549,7 +556,9 @@ def load_predictions(
         use_mass_equiv=True,
         mass_equiv_max_substitutions=1,
     )
-    with TemporaryDirectory(prefix="metaproteomics-predictions-") as temporary_dir:
+    temporary_parent = temp_root if temp_root is not None else Path(os.environ.get("TMPDIR", str(TMP_ROOT)))
+    temporary_parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix="metaproteomics-predictions-", dir=temporary_parent) as temporary_dir:
         temporary_root = Path(temporary_dir)
         for source in paths:
             staged = _materialize_analysis_predictions(

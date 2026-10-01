@@ -10,7 +10,8 @@
 # runs the one finalizer in ``both`` mode against already completed sweep outputs.
 set -euo pipefail
 cd "$(dirname "$0")"
-mkdir -p logs
+export LOG_ROOT="${LOG_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs}"
+mkdir -p "$LOG_ROOT"
 START="${1:-download}"
 N_SHARDS="${N_SHARDS:-24}"
 BAG_ARRAY_CONCURRENCY="${BAG_ARRAY_CONCURRENCY:-24}"
@@ -30,9 +31,9 @@ submit_after() {  # submit_after <dependency-or-empty> <script> [extra sbatch ar
     shift 2
     local jid
     if [ -z "$previous" ]; then
-        jid=$(sbatch --parsable "$@" "$script")
+        jid=$(sbatch --parsable --output="$LOG_ROOT/%x_%A_%a.log" "$@" "$script")
     else
-        jid=$(sbatch --parsable --dependency=afterok:"$previous" "$@" "$script")
+        jid=$(sbatch --parsable --output="$LOG_ROOT/%x_%A_%a.log" --dependency=afterok:"$previous" "$@" "$script")
     fi
     echo "$script${*:+ ($*)} -> $jid" >&2
     printf '%s\n' "$jid"

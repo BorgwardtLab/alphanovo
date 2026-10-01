@@ -4,7 +4,7 @@
 #SBATCH --cpus-per-task=1
 #SBATCH --mem=8G
 #SBATCH --time=01:00:00
-#SBATCH --output=logs/%x_%A_%a.log
+#SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/logs/%x_%A_%a.log
 # Anchor-bag rescue over one arm, one single-core task per catalogue shard.
 # CPU-only, and it belongs on the CPU partition. Do not name p.hpcl93 here: SLURM picks the
 # partition offering the earliest start with no regard for list order, so a comma list sends
@@ -21,6 +21,7 @@ set -euo pipefail
 
 REPO="${REPO:?set REPO to a stable AlphaNovo checkout}"
 OUTPUT_ROOT="${OUTPUT_ROOT:?set OUTPUT_ROOT to a stable experiment root}"
+source "$REPO/experiments/metaproteomics_explorations/slurm/artifact_environment.sh"
 ARM="${ARM:-target}"
 AB="$OUTPUT_ROOT/matches/anchor_bag"
 PATTERNS="${PATTERNS:-$AB/patterns.txt}"

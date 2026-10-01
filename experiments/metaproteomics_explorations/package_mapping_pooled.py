@@ -24,17 +24,17 @@ from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils import anchor_bag_matcher, mass_equivalent, peptides
 from alphanovo.utils.logging import configure_logging
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
+from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT
 from outputs import anchor_mapping_evidence as evidence
 from outputs import anchor_mapping_runner as runner
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
-REPO = Path(__file__).resolve().parents[2]
-DEFAULT_LAUNCH_ROOT = REPO / "outputs/dda_three_searches_20260923T193218Z"
+DEFAULT_LAUNCH_ROOT = OUTPUT_ROOT / "dda_three_searches_20260923T193218Z"
 DEFAULT_BASELINE_ROOT = Path(
     "/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/pooled_fasta_overlap_20260923T101830Z_31e9612dd"
 )
-DEFAULT_REFERENCE_PREPARATION = REPO / "outputs/package_mapping/preparation"
-DEFAULT_OUTPUT = REPO / "outputs/package_mapping_pooled_20260924T074608Z"
+DEFAULT_REFERENCE_PREPARATION = OUTPUT_ROOT / "package_mapping/preparation"
+DEFAULT_OUTPUT = OUTPUT_ROOT / "package_mapping_pooled_20260924T074608Z"
 ASSIGNMENT_COLUMNS = (
     "arm",
     "search_arm",
@@ -288,6 +288,23 @@ def _write_memberships(output: Path, runs: list[str], per_run: dict, cohort: dic
     return runner.identity(evidence_path), runner.identity(query_path)
 
 
+def _validate_execution_workflow(completion: dict, workflow_path: Path) -> None:
+    """Bind the historical invocation to either its original or verified relocated workflow."""
+    command = completion["command"]
+    if command.count("--workflow") != 1:
+        raise ValueError("Completed pooled AN+ command must name one workflow")
+    executed_path = command[command.index("--workflow") + 1]
+    if "storage_relocation" in completion:
+        relocation = completion["storage_relocation"]
+        original = _read_json(_check_record(relocation["original_manifest"], digest=True))
+        if original["command"] != command:
+            raise ValueError("Relocated completion changed the historical execution command")
+        if not _matches_path(relocation["execution_paths"][executed_path], workflow_path):
+            raise ValueError("Relocated execution workflow does not match its preserved binding")
+    elif Path(executed_path).resolve() != workflow_path.resolve():
+        raise ValueError("Completed pooled AN+ command does not use its bound workflow")
+
+
 def _validated_settings(launch_root: Path, plus_completion: dict, baseline: dict) -> tuple[dict, dict]:
     configuration = _read_json(launch_root / "msfragger_an.json")
     start = _read_json(launch_root / "msfragger_an/START.json")
@@ -304,12 +321,7 @@ def _validated_settings(launch_root: Path, plus_completion: dict, baseline: dict
         or equivalence.get("changed_keys") != ["database.db-path"]
     ):
         raise ValueError("Executed pooled AN+ workflow differs beyond its database path")
-    command = plus_completion["command"]
-    if (
-        command.count("--workflow") != 1
-        or Path(command[command.index("--workflow") + 1]).resolve() != workflow_path.resolve()
-    ):
-        raise ValueError("Completed pooled AN+ command does not use its bound workflow")
+    _validate_execution_workflow(plus_completion, workflow_path)
     params_record = _completion_output(plus_completion, "fragger.params")
     params_path = _check_record(params_record, digest=True)
     if params_path.resolve() != (launch_root / "msfragger_an/fragger.params").resolve():
