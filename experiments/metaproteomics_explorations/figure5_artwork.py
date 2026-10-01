@@ -1314,6 +1314,17 @@ def _pooled_population(source: Path, offered: pd.DataFrame, output: Path) -> tup
     }
 
 
+def _copy_example_criteria(output: Path) -> dict:
+    source = SHARED / "outputs/uhgp_clustering_mechanism_20260927T095422Z/EXAMPLE_CRITERIA.json"
+    if _json(source)["declared_before_population_results"] is not True:
+        raise ValueError("Pooled example criteria must retain their original predeclared policy")
+    original = peptide_inputs.file_identity(source)
+    copied = _copy_certificate(source, output / "EXAMPLE_CRITERIA.json")
+    record = {"status": "complete", "source": original, "copy": copied}
+    _write(output / "EXAMPLE_CRITERIA_PROVENANCE.json", record)
+    return record
+
+
 def _pooled_bridge(run_root: Path, results_root: Path, output: Path, reference_root: Path) -> dict:
     prepared, catalog, rows = _preparation(run_root)
     _, paths = _completed(results_root, {"pooled_observations"})
@@ -1321,6 +1332,7 @@ def _pooled_bridge(run_root: Path, results_root: Path, output: Path, reference_r
     acquisitions = _run_identities(plus)
     if acquisitions != _run_identities(minus) or len(acquisitions) != 48:
         raise ValueError("Pooled validation inputs do not preserve the matched 48 acquisitions")
+    criteria = _copy_example_criteria(output)
     _, report_paths = _completed(run_root / "reporting/searches/pooled_augmented", {"searchable_products"})
     offered = pd.read_parquet(report_paths["searchable_products"])
     destination = output / "population"
@@ -1346,6 +1358,7 @@ def _pooled_bridge(run_root: Path, results_root: Path, output: Path, reference_r
         "provenance": {
             "prepared": peptide_inputs.file_identity(run_root / "PREPARED.json"),
             "reporting": peptide_inputs.file_identity(results_root / "COMPLETE.json"),
+            "example_criteria": criteria,
         },
         "qualification": prepared["qualification"],
         "producer": peptide_inputs.file_identity(Path(__file__)),

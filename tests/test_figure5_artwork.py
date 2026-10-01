@@ -133,6 +133,55 @@ def pooled_row():
     }
 
 
+@pytest.fixture
+def example_criteria(tmp_path, monkeypatch):
+    monkeypatch.setattr(artwork, "SHARED", tmp_path / "shared")
+    source = artwork.SHARED / "outputs/uhgp_clustering_mechanism_20260927T095422Z/EXAMPLE_CRITERIA.json"
+    artwork._write(source, {"declared_before_population_results": True, "maximum_examples": 3})
+    return source, tmp_path / "validation"
+
+
+def test_pooled_example_criteria_preserves_bytes_and_source_identity(example_criteria):
+    source, output = example_criteria
+    before = artwork.peptide_inputs.file_identity(source)
+    modified = source.stat().st_mtime_ns
+    record = artwork._copy_example_criteria(output)
+    target = output / "EXAMPLE_CRITERIA.json"
+    assert target.read_bytes() == source.read_bytes()
+    assert record["source"] == before
+    assert record["copy"] == artwork.peptide_inputs.file_identity(target)
+    assert artwork._json(output / "EXAMPLE_CRITERIA_PROVENANCE.json") == record
+    assert artwork.peptide_inputs.file_identity(source) == before
+    assert source.stat().st_mtime_ns == modified
+
+
+def test_pooled_example_criteria_requires_original_predeclaration(example_criteria):
+    source, output = example_criteria
+    source.write_text(json.dumps({"declared_before_population_results": False}))
+    with pytest.raises(ValueError, match="original predeclared policy"):
+        artwork._copy_example_criteria(output)
+    assert not output.exists()
+
+
+def test_pooled_example_criteria_requires_source(example_criteria):
+    source, output = example_criteria
+    source.unlink()
+    with pytest.raises(FileNotFoundError):
+        artwork._copy_example_criteria(output)
+    assert not output.exists()
+
+
+def test_pooled_example_criteria_never_overwrites_existing_policy(example_criteria):
+    _, output = example_criteria
+    target = output / "EXAMPLE_CRITERIA.json"
+    artwork._write(target, {"retained": True})
+    before = target.read_bytes()
+    with pytest.raises(FileExistsError):
+        artwork._copy_example_criteria(output)
+    assert target.read_bytes() == before
+    assert not (output / "EXAMPLE_CRITERIA_PROVENANCE.json").exists()
+
+
 def test_pooled_bridge_retains_raw_false_an_mapping_without_support(pooled_row):
     observation, assignment = artwork._pooled_row(pooled_row, {})
     assert observation["protein_ids"] == ["AN_false", "ref"]

@@ -516,6 +516,11 @@ and job before preparing fresh publication. The failed report's execution record
 remains intact. The pooled report is a single-command Typer CLI, invoked with
 `--root` directly; regression checks parse the planned arguments with that actual
 command.
+Pooled validation preparation also carries the original predeclared
+`EXAMPLE_CRITERIA.json` into its workspace. The input provenance binds both
+the original and copied declarations; a missing or undeclared policy fails
+preparation before the new population is written. Report recovery preserves
+the same policy and completed owner assessments.
 Taxonomy preparation and profiling require one allocated physical CPU per worker;
 the pipeline rejects a plan that under-allocates them before submission.
 Producer freezing and submission also import every scheduled module and exercise
