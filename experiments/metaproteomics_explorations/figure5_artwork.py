@@ -438,7 +438,7 @@ def _taxonomy(fig: plt.Figure, panel: tuple, micro: pd.DataFrame) -> None:
     ax = _axes(fig, (0.35, 0.35, width - 0.7, height - 4), panel, polar=True)
     root = figures._build_taxonomy_tree(micro)
     figures._draw_taxonomy_tree(
-        ax, root, micro, label_pt=PT, hub_text=f"Phylum identified for\n{root.n_peptides:,} peptides"
+        ax, root, micro, label_pt=PT, hub_text=f"Phylum identified\n{root.n_peptides:,} peptides"
     )
 
 
