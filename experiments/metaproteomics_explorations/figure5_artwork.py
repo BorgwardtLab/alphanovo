@@ -277,6 +277,32 @@ def _heldout(fig: plt.Figure, panel: tuple, yields: dict) -> None:
     ax.text((width - 0.7) / 2, height - 4, "AN-only group yield / all-12 (%)", ha="center", va="bottom", fontsize=PT)
 
 
+def _assignment_row_geometry(height: float) -> tuple[float, float]:
+    row_height = (height - 4) / 2
+    label_height = figures._text_extent_mm("Hg", PT, 1)[1]
+    clearance = label_height / 4
+    gaps = (
+        0.28 * row_height - label_height - 1.2,
+        0.32 * row_height - 2.4,
+        0.4 * row_height - label_height - 1.6,
+    )
+    if not math.isfinite(row_height) or min(gaps) < clearance:
+        raise ValueError("Search-yield panel rows cannot fit their labels, bars and scale")
+    return row_height, label_height
+
+
+def _assignment_scale(ax: plt.Axes, geometry: tuple[float, float, float], maximum: int, units: str) -> None:
+    inset, span, tick_top = geometry
+    baseline = tick_top - 0.4
+    ax.plot([inset, inset + span], [baseline, baseline], color=INK, linewidth=plot_settings.linewidths["small"])
+    for x, text, anchor in (
+        (inset, "0", "left"),
+        (inset + span / 2, units, "center"),
+        (inset + span, str(maximum), "right"),
+    ):
+        ax.text(x, tick_top, text, va="top", ha=anchor, fontsize=PT)
+
+
 def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
     endpoints = copy.deepcopy(endpoints)
     for groups in endpoints["ambiguity_groups"].values():
@@ -298,9 +324,10 @@ def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
             "thousand groups",
         ),
     )
+    row_height, label_height = _assignment_row_geometry(height)
     for number, (key, heading, columns, unit, units) in enumerate(specifications):
         rows = endpoints[key]
-        top = number * 15.7
+        top = number * row_height
         maximum = max(rows[label]["total"] for label in ("AN\u2212", "AN+")) / unit
         maximum = max(1, math.ceil(maximum))
         inset, span = 4.5, width - 0.7 - 4.5
@@ -311,7 +338,7 @@ def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
         ax.text(
             width - 0.7, top, "Undefined" if change is None else f"{change:+.1f}%", ha="right", va="top", fontsize=PT
         )
-        for y, label in ((top + 4, "AN\u2212"), (top + 8, "AN+")):
+        for y, label in ((top + row_height * 0.28, "AN\u2212"), (top + row_height * 0.6, "AN+")):
             ax.text(0, y, label, va="center", fontsize=PT)
             offset = 0
             for category in columns:
@@ -345,13 +372,7 @@ def _assignment(fig: plt.Figure, panel: tuple, endpoints: dict) -> None:
                         color="white" if fill == BLUE else INK,
                     )
                 offset += length
-        ax.plot([inset, inset + span], [top + 11, top + 11], color=INK, linewidth=plot_settings.linewidths["small"])
-        for x, text, anchor in (
-            (inset, "0", "left"),
-            (inset + span / 2, units, "center"),
-            (inset + span, str(maximum), "right"),
-        ):
-            ax.text(x, top + 11.4, text, va="top", ha=anchor, fontsize=PT)
+        _assignment_scale(ax, (inset, span, top + row_height - label_height), maximum, units)
 
 
 def _percentages(fig: plt.Figure, panel: tuple, rows: list[dict], title: str, denominator: int) -> None:

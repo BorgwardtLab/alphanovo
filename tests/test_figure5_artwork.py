@@ -52,6 +52,29 @@ def yields():
     }
 
 
+@pytest.mark.parametrize("height", [32, 39])
+def test_search_yield_rows_fill_canvas_without_changing_endpoints(tmp_path, endpoints, height):
+    original = copy.deepcopy(endpoints)
+    with artwork.manuscript_style():
+        fig = artwork._figure(artwork.plot_settings.preset_sizes["0.2"], height)
+        artwork._assignment(fig, (0, 0, *fig.get_size_inches() * 25.4), endpoints)
+        record = artwork._save(fig, tmp_path / "assignment")
+    artwork.plt.close(fig)
+    assert record["ink"]["width"] >= 0.92
+    assert record["ink"]["height"] >= 0.92
+    assert endpoints == original
+
+
+def test_search_yield_rows_reject_a_canvas_too_short_for_labels(endpoints):
+    with artwork.manuscript_style():
+        fig = artwork._figure(artwork.plot_settings.preset_sizes["0.2"], 18)
+        try:
+            with pytest.raises(ValueError, match="cannot fit"):
+                artwork._assignment(fig, (0, 0, *fig.get_size_inches() * 25.4), endpoints)
+        finally:
+            artwork.plt.close(fig)
+
+
 def test_endpoint_audit_overlap_is_preserved(endpoints, yields):
     artwork.validate_endpoints(endpoints, yields)
     assert endpoints["ambiguity_groups"]["AN+"]["unresolved"] == 2

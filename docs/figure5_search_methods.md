@@ -485,6 +485,10 @@ Existing frozen runs, source snapshots and submitted jobs retain their original
 execution and provenance. New artwork is staged under the corrected generation's
 `artwork/` for verification; the canonical `summary/` bundle retains its previous
 lineage until the new scientific inputs and artwork have been checked.
+The search-yield panel distributes both endpoint rows across its preserved canvas
+and verifies room for labels, bars and scales before export. A layout repair reuses
+completed scientific inputs in a new artwork generation and retains the ink-fill,
+font, stroke, canvas and clipping checks.
 The fresh downstream plan lets reinjection validation consume its own completed
 reduction independently of the pools. Pooled validation and taxonomy consume the
 pooled reduction, and main artwork also requires the combined summary. Reference
