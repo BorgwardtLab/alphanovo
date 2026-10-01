@@ -1,0 +1,395 @@
+{
+  "engine_sha256": "9a16aa5a9963b26b6a9f60e54a84c19cc08377068e0c062d0825b1418a227ef5",
+  "ion": [
+    {
+      "Assigned Modifications": "13M(15.9949), 15M(15.9949), 17M(15.9949), 22M(15.9949)",
+      "Charge": "3",
+      "Entry Name": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Expectation": "0.00000000007983",
+      "Gene": "",
+      "Intensity": "0.0000",
+      "M/Z": "831.3651",
+      "Mapped Genes": "",
+      "Mapped Proteins": "",
+      "Modified Sequence": "ADAADIVVADAGM[147]NM[147]SM[147]APYAMTK",
+      "Next AA": "-",
+      "Observed Mass": "2491.0737",
+      "Observed Modifications": "",
+      "Peptide Length": "24",
+      "Peptide Sequence": "ADAADIVVADAGMNMSMAPYAMTK",
+      "Prev AA": "K",
+      "Probability": "1.0000",
+      "Protein": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Description": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein End": "26",
+      "Protein ID": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Start": "3",
+      "Spectral Count": "2"
+    }
+  ],
+  "max_variable_mods": 3,
+  "native_forms": [
+    {
+      "acetyl": false,
+      "neutral_mass": 2443.089111328125,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2459.083984375,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        13
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2459.083984375,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        15
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2459.083984375,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        17
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2459.083984375,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        22
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2475.078857421875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        13,
+        15
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2475.078857421875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        13,
+        17
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2475.078857421875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        13,
+        22
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2475.078857421875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        15,
+        17
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2475.078857421875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        15,
+        22
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2475.078857421875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        17,
+        22
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2491.07373046875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        13,
+        15,
+        17
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2491.07373046875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        13,
+        15,
+        22
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2491.07373046875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        13,
+        17,
+        22
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    },
+    {
+      "acetyl": false,
+      "neutral_mass": 2491.07373046875,
+      "occurrences": [
+        {
+          "end0": 26,
+          "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+          "protein_nterm": false,
+          "start0": 2
+        }
+      ],
+      "oxidation_sites": [
+        15,
+        17,
+        22
+      ],
+      "sequence": "ADAADIVVADAGMNMSMAPYAMTK"
+    }
+  ],
+  "peptide": [
+    {
+      "Assigned Modifications": "13M(15.9949), 15M(15.9949), 17M(15.9949), 22M(15.9949)",
+      "Charges": "3",
+      "Entry Name": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Gene": "",
+      "Intensity": "0.000000",
+      "Mapped Genes": "",
+      "Mapped Proteins": "",
+      "Next AA": "-",
+      "Observed Modifications": "",
+      "Peptide": "ADAADIVVADAGMNMSMAPYAMTK",
+      "Peptide Length": "24",
+      "Prev AA": "K",
+      "Probability": "1.0000",
+      "Protein": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Description": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein End": "26",
+      "Protein ID": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Start": "3",
+      "Spectral Count": "2"
+    }
+  ],
+  "protein_id": "a|alphanovo_A_33246|alphanovo_A_33246",
+  "psm": [
+    {
+      "Assigned Modifications": "13M(15.9949), 15M(15.9949), 17M(15.9949)",
+      "Calculated M/Z": "831.3652",
+      "Calculated Peptide Mass": "2491.0737",
+      "Calibrated Observed M/Z": "831.3694",
+      "Calibrated Observed Mass": "2491.0864",
+      "Charge": "3",
+      "Delta Mass": "0.0127",
+      "Entry Name": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Expectation": "0.00000000007983",
+      "Extended Peptide": "XK.ADAADIVVADAGMNMSMAPYAMTK.",
+      "Gene": "",
+      "Hyperscore": "39.6180",
+      "Intensity": "0.0000",
+      "Is Unique": "true",
+      "Mapped Genes": "",
+      "Mapped Proteins": "",
+      "Modified Peptide": "ADAADIVVADAGM[147]NM[147]SM[147]APYAMTK",
+      "Next AA": "-",
+      "Nextscore": "27.8330",
+      "Number of Enzymatic Termini": "2",
+      "Number of Missed Cleavages": "0",
+      "Observed M/Z": "831.3694",
+      "Observed Mass": "2491.0864",
+      "Observed Modifications": "",
+      "Peptide": "ADAADIVVADAGMNMSMAPYAMTK",
+      "Peptide Length": "24",
+      "Prev AA": "K",
+      "Probability": "1.0000",
+      "Protein": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Description": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein End": "26",
+      "Protein ID": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Start": "3",
+      "Purity": "0.00",
+      "RTScore": "8.1538",
+      "Retention": "6292.0270",
+      "SpectralSim": "0.9657",
+      "Spectrum": "20181231_QX7_PhGe_LC95_SA_TechnicalReplicates_4_190104205346.143286.143286.3",
+      "Spectrum File": "interact-20181231_QX7_PhGe_LC95_SA_TechnicalReplicates_4_190104205346.pep.xml"
+    },
+    {
+      "Assigned Modifications": "13M(15.9949), 17M(15.9949), 22M(15.9949)",
+      "Calculated M/Z": "831.3652",
+      "Calculated Peptide Mass": "2491.0737",
+      "Calibrated Observed M/Z": "831.3696",
+      "Calibrated Observed Mass": "2491.0870",
+      "Charge": "3",
+      "Delta Mass": "0.0131",
+      "Entry Name": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Expectation": "0.00000000014430",
+      "Extended Peptide": "XK.ADAADIVVADAGMNMSMAPYAMTK.",
+      "Gene": "",
+      "Hyperscore": "38.8600",
+      "Intensity": "0.0000",
+      "Is Unique": "true",
+      "Mapped Genes": "",
+      "Mapped Proteins": "",
+      "Modified Peptide": "ADAADIVVADAGM[147]NMSM[147]APYAM[147]TK",
+      "Next AA": "-",
+      "Nextscore": "38.8360",
+      "Number of Enzymatic Termini": "2",
+      "Number of Missed Cleavages": "0",
+      "Observed M/Z": "831.3696",
+      "Observed Mass": "2491.0870",
+      "Observed Modifications": "",
+      "Peptide": "ADAADIVVADAGMNMSMAPYAMTK",
+      "Peptide Length": "24",
+      "Prev AA": "K",
+      "Probability": "1.0000",
+      "Protein": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Description": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein End": "26",
+      "Protein ID": "a|alphanovo_A_33246|alphanovo_A_33246",
+      "Protein Start": "3",
+      "Purity": "0.00",
+      "RTScore": "10.0942",
+      "Retention": "6310.9907",
+      "SpectralSim": "0.9793",
+      "Spectrum": "20181231_QX7_PhGe_LC95_SA_TechnicalReplicates_7.143671.143671.3",
+      "Spectrum File": "interact-20181231_QX7_PhGe_LC95_SA_TechnicalReplicates_7.pep.xml"
+    }
+  ],
+  "sequence": "ADAADIVVADAGMNMSMAPYAMTK",
+  "source_search": "crossfit_A_augmented"
+}
