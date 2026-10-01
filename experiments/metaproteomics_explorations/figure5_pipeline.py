@@ -519,6 +519,7 @@ def submit_plan(plan_path: Path) -> dict:
     receipt_path = plan_path.parent / "SUBMITTED.json"
     with (plan_path.parent / ".submission.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
+        receipt: dict
         if receipt_path.exists():
             receipt = _read(receipt_path)
             if receipt["plan"] != _identity(plan_path):
@@ -827,7 +828,7 @@ def register_validation(parent: Path, released: Path, scope: str, output: Path) 
     with (directory / ".registration.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         registry_path = directory / "REGISTERED.json"
-        registry = (
+        registry: dict = (
             _read(registry_path)
             if registry_path.exists()
             else {
@@ -843,7 +844,7 @@ def register_validation(parent: Path, released: Path, scope: str, output: Path) 
             raise ValueError("Validation population already registered different scientific jobs")
         registry["populations"][scope] = registration
         _replace(registry_path, registry)
-        value = {
+        value: dict = {
             "status": "complete",
             "registration": registration,
             "registry": str(registry_path),
