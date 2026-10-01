@@ -509,6 +509,13 @@ then binds each validation report to its exact original coordinator plan, fan-ou
 receipt, source manifest and submitted report job. A separate publication plan
 revalidates both scientific reports and the joined summary before rendering the
 validation supplement with explicit paths to the two validation workspaces.
+A report-only recovery can reuse a completed assessment merge through its bound
+completion wrapper. It freezes a new consumer, writes the report to its unused
+summary directory, and registers the replacement report's actual plan, producer
+and job before preparing fresh publication. The failed report's execution record
+remains intact. The pooled report is a single-command Typer CLI, invoked with
+`--root` directly; regression checks parse the planned arguments with that actual
+command.
 Taxonomy preparation and profiling require one allocated physical CPU per worker;
 the pipeline rejects a plan that under-allocates them before submission.
 Producer freezing and submission also import every scheduled module and exercise

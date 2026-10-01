@@ -14,7 +14,12 @@ from typer.main import get_command
 from typer.testing import CliRunner
 
 from experiments.metaproteomics_explorations import figure5_artwork as artwork
-from experiments.metaproteomics_explorations import figure5_assessments, figure5_pipeline, uhgp_clustering_align
+from experiments.metaproteomics_explorations import (
+    figure5_assessments,
+    figure5_pipeline,
+    uhgp_clustering_align,
+    uhgp_clustering_report,
+)
 
 
 @pytest.fixture
@@ -303,6 +308,15 @@ def _expanded_owners(root: Path, scope: str, count: int, *, workers: int = 8, bl
     artwork._write(path, {"blocks" if scope == "reinjection" else "shards": count})
     artwork.expand_validation(scope, root, workers, blocks_per_job)
     return artwork._json(root / "EXPANDED_PLAN.json")
+
+
+def test_pooled_report_plan_parses_with_actual_single_command_cli(tmp_path):
+    plan = _expanded_owners(tmp_path, "pooled", 1)
+    action = plan["actions"]["clustering-report"]
+    command = get_command(uhgp_clustering_report.app)
+    with command.make_context("uhgp_clustering_report", action["argv"][2:]) as context:
+        assert context.params == {"root": str(tmp_path)}
+    assert action["native_certificates"] == [str(tmp_path / "summary/COMPLETE.json")]
 
 
 def _qualified_middle(root: Path, scope: str, initial: dict, profile: dict, *, reused: bool = False) -> dict:

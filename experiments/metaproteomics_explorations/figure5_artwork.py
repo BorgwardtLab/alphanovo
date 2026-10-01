@@ -2298,7 +2298,7 @@ def expand_validation(
         )
         builder.add(
             "clustering-report",
-            ["uhgp_clustering_report", "run", "--root", root],
+            ["uhgp_clustering_report", "--root", root],
             ["clustering-merge"],
             (8, 64, 3),
             [root / "summary/COMPLETE.json"],
