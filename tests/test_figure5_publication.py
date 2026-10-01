@@ -1,6 +1,7 @@
 """Mixed-generation publication gates retain each original scientific owner."""
 
 import copy
+import importlib
 import json
 import os
 import shutil
@@ -420,6 +421,9 @@ def _search_source(case: SimpleNamespace, repository: Path) -> None:
     provenance = pipeline._run_provenance(case.new)
     source = provenance / "search-source"
     additions = pipeline._new_producers(repository, pipeline.NEW_MODULES, {})
+    names = tuple(Path(name).stem for name in pipeline.NEW_MODULES) + pipeline.VALIDATION_MODULES
+    for name in names:
+        importlib.import_module(f"experiments.metaproteomics_explorations.{name}")
     relatives = {Path("alphanovo/utils/figures/baselines.yaml"), Path("alphanovo/constants/vocabulary.yaml")}
     for module in tuple(sys.modules.values()):
         if module is None:
@@ -431,7 +435,11 @@ def _search_source(case: SimpleNamespace, repository: Path) -> None:
         if path.suffix != ".py" or not path.is_relative_to(repository):
             continue
         relative = path.relative_to(repository)
-        if relative.parts[0] in {"alphanovo", "scripts", "experiments", "outputs"} and str(relative) not in additions:
+        if (
+            relative.parts[0] in {"alphanovo", "scripts", "experiments", "outputs"}
+            and str(relative) not in additions
+            and str(relative) not in pipeline.POSTSEARCH_DEPENDENCIES
+        ):
             relatives.add(relative)
     files = []
     for relative in sorted(relatives):
@@ -457,6 +465,13 @@ def test_frozen_publication_closure_prepares_and_submits_with_original_report_de
     assert rows[publication.RELATIVE]["original"] == pipeline._identity(Path(publication.__file__))
     assert rows[publication.RELATIVE]["snapshot"]["sha256"] == rows[publication.RELATIVE]["original"]["sha256"]
     assert (source / publication.RELATIVE).stat().st_mode & 0o222 == 0
+    names = tuple(Path(name).stem for name in pipeline.NEW_MODULES) + pipeline.VALIDATION_MODULES
+    assert frozen["imports"]["modules"] == sorted(f"experiments.metaproteomics_explorations.{name}" for name in names)
+    assert "experiments.metaproteomics_explorations.validation" in frozen["imports"]["files"]
+    assert all(
+        rows[relative]["original"] == pipeline._identity(repository / relative)
+        for relative in pipeline.POSTSEARCH_DEPENDENCIES
+    )
     payload = {
         "shared": str(case.shared),
         "reinjection": {key: str(value) for key, value in vars(case.scopes["reinjection"]).items()},
@@ -529,6 +544,41 @@ print(json.dumps({"imports": [str(Path(module.__file__).resolve()) for module in
     plan = _load(Path(payload["publication"]["plan"]))
     assert plan["stages"][0]["argv"][:3] == ["-m", publication.MODULE, "render"]
     assert str(manifest) == plan["source_manifest"]["path"]
+
+
+@pytest.mark.parametrize("missing", pipeline.POSTSEARCH_DEPENDENCIES)
+def test_incomplete_postsearch_closure_cannot_publish_complete_source(mixed_publication, monkeypatch, missing):
+    case = mixed_publication
+    repository = Path(pipeline.__file__).resolve().parents[2]
+    _search_source(case, repository)
+    destination = pipeline._run_provenance(case.new) / "incomplete-postsearch"
+    dependencies = tuple(relative for relative in pipeline.POSTSEARCH_DEPENDENCIES if relative != missing)
+    monkeypatch.setattr(pipeline, "POSTSEARCH_DEPENDENCIES", dependencies)
+    with pytest.raises(ValueError, match=r"validation|native C[+][+] source"):
+        pipeline.freeze_source(case.new, repository, destination, {}, pipeline.NEW_MODULES)
+    assert not (destination / "SOURCE.json").exists()
+
+
+def test_postsearch_dependencies_already_in_search_snapshot_keep_original_ownership(mixed_publication):
+    case = mixed_publication
+    repository = Path(pipeline.__file__).resolve().parents[2]
+    _search_source(case, repository)
+    previous_manifest = pipeline._run_provenance(case.new) / "SOURCE.json"
+    previous = _load(previous_manifest)
+    original = Path(previous["source"])
+    for relative in pipeline.POSTSEARCH_DEPENDENCIES:
+        path = original / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repository / relative, path)
+        identity = pipeline._identity(path)
+        previous["source_files"].append({"relative": relative, "sha256": identity["sha256"], "size": identity["size"]})
+    _json(previous_manifest, previous)
+    destination = pipeline._run_provenance(case.new) / "inherited-postsearch"
+    manifest = pipeline.freeze_source(case.new, repository, destination, {}, pipeline.NEW_MODULES)
+    rows = {row["relative"]: row for row in _load(manifest)["files"]}
+    for relative in pipeline.POSTSEARCH_DEPENDENCIES:
+        assert rows[relative]["original"] == pipeline._identity(original / relative)
+        assert rows[relative]["snapshot"]["sha256"] == rows[relative]["original"]["sha256"]
 
 
 def test_plan_omits_completed_report_dependency_with_original_producer_validation(mixed_publication) -> None:

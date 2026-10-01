@@ -1,5 +1,7 @@
 import json
+import shutil
 import subprocess
+import sys
 from dataclasses import asdict
 from pathlib import Path
 
@@ -8,12 +10,41 @@ import pytest
 from experiments.metaproteomics_explorations import figure5_pipeline as pipeline
 
 
+def _fixture_source(manifest: Path, modules: dict[str, str]) -> Path:
+    source = manifest.parent / "source"
+    source.mkdir(parents=True)
+    repository = Path(pipeline.__file__).resolve().parents[2]
+    files = []
+    for name in {name.split(".")[0] for name in modules} - {"experiments"}:
+        relative = f"{name}/__init__.py"
+        path = source / relative
+        path.parent.mkdir(parents=True)
+        path.write_text("")
+        files.append({"relative": relative, "snapshot": pipeline._identity(path)})
+    for name in ("figure5_pipeline.py", "artifact_paths.py"):
+        relative = f"experiments/metaproteomics_explorations/{name}"
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(repository / relative, path)
+        files.append({"relative": relative, "snapshot": pipeline._identity(path)})
+    for name, text in modules.items():
+        relative = name.replace(".", "/") + ".py"
+        path = source / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text)
+        files.append({"relative": relative, "snapshot": pipeline._identity(path)})
+    (source / ".venv").symlink_to(Path(sys.executable).parents[1], target_is_directory=True)
+    manifest.write_text(json.dumps({"status": "complete", "source": str(source), "files": files}))
+    return source
+
+
+_FIXTURE_CLI = "import typer\napp = typer.Typer()\n@app.callback()\ndef run():\n    pass\n"
+
+
 @pytest.fixture
 def stage_plan(tmp_path: Path) -> Path:
-    source = tmp_path / "source"
-    source.mkdir()
     manifest = tmp_path / "SOURCE.json"
-    manifest.write_text(json.dumps({"status": "complete", "source": str(source)}))
+    _fixture_source(manifest, dict.fromkeys(("example.reducer", "example.reporter", "example.renderer"), _FIXTURE_CLI))
     resource = pipeline.Resources(4, 32, 2)
     stages = [
         pipeline.Stage("reduce", ("-m", "example.reducer"), ("report", "pool"), resource, ("result.json",)),
@@ -74,6 +105,36 @@ def test_submission_rejects_mutated_producer_before_queuing(stage_plan: Path, sc
     with pytest.raises(ValueError, match="Bound pipeline input changed"):
         pipeline.submit_plan(stage_plan)
     assert not scheduler
+
+
+@pytest.mark.parametrize("failure", ["missing", "foreign", "unlisted", "cli"])
+def test_incomplete_frozen_import_or_cli_never_reaches_scheduler(stage_plan: Path, scheduler, failure: str) -> None:
+    manifest = stage_plan.parent / "SOURCE.json"
+    source = stage_plan.parent / "source"
+    reporter = source / "example/reporter.py"
+    if failure == "missing":
+        reporter.write_text(_FIXTURE_CLI + "from example import missing_scientific_helper\n")
+    elif failure == "foreign":
+        reporter.write_text(_FIXTURE_CLI + "from alphanovo.utils import peptides\n")
+    elif failure == "unlisted":
+        (source / "example/helper.py").write_text("value = 1\n")
+        reporter.write_text(_FIXTURE_CLI + "from example import helper\n")
+    else:
+        reporter.write_text("import typer\napp = typer.Typer()\n@app.callback()\ndef run(value: object):\n    pass\n")
+    value = json.loads(manifest.read_text())
+    row = next(row for row in value["files"] if row["relative"] == "example/reporter.py")
+    row["snapshot"] = pipeline._identity(reporter)
+    manifest.write_text(json.dumps(value))
+    plan = json.loads(stage_plan.read_text())
+    plan["source_manifest"] = pipeline._identity(manifest)
+    stage_plan.write_text(json.dumps(plan))
+    with pytest.raises(
+        ValueError, match=r"Frozen stage imports or CLI failed|Imported producer is missing from SOURCE"
+    ):
+        pipeline.submit_plan(stage_plan)
+    assert not scheduler
+    assert not (stage_plan.parent / "SUBMITTED.json").exists()
+    assert not (stage_plan.parent / "scripts").exists()
 
 
 @pytest.mark.parametrize("mutation", ["cycle", "unknown", "duplicate"])
@@ -488,18 +549,8 @@ def validation_plans(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict:
     root.mkdir(parents=True)
     monkeypatch.setattr(pipeline, "SHARED_ROOT", shared)
     provenance = shared / "provenance/run"
-    source = provenance / "source"
-    source.mkdir(parents=True)
     manifest = provenance / "SOURCE.json"
-    manifest.write_text(
-        json.dumps(
-            {
-                "status": "complete",
-                "source": str(source),
-                "files": [{"relative": "experiments/metaproteomics_explorations/figure5_artwork.py"}],
-            }
-        )
-    )
+    _fixture_source(manifest, {"experiments.metaproteomics_explorations.figure5_artwork": _FIXTURE_CLI})
     populations = {}
     for index, (scope, final) in enumerate(
         (("reinjection", "reinjection-validation-report"), ("pooled", "clustering-report")), 1

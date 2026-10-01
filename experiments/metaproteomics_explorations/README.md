@@ -24,7 +24,11 @@ qualified by its original provenance.
 The post-search coordinator is
 [`figure5_pipeline.py`](figure5_pipeline.py). It freezes the producer closure
 before submission, verifies the effective SLURM allocation, and releases stages
-through successful-job dependencies. Reporting for this generation is recorded
+through successful-job dependencies. Freezing and submission both import the
+actual stage modules and exercise their CLI help in the bound Python environment.
+Every imported local producer must appear in `SOURCE.json`; the mapping runner
+also requires its native C++ source. Missing dependencies stop submission before
+any jobs are queued. Reporting for this generation is recorded
 in shared
 `provenance/fig5_intact_searches_20260930T093128Z/reports_20260930T151441Z/`.
 Its complete four-run pilot gates the other reports; scoped reductions let

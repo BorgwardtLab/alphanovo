@@ -355,6 +355,8 @@ successful scheduler exit is insufficient.
 | `provenance/fig5_native_assignments_20261001T041457Z/reports_20261001T064436Z/SOURCE.json`, `PLAN.json`, `PREFLIGHT.json`, `VALIDATED.json` and `SUBMITTED.json` | Fresh reporting producers, tested frozen closure, per-search corrected-confidence dependencies and effective allocations for eleven reports and three reductions |
 | `provenance/fig5_native_assignments_20261001T041457Z/reports_20261001T064436Z/PILOT_VERIFIED.json` | Successful actual four-run report, corrected-search lineage, artifact and producer hashes, source-support counts and sampled scheduler resources |
 | `provenance/fig5_native_assignments_20261001T041457Z/postsearch_20261001T070855Z/SOURCE.json`, `PLAN.json`, `PREFLIGHT.json`, `VALIDATED.json` and `SUBMITTED.json` | Fresh downstream producer closure, executed scientific oracles and consumer regressions, scoped report dependencies, reference adoption, validation branches and taxonomy/artwork release gates |
+| `provenance/fig5_parallel_acquisitions_20261001T100910Z/BENCHMARK_COMPLETE.json` and `RESOURCE_SIZING_AUDIT_20261001T103013Z.json` | Complete representative ownership/PIN/XML equivalence and measured operational resource sizing for concurrent inventory and acquisition processing |
+| `provenance/fig5_parallel_searches_20261001T103422Z/SOURCE.json`, `SUBMITTED.json` and matching `outputs/` preparation | Accelerated pooled corrections; the nine certified reinjection searches retain their original lineage |
 | `summary/MAIN_CAPTION.md` and figure manifests | Existing artwork's population definitions and original result lineage |
 
 Completion files in `searches/` are written after validation. Their absence is
@@ -470,6 +472,9 @@ revalidates both scientific reports and the joined summary before rendering the
 validation supplement with explicit paths to the two validation workspaces.
 Taxonomy preparation and profiling require one allocated physical CPU per worker;
 the pipeline rejects a plan that under-allocates them before submission.
+Producer freezing and submission also import every scheduled module and exercise
+its CLI in the frozen environment. All imported local dependencies and the native
+mapping source must be declared in the immutable source manifest before submission.
 
 Prediction model/checkpoint settings, mzML conversion and wet-lab sample
 preparation must be sourced from the original inference and acquisition records.

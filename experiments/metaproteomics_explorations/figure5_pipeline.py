@@ -38,12 +38,54 @@ MAPPING_HELPERS = (
     "anchor_figure_data.py",
     "anchor_mapping_figure.py",
 )
+POSTSEARCH_DEPENDENCIES = (
+    "experiments/metaproteomics_explorations/validation.py",
+    "outputs/anchor_mapping_engine.cpp",
+)
+VALIDATION_MODULES = (
+    "reinjection_results",
+    "uhgp_clustering_mapping",
+    "uhgp_clustering_links",
+    "uhgp_clustering_align",
+    "uhgp_clustering_spectra",
+    "uhgp_clustering_report",
+)
 VALIDATION_TESTS = (
     "tests/conftest.py",
     "tests/unit/test_reinjection_screen.py",
     "tests/test_reinjection_cohort.py",
     "tests/test_data/msfragger_native_digest.json",
 )
+_IMPORT_PROBE = """
+import importlib
+import json
+import sys
+from pathlib import Path
+
+from typer.testing import CliRunner
+
+source = Path(sys.argv[1]).resolve(strict=True)
+names = json.loads(sys.argv[2])
+sys.path.insert(0, str(source))
+for name in names:
+    module = importlib.import_module(name)
+    result = CliRunner().invoke(module.app, ["--help"])
+    if result.exit_code != 0:
+        raise RuntimeError(f"Frozen CLI failed: {name}: {result.output}") from result.exception
+prefixes = tuple({name.split(".")[0] for name in names} | {"alphanovo", "scripts", "experiments", "outputs"})
+files = {}
+for name, module in tuple(sys.modules.items()):
+    if name.split(".")[0] not in prefixes or module is None:
+        continue
+    filename = vars(module).get("__file__")
+    if filename is None:
+        continue
+    path = Path(filename).resolve(strict=True)
+    if not path.is_relative_to(source):
+        raise ValueError(f"Producer imported outside frozen source: {name}: {path}")
+    files[name] = str(path.relative_to(source))
+print(json.dumps({"modules": names, "files": files}, sort_keys=True))
+"""
 
 
 @dataclass(frozen=True)
@@ -309,6 +351,71 @@ def _new_producers(repository: Path, modules: tuple[str, ...], assets: dict[str,
     return additions
 
 
+def _source_records(source: Path, files: list[dict]) -> dict[str, dict]:
+    records = {}
+    for row in files:
+        relative = row["relative"]
+        path = (source / relative).resolve(strict=True)
+        if relative in records or not path.is_relative_to(source) or path != Path(row["snapshot"]["path"]):
+            raise ValueError(f"Ambiguous or foreign frozen source producer: {relative}")
+        _validate_identity(row["snapshot"])
+        records[relative] = row["snapshot"]
+    return records
+
+
+def _source_imports(source: Path, modules: tuple[str, ...], files: list[dict]) -> dict:
+    source = source.resolve(strict=True)
+    records = _source_records(source, files)
+    names = sorted(set(modules))
+    if not names or any(re.fullmatch(r"[a-zA-Z_]\w*(?:\.[a-zA-Z_]\w*)+", name) is None for name in names):
+        raise ValueError("Frozen import checks need explicit Python module names")
+    interpreter = source / ".venv/bin/python"
+    if not interpreter.is_file():
+        raise FileNotFoundError(f"Frozen Python environment is unavailable: {interpreter}")
+    # Isolated Python ignores ambient PYTHONPATH; the probe checks every local producer's origin.
+    result = subprocess.run(  # noqa: S603 -- explicit frozen interpreter and a constant, read-only import probe
+        [str(interpreter), "-I", "-B", "-c", _IMPORT_PROBE, str(source), json.dumps(names)],
+        cwd=source,
+        env=os.environ | {"MPLBACKEND": "Agg", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    if result.returncode:
+        raise ValueError(f"Frozen stage imports or CLI failed:\n{result.stdout}{result.stderr}")
+    imported = json.loads(result.stdout)
+    if imported["modules"] != names:
+        raise ValueError("Frozen import probe did not check every requested module")
+    for name, relative in imported["files"].items():
+        if relative not in records:
+            raise ValueError(f"Imported producer is missing from SOURCE: {name}: {relative}")
+    if "outputs.anchor_mapping_runner" in imported["files"] and "outputs/anchor_mapping_engine.cpp" not in records:
+        raise ValueError("Frozen mapping runner requires its native C++ source")
+    return {"modules": names, "files": {name: records[relative] for name, relative in imported["files"].items()}}
+
+
+def validate_source_imports(source_manifest: Path, modules: tuple[str, ...]) -> dict:
+    """Check module and CLI imports using only the bound frozen Python producers.
+
+    Parameters
+    ----------
+    source_manifest : pathlib.Path
+        Complete immutable source manifest containing producer file identities.
+    modules : tuple of str
+        Fully qualified stage modules whose imports and CLI help must succeed.
+
+    Returns
+    -------
+    dict
+        Requested modules and identities of every imported local producer.
+    """
+    source = _read(source_manifest)
+    if source["status"] != "complete":
+        raise ValueError("Stage import checks require a complete frozen source")
+    return _source_imports(Path(source["source"]), modules, source["files"])
+
+
 def freeze_source(
     run_root: Path,
     repository: Path,
@@ -359,6 +466,9 @@ def freeze_source(
     inherited = {row["relative"] for row in files}
     if inherited & additions.keys():
         raise ValueError("Postsearch producers must not replace the frozen search implementation")
+    additions.update(
+        {relative: repository / relative for relative in POSTSEARCH_DEPENDENCIES if relative not in inherited}
+    )
     for relative, original in additions.items():
         copied = source / relative
         if not copied.resolve().is_relative_to(source.resolve()):
@@ -372,6 +482,10 @@ def freeze_source(
         files.append({"relative": relative, "original": before, "snapshot": _identity(copied)})
     environment = (old_source / ".venv").resolve(strict=True)
     (source / ".venv").symlink_to(environment, target_is_directory=True)
+    import_modules = tuple(f"experiments.metaproteomics_explorations.{Path(name).stem}" for name in modules)
+    if "figure5_artwork.py" in modules:
+        import_modules += tuple(f"experiments.metaproteomics_explorations.{name}" for name in VALIDATION_MODULES)
+    imports = _source_imports(source, import_modules, files)
     manifest = destination / "SOURCE.json"
     _write_new(
         manifest,
@@ -382,6 +496,7 @@ def freeze_source(
             "previous_source": _identity(previous_manifest),
             "python_environment": str(environment),
             "files": files,
+            "imports": imports,
         },
     )
     manifest.chmod(0o444)
@@ -497,6 +612,17 @@ def _submitted_id(output: str) -> str:
     return job_id
 
 
+def _submission_source(plan: dict, stages: list[dict]) -> Path:
+    _validate_identity(plan["source_manifest"])
+    manifest = Path(plan["source_manifest"]["path"])
+    validate_source_imports(
+        manifest,
+        ("experiments.metaproteomics_explorations.figure5_pipeline", *(row["argv"][1] for row in stages)),
+    )
+    _validate_identity(plan["source_manifest"])
+    return Path(_read(manifest)["source"])
+
+
 def submit_plan(plan_path: Path) -> dict:
     """Submit or resume a dependency DAG and record each effective allocation.
 
@@ -512,11 +638,10 @@ def submit_plan(plan_path: Path) -> dict:
     """
     plan = _read(plan_path)
     placement = Placement(plan["placement"]["partition"], tuple(plan["placement"]["nodes"]))
-    _validate_identity(plan["source_manifest"])
-    source = Path(_read(Path(plan["source_manifest"]["path"]))["source"])
+    ordered = _ordered_stages(plan["stages"], plan["external_dependencies"])
+    source = _submission_source(plan, ordered)
     logs = Path(plan["logs"])
     logs.mkdir(parents=True, exist_ok=True)
-    ordered = _ordered_stages(plan["stages"], plan["external_dependencies"])
     receipt_path = plan_path.parent / "SUBMITTED.json"
     with (plan_path.parent / ".submission.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
