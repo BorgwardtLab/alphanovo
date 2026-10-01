@@ -1,5 +1,4 @@
 import itertools
-import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -474,28 +473,89 @@ def test_package_figure_replaces_search_counts_without_retaining_obsolete_supple
 
 
 def test_package_figure_template_survives_canonical_rerender(tmp_path: Path) -> None:
-    source = tmp_path / "source"
     summary = tmp_path / "summary"
-    source.mkdir()
     summary.mkdir()
-    original = source / "fig5_peptide_lca.parquet"
-    original.write_bytes(b"historical figure data")
-    current = summary / original.name
-    shutil.copy2(original, current)
-    provenance = source / "FIGURES_PROVENANCE.json"
-    provenance.write_text("historical layout")
+    work = tmp_path / "work"
+    work.mkdir()
+    current = summary / "fig5_peptide_lca.parquet"
+    current.write_bytes(b"historical figure data")
+    provenance = tmp_path / "FIGURES_PROVENANCE.json"
+    provenance.write_text("historical provenance")
     layout = {
         "source_figure_provenance": package_mapping_figures.runner.identity(provenance),
-        "inputs": {original.name: package_mapping_figures.runner.identity(current)},
-        "outputs": {original.name: package_mapping_figures.runner.identity(original)},
+        "inputs": {current.name: package_mapping_figures.runner.identity(current)},
+        "outputs": {current.name: package_mapping_figures.runner.identity(current)},
     }
+    layout_path = summary / "FIGURE_LAYOUT_PROVENANCE.json"
+    package_mapping_figures.runner.write_json(layout_path, layout)
+    package_mapping_figures._check_template(layout, summary, summary)
+    baseline = package_mapping_figures._baseline_layout(layout, work)
+    saved = Path(baseline["path"]).read_bytes()
 
-    current.write_bytes(b"new cohort data")
-    package_mapping_figures._check_template(layout, summary, source)
+    for content in (b"first new cohort", b"second new cohort"):
+        current.write_bytes(content)
+        updated = {
+            **layout,
+            "baseline_layout": baseline,
+            "inputs": {current.name: package_mapping_figures.runner.identity(current)},
+            "outputs": {current.name: package_mapping_figures.runner.identity(current)},
+        }
+        package_mapping_figures.runner.write_json(layout_path, updated)
+        package_mapping_figures._check_template(updated, summary, summary)
+        assert package_mapping_figures._baseline_layout(updated, work) == baseline
+        assert Path(baseline["path"]).read_bytes() == saved
+        assert package_mapping_figures.runner.read_json(baseline["path"]) == layout
 
-    original.write_bytes(b"modified historical data")
+    Path(baseline["path"]).write_text("tampered baseline")
     with pytest.raises(ValueError, match="Frozen size changed"):
-        package_mapping_figures._check_template(layout, summary, source)
+        package_mapping_figures._check_template(updated, summary, summary)
+
+
+def test_package_figure_preserves_self_source_assignments_on_repeated_copy(tmp_path: Path) -> None:
+    summary = tmp_path / "summary"
+    summary.mkdir()
+    data = tmp_path / "data"
+    data.mkdir()
+    assignment_name = f"{figures.UHGP90_ASSIGNMENTS_STEM}.csv"
+    assignment_path = summary / assignment_name
+    figures._pooled_assignment_table(_ASSIGNMENTS, "uhgp90_standard", "uhgp90").to_csv(assignment_path, index=False)
+    by_run_name = f"{figures.UHGP90_ASSIGNMENTS_STEM}_by_run.csv"
+    (summary / by_run_name).write_text("sample,arm,accepted_spectra\nrun_a,AN+,1120000\n")
+    records = {name: package_mapping_figures.runner.identity(summary / name) for name in (assignment_name, by_run_name)}
+
+    for content in (b"first taxonomy", b"updated taxonomy"):
+        for name in package_mapping_figures.DATA_NAMES:
+            (data / name).write_bytes(content)
+        package_mapping_figures._copy_figure_data(data, summary, records)
+        assert figures._read_search_assignments(assignment_path) == _ASSIGNMENTS
+        for name, record in records.items():
+            assert package_mapping_figures.runner.identity(summary / name) == record
+        for name in package_mapping_figures.DATA_NAMES:
+            assert (summary / name).read_bytes() == content
+
+    assignment_path.write_text("tampered counts")
+    for name in package_mapping_figures.DATA_NAMES:
+        (data / name).write_bytes(b"must not publish after tampering")
+    with pytest.raises(ValueError, match="Frozen size changed"):
+        package_mapping_figures._copy_figure_data(data, summary, records)
+    assert (summary / package_mapping_figures.DATA_NAMES[0]).read_bytes() == b"updated taxonomy"
+
+
+def test_package_figure_rejects_tampered_current_artwork_before_rerender(tmp_path: Path) -> None:
+    current = tmp_path / "fig5.svg"
+    current.write_text("validated artwork")
+    provenance = tmp_path / "FIGURES_PROVENANCE.json"
+    provenance.write_text("historical provenance")
+    layout = {
+        "source_figure_provenance": package_mapping_figures.runner.identity(provenance),
+        "inputs": {},
+        "outputs": {current.name: package_mapping_figures.runner.identity(current)},
+    }
+    baseline = package_mapping_figures._baseline_layout(layout, tmp_path)
+    layout["baseline_layout"] = baseline
+    current.write_text("tampered")
+    with pytest.raises(ValueError, match="Frozen size changed"):
+        package_mapping_figures._check_template(layout, tmp_path, tmp_path)
 
 
 def test_set_jaccard_matches_peptide_overlap_definition() -> None:

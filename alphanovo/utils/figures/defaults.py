@@ -27,6 +27,7 @@ _FRACTIONAL_WIDTHS_MM = {
     for fraction in (
         "1",
         "0.75",
+        "0.6",
         "0.5",
         "0.45",
         "0.4",

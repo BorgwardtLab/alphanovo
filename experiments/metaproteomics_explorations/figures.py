@@ -151,7 +151,7 @@ TREE_FIT_FILL = 0.985
 # Wedge left empty at 12 o'clock, carrying the rank names instead of sectors.
 TREE_GAP_DEG = 22.0
 TREE_RANK_LABEL_DEG = 90.0
-TREE_KEY_TITLE = "peptides (log1p)"
+TREE_KEY_TITLE = "Peptide count (log scale)"
 # The key is one row: the caption, then a sample bar per decade with its count beside it. The
 # caption takes this share of the row and the bars split the rest, each drawn at its own log
 # length inside its slot so the three read as three lengths rather than three blocks.
@@ -159,9 +159,8 @@ TREE_KEY_CAPTION_SHARE = 0.34
 TREE_KEY_BAR_SHARE = 0.62
 TREE_KEY_BAR_H = 0.34
 TREE_KEY_LABEL_GAP = 0.012
-# The key's title is wider than the bars it captions, so its box is shifted left at draw time
-# until the string ends inside the canvas. This is the clearance kept at the right edge; a box
-# placed by eye here ran the title off the page.
+# Caption and ruler bounds are fitted together; a wider caption extends left
+# without shortening the sample bars or shifting their count labels.
 TREE_KEY_MARGIN = 0.006
 # Five cool qualitative hues for the displayed phyla. Exact colours are not reused by the
 # resolution or provenance encodings, even though all three share the cool theme.
@@ -941,22 +940,18 @@ def _fit_key_box(
     box: tuple[float, float, float, float],
     label_pt: float,
 ) -> tuple[float, float, float, float]:
-    """Shift a bar-key box left until its left-aligned title ends inside the canvas.
-
-    The title is wider than the ruler it captions, so the box's own width does not bound it
-    and a hand-placed inset near the right edge clips the string. Measuring the rendered
-    text is the same discipline ``_tree_label_scale`` applies to the rim labels.
-    """
+    """Keep the measured caption and complete bar-key box inside the canvas."""
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     probe = fig.text(0, 0, TREE_KEY_TITLE, fontsize=label_pt)
     width = probe.get_window_extent(renderer).width / fig.bbox.width
     probe.remove()
-    left = min(box[0], 1.0 - TREE_KEY_MARGIN - width)
-    assert left > 0.0, (
-        f"the bar-key title needs {width:.2f} of the canvas width, leaving no room for its box; "
-        f"shorten TREE_KEY_TITLE or give the figure more width"
-    )
+    caption_left = box[2] * (TREE_KEY_CAPTION_SHARE - TREE_KEY_LABEL_GAP) - width
+    minimum_left = TREE_KEY_MARGIN - min(0.0, caption_left)
+    maximum_left = 1.0 - TREE_KEY_MARGIN - box[2]
+    if minimum_left > maximum_left:
+        raise ValueError("The measured bar-key caption and samples exceed the canvas width")
+    left = float(np.clip(box[0], minimum_left, maximum_left))
     return (left, box[1], box[2], box[3])
 
 
@@ -985,7 +980,15 @@ def _tree_bar_key(
     ax.set_xticks([])
     ax.set_yticks([])
     ax.set_axis_off()
-    ax.text(0.0, 0.5, TREE_KEY_TITLE, ha="left", va="center", fontsize=label_pt, color=TREE_INK)
+    ax.text(
+        TREE_KEY_CAPTION_SHARE - TREE_KEY_LABEL_GAP,
+        0.5,
+        TREE_KEY_TITLE,
+        ha="right",
+        va="center",
+        fontsize=label_pt,
+        color=TREE_INK,
+    )
     slot = (1.0 - TREE_KEY_CAPTION_SHARE) / len(ticks)
     for index, value in enumerate(ticks):
         start = TREE_KEY_CAPTION_SHARE + index * slot
@@ -1056,6 +1059,8 @@ def _draw_taxonomy_tree(
     root: TaxonNode,
     lca: pd.DataFrame,
     label_pt: float | None = None,
+    *,
+    hub_text: str | None = None,
 ) -> int:
     """Draw radial taxonomic containment bands in a polar axes, sized to fill it.
 
@@ -1070,6 +1075,20 @@ def _draw_taxonomy_tree(
     scale, so the loop approaches the box from below and can never step over it into a
     neighbour. It stops when the remaining headroom is under `TREE_FIT_TOLERANCE`.
 
+    Parameters
+    ----------
+    ax : matplotlib.axes.Axes
+        Polar axes at the final physical drawing size.
+    root : TaxonNode
+        Taxonomic containment tree and source counts.
+    lca : pandas.DataFrame
+        Complete-hit cohort represented by the tree.
+    label_pt : float or None
+        Authored text size, defaulting to the shared small-text setting.
+    hub_text : str or None
+        Optional compact center annotation. The caller must define abbreviated
+        counts in the accompanying legend; the default names both populations.
+
     Returns
     -------
     int
@@ -1077,7 +1096,8 @@ def _draw_taxonomy_tree(
     """
     label_pt = plot_settings.font_sizes["small"] if label_pt is None else label_pt
     # "Placed" means a phylum is assigned; keep the hub short enough to leave its ring visible.
-    hub_text = f"{root.n_peptides:,} placed\n{len(lca):,} hits"
+    if hub_text is None:
+        hub_text = f"{root.n_peptides:,} placed\n{len(lca):,} hits"
     if not root.children:
         ax.set_axis_off()
         ax.text(0.5, 0.5, hub_text, transform=ax.transAxes, ha="center", fontsize=label_pt, gid="taxonomy-hub")
