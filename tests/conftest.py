@@ -1,7 +1,9 @@
+import json
 import os
 import random
 import sys
 import uuid
+from pathlib import Path
 from unittest.mock import MagicMock
 
 from _pytest.logging import LogCaptureFixture
@@ -56,6 +58,27 @@ from alphanovo.tokenizers import Alphabet, BatchConverter
 NO_SKIP_OPTION = "--no-skip"
 LOG_LEVEL_OPTION = "--test-log-level"
 SEED = 42
+
+
+@pytest.fixture
+def native_digest(tmp_path):
+    """Materialize native residue arithmetic with each test's explicit bounds."""
+    source = Path(__file__).parent / "test_data" / "msfragger_native_digest.json"
+    definition = json.loads(source.read_text())
+    paths = {}
+
+    def materialize(settings=None):
+        lower = definition["mass_lower"] if settings is None else settings.min_mass
+        upper = definition["mass_upper"] if settings is None else settings.max_mass
+        key = lower, upper
+        if key not in paths:
+            value = definition | {"mass_lower": lower, "mass_upper": upper}
+            path = tmp_path / f"native_digest_{len(paths)}.json"
+            path.write_text(json.dumps(value))
+            paths[key] = path
+        return paths[key]
+
+    return materialize
 
 
 def pytest_addoption(parser) -> None:

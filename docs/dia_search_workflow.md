@@ -2,6 +2,10 @@
 
 The DIA search workflow composes dataset, search, and SLURM settings with Hydra, then submits a fixed dependency chain with Submitit. Run it from the repository root; generated outputs belong outside the repository.
 
+The sibling [DDA search workflow](dda_search_workflow.md) uses the same reference-only
+digestion and intact AlphaNovo input policy with MSFragger and FragPipe. Each workflow
+retains its own modification eligibility and target/decoy definitions.
+
 ```mermaid
 flowchart LR
     I[Inference array] --> F[Extend FASTA]
@@ -108,7 +112,7 @@ Common fields include `partition`, `timeout_min`, `cpus_per_task`, `gpus_per_nod
 
 ## Search CPU allocation
 
-DIA-NN is never told a thread count directly. `build_diann_command` passes `--threads` from
+DIA-NN's thread count is derived from the allocation. `build_diann_command` passes `--threads` from
 `diann_threads()`, which reads the job's CPU affinity mask, so the search always sizes itself to
 the allocation SLURM actually granted.
 
@@ -159,12 +163,29 @@ The `speclib.mode` setting selects library generation and DIA-NN digestion behav
 - `tryptic` digests canonical/reference proteins with trypsin and predicts spectra with the generic peptdeep models. Reference missed-cleavage, N-terminal methionine-excision, modification and charge/m/z rules remain unchanged.
 
 AlphaNovo FASTA additions are peptide inputs in both modes: they are never re-digested, and internal K/R sites do not fragment or exclude an otherwise eligible AN peptide.
+Library generation identifies AN records by the case-sensitive `alphanovo` marker in
+their headers. DDA uses explicit AN target/decoy accession prefixes and its own private
+boundary encoding; supply the unencoded extended FASTA to this DIA workflow.
 
 FASTA extension retains distinct normalized predictions even when one is contained in another. For example, novel predictions `PEPTIDEK` and `MPEPTIDEK` are both retained. Exact duplicate sequences (including I/L-equivalent predictions) still merge, with sample IDs combined only for that same peptide. Score, coverage, and reference-matching rules remain unchanged, but each peptide is filtered independently: a reference match or unsearchable anchor-bag pattern for the shorter prediction does not remove the longer one.
 
 Leading methionines are retained in AlphaNovo peptides; there is no AN methionine-excision option. Existing peptide-length and precursor m/z limits still apply, without shortening an out-of-range prediction to make it eligible. Reference-protein methionine handling is unchanged.
 
-Tryptic AN additions retain their existing terminal-modification eligibility. Reference and AN evidence stay separate through modification expansion; only identical processed peptidoform/charge candidates merge, preserving all source associations without giving a reference protein an AN-only terminal modification.
+Tryptic AN additions retain their existing terminal-modification eligibility: they
+are marked as protein-N-terminal and protein-C-terminal peptide inputs. Reference and
+AN evidence stay separate through modification expansion; only identical processed
+peptidoform/charge candidates merge, preserving all source associations without giving
+a reference protein an AN-only terminal modification. Identity includes sequence,
+modification names and sites, charge, and decoy status or labeling channel when present.
+Substring predictions do not acquire each other's source associations. This differs
+from DDA's artificial-boundary handling, which prevents AN protein-terminal chemistry.
+
+The intact-input policy is implemented during spectral-library construction.
+DIA-NN still receives the configured digestion and modification arguments and the
+extended FASTA through `--fasta` and `--reannotate`; the library's processed precursor
+and source records define which AN inputs were offered. Use the composed dataset
+configuration and executed commands for Methods settings. The defaults in this
+guide do not define the frozen Figure 5 DDA searches.
 
 Apply this change by regenerating the extended FASTA, spectral library, and DIA search outputs. Existing reports and published results are not rewritten.
 

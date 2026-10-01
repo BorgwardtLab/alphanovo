@@ -1,0 +1,854 @@
+"""Bind native PIN and pepXML ownership to the source-specific offered forms."""
+
+import csv
+import hashlib
+import json
+import math
+import os
+import re
+import sqlite3
+import subprocess
+from _hashlib import HASH
+from collections import Counter
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+from functools import lru_cache
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import Annotated
+
+import typer
+from loguru import logger
+from lxml import etree
+
+from scripts.dda_search import peptide_inputs
+
+app = typer.Typer(add_completion=False)
+TOKEN = re.compile(r"n\[([\d.]+)\]|([A-Z])(?:\[([\d.]+)\])?")
+PIN_FLANKED = re.compile(r"^([A-Z-])\.(.+?)(\d+)\.([A-Z-])$")
+CHUNK_BYTES = 16 * 1024 * 1024
+MASS_TOLERANCE = 0.0002
+XML_OWNER_FIELDS = {
+    "protein",
+    "protein_descr",
+    "peptide_prev_aa",
+    "peptide_next_aa",
+    "num_tot_proteins",
+    "num_tol_term",
+    "num_missed_cleavages",
+}
+PIN_OWNER_FIELDS = {"Label", "Proteins", "Peptide", "ntt", "nmc"}
+
+
+def _candidate(protein: str) -> bool:
+    return protein.removeprefix("rev_").startswith("a|alphanovo")
+
+
+def _key(sequence: str, *, acetyl: bool, oxidation: list[int]) -> str:
+    return json.dumps([sequence.replace("I", "L"), acetyl, sorted(oxidation)], separators=(",", ":"))
+
+
+def _near(value: float, expected: float) -> bool:
+    return math.isclose(value, expected, rel_tol=0, abs_tol=MASS_TOLERANCE)
+
+
+def _pin_form(peptide: str) -> tuple[str, str, str, str]:
+    match = PIN_FLANKED.fullmatch(peptide)
+    if match is None:
+        raise ValueError(f"Unsupported native PIN peptide: {peptide}")
+    previous, core, charge, following = match.groups()
+    sequence, oxidation = [], []
+    acetyl, position = False, 0
+    for token in TOKEN.finditer(core):
+        if token.start() != position:
+            raise ValueError(f"Unparsed native PIN chemistry: {peptide}")
+        nterm, residue, modification = token.groups()
+        position = token.end()
+        if nterm is not None:
+            if sequence or acetyl or not _near(float(nterm), 42.0106):
+                raise ValueError(f"Unsupported native PIN terminal modification: {peptide}")
+            acetyl = True
+            continue
+        sequence.append(residue)
+        if modification is not None:
+            if residue == "M" and _near(float(modification), 15.9949):
+                oxidation.append(len(sequence))
+            elif not (residue == "C" and _near(float(modification), 57.02146)):
+                raise ValueError(f"Unsupported native PIN residue modification: {peptide}")
+    if position != len(core) or not sequence:
+        raise ValueError(f"Incomplete native PIN chemistry: {peptide}")
+    return _key("".join(sequence), acetyl=acetyl, oxidation=oxidation), previous, following, core + charge
+
+
+def _xml_form(hit: etree._Element) -> str:
+    sequence = hit.attrib["peptide"]
+    oxidation, acetyl = [], False
+    modification = hit.find("{*}modification_info")
+    if modification is not None:
+        if "mod_nterm_mass" in modification.attrib:
+            if not _near(float(modification.attrib["mod_nterm_mass"]), 43.018425):
+                raise ValueError("Unsupported native pepXML terminal chemistry")
+            acetyl = True
+        if "mod_cterm_mass" in modification.attrib:
+            raise ValueError("Unsupported native pepXML C-terminal chemistry")
+        for residue in modification.findall("{*}mod_aminoacid_mass"):
+            site, value = int(residue.attrib["position"]), float(residue.attrib["mass"])
+            amino_acid = sequence[site - 1]
+            if amino_acid == "M" and _near(value, 147.0354):
+                oxidation.append(site)
+            elif not (amino_acid == "C" and _near(value, 160.03065)):
+                raise ValueError(f"Unsupported native pepXML residue chemistry: {amino_acid} {value}")
+    return _key(sequence, acetyl=acetyl, oxidation=oxidation)
+
+
+def _proteins(row: dict) -> list[str]:
+    columns = [row["Proteins"], *row.get(None, [])]
+    return list(dict.fromkeys(owner for column in columns for owner in column.split(";") if owner))
+
+
+def _pin_rows(path: Path) -> Iterator[dict]:
+    with path.open(newline="", encoding="utf-8") as handle:
+        reader = csv.DictReader(handle, delimiter="\t")
+        required = {"SpecId", "Label", "ScanNr", "rank", "Peptide", "Proteins", "ntt", "nmc"}
+        if reader.fieldnames is None or required - set(reader.fieldnames):
+            raise ValueError(f"Incomplete native PIN schema: {path}")
+        yield from reader
+
+
+def _outputs(workdir: Path, raw_files: list[Path]) -> list[dict]:
+    files, seen = [], set()
+    for raw in raw_files:
+        if raw.stem in seen:
+            raise ValueError("Native assignment population repeats an acquisition basename")
+        seen.add(raw.stem)
+        record = {"run": raw.stem}
+        for key, suffix in (("pin", ".pin"), ("pepxml", ".pepXML")):
+            matches = list(workdir.rglob(raw.stem + suffix))
+            if len(matches) != 1:
+                raise ValueError(f"Require one native {key} for {raw.stem}; found {matches}")
+            path = matches[0]
+            if path.is_symlink() or path.stat().st_nlink != 1 or not path.resolve().is_relative_to(workdir):
+                raise ValueError(f"Native assignments require private regular output files: {path}")
+            record[key] = path
+        files.append(record)
+    if not files:
+        raise ValueError("Native assignment population is empty")
+    return files
+
+
+def _settings(parameters: Path) -> dict[str, str]:
+    fields = {}
+    for original in parameters.read_text().splitlines():
+        line = original.split("#", 1)[0].strip()
+        if not line:
+            continue
+        key, value = line.split("=", 1)
+        if key.strip() in fields:
+            raise ValueError("Repeated native parameter")
+        fields[key.strip()] = value.strip()
+    return fields
+
+
+def _pin_requests(record: dict) -> Iterator[tuple[str, list[str], tuple]]:
+    for row in _pin_rows(record["pin"]):
+        form = _pin_form(row["Peptide"])[0]
+        owners = _proteins(row)
+        if not owners:
+            raise ValueError("Native PIN row has no protein annotation")
+        charge = PIN_FLANKED.fullmatch(row["Peptide"]).group(3)
+        yield form, owners, (record["run"], row["ScanNr"], row["rank"], charge, form)
+
+
+def _xml_requests(record: dict) -> Iterator[tuple[str, list[str], tuple]]:
+    for _, query in etree.iterparse(
+        str(record["pepxml"]),
+        events=("end",),
+        tag="{*}spectrum_query",
+        resolve_entities=False,
+        no_network=True,
+        huge_tree=True,
+    ):
+        for hit in query.findall("{*}search_result/{*}search_hit"):
+            form = _xml_form(hit)
+            owners = [
+                hit.attrib["protein"],
+                *(owner.attrib["protein"] for owner in hit.findall("{*}alternative_protein")),
+            ]
+            yield (
+                form,
+                owners,
+                (
+                    record["run"],
+                    query.attrib["start_scan"],
+                    hit.attrib["hit_rank"],
+                    query.attrib["assumed_charge"],
+                    form,
+                ),
+            )
+        query.clear()
+        while query.getprevious() is not None:
+            del query.getparent()[0]
+
+
+def _requests(connection: sqlite3.Connection, files: list[dict]) -> dict:
+    counts = Counter()
+    pending, row_owners = [], []
+    for record in files:
+        populations = (("pin_rows", _pin_requests(record)), ("pepxml_hits", _xml_requests(record)))
+        for kind, population in populations:
+            for form, owners, query in population:
+                pending.extend((form, owner) for owner in owners)
+                row_owners.extend((*query, owner) for owner in owners)
+                counts[kind] += 1
+                if len(pending) >= 16384:
+                    connection.executemany("INSERT OR IGNORE INTO requested VALUES (?, ?)", pending)
+                    connection.executemany("INSERT OR IGNORE INTO row_owners VALUES (?, ?, ?, ?, ?, ?)", row_owners)
+                    pending.clear()
+                    row_owners.clear()
+    connection.executemany("INSERT OR IGNORE INTO requested VALUES (?, ?)", pending)
+    connection.executemany("INSERT OR IGNORE INTO row_owners VALUES (?, ?, ?, ?, ?, ?)", row_owners)
+    connection.execute("CREATE INDEX requested_protein ON requested(protein)")
+    connection.commit()
+    counts["requested_owner_forms"] = connection.execute("SELECT COUNT(*) FROM requested").fetchone()[0]
+    return dict(counts)
+
+
+def _fasta(path: Path) -> Iterator[tuple[str, bytes, str]]:
+    protein, header, sequence = None, None, []
+    with path.open("rb") as handle:
+        for line in handle:
+            if line.startswith(b">"):
+                if protein is not None:
+                    yield protein, header, b"".join(sequence).decode("ascii")
+                protein = line[1:].split()[0].decode("ascii")
+                header, sequence = line, []
+            else:
+                if protein is None:
+                    raise ValueError("Native assignment database is not FASTA")
+                sequence.append(line.strip())
+        if protein is not None:
+            yield protein, header, b"".join(sequence).decode("ascii")
+
+
+@dataclass(frozen=True)
+class _InventoryRuntime:
+    adapter: Path
+    java_home: Path
+    fields: dict[str, str]
+
+
+def _export_inventory(fasta: Path, runtime: _InventoryRuntime) -> tuple[Path, Path]:
+    private_parameters = fasta.with_suffix(".params")
+    rewritten = dict(runtime.fields)
+    rewritten["database_name"] = str(fasta)
+    rewritten["num_threads"] = str(min(int(runtime.fields["num_threads"]), len(os.sched_getaffinity(0)), 8))
+    private_parameters.write_text("".join(f"{key} = {value}\n" for key, value in rewritten.items()))
+    output = fasta.with_suffix(".forms.jsonl")
+    command = [
+        str(runtime.java_home / "bin/java"),
+        "-Xmx8G",
+        "-jar",
+        str(runtime.adapter),
+        "--export-forms",
+        str(private_parameters),
+        str(output),
+    ]
+    with output.with_suffix(".log").open("x") as log:
+        subprocess.run(command, stdout=log, stderr=subprocess.STDOUT, check=True)  # noqa: S603
+    return private_parameters, output
+
+
+def _inventory_chunk(
+    connection: sqlite3.Connection,
+    proteins: dict[str, str],
+    fasta: Path,
+    runtime: _InventoryRuntime,
+) -> dict:
+    private_parameters, output = _export_inventory(fasta, runtime)
+    connection.execute("DELETE FROM chunk_proteins")
+    connection.executemany("INSERT INTO chunk_proteins VALUES (?)", ((protein,) for protein in proteins))
+    requested = set(
+        connection.execute("SELECT r.form, r.protein FROM requested r JOIN chunk_proteins c ON c.protein = r.protein")
+    )
+    counts, pending = Counter(), []
+    with output.open() as handle:
+        for line in handle:
+            row = json.loads(line)
+            form = _key(row["sequence"], acetyl=row["acetyl"], oxidation=row["oxidation_sites"])
+            counts["native_forms"] += 1
+            for owner in row["occurrences"]:
+                protein = owner["protein_id"]
+                whole_an = _candidate(protein)
+                if (form, protein) not in requested and not (
+                    whole_an and connection.execute("SELECT 1 FROM requested WHERE form=? LIMIT 1", (form,)).fetchone()
+                ):
+                    continue
+                sequence = proteins[protein]
+                start, end = owner["start0"], owner["end0"]
+                if sequence[start:end].replace("I", "L") != row["sequence"].replace("I", "L"):
+                    raise ValueError("Native ownership inventory changed the frozen source sequence")
+                if _candidate(protein) and (
+                    not sequence.startswith("XK")
+                    or start != 2
+                    or end != len(sequence)
+                    or owner["protein_nterm"]
+                    or row["acetyl"]
+                ):
+                    raise ValueError("Native AlphaNovo ownership is not the offered whole internal parent")
+                previous = sequence[start - 1] if start else "-"
+                following = sequence[end] if end < len(sequence) else "-"
+                missed = sum(residue in "KR" for residue in row["sequence"][:-1])
+                info = json.dumps(
+                    {
+                        "start0": start,
+                        "end0": end,
+                        "previous": previous,
+                        "following": following,
+                        "ntt": 2,
+                        "nmc": missed,
+                        "protein_nterm": owner["protein_nterm"],
+                    },
+                    separators=(",", ":"),
+                )
+                pending.append((form, protein, start, info))
+                counts["requested_native_occurrences"] += 1
+                if len(pending) >= 16384:
+                    connection.executemany("INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)", pending)
+                    pending.clear()
+    connection.executemany("INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)", pending)
+    connection.commit()
+    result = {
+        "database": peptide_inputs.file_identity(fasta),
+        "parameters": peptide_inputs.file_identity(private_parameters),
+        "native_forms": peptide_inputs.file_identity(output),
+        "counts": dict(counts),
+    }
+    logger.info("Verified native assignment inventory chunk {}: {}", fasta.name, counts)
+    return result
+
+
+def _inventory(
+    connection: sqlite3.Connection,
+    database: Path,
+    directory: Path,
+    runtime: _InventoryRuntime,
+) -> dict:
+    requested = {row[0] for row in connection.execute("SELECT DISTINCT protein FROM requested")}
+    remaining = set(requested)
+    chunk, chunks, size, an_counts = {}, [], 0, Counter()
+    fasta = directory / "chunk-00000.faa"
+    handle = fasta.open("xb")
+    try:
+        for protein, header, sequence in _fasta(database):
+            whole_an = _candidate(protein)
+            if protein not in requested and not whole_an:
+                continue
+            if protein in requested and protein not in remaining:
+                raise ValueError(f"Native database repeats a mapped accession: {protein}")
+            remaining.discard(protein)
+            if whole_an:
+                an_counts["decoys" if protein.startswith("rev_") else "targets"] += 1
+            chunk[protein] = sequence
+            handle.write(header.rstrip(b"\r\n") + b"\n" + sequence.encode("ascii") + b"\n")
+            size += len(header) + len(sequence) + 1
+            if size >= CHUNK_BYTES:
+                handle.close()
+                chunks.append(_inventory_chunk(connection, chunk, fasta, runtime))
+                chunk, size = {}, 0
+                fasta = directory / f"chunk-{len(chunks):05}.faa"
+                handle = fasta.open("xb")
+        handle.close()
+        if remaining:
+            raise ValueError(f"Native output names accessions absent from its database: {sorted(remaining)[:10]}")
+        if chunk:
+            chunks.append(_inventory_chunk(connection, chunk, fasta, runtime))
+        else:
+            fasta.unlink()
+    finally:
+        handle.close()
+    return {
+        "complete_requested_accession_coverage": True,
+        "requested_accessions": len(requested),
+        "complete_alphanovo_parent_coverage": dict(an_counts),
+        "chunks": chunks,
+        "offered_owner_forms": connection.execute("SELECT COUNT(*) FROM offered").fetchone()[0],
+    }
+
+
+def _digest(digest: HASH, value: dict) -> None:
+    encoded = json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+    digest.update(len(encoded).to_bytes(8, "big"))
+    digest.update(encoded)
+
+
+def _xml_score(hit: etree._Element) -> dict:
+    return {
+        "attributes": {key: value for key, value in hit.attrib.items() if key not in XML_OWNER_FIELDS},
+        "chemistry": _xml_form(hit),
+        "scores": [dict(score.attrib) for score in hit.findall("{*}search_score")],
+        "modifications": [
+            dict(element.attrib) for parent in hit.findall("{*}modification_info") for element in parent.iter()
+        ],
+    }
+
+
+def _row_owners(
+    connection: sqlite3.Connection,
+    query: tuple[str, str, str, str, str],
+    original: list[str],
+    eligible: dict,
+) -> list[str]:
+    reported = [
+        row[0]
+        for row in connection.execute(
+            "SELECT protein FROM row_owners WHERE run=? AND scan=? AND rank=? AND charge=? AND form=?",
+            query,
+        )
+    ]
+    whole_an = sorted(protein for protein in eligible if _candidate(protein))
+    return [protein for protein in dict.fromkeys([*original, *reported, *whole_an]) if protein in eligible]
+
+
+def _normalize_xml_hit(
+    element: etree._Element, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], counts: Counter
+) -> dict:
+    before = _xml_score(element)
+    form = _xml_form(element)
+    alternatives = element.findall("{*}alternative_protein")
+    original = [element.attrib["protein"], *(owner.attrib["protein"] for owner in alternatives)]
+    eligible = owners(form)
+    query = element.getparent().getparent()
+    valid = _row_owners(
+        connection,
+        (run, query.attrib["start_scan"], element.attrib["hit_rank"], query.attrib["assumed_charge"], form),
+        original,
+        eligible,
+    )
+    for protein in set(original) - set(valid):
+        counts["AN" if _candidate(protein) else "reference"] += 1
+    if not valid:
+        raise ValueError(f"Native pepXML hit has no offered source: {run} {form}")
+    primary = valid[0]
+    info = eligible[primary]
+    element.attrib.update(
+        {
+            "protein": primary,
+            "protein_descr": "",
+            "num_tot_proteins": str(len(valid)),
+            "peptide_prev_aa": info["previous"],
+            "peptide_next_aa": info["following"],
+            "num_tol_term": str(info["ntt"]),
+            "num_missed_cleavages": str(info["nmc"]),
+        }
+    )
+    for alternative in alternatives:
+        element.remove(alternative)
+    for index, protein in enumerate(valid[1:]):
+        metadata = eligible[protein]
+        alternative = etree.Element(
+            element.tag.replace("search_hit", "alternative_protein"),
+            protein=protein,
+            protein_descr="",
+            peptide_prev_aa=metadata["previous"],
+            peptide_next_aa=metadata["following"],
+            num_tol_term=str(metadata["ntt"]),
+        )
+        element.insert(index, alternative)
+    if _xml_score(element) != before:
+        raise ValueError("Native pepXML source correction changed scoring or chemical form")
+    connection.execute(
+        "INSERT INTO primary_owner(run, scan, rank, charge, form, protein, owners) VALUES (?, ?, ?, ?, ?, ?, ?)",
+        (
+            run,
+            query.attrib["start_scan"],
+            element.attrib["hit_rank"],
+            query.attrib["assumed_charge"],
+            form,
+            primary,
+            json.dumps(valid, separators=(",", ":")),
+        ),
+    )
+    return {"query": dict(query.attrib), "hit": before}
+
+
+def _normalize_xml(
+    path: Path, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], counts: Counter
+) -> tuple[dict, Path]:
+    identity = peptide_inputs.file_identity(path)
+    partial = path.with_suffix(path.suffix + ".assignments.partial")
+    digest, hits = hashlib.sha256(), 0
+    root_context, run_context = None, None
+    with partial.open("xb") as handle, etree.xmlfile(handle, encoding="UTF-8") as output:
+        output.write_declaration()
+        for event, element in etree.iterparse(
+            str(path), events=("start", "end"), resolve_entities=False, no_network=True, huge_tree=True
+        ):
+            name = etree.QName(element).localname
+            if event == "start":
+                if name == "msms_pipeline_analysis":
+                    root_context = output.element(element.tag, element.attrib, nsmap=element.nsmap)
+                    root_context.__enter__()
+                    # FragPipe inserts Percolator metadata after the physical container opening line.
+                    output.write("\n")
+                elif name == "msms_run_summary":
+                    run_context = output.element(element.tag, element.attrib)
+                    run_context.__enter__()
+                    output.write("\n")
+                continue
+            if name == "search_hit":
+                _digest(digest, _normalize_xml_hit(element, run, connection, owners, counts))
+                hits += 1
+            elif name == "msms_run_summary":
+                run_context.__exit__(None, None, None)
+                output.write("\n")
+                run_context = None
+                element.clear()
+            elif name == "msms_pipeline_analysis":
+                root_context.__exit__(None, None, None)
+                root_context = None
+            elif element.getparent() is not None and etree.QName(element.getparent()).localname in {
+                "msms_run_summary",
+                "msms_pipeline_analysis",
+            }:
+                output.write(element, pretty_print=True)
+                element.clear()
+                while element.getprevious() is not None:
+                    del element.getparent()[0]
+    connection.commit()
+    peptide_inputs.validate_file_identity(identity, "raw native pepXML")
+    return {"input": identity, "counts": {"hits": hits}, "score_fingerprint": digest.hexdigest()}, partial
+
+
+def _normalize_pin_row(
+    row: dict, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], tallies: dict
+) -> None:
+    rejected, labels, counts = tallies["rejected"], tallies["labels"], tallies["counts"]
+    form, previous, following, core = _pin_form(row["Peptide"])
+    scores = {name: value for name, value in row.items() if name is not None and name not in PIN_OWNER_FIELDS}
+    protected = {"scores": scores, "form": form, "core": core}
+    _digest(tallies["digest"], protected)
+    original = _proteins(row)
+    eligible = owners(form)
+    charge = PIN_FLANKED.fullmatch(row["Peptide"]).group(3)
+    query = (run, row["ScanNr"], row["rank"], charge, form)
+    valid = _row_owners(connection, query, original, eligible)
+    for protein in set(original) - set(valid):
+        rejected["AN" if _candidate(protein) else "reference"] += 1
+    if not valid:
+        raise ValueError(f"Native PIN row has no offered source: {run} {row['SpecId']} {form}")
+    primary = connection.execute(
+        "SELECT protein, owners FROM primary_owner WHERE run=? AND scan=? AND rank=? AND charge=? AND form=?", query
+    ).fetchone()
+    if primary is not None:
+        if set(json.loads(primary[1])) != set(valid):
+            raise ValueError(f"Native PIN/pepXML disagree about offered owners: {run} {row['SpecId']}")
+        protein = primary[0]
+        counts["pepxml_joined_rows"] += 1
+        connection.execute(
+            "UPDATE primary_owner SET pin_rows=pin_rows+1 WHERE run=? AND scan=? AND rank=? AND charge=? AND form=?",
+            query,
+        )
+    else:
+        matching = [
+            protein
+            for protein in valid
+            if eligible[protein]["previous"] == previous and eligible[protein]["following"] == following
+        ]
+        protein = (matching or valid)[0]
+    info = eligible[protein]
+    labels["before"][row["Label"]] += 1
+    label = "1" if any(not owner.startswith("rev_") for owner in valid) else "-1"
+    counts["label_changes"] += row["Label"] != label
+    labels["after"][label] += 1
+    row.update(
+        Label=label,
+        Proteins=";".join(valid) + ";",
+        ntt=str(info["ntt"]),
+        nmc=str(info["nmc"]),
+        Peptide=f"{info['previous']}.{core}.{info['following']}",
+    )
+    row.pop(None, None)
+    if {
+        "scores": {name: value for name, value in row.items() if name not in PIN_OWNER_FIELDS},
+        "form": _pin_form(row["Peptide"])[0],
+        "core": _pin_form(row["Peptide"])[3],
+    } != protected:
+        raise ValueError("Native PIN source correction changed scoring, charge or chemical form")
+    counts["rows"] += 1
+
+
+def _normalize_pin(
+    path: Path, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], tallies: dict
+) -> tuple[dict, Path]:
+    identity = peptide_inputs.file_identity(path)
+    partial = path.with_suffix(path.suffix + ".assignments.partial")
+    digest = hashlib.sha256()
+    counts = Counter({"rows": 0, "pepxml_joined_rows": 0, "label_changes": 0})
+    row_tallies = tallies | {"digest": digest, "counts": counts}
+    with (
+        path.open(newline="", encoding="utf-8") as original,
+        partial.open("x", newline="", encoding="utf-8") as corrected,
+    ):
+        reader = csv.DictReader(original, delimiter="\t")
+        writer = csv.DictWriter(corrected, fieldnames=reader.fieldnames, delimiter="\t", lineterminator="\n")
+        writer.writeheader()
+        for row in reader:
+            _normalize_pin_row(row, run, connection, owners, row_tallies)
+            writer.writerow(row)
+    peptide_inputs.validate_file_identity(identity, "raw native PIN")
+    return {"input": identity, "counts": dict(counts), "score_fingerprint": digest.hexdigest()}, partial
+
+
+def validate_native_join_counts(record: dict) -> None:
+    """Validate separate PIN and pepXML populations and their exact shared hits.
+
+    Parameters
+    ----------
+    record : dict
+        One acquisition's ownership proof, including independent total and
+        unmatched counts for both native formats.
+    """
+    pin, xml = record["pin"]["counts"], record["pepxml"]["counts"]
+    rows, hits = pin["rows"], xml["hits"]
+    joined_rows, joined_hits = pin["pepxml_joined_rows"], xml["pin_joined_hits"]
+    counts = [rows, hits, joined_rows, joined_hits, pin["pepxml_unjoined_rows"], xml["pin_unjoined_hits"]]
+    if any(type(count) is not int or count < 0 for count in counts):
+        raise ValueError("Native PIN/pepXML join has an invalid row census")
+    if joined_rows + pin["pepxml_unjoined_rows"] != rows or joined_hits + xml["pin_unjoined_hits"] != hits:
+        raise ValueError("Native PIN/pepXML join does not preserve both independent populations")
+    if joined_hits > joined_rows or (joined_hits == 0) != (joined_rows == 0):
+        raise ValueError("Native PIN/pepXML exact shared-hit census is inconsistent")
+
+
+def _complete_join_counts(connection: sqlite3.Connection, run: str, pin: dict, xml: dict) -> None:
+    hits, joined_hits, joined_rows = connection.execute(
+        "SELECT COUNT(*), COALESCE(SUM(pin_rows > 0), 0), COALESCE(SUM(pin_rows), 0) FROM primary_owner WHERE run=?",
+        (run,),
+    ).fetchone()
+    if hits != xml["counts"]["hits"] or joined_rows != pin["counts"]["pepxml_joined_rows"]:
+        raise ValueError(f"Native PIN/pepXML exact shared-hit accounting changed: {run}")
+    pin["counts"]["pepxml_unjoined_rows"] = pin["counts"]["rows"] - joined_rows
+    xml["counts"].update(pin_joined_hits=joined_hits, pin_unjoined_hits=hits - joined_hits)
+    validate_native_join_counts({"pin": pin, "pepxml": xml})
+
+
+def _publish_native_outputs(
+    inputs: dict, proofs: list[dict], files: list[dict], staged: list[tuple[Path, Path]]
+) -> None:
+    # Every input and every acquisition population is verified before replacing
+    # any private raw output; failure leaves the original raw population intact.
+    for name, identity in inputs.items():
+        peptide_inputs.validate_file_identity(identity, f"native ownership {name}")
+    for proof in proofs:
+        for name in ("pin", "pepxml"):
+            peptide_inputs.validate_file_identity(proof[name]["input"], f"native ownership {name}")
+    for partial, destination in staged:
+        partial.replace(destination)
+    for proof, record in zip(proofs, files, strict=True):
+        for name in ("pin", "pepxml"):
+            proof[name]["output"] = peptide_inputs.file_identity(record[name])
+
+
+def _read_assignment_certificate(certificate: Path, parameters: Path, adapter: Path, raw_files: list[Path]) -> dict:
+    result = json.loads(certificate.read_text())
+    if result["schema"] != "dda_native_assignments/v1" or result["status"] != "complete" or result["rows_dropped"] != 0:
+        raise ValueError("Existing native assignment certificate is incomplete")
+    if [record["run"] for record in result["files"]] != [raw.stem for raw in raw_files]:
+        raise ValueError("Existing native assignment certificate belongs to a different acquisition population")
+    expected = {"parameters": parameters, "adapter": adapter, "producer": Path(__file__)}
+    for name, path in expected.items():
+        if peptide_inputs.file_identity(path) != result["inputs"][name]:
+            raise ValueError(f"Existing native assignment certificate has different {name}")
+    for name, identity in result["inputs"].items():
+        peptide_inputs.validate_file_identity(identity, f"native assignment {name}")
+    for record in result["files"]:
+        validate_native_join_counts(record)
+        for kind in ("pin", "pepxml"):
+            peptide_inputs.validate_file_identity(record[kind]["output"], "corrected native output")
+    peptide_inputs.validate_file_identity(result["inventory"]["offered_forms"], "native offered-form inventory")
+    return result
+
+
+def validate_assignment_certificate(workdir: Path, parameters: Path, adapter: Path, raw_files: list[Path]) -> dict:
+    """Verify a completed ownership proof and every corrected native output.
+
+    Parameters
+    ----------
+    workdir, parameters, adapter : pathlib.Path
+        Private workspace and the executed native definition and adapter.
+    raw_files : list of pathlib.Path
+        Complete acquisition population in manifest order.
+
+    Returns
+    -------
+    dict
+        Verified complete zero-row-loss ownership certificate.
+    """
+    root = workdir.resolve(strict=True)
+    result = _read_assignment_certificate(root / "NATIVE_ASSIGNMENTS.json", parameters, adapter, raw_files)
+    for record in result["files"]:
+        for kind in ("pin", "pepxml"):
+            output = Path(record[kind]["output"]["path"])
+            if not output.resolve().is_relative_to(root) or not record[kind]["score_fingerprint"]:
+                raise ValueError("Native ownership proof lacks private scoring preservation evidence")
+    return result
+
+
+def _owner_tables(connection: sqlite3.Connection) -> None:
+    connection.executescript("""
+        PRAGMA journal_mode=OFF;
+        PRAGMA synchronous=OFF;
+        PRAGMA cache_size=-65536;
+        CREATE TABLE requested(form TEXT, protein TEXT, PRIMARY KEY(form, protein)) WITHOUT ROWID;
+        CREATE TABLE offered(form TEXT, protein TEXT, start INTEGER, info TEXT,
+                             PRIMARY KEY(form, protein, start)) WITHOUT ROWID;
+        CREATE TEMP TABLE chunk_proteins(protein TEXT PRIMARY KEY) WITHOUT ROWID;
+        CREATE TABLE row_owners(run TEXT, scan TEXT, rank TEXT, charge TEXT, form TEXT, protein TEXT,
+                               PRIMARY KEY(run, scan, rank, charge, form, protein)) WITHOUT ROWID;
+        CREATE TABLE primary_owner(run TEXT, scan TEXT, rank TEXT, charge TEXT, form TEXT, protein TEXT, owners TEXT,
+                                   pin_rows INTEGER NOT NULL DEFAULT 0,
+                                   PRIMARY KEY(run, scan, rank, charge, form)) WITHOUT ROWID;
+    """)
+
+
+def _durable_inventory(connection: sqlite3.Connection, workdir: Path) -> dict:
+    path = workdir / "native_assignment_inventory.jsonl"
+    with path.open("x") as handle:
+        for form, protein, info in connection.execute("SELECT form, protein, info FROM offered"):
+            handle.write(
+                json.dumps(
+                    {"form": json.loads(form), "protein": protein, "occurrence": json.loads(info)},
+                    separators=(",", ":"),
+                )
+                + "\n"
+            )
+    return peptide_inputs.file_identity(path)
+
+
+def _normalize_files(
+    connection: sqlite3.Connection, files: list[dict], tallies: dict
+) -> tuple[list[dict], list[tuple]]:
+    @lru_cache(maxsize=16384)
+    def owners(form: str) -> dict:
+        result = {}
+        for protein, info in connection.execute(
+            "SELECT protein, info FROM offered WHERE form=? ORDER BY start", (form,)
+        ):
+            if protein not in result:
+                result[protein] = json.loads(info)
+        return result
+
+    proofs, staged = [], []
+    for record in files:
+        xml, xml_partial = _normalize_xml(record["pepxml"], record["run"], connection, owners, tallies["rejected"])
+        pin, pin_partial = _normalize_pin(record["pin"], record["run"], connection, owners, tallies)
+        _complete_join_counts(connection, record["run"], pin, xml)
+        proofs.append({"run": record["run"], "pin": pin, "pepxml": xml})
+        staged.extend(((xml_partial, record["pepxml"]), (pin_partial, record["pin"])))
+    return proofs, staged
+
+
+def _normalize_population(
+    files: list[dict], database: Path, workdir: Path, runtime: _InventoryRuntime, scratch: Path | str | None
+) -> tuple[dict, list[tuple]]:
+    rejected, labels = Counter(), {"before": Counter(), "after": Counter()}
+    with TemporaryDirectory(prefix="dda-assignments-", dir=scratch) as temporary:
+        directory = Path(temporary)
+        with sqlite3.connect(directory / "owners.sqlite") as connection:
+            _owner_tables(connection)
+            requests = _requests(connection, files)
+            inventory = _inventory(connection, database, directory, runtime)
+            inventory["offered_forms"] = _durable_inventory(connection, workdir)
+            inventory["execution_inputs_retained"] = False
+            proofs, staged = _normalize_files(connection, files, {"rejected": rejected, "labels": labels})
+    return {
+        "requests": requests,
+        "inventory": inventory,
+        "files": proofs,
+        "label_counts": {name: dict(counts) for name, counts in labels.items()},
+        "rejected_owners": dict(rejected),
+    }, staged
+
+
+def _normalization_inputs(parameters: Path, adapter: Path, java_home: Path, database: Path) -> dict:
+    paths = {
+        "parameters": parameters,
+        "adapter": adapter,
+        "database": database,
+        "producer": Path(__file__),
+        "peptide_inputs_producer": Path(peptide_inputs.__file__),
+        "java": java_home / "bin/java",
+    }
+    return {name: peptide_inputs.file_identity(path) for name, path in paths.items()}
+
+
+def normalize_native_outputs(  # noqa: PLR0913
+    parameters: Path,
+    adapter: Path,
+    java_home: Path,
+    workdir: Path,
+    *,
+    raw_files: list[Path],
+    temporary_root: Path | None = None,
+) -> dict:
+    """Correct source ownership before MSBooster or target/decoy rescoring.
+
+    Parameters
+    ----------
+    parameters, adapter, java_home, workdir : pathlib.Path
+        Executed native parameters, pinned adapter, JDK and private raw-output
+        workspace. Original or previously rescored workspaces must not be passed.
+    raw_files : list of pathlib.Path
+        Complete acquisition population in manifest order. Acquisition contents
+        are not read here; their basenames select the private native outputs.
+    temporary_root : pathlib.Path or None, optional
+        Existing private scratch directory for bounded inventory exports and the
+        local ownership database. The offered-form proof remains in ``workdir``.
+
+    Returns
+    -------
+    dict
+        Bound assignment certificate proving complete row coverage, unchanged
+        native scores and offered chemical-form ownership. No rows are dropped.
+    """
+    parameters, adapter, java_home, workdir = (path.resolve() for path in (parameters, adapter, java_home, workdir))
+    certificate = workdir / "NATIVE_ASSIGNMENTS.json"
+    if certificate.exists():
+        return _read_assignment_certificate(certificate, parameters, adapter, raw_files)
+    if (workdir / "COMPLETE.json").exists() or list(workdir.rglob("*_edited.pin")):
+        raise ValueError("Native ownership must be corrected in a new workspace before rescoring")
+    files, fields = _outputs(workdir, raw_files), _settings(parameters)
+    database = Path(fields["database_name"]).resolve(strict=True)
+    inputs = _normalization_inputs(parameters, adapter, java_home, database)
+    scratch = os.environ.get("TMPDIR") if temporary_root is None else temporary_root
+    population, staged = _normalize_population(
+        files, database, workdir, _InventoryRuntime(adapter, java_home, fields), scratch
+    )
+    _publish_native_outputs(inputs, population["files"], files, staged)
+    result = {
+        "schema": "dda_native_assignments/v1",
+        "status": "complete",
+        "rows_dropped": 0,
+        "inputs": inputs,
+    } | population
+    with certificate.open("x") as handle:
+        json.dump(result, handle, indent=2, sort_keys=True, allow_nan=False)
+        handle.write("\n")
+    return result
+
+
+@app.command()
+def main(
+    parameters: Annotated[Path, typer.Option()],
+    adapter: Annotated[Path, typer.Option()],
+    java_home: Annotated[Path, typer.Option()],
+    workdir: Annotated[Path, typer.Option()],
+    raw: Annotated[list[Path], typer.Option()],
+) -> None:
+    """Validate and correct a complete private native output population."""
+    logger.add(workdir / "native_assignments.log", mode="x")
+    normalize_native_outputs(parameters, adapter, java_home, workdir, raw_files=raw)
+
+
+if __name__ == "__main__":
+    app()

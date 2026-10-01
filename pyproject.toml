@@ -67,6 +67,7 @@ dev = [
     "matplotlib_venn",
     "textual>=6.2.1",
     "xdoctest>=1.1.0",
+    "defusedxml>=0.7.1",
 ]
 
 # Use only alphapepttools' lightweight figure/color modules in this project.

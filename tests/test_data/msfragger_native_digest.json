@@ -1,0 +1,41 @@
+{
+  "arithmetic": "sequential_float64_sum_of_native_float32_residue_masses",
+  "includes_fixed_modifications": false,
+  "includes_variable_modifications": false,
+  "includes_water": false,
+  "lower_inclusive": false,
+  "mass_lower": 500.0,
+  "mass_upper": 5000.0,
+  "origin": {
+    "description": "Actual MSFragger 4.1 positive bare-residue masses, including native O/U; exported from the frozen DDA runtime.",
+    "engine_sha256": "9a16aa5a9963b26b6a9f60e54a84c19cc08377068e0c062d0825b1418a227ef5",
+    "engine_size": 55646441,
+    "producer_sha256": "aaa690367739b3b32ad870aba5e6b28720cfb26e6df56f03ba5fc8ce977e5b65"
+  },
+  "residue_masses": {
+    "A": 71.037109375,
+    "C": 103.00919342041016,
+    "D": 115.02693939208984,
+    "E": 129.04258728027344,
+    "F": 147.0684051513672,
+    "G": 57.021461486816406,
+    "H": 137.0589141845703,
+    "I": 113.08406066894531,
+    "K": 128.09495544433594,
+    "L": 113.08406066894531,
+    "M": 131.04049682617188,
+    "N": 114.04293060302734,
+    "O": 237.14773559570312,
+    "P": 97.0527572631836,
+    "Q": 128.05857849121094,
+    "R": 156.10110473632812,
+    "S": 87.03202819824219,
+    "T": 101.04768371582031,
+    "U": 150.95362854003906,
+    "V": 99.06841278076172,
+    "W": 186.07931518554688,
+    "Y": 163.06332397460938
+  },
+  "status": "complete",
+  "upper_inclusive": true
+}
