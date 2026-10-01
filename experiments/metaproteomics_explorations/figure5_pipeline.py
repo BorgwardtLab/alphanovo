@@ -28,6 +28,7 @@ NEW_MODULES = (
     "figure5_taxonomy.py",
     "figure5_artwork.py",
     "figure5_pipeline.py",
+    "figure5_publication.py",
 )
 MAPPING_HELPERS = (
     "anchor_mapping_inputs.py",

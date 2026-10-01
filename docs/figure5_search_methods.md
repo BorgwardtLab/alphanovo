@@ -456,6 +456,21 @@ against the same immutable producer manifest. The second registration queues
 one validation artwork job with successful-job dependencies on both reports.
 This join reserves no compute node while waiting for the other branch.
 
+When a performance correction replaces only pooled searches, the nine certified
+reinjection searches and their validation retain their original producer lineage.
+The `join-results` command in `figure5_search_results.py` checks both complete
+reporting scopes against their own frozen preparations, chemistry, candidates,
+acquisitions and ownership proofs before writing the combined eleven-search
+summary. It rejects incomplete scopes, changed scientific definitions, duplicate
+searches and altered native scores or owner inventories.
+[`figure5_publication.py`](../experiments/metaproteomics_explorations/figure5_publication.py)
+then binds each validation report to its exact original coordinator plan, fan-out
+receipt, source manifest and submitted report job. A separate publication plan
+revalidates both scientific reports and the joined summary before rendering the
+validation supplement with explicit paths to the two validation workspaces.
+Taxonomy preparation and profiling require one allocated physical CPU per worker;
+the pipeline rejects a plan that under-allocates them before submission.
+
 Prediction model/checkpoint settings, mzML conversion and wet-lab sample
 preparation must be sourced from the original inference and acquisition records.
 This search generation consumes existing predictions and acquisitions and does
