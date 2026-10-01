@@ -31,20 +31,29 @@ refitted Percolator, but misplaced global metadata in converted pepXML caused
 Philosopher to read zero PSMs and emit empty reports. Its scheduler completion is
 not scientific completion. Both attempts remain preserved for audit.
 The replacement repairs that serialization boundary and preserves the independently
-selected native hits in both formats. Validation and full completion remain
-required; it is not yet certification of corrected scientific results.
-It preserves all eleven original batches:
+selected native hits in both formats. This generation preserves all eleven original batches:
 two 48-acquisition pools and nine four-acquisition groups, and requires independent
 confidence estimation for each. Candidate discovery and historical screening
 retain their original qualification and are not rerun or recertified by this
 correction.
 
-The canonical artwork under `summary/` still describes the preceding search
-generation. Its counts, percentages, taxonomic summaries and supplementary
-assessments must be regenerated and bound to corrected, completed confidence
-populations before they can accompany these Methods as new results. The original
-launch, pilot and index proofs remain evidence of native execution and offered
-inputs, rather than certification of corrected scientific outcomes.
+The selected Figure 5 results retain the nine corrected reinjection batches and
+their validation from that generation. The two pools use
+`outputs/fig5_parallel_searches_20261001T103422Z/`, which preserves the scientific
+definitions while correcting execution and I/O. Its `reporting/summary/COMPLETE.json`
+binds the eleven-search join to both completed producer lineages. Reinjection and
+pooled validation completed all 511 and 37 owner blocks, respectively. The full
+taxonomy scan and reduction preserve unsupported and incomplete states: 38,304
+observation owners and 20,740 peptides retain incomplete-search qualifications.
+The main taxonomic rate denominator is 246,570 completed UniRef100-hit peptides;
+the taxonomy hub reports 136,684 phylum-identified peptides.
+
+Publication requires completed scientific certificates, export checks and visual
+review of the main figure and both supplements. `summary/CUTOVER.json` and
+`summary/FIGURE_LAYOUT_PROVENANCE.json` identify the published bundle and its
+fresh producer bindings; previous artwork is preserved separately during cutover.
+The original launch, pilot and index proofs remain evidence of native execution
+and offered inputs, rather than certification of corrected scientific outcomes.
 
 All generated artifacts use this shared root:
 
@@ -483,8 +492,9 @@ receipts retain each array task's identity and dependencies. Submitit logs merge
 stdout and stderr.
 Existing frozen runs, source snapshots and submitted jobs retain their original
 execution and provenance. New artwork is staged under the corrected generation's
-`artwork/` for verification; the canonical `summary/` bundle retains its previous
-lineage until the new scientific inputs and artwork have been checked.
+`artwork/` for verification. Main and supplementary families publish together to
+the canonical `summary/` only after scientific, export and visual verification;
+the complete previous bundle is preserved under shared `outputs/`.
 The search-yield panel distributes both endpoint rows across its preserved canvas
 and verifies room for labels, bars and scales before export. A layout repair reuses
 completed scientific inputs in a new artwork generation and retains the ink-fill,
