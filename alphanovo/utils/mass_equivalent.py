@@ -2,16 +2,20 @@
 
 De novo sequencing can confuse mass-equivalent amino acid combinations:
 single AA <-> di-AA pairs (e.g. N <-> GG, Q <-> AG) and di-AA <-> di-AA
-pairs (e.g. AD <-> EG). This module generates all single-substitution
-mass-equivalent variants of a peptide and can check them against a set of
-known sequences or a FASTA proteome.
+pairs (e.g. AD <-> EG), plus one-directional deamidation reversions
+(predicted D -> reference N, predicted E -> reference Q). This module
+generates the mass-equivalent variants of a peptide, optionally composing
+several substitutions, and can check them against a set of known sequences or
+a FASTA proteome.
 """
 
 from collections import defaultdict
+from dataclasses import dataclass
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
 
+from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
 
 STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
@@ -20,6 +24,26 @@ AA_MASS: dict[str, float] = {
 }
 MASS_TOL = 0.02
 CAM_MODIFICATION = "Carbamidomethyl@C"
+
+
+@dataclass(frozen=True, slots=True)
+class MassEquivalentSearchOptions:
+    """Options for attributing peptides to a FASTA by mass equivalence.
+
+    Parameters
+    ----------
+    max_substitutions : int
+        Swap-table substitutions composed per variant.
+    include_exact : bool
+        Search the normalized original peptide as well as its variants.
+    chunk_size : int | None
+        Original peptides expanded per search batch. By default, all peptides
+        are searched together.
+    """
+
+    max_substitutions: int = 1
+    include_exact: bool = False
+    chunk_size: int | None = None
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:
@@ -59,6 +83,12 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
     replace it. Both sides are I/L-normalized, since I and L are indistinguishable
     by mass, so lookups work directly on normalized peptides.
 
+    Deamidation reversions are included one-directionally: a predicted D or E
+    may be a deamidated N or Q (a deamidated residue is mass-identical to its
+    acidic counterpart, so the model transcribes it as D/E), hence D -> N and
+    E -> Q. The reverse direction is excluded - an unmodified N or Q weighs
+    0.984 Da less than D or E, so a predicted N/Q is never a reference D/E.
+
     Returns
     -------
     dict[str, tuple[str, ...]]
@@ -70,31 +100,13 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
         equivalent = normalize_peptide_sequence(replacement)
         if fragment != equivalent:
             table[fragment].add(equivalent)
+    table["D"].add("N")
+    table["E"].add("Q")
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
 
 
-def generate_variants(
-    peptide: str,
-    swap_table: dict[str, tuple[str, ...]],
-) -> set[str]:
-    """Generate all single-substitution mass-equivalent variants.
-
-    Walks the peptide once and looks up the 1- and 2-residue fragment at each
-    position, rather than scanning the whole swap table per position.
-
-    Parameters
-    ----------
-    peptide : str
-        Peptide sequence (upper-case, I/L-normalized).
-    swap_table : dict[str, tuple[str, ...]]
-        Swap table from :func:`build_swap_table`.
-
-    Returns
-    -------
-    set[str]
-        Variant sequences, I/L-normalized, excluding the original.
-    """
-    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
+def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
+    """Apply every table substitution once, at every position."""
     variants: set[str] = set()
     length = len(peptide)
     for pos in range(length):
@@ -110,6 +122,62 @@ def generate_variants(
                 variant = prefix + replacement + suffix
                 if variant != peptide:
                     variants.add(variant)
+    return variants
+
+
+def generate_variants(
+    peptide: str,
+    swap_table: dict[str, tuple[str, ...]],
+    max_substitutions: int = 1,
+) -> set[str]:
+    """Generate mass-equivalent variants of a peptide.
+
+    Walks the peptide once per substitution round and looks up the 1- and
+    2-residue fragment at each position, rather than scanning the whole swap
+    table per position. Rounds beyond the first are applied to the variants
+    produced by the previous round, so a reference peptide differing by several
+    independent confusions is still reached -- a doubly deamidated peptidoform,
+    or a sequence carrying both a deamidation and an N/GG confusion. The variant
+    count grows steeply with the depth, so callers searching large panels should
+    raise it deliberately.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide sequence (upper-case, I/L-normalized).
+    swap_table : dict[str, tuple[str, ...]]
+        Swap table from :func:`build_swap_table`.
+    max_substitutions : int
+        Number of substitutions that may be composed. Must be at least 1.
+
+    Returns
+    -------
+    set[str]
+        Variant sequences, I/L-normalized, excluding the original.
+
+    Example
+    -------
+    >>> from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+    >>> table = build_swap_table()
+    >>> "VEIIANDQGNR" in generate_variants("VEIIANDQGDR", table)
+    True
+    >>> "VEIIANNQGNR" in generate_variants("VEIIANDQGDR", table)
+    False
+    >>> "VEIIANNQGNR" in generate_variants("VEIIANDQGDR", table, max_substitutions=2)
+    True
+    """
+    if max_substitutions < 1:
+        raise ValueError(f"max_substitutions must be at least 1, got {max_substitutions}")
+    assert "L" not in peptide, f"peptide not I/L-normalized: {peptide}"
+    variants: set[str] = set()
+    seen = {peptide}
+    frontier = {peptide}
+    for _ in range(max_substitutions):
+        frontier = {v for current in frontier for v in _single_substitution_variants(current, swap_table)} - seen
+        if not frontier:
+            break
+        seen |= frontier
+        variants |= frontier
     return variants
 
 
@@ -171,3 +239,79 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
         index = end + 1
 
     return {"".join(parts) for parts in product(*alternatives)}
+
+
+def _variant_map(
+    peptides: list[str],
+    table: dict[str, tuple[str, ...]],
+    peptide_to_modified: dict[str, set[str]] | None,
+    options: MassEquivalentSearchOptions,
+) -> dict[str, set[str]]:
+    """Map normalized search variants to the original peptides that generated them.
+
+    Includes substitution and modification-derived variants, plus exact sequences
+    when requested, so shared variant hits can be attributed to every source peptide.
+    """
+    variant_to_peptides: dict[str, set[str]] = {}
+    for peptide in peptides:
+        normalized = normalize_peptide_sequence(peptide)
+        if options.include_exact:
+            variant_to_peptides.setdefault(normalized, set()).add(peptide)
+        for variant in generate_variants(normalized, table, options.max_substitutions):
+            variant_to_peptides.setdefault(variant, set()).add(peptide)
+        if peptide_to_modified:
+            for modified in peptide_to_modified.get(peptide, ()):
+                for variant in generate_modified_mass_equivalent_variants(modified):
+                    normalized_variant = normalize_peptide_sequence(variant)
+                    variant_to_peptides.setdefault(normalized_variant, set()).add(peptide)
+    return variant_to_peptides
+
+
+def find_mass_equivalent_matches(
+    peptides: set[str],
+    fasta: dict[str, str],
+    peptide_to_modified: dict[str, set[str]] | None = None,
+    options: MassEquivalentSearchOptions | None = None,
+) -> set[str]:
+    """Find peptides explained by exact or mass-equivalent FASTA matches.
+
+    Parameters
+    ----------
+    peptides : set[str]
+        Original peptides to attribute to the FASTA.
+    fasta : dict[str, str]
+        Parsed FASTA mapping.
+    peptide_to_modified : dict[str, set[str]] | None, optional
+        Modified prediction strings used to generate modification-specific
+        mass-equivalent variants.
+    options : MassEquivalentSearchOptions | None, optional
+        Variant generation and batching settings.
+
+    Returns
+    -------
+    set[str]
+        Original peptides explained by the FASTA.
+    """
+    if not peptides:
+        return set()
+    options = options or MassEquivalentSearchOptions()
+    if options.chunk_size is not None and options.chunk_size < 1:
+        raise ValueError(f"chunk_size must be positive, got {options.chunk_size}")
+
+    table = build_swap_table()
+    ordered = sorted(peptides)
+    batch_size = options.chunk_size or len(ordered)
+    explained: set[str] = set()
+    for start in range(0, len(ordered), batch_size):
+        variant_to_peptides = _variant_map(
+            ordered[start : start + batch_size],
+            table,
+            peptide_to_modified,
+            options,
+        )
+        if not variant_to_peptides:
+            continue
+        not_found, _, _ = peptide_search(variant_to_peptides, fasta, normalizer=normalize_peptide_sequence)
+        for variant in set(variant_to_peptides) - not_found:
+            explained.update(variant_to_peptides[variant])
+    return explained

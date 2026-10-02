@@ -7,6 +7,9 @@ defaults:
   - _self_
   - dia_search/dataset: null
 
+paths:
+  dia_name: null
+
 workflow:
   from_stage: inference
   only_stage: null
@@ -35,7 +38,6 @@ workflow:
         submitit_folder: ${paths.output_dir}/logs/submitit/%j
     speclib:
       launcher:
-        partition: ${workflow.hardware.gpu_partition}
         timeout_min: 360
         cpus_per_task: 4
         gpus_per_node: 1
@@ -74,6 +76,7 @@ inference:
   hydra_overrides: []
 
 diann:
+  qvalue: 0.01
   mass_acc: 0
   mass_acc_ms1: 0
   scan_window: 0
