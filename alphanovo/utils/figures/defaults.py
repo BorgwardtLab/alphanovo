@@ -24,7 +24,7 @@ MIN_FONT_PT = 5
 MAX_FONT_PT = 7
 _FRACTIONAL_WIDTHS_MM = {
     fraction: COLUMN_WIDTHS_MM["double"] * float(fraction)
-    for fraction in ("1", "0.75", "0.5", "0.4", "0.33", "0.25", "0.2", "0.15", "0.125")
+    for fraction in ("1", "0.75", "0.725", "0.7", "0.5", "0.4", "0.33", "0.25", "0.2", "0.175", "0.15", "0.125")
 }
 
 

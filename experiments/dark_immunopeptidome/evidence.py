@@ -8,11 +8,13 @@ import numpy as np
 import pandas as pd
 from matplotlib.colors import hsv_to_rgb, rgb_to_hsv, to_hex, to_rgb
 from matplotlib.figure import Figure
+from matplotlib.text import Text
+from matplotlib.transforms import Bbox
 
 from experiments.dark_immunopeptidome import figure6
 from experiments.dark_immunopeptidome.figure6 import BLUE, INK, LW, MUTED, SMALL
+from experiments.dark_immunopeptidome.shared.panel_style import AXIS_LABEL_SIZE, FRAGMENT_LABEL_SIZE, ORANGE
 
-ORANGE = "#EE6445"
 SERIES_COLORS = {"b": BLUE, "y": ORANGE}
 
 
@@ -32,74 +34,112 @@ def fragment_ramp(n: int) -> list[str]:
 
 def _ion_label(series: str, number: int, charge: int) -> str:
     charge_mark = "²⁺" if charge == 2 else ""
-    subscript = str(number).translate(str.maketrans("0123456789", "₀₁₂₃₄₅₆₇₈₉"))
-    return f"{series}{subscript}{charge_mark}"
+    return f"{series}{number}{charge_mark}"
 
 
 def _sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> None:
     """Mark observed b ions above the sequence and y ions below it."""
-    xs = [0.5 + (i - (len(sequence) - 1) / 2) * 0.036 for i in range(len(sequence))]
+    xs = np.linspace(0.28, 0.72, len(sequence))
     for x, letter in zip(xs, sequence, strict=True):
-        ax.text(x, 0.87, letter, transform=ax.transAxes, fontsize=SMALL, ha="center", va="center", color=INK)
+        ax.text(
+            x,
+            0.91,
+            letter,
+            transform=ax.transAxes,
+            fontsize=FRAGMENT_LABEL_SIZE,
+            fontweight="bold",
+            ha="center",
+            va="center",
+            color=INK,
+        )
     covered = {(row.series, int(row.number)) for row in measured.itertuples()}
-    for series, sign, base in (("b", 1, 0.915), ("y", -1, 0.825)):
+    for series, sign, base in (("b", 1, 0.955), ("y", -1, 0.865)):
         for gap in range(1, len(sequence)):
             number = gap if series == "b" else len(sequence) - gap
             if (series, number) not in covered:
                 continue
             x = (xs[gap - 1] + xs[gap]) / 2
-            offset = -0.012 if series == "b" else 0.012
+            offset = -0.018 if series == "b" else 0.018
             ax.plot(
                 [x, x],
-                [base, base + sign * 0.028],
+                [base, base + sign * 0.035],
                 transform=ax.transAxes,
                 color=SERIES_COLORS[series],
-                linewidth=LW["small"],
+                linewidth=LW["large"],
                 clip_on=False,
             )
             ax.plot(
                 [x, x + offset],
-                [base + sign * 0.028] * 2,
+                [base + sign * 0.035] * 2,
                 transform=ax.transAxes,
                 color=SERIES_COLORS[series],
-                linewidth=LW["small"],
+                linewidth=LW["large"],
                 clip_on=False,
             )
 
 
-def mpnst_mirror(ax: plt.Axes, table: pd.DataFrame, pep: float, intensity_pearson: float) -> None:
+def _fragment_labels(ax: plt.Axes, measured: pd.DataFrame) -> None:
+    ax.figure.canvas.draw()
+    renderer = ax.figure.canvas.get_renderer()
+    padding = FRAGMENT_LABEL_SIZE * ax.figure.dpi / 72 / 10
+    placed = [text.get_window_extent(renderer).padded(padding) for text in ax.texts]
+    for peak in measured.sort_values("mz").itertuples():
+        if peak.charge != 1:
+            continue
+        label = ax.annotate(
+            _ion_label(peak.series, int(peak.number), int(peak.charge)),
+            (peak.mz, peak.intensity),
+            xytext=(0, 1.5),
+            textcoords="offset points",
+            fontsize=FRAGMENT_LABEL_SIZE,
+            color=SERIES_COLORS[peak.series],
+            ha="center",
+            va="bottom",
+            # A broken neutral leader must remain distinct from the measured peak.
+            arrowprops={
+                "arrowstyle": "-",
+                "color": MUTED,
+                "linestyle": "--",
+                "linewidth": LW["small"],
+                "shrinkA": 1,
+                "shrinkB": 1,
+            },
+        )
+        candidates = [
+            (offset * FRAGMENT_LABEL_SIZE, 1.5 + level * FRAGMENT_LABEL_SIZE * 0.3)
+            for level in range(len(measured) * 4 + 1)
+            for offset in (0, -0.3, 0.3, -0.6, 0.6, -0.9, 0.9, -1.2, 1.2, -1.5, 1.5)
+        ]
+        for position in candidates:
+            label.set_position(position)
+            label.update_positions(renderer)
+            bounds = Text.get_window_extent(label, renderer).padded(padding)
+            if (
+                ax.bbox.contains(bounds.x0, bounds.y0)
+                and ax.bbox.contains(bounds.x1, bounds.y1)
+                and not any(bounds.overlaps(box) for box in placed)
+            ):
+                break
+        else:
+            raise ValueError(f"DIA fragment {peak.series}{peak.number} cannot fit at the shared font size")
+        placed.append(bounds)
+
+
+def mpnst_mirror(ax: plt.Axes, table: pd.DataFrame) -> None:
     """Mirror observed DIA fragment areas against the recorded AlphaPeptDeep prediction."""
     measured = table[table.source == "measured"]
     predicted = table[table.source == "predicted"]
-
+    ax.set_ylim(-1.4, 2.0)
+    ax.set_xlim(0, 1.08 * table.mz.max())
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
     for frame, sign in ((measured, 1), (predicted, -1)):
         for series, group in frame.groupby("series"):
             ax.vlines(group.mz, 0, sign * group.intensity, colors=SERIES_COLORS[series], linewidth=LW["medium"])
-    placed: list[tuple[float, float]] = []
-    label_width, label_height = 46.0, 0.15
-    for peak in measured.sort_values("mz").itertuples():
-        if peak.charge != 1:
-            continue
-        y = peak.intensity + 0.03
-        while any(abs(x0 - peak.mz) < label_width and abs(y0 - y) < label_height for x0, y0 in placed):
-            y += label_height
-        placed.append((peak.mz, y))
-        ax.annotate(
-            _ion_label(peak.series, int(peak.number), int(peak.charge)),
-            (peak.mz, y),
-            fontsize=SMALL,
-            color=INK,
-            ha="center",
-            va="bottom",
-        )
     _sequence_coverage(ax, figure6.EXAMPLE_PEPTIDE, measured)
-    ax.set_ylim(-1.4, 2.0)
-    ax.set_xlim(0, 1.08 * table.mz.max())
     ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
     ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"], fontsize=SMALL)
-    ax.set_ylabel("Intensity (a.u.)", fontsize=SMALL)
-    ax.annotate("DIA observed", (0.98, 0.97), xycoords="axes fraction", fontsize=SMALL, ha="right", va="top", color=INK)
+    ax.set_ylabel("intensity (a.u.)", fontsize=AXIS_LABEL_SIZE)
+    ax.annotate("DIA", (0.02, 0.98), xycoords="axes fraction", fontsize=SMALL, ha="left", va="top", color=INK)
     ax.annotate(
         "AlphaPeptDeep predicted",
         (0.98, 0.03),
@@ -109,15 +149,7 @@ def mpnst_mirror(ax: plt.Axes, table: pd.DataFrame, pep: float, intensity_pearso
         va="bottom",
         color=INK,
     )
-    ax.annotate(
-        f"DIA PEP {pep:.0e}\nr = {intensity_pearson:.2f}",
-        (0.98, 0.85),
-        xycoords="axes fraction",
-        fontsize=SMALL,
-        ha="right",
-        va="top",
-        color=MUTED,
-    )
+    _fragment_labels(ax, measured)
 
 
 def _parse_fragment_label(label: str) -> tuple[str, int, int]:
@@ -134,12 +166,12 @@ def evidence_ppm(ax: plt.Axes, fragments: pd.DataFrame, xlim: tuple[float, float
         ax.plot([mz], [ppm], "o", color=SERIES_COLORS[series], markersize=2.0)
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
     ax.set_xlim(*xlim)
-    extent = max(10, float(fragments.apex_ppm.abs().max()) * 1.15)
+    extent = max(5, float(fragments.apex_ppm.abs().max())) * 1.15
     ax.set_ylim(-extent, extent)
     ax.set_yticks([-5, 0, 5])
     ax.set_yticklabels(["\u22125", "0", "5"], fontsize=SMALL)
-    ax.set_xlabel("$m/z$", fontsize=SMALL)
-    ax.set_ylabel("ppm", fontsize=SMALL)
+    ax.set_xlabel("m/z", fontsize=AXIS_LABEL_SIZE)
+    ax.set_ylabel("ppm", fontsize=AXIS_LABEL_SIZE)
 
 
 def evidence_xic(ax: plt.Axes, xic: pd.DataFrame, fragments: pd.DataFrame) -> None:
@@ -155,8 +187,21 @@ def evidence_xic(ax: plt.Axes, xic: pd.DataFrame, fragments: pd.DataFrame) -> No
             alpha=0.9,
             label=_ion_label(*_parse_fragment_label(column)),
         )
-    ax.set_xlabel("RT (min)", fontsize=SMALL)
-    ax.set_ylabel("intensity (10⁴)", fontsize=SMALL)
+    ax.set_xlabel("RT (min)", fontsize=AXIS_LABEL_SIZE)
+    ax.set_ylabel("intensity (10⁴)", fontsize=AXIS_LABEL_SIZE)
+    ax.legend(
+        loc="center left",
+        bbox_to_anchor=(1.02, 0.5),
+        ncols=2,
+        frameon=False,
+        fontsize=SMALL,
+        handlelength=0.7,
+        columnspacing=0.5,
+        handletextpad=0.3,
+        labelspacing=0.3,
+        borderpad=0,
+        borderaxespad=0,
+    )
 
 
 def prepare_mirror(fragments: pd.DataFrame) -> pd.DataFrame:
@@ -189,31 +234,55 @@ def prepare_mirror(fragments: pd.DataFrame) -> pd.DataFrame:
 
 
 def draw_evidence(fig: Figure, evidence_dir: Path) -> None:
-    """Panel k: mirrored DIA fragment intensities, fragment mass errors and fragment elution profiles."""
+    """Draw mirrored DIA intensities, fragment mass errors and elution profiles."""
     fragments = pd.read_csv(evidence_dir / "ilwp_dia_fragments.csv")
     receipt = json.loads((evidence_dir / "ilwp_dia_receipt.json").read_text())
     selected = pd.read_parquet(evidence_dir / "selected_report.parquet").iloc[0]
     xic_table = pd.read_csv(evidence_dir / "ilwp_dia_xic.csv").loc[:, ["rt_min", *fragments.fragment]]
-    mirror = figure6._axes(fig, (8, 13, 39, 19), boxed=False)
-    mpnst_mirror(mirror, prepare_mirror(fragments), float(selected.PEP), receipt["mirror_pearson"])
-    figure6._title(mirror, f"{figure6.EXAMPLE_PEPTIDE} (ABL1 intORF)")
+    spectrum_width = figure6.plot_settings.preset_sizes["0.33"]
+    elution_width = figure6.plot_settings.preset_sizes["0.15"]
+    mirror = figure6._axes(fig, (8, 13, spectrum_width, 17), boxed=False)
+    mpnst_mirror(mirror, prepare_mirror(fragments))
+    figure6._title(mirror, f"ABL1 intORF DIA evidence\nPEP {selected.PEP:.0e}; r = {receipt['mirror_pearson']:.2f}")
     mirror.tick_params(labelbottom=False)
-    ppm = figure6._axes(fig, (8, 6, 39, 6), boxed=False)
+    ppm = figure6._axes(fig, (8, 6, spectrum_width, 6), boxed=False)
     evidence_ppm(ppm, fragments, mirror.get_xlim())
-    xic = figure6._axes(fig, (58, 6, 19, 26), boxed=False)
+    xic = figure6._axes(fig, (8 + spectrum_width + 14, 6, elution_width, 24), boxed=False)
     evidence_xic(xic, xic_table, fragments)
-    xic.legend(
-        loc="center left",
-        bbox_to_anchor=(1.02, 0.5),
-        ncols=2,
-        frameon=False,
-        fontsize=figure6.SMALL,
-        handlelength=0.7,
-        columnspacing=0.5,
-        handletextpad=0.3,
-        labelspacing=0.3,
-        borderpad=0,
-        borderaxespad=0,
-    )
-    figure6._title(xic, "DIA fragments")
+    figure6._title(xic, "fragment elution")
     xic.tick_params(axis="x", labelrotation=45)
+
+
+def export_evidence(output_dir: Path, evidence_dir: Path) -> None:
+    """Export an unlettered DIA panel at its measured extent without scaling text.
+
+    Parameters
+    ----------
+    output_dir : pathlib.Path
+        Local artifact directory for PDF, editable SVG and PNG output.
+    evidence_dir : pathlib.Path
+        Directory containing the recorded DIA fragment extraction.
+    """
+    output_dir.mkdir(parents=True, exist_ok=True)
+    fig = plt.figure(figsize=(figure6.SIZE[0] / figure6.MM, figure6.SIZE[1] / figure6.MM), dpi=300)
+    draw_evidence(fig, evidence_dir)
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    bounds = Bbox.union([ax.get_tightbbox(renderer) for ax in fig.axes])
+    margin_mm = 0.8
+    left_mm, bottom_mm = np.array([bounds.x0, bounds.y0]) / fig.dpi * figure6.MM
+    width_mm, height_mm = np.array([bounds.width, bounds.height]) / fig.dpi * figure6.MM + 2 * margin_mm
+    positions = [np.array(ax.get_position().bounds) * np.tile(figure6.SIZE, 2) for ax in fig.axes]
+    fig.set_size_inches(width_mm / figure6.MM, height_mm / figure6.MM)
+    for ax, (x, y, width, height) in zip(fig.axes, positions, strict=True):
+        ax.set_position(
+            (
+                (x - left_mm + margin_mm) / width_mm,
+                (y - bottom_mm + margin_mm) / height_mm,
+                width / width_mm,
+                height / height_mm,
+            )
+        )
+    for extension in ("pdf", "svg", "png"):
+        fig.savefig(output_dir / f"panel_l.{extension}", bbox_inches=None)
+    plt.close(fig)

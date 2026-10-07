@@ -101,7 +101,7 @@ def figure():
     plt.close(fig)
 
 
-def test_cytometry_overlay_includes_every_replicate_with_condition_only_legend(figure, cytometry):
+def test_cytometry_overlay_includes_every_replicate_with_distinct_condition_key(figure, cytometry):
     ax = figure.add_subplot()
     _flow(ax, "i", cytometry)
     assert len(ax.lines) == 6
@@ -110,8 +110,11 @@ def test_cytometry_overlay_includes_every_replicate_with_condition_only_legend(f
     assert len(ax.collections) == 6
     assert all(0 < fill.get_alpha() < 1 for fill in ax.collections)
     assert len({line.get_color() for line in ax.lines}) == 2
-    labels = [text.get_text() for text in ax.get_legend().get_texts()]
+    labels = list(dict.fromkeys(line.get_label() for line in ax.lines))
     assert labels == ["control", "ILWPVEITL"]
+    key = ax.get_legend()
+    assert [text.get_text() for text in key.get_texts()] == labels
+    assert all(handle.get_alpha() == 1 for handle in key.legend_handles)
     assert all("n=" not in text and "r3" not in text for text in labels)
     assert all("%" not in text for text in labels)
     assert all(max(line.get_ydata()) == 1 for line in ax.lines)
