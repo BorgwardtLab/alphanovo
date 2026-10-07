@@ -226,6 +226,7 @@ https://www.nature.com/nature/for-authors/final-submission
 - **Legends belong in their own panel file.** Render the legend as a separate standalone artifact rather
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.
+  Place each legend next to a panel that uses its encoding, rather than inside an unrelated schematic.
 - **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
