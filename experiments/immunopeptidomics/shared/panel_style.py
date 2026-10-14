@@ -61,6 +61,8 @@ MODEL_ORDER = [
     "helixnovo2",
     "instanovop",
     "primenovoptm",
+    "pepnet",
+    "deepnovo",
 ]
 MODEL_DISPLAY = {
     "alphanovo": "AlphaNovo",
@@ -77,6 +79,8 @@ MODEL_DISPLAY = {
     "helixnovo2": "π-HelixNovo 2",
     "instanovop": "InstaNovo-P",
     "primenovoptm": "π-PrimeNovo-PTM",
+    "pepnet": "PepNet",
+    "deepnovo": "DeepNovo",
 }
 # Key into the repo's MODEL_COLORS/MODEL_MARKERS dicts, which use ASCII names (PiPrimeNovo, not π-…).
 _CONFIG_KEY = {
@@ -94,6 +98,8 @@ _CONFIG_KEY = {
     "helixnovo2": "PiHelixNovo2",
     "instanovop": "InstaNovo-P",
     "primenovoptm": "PrimeNovo-PTM",
+    "pepnet": "PepNet",
+    "deepnovo": "DeepNovo",
 }
 GT_COLOR = "#333333"  # ground truth / reference is always neutral dark grey.
 BACKDROP_COLOR = "#e4e4e4"  # pale grey for count backdrops; never collides with a model colour.

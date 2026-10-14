@@ -81,6 +81,8 @@ MODEL_MARKERS = {
     "PiHelixNovo2": "h",
     "InstaNovo-P": "d",
     "PrimeNovo-PTM": "8",
+    "PepNet": "x",
+    "DeepNovo": "+",
 }
 MODEL_MARKER_COLOR = "#333333"
 
