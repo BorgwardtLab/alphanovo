@@ -1,0 +1,76 @@
+run_name: instanovo_metaptcm_trial
+seed: 101
+learning_rate: 5.0e-5
+weight_decay: 0.0
+warmup_iters: 25
+lr_scheduler: cosine
+train_batch_size: 128
+predict_batch_size: 128
+grad_accumulation: 1
+gradient_clip_val: 10.0
+num_workers: 8
+pin_memory: true
+prefetch_factor: 2
+use_shuffle_buffer: true
+shuffle_buffer_size: 16384
+force_cpu: false
+mps: false
+force_fp32: false
+use_neptune: false
+enable_verbose_logging: false
+enable_verbose_accelerate: false
+enable_verbose_s3: false
+num_sanity_val_steps: 0
+validate_before_training: false
+console_logging_steps: 25
+tensorboard_logging_steps: 25
+valid_subset: 1.0
+perform_data_checks: true
+max_charge: 10
+max_length: 198
+checkpoint_metric: null
+checkpoint_metric_mode: min
+keep_model_every_interval: false
+save_accelerator_state: false
+resume_accelerator_state: null
+resume_checkpoint_path: null
+model:
+  dim_model: 768
+  n_head: 16
+  dim_feedforward: 1024
+  encoder_layers: 9
+  decoder_layers: 9
+  dropout: 0.1
+  use_flash_attention: false
+  conv_peak_encoder: false
+  n_peaks: 200
+  min_mz: 50.0
+  max_mz: 2500.0
+  min_intensity: 0.01
+  remove_precursor_tol: 2.0
+  max_charge: 10
+dataset:
+  train_path: ???
+  valid_path: ???
+  lazy_loading: true
+  max_shard_size: 1000000
+  verbose_loading: false
+  preshuffle_shards: false
+  train_partition: null
+  valid_partition: null
+  column_remapping: null
+  residue_remapping: null
+trial:
+  expected_input_rows: null
+  instanovo_version: 1.2.2
+  residues_path: ???
+  output_dir: results/instanovo_metaptcm_trial
+  warmup_steps: 50
+  measure_steps: 300
+  max_skipped_steps: 25
+  max_train_seconds: 720
+  validation_batches_per_group: 2
+  progress_interval: 10
+  full_training_rows: 59544300
+  stock_training_steps: 2500000
+  stock_batch_size: 128
