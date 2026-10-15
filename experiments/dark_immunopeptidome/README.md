@@ -6,8 +6,8 @@ recovery, peptide counts and interferon response. Panel e compares source-gene
 RNA to the left of the compact workflow f. Panels g–j show the pooled library,
 screen response, screen replicates and peptide pulsing; k contains the positive
 9-mer logo and l shows the recorded DIA extraction. The fixed canvas is
-180 mm wide and at most 170 mm high. Axis labels are 7 pt; cell-line IDs use
-the 5 pt floor so the count panel can fit beside d's local colour key. Titles,
+180 mm wide and at most 170 mm high. Axis labels are 7 pt; panel c's cell-line
+sample IDs use 6 pt. Titles,
 ticks, general annotations and workflow text are 6 pt; compact sorting labels
 and ticks use the 5 pt floor. Fragment labels and the
 peptide sequence are 7 pt; composite letters are bold 8 pt. Fragment numbers

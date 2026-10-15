@@ -47,7 +47,7 @@ def _sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> N
             letter,
             transform=ax.transAxes,
             fontsize=FRAGMENT_LABEL_SIZE,
-            fontweight="bold",
+            fontweight="normal",
             ha="center",
             va="center",
             color=INK,
