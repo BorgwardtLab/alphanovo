@@ -22,6 +22,7 @@ from alphanovo.model.context import ContextConfig
 from alphanovo.model.datamodule import DeNovoDataModule
 from alphanovo.model.evaluate import get_batchable_metrics, get_unbatchable_metrics
 from alphanovo.model.optimizers import AdamWConfig, MuonConfig
+from alphanovo.runtime.resume import TrainingSession
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.callbacks import GradCheck, LogDecodedPeptides, MemoryUsage, SystemResourceLogger
 from alphanovo.utils.data import PREDICTION_COLUMN_SCORE, canonicalize_predictions, flatten_lists
@@ -125,6 +126,8 @@ class SetupMixin:
 
     def _setup_callbacks(self) -> None:
         """Initialize all configured callbacks."""
+        if self.config.data.dataset_type == "streaming" or self.config.training.session.enabled:
+            self.callbacks.append(TrainingSession(self.config))
         if self.config.logs.wandb.log_decoded_peptides.enable:
             self.callbacks.append(LogDecodedPeptides(limit_rows=self.config.logs.wandb.log_decoded_peptides.limit_rows))
         if self.config.logs.system_resource_logger:
@@ -148,7 +151,7 @@ class SetupMixin:
         Always returns the monitored callback that saves the best models based
         on validation peptide recall. When
         ``config.training.checkpoint.every_n_train_steps`` is set, a periodic
-        callback that saves every N steps regardless of validation is prepended
+        callback that keeps the latest recovery checkpoint regardless of validation is prepended
         (so the returned order is ``[periodic, best]``), ensuring checkpoints
         exist before the first validation runs.
         """
@@ -160,7 +163,7 @@ class SetupMixin:
             periodic_callback = ModelCheckpoint(
                 dirpath=self.config.training.checkpoint.model_save_folder_path,
                 monitor=None,  # No monitoring - save unconditionally
-                save_top_k=-1,  # Keep all periodic checkpoints
+                save_top_k=1,
                 filename="periodic-epoch{epoch:02d}-step{step:06d}",
                 save_last=True,
                 auto_insert_metric_name=False,

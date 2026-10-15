@@ -31,6 +31,12 @@ check_val_every_n_epoch: 1
 full_validation_inference: true
 # resume_from_checkpoint: /fs/pool/pool-mann-borgwardt/alphapeptseq/philip_logs/n_peaks_exp/n_peaks_800/2025-05-04_08-26-29/checkpoints/last.ckpt
 resume_from_checkpoint: null
+session:
+  enabled: false
+  session_seconds: null
+  session_steps: null
+  require_resume: false
+  verify_restoration: true
 override_checkpoint_lr: false
 reload_dataloaders_every_n_epochs: 1
 checkpoint:

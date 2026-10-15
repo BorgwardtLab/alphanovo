@@ -64,6 +64,7 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 
 ## Git commits and pull requests
 
+- Keep reusable training infrastructure in a separate PR from experiment-specific studies. Stack study PRs on the infrastructure branch until it merges.
 - No co-authorship: do not add yourself as a co-author on commits or PR descriptions.
 - Use conventional commit syntax: `feat:`, `fix:`, `chore:`, `docs:`, `test:`, `refactor:`, etc., followed by a lowercase description.
   - Example: `fix: use product for peptide confidence score`.
@@ -90,6 +91,7 @@ git worktree add worktrees/<branch-name> -b <branch-name> main
 - Do not use section-separator comments such as `# ------- section -------`.
 - Do not put hard measurements in comments or docstrings. Timings, module counts, row counts, and test counts go stale silently and then mislead. State the mechanism and the direction of the trade-off instead, and keep the measured numbers in the commit message or PR description, where they are timestamped.
 - Prefer clear, explicit code over clever abstractions.
+- Prefer native framework checkpoint and data-loader integration. Add custom state or lifecycle handling only for a verified gap in the installed framework.
 - Do not call the two decode directions "arms" (no `_arm` suffixes, no "decoder arm" prose). Use "decoder" or "direction"; "arm" is reserved for bandits and limbs.
 - Do not preserve backwards compatibility unless the user explicitly asks for it. Prefer clean renames, direct migrations, and removing old paths or shims over compatibility layers.
 - Do not introduce silent fallbacks for required configuration. Access required config values directly so misconfiguration fails loudly.

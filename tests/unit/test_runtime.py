@@ -14,7 +14,7 @@ from pyprojroot import here
 
 from alphanovo.model.alphanovo import InferenceOutput
 from alphanovo.model.datamodule import DeNovoDataModule
-from alphanovo.runtime.controller import ModelController
+from alphanovo.runtime.controller import ModelController, find_latest_checkpoint
 from alphanovo.tokenizers import Alphabet
 
 
@@ -531,6 +531,108 @@ class TestGetLatestCheckpoint:
         """Test that FileNotFoundError is raised when checkpoint doesn't exist."""
         with pytest.raises(FileNotFoundError):
             ModelController._get_latest_checkpoint(tmp_path / "nonexistent.ckpt")
+
+
+@pytest.fixture
+def save_resume_checkpoint(tmp_path):
+    def save(name, step):
+        path = tmp_path / name
+        torch.save({"global_step": step, "state_dict": {"weight": torch.ones(2)}}, path)
+        return path
+
+    return save
+
+
+class TestFindLatestTrainingCheckpoint:
+    """Resume from the furthest completed optimizer step."""
+
+    @pytest.mark.parametrize(
+        ("candidates", "expected"),
+        [
+            ([("last.ckpt", 10), ("hpc_ckpt_1.ckpt", 11)], "hpc_ckpt_1.ckpt"),
+            ([("periodic-epoch00-step000025.ckpt", 25)], "periodic-epoch00-step000025.ckpt"),
+            ([("hpc_ckpt_9.ckpt", 9), ("hpc_ckpt_10.ckpt", 10)], "hpc_ckpt_10.ckpt"),
+            ([("model-z.ckpt", 10), ("model-a.ckpt", 11)], "model-a.ckpt"),
+            ([("last-v9.ckpt", 9), ("last-v10.ckpt", 10)], "last-v10.ckpt"),
+        ],
+    )
+    def test_checkpoint_stored_step_controls_selection(self, tmp_path, save_resume_checkpoint, candidates, expected):
+        for name, step in candidates:
+            save_resume_checkpoint(name, step)
+        assert find_latest_checkpoint(tmp_path) == str(tmp_path / expected)
+
+    def test_modification_time_does_not_override_optimizer_progress(self, tmp_path, save_resume_checkpoint):
+        older = save_resume_checkpoint("model-new.ckpt", 10)
+        newest_step = save_resume_checkpoint("model-old.ckpt", 11)
+        os.utime(older, (200, 200))
+        os.utime(newest_step, (100, 100))
+        assert find_latest_checkpoint(tmp_path) == str(newest_step)
+
+    def test_partial_and_unrelated_files_are_excluded(self, tmp_path, save_resume_checkpoint):
+        save_resume_checkpoint("periodic-step000100.ckpt.tmp", 100)
+        save_resume_checkpoint("notes.ckpt", 100)
+        save_resume_checkpoint("model-step000100.tmp.ckpt", 100)
+        completed = save_resume_checkpoint("periodic-step000005.ckpt", 5)
+        assert find_latest_checkpoint(tmp_path) == str(completed)
+
+    @pytest.mark.parametrize("missing_directory", [False, True])
+    def test_auto_resume_without_candidates_starts_fresh(self, tmp_path, missing_directory):
+        directory = tmp_path / "missing" if missing_directory else tmp_path
+        assert find_latest_checkpoint(directory) is None
+
+    def test_corrupt_candidate_fails_loudly(self, tmp_path, save_resume_checkpoint):
+        save_resume_checkpoint("last.ckpt", 10)
+        (tmp_path / "hpc_ckpt_11.ckpt").touch()
+        with pytest.raises((RuntimeError, EOFError)):
+            find_latest_checkpoint(tmp_path)
+
+    def test_candidate_without_optimizer_step_fails_loudly(self, tmp_path):
+        torch.save({"state_dict": {}}, tmp_path / "last.ckpt")
+        with pytest.raises(KeyError, match="global_step"):
+            find_latest_checkpoint(tmp_path)
+
+    @pytest.mark.parametrize("step", [-1, "10", True])
+    def test_invalid_optimizer_step_is_rejected(self, tmp_path, save_resume_checkpoint, step):
+        save_resume_checkpoint("last.ckpt", step)
+        with pytest.raises(ValueError, match="global_step"):
+            find_latest_checkpoint(tmp_path)
+
+
+class TestResolveTrainingCheckpoint:
+    """An explicit resume checkpoint must exist."""
+
+    @pytest.mark.parametrize("source", ["argument", "configuration"])
+    def test_explicit_missing_path_is_an_error(self, controller, tmp_path, source):
+        checkpoint = str(tmp_path / "missing.ckpt")
+        if source == "configuration":
+            controller.config.training.resume_from_checkpoint = checkpoint
+            argument = None
+        else:
+            argument = checkpoint
+        with pytest.raises(FileNotFoundError, match=r"missing\.ckpt"):
+            controller._resolve_checkpoint_path(argument)
+
+    def test_explicit_directory_is_not_a_checkpoint(self, controller, tmp_path):
+        with pytest.raises(FileNotFoundError, match="checkpoint"):
+            controller._resolve_checkpoint_path(str(tmp_path))
+
+    def test_explicit_existing_file_is_used(self, controller, save_resume_checkpoint):
+        path = save_resume_checkpoint("model.ckpt", 5)
+        assert controller._resolve_checkpoint_path(str(path)) == str(path)
+
+    def test_auto_without_candidates_starts_fresh(self, controller):
+        assert controller._resolve_checkpoint_path("auto") is None
+
+    def test_explicit_resume_can_be_disabled_despite_existing_checkpoints(self, controller, save_resume_checkpoint):
+        path = save_resume_checkpoint("last.ckpt", 5)
+        controller.config.training.checkpoint.model_save_folder_path = str(path.parent)
+        assert controller._resolve_checkpoint_path("none") is None
+
+    def test_auto_uses_furthest_optimizer_step(self, controller, save_resume_checkpoint):
+        save_resume_checkpoint("last.ckpt", 5)
+        path = save_resume_checkpoint("hpc_ckpt_1.ckpt", 6)
+        controller.config.training.checkpoint.model_save_folder_path = str(path.parent)
+        assert controller._resolve_checkpoint_path("auto") == str(path)
 
 
 class TestIsCompiledCheckpoint:

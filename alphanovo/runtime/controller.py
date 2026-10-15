@@ -24,12 +24,14 @@ from alphanovo.utils.data import Results
 
 
 def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
-    """Find the latest checkpoint in a directory.
+    """Find the checkpoint with the greatest saved optimizer step.
 
-    Searches for checkpoints in priority order:
-    1. last.ckpt (preferred - saved by ModelCheckpoint with save_last=True)
-    2. hpc_ckpt_*.ckpt (Lightning's preemption checkpoints from SLURMEnvironment)
-    3. model-*.ckpt (regular model checkpoints, sorted by name descending)
+    Inspect completed last, SLURM preemption, periodic, and model checkpoints.
+    Memory-map tensor storage onto CPU so selecting a checkpoint reads its
+    metadata without materializing model or optimizer tensors. Equal steps
+    prefer last, preemption, periodic, then model checkpoints.
+    Checkpoints captured mid-accumulation are inference artifacts, not
+    training-resume candidates.
 
     Parameters
     ----------
@@ -39,28 +41,44 @@ def find_latest_checkpoint(checkpoint_dir: str | Path) -> str | None:
     Returns
     -------
     str | None
-        Path to the latest checkpoint, or None if no checkpoint found.
+        Path to the furthest completed checkpoint, or None if none are present.
+
+    Raises
+    ------
+    KeyError
+        If a checkpoint omits ``global_step``.
+    ValueError
+        If a checkpoint's ``global_step`` is not a nonnegative integer.
+    RuntimeError
+        If a candidate checkpoint cannot be deserialized.
     """
     checkpoint_dir = Path(checkpoint_dir)
     if not checkpoint_dir.exists():
         return None
 
-    # Priority 1: last.ckpt (ModelCheckpoint with save_last=True)
-    last_ckpt = checkpoint_dir / "last.ckpt"
-    if last_ckpt.exists():
-        return str(last_ckpt)
-
-    # Priority 2: hpc_ckpt_*.ckpt (Lightning's SLURM preemption checkpoints)
-    hpc_ckpts = sorted(checkpoint_dir.glob("hpc_ckpt_*.ckpt"), reverse=True)
-    if hpc_ckpts:
-        return str(hpc_ckpts[0])
-
-    # Priority 3: model-*.ckpt (regular checkpoints, newest first)
-    model_ckpts = sorted(checkpoint_dir.glob("model-*.ckpt"), reverse=True)
-    if model_ckpts:
-        return str(model_ckpts[0])
-
-    return None
+    latest_path = None
+    latest_step = -1
+    patterns = ("last*.ckpt", "hpc_ckpt_*.ckpt", "periodic-*.ckpt", "model-*.ckpt")
+    for pattern in patterns:
+        candidates = sorted(checkpoint_dir.glob(pattern), key=lambda path: (path.name != "last.ckpt", path.name))
+        for candidate in candidates:
+            if not candidate.is_file() or ".tmp" in candidate.suffixes:
+                continue
+            checkpoint = torch.load(candidate, map_location="cpu", weights_only=False, mmap=True)
+            if (
+                "alphanovo_training_session" in checkpoint
+                and not checkpoint["alphanovo_training_session"]["optimizer_boundary"]
+            ):
+                continue
+            step = checkpoint["global_step"]
+            if type(step) is not int or step < 0:
+                raise ValueError(
+                    f"Checkpoint {str(candidate)!r} global_step must be a nonnegative integer, got {step!r}."
+                )
+            if step > latest_step:
+                latest_path = str(candidate)
+                latest_step = step
+    return latest_path
 
 
 def _validate_hf_schedule_inputs(  # noqa: PLR0913
@@ -285,6 +303,11 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         -------
         str | None
             Resolved checkpoint path, or None if not resuming.
+
+        Raises
+        ------
+        FileNotFoundError
+            If an explicitly requested checkpoint file does not exist.
         """
         # Check explicit argument first, then config
         ckpt_value = resume_from_checkpoint
@@ -298,11 +321,10 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
 
         # Explicit path
         if ckpt_value is not None and ckpt_value != "auto":
-            if Path(ckpt_value).exists():
-                log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
-                return ckpt_value
-            log_rank_zero("warning", f"Specified checkpoint not found: {ckpt_value}")
-            return None
+            if not Path(ckpt_value).is_file():
+                raise FileNotFoundError(f"Specified checkpoint file not found: {ckpt_value}")
+            log_rank_zero("info", f"Resuming from specified checkpoint: {ckpt_value}")
+            return ckpt_value
 
         # Auto-discover
         checkpoint_dir = self.config.training.checkpoint.model_save_folder_path

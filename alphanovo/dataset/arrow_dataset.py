@@ -1,11 +1,16 @@
 """HF-native streaming dataset backed by path-specific Arrow shards."""
 
+import copy
 import json
+import random
 from collections.abc import Iterator
+from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 import torch
 from datasets import IterableDataset as HFIterableDataset
 from datasets import load_dataset
@@ -13,12 +18,14 @@ from datasets.distributed import split_dataset_by_node
 from loguru import logger
 from torch.utils.data import IterableDataset
 
+from alphanovo.dataset.checkpointable_shuffle import CheckpointableArrowShuffle
 from alphanovo.dataset.column_config import ColumnConfig
 from alphanovo.dataset.context_lookup import ContextLookup
 from alphanovo.dataset.dataset import BaseSpectraDataset, decoder_position_count
 from alphanovo.dataset.preprocessing import PreprocessingConfig
 from alphanovo.dataset.transforms import SpectrumTransform
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.io import get_worker_rng
 
 
 def _discover_shards(root: Path) -> list[str]:
@@ -82,7 +89,7 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
     min_sequence_coverage : float
         Optional sequence coverage filter threshold.
     shuffle : bool
-        Whether to apply HF-native iterable shuffle.
+        Whether to apply bounded iterable shuffle with exact cursor state.
     shuffle_buffer_size : int
         Buffer size passed to HF ``IterableDataset.shuffle``.
     seed : int
@@ -127,8 +134,15 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         self._shuffle_buffer_size = int(shuffle_buffer_size)
         self._seed = int(seed)
         self._epoch = 0
+        self._active_iterable: HFIterableDataset | CheckpointableArrowShuffle | None = None
+        self._resume_state: dict[str, Any] | None = None
+        self._eligible_shard_rows: tuple[int, ...] | None = None
+        self._raw_shard_rows: tuple[int, ...] | None = None
 
         shard_paths = _discover_shards(self.root_dir)
+        self._shard_paths = tuple(Path(path) for path in shard_paths)
+        self._shard_names = tuple(Path(path).name for path in shard_paths)
+        self._shard_versions = tuple((path.stat().st_size, path.stat().st_mtime_ns) for path in self._shard_paths)
         self._num_examples = read_hf_split_num_examples(self.root_dir)
         self._base_iterable = load_dataset(
             "arrow",
@@ -157,38 +171,210 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
         if missing:
             raise ValueError(f"Columns {missing} not found in materialized HF dataset.")
 
+    def loader_batch_count(self, *, batch_size: int, num_workers: int) -> int:
+        """Count natural complete worker batches without changing row assignment.
+
+        Parameters
+        ----------
+        batch_size : int
+            Per-rank loader batch size.
+        num_workers : int
+            Loader worker count, using zero for inline loading.
+
+        Returns
+        -------
+        int
+            Complete batches emitted by this rank with ``drop_last=True``.
+            The count lets Lightning checkpoint a loader without consuming an
+            unsaved lookahead batch; it does not truncate or rebalance the stream.
+        """
+        if batch_size < 1 or num_workers < 0:
+            raise ValueError("Loader batch size must be positive and worker count nonnegative.")
+        if self._eligible_shard_rows is None:
+            self._count_shard_rows()
+        assert self._eligible_shard_rows is not None
+        assert self._raw_shard_rows is not None
+        distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
+        rank = torch.distributed.get_rank() if distributed else 0
+        world_size = torch.distributed.get_world_size() if distributed else 1
+        workers = max(1, num_workers)
+        order = list(range(len(self._shard_paths)))
+        if self._shuffle:
+            np.random.default_rng(self._seed).shuffle(order)
+            if self._epoch:
+                np.random.default_rng(self._epoch).shuffle(order)
+        if len(order) % world_size == 0:
+            rank_shards = order[rank::world_size]
+            rows = [
+                sum(self._eligible_shard_rows[shard] for shard in rank_shards[worker::workers])
+                for worker in range(workers)
+            ]
+        else:
+            if self._eligible_shard_rows != self._raw_shard_rows:
+                raise ValueError(
+                    "Sized checkpoint continuation with filtered rows requires the shard count to be divisible by world size."
+                )
+            rows = [
+                (sum(self._raw_shard_rows[shard] for shard in order[worker::workers]) + world_size - 1 - rank)
+                // world_size
+                for worker in range(workers)
+            ]
+        return sum(count // batch_size for count in rows)
+
+    def _count_shard_rows(self) -> None:
+        raw_counts = []
+        eligible_counts = []
+        for path in self._shard_paths:
+            with pa.memory_map(str(path), "r") as source:
+                try:
+                    reader = pa.ipc.open_stream(source)
+                except pa.ArrowInvalid:
+                    source.seek(0)
+                    reader = pa.ipc.open_file(source)
+                table = reader.read_all()
+                raw_counts.append(len(table))
+                eligible_counts.append(int(self._eligible_training_rows(table).sum()))
+        if sum(raw_counts) != self._num_examples:
+            raise ValueError("Arrow row count differs from dataset_info.json; loader length would be inaccurate.")
+        self._raw_shard_rows = tuple(raw_counts)
+        self._eligible_shard_rows = tuple(eligible_counts)
+
+    def _eligible_training_rows(self, table: pa.Table) -> np.ndarray:
+        keep = np.ones(len(table), dtype=bool)
+        if self._min_sequence_coverage > 0:
+            keep &= pc.invert(
+                pc.less(table[ColumnConfig.sequence_coverage_col], self._min_sequence_coverage)
+            ).to_numpy()
+        if self._alphabet is not None and self._max_length is not None:
+            # Most peptides fit even if every modification were terminal. Only
+            # ambiguous lengths need the exact tokenizer calculation.
+            lengths = pc.utf8_length(table["sequence"])
+            mods = pc.fill_null(table["mods"], "")
+            upper = pc.add(
+                lengths, pc.add(pc.count_substring(mods, pattern=";"), pc.cast(pc.not_equal(mods, ""), pa.int32()))
+            )
+            candidates = np.flatnonzero(keep & (upper.to_numpy() + 3 > self._max_length + 2))
+            for row in candidates:
+                fields = {key: table[key][int(row)].as_py() for key in ("sequence", "mods", "mod_sites")}
+                keep[row] = not self._exceeds_length_budget(fields)
+        return keep
+
     def set_epoch(self, epoch: int) -> None:
-        """Set epoch to drive deterministic HF-native reshuffling."""
-        self._epoch = int(epoch)
+        """Set the shuffle epoch, retaining a restored cursor for the same epoch.
+
+        Parameters
+        ----------
+        epoch : int
+            Training epoch. A different epoch starts a fresh traversal.
+        """
+        epoch = int(epoch)
+        if epoch != self._epoch:
+            self._epoch = epoch
+            self._active_iterable = None
+            self._resume_state = None
+
+    def state_dict(self) -> dict[str, Any]:
+        """Capture the active Arrow cursor, epoch, and worker augmentation RNGs.
+
+        Returns
+        -------
+        dict[str, Any]
+            Worker-local state consumed by ``StatefulDataLoader``. Distributed
+            ranks must checkpoint their loader states separately. Shuffled
+            streams retain their bounded buffer as compact Arrow row references
+            with a fixed worker/rank topology.
+        """
+        if self._resume_state is not None:
+            return copy.deepcopy(self._resume_state)
+        if self._active_iterable is None:
+            self._active_iterable = self._build_epoch_iterable()
+        return {
+            "identity": self._state_identity(),
+            "epoch": self._epoch,
+            "iterable": self._active_iterable.state_dict(),
+            "numpy_rng": copy.deepcopy(get_worker_rng().bit_generator.state),
+            "python_rng": random.getstate(),
+            "torch_rng": torch.get_rng_state(),
+        }
+
+    def load_state_dict(self, state_dict: dict[str, Any]) -> None:
+        """Restore a worker-local cursor and RNGs on the next traversal.
+
+        Parameters
+        ----------
+        state_dict : dict[str, Any]
+            State returned by :meth:`state_dict`. Restore with the same shard
+            paths, rank assignment, loader worker count, and preprocessing.
+        """
+        identity = self._state_identity()
+        if state_dict["identity"] != identity:
+            saved_identity = state_dict["identity"]
+            differing = sorted(
+                key
+                for key in set(identity) | set(saved_identity)
+                if key not in identity or key not in saved_identity or identity[key] != saved_identity[key]
+            )
+            raise ValueError(f"Streaming checkpoint identity differs in {differing}.")
+        self._epoch = int(state_dict["epoch"])
+        self._active_iterable = None
+        self._resume_state = copy.deepcopy(state_dict)
+
+    def _state_identity(self) -> dict[str, Any]:
+        worker = torch.utils.data.get_worker_info()
+        identity: dict[str, Any] = {
+            "root_dir": str(self.root_dir.resolve()),
+            "shards": self._shard_names,
+            "seed": self._seed,
+            "shuffle": self._shuffle,
+            "shuffle_buffer_size": self._shuffle_buffer_size,
+            "is_preprocessed": self._is_preprocessed,
+            "preprocessing": asdict(self._preprocessing),
+            "min_sequence_coverage": self._min_sequence_coverage,
+            "max_length": self._max_length,
+            "worker_id": worker.id if worker is not None else None,
+            "num_workers": worker.num_workers if worker is not None else 0,
+        }
+        identity["shard_versions"] = self._shard_versions
+        return identity
 
     @property
     def global_num_examples(self) -> int:
         """Return global split size from ``dataset_info.json`` metadata."""
         return self._num_examples
 
-    def _build_epoch_iterable(self) -> HFIterableDataset:
-        iterable: HFIterableDataset = self._base_iterable
-
+    def _build_epoch_iterable(self) -> HFIterableDataset | CheckpointableArrowShuffle:
         if self._shuffle:
-            iterable = iterable.shuffle(
-                seed=self._seed,
+            worker = torch.utils.data.get_worker_info()
+            distributed = torch.distributed.is_available() and torch.distributed.is_initialized()
+            return CheckpointableArrowShuffle(
+                self._shard_paths,
                 buffer_size=self._shuffle_buffer_size,
+                seed=self._seed,
+                epoch=self._epoch,
+                rank=torch.distributed.get_rank() if distributed else 0,
+                world_size=torch.distributed.get_world_size() if distributed else 1,
+                worker_id=worker.id if worker is not None else None,
+                num_workers=worker.num_workers if worker is not None else 0,
             )
-
+        iterable: HFIterableDataset = self._base_iterable
         if torch.distributed.is_available() and torch.distributed.is_initialized():
             iterable = split_dataset_by_node(
                 iterable,
                 rank=torch.distributed.get_rank(),
                 world_size=torch.distributed.get_world_size(),
             )
-
-        if self._shuffle:
-            iterable.set_epoch(self._epoch)
-
         return iterable
 
     def __iter__(self) -> Iterator[dict[str, Any]]:
         iterable = self._build_epoch_iterable()
+        if self._resume_state is not None:
+            state = self._resume_state
+            iterable.load_state_dict(state["iterable"])
+            get_worker_rng().bit_generator.state = state["numpy_rng"]
+            random.setstate(state["python_rng"])
+            torch.set_rng_state(state["torch_rng"].cpu())
+            self._resume_state = None
+        self._active_iterable = iterable
         seen = 0
         skipped_max_length = 0
         try:
@@ -204,6 +390,8 @@ class StreamingDataset(BaseSpectraDataset, IterableDataset):
                     continue
                 yield self._build_streamed_item(row)
         finally:
+            if isinstance(iterable, CheckpointableArrowShuffle):
+                iterable.close()
             if skipped_max_length:
                 budget = self._max_length + 2 if self._max_length is not None else None
                 logger.info(

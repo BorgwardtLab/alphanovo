@@ -30,6 +30,12 @@ check_val_every_n_epoch: 1
 full_validation_inference: false
 override_checkpoint_lr: false
 resume_from_checkpoint: null
+session:
+  enabled: false
+  session_seconds: null
+  session_steps: null
+  require_resume: false
+  verify_restoration: true
 reload_dataloaders_every_n_epochs: 0
 
 checkpoint:
