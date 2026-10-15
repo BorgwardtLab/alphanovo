@@ -395,9 +395,9 @@ class TrainingMixin:
         for CPU-only, but definitely fails using MPS (the Apple Silicon chip)
         due to Gloo.
 
-        For SLURM jobs with multiple tasks (srun), each task sees only 1 GPU
-        via CUDA_VISIBLE_DEVICES, but we still need DDP for cross-task
-        communication.
+        SLURM jobs with multiple tasks use DDP for cross-task communication.
+        Lightning selects the GPU by local rank, so each task must see all
+        configured node GPUs rather than a task-local single-device mask.
 
         Returns
         -------
@@ -411,8 +411,6 @@ class TrainingMixin:
         if self.config.compute.accelerator in ("cpu", "mps"):
             return "auto"
 
-        # Check for SLURM multi-task jobs (srun with multiple tasks)
-        # Each task may only see 1 GPU, but we still need DDP for coordination
         slurm_ntasks = os.environ.get("SLURM_NTASKS")
         if slurm_ntasks is not None and int(slurm_ntasks) > 1:
             return ddp
