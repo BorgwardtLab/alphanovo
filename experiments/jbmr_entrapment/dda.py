@@ -36,7 +36,14 @@ import typer
 from loguru import logger
 from matplotlib.lines import Line2D
 
-from alphanovo.utils.entrapment import estimate_panel, flag_entrapment_hits, panel_pairs, panel_sides
+from alphanovo.utils.entrapment import (
+    ACCEPT_PROBABILITY,
+    estimate_panel,
+    flag_entrapment_hits,
+    panel_pairs,
+    panel_sides,
+    passes_percolator_probability,
+)
 from alphanovo.utils.figures.calibration import (
     ESTIMATOR_STYLE,
     FIGURE3_RCPARAMS,
@@ -65,7 +72,6 @@ EXPERIMENT_NAME = "dda"
 DEFAULT_PANEL_PREFIX = "screened"
 FDR_LEVELS = (0.001, 0.002, 0.003, 0.005, 0.0075, 0.01, 0.0125, 0.015, 0.02, 0.03, 0.05)
 MIN_LENGTH = 9
-ACCEPT_PROBABILITY = 0.99
 PSM_COLUMNS = ["Peptide", "Probability", "Protein", "Mapped Proteins"]
 DEFAULT_PANEL_DIR = REPOSITORY_ROOT / "manuscripts" / "nature_biotech" / "figures" / "fig_supp" / "entrapment_dda"
 PANEL_TILES = (
@@ -258,7 +264,7 @@ def sweep_rows(receipt: dict, accepted_by_level: dict[float, pd.DataFrame]) -> l
     for level, accepted in sorted(accepted_by_level.items()):
         for evidence_filter, subset in (
             ("none", accepted),
-            ("accept_list", accepted[accepted["Probability"] >= ACCEPT_PROBABILITY]),
+            ("accept_list", accepted[accepted["Probability"].map(passes_percolator_probability)]),
         ):
             rows.append(
                 {
