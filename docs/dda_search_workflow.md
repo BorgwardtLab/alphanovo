@@ -141,14 +141,28 @@ these values explicitly to keep their CPUs busy.
 Each worker performs the complete native digestion and modification expansion, then
 exports only exact chemical forms requested by the full PIN and pepXML populations.
 The same bounded worker count parses and normalizes independent acquisitions in
-separate phases. Each acquisition owns a private SQLite database; workers read
-the completed global offered inventory through an immutable connection. Ordered
+separate phases. Each acquisition owns private typed files; workers read
+the completed global offered inventory without modifying it. Bounded, ordered
 merges preserve distinct requests, per-acquisition joins, scores and row counts.
 Every worker must succeed before publishing corrected native files and their
 offered inventory. The export audit retains the complete native census. Reference
 owners still require their requested form/owner pair; every intact AN parent remains
 eligible for each globally requested form. Filtering reduces temporary output without changing search
 coverage, source ownership, normalized scores, or the confidence population.
+
+Ownership relations use typed Parquet files, mapped Arrow payloads and exact
+composite-key indexes built with the existing Arrow and NumPy dependencies.
+Duplicate keys retain every occurrence. Key, payload and source coverage must
+validate before normalization, and content hashes guard the inputs and private
+sidecars at phase boundaries before completion.
+
+Each normalization worker has a shared 1 GiB limit for complete resident consumer
+columns, including conservative reservations during construction. If a complete
+index does not fit, lookups read the full mapped payload instead. Sorting has a
+separate 2 GiB budget; mapped payload batches are bounded to 4 MiB. Parsing state
+and other workers require additional allocation headroom. Inventory workers keep
+one private request reader per thread and close all readers before publishing
+completion. Their total 1 GiB cache budget is divided across the configured workers.
 
 ```bash
 uv run --no-sync python -m scripts.dda_search \

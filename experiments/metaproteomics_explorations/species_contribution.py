@@ -7,14 +7,18 @@ it does not certify spectrum-constrained Figure 5 attribution.
 import json
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.utils import entrapment
+from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE, passes_percolator_probability
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import MASS_TOL
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
     _file_identity,
@@ -32,6 +36,7 @@ from experiments.metaproteomics_explorations.dda_verification import (
     validated_run_searches,
 )
 from experiments.metaproteomics_explorations.isobaric_taxonomy import ReferenceFiles, merge_partitions, scan_peptides
+from outputs.anchor_mapping_inputs import load_manifest
 
 app = typer.Typer(add_completion=False, help=__doc__)
 ORIGINAL_DIRECTORY = Path("reference_extra/isobaric_taxonomy")
@@ -39,7 +44,7 @@ DIRECTORY = Path("reference_extra/anplus_isobaric_taxonomy")
 RANKS = ["domain", "phylum", "class", "order", "family", "genus", "species"]
 SPECIES_TABLE = "fig5_species_contributions.csv"
 SPECIES_RUN_TABLE = "fig5_species_contributions_by_run.csv"
-INPUT_SCHEMA = "metaproteomics_anplus_isobaric_inputs/v1"
+INPUT_SCHEMA = "metaproteomics_anplus_isobaric_inputs/v2"
 PLAN_SCHEMA = "metaproteomics_isobaric_taxonomy_plan/v2"
 SCHEMA = "metaproteomics_anplus_isobaric_taxonomy/v1"
 MAPPING_RULES = {
@@ -51,24 +56,40 @@ MAPPING_RULES = {
 
 
 def _producer() -> dict[str, str]:
-    return {
-        name: _sha256(Path(__file__).with_name(name)) for name in ("species_contribution.py", "isobaric_taxonomy.py")
-    }
+    paths = [
+        Path(__file__),
+        Path(__file__).with_name("isobaric_taxonomy.py"),
+        Path(entrapment.__file__),
+        Path(relations.__file__),
+        Path(__file__).with_name("dda_verification.py"),
+        Path(__file__).with_name("cli.py"),
+        Path(load_manifest.__code__.co_filename),
+    ]
+    return {str(path.resolve()): _sha256(path) for path in paths}
 
 
 def _atomic_parquet(table: pd.DataFrame, destination: Path) -> None:
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    table.to_parquet(temporary, index=False)
-    temporary.replace(destination)
+    with TemporaryDirectory(prefix="species-table-publication-") as temporary:
+        staged = Path(temporary) / destination.name
+        table.to_parquet(staged, index=False)
+        relations._publish(staged, destination)
+
+
+def _atomic_csv(table: pd.DataFrame, destination: Path) -> None:
+    with TemporaryDirectory(prefix="species-table-publication-") as temporary:
+        staged = Path(temporary) / destination.name
+        table.to_csv(staged, index=False)
+        relations._publish(staged, destination)
 
 
 def _accepted_peptides(path: Path) -> dict[str, set[str]]:
     """Read both assignment populations from the same accepted AN+ search."""
     sequences: dict[str, set[str]] = {"catalogue": set(), "appended": set()}
-    for chunk in pd.read_csv(path, sep="\t", usecols=PSM_COLUMNS, dtype=str, chunksize=250_000):
+    for chunk in pd.read_csv(path, sep="\t", usecols=[*PSM_COLUMNS, "Probability"], dtype=str, chunksize=250_000):
         if chunk["Protein"].isna().any():
             raise ValueError(f"{path}: assignment without protein")
-        accepted = chunk.loc[~chunk["Protein"].str.startswith(DECOY_PREFIX)]
+        targets = chunk.loc[~chunk["Protein"].str.startswith(DECOY_PREFIX)]
+        accepted = targets.loc[targets["Probability"].map(passes_percolator_probability)]
         if accepted["Peptide"].isna().any() or accepted["Peptide"].eq("").any():
             raise ValueError(f"{path}: assignment without peptide")
         appended = accepted["Protein"].str.startswith(PREDICTION_TAG)
@@ -185,6 +206,7 @@ def prepare(
     records: list[dict[str, object]] = []
     cohorts: dict[str, set[str]] = {}
     completions: dict[str, dict] = {}
+    run_memberships = {}
     for search in ("uhgp90_standard", "uhgp90"):
         searches = validated_run_searches(
             output_root, search, require_current_producer=False, analysis_identity=identity
@@ -194,6 +216,7 @@ def prepare(
         if search == "uhgp90":
             for sample, run in sorted(searches.items()):
                 populations = _accepted_peptides(run.psm_path)
+                run_memberships[sample] = {source: len(members) for source, members in populations.items()}
                 records.extend(
                     {
                         "sample": sample,
@@ -205,12 +228,17 @@ def prepare(
                 )
     if cohorts["uhgp90_standard"] != cohorts["uhgp90"]:
         raise ValueError("canonical and augmented searches do not cover the same runs")
-    evidence = pd.DataFrame(records, columns=["sample", "norm", "catalogue", "appended"])
+    evidence = pd.DataFrame(records, columns=["sample", "norm", "catalogue", "appended"]).astype(
+        {"catalogue": bool, "appended": bool}
+    )
     queries = peptide_populations(evidence)[["norm", "catalogue", "appended"]]
     _atomic_parquet(evidence, directory / "evidence_by_run.parquet")
     _atomic_parquet(queries, directory / "queries.parquet")
     inputs = {
         "schema": INPUT_SCHEMA,
+        "acceptance": REPORTED_PSM_ACCEPTANCE,
+        "psm_probability": _file_identity(Path(entrapment.__file__)),
+        "run_memberships": run_memberships,
         "producer": _producer(),
         "mapping": MAPPING_RULES,
         "population": {"kind": "anplus_identifications", "search_arm": "uhgp90", "peptide_count": len(queries)},
@@ -236,7 +264,12 @@ def validate_original_inputs(inputs: dict) -> None:
 
 
 def _check_inputs(inputs: dict) -> None:
-    if inputs["schema"] != INPUT_SCHEMA or inputs["mapping"] != MAPPING_RULES:
+    if (
+        inputs["schema"] != INPUT_SCHEMA
+        or inputs["mapping"] != MAPPING_RULES
+        or inputs["acceptance"] != REPORTED_PSM_ACCEPTANCE
+        or inputs["psm_probability"] != _file_identity(Path(entrapment.__file__))
+    ):
         raise ValueError("unsupported frozen input schema or scientific mapping rules")
     if (
         inputs.get("population", {}).get("kind") != "anplus_identifications"
@@ -245,13 +278,18 @@ def _check_inputs(inputs: dict) -> None:
         raise ValueError("sequence-grid inputs must explicitly identify the AN+ cohort")
 
 
-def _query_population(inputs: dict) -> pd.DataFrame:
+def _query_population(inputs: dict) -> pd.DataFrame:  # noqa: C901 -- bound census and peptide membership validation
     queries = pd.read_parquet(inputs["queries"]["path"])
     evidence = pd.read_parquet(inputs["evidence"]["path"])
     cohorts = [set(inputs["searches"][search]) for search in ("uhgp90_standard", "uhgp90")]
     if not cohorts[0] or cohorts[0] != cohorts[1]:
         raise ValueError("AN- and AN+ searches do not cover the same nonempty cohort")
-    if evidence.empty or evidence["sample"].isna().any() or set(evidence["sample"]) != cohorts[0]:
+    expected_runs = {sample for sample, counts in inputs["run_memberships"].items() if sum(counts.values())}
+    if (
+        set(inputs["run_memberships"]) != cohorts[0]
+        or evidence["sample"].isna().any()
+        or set(evidence["sample"]) != expected_runs
+    ):
         raise ValueError("evidence lies outside the frozen search cohort")
     if evidence.duplicated(["sample", "norm"]).any():
         raise ValueError("duplicate per-run peptide evidence")
@@ -264,6 +302,10 @@ def _query_population(inputs: dict) -> pd.DataFrame:
             raise ValueError("frozen peptide assignment flags must be boolean")
         if not (frame["catalogue"] | frame["appended"]).all():
             raise ValueError("frozen peptide lacks source evidence")
+    observed_counts = evidence.groupby("sample")[["catalogue", "appended"]].sum().to_dict("index")
+    expected_counts = {sample: counts for sample, counts in inputs["run_memberships"].items() if sum(counts.values())}
+    if observed_counts != expected_counts:
+        raise ValueError("frozen per-run qualifying peptide memberships differ")
     expected = peptide_populations(evidence)[["norm", "catalogue", "appended"]]
     if inputs["population"]["peptide_count"] != len(queries) or not queries.equals(expected):
         raise ValueError("frozen query population/denominator does not match AN+ metadata and cohort evidence")
@@ -274,7 +316,7 @@ def _check_grid(plan_record: dict, query_count: int) -> None:
     for key in ("query_shards", "reference_partitions"):
         if type(plan_record[key]) is not int or plan_record[key] < 1:
             raise ValueError(f"{key} must be a positive integer")
-    if plan_record["query_shards"] > query_count:
+    if plan_record["query_shards"] > max(1, query_count):
         raise ValueError("query shard count exceeds the peptide population")
 
 
@@ -430,11 +472,17 @@ def _baseline_comparison(directory: Path, inputs: dict, cache: dict) -> tuple[pd
         or record.get("scientific_model") != "spectrum_constrained_mass_intervals/v1"
         or record.get("execution_complete") is not True
         or record.get("search_arm") != "uhgp90_standard"
+        or record.get("acceptance") != REPORTED_PSM_ACCEPTANCE
     ):
         raise ValueError("baseline comparison must be a completed independent AN- reduction")
     for identity in _frozen_file_identities(record):
         _validate_identity(identity, "baseline comparison", cache)
-    original = json.loads(Path(record["inputs"]["original_input_manifest"]["path"]).read_text())
+    baseline_inputs = load_manifest(Path(record["inputs"]["original_input_manifest"]["path"]))
+    if record["probability_filter"] != baseline_inputs["probability_filter"]:
+        raise ValueError("baseline comparison changed its qualifying PSM predicate")
+    if baseline_inputs["population"]["search_arm"] != "uhgp90_standard":
+        raise ValueError("baseline comparison uses a different qualifying search condition")
+    original = json.loads(Path(baseline_inputs["original_inputs"]["path"]).read_text())
     validate_original_inputs(original)
     if original["searches"] != inputs["searches"] or record["references"] != inputs["references"]:
         raise ValueError("baseline comparison belongs to another search/reference cohort")
@@ -447,10 +495,15 @@ def _baseline_comparison(directory: Path, inputs: dict, cache: dict) -> tuple[pd
         baseline["norm"].duplicated().any()
         or memberships.duplicated(["sample", "norm"]).any()
         or set(memberships["norm"]) != set(baseline["norm"])
-        or set(memberships["sample"]) != set(inputs["searches"]["uhgp90"])
+        or set(memberships["sample"])
+        != {
+            sample
+            for sample, counts in baseline_inputs["accepted_counts"]["uhgp90_standard"].items()
+            if counts["catalogue"] > 0
+        }
     ):
         raise ValueError("baseline comparison changed its cohort or memberships")
-    return *tables, _identity(completion, cache)
+    return baseline, memberships, _identity(completion, cache)
 
 
 @app.command()
@@ -472,7 +525,7 @@ def merge(baseline_comparison: Path = typer.Option(..., exists=True), output_roo
     table = peptide_populations(queries).merge(mapped, on="norm", how="left", validate="1:1")
     table = annotate_species(table, set(baseline["species_taxid"].dropna().astype(int)))
     _atomic_parquet(table, directory / "peptide_lca.parquet")
-    species_counts(table).to_csv(directory / SPECIES_TABLE, index=False)
+    _atomic_csv(species_counts(table), directory / SPECIES_TABLE)
     baseline_local = memberships.merge(baseline[["norm", "species_taxid"]], on="norm", validate="m:1")
     baseline_by_run = {
         sample: set(group["species_taxid"].dropna().astype(int))
@@ -482,10 +535,15 @@ def merge(baseline_comparison: Path = typer.Option(..., exists=True), output_roo
     by_run = []
     for sample, group in evidence.groupby("sample", sort=True):
         frame = peptide_populations(group).merge(mapped, on="norm", how="left", validate="1:1")
-        counts = species_counts(annotate_species(frame, baseline_by_run[sample]))
+        counts = species_counts(annotate_species(frame, baseline_by_run.get(sample, set())))
         counts.insert(0, "sample", sample)
         by_run.append(counts)
-    pd.concat(by_run, ignore_index=True).to_csv(directory / SPECIES_RUN_TABLE, index=False)
+    if by_run:
+        run_table = pd.concat(by_run, ignore_index=True)
+    else:
+        run_table = species_counts(table).iloc[:0]
+        run_table.insert(0, "sample", pd.Series(dtype="str"))
+    _atomic_csv(run_table, directory / SPECIES_RUN_TABLE)
     outputs = {
         name: _file_identity(directory / name) for name in ("peptide_lca.parquet", SPECIES_TABLE, SPECIES_RUN_TABLE)
     }

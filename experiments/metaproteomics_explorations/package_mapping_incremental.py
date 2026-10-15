@@ -2,20 +2,22 @@
 
 import hashlib
 import os
-import sqlite3
 import time
+from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
-from contextlib import closing
 from itertools import count
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import typer
 from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
 from experiments.metaproteomics_explorations import package_mapping_reduce as reduction
 from experiments.metaproteomics_explorations import package_mapping_scan as scan_io
@@ -51,10 +53,10 @@ def _history(prepared: Path, scan_output: Path, current: dict) -> tuple[dict, di
         raise ValueError("Historical scan work identity differs")
     if any(record["references"] != current["references"] for record in (previous, scan, work)):
         raise ValueError("Historical references differ from the new cohort")
-    if work["database"] != previous["database"] or scan["query_coverage"] != work["query_coverage"]:
+    if work["queries"] != previous["files"]["queries.parquet"] or scan["query_coverage"] != work["query_coverage"]:
         raise ValueError("Historical query binding differs")
-    runner.check_identity(previous["database"], digest=True)
-    if scan_io.query_coverage(Path(previous["database"]["path"])) != scan["query_coverage"]:
+    runner.check_identity(previous["files"]["queries.parquet"], digest=True)
+    if scan_io.query_coverage(Path(previous["files"]["queries.parquet"]["path"])) != scan["query_coverage"]:
         raise ValueError("Historical query census differs")
     if previous["query_counts"] != scan["queries"]:
         raise ValueError("Historical query counts differ")
@@ -81,56 +83,97 @@ def _history(prepared: Path, scan_output: Path, current: dict) -> tuple[dict, di
     )
 
 
-def _route_queries(current: dict, previous: dict, output: Path, progress: queries._Progress) -> tuple[dict, dict]:
-    path = output / "queries.sqlite"
-    with closing(sqlite3.connect(path, uri=True)) as db:
-        db.execute(
-            "ATTACH DATABASE ? AS current", (Path(current["database"]["path"]).as_uri() + "?mode=ro&immutable=1",)
-        )
-        db.execute(
-            "ATTACH DATABASE ? AS previous", (Path(previous["database"]["path"]).as_uri() + "?mode=ro&immutable=1",)
-        )
+def _route_queries(current: dict, previous: dict, output: Path, progress: queries._Progress) -> tuple[dict, dict]:  # noqa: C901 -- explicit bounded scientific stages
+    destination = output
+    with TemporaryDirectory(prefix="package-query-routing-") as directory:
+        output = Path(directory)
         with progress.blocking("partitioning exact query coverage"):
-            db.executescript("""
-                CREATE TABLE cached(old_id INTEGER PRIMARY KEY,new_id INTEGER NOT NULL UNIQUE);
-                INSERT INTO cached SELECT p.query_id,n.query_id
-                  FROM current.queries n JOIN previous.queries p
-                    ON n.kind=p.kind AND n.value=p.value AND n.searchable=p.searchable
-                  WHERE n.searchable=1;
-                CREATE TABLE queries(query_id INTEGER PRIMARY KEY,kind TEXT NOT NULL,value TEXT NOT NULL,
-                                     searchable INTEGER NOT NULL,UNIQUE(kind,value));
-                INSERT INTO queries SELECT n.query_id,n.kind,n.value,n.searchable
-                  FROM current.queries n LEFT JOIN cached c ON c.new_id=n.query_id
-                  WHERE n.searchable=1 AND c.new_id IS NULL;
-                CREATE INDEX searchable_queries ON queries(kind,query_id) WHERE searchable=1;
-            """)
-            cached = db.execute("SELECT count(*) FROM cached").fetchone()[0]
-            delta = db.execute("SELECT count(*) FROM queries").fetchone()[0]
+            schema = queries.QUERY_SCHEMA
+            paths = []
+            for name, preparation in (("current", current), ("previous", previous)):
+                path = Path(preparation["files"]["queries.parquet"]["path"])
+                selected = output / f".{name}.searchable.parquet"
+                files.write_batches(
+                    selected,
+                    schema,
+                    (
+                        pa.Table.from_batches([batch]).filter(batch.column("searchable"))
+                        for batch in files.scan_batches(path)
+                    ),
+                )
+                ordered = output / f".{name}.ordered.parquet"
+                files.external_sort(selected, ordered, ("kind", "value"), memory_bytes=1024**3)
+                if name == "previous":
+                    ordered = queries.project(
+                        ordered,
+                        output / ".previous.keys.parquet",
+                        {"query_id": "old_id", "kind": "old_kind", "value": "old_value"},
+                    )
+                paths.append(ordered)
+            joined_schema = pa.schema([*schema, ("old_id", pa.int64())])
+            joined = files.merge_join(
+                queries.relation(paths[0], ("kind", "value")),
+                queries.relation(paths[1], ("old_kind", "old_value")),
+                ("kind", "value"),
+                ("old_kind", "old_value"),
+                joined_schema,
+                how="left",
+                memory_bytes=1024**3,
+            )
+            files.write_batches(output / ".routed.parquet", joined_schema, joined)
+
+            def delta_batches() -> Iterator[pa.RecordBatch | pa.Table]:
+                for batch in files.scan_batches(output / ".routed.parquet"):
+                    yield pa.Table.from_batches([batch]).filter(pc.is_null(batch.column("old_id"))).select(schema.names)
+
+            files.sort_relation(
+                delta_batches(), schema, ("query_id",), output / "queries.parquet", memory_bytes=1024**3
+            )
+            route_schema = pa.schema([("old_id", pa.int64()), ("new_id", pa.int64())])
+
+            def route_batches() -> Iterator[pa.RecordBatch | pa.Table]:
+                for batch in files.scan_batches(output / ".routed.parquet"):
+                    yield (
+                        pa.Table.from_batches([batch])
+                        .filter(pc.is_valid(batch.column("old_id")))
+                        .select(["old_id", "query_id"])
+                        .rename_columns(route_schema.names)
+                    )
+
+            files.sort_relation(
+                route_batches(), route_schema, ("old_id",), output / "routes.parquet", memory_bytes=1024**3
+            )
+            cached = queries.relation(output / "routes.parquet", ()).rows
+            delta = queries.relation(output / "queries.parquet", ()).rows
             if cached + delta != current["query_counts"]["searchable"]:
                 raise ValueError("Cached and uncovered domains do not cover all searchable queries")
-            if db.execute("SELECT 1 FROM queries q JOIN cached c ON q.query_id=c.new_id LIMIT 1").fetchone():
-                raise ValueError("Cached and uncovered query domains overlap")
-            maximum = db.execute("SELECT coalesce(max(query_id),0) FROM previous.queries").fetchone()[0]
+            maximum = 0
+            for batch in files.scan_batches(Path(previous["files"]["queries.parquet"]["path"]), columns=["query_id"]):
+                maximum = max(maximum, pc.max(batch.column("query_id")).as_py() or 0)
             route_path = output / "old_to_new.npy"
             routes = np.lib.format.open_memmap(route_path, mode="w+", dtype=np.int64, shape=(maximum + 1,))
             routes[:] = 0
-            cursor = db.execute("SELECT old_id,new_id FROM cached")
-            while batch := cursor.fetchmany(65536):
-                pairs = np.asarray(batch, dtype=np.int64)
-                routes[pairs[:, 0]] = pairs[:, 1]
+            for batch in files.scan_batches(output / "routes.parquet"):
+                routes[batch.column("old_id").to_numpy()] = batch.column("new_id").to_numpy()
             routes.flush()
             del routes
-    coverage = scan_io.query_coverage(path)
-    if coverage["counts"]["searchable"] != delta or coverage["counts"]["unsearchable"]:
-        raise ValueError("Uncovered query database has an invalid census")
-    return {"database": runner.identity(path), "query_coverage": coverage}, {
+        coverage = scan_io.query_coverage(output / "queries.parquet")
+        if coverage["counts"]["searchable"] != delta or coverage["counts"]["unsearchable"]:
+            raise ValueError("Uncovered query file has an invalid census")
+        for path in output.glob(".*.parquet"):
+            path.unlink()
+        for name in ("queries.parquet", "routes.parquet", "old_to_new.npy"):
+            files._publish(output / name, destination / name)
+    output = destination
+    route_path = output / "old_to_new.npy"
+    return {"queries": runner.identity(output / "queries.parquet"), "query_coverage": coverage}, {
         "cached_queries": cached,
         "uncovered_queries": delta,
         "unsearchable_queries": current["query_counts"]["unsearchable"],
         "all_searchable_queries": current["query_counts"]["searchable"],
         "route": runner.identity(route_path),
         "disjoint_and_complete": True,
-        "identity": "Exact kind, value and searchable state under identical reference bytes and matcher producers; no owner or peptide-name inference.",
+        "identity": "Exact kind, value and searchable state under identical reference bytes and matcher producers.",
     }
 
 
@@ -143,7 +186,6 @@ def _assemble_shard(old: dict, delta: dict | None, route_path: Path, output: Pat
     routes = np.load(route_path, mmap_mode="r", allow_pickle=False)
     path, marker = scan_io._paths(output, old["reference"], old["partition"])
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_suffix(".parquet.partial")
     sources = [(old_path, True, old["hit_count"])]
     if delta is not None:
         for field in ("reference", "partition", "bytes", "records", "residues", "chunks"):
@@ -152,29 +194,34 @@ def _assemble_shard(old: dict, delta: dict | None, route_path: Path, output: Pat
         sources.append((runner.check_identity(delta["output"], digest=True), False, delta["hit_count"]))
     hits = 0
     reused_hits = 0
-    with pq.ParquetWriter(temporary, scan_io.HIT_SCHEMA, compression="zstd") as writer:
-        for source, rebase, expected_count in sources:
-            with pq.ParquetFile(source) as parquet:
-                if not parquet.schema_arrow.equals(scan_io.HIT_SCHEMA) or parquet.metadata.num_rows != expected_count:
-                    raise ValueError(f"Historical or delta shard schema/count changed: {source}")
-                for batch in parquet.iter_batches(batch_size=65536):
-                    table = pa.Table.from_batches([batch])
-                    if rebase:
-                        ids = table["query_id"].to_numpy()
-                        if len(ids) and (ids.min() < 1 or ids.max() >= len(routes)):
-                            raise ValueError("Historical shard contains an out-of-range query ID")
-                        new_ids = routes[ids]
-                        keep = new_ids > 0
-                        table = table.filter(pa.array(keep))
-                        table = table.set_column(
-                            table.schema.get_field_index("query_id"),
-                            scan_io.HIT_SCHEMA.field("query_id"),
-                            pa.array(new_ids[keep], type=pa.int64()),
-                        )
-                        reused_hits += len(table)
-                    writer.write_table(table)
-                    hits += len(table)
-    temporary.replace(path)
+    with TemporaryDirectory(prefix="package-composite-hits-") as directory:
+        temporary = Path(directory) / path.name
+        with pq.ParquetWriter(temporary, scan_io.HIT_SCHEMA, compression="zstd") as writer:
+            for source, rebase, expected_count in sources:
+                with pq.ParquetFile(source) as parquet:
+                    if (
+                        not parquet.schema_arrow.equals(scan_io.HIT_SCHEMA)
+                        or parquet.metadata.num_rows != expected_count
+                    ):
+                        raise ValueError(f"Historical or delta shard schema/count changed: {source}")
+                    for batch in parquet.iter_batches(batch_size=65536):
+                        table = pa.Table.from_batches([batch])
+                        if rebase:
+                            ids = table["query_id"].to_numpy()
+                            if len(ids) and (ids.min() < 1 or ids.max() >= len(routes)):
+                                raise ValueError("Historical shard contains an out-of-range query ID")
+                            new_ids = routes[ids]
+                            keep = new_ids > 0
+                            table = table.filter(pa.array(keep))
+                            table = table.set_column(
+                                table.schema.get_field_index("query_id"),
+                                scan_io.HIT_SCHEMA.field("query_id"),
+                                pa.array(new_ids[keep], type=pa.int64()),
+                            )
+                            reused_hits += len(table)
+                        writer.write_table(table)
+                        hits += len(table)
+        files._publish(temporary, path)
     result = {
         **{key: old[key] for key in ("reference", "partition", "bytes", "records", "residues", "chunks")},
         "stage": "complete",
@@ -336,9 +383,9 @@ def run(  # noqa: PLR0913 -- explicit cohort inputs and allocated resources
     reduction._check_scan_shards(current, record, reduction._scan_grid(current, record))
     for identity in (
         full_work["preparation"],
-        current["database"],
+        current["files"]["queries.parquet"],
         route["route"],
-        delta_inputs["database"],
+        delta_inputs["queries"],
         history["preparation"],
         history["scan"],
         history["work"],

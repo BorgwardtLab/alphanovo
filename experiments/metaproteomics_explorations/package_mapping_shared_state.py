@@ -4,7 +4,6 @@ import gc
 import json
 import os
 import resource
-import sqlite3
 import time
 from collections.abc import Iterator
 from dataclasses import dataclass
@@ -15,6 +14,7 @@ from loguru import logger
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.prepared_bag_mapping import PreparedBagIndex
 from alphanovo.utils.prepared_sequence_mapping import PreparedSequenceIndex
+from experiments.metaproteomics_explorations.package_mapping_scan import query_rows
 
 CONFIG_ENV = "ALPHANOVO_SHARED_MAPPING_CONFIG"
 
@@ -46,16 +46,11 @@ def process_memory(pid: int) -> dict[str, int]:
     }
 
 
-def _queries(connection: sqlite3.Connection, kind: str, interval: float) -> Iterator[tuple[int, str]]:
+def _queries(path: Path, kind: str, interval: float) -> Iterator[tuple[int, str]]:
     started = last = time.monotonic()
     count = 0
-    for count, row in enumerate(
-        connection.execute(
-            "SELECT query_id,value FROM queries WHERE kind=? AND searchable=1 ORDER BY query_id", (kind,)
-        ),
-        start=1,
-    ):
-        yield row
+    for count, (query_id, _, value, _) in enumerate(query_rows(path, kind=kind, searchable_only=True), start=1):
+        yield query_id, value
         if count % 100_000 == 0 and time.monotonic() - last >= interval:
             last = time.monotonic()
             logger.info("Shared index: {} queries={:,} elapsed={:.1f}s", kind, count, last - started)
@@ -69,23 +64,20 @@ def preload() -> None:
     configure_logging(config_path.parent / "index.log")
     config = json.loads(config_path.read_text())
     work = config["work"]
-    identity = work["database"]
+    identity = work["queries"]
     path = Path(identity["path"])
     stat = path.stat()
     if (stat.st_size, stat.st_mtime_ns) != (identity["size"], identity["mtime_ns"]):
-        raise ValueError("Prepared query database changed before index construction")
+        raise ValueError("Prepared query file changed before index construction")
     started = time.monotonic()
     logger.info("Shared index: building once in clean forkserver")
-    with sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True) as connection:
-        connection.execute("PRAGMA cache_size=-16384")
-        sequence = PreparedSequenceIndex.build(_queries(connection, "sequence", work["progress_seconds"]))
-        bag = PreparedBagIndex.build(_queries(connection, "bag", work["progress_seconds"]))
-    connection.close()
+    sequence = PreparedSequenceIndex.build(_queries(path, "sequence", work["progress_seconds"]))
+    bag = PreparedBagIndex.build(_queries(path, "bag", work["progress_seconds"]))
     if sequence.query_count + bag.query_count != work["query_coverage"]["counts"]["searchable"]:
         raise ValueError("Shared indices do not cover exactly the prepared searchable queries")
     stat = path.stat()
     if (stat.st_size, stat.st_mtime_ns) != (identity["size"], identity["mtime_ns"]):
-        raise ValueError("Prepared query database changed during index construction")
+        raise ValueError("Prepared query file changed during index construction")
     threads = len(list(Path("/proc/self/task").iterdir()))
     if threads != 1:
         raise RuntimeError(f"Refusing to fork an index owner with {threads} native threads")

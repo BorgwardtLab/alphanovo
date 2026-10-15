@@ -46,6 +46,7 @@ def _execute(output: Path, work: dict, topology: dict, pending: list[tuple[str, 
         {
             _CONFIG_ENV: str(config),
             "PYTHONDONTWRITEBYTECODE": "1",
+            "JE_ARROW_MALLOC_CONF": "background_thread:false",
             "OMP_NUM_THREADS": "1",
             "OPENBLAS_NUM_THREADS": "1",
             "MKL_NUM_THREADS": "1",
@@ -240,7 +241,7 @@ def scan(  # noqa: PLR0913 -- explicit input and resource controls
                 completed = _completed(output, digest, counts, coverage["counts"]["searchable"])
             for record in (
                 work["preparation"],
-                work["database"],
+                work["queries"],
                 *work["references"].values(),
                 *work["producers"].values(),
             ):

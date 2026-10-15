@@ -16,7 +16,6 @@ import json
 import os
 import shlex
 import shutil
-import sqlite3
 import stat
 import tempfile
 from collections.abc import Iterator
@@ -25,6 +24,7 @@ from typing import Any
 
 import typer
 
+from experiments.metaproteomics_explorations import file_relations
 from experiments.metaproteomics_explorations.artifact_paths import (
     CACHE_ROOT,
     FIGURE_SUMMARY,
@@ -70,17 +70,6 @@ HISTORY_SUFFIXES = {
     ".fp-manifest",
 }
 HISTORY_KEYS = {"command", "commands", "argv", "submitted_command", "sbatch_command", "stdout", "stderr", "traceback"}
-SQL_METADATA_TABLES = {
-    "evidence_files",
-    "files",
-    "metadata",
-    "meta",
-    "provenance",
-    "configuration",
-    "config",
-    "settings",
-}
-PATH_COLUMNS = {"path", "file", "filename", "root", "directory", "source_path", "output_path", "input_path"}
 
 
 class RelocationError(RuntimeError):
@@ -106,18 +95,10 @@ def _digest(value: Any) -> str:
 
 def _save(path: Path, value: Any, *, exclusive: bool = False) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    if exclusive:
-        with path.open("xb") as stream:
-            stream.write(_encoded(value))
-            stream.flush()
-            os.fsync(stream.fileno())
-        return
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as stream:
-        temporary = Path(stream.name)
-        stream.write(_encoded(value))
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(temporary, path)
+    with tempfile.TemporaryDirectory(prefix="metaproteomics-relocation-") as directory:
+        temporary = Path(directory) / path.name
+        temporary.write_bytes(_encoded(value))
+        file_relations._publish(temporary, path, exclusive=exclusive)
 
 
 def _absolute(path: str | Path, base: Path) -> Path:
@@ -551,7 +532,7 @@ class Rebinding:
 
     def __init__(self, plan: Plan, ledger: dict, state: Path, copies: dict):
         self.plan, self.ledger, self.state, self.copies = plan, ledger, state, copies
-        self.entries = {
+        self.entries: dict[str, dict[str, Any]] = {
             entry["source"]: {**entry, "historical": entry["historical"] or plan.history(Path(entry["source"]))}
             for entry in ledger["entries"]
         }
@@ -565,7 +546,6 @@ class Rebinding:
         self.results = dict(copies)
         self.rewritten_digests: dict[str, str] = {}
         self.staged: dict[str, str] = {}
-        self.sqlite_checks: dict[str, list[dict]] = {}
         self.execution_targets: dict[str, set[str]] = {}
         self.active: set[str] = set()
         self.done: set[str] = set()
@@ -789,7 +769,7 @@ class Rebinding:
     def stage_path(self, source: str) -> Path:
         return self.state / "staged" / str(Path(source).relative_to(self.plan.repo))
 
-    def process(self, source: str) -> None:  # noqa: C901, PLR0912
+    def process(self, source: str) -> None:  # noqa: C901
         if source in self.done:
             return
         if source in self.active:
@@ -829,9 +809,7 @@ class Rebinding:
                     _save(staged, rewritten)
                     self.staged[source] = str(staged)
                     self.results[source] = file_identity(staged)
-            elif path.suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
-                self.sqlite(source, staged)
-            elif path.suffix.lower() in {".duckdb", ".wal"}:
+            elif path.suffix.lower() in {".sqlite", ".sqlite3", ".db", ".duckdb", ".wal"}:
                 self.issue(
                     source,
                     "opaque-checkpoint",
@@ -846,135 +824,11 @@ class Rebinding:
         self.active.remove(source)
         self.done.add(source)
 
-    def sqlite(self, source: str, staged: Path) -> None:  # noqa: C901, PLR0912, PLR0915
-        entry = self.entries[source]
-        path = Path(entry["destination"])
-        with path.open("rb") as stream:
-            if stream.read(16) != b"SQLite format 3\x00":
-                self.issue(source, "unknown-database", "Not SQLite; classify explicitly as historical")
-                return
-        for suffix in ("-wal", "-journal", "-shm"):
-            companion = self.entries.get(source + suffix)
-            if companion and companion["original"]["size"]:
-                self.issue(
-                    source,
-                    "sqlite-journal",
-                    f"Nonempty {suffix}; preserve database and journal as historical, never checkpoint originals",
-                )
-                return
-        # immutable=1 prevents accidental recovery/checkpointing of copied files.
-        connection = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
-        updates = []
-        try:
-            tables = [r[0] for r in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")]
-            for table in tables:
-                quoted = '"' + table.replace('"', '""') + '"'
-                columns = [r[1] for r in connection.execute(f"PRAGMA table_info({quoted})")]
-                paths = [name for name in columns if name.lower() in PATH_COLUMNS or name.lower().endswith("_path")]
-                if not paths:
-                    if table.lower() in SQL_METADATA_TABLES and {"key", "value"} <= set(columns):
-                        # Table is selected from sqlite_master and safely double-quoted above.
-                        for metadata_key, metadata_value in connection.execute(
-                            f"SELECT key,value FROM {quoted}"  # noqa: S608
-                        ):
-                            if (
-                                isinstance(metadata_value, str)
-                                and self.plan.translate(metadata_value) != metadata_value
-                            ):
-                                self.issue(
-                                    source,
-                                    "sqlite-key-value-contract",
-                                    f"{table}.{metadata_key}; no unreviewed metadata rewrite",
-                                )
-                    continue
-                if table.lower() not in SQL_METADATA_TABLES:
-                    self.issue(source, "sqlite-unknown-path-table", f"{table}: {paths}; scientific rows not inspected")
-                    continue
-                _require("rowid" not in columns, f"Unsupported explicit rowid column: {source}:{table}")
-                try:
-                    # Table is selected from sqlite_master and safely double-quoted above.
-                    rows = connection.execute(f"SELECT rowid,* FROM {quoted}")  # noqa: S608
-                    for row in rows:
-                        record = dict(zip(columns, row[1:], strict=True))
-                        changes = {}
-                        for column in paths:
-                            value = record[column]
-                            if not isinstance(value, str):
-                                continue
-                            mapped = self.plan.translate(value)
-                            if mapped == value:
-                                continue
-                            if column == "path" and "sha256" in record:
-                                target = self.target(value)
-                                if target and _bound(record, target[1]):
-                                    if target[0] in self.snapshots:
-                                        mapped = self.snapshots[target[0]]["path"]
-                                    else:
-                                        self.process(target[0])
-                                        mapped = self.entries[target[0]]["destination"]
-                                        changes.update(
-                                            {k: self.results[target[0]][k] for k in IDENTITY_KEYS if k in record}
-                                        )
-                                elif target:
-                                    self.issue(
-                                        source, "stale-sqlite-identity", f"{table}:{row[0]}:{value}", blocking=False
-                                    )
-                                else:
-                                    self.issue(source, "unbound-sqlite-identity", value)
-                            elif str(self.plan.old_path(value)) not in self.known_paths:
-                                self.issue(source, "sqlite-missing-path", value)
-                            changes[column] = mapped
-                        if changes:
-                            triggers = connection.execute(
-                                "SELECT name FROM sqlite_master WHERE type='trigger' AND tbl_name=?", (table,)
-                            ).fetchall()
-                            if triggers:
-                                self.issue(
-                                    source,
-                                    "sqlite-metadata-trigger",
-                                    f"{table}: {triggers}; cannot guarantee scientific rows stay unchanged",
-                                )
-                            updates.append((quoted, row[0], changes))
-                            self.sqlite_checks.setdefault(source, []).append(
-                                {"table": quoted, "rowid": row[0], "changes": changes}
-                            )
-                except sqlite3.OperationalError as error:
-                    self.issue(source, "sqlite-unsupported-table", f"{table}: {error}")
-        finally:
-            connection.close()
-        if not updates:
-            return
-        # Keep the complete original database before any SQL mutation, including
-        # historical page contents. Existing journal/WAL companions stay untouched.
-        backup = self.state / "originals" / Path(source).relative_to(self.plan.repo)
-        backup.parent.mkdir(parents=True, exist_ok=True)
-        if not backup.exists():
-            shutil.copy2(path, backup)
-        _require(_same_bytes(file_identity(backup), entry["original"]), f"Changed database backup: {backup}")
-        staged.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copy2(path, staged)
-        db = sqlite3.connect(staged)
-        try:
-            db.execute("PRAGMA journal_mode=DELETE")
-            with db:
-                for table, rowid, changes in updates:
-                    assignments = ",".join('"' + k.replace('"', '""') + '"=?' for k in changes)
-                    # Identifiers originate from PRAGMA table_info and are safely double-quoted.
-                    cursor = db.execute(
-                        f"UPDATE {table} SET {assignments} WHERE rowid=?",  # noqa: S608 -- fixed SQL identifiers or escaped file paths; query values are bound
-                        (*changes.values(), rowid),
-                    )
-                    _require(cursor.rowcount == 1, f"SQLite update did not affect exactly one metadata row: {source}")
-        finally:
-            db.close()
-        self.staged[source] = str(staged)
-        self.results[source] = file_identity(staged)
-
     def build(self) -> dict:
         for source in self.entries:
             try:
                 self.process(source)
-            except (RelocationError, sqlite3.DatabaseError) as error:
+            except RelocationError as error:
                 self.issue(source, "graph-contract", str(error))
                 self.active.clear()
         return {
@@ -985,10 +839,8 @@ class Rebinding:
         }
 
 
-def _validate_graph(  # noqa: PLR0913
-    state: Path, plan: Plan, ledger: dict, relocated: dict, sqlite_checks: dict, staged: dict | None = None
-) -> None:
-    """Validate operational JSON bindings and only the edited SQLite metadata rows."""
+def _validate_graph(state: Path, plan: Plan, ledger: dict, relocated: dict, staged: dict | None = None) -> None:
+    """Validate operational JSON bindings."""
     staged = staged or {}
     graph = Rebinding(plan, ledger, state, relocated)
     for source in graph.documents:
@@ -1006,23 +858,6 @@ def _validate_graph(  # noqa: PLR0913
         not any(issue["blocking"] for issue in graph.issues),
         f"Post-rebind graph contains unresolved contracts: {graph.issues[:8]}",
     )
-    for source, checks in sqlite_checks.items():
-        path = Path(staged.get(source, graph.entries[source]["destination"]))
-        connection = sqlite3.connect(path.as_uri() + "?mode=ro&immutable=1", uri=True)
-        try:
-            for check in checks:
-                columns = ",".join('"' + key.replace('"', '""') + '"' for key in check["changes"])
-                # Columns and table are previously validated, safely quoted identifiers.
-                actual = connection.execute(
-                    f"SELECT {columns} FROM {check['table']} WHERE rowid=?",  # noqa: S608 -- fixed SQL identifiers or escaped file paths; query values are bound
-                    (check["rowid"],),
-                ).fetchone()
-                _require(
-                    actual == tuple(check["changes"].values()),
-                    f"Post-rebind SQLite metadata contract failed: {path}:{check['table']}:{check['rowid']}",
-                )
-        finally:
-            connection.close()
 
 
 def _commit(state: Path, plan: Plan, ledger: dict, transaction: dict) -> dict:
@@ -1051,14 +886,12 @@ def _commit(state: Path, plan: Plan, ledger: dict, transaction: dict) -> dict:
         if file_identity(destination) != expected:
             os.replace(Path(staged_text), destination)
         _require(file_identity(destination) == expected, f"Commit verification failed: {destination}")
-    _validate_graph(state, plan, ledger, transaction["relocated"], transaction["sqlite_checks"])
+    _validate_graph(state, plan, ledger, transaction["relocated"])
     result = {
         "ledger_sha256": _digest(ledger),
         "relocated": transaction["relocated"],
         "issues": transaction["issues"],
-        "database_backups": transaction["database_backups"],
         "historical": plan.historical,
-        "sqlite_checks": transaction["sqlite_checks"],
     }
     _save(state / "REBOUND.json", result, exclusive=True)
     return {"rebound_files": len(transaction["staged"]), "stale_assertions": len(transaction["issues"])}
@@ -1102,21 +935,14 @@ def rebind_artifacts(state: Path, *, apply: bool = False) -> dict:
         if not apply:
             return report
         _require(not report["blocking"], f"Unresolved operational contracts; see {state / 'ISSUES.json'}")
-        _validate_graph(state, plan, ledger, graph.results, graph.sqlite_checks, graph.staged)
-        database_backups = {}
-        for source in graph.staged:
-            if Path(source).suffix.lower() in {".sqlite", ".sqlite3", ".db"}:
-                backup = state / "originals" / Path(source).relative_to(plan.repo)
-                database_backups[str(backup)] = file_identity(backup)
+        _validate_graph(state, plan, ledger, graph.results, graph.staged)
         transaction = {
             "ledger_sha256": _digest(ledger),
             "copied": verified["copies"],
             "relocated": graph.results,
             "staged": graph.staged,
             "issues": report["issues"],
-            "database_backups": database_backups,
             "historical": plan.historical,
-            "sqlite_checks": graph.sqlite_checks,
         }
         _save(state / "COMMITTING.json", transaction, exclusive=True)
         return _commit(state, plan, ledger, transaction)
@@ -1146,8 +972,6 @@ def finalize_artifacts(state: Path, *, delete_originals: bool = False) -> dict:
         deleting = (state / "DELETING.json").exists()
         _verify_sources(ledger, allow_deleted=deleting)
         _verify_backups(state, ledger)
-        for backup, expected in rebound["database_backups"].items():
-            _require(file_identity(Path(backup)) == expected, f"Changed original database backup: {backup}")
         identities = []
         for entry in ledger["entries"]:
             destination = Path(entry["destination"])
@@ -1163,7 +987,7 @@ def finalize_artifacts(state: Path, *, delete_originals: bool = False) -> dict:
                     "historical": entry["historical"] or plan.history(Path(entry["source"])),
                 }
             )
-        _validate_graph(state, plan, ledger, rebound["relocated"], rebound["sqlite_checks"])
+        _validate_graph(state, plan, ledger, rebound["relocated"])
         result = {
             "ledger_sha256": _digest(ledger),
             "identities": identities,

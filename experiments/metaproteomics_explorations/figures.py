@@ -46,6 +46,7 @@ from loguru import logger
 from matplotlib.colors import to_hex
 from matplotlib.patches import Arc, Ellipse, FancyBboxPatch, Patch, Polygon
 
+from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE, passes_percolator_probability
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.colors import BaseColors, BasePalettes
 from alphanovo.utils.figures.defaults import plot_settings
@@ -209,7 +210,7 @@ OVERVIEW_TREE_SCALE = 0.95
 OVERVIEW_TREE_TITLE_MM = OVERVIEW_TITLE_MM
 OVERVIEW_FOOTER_PAD_MM = BODY_PT * 25.4 / 72.0 / 5
 FIGURES_PROVENANCE_NAME = "FIGURES_PROVENANCE.json"
-FIGURES_PROVENANCE_SCHEMA = "metaproteomics_figures/v5"
+FIGURES_PROVENANCE_SCHEMA = "metaproteomics_figures/v6"
 FIGURE_SEARCH_ARMS = (PREDS_SEARCH_ARM, UHGP90_SEARCH_ARM, UHGP90_STANDARD_SEARCH_ARM)
 # Frames the composite is drawn from, written by ``taxonomy`` so ``redraw`` can rebuild the figure
 # without recomputing support and taxonomy.
@@ -1566,7 +1567,7 @@ def _run_assignment_counts(
     identifier = _spectrum_identifier_column(psm_path)
     if identifier is None:
         logger.warning(f"{psm_path}: no stable spectrum identifier column; counting accepted rows as spectra")
-    usecols = [*PSM_COLUMNS, *([identifier] if identifier is not None else [])]
+    usecols = [*PSM_COLUMNS, "Probability", *([identifier] if identifier is not None else [])]
     spectra = {"basis": 0, "appended": 0}
     sequences: dict[str, set[str]] = {"basis": set(), "appended": set()}
     decoy = 0
@@ -1576,6 +1577,7 @@ def _run_assignment_counts(
             raise ValueError(f"{psm_path}: accepted assignment has no assigned protein")
         is_decoy = chunk["Protein"].str.startswith(DECOY_PREFIX)
         accepted = chunk.loc[~is_decoy]
+        accepted = accepted.loc[accepted["Probability"].map(passes_percolator_probability)]
         if accepted["Peptide"].isna().any() or accepted["Peptide"].eq("").any():
             raise ValueError(f"{psm_path}: accepted assignment has no peptide sequence")
         is_appended = accepted["Protein"].str.startswith(PREDICTION_TAG)
@@ -2969,8 +2971,12 @@ def _appended_entry_count(path: Path) -> int:
 
 def _supported_entry_count(path: Path) -> int:
     proteins: set[str] = set()
-    for chunk in pd.read_csv(path, sep="\t", usecols=["Protein"], chunksize=500_000, dtype=str):
-        tagged = chunk["Protein"].fillna("")
+    for chunk in pd.read_csv(path, sep="\t", usecols=["Protein", "Probability"], chunksize=500_000, dtype=str):
+        if chunk["Protein"].isna().any() or chunk["Protein"].eq("").any():
+            raise ValueError(f"{path}: accepted assignment has no assigned protein")
+        targets = chunk.loc[~chunk["Protein"].str.startswith(DECOY_PREFIX)]
+        qualifying = targets.loc[targets["Probability"].map(passes_percolator_probability)]
+        tagged = qualifying["Protein"]
         proteins.update(tagged[tagged.str.startswith(PREDICTION_TAG)])
     return len(proteins)
 
@@ -3095,6 +3101,8 @@ def _write_figures_provenance(
     outputs = {name: _file_identity(summary / name) for name in FIGURE_OUTPUT_NAMES}
     manifest = {
         "schema": FIGURES_PROVENANCE_SCHEMA,
+        "acceptance": REPORTED_PSM_ACCEPTANCE,
+        "probability_filter": _file_identity(Path(passes_percolator_probability.__code__.co_filename)),
         "producer_digest": _sha256(Path(__file__)),
         "style_helper": _file_identity(Path(__file__).with_name("manuscript.py")),
         "food_display_helper": _file_identity(Path(figure_foods.__file__)),
@@ -3133,6 +3141,10 @@ def validate_figures_provenance(
     manifest = json.loads(path.read_text())
     if manifest.get("schema") != FIGURES_PROVENANCE_SCHEMA:
         raise ValueError(f"unsupported figure provenance schema in {path}")
+    if manifest.get("acceptance") != REPORTED_PSM_ACCEPTANCE or manifest.get("probability_filter") != _file_identity(
+        Path(passes_percolator_probability.__code__.co_filename)
+    ):
+        raise ValueError(f"{path}: reported PSM acceptance policy or helper changed")
     if manifest.get("producer_digest") != _sha256(Path(__file__)):
         raise ValueError(f"{path}: figure producer code changed")
     if analysis_identity is None:
@@ -3378,6 +3390,7 @@ def redraw(
         require_current_producer=False,
         frozen_provenance=provenance,
     )
+    validate_figures_provenance(output_root, analysis_identity=analysis_identity)
     analysed = set(_recorded_analysis_runs(provenance)["sample"].astype(str))
     summary = output_root / "summary"
     pm = pd.read_parquet(summary / ANPLUS_IDENTIFICATIONS_NAME)

@@ -1,13 +1,16 @@
 """Observation evidence joins must fail closed before reference screening."""
 
-import sqlite3
-
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from alphanovo.tokenizers.tokenizers import Alphabet
 from experiments.metaproteomics_explorations.reinjection_screen_workflow import (
+    OWNER_INPUT_SCHEMA,
+    OWNER_SCHEMA,
+    _publish_owner_blocks,
     assign_owner_blocks,
     project_shared_results,
     shared_observations,
@@ -153,27 +156,52 @@ def test_projection_requires_exact_candidate_observation_coverage(discovery_pair
 
 
 def test_blocks_are_globally_mass_contiguous_and_keep_every_physical_owner():
-    with sqlite3.connect(":memory:") as db:
-        db.execute("CREATE TABLE owners (owner INTEGER PRIMARY KEY, mass REAL, run TEXT, prediction_row INTEGER)")
-        db.executemany(
-            "INSERT INTO owners VALUES (?,?,?,?)",
-            [
-                (1, 900.0, "runA", 0),
-                (2, 100.0, "runA", 1),
-                (3, 500.0, "runB", 0),
-                (4, 100.0, "runB", 1),
-                (5, None, "runC", 0),
-                (6, 1200.0, "runC", 1),
-                (7, 600.0, "runA", 2),
-            ],
-        )
-        assert assign_owner_blocks(db, 3) == 3
-        assert db.execute("SELECT owner, block FROM owner_blocks ORDER BY rank").fetchall() == [
-            (5, 0),
-            (2, 0),
-            (4, 0),
-            (3, 1),
-            (7, 1),
-            (1, 1),
-            (6, 2),
-        ]
+    owners = pa.table(
+        {
+            "owner": [1, 2, 3, 4, 5, 6, 7],
+            "mass": [900.0, 100.0, 500.0, 100.0, None, 1200.0, 600.0],
+            "run": ["runA", "runA", "runB", "runB", "runC", "runC", "runA"],
+            "prediction_row": [0, 1, 0, 1, 0, 1, 2],
+        }
+    )
+    blocks = assign_owner_blocks(owners, 3)
+    assert list(zip(blocks["owner"].to_pylist(), blocks["block"].to_pylist(), strict=True)) == [
+        (5, 0),
+        (2, 0),
+        (4, 0),
+        (3, 1),
+        (7, 1),
+        (1, 1),
+        (6, 2),
+    ]
+
+
+def test_published_owner_blocks_read_directly_with_exact_whole_owner_evidence(tmp_path):
+    rows = [
+        {
+            "owner": index,
+            "mass": float(100 - index),
+            "run": "r",
+            "prediction_row": index,
+            "candidate_id": str(index),
+            "observation": "{}",
+            "fold_owners": "[]",
+            "peak_mz": np.asarray([index], dtype="<f8").tobytes(),
+            "peak_intensity": np.asarray([1], dtype="<f8").tobytes(),
+        }
+        for index in range(11)
+    ]
+    source, output = tmp_path / "staged.parquet", tmp_path / "owners.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=OWNER_INPUT_SCHEMA), source, row_group_size=2)
+    assert _publish_owner_blocks(source, output, 3) == len(rows)
+    with pq.ParquetFile(output) as reader:
+        assert reader.schema_arrow == OWNER_SCHEMA
+        assert reader.num_row_groups == 4
+        result = []
+        for block in range(reader.num_row_groups):
+            physical = reader.read_row_group(block).to_pylist()
+            assert all(row["block"] == block for row in physical)
+            result.extend(physical)
+    assert [row["owner"] for row in result] == list(reversed(range(11)))
+    assert [row["rank"] for row in result] == list(range(11))
+    assert {row["owner"]: row["peak_mz"] for row in result} == {row["owner"]: row["peak_mz"] for row in rows}

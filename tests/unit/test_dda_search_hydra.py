@@ -242,6 +242,8 @@ def fake_search(dda_config, monkeypatch):
                     "database": stage / "database/target_decoy.faa",
                     "producer": Path(protein_assignments.__file__),
                     "peptide_inputs_producer": Path(peptide_inputs.__file__),
+                    "assignment_files_producer": Path(protein_assignments.assignment_files.__file__),
+                    "file_relations_producer": Path(protein_assignments.relations.__file__),
                     "java": java_home / "bin/java",
                 }.items()
             },

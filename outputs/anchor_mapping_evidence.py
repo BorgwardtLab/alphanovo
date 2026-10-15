@@ -23,6 +23,7 @@ from functools import lru_cache
 from itertools import pairwise
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numba
 import numpy as np
@@ -38,11 +39,14 @@ from loguru import logger
 from pyteomics.auxiliary import HierarchicalOffsetIndex
 from pyteomics.mzml import PreIndexedMzML
 
+from alphanovo.utils import entrapment
 from alphanovo.utils.anchor_bag import compute_anchor_bag
+from alphanovo.utils.entrapment import passes_percolator_probability
 from alphanovo.utils.mass_equivalent import AA_MASS
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT
-from outputs.anchor_mapping_inputs import POPULATION, SEARCH_ARM, SOURCES, load_manifest
+from outputs.anchor_mapping_inputs import SEARCH_ARM, SOURCES, load_manifest
 
 app = typer.Typer(add_completion=False, help=__doc__)
 DEFAULT_MANIFEST = OUTPUT_ROOT / "anchor_mapping_anplus/INPUTS.json"
@@ -59,6 +63,7 @@ WATER_UNITS = round(MASS_H2O * SCALE)
 # precision over the frozen maximum 50 residues; it is NOT a search tolerance.
 CALCULATED_MASS_TOLERANCE_DA = 0.001
 PSM_COLUMNS = {
+    "Probability",
     "Spectrum",
     "Spectrum File",
     "Peptide",
@@ -166,9 +171,7 @@ def check_identity(identity: dict, *, with_hash: bool = False) -> None:
 
 
 def write_json(path: Path, payload: dict) -> None:
-    temporary = path.with_suffix(path.suffix + ".partial")
-    temporary.write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
-    temporary.replace(path)
+    relations.atomic_complete(path, payload)
 
 
 def read_settings(path: Path | str) -> dict[str, str]:
@@ -299,8 +302,14 @@ def _accepted_peptide(row: dict, path: Path | str, line: int) -> str:
     return sequence
 
 
-def accepted_rows(
-    path: Path | str, run: str, counts: dict, members: dict[str, set[str]], expected_sha256: str
+def accepted_rows(  # noqa: PLR0913 -- explicit frozen search scope
+    path: Path | str,
+    run: str,
+    counts: dict,
+    members: dict[str, set[str]],
+    expected_sha256: str,
+    *,
+    search_arm: str = SEARCH_ARM,
 ) -> Iterator[dict]:
     csv.field_size_limit(sys.maxsize)
     seen = set()
@@ -322,6 +331,8 @@ def accepted_rows(
                 raise ValueError(f"{path}:{line}: assignment without protein")
             if protein.startswith("rev_"):
                 continue
+            if not passes_percolator_probability(row["Probability"]):
+                continue
             if not row["Peptide"]:
                 raise ValueError(f"{path}:{line}: assignment without peptide")
             source = "appended" if protein.startswith("a|alphanovo") else "catalogue"
@@ -333,7 +344,7 @@ def accepted_rows(
             yield {
                 "sample": run,
                 "source": source,
-                "search_arm": SEARCH_ARM,
+                "search_arm": search_arm,
                 "spectrum": spectrum,
                 "native_scan": scan,
                 "charge": charge,
@@ -663,18 +674,30 @@ def _validate_run_memberships(
             raise ValueError(f"Lost accepted normalized peptide membership: {source}")
 
 
+def validate_annotation_sources(job: dict) -> None:
+    """Refuse publication when the bound annotation implementation has changed."""
+    check_identity(job["producer"], with_hash=True)
+    dependencies = job["dependencies"]
+    for identity in dependencies["scientific_source_identities"].values():
+        check_identity(identity, with_hash=True)
+    for name in ("fragment_configuration", "psm_probability_filter"):
+        check_identity(dependencies[name], with_hash=True)
+
+
 def _publish_run_evidence(job: dict, partial: Path, progress: _BatchProgress, emitted: int) -> dict:
     run = job["sample"]
     directory = Path(job["output"]) / "evidence"
     output_path, sidecar = directory / f"{run}.parquet", directory / f"{run}.json"
+    validate_annotation_sources(job)
     counts, coverage, timings = progress.counts, progress.coverage, progress.timings
     identities = job["source_identities"]
     digest = sha256(partial)
-    partial.replace(output_path)
+    relations._publish(partial, output_path, exclusive=True)
     payload = {
         "schema": "anchor_mapping_evidence/v2",
         "scientific_model": "spectrum_constrained_mass_intervals/v1",
-        "population": POPULATION,
+        "population": job["population"],
+        "acceptance": job["acceptance"],
         "sample": run,
         "complete": job["max_psms"] == 0,
         "sampled": job["max_psms"] > 0,
@@ -696,7 +719,12 @@ def _publish_run_evidence(job: dict, partial: Path, progress: _BatchProgress, em
         "worker_cpus": sorted(os.sched_getaffinity(0)),
         "output": {"path": str(output_path.resolve()), "size": output_path.stat().st_size, "sha256": digest},
     }
-    write_json(sidecar, payload)
+    try:
+        validate_annotation_sources(job)
+        write_json(sidecar, payload)
+    except BaseException:
+        output_path.unlink(missing_ok=True)
+        raise
     logger.info(
         "Completed {}: {} PSMs; complete={}; {:.2f}s", run, emitted, payload["complete"], timings["elapsed_seconds"]
     )
@@ -711,7 +739,7 @@ def _validate_initial_sources(identities: dict) -> None:
         check_identity(identity["fragger_params"], with_hash=True)
 
 
-def process_run(job: dict) -> dict:
+def process_run(job: dict) -> dict:  # noqa: PLR0915 -- annotation and source guards share a private lifetime
     run = job["sample"]
     directory = Path(job["output"]) / "evidence"
     configure_logging(directory / f"{run}.log")
@@ -727,64 +755,68 @@ def process_run(job: dict) -> dict:
     sidecar = directory / f"{run}.json"
     if output_path.exists() or sidecar.exists():
         raise FileExistsError(f"Refusing to overwrite existing evidence: {run}")
-    partial = output_path.with_suffix(".parquet.partial")
-    identities = job["source_identities"]
-    _validate_initial_sources(identities)
-    counts = {source: {"accepted": 0, "emitted": 0, "missing": 0, "sampled": 0} for source in SOURCES}
-    members = {source: set() for source in SOURCES}
-    emitted_members = {source: set() for source in SOURCES}
-    psm = identities["catalogue"]["psm"]
-    stream = accepted_rows(psm["path"], run, counts, members, psm["sha256"])
-    translator = MSFraggerModificationTranslator(list(MOD_UNITS), 0.0001, {})
-    timings = {"annotation_seconds": 0.0, "index_seconds": 0.0}
-    coverage = {
-        "observed_cleavages": 0,
-        "possible_cleavages": 0,
-        "psms_without_observed_cleavages": 0,
-        "spectrum_reads": 0,
-        "peak_reads": 0,
-        "max_calculated_mass_error_da": 0.0,
-        "acetylated_psms_with_nonterminal_primary_assignment": 0,
-    }
-    progress = _BatchProgress(counts, emitted_members, timings, coverage)
-    emitted = 0
-    batch = []
-    selected_ordinals = sampled_ordinals(job["expected_counts"], job["max_psms"])
-    try:
-        index_start = time.perf_counter()
-        with StrictIndexedMzML(
-            identities["catalogue"]["mzml"]["path"], use_index=True, read_schema=False, iterative=True
-        ) as reader:
-            scans = native_index(reader)
-            timings["index_seconds"] = time.perf_counter() - index_start
-            with pq.ParquetWriter(partial, SCHEMA, compression="zstd") as writer:
-                annotation = _BatchAnnotation(translator, reader, scans, job["profile"]["fragment_types"], writer)
+    with TemporaryDirectory(prefix="native-evidence-stage-") as temporary:
+        partial = Path(temporary) / f"{run}.parquet"
+        identities = job["source_identities"]
+        validate_annotation_sources(job)
+        _validate_initial_sources(identities)
+        counts = {source: {"accepted": 0, "emitted": 0, "missing": 0, "sampled": 0} for source in SOURCES}
+        members = {source: set() for source in SOURCES}
+        emitted_members = {source: set() for source in SOURCES}
+        psm = identities["catalogue"]["psm"]
+        stream = accepted_rows(
+            psm["path"], run, counts, members, psm["sha256"], search_arm=job["population"]["search_arm"]
+        )
+        translator = MSFraggerModificationTranslator(list(MOD_UNITS), 0.0001, {})
+        timings = {"annotation_seconds": 0.0, "index_seconds": 0.0}
+        coverage = {
+            "observed_cleavages": 0,
+            "possible_cleavages": 0,
+            "psms_without_observed_cleavages": 0,
+            "spectrum_reads": 0,
+            "peak_reads": 0,
+            "max_calculated_mass_error_da": 0.0,
+            "acetylated_psms_with_nonterminal_primary_assignment": 0,
+        }
+        progress = _BatchProgress(counts, emitted_members, timings, coverage)
+        emitted = 0
+        batch = []
+        selected_ordinals = sampled_ordinals(job["expected_counts"], job["max_psms"])
+        try:
+            index_start = time.perf_counter()
+            with StrictIndexedMzML(
+                identities["catalogue"]["mzml"]["path"], use_index=True, read_schema=False, iterative=True
+            ) as reader:
+                scans = native_index(reader)
+                timings["index_seconds"] = time.perf_counter() - index_start
+                with pq.ParquetWriter(partial, SCHEMA, compression="zstd") as writer:
+                    annotation = _BatchAnnotation(translator, reader, scans, job["profile"]["fragment_types"], writer)
 
-                def flush() -> None:
-                    nonlocal emitted
-                    if not batch:
-                        return
-                    emitted += _flush_evidence_batch(batch, annotation, progress)
-                    logger.info("{}: emitted {} accepted PSMs", run, emitted)
+                    def flush() -> None:
+                        nonlocal emitted
+                        if not batch:
+                            return
+                        emitted += _flush_evidence_batch(batch, annotation, progress)
+                        logger.info("{}: emitted {} accepted PSMs", run, emitted)
 
-                for row in stream:
-                    source = row["source"]
-                    ordinal = counts[source]["accepted"] - 1
-                    if selected_ordinals is not None and ordinal not in selected_ordinals[source]:
-                        continue
-                    batch.append(row)
-                    if len(batch) >= job["batch_size"]:
-                        flush()
-                flush()
-        _validate_run_memberships(job, counts, members, emitted_members)
-        for identity in identities.values():
-            for key in ("psm", "mzml", "workflow", "fragger_params"):
-                check_identity(identity[key])
-        timings.update(elapsed_seconds=time.perf_counter() - started, cpu_seconds=time.process_time() - cpu_started)
-        return _publish_run_evidence(job, partial, progress, emitted)
-    except BaseException:
-        logger.exception("Evidence extraction failed for {}; no completion sidecar produced", run)
-        raise
+                    for row in stream:
+                        source = row["source"]
+                        ordinal = counts[source]["accepted"] - 1
+                        if selected_ordinals is not None and ordinal not in selected_ordinals[source]:
+                            continue
+                        batch.append(row)
+                        if len(batch) >= job["batch_size"]:
+                            flush()
+                    flush()
+            _validate_run_memberships(job, counts, members, emitted_members)
+            for identity in identities.values():
+                for key in ("psm", "mzml", "workflow", "fragger_params"):
+                    check_identity(identity[key])
+            timings.update(elapsed_seconds=time.perf_counter() - started, cpu_seconds=time.process_time() - cpu_started)
+            return _publish_run_evidence(job, partial, progress, emitted)
+        except BaseException:
+            logger.exception("Evidence extraction failed for {}; no completion sidecar produced", run)
+            raise
 
 
 @dataclass(frozen=True)
@@ -806,8 +838,8 @@ def _prepare_extraction_jobs(frozen: dict, selected: list[str], context: _Extrac
     jobs, common_settings = [], None
     for sample in selected:
         identities, expected = {}, {}
-        for source, count_key in SOURCES.items():
-            arm = SEARCH_ARM
+        for source in SOURCES:
+            arm = frozen["population"]["search_arm"]
             completion = frozen["searches"][arm][sample]
             origin = completion["source_identity"]
             if (
@@ -838,7 +870,7 @@ def _prepare_extraction_jobs(frozen: dict, selected: list[str], context: _Extrac
                 "completion_producer_digest": completion["producer_digest"],
                 **profile_identities,
             }
-            expected[source] = completion["validated_counts"][count_key]
+            expected[source] = frozen["accepted_counts"][frozen["population"]["search_arm"]][sample][source]
         if identities["catalogue"] != identities["appended"]:
             raise ValueError(f"AN+ assignment classes must bind the same search: {sample}")
         jobs.append(
@@ -847,6 +879,8 @@ def _prepare_extraction_jobs(frozen: dict, selected: list[str], context: _Extrac
                 "output": str(output.resolve()),
                 "source_identities": identities,
                 "expected_counts": expected,
+                "population": frozen["population"],
+                "acceptance": frozen["acceptance"],
                 "profile": make_profile(common_settings),
                 "manifest": manifest_identity,
                 "selected_runs": selected,
@@ -910,6 +944,7 @@ def main(  # noqa: PLR0913 -- explicit Typer options preserve the public CLI
         )
     }
     dependencies["fragment_configuration"] = file_identity(FRAGMENT_CONFIGURATION)
+    dependencies["psm_probability_filter"] = file_identity(entrapment.__file__)
     jobs = _prepare_extraction_jobs(
         frozen, selected, _ExtractionContext(output, manifest_identity, producer, dependencies, batch_size, max_psms)
     )
@@ -936,7 +971,8 @@ def main(  # noqa: PLR0913 -- explicit Typer options preserve the public CLI
         {
             "schema": "anchor_mapping_evidence_batch/v2",
             "manifest": manifest_identity,
-            "population": POPULATION,
+            "population": frozen["population"],
+            "acceptance": frozen["acceptance"],
             "selected_runs": selected,
             "cohort_runs": cohort,
             "sampled": max_psms > 0,

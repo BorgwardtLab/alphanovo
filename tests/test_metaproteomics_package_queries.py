@@ -1,6 +1,7 @@
-"""Behavioral regressions for factored package-query ownership."""
+"""Behavioral regressions for file-based package-query ownership."""
 
-import sqlite3
+import os
+import time
 from pathlib import Path
 
 import pyarrow as pa
@@ -13,13 +14,58 @@ from experiments.metaproteomics_explorations import package_mapping_queries as q
 from outputs import anchor_mapping_runner as runner
 
 
+@pytest.mark.parametrize("initial", ["checked", "remember"])
+@pytest.mark.parametrize("final", ["checked", "remember", "unchanged"])
+def test_preparation_identity_guard_detects_restored_mtime_mutation(tmp_path, initial, final):
+    path = tmp_path / "input.parquet"
+    path.write_bytes(b"original input")
+    record = runner.identity(path)
+    checks = queries._Identities()
+    getattr(checks, initial)(record)
+    time.sleep(0.01)
+    path.write_bytes(b"modified input")
+    os.utime(path, ns=(record["mtime_ns"], record["mtime_ns"]))
+    with pytest.raises(ValueError, match="changed after validation"):
+        checks.unchanged() if final == "unchanged" else getattr(checks, final)(record)
+
+
+def test_preparation_identity_guard_detects_inode_replacement(tmp_path):
+    path = tmp_path / "producer.py"
+    path.write_bytes(b"original input")
+    record = runner.identity(path)
+    checks = queries._Identities()
+    checks.remember(record)
+    replacement = tmp_path / "replacement.py"
+    replacement.write_bytes(b"modified input")
+    os.utime(replacement, ns=(record["mtime_ns"], record["mtime_ns"]))
+    os.replace(replacement, path)
+    with pytest.raises(ValueError, match="changed after validation"):
+        checks.unchanged()
+
+
+def test_preparation_identity_guard_detects_mutation_during_hash(tmp_path, monkeypatch):
+    path = tmp_path / "input.parquet"
+    path.write_bytes(b"original input")
+    record = runner.identity(path)
+    original = runner.check_identity
+
+    def mutate_after_hash(record, *, digest=False):
+        result = original(record, digest=digest)
+        if digest:
+            time.sleep(0.01)
+            result.write_bytes(b"modified input")
+            os.utime(result, ns=(record["mtime_ns"], record["mtime_ns"]))
+        return result
+
+    monkeypatch.setattr(runner, "check_identity", mutate_after_hash)
+    with pytest.raises(ValueError, match="changed during validation"):
+        queries._Identities().checked(record)
+
+
 @pytest.fixture
-def database(tmp_path: Path):
-    db = queries._create_database(tmp_path / "mapping.sqlite")
-    try:
-        yield db
-    finally:
-        db.close()
+def graph(tmp_path: Path):
+    with queries.GraphBuilder(tmp_path / "graph") as builder:
+        yield builder
 
 
 @pytest.fixture(scope="module")
@@ -41,33 +87,23 @@ def _row(scan, sequence, pattern=None, source="catalogue", mods="", mod_sites=""
     }
 
 
-def _bind_file(db, path, rows):
+def _bind_file(graph, path, rows):
     pq.write_table(pa.Table.from_pylist(rows), path)
-    identity = runner.identity(path)
-    with db:
-        return db.execute(
-            "INSERT INTO evidence_files(path,sha256,size,mtime_ns) VALUES(?,?,?,?)",
-            tuple(identity[key] for key in ("path", "sha256", "size", "mtime_ns")),
-        ).lastrowid
+    return graph.add_file(runner.identity(path))
 
 
-def _sequence_owners(db, sequence):
-    return {
-        row[0]
-        for row in db.execute(
-            """
-        SELECT o.spectrum FROM owners o JOIN norm_queries n ON o.norm=n.norm
-            JOIN queries q USING(query_id) WHERE q.kind='sequence' AND q.value=?
-        UNION
-        SELECT o.spectrum FROM owners o JOIN form_queries f ON o.form_id=f.form_id
-            JOIN queries q USING(query_id) WHERE q.kind='sequence' AND q.value=?
-        """,
-            (sequence, sequence),
-        )
-    }
+def _rows(graph, name):
+    return pq.read_table(graph.output / f"{name}.parquet").to_pylist()
 
 
-def test_different_bags_and_absolute_evidence_rows_survive_reordered_batches(database, alphabet, tmp_path):
+def _sequence_owners(graph, sequence):
+    ids = {row["query_id"] for row in _rows(graph, "queries") if row["kind"] == "sequence" and row["value"] == sequence}
+    norms = {row["norm"] for row in _rows(graph, "norm_queries") if row["query_id"] in ids}
+    forms = {row["form_id"] for row in _rows(graph, "form_queries") if row["query_id"] in ids}
+    return {row["spectrum"] for row in _rows(graph, "owners") if row["norm"] in norms or row["form_id"] in forms}
+
+
+def test_different_bags_and_absolute_evidence_rows_survive_reordered_batches(graph, alphabet, tmp_path):
     rows = [
         _row(1, "PEPTLDEK", "PEPT[DL]EK"),
         _row(2, "PEPTIDEK", "PE[IPT]DEK", source="appended"),
@@ -75,74 +111,79 @@ def test_different_bags_and_absolute_evidence_rows_survive_reordered_batches(dat
         _row(4, "PEPTIDEK"),
         _row(5, "PEPTIDEK", "PEPT[ID]EK", source="appended"),
     ]
-    first = _bind_file(database, tmp_path / "first.parquet", rows[:2])
-    second = _bind_file(database, tmp_path / "second.parquet", rows[2:])
-    queries._ingest_rows(database, second, [(2, rows[4]), (0, rows[2])], alphabet)
-    queries._ingest_rows(database, first, [(1, rows[1]), (0, rows[0])], alphabet)
-    queries._ingest_rows(database, second, [(1, rows[3])], alphabet)
-
-    bag_owners = list(
-        database.execute("""SELECT o.spectrum,q.value,o.bag_status,q.searchable
-        FROM owners o LEFT JOIN queries q ON o.bag_query_id=q.query_id ORDER BY o.spectrum""")
-    )
-    assert bag_owners == [
-        ("run.1.1.2", "PEPT[DI]EK", "searchable", 1),
-        ("run.2.2.2", "PE[IPT]DEK", "searchable", 1),
-        ("run.3.3.2", "[DEEIKPPT]", "unsearchable", 0),
+    first = _bind_file(graph, tmp_path / "first.parquet", rows[:2])
+    second = _bind_file(graph, tmp_path / "second.parquet", rows[2:])
+    graph.ingest(second, [(2, rows[4]), (0, rows[2])], alphabet)
+    graph.ingest(first, [(1, rows[1]), (0, rows[0])], alphabet)
+    graph.ingest(second, [(1, rows[3])], alphabet)
+    graph.finish(queries._Progress(60))
+    query_rows = {row["query_id"]: row for row in _rows(graph, "queries")}
+    actual = []
+    for row in _rows(graph, "owners"):
+        query = query_rows.get(row["bag_query_id"])
+        actual.append(
+            (
+                row["spectrum"],
+                query["value"] if query else None,
+                row["bag_status"],
+                query["searchable"] if query else None,
+            )
+        )
+    assert actual == [
+        ("run.1.1.2", "PEPT[DI]EK", "searchable", True),
+        ("run.2.2.2", "PE[IPT]DEK", "searchable", True),
+        ("run.3.3.2", "[DEEIKPPT]", "unsearchable", False),
         ("run.4.4.2", None, "not_applicable", None),
-        ("run.5.5.2", "PEPT[DI]EK", "searchable", 1),
+        ("run.5.5.2", "PEPT[DI]EK", "searchable", True),
     ]
-    for spectrum, path, index in database.execute("""SELECT o.spectrum,f.path,o.evidence_row
-            FROM owners o JOIN evidence_files f ON o.evidence_file_id=f.file_id"""):
-        original = pq.read_table(path).slice(index, 1).to_pylist()[0]
-        assert original == next(row for row in rows if row["spectrum"] == spectrum)
+    evidence = {row["file_id"]: row for row in _rows(graph, "evidence_files")}
+    for row in _rows(graph, "owners"):
+        original = pq.read_table(evidence[row["evidence_file_id"]]["path"]).slice(row["evidence_row"], 1).to_pylist()[0]
+        assert original == next(item for item in rows if item["spectrum"] == row["spectrum"])
 
 
-def test_shared_variant_retains_all_norm_owners_even_with_an_exact_owner(database, alphabet, tmp_path):
+def test_shared_variant_retains_all_norm_owners_even_with_an_exact_owner(graph, alphabet, tmp_path):
     rows = [_row(1, "NAG"), _row(2, "GGQ", source="appended"), _row(3, "GGAG")]
-    file_id = _bind_file(database, tmp_path / "evidence.parquet", rows)
-    queries._ingest_rows(database, file_id, list(enumerate(rows)), alphabet)
-    queries._generate_queries(database, queries._Progress(60))
+    file_id = _bind_file(graph, tmp_path / "evidence.parquet", rows)
+    graph.ingest(file_id, enumerate(rows), alphabet)
+    graph.finish(queries._Progress(60))
+    assert _sequence_owners(graph, "GGAG") == {"run.1.1.2", "run.2.2.2", "run.3.3.2"}
+    query_id = next(
+        row["query_id"] for row in _rows(graph, "queries") if row["kind"] == "sequence" and row["value"] == "GGAG"
+    )
+    assert {(row["norm"], row["mode"]) for row in _rows(graph, "norm_queries") if row["query_id"] == query_id} == {
+        ("NAG", "mass_swap"),
+        ("GGQ", "mass_swap"),
+        ("GGAG", "exact"),
+    }
 
-    assert _sequence_owners(database, "GGAG") == {"run.1.1.2", "run.2.2.2", "run.3.3.2"}
-    assert set(
-        database.execute("""SELECT n.norm,n.mode FROM norm_queries n JOIN queries q USING(query_id)
-                                  WHERE q.kind='sequence' AND q.value='GGAG'""")
-    ) == {("NAG", "mass_swap"), ("GGQ", "mass_swap"), ("GGAG", "exact")}
 
-
-def test_cam_variants_belong_only_to_their_modified_forms(database, alphabet, tmp_path):
+def test_cam_variants_belong_only_to_their_modified_forms(graph, alphabet, tmp_path):
     rows = [
         _row(1, "ACMK"),
         _row(2, "ACMK", mods="Carbamidomethyl@C", mod_sites="2"),
         _row(3, "ACMK", source="appended", mods="Carbamidomethyl@C;Oxidation@M", mod_sites="2;3"),
     ]
-    file_id = _bind_file(database, tmp_path / "evidence.parquet", rows)
-    queries._ingest_rows(database, file_id, list(enumerate(rows)), alphabet)
-    queries._generate_queries(database, queries._Progress(60))
-
-    assert _sequence_owners(database, "ACGMK") == {"run.2.2.2", "run.3.3.2"}
-    assert _sequence_owners(database, "AGCMK") == {"run.2.2.2", "run.3.3.2"}
-    assert _sequence_owners(database, "ACMK") == {"run.1.1.2", "run.2.2.2", "run.3.3.2"}
-
-
-def test_duplicate_owner_is_rejected_instead_of_replacing_an_observation(database, alphabet, tmp_path):
-    original = _row(1, "PEPTIDEK", "PEPT[DI]EK")
-    replacement = _row(1, "PEPTIDEK", "PE[IPT]DEK", source="appended")
-    file_id = _bind_file(database, tmp_path / "evidence.parquet", [original, replacement])
-    queries._ingest_rows(database, file_id, [(0, original)], alphabet)
-    with pytest.raises(sqlite3.IntegrityError):
-        queries._ingest_rows(database, file_id, [(1, replacement)], alphabet)
-    assert database.execute("""SELECT o.source,o.evidence_row,q.value FROM owners o
-        JOIN queries q ON o.bag_query_id=q.query_id""").fetchall() == [("catalogue", 0, "PEPT[DI]EK")]
+    file_id = _bind_file(graph, tmp_path / "evidence.parquet", rows)
+    graph.ingest(file_id, enumerate(rows), alphabet)
+    graph.finish(queries._Progress(60))
+    assert _sequence_owners(graph, "ACGMK") == {"run.2.2.2", "run.3.3.2"}
+    assert _sequence_owners(graph, "AGCMK") == {"run.2.2.2", "run.3.3.2"}
+    assert _sequence_owners(graph, "ACMK") == {"run.1.1.2", "run.2.2.2", "run.3.3.2"}
 
 
-def test_empty_bag_and_truncated_modification_list_are_rejected(database, alphabet, tmp_path):
-    empty = _row(1, "ACMK", pattern="")
-    truncated = _row(2, "ACMK", mods="Carbamidomethyl@C;Oxidation@M", mod_sites="2")
-    file_id = _bind_file(database, tmp_path / "evidence.parquet", [empty, truncated])
-    with pytest.raises(ValueError):
-        queries._ingest_rows(database, file_id, [(0, empty)], alphabet)
-    with pytest.raises(ValueError):
-        queries._ingest_rows(database, file_id, [(1, truncated)], alphabet)
-    assert database.execute("SELECT count(*) FROM owners").fetchone()[0] == 0
+def test_duplicate_owner_is_rejected_instead_of_replacing_an_observation(graph, alphabet, tmp_path):
+    rows = [_row(1, "PEPTIDEK", "PEPT[DI]EK"), _row(1, "PEPTIDEK", "PE[IPT]DEK", source="appended")]
+    file_id = _bind_file(graph, tmp_path / "evidence.parquet", rows)
+    graph.ingest(file_id, enumerate(rows), alphabet)
+    with pytest.raises(ValueError, match="Duplicate spectrum owner"):
+        graph.finish(queries._Progress(60))
+    assert not (graph.output / "owners.parquet").exists()
+
+
+def test_empty_bag_and_truncated_modification_list_are_rejected(graph, alphabet, tmp_path):
+    rows = [_row(1, "ACMK", pattern=""), _row(2, "ACMK", mods="Carbamidomethyl@C;Oxidation@M", mod_sites="2")]
+    file_id = _bind_file(graph, tmp_path / "evidence.parquet", rows)
+    for index, row in enumerate(rows):
+        with pytest.raises(ValueError):
+            graph.ingest(file_id, [(index, row)], alphabet)

@@ -14,6 +14,7 @@ from collections.abc import Iterator
 from concurrent.futures import ProcessPoolExecutor, as_completed
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -21,12 +22,15 @@ import typer
 from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
-from alphanovo.utils import anchor_bag_matcher, mass_equivalent, peptides
+from alphanovo.utils import anchor_bag_matcher, entrapment, mass_equivalent, peptides
+from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
 from alphanovo.utils.logging import configure_logging
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
 from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT
 from outputs import anchor_mapping_evidence as evidence
 from outputs import anchor_mapping_runner as runner
+from outputs.anchor_mapping_inputs import ACCEPTANCE
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 DEFAULT_LAUNCH_ROOT = OUTPUT_ROOT / "dda_three_searches_20260923T193218Z"
@@ -141,6 +145,9 @@ def _stream_search(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one-pass census 
     """Read one pooled accepted-PSM table exactly once and measure its population."""
     csv.field_size_limit(sys.maxsize)
     run_set = set(runs)
+    if len(run_set) != len(runs):
+        raise ValueError("The pooled cohort repeats an acquisition")
+    raw_counts = dict.fromkeys(("psms", "background", "prediction", "decoy"), 0)
     per_run = {run: _new_counts() for run in runs}
     run_decoys = dict.fromkeys(runs, 0)
     cohort = _new_counts()
@@ -149,86 +156,91 @@ def _stream_search(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one-pass census 
     handles = {}
     writers = {}
     digest = hashlib.sha256()
-    required = evidence.PSM_COLUMNS | {"Mapped Proteins"}
+    required = evidence.PSM_COLUMNS | {"Mapped Proteins", "Probability"}
     if split_directory is not None:
         split_directory.mkdir(parents=True)
-    try:
-        with Path(psm_record["path"]).open("rb") as binary:
+    with TemporaryDirectory(prefix="pooled-psm-splits-") as temporary:
+        try:
+            with Path(psm_record["path"]).open("rb") as binary:
 
-            def lines() -> Iterator[str]:
-                for line in binary:
-                    digest.update(line)
-                    yield line.decode("utf-8")
+                def lines() -> Iterator[str]:
+                    for line in binary:
+                        digest.update(line)
+                        yield line.decode("utf-8")
 
-            reader = csv.DictReader(lines(), delimiter="\t")
-            missing = required - set(reader.fieldnames or ())
-            if missing:
-                raise ValueError(f"Pooled PSM table lacks required columns: {sorted(missing)}")
-            if split_directory is not None:
-                for run in runs:
-                    handle = (split_directory / f"{run}.tsv.partial").open("x", encoding="utf-8", newline="")
-                    handles[run] = handle
-                    writer = csv.DictWriter(handle, fieldnames=reader.fieldnames, delimiter="\t", lineterminator="\n")
-                    writer.writeheader()
-                    writers[run] = writer
-            last_progress = time.monotonic()
-            rows = 0
-            for line_number, row in enumerate(reader, 2):
-                rows += 1
-                spectrum = row["Spectrum"]
-                parts = spectrum.rsplit(".", 3)
-                if len(parts) != 4 or parts[0] not in run_set:
-                    raise ValueError(f"{psm_record['path']}:{line_number}: spectrum is outside the frozen cohort")
-                run, first, second, charge = parts
-                if (
-                    not first.isdigit()
-                    or first != second
-                    or not charge.isdigit()
-                    or int(first) <= 0
-                    or int(charge) <= 0
-                    or int(charge) != int(row["Charge"])
-                ):
-                    raise ValueError(f"{psm_record['path']}:{line_number}: malformed Spectrum {spectrum!r}")
-                source = _source_from_protein(row["Protein"])
-                if source is None:
-                    decoys += 1
-                    run_decoys[run] += 1
-                    continue
-                if spectrum in seen:
-                    raise ValueError(f"{psm_record['path']}:{line_number}: duplicate accepted Spectrum {spectrum!r}")
-                seen.add(spectrum)
-                sequence = row["Peptide"]
-                if (
-                    not 7 <= len(sequence) <= 50
-                    or len(sequence) != int(row["Peptide Length"])
-                    or set(sequence) - evidence.AA_UNITS.keys()
-                ):
-                    raise ValueError(f"{psm_record['path']}:{line_number}: invalid accepted Peptide")
-                norm = peptides.normalize_peptide_sequence(sequence)
-                run_counts = per_run[run][source]
-                run_counts["accepted"] += 1
-                run_counts["members"].add(norm)
-                cohort[source]["accepted"] += 1
-                cohort[source]["members"].add(norm)
+                reader = csv.DictReader(lines(), delimiter="\t")
+                missing = required - set(reader.fieldnames or ())
+                if missing:
+                    raise ValueError(f"Pooled PSM table lacks required columns: {sorted(missing)}")
                 if split_directory is not None:
-                    writers[run].writerow(row)
-                now = time.monotonic()
-                if now - last_progress >= progress_seconds:
-                    logger.info("Streaming {}: {:,} rows; {:,} retained PSMs", arm, rows, len(seen))
-                    last_progress = now
-    finally:
-        for handle in handles.values():
-            handle.close()
-    if digest.hexdigest() != psm_record["sha256"]:
-        raise ValueError(f"Pooled PSM SHA256 differs from completion: {psm_record['path']}")
-    if len(per_run) != 48 or any(
-        sum(per_run[run][source]["accepted"] for source in ("catalogue", "appended")) == 0 for run in runs
-    ):
-        raise ValueError(f"{arm} does not retain observations for the exact 48-run cohort")
-    if split_directory is not None:
-        for run in runs:
-            partial = split_directory / f"{run}.tsv.partial"
-            partial.replace(split_directory / f"{run}.tsv")
+                    for run in runs:
+                        handle = (Path(temporary) / f"{run}.tsv").open("x", encoding="utf-8", newline="")
+                        handles[run] = handle
+                        writer = csv.DictWriter(
+                            handle, fieldnames=reader.fieldnames, delimiter="\t", lineterminator="\n"
+                        )
+                        writer.writeheader()
+                        writers[run] = writer
+                last_progress = time.monotonic()
+                rows = 0
+                for line_number, row in enumerate(reader, 2):
+                    rows += 1
+                    raw_counts["psms"] += 1
+                    spectrum = row["Spectrum"]
+                    parts = spectrum.rsplit(".", 3)
+                    if len(parts) != 4 or parts[0] not in run_set:
+                        raise ValueError(f"{psm_record['path']}:{line_number}: spectrum is outside the frozen cohort")
+                    run, first, second, charge = parts
+                    if (
+                        not first.isdigit()
+                        or first != second
+                        or not charge.isdigit()
+                        or int(first) <= 0
+                        or int(charge) <= 0
+                        or int(charge) != int(row["Charge"])
+                    ):
+                        raise ValueError(f"{psm_record['path']}:{line_number}: malformed Spectrum {spectrum!r}")
+                    source = _source_from_protein(row["Protein"])
+                    if source is None:
+                        decoys += 1
+                        raw_counts["decoy"] += 1
+                        run_decoys[run] += 1
+                        continue
+                    raw_counts["background" if source == "catalogue" else "prediction"] += 1
+                    if not passes_percolator_probability(row["Probability"]):
+                        continue
+                    if spectrum in seen:
+                        raise ValueError(
+                            f"{psm_record['path']}:{line_number}: duplicate accepted Spectrum {spectrum!r}"
+                        )
+                    seen.add(spectrum)
+                    sequence = row["Peptide"]
+                    if (
+                        not 7 <= len(sequence) <= 50
+                        or len(sequence) != int(row["Peptide Length"])
+                        or set(sequence) - evidence.AA_UNITS.keys()
+                    ):
+                        raise ValueError(f"{psm_record['path']}:{line_number}: invalid accepted Peptide")
+                    norm = peptides.normalize_peptide_sequence(sequence)
+                    run_counts = per_run[run][source]
+                    run_counts["accepted"] += 1
+                    run_counts["members"].add(norm)
+                    cohort[source]["accepted"] += 1
+                    cohort[source]["members"].add(norm)
+                    if split_directory is not None:
+                        writers[run].writerow(row)
+                    now = time.monotonic()
+                    if now - last_progress >= progress_seconds:
+                        logger.info("Streaming {}: {:,} rows; {:,} retained PSMs", arm, rows, len(seen))
+                        last_progress = now
+        finally:
+            for handle in handles.values():
+                handle.close()
+        if digest.hexdigest() != psm_record["sha256"]:
+            raise ValueError(f"Pooled PSM SHA256 differs from completion: {psm_record['path']}")
+        if split_directory is not None:
+            for run in runs:
+                files._publish(Path(temporary) / f"{run}.tsv", split_directory / f"{run}.tsv", exclusive=True)
     rows = []
     for run in runs:
         item = _assignment(
@@ -244,47 +256,49 @@ def _stream_search(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- one-pass census 
         )
         rows.append(item)
     logger.info("Completed {} census: {} ({} decoy rows excluded)", arm, _assignment(arm, search_arm, cohort), decoys)
-    return _assignment(arm, search_arm, cohort), rows, per_run, decoys
+    assignment = _assignment(arm, search_arm, cohort)
+    assignment["raw_report_counts"] = raw_counts
+    return assignment, rows, per_run, decoys
 
 
 def _write_csv(path: Path, columns: tuple[str, ...], rows: list[dict]) -> None:
-    partial = path.with_suffix(path.suffix + ".partial")
-    with partial.open("x", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore", lineterminator="\n")
-        writer.writeheader()
-        writer.writerows(rows)
-    partial.replace(path)
+    with TemporaryDirectory(prefix="pooled-assignments-") as temporary:
+        staged = Path(temporary) / "assignments.csv"
+        with staged.open("x", encoding="utf-8", newline="") as handle:
+            writer = csv.DictWriter(handle, fieldnames=columns, extrasaction="ignore", lineterminator="\n")
+            writer.writeheader()
+            writer.writerows(rows)
+        files._publish(staged, path, exclusive=True)
 
 
 def _write_memberships(output: Path, runs: list[str], per_run: dict, cohort: dict) -> tuple[dict, dict]:
     evidence_path = output / "evidence_by_run.parquet"
     query_path = output / "queries.parquet"
-    partial = evidence_path.with_suffix(".parquet.partial")
-    with pq.ParquetWriter(partial, MEMBERSHIP_SCHEMA, compression="zstd") as writer:
+
+    def evidence_rows() -> Iterator[dict]:
         for run in runs:
             members = per_run[run]
-            rows = [
-                {
+            for norm in sorted(members["catalogue"]["members"] | members["appended"]["members"]):
+                yield {
                     "sample": run,
                     "norm": norm,
                     "catalogue": norm in members["catalogue"]["members"],
                     "appended": norm in members["appended"]["members"],
                 }
-                for norm in sorted(members["catalogue"]["members"] | members["appended"]["members"])
-            ]
-            writer.write_table(pa.Table.from_pylist(rows, schema=MEMBERSHIP_SCHEMA))
-    partial.replace(evidence_path)
-    rows = [
-        {
-            "norm": norm,
-            "catalogue": norm in cohort["catalogue"]["members"],
-            "appended": norm in cohort["appended"]["members"],
-        }
-        for norm in sorted(cohort["catalogue"]["members"] | cohort["appended"]["members"])
-    ]
-    partial = query_path.with_suffix(".parquet.partial")
-    pq.write_table(pa.Table.from_pylist(rows, schema=QUERY_SCHEMA), partial, compression="zstd")
-    partial.replace(query_path)
+
+    files.write_rows(evidence_path, MEMBERSHIP_SCHEMA, evidence_rows())
+    files.write_rows(
+        query_path,
+        QUERY_SCHEMA,
+        (
+            {
+                "norm": norm,
+                "catalogue": norm in cohort["catalogue"]["members"],
+                "appended": norm in cohort["appended"]["members"],
+            }
+            for norm in sorted(cohort["catalogue"]["members"] | cohort["appended"]["members"])
+        ),
+    )
     return runner.identity(evidence_path), runner.identity(query_path)
 
 
@@ -389,13 +403,15 @@ def _accepted_rows(  # noqa: C901 -- validate independent accepted-spectrum fiel
                 yield line.decode("utf-8")
 
         reader = csv.DictReader(lines(), delimiter="\t")
-        missing = evidence.PSM_COLUMNS - set(reader.fieldnames or ())
+        missing = (evidence.PSM_COLUMNS | {"Probability"}) - set(reader.fieldnames or ())
         if missing:
             raise ValueError(f"{path}: missing annotation columns {sorted(missing)}")
         for line_number, row in enumerate(reader, 2):
             source = _source_from_protein(row["Protein"])
             if source is None:
                 raise ValueError(f"{path}:{line_number}: split accepted PSM contains a decoy")
+            if not passes_percolator_probability(row["Probability"]):
+                raise ValueError(f"{path}:{line_number}: split PSM fails the probability threshold")
             spectrum = row["Spectrum"]
             parts = spectrum.rsplit(".", 3)
             if len(parts) != 4 or parts[0] != run:
@@ -452,89 +468,99 @@ def _annotate_run(job: dict) -> dict:  # noqa: C901, PLR0915 -- bounded annotati
     started = time.perf_counter()
     output_path = Path(job["evidence_dir"]) / f"{run}.parquet"
     sidecar_path = Path(job["evidence_dir"]) / f"{run}.json"
-    partial = output_path.with_suffix(".parquet.partial")
-    if output_path.exists() or sidecar_path.exists() or partial.exists():
-        raise FileExistsError(f"Refusing to replace pooled evidence for {run}")
-    psm = job["psm"]
-    mzml = job["mzml"]
-    _check_record(psm)
-    _check_record(mzml)
-    counts = {source: {"accepted": 0, "emitted": 0} for source in ("catalogue", "appended")}
-    members = {source: set() for source in counts}
-    translator = evidence.MSFraggerModificationTranslator(list(evidence.MOD_UNITS), 0.0001, {})
-    batch = []
-    emitted = 0
-    last_progress = time.monotonic()
-    coverage = Counter()
-    with evidence.StrictIndexedMzML(mzml["path"], use_index=True, read_schema=False, iterative=True) as reader:
-        scans = evidence.native_index(reader)
-        with pq.ParquetWriter(partial, evidence.SCHEMA, compression="zstd") as writer:
+    with TemporaryDirectory(prefix="pooled-evidence-stage-") as temporary:
+        partial = Path(temporary) / f"{run}.parquet"
+        if output_path.exists() or sidecar_path.exists():
+            raise FileExistsError(f"Refusing to replace pooled evidence for {run}")
+        evidence.validate_annotation_sources(job)
+        psm = job["psm"]
+        mzml = job["mzml"]
+        _check_record(psm)
+        _check_record(mzml)
+        counts = {source: {"accepted": 0, "emitted": 0} for source in ("catalogue", "appended")}
+        members = {source: set() for source in counts}
+        translator = evidence.MSFraggerModificationTranslator(list(evidence.MOD_UNITS), 0.0001, {})
+        batch = []
+        emitted = 0
+        last_progress = time.monotonic()
+        coverage = Counter()
+        with evidence.StrictIndexedMzML(mzml["path"], use_index=True, read_schema=False, iterative=True) as reader:
+            scans = evidence.native_index(reader)
+            with pq.ParquetWriter(partial, evidence.SCHEMA, compression="zstd") as writer:
 
-            def flush() -> None:
-                nonlocal emitted, last_progress
-                if not batch:
-                    return
-                translated = list(evidence.translate_batch(batch, translator))
-                records, reads, peaks = evidence.annotate_batch(
-                    translated, reader, scans, job["profile"]["fragment_types"]
-                )
-                writer.write_table(pa.Table.from_pylist(records, schema=evidence.SCHEMA))
-                emitted += len(records)
-                coverage["spectrum_reads"] += reads
-                coverage["peak_reads"] += peaks
-                for record in records:
-                    counts[record["source"]]["emitted"] += 1
-                batch.clear()
-                now = time.monotonic()
-                if now - last_progress >= job["progress_seconds"]:
-                    logger.info(
-                        "{}: annotated {:,} accepted PSMs on CPU {}", run, emitted, sorted(os.sched_getaffinity(0))
+                def flush() -> None:
+                    nonlocal emitted, last_progress
+                    if not batch:
+                        return
+                    translated = list(evidence.translate_batch(batch, translator))
+                    records, reads, peaks = evidence.annotate_batch(
+                        translated, reader, scans, job["profile"]["fragment_types"]
                     )
-                    last_progress = now
+                    writer.write_table(pa.Table.from_pylist(records, schema=evidence.SCHEMA))
+                    emitted += len(records)
+                    coverage["spectrum_reads"] += reads
+                    coverage["peak_reads"] += peaks
+                    for record in records:
+                        counts[record["source"]]["emitted"] += 1
+                    batch.clear()
+                    now = time.monotonic()
+                    if now - last_progress >= job["progress_seconds"]:
+                        logger.info(
+                            "{}: annotated {:,} accepted PSMs on CPU {}", run, emitted, sorted(os.sched_getaffinity(0))
+                        )
+                        last_progress = now
 
-            for row in _accepted_rows(Path(psm["path"]), run, counts, members, psm["sha256"]):
-                batch.append(row)
-                if len(batch) >= job["batch_size"]:
-                    flush()
-            flush()
-    for source, source_counts in counts.items():
-        expected = job["memberships"][source]
-        if source_counts["accepted"] != expected["accepted"] or members[source] != set(expected["members"]):
-            raise ValueError(f"Annotated pooled membership differs from the streamed census: {run}/{source}")
-        if source_counts["emitted"] != source_counts["accepted"]:
-            raise ValueError(f"Annotation lost accepted observations: {run}/{source}")
-        source_counts.update(
-            unique_normalized_peptides=len(members[source]),
-            normalized_membership_sha256=evidence.membership_hash(members[source]),
-        )
-    _check_record(psm)
-    _check_record(mzml)
-    partial.replace(output_path)
-    payload = {
-        "schema": "anchor_mapping_evidence/v2",
-        "scientific_model": "spectrum_constrained_mass_intervals/v1",
-        "population": job["population"],
-        "sample": run,
-        "complete": True,
-        "sampled": False,
-        "profile": job["profile"],
-        "counts": counts,
-        "coverage": dict(coverage),
-        "source_identities": job["source_identities"],
-        "producer": job["producer"],
-        "dependencies": job["dependencies"],
-        "worker_cpus": sorted(os.sched_getaffinity(0)),
-        "timing": {"elapsed_seconds": time.perf_counter() - started},
-        "output": runner.identity(output_path),
-    }
-    runner.write_json(sidecar_path, payload)
-    logger.info("Completed pooled evidence {}: {:,} PSMs", run, emitted)
-    return {
-        "sample": run,
-        "sidecar": runner.identity(sidecar_path),
-        "evidence": payload["output"],
-        "worker_cpus": payload["worker_cpus"],
-    }
+                for row in _accepted_rows(Path(psm["path"]), run, counts, members, psm["sha256"]):
+                    batch.append(row)
+                    if len(batch) >= job["batch_size"]:
+                        flush()
+                flush()
+        for source, source_counts in counts.items():
+            expected = job["memberships"][source]
+            if source_counts["accepted"] != expected["accepted"] or members[source] != set(expected["members"]):
+                raise ValueError(f"Annotated pooled membership differs from the streamed census: {run}/{source}")
+            if source_counts["emitted"] != source_counts["accepted"]:
+                raise ValueError(f"Annotation lost accepted observations: {run}/{source}")
+            source_counts.update(
+                unique_normalized_peptides=len(members[source]),
+                normalized_membership_sha256=evidence.membership_hash(members[source]),
+            )
+        _check_record(psm)
+        _check_record(mzml)
+        evidence.validate_annotation_sources(job)
+        files._publish(partial, output_path, exclusive=True)
+        payload = {
+            "schema": "anchor_mapping_evidence/v2",
+            "scientific_model": "spectrum_constrained_mass_intervals/v1",
+            "population": job["population"],
+            "acceptance": ACCEPTANCE,
+            "psm_probability": job["dependencies"]["psm_probability_filter"],
+            "sample": run,
+            "complete": True,
+            "sampled": False,
+            "profile": job["profile"],
+            "counts": counts,
+            "coverage": dict(coverage),
+            "source_identities": job["source_identities"],
+            "producer": job["producer"],
+            "dependencies": job["dependencies"],
+            "worker_cpus": sorted(os.sched_getaffinity(0)),
+            "timing": {"elapsed_seconds": time.perf_counter() - started},
+            "output": runner.identity(output_path),
+        }
+        try:
+            evidence.validate_annotation_sources(job)
+            runner.write_json(sidecar_path, payload)
+        except BaseException:
+            output_path.unlink(missing_ok=True)
+            raise
+        logger.info("Completed pooled evidence {}: {:,} PSMs", run, emitted)
+        return {
+            "sample": run,
+            "sidecar": runner.identity(sidecar_path),
+            "evidence": payload["output"],
+            "worker_cpus": payload["worker_cpus"],
+        }
 
 
 def _annotate_all(  # noqa: PLR0913 -- explicit evidence, chemistry and CPU allocation
@@ -566,6 +592,8 @@ def _annotate_all(  # noqa: PLR0913 -- explicit evidence, chemistry and CPU allo
             "alphanovo.utils.anchor_bag",
             "alphanovo.utils.mass_equivalent",
             "alphanovo.utils.peptides",
+            "alphanovo.utils.entrapment",
+            "outputs.anchor_mapping_evidence",
             "alphabase.spectral_library.annotate",
             "alphabase.peptide.fragment",
             "alphabase.psm_reader.msfragger_reader",
@@ -576,6 +604,7 @@ def _annotate_all(  # noqa: PLR0913 -- explicit evidence, chemistry and CPU allo
         )
     }
     dependencies["fragment_configuration"] = runner.identity(evidence.FRAGMENT_CONFIGURATION)
+    dependencies["psm_probability_filter"] = runner.identity(entrapment.__file__)
     jobs = []
     for run in runs:
         psm = runner.identity(psm_directory / f"{run}.tsv")
@@ -636,72 +665,37 @@ def _annotate_all(  # noqa: PLR0913 -- explicit evidence, chemistry and CPU allo
     return sorted(results, key=lambda item: item["sample"])
 
 
-def _build_database(
+def _build_graph(
     preparation: Path,
     results: list[dict],
     profile: dict,
     population: dict,
     progress_seconds: float,
 ) -> tuple[dict, dict, int, dict]:
-    database_path = preparation / "mapping.sqlite"
-    db = queries._create_database(database_path)
-    try:
-        alphabet = Alphabet()
+    alphabet = Alphabet()
+    with queries.GraphBuilder(preparation) as graph:
         for result in results:
             run = result["sample"]
             path = _check_record(result["evidence"], digest=True)
-            with db:
-                file_id = db.execute(
-                    "INSERT INTO evidence_files(path,sha256,size,mtime_ns) VALUES(?,?,?,?)",
-                    (
-                        result["evidence"]["path"],
-                        result["evidence"]["sha256"],
-                        result["evidence"]["size"],
-                        result["evidence"]["mtime_ns"],
-                    ),
-                ).lastrowid
-            parquet = pq.ParquetFile(path)
-            offset = 0
-            for batch in parquet.iter_batches(batch_size=queries.BATCH_SIZE, columns=list(runner.EVIDENCE_FIELDS)):
-                rows = batch.to_pylist()
-                for row in rows:
-                    runner.validate_evidence_row(row, run, profile)
-                queries._ingest_rows(db, file_id, ((offset + index, row) for index, row in enumerate(rows)), alphabet)
-                offset += len(rows)
-            if offset != parquet.metadata.num_rows:
-                raise ValueError(f"Evidence parquet was not completely consumed: {run}")
-        owners, norms = db.execute("SELECT count(*),count(DISTINCT norm) FROM owners").fetchone()
-        if owners != population["accepted_psms"] or norms != population["peptide_count"]:
-            raise ValueError("Prepared owner population differs from the dynamically measured pooled census")
-        sources = {
-            source: {"owners": count, "norms": distinct}
-            for source, count, distinct in db.execute(
-                "SELECT source,count(*),count(DISTINCT norm) FROM owners GROUP BY source"
-            )
-        }
-        expected_sources = {
-            "catalogue": population["catalogue_psms"],
-            "appended": population["appended_psms"],
-        }
-        if {source: value["owners"] for source, value in sources.items()} != expected_sources:
-            raise ValueError("Prepared source owner counts differ from the pooled census")
-        logger.info("Generating package queries for {:,} dynamically measured normalized peptides", norms)
-        progress = queries._Progress(progress_seconds)
-        queries._generate_queries(db, progress)
-        query_counts, forms = queries._finalize_database(db)
-    finally:
-        db.close()
-    return (
-        runner.identity(database_path),
-        {
-            "owners": owners,
-            "norms": norms,
-            "sources": sources,
-            "population_coverage_complete": True,
-        },
-        forms,
-        query_counts,
-    )
+            file_id = graph.add_file(result["evidence"])
+            with pq.ParquetFile(path) as parquet:
+                offset = 0
+                for batch in parquet.iter_batches(batch_size=queries.BATCH_SIZE, columns=list(runner.EVIDENCE_FIELDS)):
+                    rows = batch.to_pylist()
+                    for row in rows:
+                        runner.validate_evidence_row(row, run, profile)
+                    graph.ingest(file_id, [(offset + index, row) for index, row in enumerate(rows)], alphabet)
+                    offset += len(rows)
+                if offset != parquet.metadata.num_rows:
+                    raise ValueError(f"Evidence parquet was not completely consumed: {run}")
+        result = graph.finish(queries._Progress(progress_seconds))
+    measured = result["population"]
+    if measured["owners"] != population["accepted_psms"] or measured["norms"] != population["peptide_count"]:
+        raise ValueError("Prepared owner population differs from the dynamically measured pooled census")
+    expected_sources = {"catalogue": population["catalogue_psms"], "appended": population["appended_psms"]}
+    if {source: values["owners"] for source, values in measured["sources"].items()} != expected_sources:
+        raise ValueError("Prepared source owner counts differ from the pooled census")
+    return result["files"], measured, result["forms"], result["query_counts"]
 
 
 def _run_memberships(per_run: dict) -> dict:
@@ -888,12 +882,17 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- sequential provenance-b
         progress_seconds=progress_seconds,
     )
     del baseline_per_run
-    if baseline_assignment["appended_spectra"] or baseline_assignment["appended_sequences"]:
+    if (
+        baseline_assignment["appended_spectra"]
+        or baseline_assignment["appended_sequences"]
+        or baseline_assignment["raw_report_counts"]["prediction"]
+    ):
         raise ValueError("Catalogue-only AN- search contains primary alphanovo assignments")
     baseline_counts = baseline["counts"]
     if (
-        baseline_assignment["accepted_spectra"] != baseline_counts["psms"] - baseline_counts["decoy"]
-        or baseline_assignment["basis_spectra"] != baseline_counts["background"]
+        baseline_assignment["raw_report_counts"]["psms"] != baseline_counts["psms"]
+        or baseline_assignment["raw_report_counts"]["background"] != baseline_counts["background"]
+        or baseline_assignment["raw_report_counts"]["prediction"] != 0
         or baseline_decoys != baseline_counts["decoy"]
     ):
         raise ValueError("Measured AN- search-identification counts differ from its completion")
@@ -937,7 +936,7 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- sequential provenance-b
     )
     preparation_directory = output / "preparation"
     preparation_directory.mkdir()
-    database_identity, prepared_population, forms, query_counts = _build_database(
+    graph_files, prepared_population, forms, query_counts = _build_graph(
         preparation_directory,
         results,
         profile,
@@ -947,6 +946,7 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- sequential provenance-b
     run_memberships = _run_memberships(plus_per_run)
     inputs = {
         "schema": "pooled_package_mapping_inputs/v1",
+        "acceptance": ACCEPTANCE,
         "scientific_model": queries.MODEL,
         "population": population,
         "assignment_counts": plus_assignment,
@@ -990,8 +990,16 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- sequential provenance-b
         },
         "search_settings": search_bindings,
         "decoy_rows_excluded": {"AN-": baseline_decoys, "AN+": plus_decoys},
+        "raw_report_counts": {
+            "AN-": baseline_assignment["raw_report_counts"],
+            "AN+": plus_assignment["raw_report_counts"],
+        },
         "producer": runner.identity(__file__),
-        "membership_semantics": "Primary Protein assigns each accepted PSM to catalogue or appended; normalized peptide flags overlap; plotted catalogue-only counts exclude normalized peptides also present in appended.",
+        "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
+        "probability_comparator": ">=",
+        "probability_field": "Probability",
+        "probability_aggregation": "inclusive reported PSM Probability >= 0.99 in both target search conditions before counting or peptide deduplication",
+        "membership_semantics": "Primary Protein assigns each qualifying target PSM to catalogue or appended after the inclusive reported Probability >= 0.99 filter; normalized peptide flags overlap; plotted catalogue-only counts exclude normalized peptides also present in appended.",
     }
     if inputs["analysis_identity"]["cohort"]["samples"] != runs:
         raise ValueError("Published analysis identity does not preserve the exact ordered cohort")
@@ -1002,8 +1010,10 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- sequential provenance-b
         "alphabet": runner.identity(sys.modules[Alphabet.__module__].__file__),
         "native_runner": runner.identity(runner.__file__),
         "pooled_adapter": runner.identity(__file__),
+        "psm_probability": runner.identity(entrapment.__file__),
         "pooled_evidence": runner.identity(evidence.__file__),
         "queries": runner.identity(queries.__file__),
+        "file_relations": runner.identity(queries.files.__file__),
         "mass_equivalent": runner.identity(mass_equivalent.__file__),
         "anchor_bag_matcher": runner.identity(anchor_bag_matcher.__file__),
         "peptides": runner.identity(peptides.__file__),
@@ -1013,7 +1023,7 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- sequential provenance-b
         "complete": True,
         "scientific_model": queries.MODEL,
         "policy": queries.POLICY,
-        "database": database_identity,
+        "files": graph_files,
         "input_preparation": input_identity,
         "cohort_input_manifest": input_identity,
         "references": reference_manifest["references"],

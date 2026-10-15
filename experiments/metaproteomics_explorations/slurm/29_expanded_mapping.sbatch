@@ -24,7 +24,7 @@ case "$STAGE" in
     prepare)
         : "${SOURCE_ROOT:?set the completed source cohort root}"
         : "${QUERY_GROUPS:?set the measured query-group count}"
-        : "${MEMORY_GB:?set the preparation SQL memory budget}"
+        : "${MEMORY_GB:?set the preparation memory budget}"
         args=(prepare --source "$SOURCE_ROOT" --output "$OUTPUT_ROOT/preparation"
               --workers "$SLURM_CPUS_PER_TASK" --query-groups "$QUERY_GROUPS" --memory-gb "$MEMORY_GB")
         ;;
@@ -34,9 +34,9 @@ case "$STAGE" in
               --workers "$SLURM_CPUS_PER_TASK" --concurrent-groups "$CONCURRENT_GROUPS")
         ;;
     reduce)
-        : "${MEMORY_GB:?set the reduction SQL memory budget}"
+        : "${MEMORY_GB:?set the reduction memory budget}"
         args=(reduce --prepared "$OUTPUT_ROOT/preparation" --scan-output "$OUTPUT_ROOT/scan"
-              --output "$OUTPUT_ROOT/reduction" --scratch-root "$OUTPUT_ROOT/scratch"
+              --output "$OUTPUT_ROOT/reduction" --scratch-root "${TMPDIR:-/tmp}"
               --threads "$SLURM_CPUS_PER_TASK" --memory-gb "$MEMORY_GB")
         ;;
     *)

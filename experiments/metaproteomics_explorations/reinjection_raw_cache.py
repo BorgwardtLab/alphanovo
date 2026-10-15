@@ -4,23 +4,44 @@ import ast
 import hashlib
 import inspect
 import json
-import sqlite3
-from collections.abc import Iterator
-from contextlib import closing
+from collections.abc import Iterable, Iterator
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 
 from experiments.metaproteomics_explorations import dda_verification as dda
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import reinjection_spectra as spectra
 from experiments.metaproteomics_explorations.validation import require as _require
 
 _VALIDATED: dict[str, tuple[dict, dict]] = {}
+CACHE_SCHEMA = "native_raw_spectrum_files/v1"
+INDEX_SCHEMA = pa.schema(
+    [
+        ("scan", pa.int64()),
+        ("native_id", pa.string()),
+        ("ordinal", pa.int64()),
+        ("precursor_mz", pa.float64()),
+        ("charge", pa.int64()),
+        ("mz_dtype", pa.string()),
+        ("intensity_dtype", pa.string()),
+        ("mz_offset", pa.int64()),
+        ("mz_bytes", pa.int64()),
+        ("intensity_offset", pa.int64()),
+        ("intensity_bytes", pa.int64()),
+    ]
+)
 
 
 def scientific_producer_paths() -> list[str]:
     """Bind the reused native scan/precursor parser as well as its adapters."""
-    return [str(Path(path).resolve()) for path in (spectra.__file__, __file__, inspect.getfile(spectra.MzMLParser))]
+    return [
+        str(Path(path).resolve())
+        for path in (spectra.__file__, __file__, files.__file__, inspect.getfile(spectra.MzMLParser))
+    ]
 
 
 def _scan_digest(scans: set[int]) -> str:
@@ -32,51 +53,78 @@ def _scan_digest(scans: set[int]) -> str:
 
 
 def build_cache(mzml: Path, scans: set[int], destination: Path) -> dict:
-    """Persist exact selected arrays only after validating the complete acquisition.
+    """Persist exact native arrays in append-only byte files and a typed scan index.
 
-    The caller reserves the stage and publishes the returned coverage plus the
-    physical database identity. A failed read leaves no SQLite completion record.
-    Cached arrays retain their original dtype, byte order, values and peak order.
+    Parameters
+    ----------
+    mzml : pathlib.Path
+        Source acquisition, fully traversed before completion is published.
+    scans : set of int
+        Requested native scans, without changing acquisition or peak order.
+    destination : pathlib.Path
+        Fresh JSON completion anchor, with private companion files beside it.
+
+    Returns
+    -------
+    dict
+        Completed acquisition coverage and identities for every companion file.
     """
     if destination.exists():
         raise FileExistsError(destination)
     digest = _scan_digest(scans)
+    producer_paths = scientific_producer_paths()
+    input_states = [(path, physical_state(path)) for path in (mzml, *(Path(path) for path in producer_paths))]
     source = dda._file_identity(mzml)
-    producers = [dda._file_identity(Path(path)) for path in scientific_producer_paths()]
+    producers = [dda._file_identity(Path(path)) for path in producer_paths]
+    paths = {
+        name: destination.with_name(destination.stem + suffix)
+        for name, suffix in (("index", ".parquet"), ("mz", ".mz.bin"), ("intensity", ".intensity.bin"))
+    }
+    if any(path.exists() for path in paths.values()):
+        raise FileExistsError("Raw cache companion files already exist")
+    scratch = TemporaryDirectory(prefix="native-raw-cache-")
+    partials = {name: Path(scratch.name) / path.name for name, path in paths.items()}
+    published = []
     count = peaks = 0
-    with closing(sqlite3.connect(destination)) as db:
-        db.executescript("""PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;
-            CREATE TABLE spectra(scan INTEGER PRIMARY KEY, native_id TEXT NOT NULL,
-                ordinal INTEGER NOT NULL UNIQUE, precursor_mz REAL NOT NULL, charge INTEGER NOT NULL,
-                mz_dtype TEXT NOT NULL, intensity_dtype TEXT NOT NULL,
-                peak_mz BLOB NOT NULL, peak_intensity BLOB NOT NULL);
-            CREATE TABLE metadata(key TEXT PRIMARY KEY, value TEXT NOT NULL);""")
-        for row in spectra.read_observations(mzml, scans):
-            mz = np.ascontiguousarray(row["peak_mz"])
-            intensity = np.ascontiguousarray(row["peak_intensity"])
-            db.execute(
-                "INSERT INTO spectra VALUES (?,?,?,?,?,?,?,?,?)",
-                (
-                    row["scan"],
-                    row["native_id"],
-                    row["ordinal"],
-                    row["precursor_mz"],
-                    row["charge"],
-                    mz.dtype.str,
-                    intensity.dtype.str,
-                    memoryview(mz),
-                    memoryview(intensity),
-                ),
-            )
-            count += 1
-            peaks += len(mz)
-            if count % 512 == 0:
-                db.commit()
+    pending = []
+    try:
+        with (
+            partials["mz"].open("xb") as mz_handle,
+            partials["intensity"].open("xb") as intensity_handle,
+            pq.ParquetWriter(partials["index"], INDEX_SCHEMA, compression="zstd") as index,
+        ):
+            for row in spectra.read_observations(mzml, scans):
+                mz = np.ascontiguousarray(row["peak_mz"])
+                intensity = np.ascontiguousarray(row["peak_intensity"])
+                pending.append(
+                    {
+                        **{name: row[name] for name in ("scan", "native_id", "ordinal", "precursor_mz", "charge")},
+                        "mz_dtype": mz.dtype.str,
+                        "intensity_dtype": intensity.dtype.str,
+                        "mz_offset": mz_handle.tell(),
+                        "mz_bytes": mz.nbytes,
+                        "intensity_offset": intensity_handle.tell(),
+                        "intensity_bytes": intensity.nbytes,
+                    }
+                )
+                mz_handle.write(memoryview(mz))
+                intensity_handle.write(memoryview(intensity))
+                count += 1
+                peaks += len(mz)
+                if len(pending) == 512:
+                    index.write_table(pa.Table.from_pylist(pending, schema=INDEX_SCHEMA))
+                    pending.clear()
+            if pending:
+                index.write_table(pa.Table.from_pylist(pending, schema=INDEX_SCHEMA))
         _require(count == len(scans), "Raw cache did not cover every requested native scan")
         dda._validate_file_identity(source, "raw cache acquisition after complete traversal")
         for identity in producers:
             dda._validate_file_identity(identity, "raw cache producer after complete traversal")
+        for name, path in paths.items():
+            files._publish(partials[name], path, exclusive=True)
+            published.append(path)
         metadata = {
+            "schema": CACHE_SCHEMA,
             "status": "complete",
             "source": source,
             "producers": producers,
@@ -84,9 +132,29 @@ def build_cache(mzml: Path, scans: set[int], destination: Path) -> dict:
             "observations": count,
             "peaks": peaks,
             "representation": "Original native dtype and byte order, unfiltered peak order; no mass correction",
+            "outputs": {name: dda._file_identity(path) for name, path in paths.items()},
         }
-        db.execute("INSERT INTO metadata VALUES ('completion',?)", (json.dumps(metadata, sort_keys=True),))
-        db.commit()
+        _validate_physical_states(input_states)
+        files.atomic_complete(destination, metadata, exclusive=True)
+    except BaseException:
+        for path in published:
+            path.unlink(missing_ok=True)
+        raise
+    finally:
+        scratch.cleanup()
+    return metadata
+
+
+def _completion(cache: Path) -> dict:
+    metadata = json.loads(cache.read_text())
+    _require(
+        metadata["schema"] == CACHE_SCHEMA and metadata["status"] == "complete",
+        "Raw cache acquisition traversal did not complete in the current file format",
+    )
+    index_path = Path(metadata["outputs"]["index"]["path"])
+    with pq.ParquetFile(index_path) as index:
+        _require(index.schema_arrow.equals(INDEX_SCHEMA), "Raw cache scan-index schema changed")
+        _require(index.metadata.num_rows == metadata["observations"], "Raw cache scan-index coverage changed")
     return metadata
 
 
@@ -94,6 +162,11 @@ def physical_state(path: Path) -> dict:
     """Portable shared-file identity; device IDs are local to each worker."""
     value = path.stat()
     return {"inode": value.st_ino, "size": value.st_size, "mtime_ns": value.st_mtime_ns, "ctime_ns": value.st_ctime_ns}
+
+
+def _validate_physical_states(states: Iterable[tuple[Path, dict]]) -> None:
+    for path, state in states:
+        _require(physical_state(path) == state, f"Raw cache input identity changed: {path}")
 
 
 def validate_cache_binding(cache: Path, expected: dict, *, producer_equivalence: Path | None = None) -> dict:
@@ -107,11 +180,8 @@ def validate_cache_binding(cache: Path, expected: dict, *, producer_equivalence:
     _require(expected["path"] == str(cache.resolve()), "Raw cache identity belongs to another physical file")
     before = physical_state(cache)
     dda._validate_file_identity(expected, "raw spectrum cache")
-    with closing(sqlite3.connect(f"file:{cache.resolve()}?mode=ro&immutable=1", uri=True)) as db:
-        row = db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
-        _require(row is not None, "Raw cache acquisition traversal did not complete")
-        metadata = json.loads(row[0])
-        count = db.execute("SELECT count(*) FROM spectra").fetchone()[0]
+    metadata = _completion(cache)
+    count = metadata["observations"]
     _require(physical_state(cache) == before, "Raw cache identity changed during global validation")
     required = set(scientific_producer_paths())
     _require(
@@ -145,7 +215,7 @@ def validate_cache_binding(cache: Path, expected: dict, *, producer_equivalence:
             if digest != boundary["functions"][name]:
                 raise ValueError(f"Raw cache extraction behavior changed: {name}")
         equivalence_identity = dda._file_identity(producer_equivalence)
-    identities = [metadata["source"], *current]
+    identities = [metadata["source"], *metadata["outputs"].values(), *current]
     if equivalence_identity is not None:
         identities.append(equivalence_identity)
     states = [{"identity": expected, "state": before}]
@@ -165,9 +235,7 @@ def validate_cache_binding(cache: Path, expected: dict, *, producer_equivalence:
 
 
 def _validate_binding_states(binding: dict) -> None:
-    for item in binding["physical_states"]:
-        if physical_state(Path(item["identity"]["path"])) != item["state"]:
-            raise ValueError(f"Raw cache input identity changed: {item['identity']['path']}")
+    _validate_physical_states((Path(item["identity"]["path"]), item["state"]) for item in binding["physical_states"])
 
 
 def cache_metadata(cache: Path, expected: dict, *, validated_binding: dict | None = None) -> dict:
@@ -186,10 +254,8 @@ def cache_metadata(cache: Path, expected: dict, *, validated_binding: dict | Non
             "Global raw cache binding omits an acquisition or scientific producer",
         )
         _validate_binding_states(binding)
-        with closing(sqlite3.connect(f"file:{key}?mode=ro&immutable=1", uri=True)) as db:
-            row = db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
         _require(
-            row is not None and json.loads(row[0]) == binding["metadata"],
+            _completion(cache) == binding["metadata"],
             "Global raw cache binding disagrees with committed physical metadata",
         )
         _VALIDATED[key] = (binding["metadata"], binding)
@@ -212,31 +278,40 @@ def read_cached(
     Returned peak arrays are read-only views of the original byte representation.
     """
     _scan_digest(scans)
-    cache_metadata(cache, expected, validated_binding=validated_binding)
-    with closing(sqlite3.connect(f"file:{cache.resolve()}?mode=ro&immutable=1", uri=True)) as db:
-        db.execute("PRAGMA temp_store=MEMORY")
-        db.execute("CREATE TEMP TABLE requested(scan INTEGER PRIMARY KEY)")
-        db.executemany("INSERT INTO requested VALUES (?)", ((scan,) for scan in scans))
-        missing = db.execute(
-            "SELECT requested.scan FROM requested LEFT JOIN spectra USING(scan) WHERE spectra.scan IS NULL LIMIT 1"
-        ).fetchone()
-        if missing is not None:
-            raise ValueError(f"Requested native scan {missing[0]} is absent from the completed raw cache")
-        count = 0
-        for row in db.execute("""SELECT spectra.scan,native_id,ordinal,precursor_mz,charge,mz_dtype,
-                                 intensity_dtype,peak_mz,peak_intensity
-                                 FROM requested JOIN spectra USING(scan) ORDER BY ordinal"""):
-            count += 1
-            yield {
-                "scan": row[0],
-                "native_id": row[1],
-                "ordinal": row[2],
-                "precursor_mz": row[3],
-                "charge": row[4],
-                "peak_mz": np.frombuffer(row[7], dtype=np.dtype(row[5])),
-                "peak_intensity": np.frombuffer(row[8], dtype=np.dtype(row[6])),
-            }
-        _require(count == len(scans), "Raw cache query coverage changed during traversal")
+    metadata = cache_metadata(cache, expected, validated_binding=validated_binding)
+    selected = []
+    seen = set()
+    with pq.ParquetFile(metadata["outputs"]["index"]["path"]) as index:
+        for batch in index.iter_batches(batch_size=65536, use_threads=False):
+            for row in batch.to_pylist():
+                if row["scan"] not in scans:
+                    continue
+                _require(row["scan"] not in seen, "Raw cache repeats a requested native scan")
+                seen.add(row["scan"])
+                selected.append(row)
+    missing = scans - seen
+    if missing:
+        raise ValueError(f"Requested native scan {min(missing)} is absent from the completed raw cache")
+    arrays = {}
+    for name in ("mz", "intensity"):
+        identity = metadata["outputs"][name]
+        arrays[name] = np.memmap(identity["path"], dtype=np.uint8, mode="r") if identity["size"] else b""
+    for row in sorted(selected, key=lambda item: item["ordinal"]):
+        peaks = {}
+        for name, output in (("mz", "peak_mz"), ("intensity", "peak_intensity")):
+            dtype = np.dtype(row[f"{name}_dtype"])
+            size = row[f"{name}_bytes"]
+            offset = row[f"{name}_offset"]
+            _require(size >= 0 and size % dtype.itemsize == 0, "Invalid raw cache array byte length")
+            _require(
+                offset >= 0 and offset + size <= metadata["outputs"][name]["size"],
+                "Raw cache array exceeds its exact byte sidecar",
+            )
+            peaks[output] = np.frombuffer(arrays[name], dtype=dtype, count=size // dtype.itemsize, offset=offset)
+        yield {
+            **{name: row[name] for name in ("scan", "native_id", "ordinal", "precursor_mz", "charge")},
+            **peaks,
+        }
 
 
 def validate_cache_unchanged(cache: Path) -> None:

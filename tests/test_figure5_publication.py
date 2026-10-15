@@ -4,6 +4,7 @@ import copy
 import importlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -282,6 +283,8 @@ def mixed_publication(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Simple
                 "producer": producers["native_hit_reuse"],
                 "peptide_input_source": producers["peptide_inputs"],
                 "protein_assignment_source": producers["native_assignment_normalization"],
+                "assignment_files_producer": producers["assignment_files"],
+                "file_relations_producer": producers["file_relations"],
                 "fragpipe_runtime_source": producers["fragpipe_runtime"],
                 "adapter_source": adapter,
                 "adapter_entrypoint_source": entrypoint,
@@ -581,7 +584,8 @@ def test_incomplete_postsearch_closure_cannot_publish_complete_source(mixed_publ
     destination = pipeline._run_provenance(case.new) / "incomplete-postsearch"
     dependencies = tuple(relative for relative in pipeline.POSTSEARCH_DEPENDENCIES if relative != missing)
     monkeypatch.setattr(pipeline, "POSTSEARCH_DEPENDENCIES", dependencies)
-    with pytest.raises(ValueError, match=r"validation|native C[+][+] source"):
+    expected = re.escape(Path(missing).stem) if Path(missing).suffix == ".py" else r"native C[+][+] source"
+    with pytest.raises(ValueError, match=expected):
         pipeline.freeze_source(case.new, repository, destination, {}, pipeline.NEW_MODULES)
     assert not (destination / "SOURCE.json").exists()
 

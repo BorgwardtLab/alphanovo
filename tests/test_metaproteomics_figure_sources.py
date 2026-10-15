@@ -79,6 +79,9 @@ def _freeze(root: Path, table: pd.DataFrame, nodes: Path, names: Path) -> None:
     search = {"run1": {"source_identity": {"files": {"background_fasta": background}}}}
     inputs = {
         "schema": mapping.INPUT_SCHEMA,
+        "acceptance": mapping.REPORTED_PSM_ACCEPTANCE,
+        "psm_probability": _file_identity(Path(mapping.entrapment.__file__)),
+        "run_memberships": {"run1": {source: int(table[source].sum()) for source in ("catalogue", "appended")}},
         "mapping": mapping.MAPPING_RULES,
         "population": {"kind": "anplus_identifications", "search_arm": "uhgp90", "peptide_count": len(table)},
         "producer": mapping._producer(),
@@ -154,6 +157,8 @@ def test_full_catalogue_excludes_host_depth_two_and_crap_il_matches(population) 
     assert str((root / "reference/human.faa").resolve()) in paths
     assert str((root / "reference/contaminant.faa").resolve()) in paths
     assert str((root / mapping.DIRECTORY / "MAPPING.json").resolve()) in paths
+    assert str(Path(mapping.entrapment.__file__).resolve()) in paths
+    assert str(Path(mapping.load_manifest.__code__.co_filename).resolve()) in paths
     assert sources.annotate_sources(root, supplied).equals(result)
 
 

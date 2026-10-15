@@ -63,7 +63,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from uuid import uuid4
 
 import ahocorasick
 import pandas as pd
@@ -74,6 +73,7 @@ from alphanovo.cli.extend_fasta import FilterOptions, FilterResult, extend_fasta
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
     _materialize_analysis_predictions,
@@ -212,9 +212,14 @@ def _json_digest(value: object) -> str:
 
 
 def _write_json_atomic(path: Path, value: object) -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
-    temporary.replace(path)
+    relations.atomic_complete(path, value)
+
+
+def _atomic_parquet(table: pd.DataFrame, destination: Path) -> None:
+    with TemporaryDirectory(prefix="dda-table-publication-") as temporary:
+        staged = Path(temporary) / destination.name
+        table.to_parquet(staged)
+        relations._publish(staged, destination)
 
 
 def validated_analysis_identity(
@@ -304,7 +309,7 @@ def _extend_analysis_predictions(
     filters: _AnalysisFilters,
 ) -> FilterResult:
     """Extend with eligible predictions using a depth-one prefilter, including upstream CAM variants."""
-    with TemporaryDirectory(prefix=".eligible-predictions-", dir=output.parent) as temporary_dir:
+    with TemporaryDirectory(prefix="eligible-predictions-") as temporary_dir:
         temporary_root = Path(temporary_dir)
         eligible_paths = [
             _materialize_analysis_predictions(
@@ -315,10 +320,11 @@ def _extend_analysis_predictions(
             )
             for path in prediction_paths
         ]
-        return extend_fasta(
+        staged = temporary_root / output.name
+        result = extend_fasta(
             [str(path) for path in eligible_paths],
             [background],
-            output,
+            staged,
             FilterOptions(
                 score_min=filters.min_score,
                 use_anchor_bags=False,
@@ -327,6 +333,8 @@ def _extend_analysis_predictions(
             ),
             prefix="alphanovo",
         )
+        relations._publish(staged, output)
+        return result
 
 
 def _decoy_for(output_root: Path, space: str) -> Path:
@@ -488,12 +496,12 @@ def _apply_depth2_screen(fasta: Path, screen: pd.DataFrame, background: Path) ->
     if uncovered:
         logger.info(f"{len(uncovered):,} appended entries lie outside the pooled screen; screening them now")
         extra = _screen_peptides(uncovered, background)
-        extra.to_parquet(fasta.with_suffix(".depth2_screen_extra.parquet"))
+        _atomic_parquet(extra, fasta.with_suffix(".depth2_screen_extra.parquet"))
         reached.update(zip(extra["peptide"], extra["hit"], strict=True))
     kept = dropped = 0
-    temporary = fasta.with_name(f".{fasta.name}.{os.getpid()}.screened")
-    try:
-        with temporary.open("w", encoding="utf-8") as handle:
+    with TemporaryDirectory(prefix="dda-screened-fasta-") as temporary:
+        staged = Path(temporary) / fasta.name
+        with staged.open("w", encoding="utf-8") as handle:
             for header, sequence in _read_fasta_entries(fasta):
                 if header.startswith(PREDICTION_TAG):
                     if reached[normalize_peptide_sequence(sequence)]:
@@ -501,9 +509,7 @@ def _apply_depth2_screen(fasta: Path, screen: pd.DataFrame, background: Path) ->
                         continue
                     kept += 1
                 handle.write(f">{header}\n{sequence}\n")
-        temporary.replace(fasta)
-    finally:
-        temporary.unlink(missing_ok=True)
+        relations._publish(staged, fasta)
     logger.info(f"Depth-two screen dropped {dropped:,} appended entries, {kept:,} remain in {fasta}")
     return kept, dropped
 
@@ -551,17 +557,15 @@ def build_reference(
     _invalidate_reference_consumers(output_root, basis)
 
     destination = verification / filename
-    temporary_path = destination.with_name(f".{filename}.{os.getpid()}.{uuid4().hex}.tmp")
-    try:
-        with temporary_path.open("xb") as temporary:
+    with TemporaryDirectory(prefix="dda-reference-fasta-") as temporary_directory:
+        staged = Path(temporary_directory) / filename
+        with staged.open("xb") as temporary:
             for part in parts:
                 with part.open("rb") as handle:
                     shutil.copyfileobj(handle, temporary)
             temporary.flush()
             os.fsync(temporary.fileno())
-        temporary_path.replace(destination)
-    finally:
-        temporary_path.unlink(missing_ok=True)
+        relations._publish(staged, destination)
     logger.info(f"Wrote {destination} ({destination.stat().st_size / 1e6:.1f} MB, {len(partitions)} partitions)")
 
 
@@ -664,9 +668,7 @@ def screen_depth2(
     table = _screen_peptides(mine, output_root / definition["background"])
     table["shard"] = shard
     table["shards"] = shards
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    table.to_parquet(temporary)
-    temporary.replace(destination)
+    _atomic_parquet(table, destination)
     logger.info(
         f"Wrote {destination}: forward hits {int(table['hit'].sum()):,} "
         f"({table['hit'].mean():.2%}), reversed hits {int(table['reversed_hit'].sum()):,} "
@@ -698,9 +700,7 @@ def merge_depth2_screen(
             f"the pooled FASTA is not the product of extend_fasta's own screen (first: {shallow.iloc[0].to_dict()})"
         )
     destination = _screen_path(output_root, space)
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    table.drop(columns=["shard", "shards"]).to_parquet(temporary)
-    temporary.replace(destination)
+    _atomic_parquet(table.drop(columns=["shard", "shards"]), destination)
     logger.info(
         f"Wrote {destination}: {len(table):,} appended peptides, forward hits {int(table['hit'].sum()):,} "
         f"({table['hit'].mean():.2%}), reversed hits {int(table['reversed_hit'].sum()):,} "
@@ -1354,9 +1354,10 @@ def summarize(
         )
     table = pd.DataFrame(rows).set_index("search").sort_index()
     destination = output_root / "verification" / f"summary_{arm}_perrun.csv"
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    table.to_csv(temporary)
-    temporary.replace(destination)
+    with TemporaryDirectory(prefix="dda-summary-publication-") as temporary:
+        staged = Path(temporary) / destination.name
+        table.to_csv(staged)
+        relations._publish(staged, destination)
     logger.info(f"Wrote {destination} ({len(table)} complete searches)")
 
 

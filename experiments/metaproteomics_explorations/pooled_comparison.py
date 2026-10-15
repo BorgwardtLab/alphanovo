@@ -17,6 +17,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE, passes_percolator_probability
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import dda_verification as dda
@@ -325,15 +326,20 @@ def _population(psm: Path, runs: set[str]) -> tuple[set[str], set[str], set[str]
     peptides: set[str] = set()
     appended: set[str] = set()
     count = 0
+    columns = ["Spectrum", "Peptide", "Protein", "Mapped Proteins", "Probability"]
     for chunk in pd.read_csv(
         psm,
         sep="\t",
-        usecols=["Spectrum", "Peptide", "Protein", "Mapped Proteins"],
+        usecols=columns,
         dtype=str,
         keep_default_na=False,
         chunksize=100_000,
     ):
-        for spectrum, peptide, protein, mapped in chunk.itertuples(index=False, name=None):
+        for spectrum, peptide, protein, mapped, probability in chunk[columns].itertuples(index=False, name=None):
+            if protein.startswith(dda.DECOY_PREFIX) or not passes_percolator_probability(probability):
+                continue
+            if not protein:
+                raise ValueError("Qualifying PSM has no assigned protein")
             run, first, last, charge = spectrum.rsplit(".", 3)
             if run not in runs or not first.isdigit() or first != last or not charge.isdigit():
                 raise ValueError(f"Unexpected spectrum identity {spectrum!r}")
@@ -482,6 +488,8 @@ def compare(root: Path, standard_root: Annotated[Path | None, typer.Option("--st
         stage / "COMPLETE.json",
         {
             "counts": counts,
+            "acceptance": REPORTED_PSM_ACCEPTANCE,
+            "probability_filter": dda._file_identity(Path(passes_percolator_probability.__code__.co_filename)),
             "peptide_membership": dda._file_identity(stage / "peptide_membership.tsv"),
             "searches": search_identities,
             "equivalent_search_inputs": signatures["augmented"],

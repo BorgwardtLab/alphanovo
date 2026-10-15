@@ -244,6 +244,7 @@ def _write_perrun_psm(path: Path, run: str, appended: list[str], basis: list[str
                 "Spectrum": f"{run}.{index}.{index}.2",
                 "Peptide": peptide,
                 "Protein": f"a|alphanovo_{index}|alphanovo_{index}",
+                "Probability": "1.0",
             }
         )
     offset = len(rows)
@@ -254,11 +255,46 @@ def _write_perrun_psm(path: Path, run: str, appended: list[str], basis: list[str
                 "Spectrum": f"{run}.{offset + index}.{offset + index}.2",
                 "Peptide": peptide,
                 "Protein": "sp|ALBU_BOVIN|",
+                "Probability": "1.0",
             }
         )
     path.parent.mkdir(parents=True, exist_ok=True)
     pd.DataFrame(rows).to_csv(path, sep="\t", index=False)
     return path
+
+
+@pytest.mark.parametrize("arm", [figures.UHGP90_STANDARD_SEARCH_ARM, figures.UHGP90_SEARCH_ARM])
+def test_assignment_counts_gate_probability_before_spectrum_and_source_deduplication(tmp_path: Path, arm: str) -> None:
+    path = _write_perrun_psm(tmp_path / "psm.tsv", "run_a", [], ["PEPTIDEK"])
+    frame = pd.read_csv(path, sep="\t", dtype=str)
+    frame.loc[0, "Probability"] = "0.99"
+    low = frame.iloc[0].copy()
+    low["Probability"] = "0.989"
+    low["Protein"] = f"{figures.PREDICTION_TAG}low"
+    pd.concat([low.to_frame().T, frame], ignore_index=True).to_csv(path, sep="\t", index=False)
+    row, sequences = figures._run_assignment_counts("run_a", arm, path, figures.UHGP90_STANDARD_SEARCH_ARM)
+    assert row["accepted_spectra"] == 1
+    assert row["basis_spectra"] == 1
+    assert row["appended_spectra"] == 0
+    assert sequences == {"basis": {"PEPTIDEK"}, "appended": set()}
+
+
+def test_prediction_conversion_support_requires_qualifying_probability_before_accession_deduplication(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "psm.tsv"
+    pd.DataFrame(
+        {
+            "Protein": [
+                f"{figures.PREDICTION_TAG}1",
+                f"{figures.PREDICTION_TAG}1",
+                f"{figures.PREDICTION_TAG}2",
+                "catalogue",
+            ],
+            "Probability": ["0.989", "0.99", "0.989", "1.0"],
+        }
+    ).to_csv(path, sep="\t", index=False)
+    assert figures._supported_entry_count(path) == 1
 
 
 def _bind_searches(

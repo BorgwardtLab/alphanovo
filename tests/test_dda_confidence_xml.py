@@ -4,9 +4,9 @@ import csv
 import json
 import os
 import re
-import sqlite3
 import subprocess
 from collections import Counter
+from contextlib import closing
 from pathlib import Path
 
 import pytest
@@ -93,10 +93,10 @@ def confidence_input(tmp_path):
     xml.write_bytes(etree.tostring(root, xml_declaration=True, encoding="UTF-8"))
     original_scores = [protein_assignments._xml_score(hit) for hit in root.findall(".//{*}search_hit")]
     record = {"run": run, "pin": pin, "pepxml": xml}
-    with sqlite3.connect(":memory:") as connection:
-        protein_assignments._owner_tables(connection)
-        requests = protein_assignments._requests(connection, [record])
-        proof, partial = protein_assignments._normalize_xml(xml, run, connection, offered.__getitem__, Counter())
+    with closing(protein_assignments._owner_files(tmp_path / "ownership")) as population:
+        requests = protein_assignments._requests(population, [record])
+        population.prepare_row_owners()
+        proof, partial = protein_assignments._normalize_xml(xml, run, population, offered.__getitem__, Counter())
     partial.replace(xml)
 
     confidence = []

@@ -1,11 +1,10 @@
 """Semantic coverage and resume regressions for the public package scan."""
 
+import hashlib
 import json
 import os
 import shutil
-import sqlite3
 from collections import Counter
-from contextlib import closing
 from pathlib import Path
 from threading import Event, Thread
 
@@ -24,26 +23,26 @@ from outputs import anchor_mapping_runner as runner
 def prepared(tmp_path: Path) -> Path:
     directory = tmp_path / "prepared"
     directory.mkdir()
-    database = directory / "mapping.sqlite"
-    with closing(sqlite3.connect(database)) as connection:
-        connection.execute(
-            "CREATE TABLE queries (query_id INTEGER PRIMARY KEY, kind TEXT, value TEXT, searchable INTEGER, "
-            "UNIQUE(kind,value))"
-        )
-        connection.executemany(
-            "INSERT INTO queries VALUES (?,?,?,?)",
-            [
-                (1, "sequence", "ACDE", 1),
-                (2, "sequence", "WGGW", 1),
-                (3, "bag", "ACDE[FG]", 1),
-                (4, "sequence", "PEPTIDE", 1),
-                (5, "sequence", "YYAC", 1),
-                (6, "bag", "WWWW[GG]", 1),
-                (7, "bag", "[AG]", 0),
-                (8, "bag", "YYYY[AC]", 1),
-            ],
-        )
-        connection.commit()
+    query_path = directory / "queries.parquet"
+    query_rows = [
+        (1, "sequence", "ACDE", 1),
+        (2, "sequence", "WGGW", 1),
+        (3, "bag", "ACDE[FG]", 1),
+        (4, "sequence", "PEPTIDE", 1),
+        (5, "sequence", "YYAC", 1),
+        (6, "bag", "WWWW[GG]", 1),
+        (7, "bag", "[AG]", 0),
+        (8, "bag", "YYYY[AC]", 1),
+    ]
+    schema = pa.schema(
+        [("query_id", pa.int64()), ("kind", pa.string()), ("value", pa.string()), ("searchable", pa.bool_())]
+    )
+    pq.write_table(
+        pa.Table.from_pylist(
+            [dict(zip(schema.names, (*row[:3], bool(row[3])), strict=True)) for row in query_rows], schema=schema
+        ),
+        query_path,
+    )
     fasta = {
         "uniref100": (
             ">duplicate TaxID=11\nACDEFGACDEFG\n"
@@ -74,7 +73,7 @@ def prepared(tmp_path: Path) -> Path:
             "complete": True,
             "scientific_model": MODEL,
             "policy": POLICY,
-            "database": runner.identity(database),
+            "files": {"queries.parquet": runner.identity(query_path)},
             "references": references,
             "query_counts": {"total": 8, "searchable": 7, "unsearchable": 1, "sequence": 4, "bag": 4},
         },
@@ -100,6 +99,61 @@ def _hits(manifest: dict, reference: str) -> list[dict]:
         if shard["reference"] == reference:
             rows.extend(pq.read_table(shard["output"]["path"]).to_pylist())
     return rows
+
+
+def test_rejects_unsearchable_sequence_query(prepared: Path) -> None:
+    path = prepared / "queries.parquet"
+    table = pq.read_table(path)
+    searchable = table["searchable"].to_pylist()
+    searchable[0] = False
+    pq.write_table(table.set_column(3, "searchable", pa.array(searchable)), path)
+    with pytest.raises(ValueError, match="Invalid prepared query 1"):
+        scanner.query_coverage(path)
+
+
+@pytest.mark.parametrize("batch_size", [2, scanner._ROW_BATCH])
+def test_query_coverage_preserves_canonical_rows_and_kind_filter(prepared: Path, monkeypatch, batch_size: int) -> None:
+    monkeypatch.setattr(scanner, "_ROW_BATCH", batch_size)
+    path = prepared / "queries.parquet"
+    canonical = (
+        '[1,"sequence","ACDE",1]\n'
+        '[2,"sequence","WGGW",1]\n'
+        '[3,"bag","ACDE[FG]",1]\n'
+        '[4,"sequence","PEPTIDE",1]\n'
+        '[5,"sequence","YYAC",1]\n'
+        '[6,"bag","WWWW[GG]",1]\n'
+        '[7,"bag","[AG]",0]\n'
+        '[8,"bag","YYYY[AC]",1]\n'
+    )
+    assert scanner.query_coverage(path)["sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+    assert list(scanner.query_rows(path, kind="bag", searchable_only=True)) == [
+        (3, "bag", "ACDE[FG]", True),
+        (6, "bag", "WWWW[GG]", True),
+        (8, "bag", "YYYY[AC]", True),
+    ]
+
+
+def test_query_coverage_preserves_json_escaping(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(scanner, "_ROW_BATCH", 2)
+    rows = [
+        (1, "sequence", "ACDE", True),
+        (2, "bag", 'A[é]"\\\n\t\x01', False),
+        (3, "bag", "[AG]", False),
+    ]
+    path = tmp_path / "queries.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [dict(zip(scanner.QUERY_SCHEMA.names, row, strict=True)) for row in rows], schema=scanner.QUERY_SCHEMA
+        ),
+        path,
+    )
+    canonical = "".join(
+        json.dumps([*row[:3], int(row[3])], ensure_ascii=True, separators=(",", ":")) + "\n" for row in rows
+    )
+    assert scanner.query_coverage(path) == {
+        "sha256": hashlib.sha256(canonical.encode()).hexdigest(),
+        "counts": {"total": 3, "sequence": 1, "bag": 2, "searchable": 1, "unsearchable": 2},
+    }
 
 
 def test_all_records_survive_partitions_chunks_and_query_batches(prepared: Path, tmp_path: Path) -> None:
@@ -191,13 +245,14 @@ def test_resume_rejects_unconsumed_queries_and_changed_population(prepared: Path
         scanner.scan(prepared, output, workers=1, partitions=1)
     record["queries_consumed"] = True
     runner.write_json(marker, record)
-    database = prepared / "mapping.sqlite"
-    with closing(sqlite3.connect(database)) as connection:
-        connection.execute("UPDATE queries SET value='QQQQ' WHERE query_id=1")
-        connection.commit()
+    query_path = prepared / "queries.parquet"
+    table = pq.read_table(query_path)
+    rows = table.to_pylist()
+    rows[0]["value"] = "QQQQ"
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), query_path)
     preparation_path = prepared / "PREPARATION.json"
     preparation = runner.read_json(preparation_path)
-    preparation["database"] = runner.identity(database)
+    preparation["files"]["queries.parquet"] = runner.identity(query_path)
     runner.write_json(preparation_path, preparation)
     with pytest.raises(ValueError, match="incompatible"):
         scanner.scan(prepared, output, workers=1, partitions=1)
@@ -233,8 +288,7 @@ def test_incremental_query_rebasing_matches_fresh_all_hit_scan(prepared, tmp_pat
         shutil.copy2(prepared / "PREPARATION.json", previous_prepared / "PREPARATION.json")
     current = tmp_path / "current"
     current.mkdir()
-    database = current / "mapping.sqlite"
-    shutil.copyfile(prepared / "mapping.sqlite", database)
+    query_path = current / "queries.parquet"
     rows = [
         (40, "sequence", "ACDE", 1),
         (50, "bag", "ACDE[FG]", 1),
@@ -248,12 +302,18 @@ def test_incremental_query_rebasing_matches_fresh_all_hit_scan(prepared, tmp_pat
                 (80, "bag", "ACDE[GG]", 1),
             ]
         )
-    with closing(sqlite3.connect(database)) as db:
-        db.execute("DELETE FROM queries")
-        db.executemany("INSERT INTO queries VALUES(?,?,?,?)", rows)
-        db.commit()
+    schema = pq.read_schema(prepared / "queries.parquet")
+    pq.write_table(
+        pa.Table.from_pylist(
+            [dict(zip(schema.names, (*row[:3], bool(row[3])), strict=True)) for row in sorted(rows)], schema=schema
+        ),
+        query_path,
+    )
     preparation = runner.read_json(prepared / "PREPARATION.json")
-    preparation.update(database=runner.identity(database), query_counts=scanner.query_coverage(database)["counts"])
+    preparation.update(
+        files={"queries.parquet": runner.identity(query_path)},
+        query_counts=scanner.query_coverage(query_path)["counts"],
+    )
     runner.write_json(current / "PREPARATION.json", preparation)
     composite = tmp_path / "composite"
     incremental.run(

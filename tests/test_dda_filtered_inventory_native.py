@@ -1,7 +1,6 @@
 """Prove filtered exports retain exact native chemistry and every source occurrence."""
 
 import json
-import sqlite3
 import subprocess
 from copy import deepcopy
 from pathlib import Path
@@ -244,7 +243,7 @@ def test_failed_acquisition_worker_preserves_every_original_native_file(
         for raw in raw_files
         for suffix in (".pin", ".pepXML")
     }
-    with pytest.raises((ValueError, sqlite3.IntegrityError)):
+    with pytest.raises(ValueError):
         protein_assignments.normalize_native_outputs(
             parameters,
             adapter,

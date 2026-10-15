@@ -22,6 +22,7 @@ import itertools
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import ahocorasick
 import pandas as pd
@@ -30,6 +31,7 @@ from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations
 from experiments.metaproteomics_explorations.cli import DEFAULT_OUTPUT_ROOT, source_attribution
 from experiments.metaproteomics_explorations.dda_verification import (
     _appended_peptides,
@@ -139,9 +141,10 @@ def scan(
     table = scan_reference(peptides, fasta, deamidation=deamidation)
     table["reference"] = label
     table["source_file"] = str(fasta)
-    temporary = destination.with_name(f".{destination.name}.tmp")
-    table.to_parquet(temporary)
-    temporary.replace(destination)
+    with TemporaryDirectory(prefix="metaproteomics-attribution-") as directory:
+        temporary = Path(directory) / destination.name
+        table.to_parquet(temporary)
+        file_relations._publish(temporary, destination)
     forward = int((~table["reversed"]).sum())
     control = int(table["reversed"].sum())
     logger.info(

@@ -3,13 +3,14 @@
 import copy
 import json
 import os
-import sqlite3
 import subprocess
 import sys
 import threading
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 from experiments.metaproteomics_explorations import figure5_assessments as assessments
@@ -187,7 +188,7 @@ def unit_files(tmp_path):
         {
             "status": "complete",
             "settings": {},
-            "partitions": [{"index": {"path": str(tmp_path / f"partition-{number}.sqlite")}} for number in range(2)],
+            "partitions": [{"index": {"path": str(tmp_path / f"partition-{number}.json")}} for number in range(2)],
         },
     )
     return {"producer": peptide_inputs.file_identity(producer), "reference": reference}
@@ -275,28 +276,20 @@ def reinjection_unit(tmp_path, unit_files, scientific_results, counters):
             for row in scientific_results
         ]
     )
-    queries = root / "results/assessment_inputs/queries.sqlite"
+    queries = root / "results/assessment_inputs/queries.parquet"
     queries.parent.mkdir(parents=True)
-    connection = sqlite3.connect(queries)
-    try:
-        connection.execute("CREATE TABLE queries(observation_id, neutral_mass, owner_block, original, invalid)")
-        connection.executemany(
-            "INSERT INTO queries VALUES(?,?,?,?,?)",
-            [
-                (
-                    row["observation_id"],
-                    number,
-                    0,
-                    json.dumps(row),
-                    json.dumps(scientific_results[number]) if number == 2 else None,
-                )
-                for number, row in enumerate(original.to_dict("records"))
-            ],
-        )
-        connection.execute("CREATE INDEX owner_blocks ON queries(owner_block,neutral_mass,observation_id)")
-        connection.commit()
-    finally:
-        connection.close()
+    rows = [
+        {
+            "observation_id": row["observation_id"],
+            "neutral_mass": float(number),
+            "owner_block": 0,
+            "original": json.dumps(row),
+            "observation": "{}",
+            "invalid": json.dumps(scientific_results[number]) if number == 2 else None,
+        }
+        for number, row in enumerate(original.to_dict("records"))
+    ]
+    pq.write_table(pa.Table.from_pylist(rows, schema=reinjection_results.QUERY_SCHEMA), queries)
     prepared = _record(
         root / "results/assessment_inputs/COMPLETE.json",
         {

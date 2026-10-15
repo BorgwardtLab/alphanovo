@@ -4,7 +4,6 @@ Mass and native-fragment joins are conservative prefilters only. The existing
 full-chemistry/package verifier remains the authority for every surviving route.
 """
 
-import sqlite3
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
@@ -37,7 +36,7 @@ def _base_windows(
     # Base chemistry and modified chemistry each sum <= max_length fixed
     # modifications + max_variable_mods variable modifications. Four gamma_n
     # bounds cover both sums and the forward/inverse mass shifts. nextafter
-    # additionally rounds each SQL bound outwards. Residue masses are identical
+    # additionally rounds each indexed bound outwards. Residue masses are identical
     # in both paths and cancel; scale bounds their mass and modification sums.
     count = settings.max_length + settings.max_variable_mods + 8
     mass_scale = max((abs(bound) for window in windows for bound in window), default=0.0)
@@ -60,7 +59,10 @@ def _base_windows(
 
 
 def _catalog_batches(
-    connection: sqlite3.Connection, windows: Iterable[tuple[float, float]], settings: screen.ScreenSettings, stats: dict
+    connection: catalog.FileMassCatalogue,
+    windows: Iterable[tuple[float, float]],
+    settings: screen.ScreenSettings,
+    stats: dict,
 ) -> Iterator[list[tuple]]:
     base_windows, margin = _base_windows(windows, settings)
     stats["base_union_windows"] += len(base_windows)
@@ -118,7 +120,7 @@ def _prepare(
 
 def _join(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
     batches: Iterable[list[tuple]],
-    source: sqlite3.Connection,
+    source: screen.reference_files.ReferenceFile,
     prepared: list,
     owner_windows: list,
     settings: screen.ScreenSettings,
@@ -153,11 +155,7 @@ def _join(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
                 if index not in forms_by_row:
                     _, peptide_id, mods, sites, sequence, _, terminal_only = batch[index]
                     if peptide_id not in occurrences_by_peptide:
-                        occurrences_by_peptide[peptide_id] = source.execute(
-                            "SELECT reference_id,start0,end0,protein_nterm FROM occurrences "
-                            "WHERE peptide_id=? ORDER BY reference_id,start0,end0",
-                            (peptide_id,),
-                        ).fetchall()
+                        occurrences_by_peptide[peptide_id] = list(source.occurrences(peptide_id))
                         stats["occurrence_queries"] += 1
                     forms_by_row[index] = [
                         screen.ReferenceForm(reference_id, sequence, mods, sites, start, end_, bool(terminal))
@@ -184,16 +182,15 @@ def screen_cohort(
     if (
         not partitions
         or reference.metadata.get("status") != "complete"
-        or not reference.connections
+        or not reference.partitions
         or asdict(settings) != reference.metadata["settings"]
     ):
         raise ValueError("Cohort screening requires an open complete composite with identical settings")
     if any(not all(key in part for key in ("catalog", "catalog_completion", "catalog_state")) for part in partitions):
         raise ValueError("Catalog coverage is partial")
     sources = {}
-    for connection in reference.connections:
-        path = connection.execute("PRAGMA database_list").fetchone()[2]
-        sources[str(Path(path).resolve())] = connection
+    for connection in reference.partitions:
+        sources[str(connection.path.resolve())] = connection
     expected = [str(Path(part["index"]["path"]).resolve()) for part in partitions]
     if len(set(expected)) != len(expected) or set(sources) != set(expected):
         raise ValueError("Catalogs do not cover occurrence partitions exactly")
@@ -239,7 +236,7 @@ def screen_cohort(
                     stats,
                 )
                 stats["partitions_exhausted"] += 1
-        except (ValueError, TypeError, KeyError, OverflowError, MemoryError, OSError, sqlite3.Error) as error:
+        except (ValueError, TypeError, KeyError, OverflowError, MemoryError, OSError) as error:
             failure = f"cohort_domain_interrupted: {error}"
         results = []
         for owner, observation in enumerate(observations):

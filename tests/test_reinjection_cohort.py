@@ -1,13 +1,16 @@
 """Owned cohort joins preserve chemical placements and physical witnesses."""
 
 import json
-import sqlite3
+from contextlib import closing
 from dataclasses import asdict, replace
 
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from alphabase.constants.atom import MASS_PROTON
 
+from experiments.metaproteomics_explorations import file_relations, reference_files
 from experiments.metaproteomics_explorations import reinjection_catalog as catalog
 from experiments.metaproteomics_explorations import reinjection_cohort as cohort
 from experiments.metaproteomics_explorations import reinjection_screen as screen
@@ -54,9 +57,9 @@ def reference(tmp_path, native_digest):
     ):
         fasta = tmp_path / f"{shard}.fasta"
         fasta.write_text(text)
-        source = tmp_path / f"{shard}.sqlite"
+        source = tmp_path / f"{shard}.json"
         metadata = screen.build_reference_index([fasta], source, settings, native_digest=native_digest(settings))
-        destination = tmp_path / f"catalog-{shard}.sqlite"
+        destination = tmp_path / f"catalog-{shard}.index.json"
         report_path = tmp_path / f"catalog-{shard}.json"
         binding = {
             "shard": shard,
@@ -90,7 +93,7 @@ def test_global_join_matches_full_chemistry_all_owners_and_occurrences(reference
         _owner("ACMMPEPTIDEK", screen.OXIDATION, "4", settings, charge=1, ordinal=2),
     ]
     owners.insert(1, replace(owners[0], observation_id="invalid", peak_mz=np.array([-1.0]), peak_intensity=np.ones(1)))
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         expected = [reader.screen(owner, settings, full_chemistry=True) for owner in owners]
         actual, stats = cohort.screen_cohort(owners, reader, settings)
     assert [_scientific(result) for result in actual] == [_scientific(result) for result in expected]
@@ -111,7 +114,7 @@ def test_global_join_matches_full_chemistry_all_owners_and_occurrences(reference
 def test_missing_catalog_never_becomes_complete_negative(reference):
     path, settings = reference
     owner = _owner("ACMMPEPTIDEK", "", "", settings)
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         del reader.metadata["partitions"][1]["catalog"]
         with pytest.raises(ValueError, match="coverage is partial"):
             cohort.screen_cohort([owner], reader, settings)
@@ -127,11 +130,11 @@ def test_interrupted_partition_preserves_hits_but_not_absence(reference, monkeyp
         nonlocal calls
         calls += 1
         if calls == 2:
-            raise sqlite3.OperationalError("unreadable next domain")
+            raise OSError("unreadable next domain")
         yield from original(*args)
 
     monkeypatch.setattr(cohort, "_catalog_batches", interrupted)
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         results, stats = cohort.screen_cohort([owner], reader, settings)
     result = results[0]
     assert result["status"] == result["package_status"] == "incomplete"
@@ -147,13 +150,14 @@ def test_interrupted_partition_preserves_hits_but_not_absence(reference, monkeyp
 
 def test_shifted_windows_preserve_inclusive_rounding_and_all_modification_sites(reference):
     path, settings = reference
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         forms = []
-        for db in reader.connections:
-            rows = db.execute(
-                "SELECT p.sequence,o.reference_id,o.start0,o.protein_nterm "
-                "FROM peptides p JOIN occurrences o ON p.id=o.peptide_id"
-            ).fetchall()
+        for db in reader.partitions:
+            rows = [
+                (sequence, reference_id, start, terminal)
+                for _, peptide_id, sequence, _ in db.mass_rows(-float("inf"), float("inf"))
+                for reference_id, start, _, terminal in db.occurrences(peptide_id)
+            ]
             for sequence, reference_id, start, terminal in rows:
                 forms.extend(
                     screen.enumerate_reference_forms(
@@ -175,7 +179,7 @@ def test_shifted_windows_preserve_inclusive_rounding_and_all_modification_sites(
     assert [_scientific(result) for result in actual] == [_scientific(result) for result in expected]
 
 
-def test_native_base_eligible_catalog_keeps_modified_mass_above_digest_ceiling(native_digest):
+def test_native_base_eligible_catalog_keeps_modified_mass_above_digest_ceiling(native_digest, tmp_path):
     sequence = "ACMMPEPTIDEK"
     settings = screen.ScreenSettings()
     base_mass = screen._chemistry(sequence, "", "", settings, protein_nterm=True)[2]
@@ -186,13 +190,24 @@ def test_native_base_eligible_catalog_keeps_modified_mass_above_digest_ceiling(n
         sequence, screen.ACETYL + ";" + screen.OXIDATION, "0;3", settings, protein_nterm=True
     )
     stats = {"base_union_windows": 0, "catalog_rows": 0, "enumerated_forms": 0}
-    db = sqlite3.connect(":memory:")
-    try:
-        db.execute("CREATE TABLE peptides(base_mass REAL,peptide_id INTEGER,sequence TEXT,protein_nterm INTEGER)")
-        db.execute("INSERT INTO peptides VALUES(?,?,?,?)", (base_mass, 1, sequence, 1))
-        rows = [row for batch in cohort._catalog_batches(db, [(mass, mass)], settings, stats) for row in batch]
-    finally:
-        db.close()
+    path = tmp_path / "mass.parquet"
+    schema = pa.schema(
+        [
+            ("base_mass", pa.float64()),
+            ("peptide_id", pa.int64()),
+            ("sequence", pa.string()),
+            ("protein_nterm", pa.bool_()),
+        ]
+    )
+    pq.write_table(
+        pa.Table.from_pylist(
+            [{"base_mass": base_mass, "peptide_id": 1, "sequence": sequence, "protein_nterm": True}], schema=schema
+        ),
+        path,
+    )
+    lookup = file_relations.build_lookup(path, "base_mass", tmp_path / "lookup")
+    with closing(reference_files.NumericFile(lookup)) as reader:
+        rows = [row for batch in cohort._catalog_batches(reader, [(mass, mass)], settings, stats) for row in batch]
     assert mass > settings.max_mass
     assert (mass, 1, mods, sites, sequence, len(sequence), True) in rows
     assert {row[3] for row in rows} == {"0;2;3", "0;2;4"}
@@ -214,7 +229,7 @@ def test_extended_native_alphabet_keeps_chemistry_and_package_barriers_separate(
         )
         for owner in owners
     ]
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         expected = [reader.screen(owner, settings, full_chemistry=True) for owner in owners]
         actual, stats = cohort.screen_cohort(owners, reader, settings)
     assert [_scientific(result) for result in actual] == [_scientific(result) for result in expected]

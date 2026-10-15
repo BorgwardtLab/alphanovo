@@ -3,9 +3,7 @@
 import json
 import os
 import shutil
-import sqlite3
 from collections.abc import Iterator
-from contextlib import closing
 from pathlib import Path
 
 import pandas as pd
@@ -54,6 +52,7 @@ def _observation(run: str, scan: int, sequence: str, *, appended: bool) -> dict:
         "primary_appended_assignment": appended,
         "primary_reference_assignment": not appended,
         "primary_unresolved_assignment": False,
+        "psm_raw": json.dumps({"Probability": "0.99"}),
     }
 
 
@@ -283,11 +282,11 @@ def test_fresh_primary_sources_and_composition_queries_are_conserved(prepared_ta
         "sources": {"appended": {"owners": 2, "norms": 2}, "catalogue": {"owners": 2, "norms": 2}},
         "population_coverage_complete": True,
     }
-    with closing(sqlite3.connect(prepared["database"]["path"])) as db:
-        assert db.execute("SELECT count(*) FROM owners WHERE bag_query_id IS NOT NULL").fetchone()[0] == 4
-        assert db.execute("SELECT count(*) FROM norm_queries WHERE mode='mass_swap'").fetchone()[0] > 0
-        assert db.execute("SELECT count(*) FROM form_queries").fetchone()[0] > 0
-        assert db.execute("SELECT count(*) FROM forms WHERE sequence='MACKRKR'").fetchone()[0] == 1
+    graph = {name: pd.read_parquet(identity["path"]) for name, identity in prepared["files"].items()}
+    assert graph["owners.parquet"]["bag_query_id"].notna().sum() == 4
+    assert graph["norm_queries.parquet"]["mode"].eq("mass_swap").sum() > 0
+    assert len(graph["form_queries.parquet"]) > 0
+    assert graph["forms.parquet"]["sequence"].eq("MACKRKR").sum() == 1
     memberships = pd.read_parquet(root / "taxonomy/queries.parquet").set_index("norm")
     assert memberships.loc[normalize_peptide_sequence("PEPTIDE"), ["catalogue", "appended"]].tolist() == [True, True]
     originals = runner.read_json(root / "PREPARED.json")["searches"][0]["frozen_inputs"]
@@ -390,21 +389,23 @@ def _cache(root: Path, tmp_path: Path) -> tuple[Path, Path]:
     current = runner.read_json(root / "taxonomy/preparation/PREPARATION.json")
     previous = tmp_path / "cached_preparation"
     previous.mkdir()
-    database = previous / "mapping.sqlite"
-    with closing(sqlite3.connect(database)) as db:
-        db.execute(
-            "CREATE TABLE queries(query_id INTEGER PRIMARY KEY,kind TEXT,value TEXT,searchable INTEGER,UNIQUE(kind,value))"
-        )
-        db.executemany(
-            "INSERT INTO queries VALUES(?,?,?,?)", [(1, "sequence", "PEPTIDE", 1), (2, "bag", "PEPT[DEI]", 1)]
-        )
-        db.commit()
-    counts = scanner.query_coverage(database)["counts"]
+    query_file = previous / "queries.parquet"
+    pq.write_table(
+        pa.Table.from_pylist(
+            [
+                {"query_id": 1, "kind": "sequence", "value": "PEPTIDE", "searchable": True},
+                {"query_id": 2, "kind": "bag", "value": "PEPT[DEI]", "searchable": True},
+            ],
+            schema=taxonomy.pooled.queries.QUERY_SCHEMA,
+        ),
+        query_file,
+    )
+    counts = scanner.query_coverage(query_file)["counts"]
     runner.write_json(
         previous / "PREPARATION.json",
         {
             **current,
-            "database": runner.identity(database),
+            "files": {**current["files"], "queries.parquet": runner.identity(query_file)},
             "query_counts": counts,
         },
     )
@@ -492,7 +493,7 @@ def test_profile_recovers_in_a_new_directory_without_changing_failed_outputs(pre
     assert profile["resources"]["workers_observed"] == 1
     assert all(record["measured_partitions"] > 0 for record in profile["partitions"].values())
     for record in (
-        profile["delta"]["database"],
+        profile["delta"]["queries"],
         profile["coverage"]["route"],
         profile["execution"]["index"],
         profile["execution"]["result"],

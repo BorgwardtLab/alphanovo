@@ -1,7 +1,7 @@
 """Sharding must preserve the complete reference domain and occurrence ownership."""
 
 import json
-import sqlite3
+import os
 import stat
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -11,6 +11,7 @@ import pytest
 from alphabase.constants.atom import MASS_PROTON
 
 from experiments.metaproteomics_explorations import dda_verification as dda
+from experiments.metaproteomics_explorations import file_relations, reference_files
 from experiments.metaproteomics_explorations import reinjection_fragment_index as fragment_index
 from experiments.metaproteomics_explorations import reinjection_index as index
 from experiments.metaproteomics_explorations import reinjection_screen as screen
@@ -36,7 +37,7 @@ def fixture_index(tmp_path, shards, native_digest):
     for shard in range(shards):
         destination = root / "partitions" / str(shard)
         destination.mkdir(parents=True)
-        database = destination / "reference.sqlite"
+        database = destination / "reference.json"
         coverage = index.build_partition(
             partition_manifest, shard, database, settings, native_digest=native_digest(settings)
         )
@@ -74,7 +75,7 @@ def fixture_index(tmp_path, shards, native_digest):
 @pytest.mark.parametrize("shards", [1, 2, 3, 7])
 def test_all_occurrences_and_terminal_clipping_survive_partitioning(tmp_path, shards, native_digest):
     reference, path, observation, settings = fixture_index(tmp_path, shards, native_digest)
-    serial = tmp_path / "serial.sqlite"
+    serial = tmp_path / "serial.json"
     screen.build_reference_index([reference], serial, settings, native_digest=native_digest(settings))
     expected = screen.screen_index(observation, serial, settings)
     actual = index.screen_reference(observation, path, settings)
@@ -92,11 +93,11 @@ def test_all_occurrences_and_terminal_clipping_survive_partitioning(tmp_path, sh
         "0:last",
     }
     assert actual["coverage"]["reference_occurrences"] == expected["coverage"]["reference_occurrences"]
-    connections = tuple(index._opened(path).connections)
+    connections = tuple(index._opened(path).partitions)
     index.finalize_reference(path)
     for connection in connections:
-        with pytest.raises(sqlite3.ProgrammingError):
-            connection.execute("SELECT 1")
+        with pytest.raises(ValueError, match="closed"):
+            list(connection.mass_rows(0, 10000))
     assert index.merge_partitions(path.parent / "partitioning" / "PARTITIONS.json", path.parent, settings) == path
 
 
@@ -114,11 +115,53 @@ def test_self_consistent_partial_manifest_cannot_report_reference_absence(tmp_pa
 def test_modified_physical_partition_is_not_a_completed_negative(tmp_path, native_digest):
     _, path, observation, settings = fixture_index(tmp_path, 2, native_digest)
     index.screen_reference(observation, path, settings)
-    database = path.parent / "partitions" / "1" / "reference.sqlite"
+    database = path.parent / "partitions" / "1" / "reference.json"
     with database.open("ab") as handle:
         handle.write(b"changed")
     with pytest.raises(ValueError):
         index.finalize_reference(path)
+
+
+def test_same_size_lookup_mutation_with_restored_mtime_cannot_open_complete_reader(tmp_path, native_digest):
+    _, path, observation, settings = fixture_index(tmp_path, 1, native_digest)
+    partition = json.loads(path.read_text())["partitions"][0]
+    keys = Path(partition["metadata"]["files"]["mass_keys"]["path"])
+    before = keys.stat()
+    data = bytearray(keys.read_bytes())
+    data[-1] ^= 1
+    keys.write_bytes(data)
+    os.utime(keys, ns=(before.st_atime_ns, before.st_mtime_ns))
+    assert keys.stat().st_size == before.st_size
+    assert keys.stat().st_mtime_ns == before.st_mtime_ns
+    with pytest.raises(ValueError, match="changed"):
+        index.screen_reference(observation, path, settings)
+
+
+def test_numeric_lookup_rejects_offsets_that_do_not_cover_actual_row_groups(tmp_path, native_digest):
+    _, path, _, _ = fixture_index(tmp_path, 1, native_digest)
+    lookup = json.loads(path.read_text())["partitions"][0]["metadata"]["lookups"]["mass"]
+    lookup["row_group_offsets"][0] = 1
+    with pytest.raises(ValueError, match="offsets"):
+        reference_files.NumericFile(lookup)
+
+
+def test_public_screen_cannot_return_complete_after_open_file_mutation(tmp_path, native_digest, monkeypatch):
+    _, path, observation, settings = fixture_index(tmp_path, 1, native_digest)
+    keys = Path(json.loads(path.read_text())["partitions"][0]["metadata"]["files"]["mass_keys"]["path"])
+    actual_screen = screen.ReferenceIndex.screen
+
+    def screen_then_mutate(reader, *args, **kwargs):
+        result = actual_screen(reader, *args, **kwargs)
+        assert result["status"] == "complete_hit"
+        with keys.open("ab") as handle:
+            handle.write(b"changed")
+        return result
+
+    monkeypatch.setattr(screen.ReferenceIndex, "screen", screen_then_mutate)
+    result = screen.screen_index(observation, path, settings)
+    assert result["status"] == "incomplete"
+    assert result["witnesses"] == []
+    assert not result["coverage"]["domain_exhausted"]
 
 
 @pytest.fixture
@@ -128,16 +171,34 @@ def publication_reference(tmp_path):
     return reference
 
 
+def test_reference_source_change_during_key_publication_prevents_completion(
+    publication_reference, tmp_path, monkeypatch, native_digest
+):
+    destination = tmp_path / "changed.json"
+    actual_build = file_relations.build_lookup
+
+    def build_then_mutate(*args, **kwargs):
+        descriptor = actual_build(*args, **kwargs)
+        with publication_reference.open("ab") as handle:
+            handle.write(b"\n")
+        return descriptor
+
+    monkeypatch.setattr(file_relations, "build_lookup", build_then_mutate)
+    with pytest.raises(ValueError, match="input changed during construction"):
+        screen.build_reference_index([publication_reference], destination, native_digest=native_digest())
+    assert not destination.exists()
+
+
 def test_failed_durability_barrier_never_publishes_completed_index(
     publication_reference, tmp_path, monkeypatch, native_digest
 ):
-    destination = tmp_path / "failed.sqlite"
+    destination = tmp_path / "failed.json"
 
     def fail_sync(_descriptor):
         raise OSError("durability barrier unavailable")
 
     with monkeypatch.context() as patch:
-        patch.setattr(screen.os, "fsync", fail_sync)
+        patch.setattr(file_relations.os, "fsync", fail_sync)
         with pytest.raises(OSError):
             screen.build_reference_index([publication_reference], destination, native_digest=native_digest())
     assert not destination.exists()
@@ -146,52 +207,51 @@ def test_failed_durability_barrier_never_publishes_completed_index(
 def test_concurrent_publication_never_overwrites_another_index(
     publication_reference, tmp_path, monkeypatch, native_digest
 ):
-    competitor = tmp_path / "competitor.sqlite"
+    competitor = tmp_path / "competitor.json"
     screen.build_reference_index([publication_reference], competitor, native_digest=native_digest())
     expected = competitor.read_bytes()
-    destination = tmp_path / "destination.sqlite"
-    real_sync = screen.os.fsync
+    destination = tmp_path / "destination.json"
+    real_sync = file_relations.os.fsync
 
     def publish_competitor(descriptor):
         real_sync(descriptor)
         destination.hardlink_to(competitor)
 
     with monkeypatch.context() as patch:
-        patch.setattr(screen.os, "fsync", publish_competitor)
+        patch.setattr(file_relations.os, "fsync", publish_competitor)
         with pytest.raises(FileExistsError):
             screen.build_reference_index([publication_reference], destination, native_digest=native_digest())
     assert destination.read_bytes() == expected
 
 
-def test_ram_page_budget_failure_cannot_publish_reference_absence(publication_reference, tmp_path, native_digest):
+def test_index_byte_budget_failure_cannot_publish_reference_absence(publication_reference, tmp_path, native_digest):
     complete = screen.build_reference_index(
-        [publication_reference], tmp_path / "complete.sqlite", native_digest=native_digest()
+        [publication_reference], tmp_path / "complete.json", native_digest=native_digest()
     )
-    destination = tmp_path / "over_budget.sqlite"
-    with pytest.raises(sqlite3.OperationalError) as failure:
+    destination = tmp_path / "over_budget.json"
+    with pytest.raises(MemoryError):
         screen.build_reference_index(
             [publication_reference],
             destination,
             native_digest=native_digest(),
-            max_index_bytes=complete["storage"]["page_size"],
+            max_index_bytes=min(record["size"] for record in complete["files"].values()),
         )
-    assert failure.value.sqlite_errorcode == sqlite3.SQLITE_FULL
     assert not destination.exists()
 
 
 @pytest.mark.parametrize("mutation", ["append", "replace"])
 def test_immutable_reader_rejects_changes_before_result_publication(tmp_path, mutation, native_digest):
     _, path, observation, settings = fixture_index(tmp_path, 1, native_digest)
-    database = path.parent / "partitions" / "0" / "reference.sqlite"
+    database = path.parent / "partitions" / "0" / "reference.json"
 
     def mutate_open_index():
-        with screen.ReferenceIndex(path, immutable=True) as reader:
+        with screen.ReferenceIndex(path) as reader:
             assert reader.screen(observation, settings)["status"] == "complete_hit"
             if mutation == "append":
                 with database.open("ab") as handle:
                     handle.write(b"changed")
             else:
-                replacement = database.with_name("replacement.sqlite")
+                replacement = database.with_name("replacement.json")
                 replacement.write_bytes(database.read_bytes())
                 replacement.replace(database)
 
@@ -216,7 +276,7 @@ def test_reused_immutable_reader_keeps_precursors_and_fragments_owner_local(tmp_
         peak_mz=peaks,
         peak_intensity=np.ones(len(peaks)),
     )
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         matched = reader.screen(first, settings)
         absent = reader.screen(second, settings)
     assert matched["status"] == "complete_hit"
@@ -229,7 +289,7 @@ def test_reused_immutable_reader_keeps_precursors_and_fragments_owner_local(tmp_
 def occurrence_prefilter_index(tmp_path, native_digest):
     reference = tmp_path / "occurrences.faa"
     reference.write_text(">terminal\nPEPCIDEK\n>clipped\nMPEPCIDEK\n>internal\nAAAAAKPEPCIDEK\n>duplicate\nPEPCIDEK\n")
-    destination = tmp_path / "occurrences.sqlite"
+    destination = tmp_path / "occurrences.json"
     settings = screen.ScreenSettings()
     screen.build_reference_index([reference], destination, settings, native_digest=native_digest(settings))
     return destination, settings
@@ -269,7 +329,7 @@ def test_fragment_prefilter_preserves_fixed_chemistry_and_all_allowed_occurrence
     constraints = screen._constraints(observation, mods, sites, settings)
     fragment_indexes = None
     if cached:
-        fragment_path = path.with_name("fragments.sqlite")
+        fragment_path = path.with_name("fragments.json")
         fragment_index.build_fragment_index(path, fragment_path, settings)
         fragment_indexes = {
             str(path.resolve()): dda._file_identity(fragment_path)
@@ -277,7 +337,7 @@ def test_fragment_prefilter_preserves_fixed_chemistry_and_all_allowed_occurrence
                 "physical_state": index._physical_state(fragment_path),
             }
         }
-    with screen.ReferenceIndex(path, immutable=True, fragment_indexes=fragment_indexes) as reader:
+    with screen.ReferenceIndex(path, fragment_indexes=fragment_indexes) as reader:
         all_forms = list(reader.forms(observation, settings))
         actual = list(reader.forms(observation, settings, fragment_constraints=constraints))
     expected = []
@@ -328,7 +388,7 @@ def test_fragment_prefilter_does_not_borrow_equal_mass_owners(occurrence_prefilt
         protein_nterm=True,
     )
     constraints = screen._constraints(observation, mods, sites, settings)
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         precursor_forms = list(reader.forms(observation, settings))
         actual = list(reader.forms(observation, settings, fragment_constraints=constraints))
     assert {form.sequence for form in precursor_forms} == {"PEPCIDEK"}
@@ -337,7 +397,7 @@ def test_fragment_prefilter_does_not_borrow_equal_mass_owners(occurrence_prefilt
 
 def test_expired_index_prefilter_cannot_certify_absence(tmp_path, native_digest):
     _, path, observation, settings = fixture_index(tmp_path, 1, native_digest)
-    with screen.ReferenceIndex(path, immutable=True) as reader:
+    with screen.ReferenceIndex(path) as reader:
         result = reader.screen(observation, settings, deadline=float("-inf"))
     assert result["status"] == "incomplete"
     assert result["coverage"]["domain_exhausted"] is False
@@ -398,7 +458,7 @@ def test_index_full_chemistry_matches_direct_occurrence_witnesses(
     observation = replace(observation, charge=charge, precursor_mz=mass / charge + MASS_PROTON)
     reference = tmp_path / "chemical.faa"
     reference.write_text(f">target\n{expected[0]}\n")
-    database = tmp_path / "chemical.sqlite"
+    database = tmp_path / "chemical.json"
     screen.build_reference_index([reference], database, settings, native_digest=native_digest(settings))
     direct = screen.screen_complete_pairwise(
         observation,
@@ -407,7 +467,7 @@ def test_index_full_chemistry_matches_direct_occurrence_witnesses(
     )
     fragments = None
     if cached:
-        fragment_path = tmp_path / "fragments.sqlite"
+        fragment_path = tmp_path / "fragments.json"
         fragment_index.build_fragment_index(database, fragment_path, settings)
         fragments = {
             str(database.resolve()): dda._file_identity(fragment_path)
@@ -415,7 +475,7 @@ def test_index_full_chemistry_matches_direct_occurrence_witnesses(
                 "physical_state": index._physical_state(fragment_path),
             }
         }
-    with screen.ReferenceIndex(database, immutable=True, fragment_indexes=fragments) as reader:
+    with screen.ReferenceIndex(database, fragment_indexes=fragments) as reader:
         actual = reader.screen(observation, settings, full_chemistry=True)
     assert actual["status"] == direct["status"] == "complete_hit"
     assert actual["witnesses"] == direct["witnesses"]
@@ -426,22 +486,26 @@ def test_index_full_chemistry_matches_direct_occurrence_witnesses(
 def test_post_link_failure_removes_only_owned_publication(
     publication_reference, tmp_path, monkeypatch, barrier, native_digest
 ):
-    destination = tmp_path / "uncommitted.sqlite"
-    real_sync = screen.os.fsync
+    destination = tmp_path / "uncommitted.json"
+    real_sync = file_relations.os.fsync
 
     def sync(descriptor):
-        if stat.S_ISDIR(screen.os.fstat(descriptor).st_mode):
+        if stat.S_ISDIR(file_relations.os.fstat(descriptor).st_mode):
             raise OSError("directory durability unavailable")
         real_sync(descriptor)
 
-    def fail_cleanup(_path):
-        raise OSError("private cleanup unavailable")
+    real_cleanup = reference_files.tempfile.TemporaryDirectory.cleanup
+
+    def fail_cleanup(temporary):
+        real_cleanup(temporary)
+        if Path(temporary.name).name.startswith("metaproteomics-reference-"):
+            raise OSError("private cleanup unavailable")
 
     with monkeypatch.context() as patch:
         if barrier == "directory_sync":
-            patch.setattr(screen.os, "fsync", sync)
+            patch.setattr(file_relations.os, "fsync", sync)
         else:
-            patch.setattr(Path, "rmdir", fail_cleanup)
+            patch.setattr(reference_files.tempfile.TemporaryDirectory, "cleanup", fail_cleanup)
         with pytest.raises(OSError):
             screen.build_reference_index([publication_reference], destination, native_digest=native_digest())
     assert not destination.exists()
@@ -449,12 +513,12 @@ def test_post_link_failure_removes_only_owned_publication(
 
 def test_partial_fragment_cache_cannot_cover_a_composite_reference(tmp_path, native_digest):
     _, path, _, settings = fixture_index(tmp_path, 2, native_digest)
-    source = path.parent / "partitions/0/reference.sqlite"
-    fragment_path = tmp_path / "fragments.sqlite"
+    source = path.parent / "partitions/0/reference.json"
+    fragment_path = tmp_path / "fragments.json"
     fragment_index.build_fragment_index(source, fragment_path, settings)
     descriptor = dda._file_identity(fragment_path) | {"physical_state": index._physical_state(fragment_path)}
     with (
         pytest.raises(ValueError),
-        screen.ReferenceIndex(path, immutable=True, fragment_indexes={str(source.resolve()): descriptor}),
+        screen.ReferenceIndex(path, fragment_indexes={str(source.resolve()): descriptor}),
     ):
         pytest.fail("Partial fragment cache was accepted as complete reference coverage")

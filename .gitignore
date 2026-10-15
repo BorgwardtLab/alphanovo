@@ -3,7 +3,8 @@ logs
 logs/
 runs
 !config/logs/
-outputs/
+outputs/*
+!outputs/anchor_anplus_cohort.py
 data.bkp/
 data
 !config/data/

@@ -44,9 +44,9 @@ def _completed_search(
     for run in runs:
         copied = _file(side / "inputs" / f"{run}.mzML", mzml)
         manifest += f"{copied['path']}\tpooled\t\tDDA\n"
-    psm = "Spectrum\tPeptide\tProtein\tMapped Proteins\nRUN_A.1.1.2\tPEPTIDEK\tcatalogue\t\n"
+    psm = "Spectrum\tPeptide\tProtein\tMapped Proteins\tProbability\nRUN_A.1.1.2\tPEPTIDEK\tcatalogue\t\t1.0\n"
     if augmented:
-        psm += f"RUN_A.2.2.2\tNOVELPEPK\t{pooled.dda.PREDICTION_TAG}1\t\n"
+        psm += f"RUN_A.2.2.2\tNOVELPEPK\t{pooled.dda.PREDICTION_TAG}1\t\t0.99\n"
     completion = {
         "augmented": augmented,
         "inputs": pooled.dda._file_identity(preflight),
@@ -86,6 +86,26 @@ def test_compare_preserves_control_lineage_and_counts(tmp_path: Path, *, reuse: 
         "augmented_only": 1,
     }
     assert result["counts"]["spectra"] == result["counts"]["distinct_peptides"]
+    assert result["acceptance"] == pooled.REPORTED_PSM_ACCEPTANCE
+    assert result["probability_filter"] == pooled.dda._file_identity(
+        Path(pooled.passes_percolator_probability.__code__.co_filename)
+    )
+
+
+def test_population_applies_probability_gate_before_source_membership_and_deduplication(tmp_path: Path) -> None:
+    path = tmp_path / "psm.tsv"
+    path.write_text(
+        "Probability\tSpectrum\tProtein\tPeptide\tMapped Proteins\n"
+        f"0.989\tRUN_A.1.1.2\t{pooled.dda.PREDICTION_TAG}low\tPEPTIDEK\t\n"
+        "0.99\tRUN_A.1.1.2\tcatalogue\tPEPTIDEK\t\n"
+        f"0.99\tRUN_A.2.2.2\t{pooled.dda.PREDICTION_TAG}high\tNOVELILK\t\n"
+        f"1.0\tRUN_A.3.3.2\t{pooled.dda.DECOY_PREFIX}decoy\tDECOYPEPK\t\n"
+    )
+    spectra, peptides, appended, count = pooled._population(path, {"RUN_A"})
+    assert spectra == {"RUN_A.1", "RUN_A.2"}
+    assert peptides == {"PEPTIDEK", "NOVEIIIK"}
+    assert appended == {"NOVEIIIK"}
+    assert count == 2
 
 
 @pytest.mark.parametrize(

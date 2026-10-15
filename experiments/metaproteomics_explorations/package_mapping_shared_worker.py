@@ -13,6 +13,7 @@ from itertools import islice
 from multiprocessing.queues import Queue
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -21,6 +22,7 @@ from loguru import logger
 
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import package_mapping_scan as scan_io
 from experiments.metaproteomics_explorations import package_mapping_shared_state as shared
 from outputs import anchor_mapping_runner as runner
@@ -86,7 +88,8 @@ def _scan_partition(task: tuple[str, int]) -> dict:
     partition_count = _WORK["partition_counts"][reference]
     destination, marker = scan_io._paths(Path(_WORK["output"]), reference, partition)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f"{destination.name}.partial.{os.getpid()}")
+    temporary_root = TemporaryDirectory(prefix="package-shared-hit-partition-")
+    temporary = Path(temporary_root.name) / destination.name
     state = {
         "reference": reference,
         "partition": partition,
@@ -133,35 +136,32 @@ def _scan_partition(task: tuple[str, int]) -> dict:
         if state["query_visits"] != state["chunks"] * _WORK["query_coverage"]["counts"]["searchable"]:
             raise RuntimeError("Shared indices did not cover every query for every reference chunk")
         runner.check_identity(source)
-        with temporary.open("rb") as handle:
-            os.fsync(handle.fileno())
-        temporary.replace(destination)
-        shard = {
-            **state,
-            "stage": "complete",
-            "output": runner.identity(destination),
-            "queries_consumed": True,
-            "bytes": source["size"] * (partition + 1) // partition_count
-            - source["size"] * partition // partition_count,
-            "elapsed_seconds": time.monotonic() - started,
-            "cpu_seconds": time.process_time() - cpu_started,
-            "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-            "memory": shared.process_memory(os.getpid()),
-            "shared_index": _WORK["shared_index"],
-        }
-        runner.write_json(
-            marker,
-            {
-                "schema": "package_mapping_partition/v1",
-                "complete": True,
-                "work_sha256": _WORK["work_sha256"],
-                "queries_consumed": True,
-                "shard": shard,
-            },
-        )
-        return shard
+        files._publish(temporary, destination)
     finally:
-        temporary.unlink(missing_ok=True)
+        temporary_root.cleanup()
+    shard = {
+        **state,
+        "stage": "complete",
+        "output": runner.identity(destination),
+        "queries_consumed": True,
+        "bytes": source["size"] * (partition + 1) // partition_count - source["size"] * partition // partition_count,
+        "elapsed_seconds": time.monotonic() - started,
+        "cpu_seconds": time.process_time() - cpu_started,
+        "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+        "memory": shared.process_memory(os.getpid()),
+        "shared_index": _WORK["shared_index"],
+    }
+    runner.write_json(
+        marker,
+        {
+            "schema": "package_mapping_partition/v1",
+            "complete": True,
+            "work_sha256": _WORK["work_sha256"],
+            "queries_consumed": True,
+            "shard": shard,
+        },
+    )
+    return shard
 
 
 def _execute(config: dict) -> dict:

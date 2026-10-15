@@ -71,6 +71,8 @@ REUSE_PRODUCER_INPUTS = frozenset(
         "producer",
         "fragpipe_runtime_source",
         "protein_assignment_source",
+        "assignment_files_producer",
+        "file_relations_producer",
         "peptide_input_source",
         "adapter_source",
         "adapter_entrypoint_source",
@@ -547,6 +549,8 @@ def _validate_reuse_producers(completed: dict, reuse: dict) -> None:
         "producer": Path(native_hits.__file__),
         "fragpipe_runtime_source": Path(fragpipe.__file__),
         "protein_assignment_source": Path(protein_assignments.__file__),
+        "assignment_files_producer": Path(protein_assignments.assignment_files.__file__),
+        "file_relations_producer": Path(protein_assignments.relations.__file__),
         "peptide_input_source": Path(peptide_inputs.__file__),
         "adapter_source": peptide_inputs.ADAPTER_SOURCE,
         "adapter_entrypoint_source": peptide_inputs.FRAGPIPE_ENTRYPOINT,
@@ -569,6 +573,8 @@ def _validate_reuse_assignment_inputs(completed: dict, audit: dict) -> None:
         "database": completed["outputs"]["search_database"],
         "producer": completed["inputs"]["protein_assignment_source"],
         "peptide_inputs_producer": completed["inputs"]["peptide_input_source"],
+        "assignment_files_producer": completed["inputs"]["assignment_files_producer"],
+        "file_relations_producer": completed["inputs"]["file_relations_producer"],
         "java": completed["inputs"]["java"],
     }
     if (
@@ -1054,6 +1060,8 @@ def _producers() -> dict:
         "modification_translator": Path(reports.evidence.__file__),
         "native_hit_reuse": Path(native_hits.__file__),
         "native_assignment_normalization": Path(protein_assignments.__file__),
+        "assignment_files": Path(protein_assignments.assignment_files.__file__),
+        "file_relations": Path(protein_assignments.relations.__file__),
         "fragpipe_runtime": Path(fragpipe.__file__),
     }
     return {name: peptide_inputs.file_identity(path) for name, path in modules.items()}
@@ -1581,6 +1589,8 @@ def _join_report_lineage(report: dict, row: dict, preparation: dict, checks: _Jo
                 "producer": "native_hit_reuse",
                 "fragpipe_runtime_source": "fragpipe_runtime",
                 "protein_assignment_source": "native_assignment_normalization",
+                "assignment_files_producer": "assignment_files",
+                "file_relations_producer": "file_relations",
             }
         )
     if any(

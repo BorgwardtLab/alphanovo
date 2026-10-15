@@ -1,5 +1,6 @@
 """Acquisition ownership failures must prevent complete negative screens."""
 
+import os
 from base64 import b64encode
 from contextlib import nullcontext
 from copy import deepcopy
@@ -77,7 +78,7 @@ def test_invalid_observation_cannot_become_no_hit(monkeypatch, native_spectrum, 
         list(spectra.read_observations(Path("acquisition.mzML"), {7}))
 
 
-@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.dtype(">f4"), np.dtype(">f8")])
 @pytest.mark.parametrize("global_binding", [False, True])
 def test_cached_raw_evidence_preserves_order_dtype_zeros_and_reference_decision(
     monkeypatch, native_spectrum, tmp_path, dtype, global_binding
@@ -97,7 +98,7 @@ def test_cached_raw_evidence_preserves_order_dtype_zeros_and_reference_decision(
     monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext([first, native_spectrum]))
     source = tmp_path / "acquisition.mzML"
     source.write_bytes(b"provenance-bound parser fixture")
-    path = tmp_path / "raw.sqlite"
+    path = tmp_path / "raw.json"
     cache.build_cache(source, {7, 9}, path)
     original = list(spectra.read_observations(source, {7, 9}))
     identity = dda._file_identity(path)
@@ -143,11 +144,11 @@ def test_incomplete_raw_traversal_never_produces_a_reusable_cache(monkeypatch, n
     monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext(rows))
     source = tmp_path / "acquisition.mzML"
     source.write_bytes(b"provenance-bound parser fixture")
-    path = tmp_path / "raw.sqlite"
+    path = tmp_path / "raw.json"
     with pytest.raises(ValueError, match=r"Repeated|Missing"):
         cache.build_cache(source, scans, path)
-    with pytest.raises(ValueError, match="traversal did not complete"):
-        cache.cache_metadata(path, dda._file_identity(path))
+    assert not path.exists()
+    assert not list(tmp_path.glob("*.partial"))
 
 
 @pytest.mark.parametrize("changed", ["cache", "source"])
@@ -155,7 +156,7 @@ def test_mutated_acquisition_or_cache_blocks_consumer_completion(monkeypatch, na
     monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext([native_spectrum]))
     source = tmp_path / "acquisition.mzML"
     source.write_bytes(b"provenance-bound parser fixture")
-    path = tmp_path / "raw.sqlite"
+    path = tmp_path / "raw.json"
     cache.build_cache(source, {7}, path)
     list(cache.read_cached(path, {7}, expected=dda._file_identity(path)))
     with (path if changed == "cache" else source).open("ab") as handle:
@@ -169,7 +170,7 @@ def test_global_cache_binding_rejects_changes_before_worker_start(monkeypatch, n
     monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext([native_spectrum]))
     source = tmp_path / "acquisition.mzML"
     source.write_bytes(b"provenance-bound parser fixture")
-    path = tmp_path / "raw.sqlite"
+    path = tmp_path / "raw.json"
     cache.build_cache(source, {7}, path)
     identity = dda._file_identity(path)
     binding = cache.validate_cache_binding(path, identity)
@@ -183,7 +184,7 @@ def test_global_cache_binding_cannot_omit_acquisition_provenance(monkeypatch, na
     monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext([native_spectrum]))
     source = tmp_path / "acquisition.mzML"
     source.write_bytes(b"provenance-bound parser fixture")
-    path = tmp_path / "raw.sqlite"
+    path = tmp_path / "raw.json"
     cache.build_cache(source, {7}, path)
     identity = dda._file_identity(path)
     binding = cache.validate_cache_binding(path, identity)
@@ -192,3 +193,35 @@ def test_global_cache_binding_cannot_omit_acquisition_provenance(monkeypatch, na
     ]
     with pytest.raises(ValueError, match="omits an acquisition"):
         list(cache.read_cached(path, {7}, expected=identity, validated_binding=binding))
+
+
+@pytest.mark.parametrize("changed", ["source", "producer"])
+@pytest.mark.parametrize("restored", [False, True])
+def test_mutation_during_sidecar_publication_prevents_complete_cache(
+    monkeypatch, native_spectrum, tmp_path, changed, restored
+):
+    monkeypatch.setattr(spectra.mzml, "MzML", lambda *args, **kwargs: nullcontext([native_spectrum]))
+    source = tmp_path / "acquisition.mzML"
+    source.write_bytes(b"provenance-bound parser fixture")
+    producer = tmp_path / "producer.py"
+    producer.write_text("original producer")
+    monkeypatch.setattr(cache, "scientific_producer_paths", lambda: [str(producer)])
+    path = tmp_path / "raw.json"
+    target = source if changed == "source" else producer
+    original_bytes = target.read_bytes()
+    original_stat = target.stat()
+    original_publish = cache.files._publish
+
+    def mutate_after_publication(staged, destination, *, exclusive=False):
+        original_publish(staged, destination, exclusive=exclusive)
+        if destination.suffix == ".parquet":
+            target.write_bytes(b"changed after traversal")
+            if restored:
+                target.write_bytes(original_bytes)
+                os.utime(target, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
+
+    monkeypatch.setattr(cache.files, "_publish", mutate_after_publication)
+    with pytest.raises(ValueError, match="identity changed"):
+        cache.build_cache(source, {7}, path)
+    assert not path.exists()
+    assert not list(tmp_path.glob("raw.*"))

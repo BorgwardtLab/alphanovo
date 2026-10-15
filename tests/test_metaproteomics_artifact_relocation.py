@@ -4,7 +4,6 @@ import hashlib
 import json
 import os
 import shutil
-import sqlite3
 from pathlib import Path
 
 import pytest
@@ -104,36 +103,17 @@ def test_stale_identity_is_reported_without_blessing(tmp_path, monkeypatch):
     assert rewritten["payload"]["sha256"] != relocation.file_identity(shared / "outputs/run/payload.bin")["sha256"]
 
 
-def test_sqlite_evidence_path_and_parent_identity_are_rebound(tmp_path, monkeypatch):
+def test_historical_database_is_opaque_and_operational_use_is_rejected(tmp_path, monkeypatch):
     repo, shared, state = _environment(tmp_path, monkeypatch)
-    evidence = repo / "outputs/run/evidence.parquet"
-    evidence.write_bytes(b"evidence")
     database = repo / "outputs/run/mapping.sqlite"
-    db = sqlite3.connect(database)
-    db.execute("CREATE TABLE evidence_files(path TEXT, sha256 TEXT, size INTEGER, mtime_ns INTEGER)")
-    identity = _identity(evidence)
-    db.execute(
-        "INSERT INTO evidence_files VALUES(?,?,?,?)",
-        tuple(identity[key] for key in ("path", "sha256", "size", "mtime_ns")),
-    )
-    db.commit()
-    db.close()
-    manifest = repo / "outputs/run/PREPARATION.json"
-    _write_json(manifest, {"schema": "preparation/v1", "database": _identity(database)})
+    database.write_bytes(b"historical database bytes")
     _prepare(repo, shared, state)
-
-    relocation.rebind_artifacts(state, apply=True)
-    relocated_db = shared / "outputs/run/mapping.sqlite"
-    db = sqlite3.connect(relocated_db)
-    try:
-        row = db.execute("SELECT path,sha256,size,mtime_ns FROM evidence_files").fetchone()
-    finally:
-        db.close()
-    preparation = json.loads((shared / "outputs/run/PREPARATION.json").read_text())
-
-    relocated_evidence = _identity(shared / "outputs/run/evidence.parquet")
-    assert row == tuple(relocated_evidence[key] for key in ("path", "sha256", "size", "mtime_ns"))
-    assert preparation["database"] == _identity(relocated_db)
+    report = relocation.rebind_artifacts(state)
+    assert report["blocking"] > 0
+    assert any(issue["code"] == "opaque-checkpoint" for issue in report["issues"])
+    assert (shared / "outputs/run/mapping.sqlite").read_bytes() == database.read_bytes()
+    with pytest.raises(relocation.RelocationError, match="Unresolved"):
+        relocation.rebind_artifacts(state, apply=True)
 
 
 def test_external_reference_and_symlink_target_remain_untouched(tmp_path, monkeypatch):

@@ -5,17 +5,15 @@ import hashlib
 import math
 import multiprocessing
 import os
-import sqlite3
 from collections import Counter
 from collections.abc import Iterator, Sequence
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from contextlib import closing, suppress
+from contextlib import suppress
 from functools import lru_cache
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
@@ -26,6 +24,7 @@ from alphanovo.utils import anchor_bag_matcher, peptides
 from alphanovo.utils.logging import configure_logging
 from alphanovo.utils.mass_equivalent import AA_MASS
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations import isobaric_taxonomy
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
 from experiments.metaproteomics_explorations import package_mapping_scan as scan_io
@@ -202,67 +201,82 @@ def _write_rows(writer: pq.ParquetWriter, rows: list[dict], schema: pa.Schema) -
         rows.clear()
 
 
-def load_owner_windows(  # noqa: C901, PLR0915 -- exact evidence-address validation and atomic export
-    baseline_preparation: dict,
-    output: Path,
-) -> Path:
-    """Export exact windows by bound evidence file and absolute row address.
-
-    Parameters
-    ----------
-    baseline_preparation : dict
-        Complete baseline package preparation with its bound owners database.
-    output : pathlib.Path
-        Checkpoint directory. Existing compatible completed exports are reused.
-
-    Returns
-    -------
-    pathlib.Path
-        ``owner_windows.parquet`` with :data:`OWNER_WINDOW_SCHEMA`. Window
-        indices follow ``runner.precursor_windows``' ascending-mass order.
-        All owners, including owners with identical normalized sequences, retain
-        separate rows. Evidence sample/source/spectrum/norm/form must agree.
-    """
+def load_owner_windows(baseline_preparation: dict, output: Path, memory_gb: int = 1) -> Path:  # noqa: C901, PLR0912, PLR0915 -- exhaustive evidence-address proof
+    """Export exact native windows after validating every bound evidence address."""
     output = Path(output).resolve()
     output.mkdir(parents=True, exist_ok=True)
-    database = runner.check_identity(baseline_preparation["database"], digest=True)
+    files = baseline_preparation["files"]
+    for identity in files.values():
+        runner.check_identity(identity, digest=True)
     work = {
-        "database": baseline_preparation["database"],
+        "files": files,
         "producer": runner.identity(__file__),
+        "file_relations": runner.identity(relations.__file__),
         "native_precursor": runner.identity(runner.__file__),
         "profile": runner.mass_profile(),
     }
     signature = _signature(work)
-    marker = output / "OWNER_WINDOWS.json"
-    destination = output / "owner_windows.parquet"
+    marker, destination = output / "OWNER_WINDOWS.json", output / "owner_windows.parquet"
     with (output / ".owner_windows.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if record := _checkpoint(marker, signature):
             return runner.check_identity(record["output"], digest=True)
-        temporary = destination.with_suffix(".parquet.partial")
-        emitted = 0
+        emitted, bound_files = 0, []
         progress = queries._Progress(60)
         windows_for_mass = lru_cache(maxsize=8192)(runner.precursor_windows)
-        with closing(sqlite3.connect(database.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as source:
-            source.execute("PRAGMA cache_size=-16384")
-            bound_files = []
+        with TemporaryDirectory(prefix="owner-windows-") as scratch:
+            root = Path(scratch)
+            budget = memory_gb * 1024**3 // 3
+            owner_fields = (
+                "form_id",
+                "evidence_file_id",
+                "evidence_row",
+                "owner_id",
+                "sample",
+                "source",
+                "spectrum",
+                "norm",
+            )
+            form_fields = ("form_id", "sequence", "mods", "mod_sites")
+            owner_schema = pa.schema(
+                [pq.read_schema(files["owners.parquet"]["path"]).field(name) for name in owner_fields]
+            )
+            form_schema = pa.schema(
+                [pq.read_schema(files["forms.parquet"]["path"]).field(name) for name in form_fields]
+            )
+            owners = relations.sort_relation(
+                relations.scan_batches(Path(files["owners.parquet"]["path"]), columns=list(owner_fields)),
+                owner_schema,
+                ("form_id",),
+                root / "owners_by_form.parquet",
+                memory_bytes=budget,
+            )
+            forms = relations.sort_relation(
+                relations.scan_batches(Path(files["forms.parquet"]["path"]), columns=list(form_fields)),
+                form_schema,
+                ("form_id",),
+                root / "forms.parquet",
+                memory_bytes=budget,
+            )
+            joined_schema = pa.schema([*owner_schema, *list(form_schema)[1:]])
+            joined = relations.merge_join(owners, forms, ("form_id",), ("form_id",), joined_schema, memory_bytes=budget)
+            addressed = relations.sort_relation(
+                joined,
+                joined_schema,
+                ("evidence_file_id", "evidence_row"),
+                root / "addressed.parquet",
+                memory_bytes=budget,
+            )
+            stream = iter(relations.scan_rows(addressed))
+            owner = next(stream, None)
+            rows = []
+            temporary = root / "windows.parquet"
             with pq.ParquetWriter(temporary, OWNER_WINDOW_SCHEMA, compression="zstd") as writer:
-                rows = []
-                for file_id, path, sha256, size, mtime_ns in source.execute(
-                    "SELECT file_id,path,sha256,size,mtime_ns FROM evidence_files ORDER BY file_id"
-                ):
-                    identity = {"path": path, "sha256": sha256, "size": size, "mtime_ns": mtime_ns}
-                    with progress.blocking(f"checking owner precursor evidence {file_id}"):
-                        evidence = runner.check_identity(identity, digest=True)
+                for bound in relations.scan_rows(Path(files["evidence_files.parquet"]["path"])):
+                    file_id = bound["file_id"]
+                    identity = {key: bound[key] for key in ("path", "sha256", "size", "mtime_ns")}
+                    evidence = runner.check_identity(identity, digest=True)
                     bound_files.append(identity)
-                    owners = iter(
-                        source.execute(
-                            "SELECT o.evidence_row,o.owner_id,o.sample,o.source,o.spectrum,o.norm,f.sequence,f.mods,f.mod_sites "
-                            "FROM owners o JOIN forms f USING(form_id) WHERE o.evidence_file_id=? ORDER BY o.evidence_row",
-                            (file_id,),
-                        )
-                    )
-                    owner = next(owners, None)
                     columns = [
                         "sample",
                         "source",
@@ -275,34 +289,42 @@ def load_owner_windows(  # noqa: C901, PLR0915 -- exact evidence-address validat
                     ]
                     offset = 0
                     with pq.ParquetFile(evidence) as parquet:
-                        for batch in parquet.iter_batches(batch_size=_BATCH_SIZE, columns=columns):
+                        for batch in parquet.iter_batches(batch_size=_BATCH_SIZE, columns=columns, use_threads=False):
                             for index, evidence_row in enumerate(batch.to_pylist(), start=offset):
-                                if owner is None or index < owner[0]:
+                                if (
+                                    owner is None
+                                    or owner["evidence_file_id"] != file_id
+                                    or index < owner["evidence_row"]
+                                ):
                                     continue
-                                if index != owner[0] or tuple(evidence_row[key] for key in columns[:-1]) != owner[2:]:
+                                if index != owner["evidence_row"] or any(
+                                    evidence_row[key] != owner[key] for key in columns[:-1]
+                                ):
                                     raise ValueError(f"Owner/evidence identity mismatch: file {file_id}, row {index}")
                                 observed = evidence_row["observed_neutral_mass"]
                                 if not isinstance(observed, (float, int)) or not math.isfinite(observed):
-                                    raise ValueError(f"Invalid observed precursor for owner {owner[1]}")
-                                windows = windows_for_mass(observed)
-                                row = {"owner_id": owner[1]}
-                                for window_index, (lower, upper) in enumerate(windows):
-                                    row[f"lower{window_index}"], row[f"upper{window_index}"] = lower, upper
+                                    raise ValueError(f"Invalid observed precursor for owner {owner['owner_id']}")
+                                row = {"owner_id": owner["owner_id"]}
+                                for index_window, (lower, upper) in enumerate(windows_for_mass(observed)):
+                                    row[f"lower{index_window}"], row[f"upper{index_window}"] = lower, upper
                                 rows.append(row)
                                 emitted += 1
-                                owner = next(owners, None)
+                                owner = next(stream, None)
                                 if len(rows) >= _BATCH_SIZE:
                                     _write_rows(writer, rows, OWNER_WINDOW_SCHEMA)
                             offset += batch.num_rows
                             progress.emit("Exported native precursor windows for {:,} owners", emitted)
-                    if owner is not None:
-                        raise ValueError(f"Owner evidence row outside bound file {file_id}: {owner[0]}")
+                    if owner is not None and owner["evidence_file_id"] <= file_id:
+                        raise ValueError(f"Owner evidence row outside bound file {file_id}")
                     runner.check_identity(identity)
                 _write_rows(writer, rows, OWNER_WINDOW_SCHEMA)
-            if emitted != source.execute("SELECT count(*) FROM owners").fetchone()[0]:
+            if owner is not None or emitted != baseline_preparation["population"]["owners"]:
                 raise ValueError("Owner precursor export does not cover the complete prepared population")
-        runner.check_identity(baseline_preparation["database"])
-        temporary.replace(destination)
+            relations.external_sort(
+                temporary, destination, ("owner_id",), schema=OWNER_WINDOW_SCHEMA, memory_bytes=budget
+            )
+        for identity in files.values():
+            runner.check_identity(identity)
         runner.write_json(
             marker,
             {
@@ -318,20 +340,43 @@ def load_owner_windows(  # noqa: C901, PLR0915 -- exact evidence-address validat
     return destination
 
 
-def _connect(work: Path, workers: int, memory_gb: int) -> duckdb.DuckDBPyConnection:
-    return duckdb.connect(
-        config={
-            "threads": workers,
-            "memory_limit": f"{memory_gb}GB",
-            "temp_directory": str(work / "spill"),
-            "preserve_insertion_order": False,
-            "autoinstall_known_extensions": False,
-            "autoload_known_extensions": False,
-        }
-    )
+def _candidate_ordinal(row: dict) -> int:
+    """Validate the complete native record address before sorting candidates."""
+    reference, partition, partitions = row["reference"], row["partition"], row["partitions"]
+    record_id = row["record_id"]
+    if (
+        reference not in {"uniref100", "uhgp90", "human", "crap"}
+        or partition is None
+        or partitions is None
+        or partitions < 1
+        or partition < 0
+        or partition >= partitions
+        or row["query_id"] is None
+        or row["query_id"] < 1
+        or row["kind"] not in {"sequence", "bag"}
+        or not row["value"]
+        or not record_id
+        or not row["protein_id"]
+        or not row["header"]
+        or (reference == "uniref100" and (row["taxid"] is None or row["taxid"] <= 0))
+        or (reference != "uniref100" and row["taxid"] is not None)
+    ):
+        raise ValueError("Invalid terminal candidate record identity or geometry")
+    prefix = f"{reference}/{partition}/"
+    ordinal = record_id.removeprefix(prefix)
+    if (
+        not record_id.startswith(prefix)
+        or not ordinal.isascii()
+        or not ordinal.isdecimal()
+        or (len(ordinal) > 1 and ordinal.startswith("0"))
+        or len(ordinal) > 19
+        or int(ordinal) > (1 << 63) - 1
+    ):
+        raise ValueError("Invalid terminal candidate record identity or geometry")
+    return int(ordinal)
 
 
-def _spool_candidates(  # noqa: C901, PLR0912 -- bounded sorted stream with atomic writer transitions
+def _spool_candidates(  # noqa: C901, PLR0912, PLR0915 -- bounded sorted stream with atomic writer transitions
     files: list[Path], output: Path, workers: int, memory_gb: int, progress: queries._Progress
 ) -> list[dict]:
     """External-sort once, then stream into single-reader ordinal-ordered parts."""
@@ -344,68 +389,93 @@ def _spool_candidates(  # noqa: C901, PLR0912 -- bounded sorted stream with atom
                 ):
                     raise ValueError(f"Invalid terminal candidate field: {path}/{field.name}")
     parts = []
-    with (
-        TemporaryDirectory(prefix="terminal-sort-", dir=output) as scratch,
-        closing(_connect(Path(scratch), workers, memory_gb)) as db,
-    ):
-        db.read_parquet([str(path) for path in files]).create_view("candidates")
-        with progress.blocking("checking terminal candidate record addresses"):
-            invalid = db.execute("""SELECT 1 FROM candidates WHERE
-                reference IS NULL OR reference NOT IN ('uniref100','uhgp90','human','crap') OR
-                partition IS NULL OR partitions IS NULL OR partitions<1 OR partition<0 OR partition>=partitions OR
-                query_id IS NULL OR query_id<1 OR kind IS NULL OR kind NOT IN ('sequence','bag') OR
-                value IS NULL OR value='' OR record_id IS NULL OR protein_id IS NULL OR protein_id='' OR
-                header IS NULL OR header='' OR
-                NOT regexp_full_match(record_id,reference || '/' || CAST(partition AS VARCHAR) || '/(0|[1-9][0-9]*)') OR
-                try_cast(split_part(record_id,'/',3) AS BIGINT) IS NULL OR
-                (reference='uniref100' AND (taxid IS NULL OR taxid<=0)) OR
-                (reference<>'uniref100' AND taxid IS NOT NULL) LIMIT 1""").fetchone()
-            if invalid:
-                raise ValueError("Invalid terminal candidate record identity or geometry")
-            if db.execute(
-                "SELECT query_id FROM candidates GROUP BY query_id HAVING count(DISTINCT (kind,value))<>1 LIMIT 1"
-            ).fetchone():
-                raise ValueError("Conflicting terminal query identities")
-        with progress.blocking("sorting terminal candidates by bound partition and record ordinal"):
-            reader = db.execute("""SELECT DISTINCT reference,partition,partitions,query_id,record_id,kind,value,taxid,protein_id,header,
-                CAST(split_part(record_id,'/',3) AS BIGINT) ordinal FROM candidates
-                ORDER BY reference,partitions,partition,ordinal,query_id""").fetch_record_batch(_BATCH_SIZE)
+    with TemporaryDirectory(prefix="terminal-sort-") as scratch:
+        root = Path(scratch)
+        budget = memory_gb * 1024**3 // 3
+
+        def checked_batches() -> Iterator[pa.RecordBatch]:
+            for source in files:
+                for batch in relations.scan_batches(source, columns=TERMINAL_CANDIDATE_SCHEMA.names):
+                    rows = batch.to_pylist()
+                    ordinals = [_candidate_ordinal(row) for row in rows]
+                    yield pa.RecordBatch.from_arrays(
+                        [batch.column(name) for name in TERMINAL_CANDIDATE_SCHEMA.names]
+                        + [pa.array(ordinals, type=pa.int64())],
+                        schema=_SPOOL_SCHEMA,
+                    )
+
+        with progress.blocking("checking terminal query identities and sorting complete witnesses"):
+            checked = relations.sort_relation(
+                checked_batches(),
+                _SPOOL_SCHEMA,
+                ("query_id", "kind", "value"),
+                root / "checked.parquet",
+                memory_bytes=budget,
+            )
+            previous = None
+            for row in relations.scan_rows(checked, columns=["query_id", "kind", "value"]):
+                current = row["query_id"], row["kind"], row["value"]
+                if previous is not None and current[0] == previous[0] and current != previous:
+                    raise ValueError("Conflicting terminal query identities")
+                previous = current
+            keys = (
+                "reference",
+                "partitions",
+                "partition",
+                "ordinal",
+                "query_id",
+                "record_id",
+                "kind",
+                "value",
+                "taxid",
+                "protein_id",
+                "header",
+            )
+            sorted_records = relations.external_sort(
+                checked, root / "sorted.parquet", keys, schema=_SPOOL_SCHEMA, memory_bytes=budget, unique=True
+            )
+            reader = relations.scan_batches(sorted_records)
+        temporary = root / "part.parquet"
         writer = None
         key = None
         rows = []
         count = 0
         try:
-            for batch in reader:
-                for row in batch.to_pylist():
-                    current = (row["reference"], row["partitions"], row["partition"])
-                    if current != key:
-                        if writer is not None:
+            with progress.blocking("streaming sorted terminal candidate records"):
+                for batch in reader:
+                    for row in batch.to_pylist():
+                        current = (row["reference"], row["partitions"], row["partition"])
+                        if current != key:
+                            if writer is not None:
+                                _write_rows(writer, rows, _SPOOL_SCHEMA)
+                                writer.close()
+                                writer = None
+                                relations._publish(temporary, path)
+                                parts.append(
+                                    {
+                                        "reference": key[0],
+                                        "partitions": key[1],
+                                        "partition": key[2],
+                                        "candidates": runner.identity(path),
+                                        "rows": count,
+                                    }
+                                )
+                            key = current
+                            directory = output / "candidates" / key[0] / str(key[1])
+                            directory.mkdir(parents=True, exist_ok=True)
+                            path = directory / f"{key[2]:05d}.parquet"
+                            writer = pq.ParquetWriter(temporary, _SPOOL_SCHEMA, compression="zstd")
+                            count = 0
+                        rows.append(row)
+                        count += 1
+                        if len(rows) >= _BATCH_SIZE:
                             _write_rows(writer, rows, _SPOOL_SCHEMA)
-                            writer.close()
-                            parts.append(
-                                {
-                                    "reference": key[0],
-                                    "partitions": key[1],
-                                    "partition": key[2],
-                                    "candidates": runner.identity(path),
-                                    "rows": count,
-                                }
-                            )
-                        key = current
-                        directory = output / "candidates" / key[0] / str(key[1])
-                        directory.mkdir(parents=True, exist_ok=True)
-                        path = directory / f"{key[2]:05d}.parquet"
-                        writer = pq.ParquetWriter(path, _SPOOL_SCHEMA, compression="zstd")
-                        count = 0
-                    rows.append(row)
-                    count += 1
-                    if len(rows) >= _BATCH_SIZE:
-                        _write_rows(writer, rows, _SPOOL_SCHEMA)
-                progress.emit("Spooling terminal candidates: {} completed partition streams", len(parts))
+                    progress.emit("Spooling terminal candidates: {} completed partition streams", len(parts))
             if writer is not None:
                 _write_rows(writer, rows, _SPOOL_SCHEMA)
                 writer.close()
                 writer = None
+                relations._publish(temporary, path)
                 parts.append(
                     {
                         "reference": key[0],
@@ -444,58 +514,61 @@ def _terminal_partition(task: dict) -> dict:  # noqa: C901 -- full-record proof 
     candidates_path = runner.check_identity(task["candidates"])
     destination = Path(task["destination"])
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(".parquet.partial")
-    source_rows = _parquet_rows(candidates_path)
-    candidate = next(source_rows, None)
-    checked = matched = records = 0
-    rows = []
-    try:
-        with pq.ParquetWriter(temporary, TERMINAL_EVIDENCE_SCHEMA, compression="zstd") as writer:
-            if candidate is not None:
-                for ordinal, (header, sequence) in enumerate(
-                    scan_io._read_fasta_partition(path, partition, partitions)
-                ):
-                    records += 1
-                    if ordinal < candidate["ordinal"]:
-                        continue
-                    if ordinal != candidate["ordinal"]:
-                        raise ValueError("Terminal candidate ordinals are not monotonically ordered")
-                    protein_id = header.split(maxsplit=1)[0] if header.split() else ""
-                    taxid = scan_io._uniref_taxid(header) if reference == "uniref100" else None
-                    record_id = f"{reference}/{partition}/{ordinal}"
-                    normalized = normalize_peptide_sequence(sequence)
-                    while candidate is not None and candidate["ordinal"] == ordinal:
-                        if (
-                            candidate["reference"] != reference
-                            or candidate["partitions"] != partitions
-                            or candidate["partition"] != partition
-                            or candidate["record_id"] != record_id
-                            or candidate["header"] != header
-                            or candidate["protein_id"] != protein_id
-                            or candidate["taxid"] != taxid
-                        ):
-                            raise ValueError(
-                                f"Terminal candidate does not identify the bound full FASTA record: {record_id}"
-                            )
-                        checked += 1
-                        if terminal_match(candidate["kind"], candidate["value"], normalized):
-                            rows.append({"query_id": candidate["query_id"], "reference": reference, "taxid": taxid})
-                            matched += 1
-                            if len(rows) >= _BATCH_SIZE:
-                                _write_rows(writer, rows, TERMINAL_EVIDENCE_SCHEMA)
-                        candidate = next(source_rows, None)
-                    if candidate is None:
-                        break
-            if candidate is not None:
-                raise ValueError(f"Terminal candidate ordinal outside bound FASTA partition: {candidate['record_id']}")
-            _write_rows(writer, rows, TERMINAL_EVIDENCE_SCHEMA)
-    finally:
-        source_rows.close()
-    if checked != task["rows"]:
-        raise ValueError("Terminal reread did not consume every candidate")
-    runner.check_identity(task["source"])
-    runner.check_identity(task["candidates"])
-    temporary.replace(destination)
+    with TemporaryDirectory(prefix="terminal-evidence-") as directory:
+        temporary = Path(directory) / "evidence.parquet"
+        source_rows = _parquet_rows(candidates_path)
+        candidate = next(source_rows, None)
+        checked = matched = records = 0
+        rows = []
+        try:
+            with pq.ParquetWriter(temporary, TERMINAL_EVIDENCE_SCHEMA, compression="zstd") as writer:
+                if candidate is not None:
+                    for ordinal, (header, sequence) in enumerate(
+                        scan_io._read_fasta_partition(path, partition, partitions)
+                    ):
+                        records += 1
+                        if ordinal < candidate["ordinal"]:
+                            continue
+                        if ordinal != candidate["ordinal"]:
+                            raise ValueError("Terminal candidate ordinals are not monotonically ordered")
+                        protein_id = header.split(maxsplit=1)[0] if header.split() else ""
+                        taxid = scan_io._uniref_taxid(header) if reference == "uniref100" else None
+                        record_id = f"{reference}/{partition}/{ordinal}"
+                        normalized = normalize_peptide_sequence(sequence)
+                        while candidate is not None and candidate["ordinal"] == ordinal:
+                            if (
+                                candidate["reference"] != reference
+                                or candidate["partitions"] != partitions
+                                or candidate["partition"] != partition
+                                or candidate["record_id"] != record_id
+                                or candidate["header"] != header
+                                or candidate["protein_id"] != protein_id
+                                or candidate["taxid"] != taxid
+                            ):
+                                raise ValueError(
+                                    f"Terminal candidate does not identify the bound full FASTA record: {record_id}"
+                                )
+                            checked += 1
+                            if terminal_match(candidate["kind"], candidate["value"], normalized):
+                                rows.append({"query_id": candidate["query_id"], "reference": reference, "taxid": taxid})
+                                matched += 1
+                                if len(rows) >= _BATCH_SIZE:
+                                    _write_rows(writer, rows, TERMINAL_EVIDENCE_SCHEMA)
+                            candidate = next(source_rows, None)
+                        if candidate is None:
+                            break
+                if candidate is not None:
+                    raise ValueError(
+                        f"Terminal candidate ordinal outside bound FASTA partition: {candidate['record_id']}"
+                    )
+                _write_rows(writer, rows, TERMINAL_EVIDENCE_SCHEMA)
+        finally:
+            source_rows.close()
+        if checked != task["rows"]:
+            raise ValueError("Terminal reread did not consume every candidate")
+        runner.check_identity(task["source"])
+        runner.check_identity(task["candidates"])
+        relations._publish(temporary, destination)
     result = {
         "complete": True,
         "work_sha256": task["work_sha256"],
@@ -567,6 +640,7 @@ def terminal_evidence(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- checkpointed 
             "references": baseline_preparation["references"],
             "producer": runner.identity(__file__),
             "matcher": runner.identity(anchor_bag_matcher.__file__),
+            "file_relations": runner.identity(relations.__file__),
             "normalizer": runner.identity(peptides.__file__),
             "reader": runner.identity(isobaric_taxonomy.__file__),
         }
@@ -623,25 +697,19 @@ def terminal_evidence(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- checkpointed 
                             pending.add(pool.submit(_terminal_partition, task))
                     progress.emit("Terminal evidence: {}/{} partitions complete", len(results), len(parts))
         destination = output / "terminal_evidence.parquet"
-        temporary = destination.with_suffix(".parquet.partial")
-        with (
-            TemporaryDirectory(prefix="terminal-union-", dir=output) as scratch,
-            closing(_connect(Path(scratch), workers, memory_gb)) as db,
-            pq.ParquetWriter(temporary, TERMINAL_EVIDENCE_SCHEMA, compression="zstd") as writer,
-        ):
-            if results:
-                with progress.blocking("deduplicating verified terminal evidence"):
-                    reader = db.execute(
-                        "SELECT DISTINCT query_id,reference,taxid FROM read_parquet(?) ORDER BY query_id,reference,taxid",
-                        [[result["output"]["path"] for result in results]],
-                    ).fetch_record_batch(_BATCH_SIZE)
-                for batch in reader:
-                    writer.write_table(pa.Table.from_batches([batch]).cast(TERMINAL_EVIDENCE_SCHEMA))
+        with progress.blocking("deduplicating verified terminal evidence"):
+            relations.external_sort(
+                [Path(result["output"]["path"]) for result in results],
+                destination,
+                tuple(TERMINAL_EVIDENCE_SCHEMA.names),
+                schema=TERMINAL_EVIDENCE_SCHEMA,
+                memory_bytes=memory_gb * 1024**3 // 2,
+                unique=True,
+            )
         for identity in inputs:
             runner.check_identity(identity)
         for reference in {part["reference"] for part in parts}:
             runner.check_identity(references[reference])
-        temporary.replace(destination)
         runner.write_json(
             marker,
             {

@@ -7,17 +7,18 @@ import multiprocessing
 import os
 import queue
 import resource
-import sqlite3
 import time
 from collections.abc import Callable, Iterator
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from contextlib import closing, suppress
+from contextlib import suppress
 from itertools import islice
 from multiprocessing.queues import Queue
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from loguru import logger
 
@@ -25,9 +26,10 @@ from alphanovo.utils import anchor_bag_matcher, fasta_mapping, peptides
 from alphanovo.utils.anchor_bag_matcher import anchor_bag_search
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import isobaric_taxonomy
 from experiments.metaproteomics_explorations.isobaric_taxonomy import _read_fasta_partition, _uniref_taxid
-from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY
+from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY, QUERY_SCHEMA
 from outputs import anchor_mapping_runner as runner
 
 REFERENCES = ("uniref100", "uhgp90", "human", "crap")
@@ -41,65 +43,104 @@ HIT_SCHEMA = pa.schema(
     ]
 )
 _ROW_BATCH = 65_536
-_DATABASE: sqlite3.Connection
+_QUERIES: Path
 _WORK: dict
 _PROGRESS: Queue
 
 
-def _query_rows(database: Path, *, progress_seconds: float = 60.0) -> dict:
+def _query_batches(path: Path, *, kind: str | None = None, searchable_only: bool = False) -> Iterator[pa.RecordBatch]:
+    previous = 0
+    with pq.ParquetFile(path) as parquet:
+        if not parquet.schema_arrow.equals(QUERY_SCHEMA):
+            raise ValueError("Prepared queries must use the typed query schema")
+        for batch in parquet.iter_batches(batch_size=_ROW_BATCH, use_threads=False):
+            ids, kinds, values, searchable = (batch.column(name) for name in QUERY_SCHEMA.names)
+            if not len(batch):
+                continue
+            if (
+                ids.null_count
+                or ids[0].as_py() <= previous
+                or pc.any(pc.less_equal(ids.slice(1), ids.slice(0, len(ids) - 1))).as_py()
+            ):
+                raise ValueError("Prepared query IDs must be positive, unique and increasing")
+            previous = ids[-1].as_py()
+            invalid = pc.invert(pc.is_in(kinds, value_set=pa.array(["sequence", "bag"])))
+            invalid = pc.or_(invalid, pc.equal(values, ""))
+            invalid = pc.or_(invalid, pc.and_(pc.equal(kinds, "sequence"), pc.invert(searchable)))
+            invalid = pc.or_(invalid, pc.or_(pc.is_null(values), pc.is_null(searchable)))
+            invalid = pc.fill_null(invalid, True)  # noqa: FBT003 -- NULL fields are invalid
+            if pc.any(invalid).as_py():
+                invalid_id = ids[pc.indices_nonzero(invalid)[0].as_py()].as_py()
+                raise ValueError(f"Invalid prepared query {invalid_id}")
+            selected = batch
+            if kind is not None:
+                selected = selected.filter(pc.equal(kinds, kind))
+            if searchable_only:
+                selected = selected.filter(selected.column("searchable"))
+            yield selected
+
+
+def query_rows(path: Path, *, kind: str | None = None, searchable_only: bool = False) -> Iterator[tuple]:
+    """Read canonical prepared query rows in their declared identifier order."""
+    for batch in _query_batches(path, kind=kind, searchable_only=searchable_only):
+        yield from zip(*(batch.column(name).to_pylist() for name in QUERY_SCHEMA.names), strict=True)
+
+
+def _query_rows(path: Path, *, progress_seconds: float = 60.0) -> dict:
     counts = dict.fromkeys(("total", "searchable", "unsearchable", "sequence", "bag"), 0)
     digest = hashlib.sha256()
     started = last_progress = time.monotonic()
-    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as connection:
-        for query_id, kind, value, searchable in connection.execute(
-            "SELECT query_id,kind,value,searchable FROM queries ORDER BY query_id"
-        ):
-            if kind not in ("sequence", "bag") or searchable not in (0, 1) or not isinstance(value, str) or not value:
-                raise ValueError(f"Invalid prepared query {query_id}: {kind!r}, {searchable!r}")
-            if not isinstance(query_id, int) or query_id < 1:
-                raise ValueError(f"Invalid prepared query ID: {query_id!r}")
-            digest.update(
-                json.dumps([query_id, kind, value, searchable], ensure_ascii=True, separators=(",", ":")).encode()
+    for batch in _query_batches(path):
+        ids, kinds, values, searchable = (batch.column(name) for name in QUERY_SCHEMA.names)
+        escaping = pc.match_substring_regex(values, pattern=r"[^\x20-\x21\x23-\x5b\x5d-\x7e]")
+        if pc.any(escaping).as_py():
+            for query_id, kind, value, flag in zip(
+                *(batch.column(name).to_pylist() for name in QUERY_SCHEMA.names), strict=True
+            ):
+                digest.update(
+                    json.dumps([query_id, kind, value, int(flag)], ensure_ascii=True, separators=(",", ":")).encode()
+                )
+                digest.update(b"\n")
+        else:
+            encoded = pc.binary_join_element_wise(
+                "[",
+                pc.cast(ids, pa.string()),
+                ',"',
+                kinds,
+                '","',
+                values,
+                '",',
+                pc.cast(pc.cast(searchable, pa.int8()), pa.string()),
+                "]\n",
+                "",
             )
-            digest.update(b"\n")
-            counts["total"] += 1
-            counts[kind] += 1
-            counts["searchable" if searchable else "unsearchable"] += 1
-            if counts["total"] % 100_000 == 0:
-                now = time.monotonic()
-                if now - last_progress >= progress_seconds:
-                    logger.info(
-                        "package scan stage=checking_queries queries={} elapsed={:.1f}s rate={:.0f}queries/s",
-                        counts["total"],
-                        now - started,
-                        counts["total"] / max(now - started, 1e-9),
-                    )
-                    last_progress = now
+            digest.update(encoded.buffers()[2])
+        counts["total"] += len(batch)
+        searchable_count = pc.sum(pc.cast(searchable, pa.int64())).as_py()
+        counts["searchable"] += searchable_count
+        counts["unsearchable"] += len(batch) - searchable_count
+        for kind in ("sequence", "bag"):
+            counts[kind] += pc.sum(pc.cast(pc.equal(kinds, kind), pa.int64())).as_py()
+        now = time.monotonic()
+        if now - last_progress >= progress_seconds:
+            logger.info(
+                "package scan stage=checking_queries queries={} elapsed={:.1f}s rate={:.0f}queries/s",
+                counts["total"],
+                now - started,
+                counts["total"] / max(now - started, 1e-9),
+            )
+            last_progress = now
     return {"sha256": digest.hexdigest(), "counts": counts}
 
 
-def query_coverage(database: Path) -> dict:
-    """Fingerprint the complete ordered query population without retaining it.
-
-    Parameters
-    ----------
-    database : pathlib.Path
-        Prepared SQLite database containing the canonical queries table.
-
-    Returns
-    -------
-    dict
-        SHA256 of canonical JSON query rows and searchable/unsearchable counts.
-        Unsearchable queries are included, not silently treated as negatives.
-    """
-    return _query_rows(database)
+def query_coverage(path: Path) -> dict:
+    """Fingerprint every row of a typed, identifier-ordered query Parquet file."""
+    return _query_rows(path)
 
 
 def _batches(kind: str, size: int) -> Iterator[dict[str, int]]:
-    cursor = _DATABASE.execute(
-        "SELECT query_id,value FROM queries WHERE kind=? AND searchable=1 ORDER BY query_id", (kind,)
-    )
-    while batch := {value: query_id for query_id, value in cursor.fetchmany(size)}:
+    rows = query_rows(_QUERIES, kind=kind, searchable_only=True)
+    while batch := {value: query_id for query_id, _, value, _ in islice(rows, size)}:
         yield batch
 
 
@@ -135,6 +176,7 @@ def _producers() -> dict:
             "peptides": peptides.__file__,
             "isobaric_taxonomy": isobaric_taxonomy.__file__,
             "anchor_mapping_runner": runner.__file__,
+            "file_relations": files.__file__,
         }.items()
     }
 
@@ -171,13 +213,13 @@ def _topology(workers: int) -> dict:
         "start_method": "spawn",
         "slurm_job_id": os.environ.get("SLURM_JOB_ID"),
         "slurm_cpus_per_task": allocation,
-        "query_sharing": "immutable read-only SQLite pages shared through OS cache/mmap; bounded worker dictionaries",
+        "query_sharing": "immutable typed Parquet batches; bounded worker dictionaries",
         "matcher_indices": "public matchers rebuild per-call indices for every chunk/query batch",
     }
 
 
 def _initialize_worker(cpus: tuple[int, ...], counter: Synchronized, progress: Queue, work: dict) -> None:
-    global _DATABASE, _PROGRESS, _WORK  # noqa: PLW0603 -- process-local worker state
+    global _QUERIES, _PROGRESS, _WORK  # noqa: PLW0603 -- process-local worker state
     with counter.get_lock():
         cpu = cpus[counter.value]
         counter.value += 1
@@ -189,10 +231,8 @@ def _initialize_worker(cpus: tuple[int, ...], counter: Synchronized, progress: Q
     # Progress is advisory. A worker must never wait for its queue feeder at exit.
     progress.cancel_join_thread()
     _PROGRESS, _WORK = progress, work
-    database = runner.check_identity(work["database"])
-    _DATABASE = sqlite3.connect(database.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)
-    _DATABASE.execute("PRAGMA cache_size=-16384")
-    _WORK["query_mmap_bytes"] = _DATABASE.execute(f"PRAGMA mmap_size={work['database']['size']}").fetchone()[0]
+    _QUERIES = runner.check_identity(work["queries"])
+    _WORK["query_mmap_bytes"] = 0
 
 
 def _paths(output: Path, reference: str, partition: int) -> tuple[Path, Path]:
@@ -255,7 +295,8 @@ def _scan_partition(task: tuple[str, int]) -> dict:
     partition_count = _WORK["partition_counts"][reference]
     destination, marker = _paths(Path(_WORK["output"]), reference, partition)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_name(f"{destination.name}.partial.{os.getpid()}")
+    temporary_root = TemporaryDirectory(prefix="package-hit-partition-")
+    temporary = Path(temporary_root.name) / destination.name
     state = {
         "reference": reference,
         "partition": partition,
@@ -300,33 +341,30 @@ def _scan_partition(task: tuple[str, int]) -> dict:
             if rows:
                 writer.write_table(pa.Table.from_pylist(rows, schema=HIT_SCHEMA))
         runner.check_identity(source)
-        with temporary.open("rb") as handle:
-            os.fsync(handle.fileno())
-        temporary.replace(destination)
-        shard = {
-            **state,
-            "stage": "complete",
-            "output": runner.identity(destination),
-            "bytes": source["size"] * (partition + 1) // partition_count
-            - source["size"] * partition // partition_count,
-            "queries_consumed": True,
-            "elapsed_seconds": time.monotonic() - started,
-            "cpu_seconds": time.process_time() - cpu_started,
-            "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
-        }
-        runner.write_json(
-            marker,
-            {
-                "schema": "package_mapping_partition/v1",
-                "complete": True,
-                "work_sha256": _WORK["work_sha256"],
-                "queries_consumed": True,
-                "shard": shard,
-            },
-        )
-        return shard
+        files._publish(temporary, destination)
     finally:
-        temporary.unlink(missing_ok=True)
+        temporary_root.cleanup()
+    shard = {
+        **state,
+        "stage": "complete",
+        "output": runner.identity(destination),
+        "bytes": source["size"] * (partition + 1) // partition_count - source["size"] * partition // partition_count,
+        "queries_consumed": True,
+        "elapsed_seconds": time.monotonic() - started,
+        "cpu_seconds": time.process_time() - cpu_started,
+        "peak_rss_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+    }
+    runner.write_json(
+        marker,
+        {
+            "schema": "package_mapping_partition/v1",
+            "complete": True,
+            "work_sha256": _WORK["work_sha256"],
+            "queries_consumed": True,
+            "shard": shard,
+        },
+    )
+    return shard
 
 
 def _completed(output: Path, work_sha256: str, partition_counts: dict[str, int], searchable: int) -> dict:
@@ -455,14 +493,14 @@ def _bound_work(
         or preparation.get("policy") != POLICY
     ):
         raise ValueError("Scan requires a complete preparation with the package scientific model and policy")
-    database = runner.check_identity(preparation["database"], digest=True)
+    query_path = runner.check_identity(preparation["files"]["queries.parquet"], digest=True)
     references = preparation["references"]
     for reference in REFERENCES:
         path = runner.check_identity(references[reference])
         if path.suffix.lower() in {".gz", ".bz2", ".xz", ".zst"}:
             raise ValueError(f"Byte partition scanning requires an uncompressed FASTA: {path}")
     query_load_started = time.monotonic()
-    coverage = _query_rows(database, progress_seconds=progress_seconds)
+    coverage = _query_rows(query_path, progress_seconds=progress_seconds)
     query_load_seconds = time.monotonic() - query_load_started
     if coverage["counts"] != preparation["query_counts"]:
         raise ValueError("Prepared query population counts changed")
@@ -475,7 +513,7 @@ def _bound_work(
         "scientific_model": MODEL,
         "policy": POLICY,
         "preparation": runner.identity(prepared),
-        "database": preparation["database"],
+        "queries": preparation["files"]["queries.parquet"],
         "references": references,
         "producers": _producers(),
         "partitions": partitions,
@@ -540,8 +578,7 @@ def scan(  # noqa: PLR0913
     Notes
     -----
     Spawn avoids forking imported native-library threads. Workers read bounded
-    query batches from the same immutable SQLite file; its pages share the OS
-    cache and use read-only mmap within SQLite's supported limit. Public APIs
+    query batches from the same immutable Parquet file. Public APIs
     build their own per-call indices. Matcher results retain every protein hit.
     Only logs are periodic; partition records and the final manifest certify work.
     """
@@ -640,7 +677,7 @@ def scan(  # noqa: PLR0913
                 )
             for record in (
                 work["preparation"],
-                work["database"],
+                work["queries"],
                 *work["references"].values(),
                 *work["producers"].values(),
             ):

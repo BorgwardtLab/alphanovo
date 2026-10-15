@@ -5,31 +5,29 @@ route can project it; acetyl-required routes use a separate, record-verified
 protein-terminal channel. All accepted observations survive the final left merge.
 """
 
-# All interpolated SQL identifiers are internal constants, not user input.
-# ruff: noqa: S608
+# Explicit stage inputs keep coverage, ownership and resource bounds reviewable.
+# ruff: noqa: PLR0913
 
 import hashlib
-import sqlite3
 import time
-from collections import Counter
-from collections.abc import Callable, Iterator
-from contextlib import closing
-from itertools import groupby
+from collections.abc import Iterator
+from itertools import groupby, zip_longest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-import duckdb
+import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import typer
 
 from alphanovo.utils.logging import configure_logging
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations import package_mapping_bounded_precursor as precursor
 from experiments.metaproteomics_explorations import package_mapping_bounded_rules as rules
 from experiments.metaproteomics_explorations import package_mapping_expanded as legacy_scan
 from experiments.metaproteomics_explorations import package_mapping_expanded_prepare as expanded_prepare
 from experiments.metaproteomics_explorations import package_mapping_expanded_reduce as expanded
-from experiments.metaproteomics_explorations import package_mapping_expanded_rules as legacy_rules
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
 from experiments.metaproteomics_explorations import package_mapping_reduce as serial
 from experiments.metaproteomics_explorations import package_mapping_reduce_concurrent as concurrent
@@ -38,10 +36,8 @@ from experiments.metaproteomics_explorations.package_mapping_bounded_rules impor
 from outputs import anchor_mapping_runner as runner
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
-_QUERY_SCHEMA = pa.schema(
-    [("query_id", pa.int64()), ("kind", pa.string()), ("value", pa.string()), ("searchable", pa.int64())]
-)
-_MASS_SCHEMA = pa.schema([("query_id", pa.int64()), ("mass", pa.int64()), ("route", pa.int32())])
+_QUERY_SCHEMA = expanded_prepare.QUERY_SCHEMA
+_ID_SCHEMA = pa.schema([("query_id", pa.int64())])
 
 
 def _producers() -> dict:
@@ -54,41 +50,12 @@ def _producers() -> dict:
             ("baseline_ancestry", expanded_prepare),
             ("checkpoint_helpers", expanded),
             ("scientific_helpers", serial),
-            ("sql_helpers", concurrent),
+            ("taxonomy_summary", serial.taxonomy_io),
+            ("file_reduction", concurrent),
+            ("file_relations", relations),
             ("native_mass_and_taxonomy", runner),
         )
     } | {"bounded_reducer": runner.identity(__file__)}
-
-
-def _validate_legacy(shard: dict, group: dict, preparation: dict, base_scan: dict, checks: serial._Identities) -> None:
-    """Check the original native candidate population, not its old assignments."""
-    certificate = shard["candidate_reuse"]
-    legacy_work = runner.read_json(checks.check(certificate["work"], digest=True))
-    if (
-        hashlib.sha256(runner.compact(legacy_work).encode()).hexdigest() != certificate["work_sha256"]
-        or legacy_work.get("engine") != legacy_scan.ENGINE
-        or legacy_work.get("scientific_model") != legacy_rules.MODEL
-        or legacy_work.get("policy") != legacy_rules.POLICY
-        or legacy_work.get("producers") != legacy_scan._producer_identities()
-        or certificate["legacy_query_coverage"] != legacy_work["query_coverage"]
-        or certificate["bounded_query_coverage"] != group["query_coverage"]
-        or certificate["query_filter"] != shard["query_filter"]
-        or legacy_work["database"] != group["legacy_database"]
-        or legacy_work["preparation"] != preparation["legacy_preparation"]
-        or legacy_work["group"] != group["legacy_group"]
-        or legacy_work["references"] != preparation["references"]
-        or any(legacy_work[key] != base_scan[key] for key in ("partitions", "partition_counts", "chunk_residues"))
-        or shard["query_visits"] != shard["chunks"] * legacy_work["query_coverage"]["counts"]["searchable"]
-    ):
-        raise ValueError("Reused candidate shard changed its original native population or geometry")
-    expanded._producers(legacy_work, checks)
-    legacy = runner.read_json(checks.check(preparation["legacy_preparation"], digest=True))
-    original_group = legacy["groups"][group["legacy_group"]]
-    if (
-        original_group["database"] != group["legacy_database"]
-        or original_group["query_coverage"] != certificate["legacy_query_coverage"]
-    ):
-        raise ValueError("Reused candidate shard is not bound to the legacy preparation group")
 
 
 def _validate(  # noqa: C901, PLR0912, PLR0915 -- exhaustive frozen population and partition proof
@@ -125,16 +92,15 @@ def _validate(  # noqa: C901, PLR0912, PLR0915 -- exhaustive frozen population a
     for field in ("references", "auxiliary_taxonomy", "population"):
         if preparation.get(field) != base[field]:
             raise ValueError(f"Bounded preparation changed baseline {field}")
-    if scan.get("references") != base["references"] or preparation.get("source_database") != base["database"]:
-        raise ValueError("Bounded references or baseline ownership database changed")
-    database = checks.check(base["database"], digest=True)
-    if preparation.get("original_query_coverage") != base_scan["query_coverage"]:
-        raise ValueError("Bounded baseline query coverage changed")
-    if scanner.query_coverage(database) != base_scan["query_coverage"]:
-        raise ValueError("Baseline database does not match candidate query coverage")
-    with closing(sqlite3.connect(":memory:", uri=True)) as source:
-        source.execute("ATTACH DATABASE ? AS prepared", (database.as_uri() + "?mode=ro&immutable=1",))
-        serial._validate_prepared_database(source, base, checks)
+    if scan.get("references") != base["references"] or preparation.get("source_files") != base["files"]:
+        raise ValueError("Bounded references or baseline ownership files changed")
+    query_path = checks.check(base["files"]["queries.parquet"], digest=True)
+    if (
+        preparation.get("original_query_coverage") != base_scan["query_coverage"]
+        or scanner.query_coverage(query_path) != base_scan["query_coverage"]
+    ):
+        raise ValueError("Baseline queries do not match candidate query coverage")
+    serial._validate_prepared_files(base, checks)
     old = runner.read_json(checks.check(preparation["source_reduction"], digest=True))
     if (
         old.get("complete") is not True
@@ -154,14 +120,14 @@ def _validate(  # noqa: C901, PLR0912, PLR0915 -- exhaustive frozen population a
         raise ValueError("Bounded scan group coverage is incomplete")
     pairs = []
     for index, group in sorted(groups.items()):
-        checks.check(group["database"], digest=True)
+        checks.check(group["queries"], digest=True)
         checks.check(group["cached"], digest=True)
         group_scan = runner.read_json(checks.check(scanned[index]["scan"], digest=True))
         if (
             group_scan.get("complete") is not True
             or group_scan.get("group") != index
             or group_scan.get("kind") != group["kind"]
-            or group_scan.get("database") != group["database"]
+            or group_scan.get("queries") != group["query_coverage"]["counts"]
             or group_scan.get("query_coverage") != group["query_coverage"]
             or group_scan.get("preparation") != prepared_identity
             or group_scan.get("policy") != POLICY
@@ -170,9 +136,11 @@ def _validate(  # noqa: C901, PLR0912, PLR0915 -- exhaustive frozen population a
             raise ValueError(f"Incompatible bounded group scan {index}")
         expanded._producers(group_scan, checks)
         work = runner.read_json(checks.check(scanned[index]["work"], digest=True))
+        if work.get("queries") != group["queries"]:
+            raise ValueError("Bounded scan changed its frozen query file")
         digest = hashlib.sha256(runner.compact(work).encode()).hexdigest()
         if group_scan.get("work_sha256") != digest or any(
-            group_scan.get(key) != value for key, value in work.items() if key != "schema"
+            group_scan.get(key) != value for key, value in work.items() if key not in {"schema", "queries"}
         ):
             raise ValueError("Bounded scan changed its committed work bindings")
         reuse = runner.read_json(checks.check(group_scan["reuse"], digest=True))
@@ -193,25 +161,11 @@ def _validate(  # noqa: C901, PLR0912, PLR0915 -- exhaustive frozen population a
             if key not in grid or key in seen or shard.get("queries_consumed") is not True:
                 raise ValueError("Duplicate, missing or incomplete bounded scan partition")
             seen.add(key)
-            selected = shard.get("query_filter")
-            if selected is not None:
-                if (
-                    group["kind"] != "sequence"
-                    or selected != {"depth": 2, "max_source_id": preparation["source_counts"]["sequence"]}
-                    or reused.get(key) != shard
-                    or shard.get("candidate_reuse") != reuse["certificate"]
-                ):
-                    raise ValueError("Legacy candidate shard has an invalid bounded query filter or certificate")
-                if not seen_reused:
-                    _validate_legacy(shard, group, preparation, base_scan, checks)
-                if (
-                    shard["query_visits"]
-                    != shard["chunks"] * reuse["certificate"]["legacy_query_coverage"]["counts"]["searchable"]
-                ):
-                    raise ValueError("Reused partition did not consume every original candidate query")
-                seen_reused.add(key)
-            elif shard["query_visits"] != shard["chunks"] * group["query_coverage"]["counts"]["searchable"]:
-                raise ValueError("Fresh bounded partition did not consume every delta query")
+            if (
+                shard.get("query_filter") is not None
+                or shard["query_visits"] != shard["chunks"] * group["query_coverage"]["counts"]["searchable"]
+            ):
+                raise ValueError("Bounded partition did not consume every delta query")
             checks.check(shard["output"], digest=True)
         if seen_reused != set(reused):
             raise ValueError("Committed reusable candidate coverage is absent from the scan")
@@ -230,480 +184,748 @@ def _validate(  # noqa: C901, PLR0912, PLR0915 -- exhaustive frozen population a
         "scan_identity": scan_identity,
         "base": base,
         "base_scan": base_scan,
-        "database": database,
+        "files": base["files"],
         "groups": pairs,
     }
 
 
-def _query_batches(db: duckdb.DuckDBPyConnection, sql: str, size: int) -> Iterator[pa.RecordBatch]:
-    """Snapshot only matched rows before interleaving transactional SQL writes.
-
-    A second DuckDB cursor cannot see this transaction's new tables, and a new
-    query on the same cursor invalidates its unfinished Arrow stream. A bounded
-    Parquet snapshot avoids both silent truncation and an in-memory all-hit map.
-    """
-    database = next(path for _, _, path in db.execute("PRAGMA database_list").fetchall() if path)
-    with TemporaryDirectory(prefix="matched-rows-", dir=Path(database).parent) as scratch:
-        path = Path(scratch) / "rows.parquet"
-        expanded_prepare._copy(db, sql, path)
-        with pq.ParquetFile(path) as parquet:
-            yield from parquet.iter_batches(batch_size=size)
+_GROUP_WINDOW_SCHEMA = pa.schema(
+    [
+        ("group_id", pa.int64()),
+        ("norm", pa.string()),
+        ("form_id", pa.int64()),
+        ("bag_query_id", pa.int64()),
+        *list(precursor.OWNER_WINDOW_SCHEMA)[1:],
+    ]
+)
+_ROUTE_SCHEMA = pa.schema([("query_id", pa.int64()), ("group_id", pa.int64()), ("route", pa.int32())])
+_GROUP_EVIDENCE_SCHEMA = pa.schema([("group_id", pa.int64()), ("reference", pa.string()), ("taxid", pa.int64())])
 
 
-def _query_rows(db: duckdb.DuckDBPyConnection, sql: str) -> Iterator[tuple]:
-    for batch in _query_batches(db, sql, serial.BATCH_SIZE):
-        yield from zip(*(column.to_pylist() for column in batch.columns), strict=True)
-
-
-def _initialize(db: duckdb.DuckDBPyConnection, inputs: dict, windows: Path) -> dict:
-    concurrent._load_prepared(db, inputs["database"])
-    preparation = inputs["preparation"]
-    db.execute("CREATE TABLE sources AS SELECT * FROM read_parquet(?)", [preparation["sources"]["path"]])
-    db.execute(
-        "CREATE TABLE bag_completeness AS SELECT * FROM read_parquet(?)", [preparation["bag_completeness"]["path"]]
+def _initialize(inputs: dict, windows: Path, work: Path, memory_gb: int) -> dict:  # noqa: C901 -- exact population, window and completeness validation
+    work.mkdir(parents=True, exist_ok=True)
+    budget = memory_gb * 1024**3 // 3
+    expected = expanded_prepare._source_rows(inputs["base"], work, memory_gb)
+    observed = (
+        tuple(row[name] for name in expanded_prepare.SOURCE_SCHEMA.names)
+        for row in relations.scan_rows(Path(inputs["preparation"]["sources"]["path"]))
     )
-    db.execute("CREATE TABLE owner_windows AS SELECT * FROM read_parquet(?)", [str(windows)])
-    expanded._reject(
-        db, "SELECT owner_id FROM owner_windows GROUP BY owner_id HAVING count(*)<>1 LIMIT 1", "Duplicate owner windows"
-    )
-    expanded._reject(
-        db,
-        "SELECT 1 FROM prepared.owners o FULL JOIN owner_windows w USING(owner_id) "
-        "WHERE o.owner_id IS NULL OR w.owner_id IS NULL LIMIT 1",
-        "Native windows do not cover exactly the accepted owners",
-    )
-    expanded._reject(
-        db,
-        "SELECT 1 FROM owner_windows WHERE "
-        + " OR ".join(f"lower{i} IS NULL OR upper{i} IS NULL OR lower{i}>upper{i}" for i in range(4))
-        + " LIMIT 1",
-        "Invalid native closed owner windows",
-    )
-    db.read_parquet(preparation["baseline_queries"]["path"]).create_view("baseline_catalog")
-    db.execute("""CREATE TABLE expected_sources AS
-        SELECT row_number() OVER(ORDER BY kind_order,norm,query_id)::BIGINT source_id,
-               kind,value,query_id original_bag_query_id
-        FROM (SELECT 0 kind_order,'sequence' kind,norm AS value,norm,NULL::BIGINT query_id
-              FROM (SELECT DISTINCT norm FROM prepared.owners)
-              UNION ALL SELECT 1,'bag',value,NULL,query_id FROM baseline_catalog WHERE kind='bag')""")
-    expanded._reject(
-        db,
-        "(SELECT * FROM sources EXCEPT ALL SELECT * FROM expected_sources) UNION ALL "
-        "(SELECT * FROM expected_sources EXCEPT ALL SELECT * FROM sources) LIMIT 1",
-        "Bounded sources differ from the deterministic complete baseline population",
-    )
-    db.execute("DROP TABLE expected_sources")
-    expanded._reject(
-        db,
-        "SELECT source_id FROM bag_completeness GROUP BY source_id HAVING count(*)<>1 LIMIT 1",
-        "Duplicate bounded completeness source",
-    )
-    expanded._reject(
-        db,
-        "SELECT 1 FROM bag_completeness b FULL JOIN (SELECT * FROM sources WHERE kind='bag') s USING(source_id) "
-        "WHERE b.source_id IS NULL OR s.source_id IS NULL OR b.first_unsearchable_depth IS NULL "
-        "OR b.first_unsearchable_depth NOT BETWEEN 0 AND 2 LIMIT 1",
-        "Bounded bag completeness does not cover exactly the original bags",
-    )
-    db.execute("""CREATE TABLE owner_completeness AS
-        SELECT o.owner_id,(o.bag_status<>'unsearchable' AND coalesce(b.first_unsearchable_depth,0)=0) search_complete
-        FROM prepared.owners o LEFT JOIN sources s ON s.original_bag_query_id=o.bag_query_id
-        LEFT JOIN bag_completeness b USING(source_id);
-        CREATE TABLE accepted_evidence(owner_id BIGINT,reference VARCHAR,taxid BIGINT);
-        CREATE TABLE terminal_routes(query_id BIGINT,owner_id BIGINT);
-    """)
-    owners, norms = db.execute("SELECT count(*),count(DISTINCT norm) FROM prepared.owners").fetchone()
-    if (owners, norms) != (inputs["base"]["population"]["owners"], inputs["base"]["population"]["norms"]):
-        raise ValueError("Accepted owner/peptide cohort changed during import")
-    return {"owners": owners, "norms": norms}
-
-
-def _predicate(shard: dict, group: dict | None, preparation: dict) -> str:
-    if shard.get("query_filter") is None:
-        return "TRUE"
-    if group is None or group["kind"] != "sequence":
-        raise ValueError("Legacy query filtering is only valid for sequence groups")
-    return (
-        f"((query_id >> 30)&3)=2 AND (query_id >> 32) BETWEEN 1 AND {int(preparation['source_counts']['sequence'])} "
-        f"AND (((query_id >> 32)-1)%{int(preparation['sequence_groups'])})={int(group['group'])}"
+    if any(left != right for left, right in zip_longest(expected, observed)):
+        raise ValueError("Bounded sources differ from the deterministic complete baseline population")
+    owner_path = Path(inputs["files"]["owners.parquet"]["path"])
+    names = ("owner_id", "norm", "form_id", "bag_query_id")
+    owner_schema = pa.schema([pq.read_schema(owner_path).field(name) for name in names])
+    owners = relations.Relation((owner_path,), owner_schema, ("owner_id",), inputs["base"]["population"]["owners"])
+    window_relation = expanded._relation(windows, ("owner_id",))
+    joined_schema = pa.schema([*owner_schema, *list(precursor.OWNER_WINDOW_SCHEMA)[1:]])
+    joined = relations.merge_join(
+        owners, window_relation, ("owner_id",), ("owner_id",), joined_schema, how="outer", memory_bytes=budget
     )
 
+    def checked() -> Iterator[pa.RecordBatch]:
+        for batch in joined:
+            if (
+                batch.column("owner_id").null_count
+                or batch.column("norm").null_count
+                or any(
+                    batch.column(f"{bound}{index}").null_count
+                    or pc.any(pc.greater(batch.column(f"lower{index}"), batch.column(f"upper{index}"))).as_py()
+                    for index in range(4)
+                    for bound in ("lower", "upper")
+                )
+            ):
+                raise ValueError("Native windows do not cover exactly the accepted owners or are invalid")
+            yield batch
 
-def _candidate_evidence(  # noqa: PLR0913 -- separate immutable population and shard bindings
-    db: duckdb.DuckDBPyConnection,
+    addressed = relations.sort_relation(
+        checked(), joined_schema, ("owner_id",), work / "addressed.parquet", memory_bytes=budget
+    )
+    if addressed.rows != inputs["base"]["population"]["owners"]:
+        raise ValueError("Native windows do not cover exactly the accepted owners")
+    signature = tuple(joined_schema.names[1:])
+    groups = relations.sort_relation(
+        (batch.select(list(signature)) for batch in relations.scan_batches(addressed)),
+        pa.schema(list(joined_schema)[1:]),
+        signature,
+        work / "signatures.parquet",
+        memory_bytes=budget,
+        unique=True,
+    )
+
+    def numbered() -> Iterator[pa.RecordBatch]:
+        offset = 1
+        for batch in relations.scan_batches(groups):
+            yield pa.RecordBatch.from_arrays(
+                [pa.array(np.arange(offset, offset + batch.num_rows, dtype=np.int64)), *batch.columns],
+                schema=_GROUP_WINDOW_SCHEMA,
+            )
+            offset += batch.num_rows
+
+    group_path = work / "groups.parquet"
+    relations.write_batches(group_path, _GROUP_WINDOW_SCHEMA, numbered())
+    by_signature = expanded._sorted(group_path, work / "groups_by_signature.parquet", signature, memory_gb)
+    owner_signatures = expanded._sorted(addressed.paths[0], work / "owners_by_signature.parquet", signature, memory_gb)
+    map_schema = pa.schema([("owner_id", pa.int64()), ("group_id", pa.int64())])
+    mapped = relations.merge_join(
+        owner_signatures, by_signature, signature, signature, map_schema, memory_bytes=budget, nulls_equal=True
+    )
+    owner_groups = work / "owner_groups.parquet"
+    relations.sort_relation(mapped, map_schema, ("group_id", "owner_id"), owner_groups, memory_bytes=budget)
+    sequence_count = inputs["preparation"]["source_counts"]["sequence"]
+    source_count = inputs["preparation"]["source_counts"]["total"]
+    expected_bag = sequence_count + 1
+    for row in relations.scan_rows(Path(inputs["preparation"]["bag_completeness"]["path"])):
+        if (
+            row["source_id"] != expected_bag
+            or row["first_unsearchable_depth"] is None
+            or not 0 <= row["first_unsearchable_depth"] <= 2
+        ):
+            raise ValueError("Bounded bag completeness does not cover exactly the original bags")
+        expected_bag += 1
+    if expected_bag != source_count + 1:
+        raise ValueError("Bounded bag completeness does not cover exactly the original bags")
+    expanded_inputs = {
+        **inputs,
+        "sources": Path(inputs["preparation"]["sources"]["path"]),
+        "completeness": Path(inputs["preparation"]["bag_completeness"]["path"]),
+    }
+    completeness = expanded._owner_completeness(expanded_inputs, work, 2, memory_gb)
+    return {
+        "groups": group_path,
+        "owner_groups": owner_groups,
+        "owner_completeness": completeness,
+        "owners": addressed.rows,
+        "norms": inputs["base"]["population"]["norms"],
+    }
+
+
+def _candidate_evidence(  # noqa: C901 -- validate every raw partition before projection
     scan: dict,
     group: dict | None,
     preparation: dict,
     checks: serial._Identities,
     progress: queries._Progress,
+    work: Path,
+    memory_gb: int,
 ) -> dict:
-    """Factor complete raw candidates while retaining their immutable shard locators."""
-    db.execute("CREATE TABLE stage_evidence(query_id BIGINT,reference VARCHAR,taxid BIGINT)")
-    raw_count, retained = 0, 0
-    for shard in scan["shards"]:
-        path = checks.check(shard["output"], digest=True)
-        with pq.ParquetFile(path) as parquet:
+    raw_count = 0
+
+    def batches() -> Iterator[pa.RecordBatch]:
+        nonlocal raw_count
+        for shard in scan["shards"]:
+            path = checks.check(shard["output"], digest=True)
+            reference = shard["reference"]
+            if reference not in serial.REFERENCES:
+                raise ValueError("Unexpected candidate reference")
+            filtered = shard.get("query_filter") is not None
+            if filtered and (group is None or group["kind"] != "sequence"):
+                raise ValueError("Legacy query filtering is only valid for sequence groups")
+            with pq.ParquetFile(path) as parquet:
+                if (
+                    not parquet.schema_arrow.equals(scanner.HIT_SCHEMA, check_metadata=False)
+                    or parquet.metadata.num_rows != shard["hit_count"]
+                ):
+                    raise ValueError(f"Raw candidate schema/count changed: {path}")
+                for batch in parquet.iter_batches(batch_size=serial.BATCH_SIZE, use_threads=False):
+                    ids = batch.column("query_id")
+                    if (
+                        ids.null_count
+                        or pc.any(pc.less_equal(ids, 0)).as_py()
+                        or any(
+                            batch.column(name).null_count or pc.any(pc.equal(batch.column(name), "")).as_py()
+                            for name in ("protein_id", "record_id", "header")
+                        )
+                    ):
+                        raise ValueError("Missing candidate query/protein provenance")
+                    taxids = batch.column("taxid")
+                    if reference == "uniref100" and (taxids.null_count or pc.any(pc.less_equal(taxids, 0)).as_py()):
+                        raise ValueError("Invalid raw UniRef TaxID")
+                    selected = batch
+                    if filtered:
+                        values = ids.to_numpy(zero_copy_only=False)
+                        sources = values >> 32
+                        selected = batch.filter(
+                            pa.array(
+                                (((values >> 30) & 3) == 2)
+                                & (sources >= 1)
+                                & (sources <= preparation["source_counts"]["sequence"])
+                                & (((sources - 1) % preparation["sequence_groups"]) == group["group"])
+                            )
+                        )
+                    table = pa.Table.from_arrays(
+                        [
+                            selected.column("query_id"),
+                            pa.repeat(reference, selected.num_rows),
+                            selected.column("taxid")
+                            if reference == "uniref100"
+                            else pa.nulls(selected.num_rows, pa.int64()),
+                        ],
+                        schema=precursor.TERMINAL_EVIDENCE_SCHEMA,
+                    )
+                    if table.num_rows:
+                        compact = table.group_by(table.schema.names).aggregate([])
+                        yield from compact.to_batches()
+            raw_count += shard["hit_count"]
+            progress.emit("Factored {:,} raw candidate rows", raw_count)
+
+    work.mkdir(parents=True, exist_ok=True)
+    evidence = work / "evidence.parquet"
+    result = relations.sort_relation(
+        batches(),
+        precursor.TERMINAL_EVIDENCE_SCHEMA,
+        tuple(precursor.TERMINAL_EVIDENCE_SCHEMA.names),
+        evidence,
+        memory_bytes=memory_gb * 1024**3 // 3,
+        unique=True,
+    )
+    return {"evidence": evidence, "raw_hit_count": raw_count, "distinct_candidate_evidence": result.rows}
+
+
+def _matched_catalog(
+    inputs: dict, group: dict | None, fresh: Path, baseline: dict | None, work: Path, memory_gb: int
+) -> dict:
+    budget = memory_gb * 1024**3 // 3
+    key_path = work / "positive_ids.parquet"
+    ids = relations.external_sort(fresh, key_path, ("query_id",), schema=_ID_SCHEMA, memory_bytes=budget, unique=True)
+    query_path = Path(inputs["files"]["queries.parquet"]["path"] if group is None else group["queries"]["path"])
+    query_relation = expanded._relation(query_path, ("query_id",))
+    joined = relations.merge_join(
+        ids,
+        query_relation,
+        ("query_id",),
+        ("query_id",),
+        expanded_prepare.QUERY_SCHEMA,
+        how="left",
+        memory_bytes=budget,
+    )
+
+    def checked() -> Iterator[pa.RecordBatch]:
+        for batch in joined:
             if (
-                not parquet.schema_arrow.equals(scanner.HIT_SCHEMA, check_metadata=False)
-                or parquet.metadata.num_rows != shard["hit_count"]
+                batch.column("kind").null_count
+                or pc.any(pc.invert(pc.fill_null(batch.column("searchable"), fill_value=False))).as_py()
             ):
-                raise ValueError(f"Raw candidate schema/count changed: {path}")
-        reference = shard["reference"]
-        if reference not in serial.REFERENCES:
-            raise ValueError("Unexpected candidate reference")
-        db.read_parquet(str(path)).create_view("raw_candidates", replace=True)
-        expanded._reject(
-            db,
-            "SELECT 1 FROM raw_candidates WHERE query_id IS NULL OR protein_id IS NULL OR protein_id='' "
-            "OR record_id IS NULL OR record_id='' OR header IS NULL OR header='' LIMIT 1",
-            "Missing candidate query/protein provenance",
-        )
-        if reference == "uniref100":
-            expanded._reject(
-                db, "SELECT 1 FROM raw_candidates WHERE taxid IS NULL OR taxid<=0 LIMIT 1", "Invalid raw UniRef TaxID"
-            )
-        condition = _predicate(shard, group, preparation)
-        db.execute(
-            "INSERT INTO stage_evidence SELECT DISTINCT query_id,?,"
-            + ("taxid" if reference == "uniref100" else "NULL::BIGINT")
-            + f" FROM raw_candidates WHERE {condition}",
-            [reference],
-        )
-        raw_count += shard["hit_count"]
-        progress.emit("Factored {:,} raw candidate rows", raw_count)
-    db.execute("DROP VIEW IF EXISTS raw_candidates")
-    db.execute(
-        "CREATE TABLE distinct_evidence AS SELECT DISTINCT * FROM stage_evidence; DROP TABLE stage_evidence; ALTER TABLE distinct_evidence RENAME TO stage_evidence"
-    )
-    retained = db.execute("SELECT count(*) FROM stage_evidence").fetchone()[0]
-    return {"raw_hit_count": raw_count, "distinct_candidate_evidence": retained}
-
-
-def _fetch_queries(db: duckdb.DuckDBPyConnection, path: Path, wanted_sql: str, target: str) -> None:
-    """Fetch only matched query values through the native SQLite primary key."""
-    db.register("_batch", pa.Table.from_batches([], schema=_QUERY_SCHEMA))
-    db.execute(f"CREATE TABLE {target} AS SELECT * FROM _batch")
-    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro&immutable=1", uri=True)) as source:
-        source.execute("CREATE TEMP TABLE wanted(query_id INTEGER PRIMARY KEY)")
-        for batch in _query_batches(db, wanted_sql, 4096):
-            source.execute("DELETE FROM wanted")
-            source.executemany("INSERT INTO wanted VALUES(?)", ((value,) for value in batch.column(0).to_pylist()))
-            found = source.execute(
-                "SELECT q.query_id,q.kind,q.value,q.searchable FROM wanted w CROSS JOIN queries q "
-                "WHERE q.query_id=w.query_id ORDER BY q.query_id"
-            ).fetchall()
-            if len(found) != batch.num_rows or any(row[3] != 1 for row in found):
                 raise ValueError("Unknown or unsearchable matched query ID")
-            arrays = [pa.array([row[i] for row in found], type=field.type) for i, field in enumerate(_QUERY_SCHEMA)]
-            db.register("_batch", pa.Table.from_arrays(arrays, schema=_QUERY_SCHEMA))
-            db.execute(f"INSERT INTO {target} SELECT * FROM _batch")
-    db.unregister("_batch")
+            yield batch
 
-
-def _matched_catalog(db: duckdb.DuckDBPyConnection, inputs: dict, group: dict | None) -> dict:
-    database = inputs["database"] if group is None else Path(group["database"]["path"])
-    _fetch_queries(db, database, "SELECT DISTINCT query_id FROM stage_evidence ORDER BY query_id", "matched_queries")
+    matched = work / "fresh_queries.parquet"
+    relations.write_batches(matched, expanded_prepare.QUERY_SCHEMA, checked())
     if group is None:
-        db.execute("CREATE TABLE baseline_evidence AS SELECT * FROM stage_evidence")
-        return {"cached_hit_aliases": 0}
-    db.execute("CREATE TABLE cached AS SELECT * FROM read_parquet(?)", [group["cached"]["path"]])
-    if db.execute("SELECT count(*) FROM cached").fetchone()[0] != group["cached_rows"]:
-        raise ValueError("Cached bounded alias census changed")
-    expanded._reject(
-        db,
-        "SELECT expanded_query_id FROM cached GROUP BY expanded_query_id HAVING count(*)<>1 LIMIT 1",
-        "Duplicate cached alias",
+        return {"matched_queries": matched, "evidence": fresh, "cached_hit_aliases": 0}
+    cached = expanded._sorted(
+        Path(group["cached"]["path"]), work / "cached_by_old.parquet", ("old_query_id",), memory_gb
     )
-    db.execute(
-        "CREATE TABLE matched_cached AS SELECT c.* FROM cached c SEMI JOIN baseline_evidence b ON c.old_query_id=b.query_id"
+    base_evidence = expanded._relation(Path(baseline["evidence"]), ("query_id",))
+    joined_schema = pa.schema([*expanded._CACHED_SCHEMA, ("reference", pa.string()), ("taxid", pa.int64())])
+    joined = relations.merge_join(
+        cached, base_evidence, ("old_query_id",), ("query_id",), joined_schema, memory_bytes=budget
     )
-    _fetch_queries(
-        db,
-        inputs["database"],
-        "SELECT DISTINCT old_query_id FROM matched_cached ORDER BY old_query_id",
-        "cached_values",
+    schema = pa.schema([("query_id", pa.int64()), ("reference", pa.string()), ("taxid", pa.int64())])
+    cached_evidence = work / "cached_evidence.parquet"
+    relations.write_batches(
+        cached_evidence,
+        schema,
+        (
+            pa.RecordBatch.from_arrays(
+                [batch.column("expanded_query_id"), batch.column("reference"), batch.column("taxid")], schema=schema
+            )
+            for batch in joined
+        ),
     )
-    db.execute(
-        "INSERT INTO matched_queries SELECT c.expanded_query_id,q.kind,q.value,q.searchable FROM matched_cached c JOIN cached_values q ON q.query_id=c.old_query_id"
+    cached_ids = relations.external_sort(
+        cached_evidence, work / "cached_ids.parquet", ("query_id",), schema=_ID_SCHEMA, memory_bytes=budget, unique=True
     )
-    db.execute(
-        "INSERT INTO stage_evidence SELECT c.expanded_query_id,b.reference,b.taxid FROM matched_cached c JOIN baseline_evidence b ON b.query_id=c.old_query_id"
+    expanded_inputs = {"base": inputs["base"]}
+    cache_catalog = expanded._cached_queries(group, expanded_inputs, work, memory_gb)
+    catalog = expanded._sorted(cache_catalog, work / "cache_catalog.parquet", ("query_id",), memory_gb)
+    stream = relations.merge_join(
+        cached_ids, catalog, ("query_id",), ("query_id",), expanded_prepare.QUERY_SCHEMA, memory_bytes=budget
     )
+    cached_values = work / "cached_values.parquet"
+    cached_count = relations.write_batches(cached_values, expanded_prepare.QUERY_SCHEMA, stream)
+    evidence = work / "all_evidence.parquet"
+    relations.external_sort(
+        [fresh, cached_evidence], evidence, tuple(schema.names), schema=schema, memory_bytes=budget, unique=True
+    )
+    output = work / "matched_queries.parquet"
+    relation = relations.external_sort(
+        [matched, cached_values], output, ("query_id",), schema=expanded_prepare.QUERY_SCHEMA, memory_bytes=budget
+    )
+    previous = 0
     preparation = inputs["preparation"]
-    seq_groups, seq_sources = int(preparation["sequence_groups"]), int(preparation["source_counts"]["sequence"])
-    group_expression = f"CASE WHEN s.kind='sequence' THEN ((s.source_id-1)%{seq_groups}) ELSE {seq_groups}+((s.source_id-{seq_sources}-1)%{int(preparation['bag_groups'])}) END"
-    expanded._reject(
-        db,
-        "SELECT 1 FROM matched_queries q LEFT JOIN sources s ON s.source_id=(q.query_id >> 32) "
-        f"WHERE s.source_id IS NULL OR q.kind<>s.kind OR ({group_expression})<>{int(group['group'])} "
-        "OR ((q.query_id >> 30)&3) NOT BETWEEN 1 AND 2 "
-        "OR (q.kind='sequence' AND ((q.query_id >> 30)&3)<>2) LIMIT 1",
-        "Matched bounded alias has invalid generating source, group or depth",
-    )
-    expanded._reject(
-        db,
-        "SELECT query_id FROM matched_queries GROUP BY query_id HAVING count(*)<>1 LIMIT 1",
-        "Cached/fresh alias coverage overlaps",
-    )
-    count = db.execute("SELECT count(*) FROM matched_cached").fetchone()[0]
-    return {"cached_hit_aliases": count}
-
-
-def _mass_routes(db: duckdb.DuckDBPyConnection, group: dict | None, progress: queries._Progress) -> dict:
-    """Calculate exact native compatibility only after restricting to positive queries."""
-    profile = runner.mass_profile()
-    db.register("_batch", pa.Table.from_batches([], schema=_MASS_SCHEMA))
-    db.execute("CREATE TABLE mass_options AS SELECT * FROM _batch")
-    pending, count = [], 0
-    for query_id, kind, value in _query_rows(db, "SELECT query_id,kind,value FROM matched_queries ORDER BY query_id"):
-        unrestricted, acetylated = precursor.query_mass_options(kind, value, profile)
-        pending.extend(
-            (query_id, mass, route) for route, masses in ((1, unrestricted), (2, acetylated)) for mass in masses
+    for batch in relations.scan_batches(relation):
+        ids = batch.column("query_id").to_numpy(zero_copy_only=False)
+        source = ids >> 32
+        depth = (ids >> 30) & 3
+        expected_group = (
+            (source - 1) % preparation["sequence_groups"]
+            if group["kind"] == "sequence"
+            else preparation["sequence_groups"]
+            + (source - preparation["source_counts"]["sequence"] - 1) % preparation["bag_groups"]
         )
-        count += 1
-        if len(pending) >= serial.BATCH_SIZE:
-            db.register("_batch", expanded_prepare._table(pending, _MASS_SCHEMA))
-            db.execute("INSERT INTO mass_options SELECT * FROM _batch")
-            pending.clear()
-        progress.emit("Computed native mass options for {:,} matched queries", count)
-    if pending:
-        db.register("_batch", expanded_prepare._table(pending, _MASS_SCHEMA))
-        db.execute("INSERT INTO mass_options SELECT * FROM _batch")
-    db.unregister("_batch")
+        if len(ids) and (ids[0] <= previous or np.any(ids[1:] <= ids[:-1])):
+            raise ValueError("Cached/fresh alias coverage overlaps")
+        if (
+            np.any(source < 1)
+            or np.any(source > preparation["source_counts"]["total"])
+            or np.any(expected_group != group["group"])
+            or np.any(depth < 1)
+            or np.any(depth > 2)
+            or (group["kind"] == "sequence" and np.any(depth != 2))
+            or pc.any(pc.not_equal(batch.column("kind"), group["kind"])).as_py()
+        ):
+            raise ValueError("Matched bounded alias has invalid generating source, group or depth")
+        if len(ids):
+            previous = ids[-1]
+    return {"matched_queries": output, "evidence": evidence, "cached_hit_aliases": cached_count}
+
+
+def _eligible_groups(
+    inputs: dict, population: dict, matched: Path, group: dict | None, work: Path, memory_gb: int
+) -> Path:
+    budget = memory_gb * 1024**3 // 3
+    groups_path = Path(population["groups"])
+    projected = pa.schema(
+        [("query_id", pa.int64()), ("group_id", pa.int64()), *list(precursor.OWNER_WINDOW_SCHEMA)[1:]]
+    )
+    query_ids = relations.external_sort(
+        matched, work / "eligible_ids.parquet", ("query_id",), schema=_ID_SCHEMA, memory_bytes=budget
+    )
+    parts = []
+    routes = (("norm_queries.parquet", "norm"), ("form_queries.parquet", "form_id")) if group is None else ()
+    for table_name, key in routes:
+        path = Path(inputs["files"][table_name]["path"])
+        table = expanded._sorted(path, work / f"{key}_queries.parquet", ("query_id",), memory_gb)
+        schema = pa.schema([("query_id", pa.int64()), table.schema.field(key)])
+        links = relations.merge_join(query_ids, table, ("query_id",), ("query_id",), schema, memory_bytes=budget)
+        linked = relations.sort_relation(
+            links, schema, (key, "query_id"), work / f"positive_{key}.parquet", memory_bytes=budget, unique=True
+        )
+        targets = expanded._sorted(groups_path, work / f"groups_by_{key}.parquet", (key,), memory_gb)
+        stream = relations.merge_join(linked, targets, (key,), (key,), projected, memory_bytes=budget)
+        output = work / f"eligible_{key}.parquet"
+        relations.write_batches(output, projected, stream)
+        parts.append(output)
+    targets = expanded._sorted(groups_path, work / "groups_by_bag.parquet", ("bag_query_id",), memory_gb)
     if group is None:
-        db.execute("""CREATE TABLE eligible_pairs AS
-            SELECT q.query_id,o.owner_id FROM matched_queries q JOIN prepared.norm_queries n USING(query_id) JOIN prepared.owners o ON o.norm=n.norm
-            UNION SELECT q.query_id,o.owner_id FROM matched_queries q JOIN prepared.form_queries f USING(query_id) JOIN prepared.owners o USING(form_id)
-            UNION SELECT q.query_id,o.owner_id FROM matched_queries q JOIN prepared.owners o ON o.bag_query_id=q.query_id""")
+        stream = relations.merge_join(
+            query_ids, targets, ("query_id",), ("bag_query_id",), projected, memory_bytes=budget
+        )
+        output = work / "eligible_bag.parquet"
+        relations.write_batches(output, projected, stream)
+        parts.append(output)
     else:
-        db.execute("""CREATE TABLE eligible_pairs AS
-            SELECT q.query_id,o.owner_id FROM matched_queries q JOIN sources s ON s.source_id=(q.query_id >> 32)
-            JOIN prepared.owners o ON o.norm=s.value WHERE s.kind='sequence'
-            UNION SELECT q.query_id,o.owner_id FROM matched_queries q JOIN sources s ON s.source_id=(q.query_id >> 32)
-            JOIN prepared.owners o ON o.bag_query_id=s.original_bag_query_id WHERE s.kind='bag'""")
-    within = " OR ".join(f"m.mass BETWEEN w.lower{i} AND w.upper{i}" for i in range(4))
-    db.execute(f"""CREATE TABLE compatible_routes AS
-        SELECT p.query_id,p.owner_id,min(m.route)::INTEGER route FROM eligible_pairs p
-        JOIN owner_windows w USING(owner_id) JOIN mass_options m USING(query_id)
-        WHERE {within} GROUP BY p.query_id,p.owner_id""")
-    db.execute("""INSERT INTO accepted_evidence
-        SELECT DISTINCT r.owner_id,e.reference,e.taxid FROM compatible_routes r JOIN stage_evidence e USING(query_id) WHERE r.route=1;
-        INSERT INTO terminal_routes SELECT query_id,owner_id FROM compatible_routes WHERE route=2;
-        CREATE TABLE terminal_queries AS SELECT DISTINCT query_id FROM compatible_routes WHERE route=2;
-    """)
+        schema = pa.schema([("query_id", pa.int64()), ("source_id", pa.int64())])
+
+        def encoded() -> Iterator[pa.RecordBatch]:
+            for batch in relations.scan_batches(query_ids):
+                ids = batch.column("query_id").to_numpy(zero_copy_only=False)
+                yield pa.RecordBatch.from_arrays([batch.column("query_id"), pa.array(ids >> 32)], schema=schema)
+
+        encoded_ids = relations.sort_relation(
+            encoded(), schema, ("source_id",), work / "encoded_ids.parquet", memory_bytes=budget
+        )
+        sources = expanded._relation(Path(inputs["preparation"]["sources"]["path"]), ("source_id",))
+        schema = pa.schema([("query_id", pa.int64()), *expanded._SOURCE_SCHEMA])
+        source_links = relations.merge_join(
+            encoded_ids, sources, ("source_id",), ("source_id",), schema, memory_bytes=budget
+        )
+        key = "norm" if group["kind"] == "sequence" else "bag_query_id"
+        linked_schema = pa.schema([("query_id", pa.int64()), (key, pa.string() if key == "norm" else pa.int64())])
+        linked_batches = (
+            pa.RecordBatch.from_arrays(
+                [batch.column("query_id"), batch.column("value" if key == "norm" else "original_bag_query_id")],
+                schema=linked_schema,
+            )
+            for batch in source_links
+        )
+        links = relations.sort_relation(
+            linked_batches, linked_schema, (key,), work / "source_links.parquet", memory_bytes=budget
+        )
+        target = expanded._sorted(groups_path, work / "source_groups.parquet", (key,), memory_gb)
+        stream = relations.merge_join(links, target, (key,), (key,), projected, memory_bytes=budget)
+        output = work / "eligible_source.parquet"
+        relations.write_batches(output, projected, stream)
+        parts.append(output)
+    output = work / "eligible_groups.parquet"
+    relations.external_sort(parts, output, ("query_id", "group_id"), schema=projected, memory_bytes=budget, unique=True)
+    return output
+
+
+def _mass_routes(
+    inputs: dict,
+    population: dict,
+    catalog: dict,
+    group: dict | None,
+    work: Path,
+    memory_gb: int,
+    progress: queries._Progress,
+) -> dict:
+    eligible = _eligible_groups(inputs, population, Path(catalog["matched_queries"]), group, work, memory_gb)
+    stream = iter(groupby(relations.scan_rows(eligible), key=lambda row: row["query_id"]))
+    current = next(stream, None)
+    profile = runner.mass_profile()
+    count = eligible_count = unrestricted = acetyl = 0
+
+    def routes() -> Iterator[dict]:
+        nonlocal current, count, eligible_count, unrestricted, acetyl
+        for query_id, kind, value, _ in scanner.query_rows(Path(catalog["matched_queries"])):
+            options = precursor.query_mass_options(kind, value, profile)
+            count += 1
+            if current is not None and current[0] == query_id:
+                for owner_group in current[1]:
+                    eligible_count += 1
+                    windows = tuple((owner_group[f"lower{index}"], owner_group[f"upper{index}"]) for index in range(4))
+                    route = precursor.owner_route(options, windows)
+                    if route:
+                        unrestricted += route == 1
+                        acetyl += route == 2
+                        yield {"query_id": query_id, "group_id": owner_group["group_id"], "route": route}
+                current = next(stream, None)
+            progress.emit("Computed native mass routes for {:,} matched queries", count)
+        if current is not None:
+            raise ValueError("Eligible route has no positive query")
+
+    route_path = work / "routes.parquet"
+    relations.write_rows(route_path, _ROUTE_SCHEMA, routes())
+    terminal_schema = pa.schema([("query_id", pa.int64()), ("group_id", pa.int64())])
+    terminal = work / "terminal_routes.parquet"
+    relation = expanded._relation(route_path, ("query_id",))
+    accepted_schema = pa.schema([("query_id", pa.int64()), ("group_id", pa.int64())])
+    accepted = work / "unrestricted_routes.parquet"
+
+    def selected(which: int) -> Iterator[pa.RecordBatch]:
+        for batch in relations.scan_batches(relation):
+            yield batch.filter(pc.equal(batch.column("route"), which)).select(accepted_schema.names)
+
+    relations.write_batches(accepted, accepted_schema, selected(1))
+    relations.write_batches(terminal, terminal_schema, selected(2))
+    output = work / "accepted.parquet"
+    joined = relations.merge_join(
+        expanded._relation(accepted, ("query_id",)),
+        expanded._relation(Path(catalog["evidence"]), ("query_id",)),
+        ("query_id",),
+        ("query_id",),
+        _GROUP_EVIDENCE_SCHEMA,
+        memory_bytes=memory_gb * 1024**3 // 3,
+    )
+    relations.sort_relation(
+        joined,
+        _GROUP_EVIDENCE_SCHEMA,
+        tuple(_GROUP_EVIDENCE_SCHEMA.names),
+        output,
+        memory_bytes=memory_gb * 1024**3 // 3,
+        unique=True,
+    )
     return {
+        "accepted": output,
+        "terminal_routes": terminal,
         "matched_queries": count,
-        "eligible_owner_query_pairs": db.execute("SELECT count(*) FROM eligible_pairs").fetchone()[0],
-        "unrestricted_owner_routes": db.execute("SELECT count(*) FROM compatible_routes WHERE route=1").fetchone()[0],
-        "acetyl_required_owner_routes": db.execute("SELECT count(*) FROM compatible_routes WHERE route=2").fetchone()[
-            0
-        ],
+        "eligible_owner_query_pairs": eligible_count,
+        "unrestricted_owner_routes": unrestricted,
+        "acetyl_required_owner_routes": acetyl,
     }
 
 
-def _spool_terminal(
-    db: duckdb.DuckDBPyConnection,
-    scan: dict,
-    destination: Path,
-    *,
-    cached: bool,
-) -> dict:
-    """Retain genuine matching records only for queries with acetyl-required owners."""
-    if db.execute("SELECT 1 FROM terminal_queries LIMIT 1").fetchone() is None:
+def _spool_terminal(spool_queries: Path, scan: dict, destination: Path, memory_gb: int = 1) -> dict:
+    """Pack complete matching witness records into one typed file per stage."""
+    if pq.ParquetFile(spool_queries).metadata.num_rows == 0:
         return {"rows": 0, "files": []}
     destination.mkdir(parents=True, exist_ok=True)
-    if cached:
-        db.execute(
-            "CREATE VIEW spool_queries AS SELECT c.old_query_id raw_query_id,q.* FROM matched_cached c JOIN matched_queries q ON q.query_id=c.expanded_query_id JOIN terminal_queries t ON t.query_id=q.query_id"
+    budget = memory_gb * 1024**3 // 3
+    with TemporaryDirectory(prefix="bounded-terminal-stage-") as scratch:
+        work = Path(scratch)
+        lookup = relations.build_lookup(spool_queries, "raw_query_id", work / "lookup")
+        keys = np.load(lookup["keys"], mmap_mode="r")
+        raw_schema = pa.schema(
+            [
+                ("raw_query_id", pa.int64()),
+                ("reference", pa.string()),
+                ("partition", pa.int32()),
+                ("partitions", pa.int32()),
+                *list(scanner.HIT_SCHEMA)[1:],
+            ]
         )
-    else:
-        db.execute(
-            "CREATE VIEW spool_queries AS SELECT q.query_id raw_query_id,q.* FROM matched_queries q JOIN terminal_queries t USING(query_id)"
+
+        def candidates() -> Iterator[pa.RecordBatch]:
+            for shard in scan["shards"]:
+                for batch in relations.scan_batches(Path(shard["output"]["path"])):
+                    ids = batch.column("query_id").to_numpy(zero_copy_only=False)
+                    positions = np.searchsorted(keys, ids)
+                    keep = positions < len(keys)
+                    if len(keys):
+                        keep &= keys[np.minimum(positions, len(keys) - 1)] == ids
+                    selected = batch.filter(pa.array(keep))
+                    yield pa.RecordBatch.from_arrays(
+                        [
+                            selected.column("query_id"),
+                            pa.repeat(shard["reference"], selected.num_rows),
+                            pa.repeat(pa.scalar(shard["partition"], pa.int32()), selected.num_rows),
+                            pa.repeat(
+                                pa.scalar(scan["partition_counts"][shard["reference"]], pa.int32()), selected.num_rows
+                            ),
+                            *selected.columns[1:],
+                        ],
+                        schema=raw_schema,
+                    )
+
+        raw = relations.sort_relation(
+            candidates(), raw_schema, ("raw_query_id",), work / "hits.parquet", memory_bytes=budget
         )
-    count = 0
-    files = []
-    for index, shard in enumerate(scan["shards"]):
-        db.read_parquet(shard["output"]["path"]).create_view("spool_hits", replace=True)
-        reference, partition = shard["reference"], shard["partition"]
-        db.execute(
-            """CREATE TEMP TABLE terminal_batch AS
-            SELECT DISTINCT ?::VARCHAR AS reference,?::INTEGER AS "partition",?::INTEGER AS partitions,
-                q.query_id,h.record_id,q.kind,q.value,h.taxid,h.protein_id,h.header
-            FROM spool_hits h JOIN spool_queries q ON q.raw_query_id=h.query_id""",
-            [reference, partition, scan["partition_counts"][reference]],
+        query_relation = expanded._relation(spool_queries, ("raw_query_id",))
+        joined = relations.merge_join(
+            raw,
+            query_relation,
+            ("raw_query_id",),
+            ("raw_query_id",),
+            precursor.TERMINAL_CANDIDATE_SCHEMA,
+            memory_bytes=budget,
         )
-        rows = db.execute("SELECT count(*) FROM terminal_batch").fetchone()[0]
-        if rows:
-            path = destination / f"{index:06d}.parquet"
-            expanded_prepare._copy(db, "SELECT * FROM terminal_batch ORDER BY query_id,record_id", path)
-            count += rows
+        private = work / "candidates.parquet"
+        result = relations.sort_relation(
+            joined,
+            precursor.TERMINAL_CANDIDATE_SCHEMA,
+            tuple(precursor.TERMINAL_CANDIDATE_SCHEMA.names),
+            private,
+            memory_bytes=budget,
+            unique=True,
+        )
+        files = []
+        if result.rows:
+            path = destination / "candidates.parquet"
+            relations._publish(private, path)
             files.append(runner.identity(path))
-        db.execute("DROP TABLE terminal_batch")
-    db.execute("DROP VIEW spool_queries; DROP VIEW IF EXISTS spool_hits")
-    return {"rows": count, "files": files}
+    return {"rows": result.rows, "files": files}
 
 
-def _candidate_stage(  # noqa: PLR0913 -- checkpoint stage retains explicit inputs and output
-    db: duckdb.DuckDBPyConnection,
+def _candidate_stage(
     inputs: dict,
+    population: dict,
     group: dict | None,
     scan: dict,
+    baseline: dict | None,
     checks: serial._Identities,
     progress: queries._Progress,
-    candidates: Path,
+    work: Path,
+    candidate_output: Path,
+    memory_gb: int,
 ) -> dict:
-    report = _candidate_evidence(db, scan, group, inputs["preparation"], checks, progress)
-    report.update(_matched_catalog(db, inputs, group))
-    report.update(_mass_routes(db, group, progress))
-    terminal_parts = [_spool_terminal(db, scan, candidates / "fresh", cached=False)]
+    work.mkdir(parents=True, exist_ok=True)
+    evidence = _candidate_evidence(scan, group, inputs["preparation"], checks, progress, work, memory_gb)
+    catalog = _matched_catalog(inputs, group, Path(evidence["evidence"]), baseline, work, memory_gb)
+    routes = _mass_routes(inputs, population, catalog, group, work, memory_gb, progress)
+    terminal_ids = relations.external_sort(
+        Path(routes["terminal_routes"]),
+        work / "terminal_ids.parquet",
+        ("query_id",),
+        schema=_ID_SCHEMA,
+        memory_bytes=memory_gb * 1024**3 // 3,
+        unique=True,
+    )
+    query_schema = expanded_prepare.QUERY_SCHEMA
+    stream = relations.merge_join(
+        terminal_ids,
+        expanded._relation(Path(catalog["matched_queries"]), ("query_id",)),
+        ("query_id",),
+        ("query_id",),
+        query_schema,
+        memory_bytes=memory_gb * 1024**3 // 3,
+    )
+    selected = work / "terminal_queries.parquet"
+    relations.write_batches(selected, query_schema, stream)
+    spool_schema = pa.schema([("raw_query_id", pa.int64()), *list(query_schema)[:-1]])
+    spool_paths = []
+    fresh = work / "fresh_spool.parquet"
+    query_path = Path(group["queries"]["path"] if group is not None else inputs["files"]["queries.parquet"]["path"])
+    fresh_ids = relations.Relation(
+        (query_path,), _ID_SCHEMA, ("query_id",), pq.ParquetFile(query_path).metadata.num_rows
+    )
+    fresh_stream = relations.merge_join(
+        expanded._relation(selected, ("query_id",)),
+        fresh_ids,
+        ("query_id",),
+        ("query_id",),
+        query_schema,
+        how="left_semi",
+        memory_bytes=memory_gb * 1024**3 // 3,
+    )
+    relations.write_batches(
+        fresh,
+        spool_schema,
+        (
+            pa.RecordBatch.from_arrays(
+                [batch.column("query_id"), batch.column("query_id"), batch.column("kind"), batch.column("value")],
+                schema=spool_schema,
+            )
+            for batch in fresh_stream
+        ),
+    )
+    fresh_sorted = expanded._sorted(fresh, work / "fresh_spool_sorted.parquet", ("raw_query_id",), memory_gb)
+    fresh_report = _spool_terminal(fresh_sorted.paths[0], scan, candidate_output / "fresh", memory_gb)
+    spool_paths.extend(fresh_report["files"])
     if group is not None:
-        terminal_parts.append(_spool_terminal(db, inputs["base_scan"], candidates / "cached", cached=True))
-        db.execute("DROP TABLE cached; DROP TABLE matched_cached; DROP TABLE cached_values")
-    for name in (
-        "stage_evidence",
-        "matched_queries",
-        "mass_options",
-        "eligible_pairs",
-        "compatible_routes",
-        "terminal_queries",
-    ):
-        db.execute(f"DROP TABLE {name}")
-    report["terminal_candidate_records"] = sum(part["rows"] for part in terminal_parts)
-    report["terminal_candidate_files"] = [record for part in terminal_parts for record in part["files"]]
-    return report
-
-
-def _project_terminal(db: duckdb.DuckDBPyConnection, evidence: Path) -> dict:
-    db.execute("CREATE TABLE terminal_evidence AS SELECT * FROM read_parquet(?)", [str(evidence)])
-    expanded._reject(
-        db,
-        "SELECT 1 FROM terminal_evidence e ANTI JOIN terminal_routes r USING(query_id) LIMIT 1",
-        "Unexpected verified terminal query",
-    )
-    db.execute(
-        "INSERT INTO accepted_evidence SELECT DISTINCT r.owner_id,e.reference,e.taxid FROM terminal_routes r JOIN terminal_evidence e USING(query_id)"
-    )
-    return {"distinct_terminal_evidence": db.execute("SELECT count(*) FROM terminal_evidence").fetchone()[0]}
-
-
-def _factor_outputs(db: duckdb.DuckDBPyConnection) -> dict:
-    db.execute("""CREATE TABLE owner_taxa AS SELECT DISTINCT owner_id,taxid FROM accepted_evidence WHERE reference='uniref100';
-        CREATE TABLE owner_presence AS SELECT DISTINCT owner_id,reference FROM accepted_evidence WHERE reference<>'uniref100';
-        CREATE TABLE peptide_taxa AS SELECT DISTINCT o.norm,t.taxid FROM owner_taxa t JOIN prepared.owners o USING(owner_id);
-        CREATE TABLE peptide_presence AS SELECT DISTINCT o.norm,p.reference FROM owner_presence p JOIN prepared.owners o USING(owner_id);
-        CREATE TABLE population_norms AS SELECT o.norm,count(*) owner_count,bool_or(o.source='catalogue') catalogue,
-            bool_or(o.source='appended') appended,bool_and(c.search_complete) search_complete
-            FROM prepared.owners o JOIN owner_completeness c USING(owner_id) GROUP BY o.norm;
-    """)
+        cached = expanded._sorted(
+            Path(group["cached"]["path"]), work / "cached_by_expanded.parquet", ("expanded_query_id",), memory_gb
+        )
+        cached_schema = pa.schema([*query_schema, ("old_query_id", pa.int64())])
+        cached_stream = relations.merge_join(
+            expanded._relation(selected, ("query_id",)),
+            cached,
+            ("query_id",),
+            ("expanded_query_id",),
+            cached_schema,
+            memory_bytes=memory_gb * 1024**3 // 3,
+        )
+        path = work / "cached_spool.parquet"
+        relations.write_batches(
+            path,
+            spool_schema,
+            (
+                pa.RecordBatch.from_arrays(
+                    [
+                        batch.column("old_query_id"),
+                        batch.column("query_id"),
+                        batch.column("kind"),
+                        batch.column("value"),
+                    ],
+                    schema=spool_schema,
+                )
+                for batch in cached_stream
+            ),
+        )
+        sorted_cached = expanded._sorted(path, work / "cached_spool_sorted.parquet", ("raw_query_id",), memory_gb)
+        cached_report = _spool_terminal(
+            sorted_cached.paths[0], inputs["base_scan"], candidate_output / "cached", memory_gb
+        )
+        spool_paths.extend(cached_report["files"])
     return {
-        "owner_taxa": db.execute("SELECT count(*) FROM owner_taxa").fetchone()[0],
-        "owner_presence": db.execute("SELECT count(*) FROM owner_presence").fetchone()[0],
+        **evidence,
+        **catalog,
+        **routes,
+        "terminal_candidate_files": spool_paths,
+        "terminal_candidate_rows": sum(pq.ParquetFile(record["path"]).metadata.num_rows for record in spool_paths),
     }
 
 
-def _outcome_rows(db: duckdb.DuckDBPyConnection, attribution: Callable, *, owners: bool) -> Iterator[dict]:
-    """Merge bounded raw-taxon unions with the full accepted owner/peptide census."""
-    level, key = ("owner", "owner_id") if owners else ("peptide", "norm")
-    rows = concurrent._Rows(db)
-    taxa = iter(groupby(rows.execute(f"SELECT {key},taxid FROM {level}_taxa ORDER BY 1,2"), key=lambda row: row[0]))
-    presence = iter(
-        groupby(rows.execute(f"SELECT {key},reference FROM {level}_presence ORDER BY 1,2"), key=lambda row: row[0])
+def _project_terminal(stages: list[dict], terminal: Path, work: Path, memory_gb: int) -> Path:
+    route_schema = pa.schema([("query_id", pa.int64()), ("group_id", pa.int64())])
+    routes = relations.external_sort(
+        [Path(stage["terminal_routes"]) for stage in stages],
+        work / "all_terminal_routes.parquet",
+        ("query_id", "group_id"),
+        schema=route_schema,
+        memory_bytes=memory_gb * 1024**3 // 3,
+        unique=True,
     )
-    next_taxa, next_presence = next(taxa, None), next(presence, None)
-    if owners:
-        names = serial.OWNER_SCHEMA.names[:8]
-        population = rows.execute(
-            "SELECT o.*,c.search_complete FROM prepared.owners o JOIN owner_completeness c USING(owner_id) ORDER BY o.owner_id"
-        )
-    else:
-        names = serial.PEPTIDE_SCHEMA.names[:4]
-        population = rows.execute(
-            "SELECT norm,catalogue,appended,owner_count,search_complete FROM population_norms ORDER BY norm"
-        )
-    for values in population:
-        identity, complete = values[0], values[-1]
-        raw, references = [], set()
-        if next_taxa is not None and next_taxa[0] == identity:
-            raw = [row[1] for row in next_taxa[1]]
-            next_taxa = next(taxa, None)
-        if next_presence is not None and next_presence[0] == identity:
-            references = {row[1] for row in next_presence[1]}
-            next_presence = next(presence, None)
-        yield dict(zip(names, values[:-1], strict=True)) | serial._outcome(
-            attribution, raw, references, search_complete=complete
-        )
-    if next_taxa is not None or next_presence is not None:
-        raise ValueError("Precursor-compatible evidence lies outside the accepted population")
+    stream = relations.merge_join(
+        routes,
+        expanded._relation(terminal, ("query_id",)),
+        ("query_id",),
+        ("query_id",),
+        _GROUP_EVIDENCE_SCHEMA,
+        memory_bytes=memory_gb * 1024**3 // 3,
+    )
+    path = work / "terminal_accepted.parquet"
+    relations.sort_relation(
+        stream,
+        _GROUP_EVIDENCE_SCHEMA,
+        tuple(_GROUP_EVIDENCE_SCHEMA.names),
+        path,
+        memory_bytes=memory_gb * 1024**3 // 3,
+        unique=True,
+    )
+    return path
 
 
-def _write_outputs(db: duckdb.DuckDBPyConnection, base: dict, output: Path, progress: queries._Progress) -> dict:
-    attribution = serial.taxonomy_resolver(base)
-    reports, files = {}, {}
-    for name, schema, rows in (
-        ("owner_outcomes.parquet", serial.OWNER_SCHEMA, _outcome_rows(db, attribution, owners=True)),
-        ("peptide_maps.parquet", serial.PEPTIDE_SCHEMA, _outcome_rows(db, attribution, owners=False)),
-        ("memberships.parquet", serial.MEMBERSHIP_SCHEMA, serial._membership_rows(concurrent._Rows(db))),
-    ):
-        summary = Counter() if name != "memberships.parquet" else None
-        target = output / name
-        temporary = target.with_suffix(".partial")
-        count = serial._write_rows(temporary, schema, rows, progress.emit, name, summary)
-        temporary.replace(target)
-        files[name] = runner.identity(target)
-        reports[name] = {"rows": count, "summary": dict(summary or {})}
-    if (
-        reports["owner_outcomes.parquet"]["rows"] != base["population"]["owners"]
-        or reports["peptide_maps.parquet"]["rows"] != base["population"]["norms"]
-    ):
-        raise ValueError("Bounded output lost accepted observations or peptides")
-    return {"files": files, "outputs": reports}
-
-
-def reduce(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- input-bound resumable stage orchestration
-    prepared: Path,
-    scan_output: Path,
-    output: Path,
-    workers: int,
+def _factor_outputs(
+    inputs: dict,
+    population: dict,
+    stages: list[dict],
+    terminal: Path,
+    work: Path,
     memory_gb: int,
-    progress_seconds: float = 60,
+    progress: queries._Progress,
 ) -> dict:
-    """Publish all-hit mappings under the bounded rewrite and native precursor policy.
+    budget = memory_gb * 1024**3 // 3
+    group_evidence = relations.external_sort(
+        [Path(stage["accepted"]) for stage in stages] + [terminal],
+        work / "group_evidence.parquet",
+        tuple(_GROUP_EVIDENCE_SCHEMA.names),
+        schema=_GROUP_EVIDENCE_SCHEMA,
+        memory_bytes=budget,
+        unique=True,
+    )
+    owner_groups = expanded._relation(Path(population["owner_groups"]), ("group_id",))
+    schema = pa.schema([("owner_id", pa.int64()), ("reference", pa.string()), ("taxid", pa.int64())])
+    stream = relations.merge_join(
+        owner_groups, group_evidence, ("group_id",), ("group_id",), schema, memory_bytes=budget
+    )
+    evidence = work / "owner_evidence.parquet"
+    relations.write_batches(evidence, schema, stream)
+    result = {}
+    for suffix, value, reference in (("taxa", "taxid", "uniref100"), ("presence", "reference", None)):
+        target = pa.schema([("owner_id", pa.int64()), schema.field(value)])
 
-    Parameters
-    ----------
-    prepared, scan_output : pathlib.Path
-        Complete bounded preparation and scan directories, or their manifests.
-    output : pathlib.Path
-        New output directory, or this reducer's input-bound checkpoint directory.
-    workers, memory_gb : int
-        Allocated native thread count and DuckDB memory cap. Terminal rereads use
-        the same bounded allocation; taxonomy additionally retains its own cache.
-    progress_seconds : float, default=60
-        Interval between aggregate progress heartbeats.
+        def selected() -> Iterator[pa.RecordBatch]:
+            for batch in relations.scan_batches(evidence):
+                mask = (
+                    pc.equal(batch.column("reference"), reference)
+                    if reference
+                    else pc.not_equal(batch.column("reference"), "uniref100")
+                )
+                yield batch.filter(mask).select(target.names)
 
-    Returns
-    -------
-    dict
-        Complete provenance, canonical output identities and per-stage census.
+        output = work / f"owner_{suffix}.parquet"
+        relations.sort_relation(selected(), target, tuple(target.names), output, memory_bytes=budget, unique=True)
+        result[f"owner_{suffix}"] = output
+    empty_evidence = {}
+    for suffix, value, datatype in (("taxa", "taxid", pa.int64()), ("presence", "reference", pa.string())):
+        path = work / f"query_{suffix}.parquet"
+        relations.write_rows(path, pa.schema([("query_id", pa.int64()), (value, datatype)]), [])
+        empty_evidence[f"query_{suffix}"] = path
+    factored = concurrent._factor(
+        inputs["base"],
+        empty_evidence,
+        work / "factor",
+        memory_gb,
+        progress,
+        owner_completeness=Path(population["owner_completeness"]),
+    )
+    return {"factored": factored, "owner_evidence": result}
 
-    Notes
-    -----
-    SQLite values and owner/query mass comparisons are restricted to positive
-    structural queries. No legacy owner attribution is imported. Transactional
-    checkpoints retain candidate stages; exact protein-terminal verification is
-    performed once over the selected reference partitions across every group.
-    """
+
+def _write_outputs(inputs: dict, factored: dict, output: Path, progress: queries._Progress) -> dict:
+    result = concurrent._write_outputs(
+        inputs["base"], factored["factored"], output, progress, owner_evidence=factored["owner_evidence"]
+    )
+    result["files"] = {name: runner.identity(output / name) for name in concurrent.OUTPUT_NAMES}
+    result["outputs"] = {
+        name: {
+            "rows": pq.ParquetFile(record["path"]).metadata.num_rows,
+            "summary": result["owner_summary"]
+            if name == "owner_outcomes.parquet"
+            else result["peptide_summary"]
+            if name == "peptide_maps.parquet"
+            else {},
+        }
+        for name, record in result["files"].items()
+    }
+    result["search_complete"] = result["peptide_summary"].get("search_complete:false", 0) == 0
+    return result
+
+
+def reduce(  # noqa: C901 -- input-bound stage publication
+    prepared: Path, scan_output: Path, output: Path, workers: int, memory_gb: int, progress_seconds: float = 60
+) -> dict:
+    """Publish native precursor-aware all-hit mappings from bounded file stages."""
     progress = queries._Progress(progress_seconds)
     topology = scanner._topology(workers)
     if memory_gb < 1:
         raise ValueError("memory_gb must be positive")
     checks = serial._Identities()
-    with progress.blocking("validating bounded candidate coverage and provenance"):
-        inputs = _validate(Path(prepared), Path(scan_output), checks)
+    inputs = _validate(Path(prepared), Path(scan_output), checks)
     output = Path(output).resolve()
     producers = _producers()
-    for record in producers.values():
-        checks.check(record, digest=True)
     binding = {
         "schema": "bounded_package_reduction_work/v1",
         "preparation": inputs["prepared_identity"],
@@ -716,13 +938,9 @@ def reduce(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- input-bound resumable st
     completed, work_path = output / "REDUCTION.json", output / "REDUCTION_WORK.json"
     if completed.exists():
         report = runner.read_json(completed)
-        if (
-            report.get("complete") is not True
-            or report.get("schema") != "bounded_package_reduction/v1"
-            or any(
-                report.get(key) != binding[key]
-                for key in ("preparation", "scan", "producers", "scientific_model", "policy")
-            )
+        if report.get("complete") is not True or any(
+            report.get(key) != binding[key]
+            for key in ("preparation", "scan", "producers", "scientific_model", "policy")
         ):
             raise ValueError("Completed bounded reduction has different frozen inputs")
         for record in report["files"].values():
@@ -734,104 +952,115 @@ def reduce(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- input-bound resumable st
     if output.exists() and not work_path.exists():
         raise ValueError("Bounded reduction requires a new directory or its own checkpoint")
     output.mkdir(parents=True, exist_ok=True)
-    if work_path.exists():
-        if runner.read_json(work_path) != binding:
-            raise ValueError("Bounded reduction checkpoint inputs changed")
-    else:
-        runner.write_json(work_path, binding)
-    work, candidates = output / "checkpoint", output / "checkpoint" / "terminal_candidates"
-    work.mkdir(exist_ok=True)
-    candidates.mkdir(exist_ok=True)
-    empty_candidates = candidates / "empty.parquet"
-    if not empty_candidates.exists():
-        pq.write_table(pa.Table.from_batches([], schema=precursor.TERMINAL_CANDIDATE_SCHEMA), empty_candidates)
+    if work_path.exists() and runner.read_json(work_path) != binding:
+        raise ValueError("Bounded reduction checkpoint inputs changed")
+    runner.write_json(work_path, binding)
+    work = output / "checkpoint"
+    candidates = work / "terminal_candidates"
+    candidates.mkdir(parents=True, exist_ok=True)
+    empty = candidates / "empty.parquet"
+    if not empty.exists():
+        relations.write_rows(empty, precursor.TERMINAL_CANDIDATE_SCHEMA, [])
     started = time.monotonic()
-    windows = precursor.load_owner_windows(inputs["base"], work / "owner_windows")
-    with concurrent._connect(work, workers, memory_gb) as db:
-        db.execute("CREATE TABLE IF NOT EXISTS reduction_stages(stage VARCHAR PRIMARY KEY,report VARCHAR)")
-        stages = {}
-        stages["population"] = expanded._stage(db, "population", lambda: _initialize(db, inputs, windows), progress)
-        stages["baseline"] = expanded._stage(
-            db,
-            "baseline",
-            lambda: _candidate_stage(db, inputs, None, inputs["base_scan"], checks, progress, candidates / "baseline"),
+    windows = precursor.load_owner_windows(inputs["base"], work / "owner_windows", memory_gb)
+    population = expanded._stage(
+        work, "population", lambda: _initialize(inputs, windows, work / "population", memory_gb), progress
+    )
+    stages = {}
+    baseline = expanded._stage(
+        work,
+        "baseline",
+        lambda: _candidate_stage(
+            inputs,
+            population,
+            None,
+            inputs["base_scan"],
+            None,
+            checks,
+            progress,
+            work / "baseline",
+            candidates / "baseline",
+            memory_gb,
+        ),
+        progress,
+    )
+    stages["baseline"] = baseline
+    for group, scan in inputs["groups"]:
+        name = f"group_{group['group']:04d}"
+        stages[name] = expanded._stage(
+            work,
+            name,
+            lambda group=group, scan=scan, name=name: _candidate_stage(
+                inputs, population, group, scan, baseline, checks, progress, work / name, candidates / name, memory_gb
+            ),
             progress,
         )
-        for group, group_scan in inputs["groups"]:
-            name = f"group_{group['group']:04d}"
-            stages[name] = expanded._stage(
-                db,
-                name,
-                lambda group=group, group_scan=group_scan, name=name: _candidate_stage(
-                    db,
-                    inputs,
-                    group,
-                    group_scan,
-                    checks,
-                    progress,
-                    candidates / name,
-                ),
-                progress,
-            )
-        with progress.blocking("checking committed terminal candidate files"):
-            for stage in stages.values():
-                for record in stage.get("terminal_candidate_files", []):
-                    checks.check(record, digest=True)
-        with progress.blocking("verifying genuine protein-terminal candidate records"):
-            terminal = precursor.terminal_evidence(
-                candidates, inputs["base"], work / "terminal", workers, memory_gb, progress_seconds
-            )
-        stages["terminal"] = expanded._stage(db, "terminal", lambda: _project_terminal(db, terminal), progress)
-        stages["factor_outputs"] = expanded._stage(db, "factor_outputs", lambda: _factor_outputs(db), progress)
-        published = expanded._stage(
-            db, "outputs", lambda: _write_outputs(db, inputs["base"], output, progress), progress, transaction=False
-        )
-        for record in published["files"].values():
-            checks.check(record, digest=True)
-        checks.recheck()
-        report = {
-            "schema": "bounded_package_reduction/v1",
-            "complete": True,
-            "scientific_model": MODEL,
-            "policy": POLICY,
-            "preparation": inputs["prepared_identity"],
-            "scan": inputs["scan_identity"],
-            "producers": producers,
-            "population": inputs["base"]["population"],
-            "references": inputs["base"]["references"],
-            "auxiliary_taxonomy": inputs["base"]["auxiliary_taxonomy"],
-            "source_preparation": inputs["preparation"]["source_preparation"],
-            "source_scan": inputs["preparation"]["source_scan"],
-            "source_reduction": inputs["preparation"]["source_reduction"],
-            "source_database": inputs["base"]["database"],
-            "sources": inputs["preparation"]["sources"],
-            "baseline_queries": inputs["preparation"]["baseline_queries"],
-            "original_query_coverage": inputs["preparation"]["original_query_coverage"],
-            "bag_completeness": inputs["preparation"]["bag_completeness"],
-            "groups": inputs["scan"]["groups"],
-            "owner_windows": runner.identity(windows),
-            "terminal_evidence": runner.identity(terminal),
-            "mass_profile": runner.mass_profile(),
-            "native_precursor": {
-                "ppm": 20,
-                "isotope_offsets": [0, 1, 2, 3],
-                "max_variable_modifications": 3,
-                "protein_terminal_rule": "start=0 or start=1 after initiator M",
-                "interval_mass_constraint": False,
-            },
-            "execution": {"topology": topology, "memory_gb": memory_gb},
-            "stages": stages,
-            "search_complete": published["outputs"]["owner_outcomes.parquet"]["summary"].get("search_complete:false", 0)
-            == 0,
-            "elapsed_seconds": time.monotonic() - started,
-            **published,
-        }
-        runner.write_json(completed, report)
+    terminal = precursor.terminal_evidence(
+        candidates, inputs["base"], work / "terminal", workers, memory_gb, progress_seconds
+    )
+    accepted = expanded._stage(
+        work,
+        "terminal",
+        lambda: {"accepted": _project_terminal(list(stages.values()), terminal, work, memory_gb)},
+        progress,
+    )
+    factored = expanded._stage(
+        work,
+        "factor_outputs",
+        lambda: _factor_outputs(
+            inputs, population, list(stages.values()), accepted["accepted"], work, memory_gb, progress
+        ),
+        progress,
+    )
+    published = expanded._stage(work, "outputs", lambda: _write_outputs(inputs, factored, output, progress), progress)
+    for record in published["files"].values():
+        checks.check(record, digest=True)
+    checks.recheck()
+    report = {
+        "schema": "bounded_package_reduction/v1",
+        "complete": True,
+        "scientific_model": MODEL,
+        "policy": POLICY,
+        "preparation": inputs["prepared_identity"],
+        "scan": inputs["scan_identity"],
+        "producers": producers,
+        "population": inputs["base"]["population"],
+        "references": inputs["base"]["references"],
+        "auxiliary_taxonomy": inputs["base"]["auxiliary_taxonomy"],
+        "source_preparation": inputs["preparation"]["source_preparation"],
+        "source_scan": inputs["preparation"]["source_scan"],
+        "source_reduction": inputs["preparation"]["source_reduction"],
+        "source_files": inputs["files"],
+        "sources": inputs["preparation"]["sources"],
+        "baseline_queries": inputs["preparation"]["baseline_queries"],
+        "original_query_coverage": inputs["preparation"]["original_query_coverage"],
+        "bag_completeness": inputs["preparation"]["bag_completeness"],
+        "groups": inputs["scan"]["groups"],
+        "owner_windows": runner.identity(windows),
+        "terminal_evidence": runner.identity(terminal),
+        "mass_profile": runner.mass_profile(),
+        "native_precursor": {
+            "ppm": 20,
+            "isotope_offsets": [0, 1, 2, 3],
+            "max_variable_modifications": 3,
+            "protein_terminal_rule": "start=0 or start=1 after initiator M",
+            "interval_mass_constraint": False,
+        },
+        "execution": {"topology": topology, "memory_gb": memory_gb},
+        "stages": {
+            name: {key: value for key, value in stage.items() if not isinstance(value, Path)}
+            for name, stage in stages.items()
+        },
+        "search_complete": published["search_complete"],
+        "elapsed_seconds": time.monotonic() - started,
+        **published,
+    }
+    runner.write_json(completed, report)
     return report
 
 
 @app.command("reduce")
-def main(  # noqa: PLR0913 -- explicit CLI resource and provenance controls
+def main(
     prepared: Path = typer.Option(...),
     scan_output: Path = typer.Option(...),
     output: Path = typer.Option(...),

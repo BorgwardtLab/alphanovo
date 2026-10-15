@@ -6,20 +6,24 @@ import hashlib
 import json
 import math
 import os
-import sqlite3
+import shutil
 import subprocess
 import sys
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal
 from functools import lru_cache
-from itertools import pairwise
+from itertools import groupby, pairwise, zip_longest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import TextIO
 
+import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.csv as csv_io
 import pyarrow.parquet as pq
 import typer
 from alphabase.constants.atom import MASS_H2O
@@ -27,9 +31,12 @@ from loguru import logger
 
 from alphanovo.utils.mass_equivalent import AA_MASS
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations as relations
+from experiments.metaproteomics_explorations import pattern_mass
 from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT
 from experiments.metaproteomics_explorations.isobaric_taxonomy import _common_ancestor, _load_taxonomy, _Taxonomy
-from outputs.anchor_mapping_inputs import POPULATION, SEARCH_ARM, SOURCES, load_manifest
+from experiments.metaproteomics_explorations.pattern_mass import PatternMassIndex
+from outputs.anchor_mapping_inputs import SEARCH_ARM, SOURCES, load_manifest
 
 app = typer.Typer(no_args_is_help=True)
 HERE = Path(__file__).resolve().parent
@@ -49,7 +56,6 @@ HIT_HEADER = [
     "acetylated",
     "occurrences",
 ]
-REDUCTION_COMMIT_SHARDS = 128
 EVIDENCE_FIELDS = {
     "sample": pa.string(),
     "source": pa.string(),
@@ -119,10 +125,7 @@ def read_json(path: Path | str) -> dict:
 
 
 def write_json(path: Path | str, value: object) -> None:
-    path = Path(path)
-    temporary = path.with_name(path.name + ".tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")
-    temporary.replace(path)
+    relations.atomic_complete(Path(path), value)
 
 
 def compact(value: object) -> str:
@@ -244,17 +247,6 @@ def choose_seed(
     return "".join(row[1] for row in best), best[0][0], [row[2] for row in best]
 
 
-def database(path: Path | str, *, transient: bool = False) -> sqlite3.Connection:
-    connection = sqlite3.connect(path, uri=True)
-    if transient:
-        connection.execute("PRAGMA journal_mode=OFF")
-        connection.execute("PRAGMA synchronous=OFF")
-    connection.execute("PRAGMA foreign_keys=ON")
-    connection.execute("PRAGMA temp_store=FILE")
-    connection.execute("PRAGMA cache_size=-4194304")
-    return connection
-
-
 def compatible_type(actual: pa.DataType, expected: pa.DataType) -> bool:
     if pa.types.is_integer(expected):
         return pa.types.is_integer(actual)
@@ -278,10 +270,10 @@ def _validate_evidence_mass(row: dict, profile: dict) -> None:
         raise ValueError("Interval masses do not reconstruct accepted calculated neutral mass")
 
 
-def validate_evidence_row(row: dict, run: str, profile: dict) -> None:
+def validate_evidence_row(row: dict, run: str, profile: dict, *, search_arm: str = SEARCH_ARM) -> None:
     if any(row[field] is None for field in EVIDENCE_FIELDS):
         raise ValueError(f"Null evidence field: {run} {row.get('spectrum')}")
-    if row["sample"] != run or row["source"] not in SOURCES or row["search_arm"] != SEARCH_ARM:
+    if row["sample"] != run or row["source"] not in SOURCES or row["search_arm"] != search_arm:
         raise ValueError("Evidence run/source identity mismatch")
     parts = row["spectrum"].rsplit(".", 3)
     if (
@@ -334,65 +326,371 @@ def _prepare_evidence_paths(evidence_dir: Path) -> list[Path]:
     return files
 
 
-def _prepare_mapping_database(output: Path) -> sqlite3.Connection:
-    db = database(output / "mapping.sqlite")
-    db.executescript("""
-        CREATE TABLE patterns(pattern_id INTEGER PRIMARY KEY, signature TEXT UNIQUE NOT NULL,
-            interval_sequences TEXT NOT NULL, interval_mass_units TEXT NOT NULL, seed TEXT NOT NULL,
-            seed_interval INTEGER NOT NULL, seed_oxidations TEXT NOT NULL, status TEXT NOT NULL);
-        CREATE TABLE owners(owner_id INTEGER PRIMARY KEY, sample TEXT NOT NULL, source TEXT NOT NULL,
-            spectrum TEXT NOT NULL, norm TEXT NOT NULL, pattern_id INTEGER NOT NULL REFERENCES patterns,
-            evidence_complete INTEGER NOT NULL, status TEXT NOT NULL, evidence TEXT NOT NULL,
-            search_arm TEXT NOT NULL CHECK(search_arm='uhgp90'),
-            CHECK(source IN ('catalogue','appended')), UNIQUE(sample,search_arm,spectrum));
-        CREATE TABLE windows(owner_id INTEGER NOT NULL REFERENCES owners, pattern_id INTEGER NOT NULL,
-            low INTEGER NOT NULL, high INTEGER NOT NULL, PRIMARY KEY(owner_id,low,high));
-        CREATE TABLE population(sample TEXT NOT NULL, norm TEXT NOT NULL, source TEXT NOT NULL,
-            PRIMARY KEY(sample,norm,source));
-        CREATE TABLE evidence_scope(sample TEXT NOT NULL, source TEXT NOT NULL, complete INTEGER NOT NULL,
-            accepted INTEGER NOT NULL, emitted INTEGER NOT NULL, missing INTEGER NOT NULL, sampled INTEGER NOT NULL,
-            PRIMARY KEY(sample,source));
-    """)
-    return db
+PATTERN_SCHEMA = pa.schema(
+    [
+        ("pattern_id", pa.int64()),
+        ("signature", pa.string()),
+        ("interval_sequences", pa.string()),
+        ("interval_mass_units", pa.string()),
+        ("seed", pa.string()),
+        ("seed_interval", pa.int64()),
+        ("seed_oxidations", pa.string()),
+        ("status", pa.string()),
+    ]
+)
+NATIVE_OWNER_SCHEMA = pa.schema(
+    [
+        ("owner_id", pa.int64()),
+        ("sample", pa.string()),
+        ("source", pa.string()),
+        ("spectrum", pa.string()),
+        ("norm", pa.string()),
+        ("pattern_id", pa.int64()),
+        ("evidence_complete", pa.bool_()),
+        ("status", pa.string()),
+        ("evidence", pa.string()),
+        ("search_arm", pa.string()),
+    ]
+)
+WINDOW_SCHEMA = pa.schema(
+    [("owner_id", pa.int64()), ("pattern_id", pa.int64()), ("low", pa.int64()), ("high", pa.int64())]
+)
+POPULATION_SCHEMA = pa.schema([("sample", pa.string()), ("norm", pa.string()), ("source", pa.string())])
+SCOPE_SCHEMA = pa.schema(
+    [
+        ("sample", pa.string()),
+        ("source", pa.string()),
+        ("complete", pa.bool_()),
+        ("accepted", pa.int64()),
+        ("emitted", pa.int64()),
+        ("missing", pa.int64()),
+        ("sampled", pa.int64()),
+    ]
+)
+NATIVE_SCHEMAS = {
+    "patterns": PATTERN_SCHEMA,
+    "owners": NATIVE_OWNER_SCHEMA,
+    "windows": WINDOW_SCHEMA,
+    "population": POPULATION_SCHEMA,
+    "evidence_scope": SCOPE_SCHEMA,
+}
+NATIVE_FILES = tuple(f"{name}.parquet" for name in NATIVE_SCHEMAS)
+RAW_NATIVE_SCHEMA = pa.schema(
+    [
+        ("sample", pa.string()),
+        ("source", pa.string()),
+        ("spectrum", pa.string()),
+        ("norm", pa.string()),
+        ("signature", pa.string()),
+        ("evidence_complete", pa.bool_()),
+        ("evidence", pa.string()),
+        ("search_arm", pa.string()),
+        ("observed_neutral_mass", pa.float64()),
+    ]
+)
 
 
-def _prepare_census(db: sqlite3.Connection, manifest: dict, runs: set[str]) -> None:
-    # The census retains every accepted AN+ norm, including incomplete evidence.
-    census_path = check_identity(manifest["evidence"], digest=True)
-    for batch in pq.ParquetFile(census_path).iter_batches(
-        batch_size=32768, columns=["sample", "norm", "catalogue", "appended"]
-    ):
-        population = []
-        for row in batch.to_pylist():
-            if row["sample"] not in runs or not (row["catalogue"] or row["appended"]):
-                raise ValueError("Invalid AN+ census membership")
-            population.extend((row["sample"], row["norm"], source) for source in SOURCES if row[source])
-        db.executemany("INSERT INTO population VALUES(?,?,?)", population)
-    if db.execute("SELECT count(DISTINCT norm) FROM population").fetchone()[0] != POPULATION["peptide_count"]:
-        raise ValueError("AN+ census has an unexpected norm count")
-    query_path = check_identity(manifest["queries"], digest=True)
-    db.execute(
-        "CREATE TEMP TABLE cohort_queries(norm TEXT PRIMARY KEY,catalogue INTEGER NOT NULL,appended INTEGER NOT NULL)"
+def file_relation(path: Path, keys: tuple[str, ...]) -> relations.Relation:
+    with pq.ParquetFile(path) as reader:
+        return relations.Relation((path,), reader.schema_arrow, keys, reader.metadata.num_rows)
+
+
+def project_file(path: Path, output: Path, columns: dict[str, str]) -> Path:
+    original = pq.read_schema(path)
+    schema = pa.schema(
+        [pa.field(new, original.field(old).type, nullable=original.field(old).nullable) for old, new in columns.items()]
     )
-    for batch in pq.ParquetFile(query_path).iter_batches(batch_size=32768, columns=["norm", "catalogue", "appended"]):
-        db.executemany(
-            "INSERT INTO cohort_queries VALUES(?,?,?)",
-            ((row["norm"], row["catalogue"], row["appended"]) for row in batch.to_pylist()),
+    relations.write_batches(
+        output,
+        schema,
+        (
+            pa.Table.from_batches([batch]).rename_columns(list(columns.values()))
+            for batch in relations.scan_batches(path, columns=list(columns))
+        ),
+    )
+    return output
+
+
+def sort_file(path: Path, output: Path, keys: tuple[str, ...], memory_bytes: int, *, unique: bool = False) -> Path:
+    relations.external_sort(path, output, keys, memory_bytes=memory_bytes, unique=unique)
+    return output
+
+
+def number_file(path: Path, output: Path, schema: pa.Schema, name: str, *, start: int = 0) -> None:
+    def batches() -> Iterator[pa.RecordBatch | pa.Table]:
+        offset = start
+        for batch in relations.scan_batches(path):
+            table = pa.Table.from_batches([batch]).add_column(
+                0, name, pa.array(np.arange(offset, offset + len(batch), dtype=np.int64))
+            )
+            offset += len(batch)
+            yield table.select(schema.names)
+
+    relations.write_batches(output, schema, batches())
+
+
+def _prepare_census(output: Path, manifest: dict, runs: set[str], memory_bytes: int) -> None:  # noqa: C901 -- explicit bounded scientific stages
+    def rows() -> Iterator[dict]:
+        for batch in relations.scan_batches(
+            check_identity(manifest["evidence"], digest=True), columns=["sample", "norm", "catalogue", "appended"]
+        ):
+            for row in batch.to_pylist():
+                if (
+                    row["sample"] not in runs
+                    or not row["norm"]
+                    or any(type(row[source]) is not bool for source in SOURCES)
+                    or not any(row[source] for source in SOURCES)
+                ):
+                    raise ValueError("Invalid census membership")
+                for source in SOURCES:
+                    if row[source]:
+                        yield {"sample": row["sample"], "norm": row["norm"], "source": source}
+
+    relations.write_rows(output / ".population.raw.parquet", POPULATION_SCHEMA, rows())
+    sort_file(
+        output / ".population.raw.parquet",
+        output / "population.parquet",
+        ("sample", "norm", "source"),
+        memory_bytes,
+        unique=True,
+    )
+    normsource_schema = pa.schema([("norm", pa.string()), ("source", pa.string())])
+    project_file(
+        output / "population.parquet", output / ".census.members.parquet", {"norm": "norm", "source": "source"}
+    )
+    sort_file(
+        output / ".census.members.parquet",
+        output / ".census.unique.parquet",
+        ("norm", "source"),
+        memory_bytes,
+        unique=True,
+    )
+
+    def queries() -> Iterator[dict]:
+        for batch in relations.scan_batches(
+            check_identity(manifest["queries"], digest=True), columns=["norm", "catalogue", "appended"]
+        ):
+            for row in batch.to_pylist():
+                if any(type(row[source]) is not bool for source in SOURCES) or not any(
+                    row[source] for source in SOURCES
+                ):
+                    raise ValueError("Invalid query census assignment")
+                for source in SOURCES:
+                    if row[source]:
+                        yield {"norm": row["norm"], "source": source}
+
+    relations.write_rows(output / ".queries.raw.parquet", normsource_schema, queries())
+    sort_file(
+        output / ".queries.raw.parquet",
+        output / ".queries.unique.parquet",
+        ("norm", "source"),
+        memory_bytes,
+        unique=True,
+    )
+    if any(
+        left != right
+        for left, right in zip_longest(
+            relations.scan_rows(output / ".census.unique.parquet"),
+            relations.scan_rows(output / ".queries.unique.parquet"),
         )
-    db.execute("""CREATE TEMP TABLE census_queries AS
-        SELECT norm,max(source='catalogue') AS catalogue,max(source='appended') AS appended
-        FROM population GROUP BY norm""")
-    for query in (
-        "SELECT * FROM cohort_queries EXCEPT SELECT * FROM census_queries LIMIT 1",
-        "SELECT * FROM census_queries EXCEPT SELECT * FROM cohort_queries LIMIT 1",
     ):
-        if db.execute(query).fetchone():
-            raise ValueError("AN+ query memberships differ from the per-run census")
-    partitions = db.execute("SELECT sum(catalogue AND NOT appended),sum(appended) FROM cohort_queries").fetchone()
-    if partitions != (237346, 166379):
-        raise ValueError("AN+ assignment partitions differ from the published population")
-    db.execute("DROP TABLE cohort_queries")
-    db.execute("DROP TABLE census_queries")
+        raise ValueError("Query memberships differ from the per-run census")
+    norms = project_file(output / "population.parquet", output / ".census.norms.raw.parquet", {"norm": "norm"})
+    sort_file(norms, output / ".census.norms.parquet", ("norm",), memory_bytes, unique=True)
+    if file_relation(output / ".census.norms.parquet", ()).rows != manifest["population"]["peptide_count"]:
+        raise ValueError("Census has an unexpected normalized peptide count")
+
+
+class NativeGraphBuilder:
+    """Construct immutable interval-pattern and owner files from raw evidence."""
+
+    def __init__(self, output: Path, seeds: dict, memory_gb: int) -> None:
+        self.destination, self.seeds, self.memory_bytes = output, seeds, memory_gb * 1024**3
+        self.temporary = TemporaryDirectory(prefix="native-graph-")
+        self.output = Path(self.temporary.name)
+        output = self.output
+        self.writer = pq.ParquetWriter(output / ".native.raw.parquet", RAW_NATIVE_SCHEMA, compression="zstd")
+        self.scope = []
+        self.owners = 0
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.writer.close()
+        self.temporary.cleanup()
+
+    def ingest(self, rows: Iterable[dict], *, complete: bool) -> None:
+        pending = []
+        for row in rows:
+            pending.append(
+                {
+                    **{
+                        name: row[name]
+                        for name in ("sample", "source", "spectrum", "norm", "search_arm", "observed_neutral_mass")
+                    },
+                    "signature": compact([row["interval_sequences"], row["interval_mass_units"]]),
+                    "evidence_complete": complete,
+                    "evidence": compact(row),
+                }
+            )
+            self.owners += 1
+            if len(pending) == 8192:
+                self.writer.write_table(pa.Table.from_pylist(pending, schema=RAW_NATIVE_SCHEMA))
+                pending.clear()
+        if pending:
+            self.writer.write_table(pa.Table.from_pylist(pending, schema=RAW_NATIVE_SCHEMA))
+
+    def finish(self, profile: dict) -> dict:  # noqa: C901 -- explicit bounded scientific stages
+        self.writer.close()
+        root = self.output
+        signatures = project_file(
+            root / ".native.raw.parquet", root / ".signatures.raw.parquet", {"signature": "signature"}
+        )
+        sort_file(signatures, root / ".signatures.parquet", ("signature",), self.memory_bytes, unique=True)
+        schema = pa.schema([*list(PATTERN_SCHEMA)[1:], ("priority", pa.int64())])
+
+        def patterns() -> Iterator[dict]:
+            for row in relations.scan_rows(root / ".signatures.parquet"):
+                sequences, masses = json.loads(row["signature"])
+                seed, interval, oxidations = choose_seed(
+                    sequences, masses, self.seeds["prove"], self.seeds["minimum"], self.seeds["proofs"]
+                )
+                yield {
+                    "signature": row["signature"],
+                    "interval_sequences": compact(sequences),
+                    "interval_mass_units": compact(masses),
+                    "seed": seed,
+                    "seed_interval": interval,
+                    "seed_oxidations": compact(oxidations),
+                    "status": "ready" if seed else "no_seed",
+                    "priority": 0 if seed else 1,
+                }
+
+        relations.write_rows(root / ".patterns.raw.parquet", schema, patterns())
+        sort_file(
+            root / ".patterns.raw.parquet",
+            root / ".patterns.ordered.parquet",
+            ("priority", "signature"),
+            self.memory_bytes,
+        )
+        number_file(root / ".patterns.ordered.parquet", root / "patterns.parquet", PATTERN_SCHEMA, "pattern_id")
+        owners = sort_file(
+            root / ".native.raw.parquet",
+            root / ".native.ordered.parquet",
+            ("sample", "search_arm", "spectrum"),
+            self.memory_bytes,
+        )
+        previous = None
+        for row in relations.scan_rows(owners, columns=["sample", "search_arm", "spectrum"]):
+            key = tuple(row.values())
+            if key == previous:
+                raise ValueError("Duplicate spectrum owner")
+            previous = key
+        owner_schema = pa.schema([("owner_id", pa.int64()), *RAW_NATIVE_SCHEMA])
+        number_file(owners, root / ".native.numbered.parquet", owner_schema, "owner_id")
+        owners = sort_file(
+            root / ".native.numbered.parquet", root / ".native.signatures.parquet", ("signature",), self.memory_bytes
+        )
+        keys = project_file(
+            root / "patterns.parquet",
+            root / ".patterns.keys.raw.parquet",
+            {"signature": "pattern_signature", "pattern_id": "pattern_id", "status": "pattern_status"},
+        )
+        keys = sort_file(keys, root / ".patterns.keys.parquet", ("pattern_signature",), self.memory_bytes)
+        joined_schema = pa.schema([*owner_schema, ("pattern_id", pa.int64()), ("pattern_status", pa.string())])
+        relations.write_batches(
+            root / ".native.linked.parquet",
+            joined_schema,
+            relations.merge_join(
+                file_relation(owners, ("signature",)),
+                file_relation(keys, ("pattern_signature",)),
+                ("signature",),
+                ("pattern_signature",),
+                joined_schema,
+                memory_bytes=self.memory_bytes,
+            ),
+        )
+        owners = sort_file(
+            root / ".native.linked.parquet", root / ".native.complete.parquet", ("owner_id",), self.memory_bytes
+        )
+        coverage = Counter()
+
+        def owner_rows() -> Iterator[dict]:
+            for row in relations.scan_rows(owners):
+                status = (
+                    row["pattern_status"] if row["evidence_complete"] else f"sampled_evidence:{row['pattern_status']}"
+                )
+                coverage[f"{row['source']}:{status}"] += 1
+                yield {**row, "status": status}
+
+        relations.write_rows(root / "owners.parquet", NATIVE_OWNER_SCHEMA, owner_rows())
+
+        def windows() -> Iterator[dict]:
+            for row in relations.scan_rows(owners, columns=["owner_id", "pattern_id", "observed_neutral_mass"]):
+                for low, high in precursor_windows(row["observed_neutral_mass"]):
+                    yield {"owner_id": row["owner_id"], "pattern_id": row["pattern_id"], "low": low, "high": high}
+
+        relations.write_rows(root / ".windows.raw.parquet", WINDOW_SCHEMA, windows())
+        sort_file(
+            root / ".windows.raw.parquet",
+            root / "windows.parquet",
+            ("owner_id", "low", "high"),
+            self.memory_bytes,
+            unique=True,
+        )
+        relations.write_rows(root / "evidence_scope.parquet", SCOPE_SCHEMA, self.scope)
+        observed = project_file(
+            root / "owners.parquet",
+            root / ".observed.members.raw.parquet",
+            {"sample": "sample", "norm": "norm", "source": "source"},
+        )
+        observed = sort_file(
+            observed, root / ".observed.members.parquet", ("sample", "norm", "source"), self.memory_bytes, unique=True
+        )
+        expected = file_relation(root / "population.parquet", ("sample", "norm", "source"))
+        schema = POPULATION_SCHEMA
+        outside = sum(
+            len(batch)
+            for batch in relations.merge_join(
+                file_relation(observed, expected.keys),
+                expected,
+                expected.keys,
+                expected.keys,
+                schema,
+                how="left_anti",
+                memory_bytes=self.memory_bytes,
+            )
+        )
+        if outside:
+            raise ValueError("Annotated peptide is outside its frozen population")
+        missing = sum(
+            len(batch)
+            for batch in relations.merge_join(
+                expected,
+                file_relation(observed, expected.keys),
+                expected.keys,
+                expected.keys,
+                schema,
+                how="left_anti",
+                memory_bytes=self.memory_bytes,
+            )
+        )
+        _publish_preparation_files(root, profile, self.memory_bytes)
+        for path in root.glob(".*.parquet"):
+            path.unlink()
+        searchable = sum(
+            row["status"] == "ready" for row in relations.scan_rows(root / "patterns.parquet", columns=["status"])
+        )
+        for name in (*NATIVE_FILES, "queries.tsv", "mass_profile.tsv"):
+            shutil.copyfile(root / name, self.destination / name)
+        return {
+            "owners": self.owners,
+            "patterns": file_relation(root / "patterns.parquet", ()).rows,
+            "coverage": dict(coverage),
+            "searchable_patterns": searchable,
+            "missing_population_memberships": missing,
+        }
 
 
 def _prepare_evidence_sidecar(path: Path, manifest_info: tuple[dict, dict], seeds: dict, counters: dict) -> dict:
@@ -404,7 +702,8 @@ def _prepare_evidence_sidecar(path: Path, manifest_info: tuple[dict, dict], seed
     sidecar = read_json(sidecar_path)
     if (
         sidecar.get("schema") != "anchor_mapping_evidence/v2"
-        or sidecar.get("population") != POPULATION
+        or sidecar.get("population") != manifest["population"]
+        or sidecar.get("acceptance") != manifest["acceptance"]
         or sidecar.get("scientific_model") != MODEL
         or sidecar.get("sample") != run
     ):
@@ -423,8 +722,8 @@ def _prepare_evidence_sidecar(path: Path, manifest_info: tuple[dict, dict], seed
 
 
 def _validate_evidence_sources(sidecar: dict, manifest: dict, run: str) -> None:
-    for source, count_key in SOURCES.items():
-        arm = SEARCH_ARM
+    for source in SOURCES:
+        arm = manifest["population"]["search_arm"]
         frozen = manifest["searches"][arm][run]
         actual = sidecar["source_identities"][source]
         expected = {
@@ -436,7 +735,7 @@ def _validate_evidence_sources(sidecar: dict, manifest: dict, run: str) -> None:
         }
         if any(actual.get(key) != value for key, value in expected.items()):
             raise ValueError(f"Evidence source is not the frozen accepted population: {run}/{source}")
-        accepted = frozen["validated_counts"][count_key]
+        accepted = manifest["accepted_counts"][manifest["population"]["search_arm"]][run][source]
         if sidecar["counts"][source]["accepted"] != accepted:
             raise ValueError(f"Evidence accepted count differs from frozen completion: {run}/{source}")
         membership = manifest["run_memberships"][run][source]
@@ -459,117 +758,48 @@ def _prepare_evidence_parquet(path: Path, sidecar: dict) -> pq.ParquetFile:
     return parquet
 
 
-def _prepare_evidence_pattern(
-    db: sqlite3.Connection, row: dict, seeds: dict, next_pattern: int
-) -> tuple[int, str, int]:
-    sequences, masses = row["interval_sequences"], row["interval_mass_units"]
-    signature = compact([sequences, masses])
-    found = db.execute("SELECT pattern_id,status FROM patterns WHERE signature=?", (signature,)).fetchone()
-    if found is None:
-        seed, seed_interval, seed_oxidations = choose_seed(
-            sequences, masses, seeds["prove"], seeds["minimum"], seeds["proofs"]
-        )
-        status = "ready" if seed else "no_seed"
-        pattern_id = next_pattern
-        next_pattern += 1
-        db.execute(
-            "INSERT INTO patterns VALUES(?,?,?,?,?,?,?,?)",
-            (
-                pattern_id,
-                signature,
-                compact(sequences),
-                compact(masses),
-                seed,
-                seed_interval,
-                compact(seed_oxidations),
-                status,
-            ),
-        )
-    else:
-        pattern_id, status = found
-    return pattern_id, status, next_pattern
-
-
-def _insert_evidence_owner(
-    db: sqlite3.Connection, row: dict, pattern: tuple[int, str], owner_id: int, *, complete: bool
-) -> None:
-    run = row["sample"]
-    pattern_id, status = pattern
-    owner_status = status if complete else f"sampled_evidence:{status}"
-    db.execute(
-        "INSERT INTO owners VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (
-            owner_id,
-            run,
-            row["source"],
-            row["spectrum"],
-            row["norm"],
-            pattern_id,
-            int(complete),
-            owner_status,
-            compact(row),
-            SEARCH_ARM,
-        ),
-    )
-    db.executemany(
-        "INSERT INTO windows VALUES(?,?,?,?)",
-        ((owner_id, pattern_id, low, high) for low, high in precursor_windows(row["observed_neutral_mass"])),
-    )
-    if (
-        db.execute(
-            "SELECT 1 FROM population WHERE sample=? AND norm=? AND source=?",
-            (run, row["norm"], row["source"]),
-        ).fetchone()
-        is None
-    ):
-        raise ValueError(f"Annotated peptide is outside its frozen population: {run}/{row['source']}/{row['norm']}")
-
-
 def _ingest_evidence_rows(
-    db: sqlite3.Connection, path: Path, sidecar: dict, seeds: dict, counters: dict
+    graph: NativeGraphBuilder, path: Path, sidecar: dict, seeds: dict, counters: dict
 ) -> Counter[str]:
     run = path.stem
     parquet = _prepare_evidence_parquet(path, sidecar)
     emitted = Counter()
     for batch in parquet.iter_batches(batch_size=8192, columns=list(EVIDENCE_FIELDS)):
-        for row in batch.to_pylist():
-            validate_evidence_row(row, run, sidecar["profile"])
-            pattern_id, status, counters["patterns"] = _prepare_evidence_pattern(db, row, seeds, counters["patterns"])
-            owner_id = counters["owners"]
-            counters["owners"] += 1
-            _insert_evidence_owner(db, row, (pattern_id, status), owner_id, complete=sidecar["complete"])
-            owner_status = status if sidecar["complete"] else f"sampled_evidence:{status}"
+        rows = batch.to_pylist()
+        for row in rows:
+            validate_evidence_row(row, run, sidecar["profile"], search_arm=sidecar["population"]["search_arm"])
             emitted[row["source"]] += 1
-            counters["coverage"][f"{row['source']}:{owner_status}"] += 1
-        db.commit()
+        graph.ingest(rows, complete=sidecar["complete"])
     return emitted
 
 
-def _prepare_evidence_counts(db: sqlite3.Connection, sidecar: dict, emitted: Counter[str], run: str) -> None:
-    complete = sidecar["complete"]
-    for source in SOURCES:
-        counts = sidecar["counts"][source]
-        accepted, written, missing, omitted = (counts[key] for key in ("accepted", "emitted", "missing", "sampled"))
-        if any(type(count) is not int or count < 0 for count in (accepted, written, missing, omitted)):
-            raise ValueError("Invalid evidence population counts")
-        if written != emitted[source] or accepted != written + missing + omitted or (complete and (missing or omitted)):
-            raise ValueError(f"Evidence count/completeness disagreement: {run}/{source}")
-        db.execute(
-            "INSERT INTO evidence_scope VALUES(?,?,?,?,?,?,?)",
-            (run, source, int(complete), accepted, written, missing, omitted),
-        )
-
-
 def _prepare_evidence_file(
-    db: sqlite3.Connection, path: Path, manifest_info: tuple[dict, dict], seeds: dict, counters: dict
+    graph: NativeGraphBuilder, path: Path, manifest_info: tuple[dict, dict], seeds: dict, counters: dict
 ) -> dict:
     manifest, _ = manifest_info
     sidecar = _prepare_evidence_sidecar(path, manifest_info, seeds, counters)
     run = path.stem
     _validate_evidence_sources(sidecar, manifest, run)
-    emitted = _ingest_evidence_rows(db, path, sidecar, seeds, counters)
-    _prepare_evidence_counts(db, sidecar, emitted, run)
-    record = {
+    emitted = _ingest_evidence_rows(graph, path, sidecar, seeds, counters)
+    for source in SOURCES:
+        counts = sidecar["counts"][source]
+        accepted, written, missing, omitted = (counts[key] for key in ("accepted", "emitted", "missing", "sampled"))
+        if (
+            any(type(value) is not int or value < 0 for value in (accepted, written, missing, omitted))
+            or written != emitted[source]
+            or accepted != written + missing + omitted
+            or (sidecar["complete"] and (missing or omitted))
+        ):
+            raise ValueError(f"Evidence count/completeness disagreement: {run}/{source}")
+        graph.scope.append(
+            {
+                "sample": run,
+                "source": source,
+                "complete": sidecar["complete"],
+                **{key: counts[key] for key in ("accepted", "emitted", "missing", "sampled")},
+            }
+        )
+    return {
         "evidence": identity(path, digest=False) | {"sha256": sidecar["output"]["sha256"]},
         "sidecar": identity(path.with_suffix(".json")),
         "counts": sidecar["counts"],
@@ -578,63 +808,40 @@ def _prepare_evidence_file(
         "profile": sidecar["profile"],
         "source_identities": sidecar["source_identities"],
     }
-    db.commit()
-    logger.info("Prepared {}: {} owners, {} total distinct patterns", run, dict(emitted), counters["patterns"])
-    return record
 
 
-def _prepare_missing_runs(
-    db: sqlite3.Connection, manifest: dict, missing_runs: set[str], coverage: Counter[str]
-) -> None:
-    for run in sorted(missing_runs):
-        for source, count_key in SOURCES.items():
-            accepted = manifest["searches"][SEARCH_ARM][run]["validated_counts"][count_key]
-            db.execute("INSERT INTO evidence_scope VALUES(?,?,?,?,?,?,?)", (run, source, 0, accepted, 0, accepted, 0))
-            coverage[f"{source}:missing_evidence"] += accepted
-    db.commit()
-
-
-def _publish_preparation_files(db: sqlite3.Connection, output: Path, profile: dict[str, int]) -> None:
-    # Engine IDs are dense over seeded rows; unsearchable patterns remain in
-    # the persistent owner table after them, rather than being discarded.
-    db.execute("PRAGMA foreign_keys=OFF")
-    db.executescript("""
-        CREATE TEMP TABLE renumber AS SELECT pattern_id AS old_id,
-            row_number() OVER (ORDER BY status='ready' DESC,pattern_id)-1 AS new_id FROM patterns;
-        CREATE UNIQUE INDEX renumber_old ON renumber(old_id);
-        UPDATE owners SET pattern_id=-(SELECT new_id+1 FROM renumber WHERE old_id=owners.pattern_id);
-        UPDATE windows SET pattern_id=-(SELECT new_id+1 FROM renumber WHERE old_id=windows.pattern_id);
-        UPDATE patterns SET pattern_id=-(SELECT new_id+1 FROM renumber WHERE old_id=patterns.pattern_id);
-        UPDATE owners SET pattern_id=-pattern_id-1;
-        UPDATE windows SET pattern_id=-pattern_id-1;
-        UPDATE patterns SET pattern_id=-pattern_id-1;
-        DROP TABLE renumber;
-    """)
-    db.execute("PRAGMA foreign_keys=ON")
-    db.executescript("""
-        CREATE INDEX owners_pattern ON owners(pattern_id);
-        CREATE INDEX owners_norm ON owners(norm);
-        CREATE INDEX owners_population ON owners(sample,source,norm);
-        CREATE INDEX windows_pattern ON windows(pattern_id,low,high);
-        CREATE INDEX population_norm ON population(norm);
-    """)
-    with (output / "queries.tsv").open("w", newline="") as stream:
-        writer = csv.writer(stream, delimiter="\t", lineterminator="\n")
-        writer.writerow(QUERY_HEADER)
-        for pattern_id, seed, seed_interval, masses in db.execute(
-            "SELECT pattern_id,seed,seed_interval,interval_mass_units FROM patterns WHERE status='ready' ORDER BY pattern_id"
-        ):
-            merged = []
-            for low, high in db.execute(
-                "SELECT low,high FROM windows WHERE pattern_id=? ORDER BY low,high", (pattern_id,)
-            ):
-                if merged and low <= merged[-1][1] + 1:
-                    merged[-1][1] = max(merged[-1][1], high)
-                else:
-                    merged.append([low, high])
-            writer.writerow(
-                [pattern_id, seed, seed_interval, ",".join(map(str, json.loads(masses))), encode_windows(merged)]
+def _publish_preparation_files(output: Path, profile: dict, memory_bytes: int) -> None:
+    windows = sort_file(
+        output / "windows.parquet", output / ".windows.pattern.parquet", ("pattern_id", "low", "high"), memory_bytes
+    )
+    groups = iter(groupby(relations.scan_rows(windows), key=lambda row: row["pattern_id"]))
+    next_windows = next(groups, None)
+    with (output / "queries.tsv").open("w") as stream:
+        stream.write("\t".join(QUERY_HEADER) + "\n")
+        for row in relations.scan_rows(output / "patterns.parquet"):
+            if row["status"] != "ready":
+                continue
+            pattern = row["pattern_id"]
+            if next_windows is None or next_windows[0] != pattern:
+                raise ValueError("Seeded pattern has no precursor windows")
+            stream.write(
+                f"{pattern}\t{row['seed']}\t{row['seed_interval']}\t{','.join(map(str, json.loads(row['interval_mass_units'])))}\t"
             )
+            merged = None
+            first = True
+            for window in next_windows[1]:
+                low, high = window["low"], window["high"]
+                if merged is not None and low <= merged[1] + 1:
+                    merged[1] = max(merged[1], high)
+                else:
+                    if merged is not None:
+                        stream.write(("" if first else ";") + f"{merged[0]}:{merged[1]}")
+                        first = False
+                    merged = [low, high]
+            if merged is not None:
+                stream.write(("" if first else ";") + f"{merged[0]}:{merged[1]}")
+            stream.write("\n")
+            next_windows = next(groups, None)
     with (output / "mass_profile.tsv").open("w") as stream:
         for key, value in profile.items():
             stream.write(f"{key}\t{value}\n")
@@ -646,12 +853,13 @@ def prepare(
     output: Path = typer.Option(...),
     manifest: Path = typer.Option(..., exists=True, dir_okay=False),
     min_seed_length: int = typer.Option(1, min=1),
+    memory_gb: int = 4,
 ) -> None:
     """Validate evidence; persist all owners, interval patterns and proven seeds."""
     log_to(output, "prepare")
     started = time.perf_counter()
     cpu_started = time.process_time()
-    if (output / "mapping.sqlite").exists() or (output / "preparation.json").exists():
+    if (output / "preparation.json").exists() or any((output / name).exists() for name in NATIVE_FILES):
         raise ValueError("Preparation output already exists; use a fresh output directory")
     manifest_path = manifest
     manifest = load_manifest(manifest_path)
@@ -663,23 +871,43 @@ def prepare(
     seeds = {"profile": profile, "prove": invariant_prover(profile), "minimum": min_seed_length, "proofs": proofs}
     runs = set(manifest["analysis_identity"]["cohort"]["samples"])
     files = _prepare_evidence_paths(evidence_dir)
-    db = _prepare_mapping_database(output)
-    _prepare_census(db, manifest, runs)
-    counters = {"patterns": 0, "owners": 0, "coverage": Counter(), "evidence_profile": None}
-    inputs = [_prepare_evidence_file(db, path, (manifest, manifest_identity), seeds, counters) for path in files]
-    next_owner, next_pattern, coverage = counters["owners"], counters["patterns"], counters["coverage"]
-    _prepare_missing_runs(db, manifest, runs - {path.stem for path in files}, coverage)
+    with NativeGraphBuilder(output, seeds, memory_gb) as graph:
+        _prepare_census(graph.output, manifest, runs, graph.memory_bytes)
+        counters = {"evidence_profile": None}
+        inputs = [_prepare_evidence_file(graph, path, (manifest, manifest_identity), seeds, counters) for path in files]
+        missing_runs = runs - {path.stem for path in files}
+        missing_coverage = Counter()
+        for run in sorted(missing_runs):
+            for source in SOURCES:
+                accepted = manifest["accepted_counts"][manifest["population"]["search_arm"]][run][source]
+                graph.scope.append(
+                    {
+                        "sample": run,
+                        "source": source,
+                        "complete": False,
+                        "accepted": accepted,
+                        "emitted": 0,
+                        "missing": accepted,
+                        "sampled": 0,
+                    }
+                )
+                missing_coverage[f"{source}:missing_evidence"] += accepted
+        graph_result = graph.finish(profile)
+    next_owner, next_pattern = graph_result["owners"], graph_result["patterns"]
+    coverage = Counter(graph_result["coverage"]) + missing_coverage
     population_complete = len(files) == len(runs) and all(item["complete"] for item in inputs)
-    if population_complete and next_owner != POPULATION["accepted_psms"]:
-        raise ValueError("Complete AN+ evidence must contain exactly 3,249,001 owners")
+    if population_complete and next_owner != manifest["population"]["accepted_psms"]:
+        raise ValueError("Complete evidence owner count differs from the accepted population")
     # This same-ingestion checkpoint, never an old pilot, certifies recovery.
     report = {
         "schema": "anchor_mapping_preparation/v2",
         "scientific_model": MODEL,
-        "population": POPULATION,
+        "population": manifest["population"],
+        "acceptance": manifest["acceptance"],
         "complete": False,
         "input_manifest": identity(manifest_path),
         "runner": identity(__file__),
+        "producers": {"runner": identity(__file__), "file_relations": identity(relations.__file__)},
         "references": references,
         "auxiliary_taxonomy": bound_auxiliary,
         "auxiliary_audit": identity(AUDIT),
@@ -695,15 +923,11 @@ def prepare(
         "coverage": dict(coverage),
         "missing_runs": sorted(runs - {path.stem for path in files}),
         "population_complete": population_complete,
+        "files": {name: identity(output / name) for name in NATIVE_FILES},
     }
     write_json(output / "preparation.ingested.json", report)
-    _publish_preparation_files(db, output, profile)
-    searched = db.execute("SELECT count(*) FROM patterns WHERE status='ready'").fetchone()[0]
-    missing_population = db.execute(
-        "SELECT count(*) FROM population p WHERE NOT EXISTS(SELECT 1 FROM owners o WHERE o.sample=p.sample AND o.source=p.source AND o.norm=p.norm)"
-    ).fetchone()[0]
-    db.commit()
-    db.close()
+    searched = graph_result["searchable_patterns"]
+    missing_population = graph_result["missing_population_memberships"]
     report.update(
         complete=True,
         searchable_patterns=searched,
@@ -711,7 +935,7 @@ def prepare(
         population_complete=population_complete and missing_population == 0,
         elapsed_seconds=time.perf_counter() - started,
         cpu_seconds=time.process_time() - cpu_started,
-        files={name: identity(output / name) for name in ("mapping.sqlite", "queries.tsv", "mass_profile.tsv")},
+        files={name: identity(output / name) for name in (*NATIVE_FILES, "queries.tsv", "mass_profile.tsv")},
     )
     write_json(output / "preparation.json", report)
     logger.info(
@@ -727,18 +951,20 @@ def checked_preparation(output: Path) -> dict:
     preparation = read_json(output / "preparation.json")
     if (
         preparation.get("schema") != "anchor_mapping_preparation/v2"
-        or preparation.get("population") != POPULATION
+        or preparation.get("population") is None
         or preparation.get("scientific_model") != MODEL
         or not preparation.get("complete")
     ):
         raise ValueError("Preparation is absent, incomplete or incompatible")
     check_identity(preparation["input_manifest"], digest=True)
-    load_manifest(preparation["input_manifest"]["path"])
+    frozen = load_manifest(preparation["input_manifest"]["path"])
+    if preparation["population"] != frozen["population"] or preparation["acceptance"] != frozen["acceptance"]:
+        raise ValueError("Preparation acceptance or population differs from its frozen inputs")
     for record in preparation["references"].values():
         check_identity(record)
     for record in preparation["auxiliary_taxonomy"].values():
         check_identity(record)
-    for name in ("queries.tsv", "mass_profile.tsv"):
+    for name in (*NATIVE_FILES, "queries.tsv", "mass_profile.tsv"):
         check_identity(preparation["files"][name], digest=True)
     return preparation
 
@@ -764,11 +990,13 @@ def compile_engine(compiler: Path | str, build_root: Path = BUILD_ROOT) -> tuple
             or build.get("compiler_identity") != compiler_identity
             or build.get("binary_sha256") != sha256(binary)
         ):
-            temporary = binary.with_name(binary.name + f".{os.getpid()}.tmp")
-            command = [str(compiler), *flags, str(source), "-o", str(temporary)]
-            logger.info("Compiling engine: {}", command)
-            subprocess.run(command, check=True)  # noqa: S603 -- compiler executable is validated above.
-            temporary.replace(binary)
+            with TemporaryDirectory(prefix="anchor-engine-build-") as directory:
+                temporary = Path(directory) / binary.name
+                command = [str(compiler), *flags, str(source), "-o", str(temporary)]
+                logger.info("Compiling engine: {}", command)
+                subprocess.run(command, check=True)  # noqa: S603 -- compiler executable is validated above.
+                relations._publish(temporary, binary)
+            binary.chmod(0o755)
             build = {
                 "source_sha256": source_hash,
                 "flags": flags,
@@ -822,7 +1050,7 @@ def scan(
     state = {
         "schema": "anchor_mapping_scan/v1",
         "scientific_model": MODEL,
-        "population": POPULATION,
+        "population": preparation["population"],
         "scan_id": scan_id,
         "preparation_sha256": sha256(output / "preparation.json"),
         "build": build,
@@ -989,77 +1217,93 @@ def serializable_row(row: dict) -> dict:
     return {key: compact(value) if isinstance(value, (list, dict)) else value for key, value in row.items()}
 
 
-def _remove_sqlite_sidecars(path: Path | str) -> None:
-    for suffix in ("-journal", "-wal", "-shm"):
-        Path(f"{path}{suffix}").unlink(missing_ok=True)
+def _local_preparation(preparation: dict, root: Path) -> dict:
+    """Verify staged bytes and keep source identities in the published manifest."""
+    localized = dict(preparation["files"])
+    for name in NATIVE_FILES:
+        source = preparation["files"][name]
+        check_identity(source)
+        local = identity(root / name)
+        if local["sha256"] != source["sha256"] or local["size"] != source["size"]:
+            raise ValueError(f"Staged prepared file differs from frozen source: {name}")
+        localized[name] = local
+    return {**preparation, "files": localized}
 
 
-def _fresh_reduction_database(path: Path | str) -> sqlite3.Connection:
-    path = Path(path)
-    path.unlink(missing_ok=True)
-    _remove_sqlite_sidecars(path)
-    return database(path, transient=True)
+NATIVE_HIT_SCHEMA = pa.schema(
+    [("kind", pa.string()), ("pattern_id", pa.int64()), ("taxid", pa.int64()), ("mass", pa.int64())]
+)
+OWNER_TAXA_SCHEMA = pa.schema([("owner_id", pa.int64()), ("taxid", pa.int64())])
+OWNER_PRESENCE_SCHEMA = pa.schema([("owner_id", pa.int64())])
+OWNER_RESULT_SCHEMA = pa.schema(
+    [
+        ("owner_id", pa.int64()),
+        ("search_complete", pa.bool_()),
+        ("uniref_complete", pa.bool_()),
+        ("uhgp_complete", pa.bool_()),
+        ("taxonomy_complete", pa.bool_()),
+    ]
+)
 
 
-def _ingest_hit_shards(db: sqlite3.Connection, kind: str, records: list[dict], commit_shards: int) -> None:
-    if commit_shards < 1:
-        raise ValueError("Reduction commit batch must contain at least one shard")
-    for shard_index, record in enumerate(records, start=1):
-        path = check_identity(record, digest=True)
-        pending = []
-        with path.open(newline="") as stream:
-            reader = csv.DictReader(stream, delimiter="\t")
-            if reader.fieldnames != HIT_HEADER:
-                raise ValueError(f"Invalid hit header: {path}")
-            for row in reader:
-                pattern_id, taxid, mass = (int(row[key]) for key in ("pattern_id", "taxid", "neutral_mass_units"))
-                if mass <= 0 or (kind == "uniref100" and taxid <= 0) or (kind == "uhgp90" and taxid != 0):
-                    raise ValueError(f"Invalid hit mass/TaxID: {path}")
-                start, end, ox, acetyl, occurrences = (
-                    int(row[key]) for key in ("start", "end", "oxidations", "acetylated", "occurrences")
+def _ingest_hit_shards(kind: str, records: list[dict], output: Path, memory_gb: int) -> Path:
+    """Validate and reduce native TSV evidence with bounded Arrow decoding."""
+    if memory_gb < 1:
+        raise ValueError("Hit ingestion requires a positive memory budget")
+    raw_types = {name: pa.string() if name == "protein" else pa.int64() for name in HIT_HEADER}
+
+    def batches() -> Iterator[pa.RecordBatch | pa.Table]:
+        for record in records:
+            path = check_identity(record, digest=True)
+            with path.open("rb") as stream:
+                reader = csv_io.open_csv(
+                    stream,
+                    read_options=csv_io.ReadOptions(block_size=8 * 1024**2),
+                    parse_options=csv_io.ParseOptions(delimiter="\t"),
+                    convert_options=csv_io.ConvertOptions(column_types=raw_types),
                 )
-                if start < 0 or end <= start or ox < 0 or acetyl not in (0, 1) or ox + acetyl > 3 or occurrences < 1:
-                    raise ValueError(f"Invalid hit witness: {path}")
-                pending.append((kind, pattern_id, taxid, mass))
-                if len(pending) >= 32768:
-                    db.executemany("INSERT OR IGNORE INTO hits VALUES(?,?,?,?)", pending)
-                    pending.clear()
-        db.executemany("INSERT OR IGNORE INTO hits VALUES(?,?,?,?)", pending)
-        if shard_index % commit_shards == 0:
-            db.commit()
-        logger.info("Ingested {}", path)
-    db.commit()
+                if reader.schema.names != HIT_HEADER:
+                    raise ValueError("Incorrect native hit TSV header")
+                for batch in reader:
+                    if (
+                        any(batch.column(name).null_count for name in HIT_HEADER)
+                        or pc.any(pc.equal(batch.column("protein"), "")).as_py()
+                    ):
+                        raise ValueError("Invalid native protein-hit provenance")
+                    table = (
+                        pa.Table.from_batches([batch])
+                        .select(["pattern_id", "taxid", "neutral_mass_units"])
+                        .rename_columns(["pattern_id", "taxid", "mass"])
+                    )
+                    yield table.add_column(0, "kind", pa.repeat(kind, len(table)))
+
+    relations.sort_relation(
+        batches(),
+        NATIVE_HIT_SCHEMA,
+        ("pattern_id", "mass", "taxid", "kind"),
+        output,
+        memory_bytes=memory_gb * 1024**3,
+        unique=True,
+    )
+    return output
 
 
-def _prepare_reduction_database(output: Path) -> tuple[sqlite3.Connection, Path, Path]:
-    final_database = output / "reduction.sqlite"
-    building_database = output / "reduction.building.sqlite"
-    _remove_sqlite_sidecars(final_database)
-    db = _fresh_reduction_database(building_database)
-    db.execute("ATTACH DATABASE ? AS prepared", ((output / "mapping.sqlite").resolve().as_uri() + "?mode=ro",))
-    # Keep query B-trees resident instead of repeating small GPFS reads for every PSM.
-    db.execute("PRAGMA prepared.cache_size=-4194304")
-    db.execute("PRAGMA prepared.mmap_size=2147418112")
-    db.executescript("""
-        DROP TABLE IF EXISTS hits;
-        DROP TABLE IF EXISTS owner_taxa;
-        DROP TABLE IF EXISTS owner_presence;
-        DROP TABLE IF EXISTS owner_result;
-        CREATE TABLE hits(kind TEXT NOT NULL,pattern_id INTEGER NOT NULL,taxid INTEGER NOT NULL,
-            mass INTEGER NOT NULL,PRIMARY KEY(kind,pattern_id,taxid,mass));
-        CREATE TABLE owner_taxa(owner_id INTEGER NOT NULL,taxid INTEGER NOT NULL,PRIMARY KEY(owner_id,taxid));
-        CREATE TABLE owner_presence(owner_id INTEGER PRIMARY KEY);
-        CREATE TABLE owner_result(owner_id INTEGER PRIMARY KEY, search_complete INTEGER NOT NULL,
-            uniref_complete INTEGER NOT NULL, uhgp_complete INTEGER NOT NULL, taxonomy_complete INTEGER NOT NULL);
-    """)
-    return db, final_database, building_database
-
-
-def _reduce_scan_hits(
-    db: sqlite3.Connection, scan_state: dict, preparation: dict, commit_shards: int
-) -> tuple[dict, dict]:
-    completeness = {}
-    consumed = {}
+def _reduce_scan_hits(work: Path, scan_state: dict, preparation: dict, memory_gb: int) -> tuple[dict, dict, dict]:  # noqa: C901 -- explicit bounded scientific stages
+    completeness, consumed, evidence = {}, {}, {}
+    memory_bytes = memory_gb * 1024**3
+    pattern_path = Path(preparation["files"]["patterns.parquet"]["path"])
+    keys = project_file(
+        pattern_path,
+        work / "pattern.keys.raw.parquet",
+        {"pattern_id": "prepared_pattern_id", "status": "pattern_status"},
+    )
+    keys = sort_file(keys, work / "pattern.keys.parquet", ("prepared_pattern_id",), memory_bytes)
+    window_path = sort_file(
+        Path(preparation["files"]["windows.parquet"]["path"]),
+        work / "windows.pattern_mass.parquet",
+        ("pattern_id", "low", "high"),
+        memory_bytes,
+    )
     for kind in ("uniref100", "uhgp90"):
         entry = scan_state.get("references", {}).get(kind)
         records = []
@@ -1075,38 +1319,61 @@ def _reduce_scan_hits(
                     raise ValueError("Completed scan is missing shard files")
                 check_identity(entry["stats_identity"], digest=True)
             else:
-                # The engine only publishes shard_N.tsv after that shard finishes;
-                # a missing final stats file can never certify a full search.
                 records = [identity(path) for path in sorted(directory.glob("shard_*.tsv"))]
-        completeness[kind] = complete
-        consumed[kind] = records
-        _ingest_hit_shards(db, kind, records, commit_shards)
-    invalid_patterns = db.execute(
-        "SELECT count(*) FROM hits h LEFT JOIN patterns p USING(pattern_id) WHERE p.pattern_id IS NULL OR p.status!='ready'"
-    ).fetchone()[0]
-    if invalid_patterns:
-        raise ValueError("Engine emitted a hit for an unknown or unseeded pattern")
-    # Pruning windows were unions only. This join reapplies the four exact
-    # isotope/ppm windows separately to EVERY spectrum owner.
-    db.executescript("""
-        INSERT OR IGNORE INTO owner_taxa
-        SELECT w.owner_id,h.taxid FROM hits h JOIN windows w ON w.pattern_id=h.pattern_id
-        AND h.mass BETWEEN w.low AND w.high WHERE h.kind='uniref100';
-        INSERT OR IGNORE INTO owner_presence
-        SELECT w.owner_id FROM hits h JOIN windows w ON w.pattern_id=h.pattern_id
-        AND h.mass BETWEEN w.low AND w.high WHERE h.kind='uhgp90';
-    """)
-    return completeness, consumed
+        completeness[kind], consumed[kind] = complete, records
+        hits = _ingest_hit_shards(kind, records, work / f"{kind}.hits.parquet", memory_gb)
+        observed = project_file(hits, work / f"{kind}.observed.raw.parquet", {"pattern_id": "pattern_id"})
+        observed = sort_file(observed, work / f"{kind}.observed.parquet", ("pattern_id",), memory_bytes, unique=True)
+        schema = pa.schema(
+            [("pattern_id", pa.int64()), ("prepared_pattern_id", pa.int64()), ("pattern_status", pa.string())]
+        )
+        joined = relations.merge_join(
+            file_relation(observed, ("pattern_id",)),
+            file_relation(keys, ("prepared_pattern_id",)),
+            ("pattern_id",),
+            ("prepared_pattern_id",),
+            schema,
+            how="left",
+            memory_bytes=memory_bytes,
+        )
+        if any(
+            row["prepared_pattern_id"] is None or row["pattern_status"] != "ready"
+            for batch in joined
+            for row in batch.to_pylist()
+        ):
+            raise ValueError("Engine emitted a hit for an unknown or unseeded pattern")
+        index_root = work / f"{kind}.index"
+        index_root.mkdir()
+        hit_index = PatternMassIndex(file_relation(hits, ("pattern_id", "mass")), index_root, memory_bytes)
+        schema = OWNER_TAXA_SCHEMA if kind == "uniref100" else OWNER_PRESENCE_SCHEMA
+
+        def matched_batches() -> Iterator[pa.RecordBatch | pa.Table]:
+            for window in relations.scan_rows(window_path):
+                for batch in hit_index.batches(window["pattern_id"], window["low"], window["high"]):
+                    columns = {"owner_id": pa.repeat(window["owner_id"], len(batch))}
+                    if kind == "uniref100":
+                        columns["taxid"] = batch.column("taxid")
+                    yield pa.table(columns, schema=schema)
+
+        target = work / ("owner_taxa.parquet" if kind == "uniref100" else "owner_presence.parquet")
+        relations.sort_relation(
+            matched_batches(), schema, tuple(schema.names), target, memory_bytes=memory_bytes, unique=True
+        )
+        evidence["owner_taxa" if kind == "uniref100" else "owner_presence"] = target
+        hit_index.close()
+    return evidence, completeness, consumed
 
 
-def _reduce_psm_maps(
-    db: sqlite3.Connection,
+def _reduce_psm_maps(  # noqa: PLR0913 -- explicit scientific input files
+    preparation: dict,
+    evidence: dict,
     output: Path,
+    work: Path,
     completeness: dict,
-    attribution: Callable[[Iterable[int]], dict],
+    attribution: Callable,
     common_columns: list[str],
-) -> Counter[str]:
-    psm_stream, psm_writer = result_writer(
+) -> Counter:
+    stream, writer = result_writer(
         output / "psm_maps.tsv",
         [
             "owner_id",
@@ -1120,74 +1387,251 @@ def _reduce_psm_maps(
             *common_columns,
         ],
     )
-    psm_counts = Counter()
-    try:
-        for (
-            owner_id,
-            sample,
-            source,
-            spectrum,
-            norm,
-            pattern_id,
-            _evidence_complete,
-            status,
-            pattern_status,
-        ) in db.execute(
-            "SELECT o.owner_id,o.sample,o.source,o.spectrum,o.norm,o.pattern_id,o.evidence_complete,o.status,p.status FROM owners o JOIN patterns p USING(pattern_id) ORDER BY owner_id"
-        ):
-            raw = [
-                row[0]
-                for row in db.execute("SELECT taxid FROM owner_taxa WHERE owner_id=? ORDER BY taxid", (owner_id,))
-            ]
+    taxa = iter(groupby(relations.scan_rows(evidence["owner_taxa"]), key=lambda row: row["owner_id"]))
+    presence = iter(relations.scan_rows(evidence["owner_presence"]))
+    next_taxa, next_presence = next(taxa, None), next(presence, None)
+    counts = Counter()
+
+    def results() -> Iterator[dict]:
+        nonlocal next_taxa, next_presence
+        for owner in relations.scan_rows(Path(preparation["files"]["owners.parquet"]["path"])):
+            owner_id = owner["owner_id"]
+            raw = []
+            if next_taxa is not None and next_taxa[0] == owner_id:
+                raw = [row["taxid"] for row in next_taxa[1]]
+                next_taxa = next(taxa, None)
+            present = next_presence is not None and next_presence["owner_id"] == owner_id
+            if present:
+                next_presence = next(presence, None)
             values = attribution(raw)
-            # Sampling other observations does not make this fully annotated PSM
-            # incomplete; cohort coverage is accounted for at peptide reduction.
-            eligible = pattern_status == "ready"
+            eligible = owner["status"].split(":")[-1] == "ready"
             uniref_complete = eligible and completeness["uniref100"]
             uhgp_complete = eligible and completeness["uhgp90"]
             search_complete = uniref_complete and uhgp_complete
-            present = db.execute("SELECT 1 FROM owner_presence WHERE owner_id=?", (owner_id,)).fetchone() is not None
             values.update(
-                owner_id=owner_id,
-                sample=sample,
-                search_arm=SEARCH_ARM,
-                source=source,
-                spectrum=spectrum,
-                norm=norm,
-                pattern_id=pattern_id,
-                evidence_status=status,
-                search_complete=search_complete,
-                uniref_search_complete=uniref_complete,
-                uhgp_search_complete=uhgp_complete,
-                status=result_status(
-                    search_complete=search_complete, taxonomy_complete=values["taxonomy_complete"], has_hits=bool(raw)
-                ),
-                all_hit_lca=values["known_hit_lca"] if search_complete and values["taxonomy_complete"] else None,
-                uhgp_present=present,
-                uhgp_presence_status="present" if present else "absent" if uhgp_complete else "unknown",
+                {
+                    **owner,
+                    "evidence_status": owner["status"],
+                    "search_complete": search_complete,
+                    "uniref_search_complete": uniref_complete,
+                    "uhgp_search_complete": uhgp_complete,
+                    "status": result_status(
+                        search_complete=search_complete,
+                        taxonomy_complete=values["taxonomy_complete"],
+                        has_hits=bool(raw),
+                    ),
+                    "all_hit_lca": values["known_hit_lca"] if search_complete and values["taxonomy_complete"] else None,
+                    "uhgp_present": present,
+                    "uhgp_presence_status": "present" if present else "absent" if uhgp_complete else "unknown",
+                }
             )
-            psm_writer.writerow(serializable_row(values))
-            db.execute(
-                "INSERT INTO owner_result VALUES(?,?,?,?,?)",
-                (
-                    owner_id,
-                    int(search_complete),
-                    int(uniref_complete),
-                    int(uhgp_complete),
-                    int(values["taxonomy_complete"]),
-                ),
-            )
-            psm_counts[f"{source}:{values['status']}"] += 1
+            writer.writerow(serializable_row({name: values[name] for name in writer.fieldnames}))
+            counts[f"{owner['source']}:{values['status']}"] += 1
+            yield {
+                "owner_id": owner_id,
+                "search_complete": search_complete,
+                "uniref_complete": uniref_complete,
+                "uhgp_complete": uhgp_complete,
+                "taxonomy_complete": values["taxonomy_complete"],
+            }
+        if next_taxa is not None or next_presence is not None:
+            raise ValueError("Evidence is outside the prepared owners")
+
+    try:
+        relations.write_rows(work / "owner_result.parquet", OWNER_RESULT_SCHEMA, results())
     finally:
-        psm_stream.close()
-    db.commit()
-    return psm_counts
+        stream.close()
+    return counts
 
 
-def _reduce_peptide_maps(
-    db: sqlite3.Connection, output: Path, attribution: Callable[[Iterable[int]], dict], common_columns: list[str]
-) -> Counter[str]:
-    peptide_stream, peptide_writer = result_writer(
+def _native_aggregate(
+    path: Path, output: Path, keys: tuple[str, ...], schema: pa.Schema, aggregates: dict[str, str]
+) -> Path:
+    def rows() -> Iterator[dict]:
+        for key, values in groupby(relations.scan_rows(path), key=lambda row: tuple(row[name] for name in keys)):
+            result = dict(zip(keys, key, strict=True))
+            for name, op in aggregates.items():
+                result[name] = 0 if op == "sum" else True
+            for row in values:
+                for name, op in aggregates.items():
+                    result[name] = result[name] + row[name] if op == "sum" else result[name] and bool(row[name])
+            yield result
+
+    relations.write_rows(output, schema, rows())
+    return output
+
+
+def _native_join(  # noqa: PLR0913 -- explicit relation columns and resource bounds
+    left: Path,
+    right: Path,
+    left_keys: tuple,
+    right_keys: tuple,
+    schema: pa.Schema,
+    output: Path,
+    memory_bytes: int,
+    *,
+    how: str = "inner",
+) -> Path:
+    relations.write_batches(
+        output,
+        schema,
+        relations.merge_join(
+            file_relation(left, left_keys),
+            file_relation(right, right_keys),
+            left_keys,
+            right_keys,
+            schema,
+            how=how,
+            memory_bytes=memory_bytes,
+        ),
+    )
+    return output
+
+
+def _native_peptide_evidence(preparation: dict, evidence: dict, work: Path, memory_bytes: int) -> dict:
+    mapping = project_file(
+        Path(preparation["files"]["owners.parquet"]["path"]),
+        work / "owner.norm.keys.parquet",
+        {"owner_id": "mapped_owner_id", "norm": "norm"},
+    )
+    result = {}
+    for name in ("taxa", "presence"):
+        schema = pa.schema([("norm", pa.string()), *([("taxid", pa.int64())] if name == "taxa" else [])])
+        joined = relations.merge_join(
+            file_relation(evidence[f"owner_{name}"], ("owner_id",)),
+            file_relation(mapping, ("mapped_owner_id",)),
+            ("owner_id",),
+            ("mapped_owner_id",),
+            schema,
+            memory_bytes=memory_bytes,
+        )
+        target = work / f"peptide_{name}.parquet"
+        relations.sort_relation(joined, schema, tuple(schema.names), target, memory_bytes=memory_bytes, unique=True)
+        result[name] = target
+    return result
+
+
+def _native_memberships(preparation: dict, work: Path, memory_bytes: int) -> Path:
+    owners = Path(preparation["files"]["owners.parquet"]["path"])
+    count_schema = pa.schema(
+        [("sample", pa.string()), ("source", pa.string()), ("norm", pa.string()), ("owners", pa.int64())]
+    )
+
+    def counts() -> Iterator[pa.RecordBatch | pa.Table]:
+        for batch in relations.scan_batches(owners, columns=["sample", "source", "norm"]):
+            yield pa.Table.from_batches([batch]).append_column("owners", pa.repeat(1, len(batch)))
+
+    relations.sort_relation(
+        counts(),
+        count_schema,
+        ("sample", "source", "norm"),
+        work / "owner.count.values.parquet",
+        memory_bytes=memory_bytes,
+    )
+    counts = _native_aggregate(
+        work / "owner.count.values.parquet",
+        work / "owner.counts.parquet",
+        ("sample", "source", "norm"),
+        count_schema,
+        {"owners": "sum"},
+    )
+    counts = project_file(
+        counts,
+        work / "owner.count.keys.parquet",
+        {"sample": "owner_sample", "source": "owner_source", "norm": "owner_norm", "owners": "owners"},
+    )
+    population = sort_file(
+        Path(preparation["files"]["population.parquet"]["path"]),
+        work / "population.ordered.parquet",
+        ("sample", "source", "norm"),
+        memory_bytes,
+    )
+    schema = pa.schema([*POPULATION_SCHEMA, ("owners", pa.int64())])
+    members = _native_join(
+        population,
+        counts,
+        ("sample", "source", "norm"),
+        ("owner_sample", "owner_source", "owner_norm"),
+        schema,
+        work / "members.counts.parquet",
+        memory_bytes,
+        how="left",
+    )
+    scope = project_file(
+        Path(preparation["files"]["evidence_scope.parquet"]["path"]),
+        work / "scope.keys.raw.parquet",
+        {"sample": "scope_sample", "source": "scope_source", "complete": "complete", "sampled": "sampled"},
+    )
+    scope = sort_file(scope, work / "scope.keys.parquet", ("scope_sample", "scope_source"), memory_bytes)
+    schema = pa.schema([*schema, ("complete", pa.bool_()), ("sampled", pa.int64())])
+    members = _native_join(
+        members,
+        scope,
+        ("sample", "source"),
+        ("scope_sample", "scope_source"),
+        schema,
+        work / "members.scope.parquet",
+        memory_bytes,
+        how="left",
+    )
+    return sort_file(members, work / "memberships.parquet", ("norm", "sample", "source"), memory_bytes)
+
+
+def _reduce_peptide_maps(  # noqa: PLR0913, PLR0915 -- exhaustive coverage and attribution
+    preparation: dict,
+    evidence: dict,
+    output: Path,
+    work: Path,
+    attribution: Callable,
+    common_columns: list[str],
+    memory_gb: int,
+) -> Counter:
+    memory_bytes = memory_gb * 1024**3
+    peptide_evidence = _native_peptide_evidence(preparation, evidence, work, memory_bytes)
+    memberships = _native_memberships(preparation, work, memory_bytes)
+    owners = Path(preparation["files"]["owners.parquet"]["path"])
+    schema = pa.schema([*NATIVE_OWNER_SCHEMA, *list(OWNER_RESULT_SCHEMA)[1:]])
+    result_keys = project_file(
+        work / "owner_result.parquet",
+        work / "result.keys.parquet",
+        {"owner_id": "result_owner_id", **{name: name for name in OWNER_RESULT_SCHEMA.names[1:]}},
+    )
+    linked = _native_join(
+        owners, result_keys, ("owner_id",), ("result_owner_id",), schema, work / "owners.result.parquet", memory_bytes
+    )
+    count_schema = pa.schema(
+        [
+            ("norm", pa.string()),
+            ("owner_count", pa.int64()),
+            ("search_complete", pa.bool_()),
+            ("uniref_complete", pa.bool_()),
+            ("uhgp_complete", pa.bool_()),
+        ]
+    )
+
+    def counts() -> Iterator[pa.RecordBatch | pa.Table]:
+        for batch in relations.scan_batches(
+            linked, columns=["norm", "search_complete", "uniref_complete", "uhgp_complete"]
+        ):
+            yield pa.Table.from_batches([batch]).add_column(1, "owner_count", pa.repeat(1, len(batch)))
+
+    relations.sort_relation(
+        counts(), count_schema, ("norm",), work / "peptide.count.values.parquet", memory_bytes=memory_bytes
+    )
+    _native_aggregate(
+        work / "peptide.count.values.parquet",
+        work / "peptide.counts.parquet",
+        ("norm",),
+        count_schema,
+        {"owner_count": "sum", "search_complete": "min", "uniref_complete": "min", "uhgp_complete": "min"},
+    )
+    counters = iter(relations.scan_rows(work / "peptide.counts.parquet"))
+    next_count = next(counters, None)
+    taxa = iter(groupby(relations.scan_rows(peptide_evidence["taxa"]), key=lambda row: row["norm"]))
+    next_taxa = next(taxa, None)
+    presence = iter(relations.scan_rows(peptide_evidence["presence"]))
+    next_presence = next(presence, None)
+    stream, writer = result_writer(
         output / "peptide_maps.tsv",
         [
             "norm",
@@ -1201,64 +1645,56 @@ def _reduce_peptide_maps(
             *common_columns,
         ],
     )
-    peptide_counts = Counter()
+    statuses = Counter()
     try:
-        for (norm,) in db.execute("SELECT DISTINCT norm FROM population ORDER BY norm"):
-            memberships = []
-            population_complete = True
+        for norm, records in groupby(relations.scan_rows(memberships), key=lambda row: row["norm"]):
+            members = []
             sources = set()
-            for sample, source, complete, sampled_count in db.execute(
-                "SELECT p.sample,p.source,s.complete,s.sampled FROM population p LEFT JOIN evidence_scope s USING(sample,source) WHERE p.norm=? ORDER BY p.sample,p.source",
-                (norm,),
-            ):
-                sources.add(source)
-                nowners = db.execute(
-                    "SELECT count(*) FROM owners WHERE sample=? AND source=? AND norm=?", (sample, source, norm)
-                ).fetchone()[0]
-                covered = bool(complete) and nowners > 0
+            population_complete = True
+            for row in records:
+                sources.add(row["source"])
+                n_owners = row["owners"] or 0
+                covered = bool(row["complete"]) and n_owners > 0
                 population_complete &= covered
-                memberships.append(
+                members.append(
                     {
-                        "sample": sample,
-                        "source": source,
-                        "owners": nowners,
-                        "evidence_complete": bool(complete),
+                        "sample": row["sample"],
+                        "source": row["source"],
+                        "owners": n_owners,
+                        "evidence_complete": bool(row["complete"]),
                         "status": "observed"
                         if covered
                         else "sampled_evidence"
-                        if sampled_count
+                        if row["sampled"]
                         else "missing_evidence",
                     }
                 )
-            count, full, uniref, uhgp = db.execute(
-                "SELECT count(*),min(r.search_complete),min(r.uniref_complete),min(r.uhgp_complete) FROM owners o JOIN owner_result r USING(owner_id) WHERE o.norm=?",
-                (norm,),
-            ).fetchone()
-            search_complete = population_complete and bool(full)
-            uniref_complete = population_complete and bool(uniref)
-            uhgp_complete = population_complete and bool(uhgp)
-            raw = [
-                row[0]
-                for row in db.execute(
-                    "SELECT DISTINCT t.taxid FROM owners o JOIN owner_taxa t USING(owner_id) WHERE o.norm=? ORDER BY t.taxid",
-                    (norm,),
-                )
-            ]
-            values = attribution(raw)
-            present = (
-                db.execute(
-                    "SELECT 1 FROM owners o JOIN owner_presence h USING(owner_id) WHERE o.norm=? LIMIT 1", (norm,)
-                ).fetchone()
-                is not None
+            count = (
+                next_count
+                if next_count is not None and next_count["norm"] == norm
+                else {"owner_count": 0, "search_complete": False, "uniref_complete": False, "uhgp_complete": False}
             )
+            if next_count is not None and next_count["norm"] == norm:
+                next_count = next(counters, None)
+            raw = []
+            if next_taxa is not None and next_taxa[0] == norm:
+                raw = [row["taxid"] for row in next_taxa[1]]
+                next_taxa = next(taxa, None)
+            present = next_presence is not None and next_presence["norm"] == norm
+            if present:
+                next_presence = next(presence, None)
+            values = attribution(raw)
+            search_complete = population_complete and count["search_complete"]
+            uniref_complete = population_complete and count["uniref_complete"]
+            uhgp_complete = population_complete and count["uhgp_complete"]
             values.update(
                 norm=norm,
                 catalogue="catalogue" in sources,
                 appended="appended" in sources,
                 catalogue_only="catalogue" in sources and "appended" not in sources,
                 shared_assignments="catalogue" in sources and "appended" in sources,
-                owner_count=count,
-                population_memberships=memberships,
+                owner_count=count["owner_count"],
+                population_memberships=members,
                 population_coverage_complete=population_complete,
                 search_complete=search_complete,
                 uniref_search_complete=uniref_complete,
@@ -1270,11 +1706,13 @@ def _reduce_peptide_maps(
                 uhgp_present=present,
                 uhgp_presence_status="present" if present else "absent" if uhgp_complete else "unknown",
             )
-            peptide_writer.writerow(serializable_row(values))
-            peptide_counts[values["status"]] += 1
+            writer.writerow(serializable_row(values))
+            statuses[values["status"]] += 1
     finally:
-        peptide_stream.close()
-    return peptide_counts
+        stream.close()
+    if next_taxa is not None or next_presence is not None or next_count is not None:
+        raise ValueError("Peptide evidence is outside the accepted census")
+    return statuses
 
 
 def _measured_scan_scaling(scan_state: dict) -> dict:
@@ -1303,7 +1741,7 @@ def _measured_scan_scaling(scan_state: dict) -> dict:
 
 
 @app.command()
-def reduce(output: Path = typer.Option(...)) -> None:
+def reduce(output: Path = typer.Option(...), memory_gb: int = 4) -> None:
     """Reduce all completed shard hits, preserving partial knowledge and coverage."""
     log_to(output, "reduce")
     started = time.perf_counter()
@@ -1313,26 +1751,22 @@ def reduce(output: Path = typer.Option(...)) -> None:
         read_json(output / "scan.json") if (output / "scan.json").exists() else {"references": {}, "complete": False}
     )
     if scan_state.get("references") and (
-        scan_state.get("population") != POPULATION
+        scan_state.get("population") != preparation["population"]
         or scan_state.get("scientific_model") != MODEL
         or scan_state.get("preparation_sha256") != sha256(output / "preparation.json")
     ):
         raise ValueError("Scan was produced from another preparation or population")
-    check_identity(preparation["files"]["mapping.sqlite"], digest=True)
+    local_preparation = _local_preparation(preparation, output)
     write_json(
         output / "reduction.json",
         {
             "schema": "anchor_mapping_reduction/v2",
-            "population": POPULATION,
+            "population": preparation["population"],
             "scientific_model": MODEL,
             "execution_complete": False,
             "search_complete": False,
         },
     )
-    commit_shards = int(os.environ.get("ANCHOR_REDUCTION_COMMIT_SHARDS", REDUCTION_COMMIT_SHARDS))
-    db, final_database, building_database = _prepare_reduction_database(output)
-    completeness, consumed = _reduce_scan_hits(db, scan_state, preparation, commit_shards)
-    attribution = taxonomy_resolver(preparation)
     common_columns = [
         "search_complete",
         "uniref_search_complete",
@@ -1349,20 +1783,33 @@ def reduce(output: Path = typer.Option(...)) -> None:
         "uhgp_present",
         "uhgp_presence_status",
     ]
-    psm_counts = _reduce_psm_maps(db, output, completeness, attribution, common_columns)
-    peptide_counts = _reduce_peptide_maps(db, output, attribution, common_columns)
-    db.close()
-    if sum(peptide_counts.values()) != POPULATION["peptide_count"] or sum(psm_counts.values()) != preparation["owners"]:
-        raise ValueError("Reduction lost AN+ census norms or spectral owners")
-    _remove_sqlite_sidecars(final_database)
-    building_database.replace(final_database)
+    with TemporaryDirectory(prefix="native-mapping-reduce-") as temporary:
+        work = Path(temporary)
+        evidence, completeness, consumed = _reduce_scan_hits(work, scan_state, local_preparation, memory_gb)
+        attribution = taxonomy_resolver(preparation)
+        psm_counts = _reduce_psm_maps(
+            local_preparation, evidence, output, work, completeness, attribution, common_columns
+        )
+        peptide_counts = _reduce_peptide_maps(
+            local_preparation, evidence, output, work, attribution, common_columns, memory_gb
+        )
+    if (
+        sum(peptide_counts.values()) != preparation["population"]["peptide_count"]
+        or sum(psm_counts.values()) != preparation["owners"]
+    ):
+        raise ValueError("Reduction lost census norms or spectral owners")
     scaling = _measured_scan_scaling(scan_state)
     report = {
         "schema": "anchor_mapping_reduction/v2",
         "scientific_model": MODEL,
-        "population": POPULATION,
+        "population": preparation["population"],
         "execution_complete": True,
         "runner": identity(__file__),
+        "producers": {
+            "runner": identity(__file__),
+            "file_relations": identity(relations.__file__),
+            "pattern_mass": identity(pattern_mass.__file__),
+        },
         "search_complete": all(completeness.values())
         and preparation["population_complete"]
         and not any("no_seed" in key for key in preparation["coverage"]),

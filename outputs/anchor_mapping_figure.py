@@ -18,7 +18,7 @@ from experiments.metaproteomics_explorations.artifact_paths import FIGURE_SUMMAR
 from outputs import anchor_mapping_runner as runner
 from outputs.anchor_figure_catalogue import build_catalogue_presence
 from outputs.anchor_figure_data import build_figure_data
-from outputs.anchor_mapping_inputs import POPULATION, load_manifest
+from outputs.anchor_mapping_inputs import load_manifest
 
 app = typer.Typer(add_completion=False)
 REPO = Path(__file__).resolve().parent.parent
@@ -144,7 +144,7 @@ def _load_figure_data(context: _FigureDataContext) -> tuple[dict, dict, dict, Pa
         data = build_figure_data(
             mapping, work / "catalogue", evidence, data_directory, baseline_mapping=baseline_mapping
         )
-    if data["schema"] != "anchor_figure_data/v2" or data["population"] != POPULATION:
+    if data["schema"] != "anchor_figure_data/v2" or data["population"] != preparation["population"]:
         raise ValueError("Figure rendering requires the full AN+ identification data contract")
     if data["inputs"]["evidence"] != preparation["population_census"]:
         raise ValueError("Figure data belongs to a different AN+ census")
@@ -159,7 +159,7 @@ def _render_tables(
 ) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     lca = pd.read_parquet(data_directory / "fig5_peptide_lca.parquet")
     queries = pd.read_parquet(cohort_inputs["queries"]["path"], columns=["norm"])
-    if len(lca) != POPULATION["peptide_count"] or set(lca["norm"]) != set(queries["norm"]):
+    if len(lca) != cohort_inputs["population"]["peptide_count"] or set(lca["norm"]) != set(queries["norm"]):
         raise ValueError("Figure data changed the frozen AN+ peptide population")
     specificity = figures._taxonomy_specificity_summary(lca)
     assigned_counts = {
@@ -295,7 +295,7 @@ def main(  # noqa: PLR0913 -- explicit Typer options preserve the public CLI
             "schema": "metaproteomics_figure_layout/v2",
             "operation": "Render unique AN+ peptide counts in b-f, with common-LCA biological sources and explicit viral rank/placement accounting. AN\u2212 remains an independent identification and species-support comparison.",
             "scientific_model": runner.MODEL,
-            "population": POPULATION,
+            "population": preparation["population"],
             "source_figure_provenance": layout["source_figure_provenance"],
             "baseline_layout": baseline_identity,
             "inputs": inputs,

@@ -37,11 +37,11 @@ import tarfile
 from collections.abc import Iterable, Iterator
 from contextlib import ExitStack
 from pathlib import Path
-from tempfile import TemporaryDirectory
+from tempfile import TemporaryDirectory, gettempdir
 
 import matplotlib as mpl
 
-from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT, TMP_ROOT
+from experiments.metaproteomics_explorations.artifact_paths import OUTPUT_ROOT
 
 mpl.use("Agg")
 import matplotlib.pyplot as plt
@@ -61,6 +61,7 @@ from alphanovo.utils.data import (
 from alphanovo.utils.figures.figure import create_figure, save_figure
 from alphanovo.utils.mass_equivalent import MassEquivalentSearchOptions, find_mass_equivalent_matches
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from experiments.metaproteomics_explorations import file_relations
 from experiments.metaproteomics_explorations.manuscript import CLASS_COLORS, MIN_LENGTH, MIN_RESOLVED, MIN_SCORE
 
 PREDICTION_SUFFIX = "_predictions.csv"
@@ -167,9 +168,10 @@ def _json_digest(value: object) -> str:
 
 def _write_json_atomic(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.tmp")
-    temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
-    temporary.replace(path)
+    with TemporaryDirectory(prefix="metaproteomics-json-") as directory:
+        temporary = Path(directory) / path.name
+        temporary.write_text(json.dumps(value, indent=2, sort_keys=True, allow_nan=False) + "\n")
+        file_relations._publish(temporary, path)
 
 
 def _prediction_identities(predictions_dir: Path) -> list[dict[str, str | int]]:
@@ -226,19 +228,19 @@ def download(
             src = tar.extractfile(member)
             if src is None:
                 raise RuntimeError(f"could not extract {member.name} from {uhgp_tar}")
-            # Extract to a sibling and rename only on success: a killed extraction must not
-            # leave a truncated catalogue that every later run accepts as complete.
-            tmp = microbial_faa.with_suffix(".faa.tmp")
-            with src, open(tmp, "wb") as dst:
-                shutil.copyfileobj(src, dst, length=1 << 22)
-            tmp.replace(microbial_faa)
+            with TemporaryDirectory(prefix="metaproteomics-reference-download-") as directory:
+                temporary = Path(directory) / microbial_faa.name
+                with src, temporary.open("wb") as dst:
+                    shutil.copyfileobj(src, dst, length=1 << 22)
+                file_relations._publish(temporary, microbial_faa)
 
     human_faa = ref / "human.faa"
     logger.info(f"Decompressing {human_gz} -> {human_faa}")
-    tmp = human_faa.with_suffix(".faa.tmp")
-    with gzip.open(human_gz, "rb") as src, open(tmp, "wb") as dst:
-        shutil.copyfileobj(src, dst, length=1 << 20)
-    tmp.replace(human_faa)
+    with TemporaryDirectory(prefix="metaproteomics-reference-download-") as directory:
+        temporary = Path(directory) / human_faa.name
+        with gzip.open(human_gz, "rb") as src, temporary.open("wb") as dst:
+            shutil.copyfileobj(src, dst, length=1 << 20)
+        file_relations._publish(temporary, human_faa)
 
     crap_faa = ref / "contaminant.faa"
     _curl(CRAP_URL, crap_faa)
@@ -359,6 +361,14 @@ def _swap_shard_directories(
     return swapped
 
 
+def _copy_buffered(source: Path | str, destination: Path | str) -> str:
+    with Path(source).open("rb") as reader, Path(destination).open("wb") as writer:
+        shutil.copyfileobj(reader, writer, length=8 * 1024 * 1024)
+        writer.flush()
+        os.fsync(writer.fileno())
+    return str(destination)
+
+
 def _prepare_shard_set(
     output_root: Path,
     n_shards: int,
@@ -382,7 +392,7 @@ def _prepare_shard_set(
     ]
 
     staging_prefix = f".{shards.name}.{manifest_path.stem}.staging-"
-    with TemporaryDirectory(prefix=staging_prefix, dir=shards.parent) as staging_name:
+    with TemporaryDirectory(prefix="metaproteomics-shards-") as staging_name:
         staging_root = Path(staging_name)
         manifest: dict[str, list[dict[str, int | str]]] = {}
         written_paths: list[Path] = []
@@ -400,14 +410,20 @@ def _prepare_shard_set(
             logger.info(f"{label}: {shard_count} shard(s)")
         _verify_staged_shards(staging_root, shard_specs, written_paths)
 
-        labels = [label for _source, label, _count in shard_specs]
-        swapped = _swap_shard_directories(shards, staging_root, labels)
-        try:
-            _write_json_atomic(manifest_path, manifest)
-        except BaseException:
-            manifest_path.unlink(missing_ok=True)
-            _rollback_shard_directories(shards, staging_root, swapped)
-            raise
+        # Verified shard sets enter a private publication directory so directory
+        # swaps and rollback remain atomic on the destination filesystem.
+        with TemporaryDirectory(prefix=staging_prefix, dir=shards.parent) as publication_name:
+            publication_root = Path(publication_name)
+            labels = [label for _source, label, _count in shard_specs]
+            for label in labels:
+                shutil.copytree(staging_root / label, publication_root / label, copy_function=_copy_buffered)
+            swapped = _swap_shard_directories(shards, publication_root, labels)
+            try:
+                _write_json_atomic(manifest_path, manifest)
+            except BaseException:
+                manifest_path.unlink(missing_ok=True)
+                _rollback_shard_directories(shards, publication_root, swapped)
+                raise
     logger.info(f"Wrote {manifest_path}")
 
 
@@ -556,7 +572,7 @@ def load_predictions(
         use_mass_equiv=True,
         mass_equiv_max_substitutions=1,
     )
-    temporary_parent = temp_root if temp_root is not None else Path(os.environ.get("TMPDIR", str(TMP_ROOT)))
+    temporary_parent = temp_root if temp_root is not None else Path(gettempdir())
     temporary_parent.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(prefix="metaproteomics-predictions-", dir=temporary_parent) as temporary_dir:
         temporary_root = Path(temporary_dir)
@@ -923,9 +939,11 @@ def merge(
     output_path = matches_dir / "peptide_matches.parquet"
     exact_snapshot = matches_dir / "peptide_matches_exact.parquet"
     _write_parquet(preds, exact_snapshot)
-    temporary = output_path.with_name(f".{output_path.name}.tmp")
-    shutil.copyfile(exact_snapshot, temporary)
-    temporary.replace(output_path)
+    with TemporaryDirectory(prefix="metaproteomics-exact-snapshot-") as directory:
+        temporary = Path(directory) / output_path.name
+        with exact_snapshot.open("rb") as source, temporary.open("wb") as target:
+            shutil.copyfileobj(source, target, length=8 * 1024 * 1024)
+        file_relations._publish(temporary, output_path)
     exact_tables = _exact_hit_identities(output_root)
     prediction_csvs = _prediction_identities(predictions_dir)
     reference_manifest = _reference_manifest_identity(output_root)
@@ -958,20 +976,18 @@ def merge(
 
 
 def _write_parquet(frame: pd.DataFrame, path: Path) -> None:
-    """Write a parquet to a sibling and rename on success.
-
-    The bag fold reads and rewrites the pipeline's one source-of-truth table in place; a
-    direct write killed mid-stream corrupts the file the fold consumed.
-    """
-    tmp = path.with_suffix(".parquet.tmp")
-    frame.to_parquet(tmp)
-    tmp.replace(path)
+    """Stage a complete Parquet file privately before publication."""
+    with TemporaryDirectory(prefix="metaproteomics-parquet-") as directory:
+        temporary = Path(directory) / path.name
+        frame.to_parquet(temporary)
+        file_relations._publish(temporary, path)
 
 
 def _write_csv_atomic(frame: pd.DataFrame, path: Path, *, sep: str = ",") -> None:
-    temporary = path.with_name(f".{path.name}.tmp")
-    frame.to_csv(temporary, sep=sep, index=False)
-    temporary.replace(path)
+    with TemporaryDirectory(prefix="metaproteomics-csv-") as directory:
+        temporary = Path(directory) / path.name
+        frame.to_csv(temporary, sep=sep, index=False)
+        file_relations._publish(temporary, path)
 
 
 def _mass_fold_manifest_path(output_root: Path) -> Path:

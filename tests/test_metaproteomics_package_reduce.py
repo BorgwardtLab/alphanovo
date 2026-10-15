@@ -1,6 +1,6 @@
 import copy
 import os
-import sqlite3
+import time
 from functools import partial
 from pathlib import Path
 
@@ -8,11 +8,89 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from experiments.metaproteomics_explorations import package_mapping_queries as query_io
 from experiments.metaproteomics_explorations import package_mapping_reduce as reducer
 from experiments.metaproteomics_explorations import package_mapping_reduce_concurrent as concurrent_reducer
 from experiments.metaproteomics_explorations.package_mapping_queries import MODEL, POLICY
 from experiments.metaproteomics_explorations.package_mapping_scan import HIT_SCHEMA, query_coverage
 from outputs.anchor_mapping_runner import identity, read_json, write_json
+
+
+@pytest.mark.parametrize("action", ["cached", "recheck"])
+@pytest.mark.parametrize("producer", [False, True])
+def test_identity_guard_rejects_equal_size_mutation_with_restored_mtime(tmp_path, action, producer):
+    path = tmp_path / ("producer.py" if producer else "evidence.parquet")
+    path.write_bytes(b"original input")
+    record = identity(path)
+    checks = reducer._Identities()
+    checks.check(record, digest=True)
+    original_time = path.stat().st_mtime_ns
+    time.sleep(0.01)
+    path.write_bytes(b"modified input")
+    os.utime(path, ns=(original_time, original_time))
+    assert path.stat().st_size == record["size"]
+    assert path.stat().st_mtime_ns == record["mtime_ns"]
+    with pytest.raises(ValueError, match="changed after validation"):
+        checks.check(record) if action == "cached" else checks.recheck()
+
+
+def test_identity_guard_rejects_replacement_with_identical_frozen_metadata(tmp_path):
+    path = tmp_path / "evidence.parquet"
+    path.write_bytes(b"original input")
+    record = identity(path)
+    checks = reducer._Identities()
+    checks.check(record, digest=True)
+    replacement = tmp_path / "replacement"
+    replacement.write_bytes(b"modified input")
+    os.utime(replacement, ns=(record["mtime_ns"], record["mtime_ns"]))
+    os.replace(replacement, path)
+    with pytest.raises(ValueError, match="changed after validation"):
+        checks.recheck()
+
+
+def test_identity_guard_rejects_mutation_during_digest_validation(tmp_path, monkeypatch):
+    path = tmp_path / "evidence.parquet"
+    path.write_bytes(b"original input")
+    record = identity(path)
+    check = reducer.check_identity
+
+    def mutate_after_hash(record, *, digest=False):
+        checked = check(record, digest=digest)
+        time.sleep(0.01)
+        checked.write_bytes(b"modified input")
+        os.utime(checked, ns=(record["mtime_ns"], record["mtime_ns"]))
+        return checked
+
+    monkeypatch.setattr(reducer, "check_identity", mutate_after_hash)
+    with pytest.raises(ValueError, match="changed during validation"):
+        reducer._Identities().check(record, digest=True)
+
+
+@pytest.mark.parametrize(
+    ("rows", "expected"),
+    [
+        ([], True),
+        ([(1, "a")], True),
+        ([(1, "a"), (1, "b"), (2, "a"), (None, "a"), (None, None)], True),
+        ([(1, "a"), (1, "b"), (1, "b"), (2, "a")], False),
+        ([(1, "a"), (2, "a"), (1, "a")], False),
+        ([(None, "a"), (1, "a")], False),
+        ([(1, None), (1, "b")], False),
+        ([(None, None), (None, None)], False),
+    ],
+)
+def test_canonical_key_check_preserves_nulls_last_and_cross_batch_duplicates(tmp_path, monkeypatch, rows, expected):
+    schema = pa.schema([("id", pa.int64()), ("value", pa.string())])
+    path = tmp_path / "keys.parquet"
+    table = pa.Table.from_pylist([dict(zip(schema.names, row, strict=True)) for row in rows], schema=schema)
+    pq.write_table(table, path, row_group_size=3)
+    scan = reducer.files.scan_batches
+
+    def small_batches(path, **kwargs):
+        yield from scan(path, batch_size=2, **kwargs)
+
+    monkeypatch.setattr(reducer.files, "scan_batches", small_batches)
+    assert reducer._ordered_unique(path, tuple(schema.names)) is expected
 
 
 @pytest.fixture(params=["serial", "concurrent"])
@@ -71,24 +149,8 @@ def _fixture(root: Path, *, reverse=False):
     write_json(census, {"complete": True})
     evidence = root / "evidence.parquet"
     pq.write_table(pa.table({"spectrum": [f"scan-{i}" for i in range(13)]}), evidence)
-    database = prepared / "mapping.sqlite"
-    db = sqlite3.connect(database)
-    db.executescript("""
-        CREATE TABLE evidence_files(file_id INTEGER PRIMARY KEY,path TEXT,sha256 TEXT,size INTEGER,mtime_ns INTEGER);
-        CREATE TABLE owners(owner_id INTEGER PRIMARY KEY,sample TEXT,source TEXT,spectrum TEXT,norm TEXT,
-          form_id INTEGER,bag_query_id INTEGER,bag_status TEXT,evidence_file_id INTEGER,evidence_row INTEGER,
-          UNIQUE(sample,spectrum));
-        CREATE TABLE forms(form_id INTEGER PRIMARY KEY,norm TEXT,sequence TEXT,mods TEXT,mod_sites TEXT,modified TEXT,
-          UNIQUE(sequence,mods,mod_sites));
-        CREATE TABLE queries(query_id INTEGER PRIMARY KEY,kind TEXT,value TEXT,searchable INTEGER,UNIQUE(kind,value));
-        CREATE TABLE norm_queries(norm TEXT,query_id INTEGER,mode TEXT,PRIMARY KEY(norm,query_id,mode));
-        CREATE TABLE form_queries(form_id INTEGER,query_id INTEGER,PRIMARY KEY(form_id,query_id));
-    """)
     record = identity(evidence)
-    db.execute(
-        "INSERT INTO evidence_files VALUES(1,?,?,?,?)",
-        (record["path"], record["sha256"], record["size"], record["mtime_ns"]),
-    )
+    graph_rows = {"evidence_files": [{"file_id": 1, **record}]}
     forms = [
         (1, "AAA", "", ""),
         (2, "CCC", "", ""),
@@ -101,10 +163,10 @@ def _fixture(root: Path, *, reverse=False):
         (9, "VVV", "", ""),
         (10, "KKK", "", ""),
     ]
-    db.executemany(
-        "INSERT INTO forms VALUES(?,?,?,?,?,?)",
-        ((form_id, norm, norm, mods, sites, norm) for form_id, norm, mods, sites in forms),
-    )
+    graph_rows["forms"] = [
+        dict(zip(query_io.FORM_SCHEMA.names, (form_id, norm, norm, mods, sites, norm), strict=True))
+        for form_id, norm, mods, sites in forms
+    ]
     norms = ["AAA", "CCC", "DDD", "EEE", "FFF", "GGG", "HHH", "VVV", "KKK"]
     queries = [(index, "sequence", norm, 1) for index, norm in enumerate(norms, start=1)]
     queries += [
@@ -115,12 +177,14 @@ def _fixture(root: Path, *, reverse=False):
         (103, "bag", "[DDD]", 0),
         (104, "bag", "[EEE]", 0),
     ]
-    db.executemany("INSERT INTO queries VALUES(?,?,?,?)", reversed(queries) if reverse else queries)
-    db.executemany(
-        "INSERT INTO norm_queries VALUES(?,?,?)", ((norm, index, "exact") for index, norm in enumerate(norms, start=1))
-    )
-    db.executemany("INSERT INTO norm_queries VALUES(?,?,?)", [("HHH", 50, "mass_swap"), ("VVV", 51, "mass_swap")])
-    db.execute("INSERT INTO form_queries VALUES(3,50)")
+    graph_rows["queries"] = [
+        dict(zip(query_io.QUERY_SCHEMA.names, (query_id, kind, value, bool(searchable)), strict=True))
+        for query_id, kind, value, searchable in sorted(queries)
+    ]
+    graph_rows["norm_queries"] = [
+        {"norm": norm, "query_id": index, "mode": "exact"} for index, norm in enumerate(norms, start=1)
+    ] + [{"norm": "HHH", "query_id": 50, "mode": "mass_swap"}, {"norm": "VVV", "query_id": 51, "mode": "mass_swap"}]
+    graph_rows["form_queries"] = [{"form_id": 3, "query_id": 50}]
     observations = [
         (1, "s1", "catalogue", "AAA", 1, 101, "searchable"),
         (2, "s1", "appended", "AAA", 1, 102, "searchable"),
@@ -136,31 +200,35 @@ def _fixture(root: Path, *, reverse=False):
         (12, "s1", "catalogue", "VVV", 9, None, "not_applicable"),
         (13, "s1", "catalogue", "KKK", 10, None, "not_applicable"),
     ]
-    db.executemany(
-        "INSERT INTO owners VALUES(?,?,?,?,?,?,?,?,?,?)",
-        (
-            (owner_id, sample, source, f"scan-{owner_id}", norm, form_id, bag, status, 1, owner_id - 1)
-            for owner_id, sample, source, norm, form_id, bag, status in (
-                reversed(observations) if reverse else observations
+    graph_rows["owners"] = [
+        dict(
+            zip(
+                query_io.OWNER_SCHEMA.names,
+                (owner_id, sample, source, f"scan-{owner_id}", norm, form_id, bag, status, 1, owner_id - 1),
+                strict=True,
             )
-        ),
-    )
-    db.commit()
-    owners, n_norms = db.execute("SELECT count(*),count(DISTINCT norm) FROM owners").fetchone()
-    sources = {
-        source: {"owners": count, "norms": distinct}
-        for source, count, distinct in db.execute(
-            "SELECT source,count(*),count(DISTINCT norm) FROM owners GROUP BY source"
         )
+        for owner_id, sample, source, norm, form_id, bag, status in (
+            reversed(observations) if reverse else observations
+        )
+    ]
+    for name, schema in query_io.GRAPH_SCHEMAS.items():
+        pq.write_table(pa.Table.from_pylist(graph_rows[name], schema=schema), prepared / f"{name}.parquet")
+    owners, n_norms = len(observations), len({row[3] for row in observations})
+    sources = {
+        source: {
+            "owners": sum(row[2] == source for row in observations),
+            "norms": len({row[3] for row in observations if row[2] == source}),
+        }
+        for source in query_io.SOURCES
     }
-    db.close()
-    coverage = query_coverage(database)
+    coverage = query_coverage(prepared / "queries.parquet")
     preparation = {
         "schema": "package_mapping_preparation/v1",
         "scientific_model": MODEL,
         "policy": POLICY,
         "complete": True,
-        "database": identity(database),
+        "files": {f"{name}.parquet": identity(prepared / f"{name}.parquet") for name in query_io.GRAPH_SCHEMAS},
         "input_preparation": identity(original),
         "cohort_input_manifest": identity(census),
         "references": references,
@@ -314,6 +382,62 @@ def test_taxonomy_and_search_completeness_are_independent_of_positive_hits(tmp_p
     assert all(row["population_coverage_complete"] for row in peptides.values())
 
 
+@pytest.mark.parametrize("all_invalid", [False, True])
+def test_taxonomy_summaries_cross_batches_and_union_duplicate_routes(tmp_path, monkeypatch, run_reduction, all_invalid):
+    prepared, scan = _fixture(tmp_path)
+    preparation = read_json(prepared / "PREPARATION.json")
+    links = {
+        "norm_queries": {"norm": "AAA", "query_id": 50, "mode": "mass_swap"},
+        "form_queries": {"form_id": 1, "query_id": 50},
+    }
+    for name, row in links.items():
+        path = prepared / f"{name}.parquet"
+        table = pq.read_table(path)
+        pq.write_table(pa.concat_tables([table, pa.Table.from_pylist([row], schema=table.schema)]), path)
+        preparation["files"][f"{name}.parquet"] = identity(path)
+    write_json(prepared / "PREPARATION.json", preparation)
+    manifest = read_json(scan / "SCAN.json")
+    manifest["preparation"] = identity(prepared / "PREPARATION.json")
+    taxids = [40, 90, 99] + ([] if all_invalid else [11, 111])
+    for shard in manifest["shards"]:
+        if shard["reference"] != "uniref100":
+            continue
+        rows = (
+            [_hit(query, taxid, f"{query}-{taxid}") for query in (1, 50, 101) for taxid in taxids]
+            if shard["partition"] == 0
+            else []
+        )
+        path = Path(shard["output"]["path"])
+        pq.write_table(pa.Table.from_pylist(rows, schema=HIT_SCHEMA), path, row_group_size=2)
+        shard.update(
+            output=identity(path),
+            records=len(rows),
+            hit_count=len(rows),
+            chunks=int(bool(rows)),
+            query_visits=int(bool(rows)) * manifest["queries"]["searchable"],
+        )
+    write_json(scan / "SCAN.json", manifest)
+    original_batches = reducer.files.scan_batches
+
+    def small_batches(paths, **kwargs):
+        kwargs["batch_size"] = 2
+        yield from original_batches(paths, **kwargs)
+
+    monkeypatch.setattr(reducer.files, "scan_batches", small_batches)
+    output = tmp_path / "result"
+    run_reduction(prepared, scan, output)
+    owner = next(row for row in pq.read_table(output / "owner_outcomes.parquet").to_pylist() if row["owner_id"] == 1)
+    peptide = next(row for row in pq.read_table(output / "peptide_maps.parquet").to_pylist() if row["norm"] == "AAA")
+    for row in (owner, peptide):
+        assert row["invalid_taxid_count"] == 3
+        assert row["known_hit_lca"] == (None if all_invalid else 11)
+        assert row["all_hit_lca"] is None
+        assert row["uniref_hit"]
+        assert not row["taxonomy_complete"]
+        assert row["search_complete"]
+        assert row["status"] == "incomplete_taxonomy"
+
+
 @pytest.mark.parametrize(
     "failure", ["probe", "missing", "duplicate", "queries", "partial-queries", "foreign-preparation"]
 )
@@ -368,3 +492,37 @@ def test_rejects_invalid_protein_evidence_before_deduplication(tmp_path, run_red
     with pytest.raises(ValueError, match=r"provenance|TaxID"):
         run_reduction(prepared, scan, tmp_path / "result")
     assert not (tmp_path / "result/REDUCTION.json").exists()
+
+
+def test_sorted_population_aggregation_preserves_large_cross_batch_groups(tmp_path):
+    first = reducer.BATCH_SIZE + 10
+    second = 2 * reducer.BATCH_SIZE + 11
+    total = first + second + 5
+    schema = pa.schema(
+        [("norm", pa.string()), ("owner_count", pa.int64()), ("catalogue", pa.bool_()), ("search_complete", pa.bool_())]
+    )
+    path = tmp_path / "owners.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "norm": ["A"] * first + ["B"] * second + ["C"] * 5,
+                "owner_count": [1] * total,
+                "catalogue": [True] + [False] * (total - 1),
+                "search_complete": [True] * (first + second - 1) + [False] + [True] * 5,
+            },
+            schema=schema,
+        ),
+        path,
+    )
+    result = reducer._aggregate(
+        path,
+        tmp_path / "population.parquet",
+        ("norm",),
+        schema,
+        {"owner_count": "sum", "catalogue": "max", "search_complete": "min"},
+    )
+    assert pq.read_table(result).to_pylist() == [
+        {"norm": "A", "owner_count": first, "catalogue": True, "search_complete": True},
+        {"norm": "B", "owner_count": second, "catalogue": False, "search_complete": False},
+        {"norm": "C", "owner_count": 5, "catalogue": False, "search_complete": True},
+    ]

@@ -1,12 +1,12 @@
-"""Immutable sequence reuse, complete bag ownership, and preparation restarts."""
+"""Direct bounded sequence generation, complete bag ownership, and preparation restarts."""
 
-import sqlite3
 from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
+from experiments.metaproteomics_explorations import package_mapping_bounded as bounded_workflow
 from experiments.metaproteomics_explorations import package_mapping_bounded_prepare as bounded
 from experiments.metaproteomics_explorations import package_mapping_expanded_prepare as legacy
 from experiments.metaproteomics_explorations import package_mapping_queries as original
@@ -17,7 +17,7 @@ from outputs import anchor_mapping_runner as runner
 from tests.test_metaproteomics_package_reduce import _fixture
 
 
-def build_immutable_fixture(root: Path, workers: int = 1) -> tuple[Path, Path]:
+def build_immutable_fixture(root: Path, workers: int = 1) -> Path:  # noqa: C901 -- bound scientific fixture with distinct native routes
     """Build genuinely scanned/reduced tiny inputs for the compute-node smoke.
 
     Parameters
@@ -25,12 +25,12 @@ def build_immutable_fixture(root: Path, workers: int = 1) -> tuple[Path, Path]:
     root : pathlib.Path
         New scratch directory. No production inputs are read or modified.
     workers : int, default=1
-        Allocated physical CPU count for the real baseline scan and old preparer.
+        Allocated physical CPU count for the real baseline scan.
 
     Returns
     -------
-    tuple[pathlib.Path, pathlib.Path]
-        Baseline and legacy-expanded run roots, accepted by bounded ``prepare``.
+    pathlib.Path
+        Baseline run root, accepted directly by bounded ``prepare``.
 
     Notes
     -----
@@ -45,59 +45,45 @@ def build_immutable_fixture(root: Path, workers: int = 1) -> tuple[Path, Path]:
     """
     seed_prepared, _ = _fixture(root / "seed")
     preparation = runner.read_json(seed_prepared / "PREPARATION.json")
-    source, expanded = root / "baseline", root / "legacy"
+    source = root / "baseline"
     prepared = source / "preparation"
     prepared.mkdir(parents=True)
-    database = Path(preparation["database"]["path"])
+    graph = {name: pq.read_table(record["path"]).to_pylist() for name, record in preparation["files"].items()}
+    for name in ("forms.parquet", "owners.parquet", "norm_queries.parquet"):
+        for row in graph[name]:
+            if row["norm"] == "GGG":
+                row["norm"] = "NNN"
+                if name == "forms.parquet":
+                    row["sequence"] = row["modified"] = "NNN"
+    for row in graph["queries.parquet"]:
+        if row["kind"] == "sequence" and row["value"] == "GGG":
+            row["value"] = "NNN"
+        if row["query_id"] in (101, 102, 103):
+            row["value"] = {101: "PEPT[NN]", 102: "PEPT[GGN]", 103: "[NN]"}[row["query_id"]]
+    graph["queries.parquet"] += [
+        {"query_id": 200, "kind": "sequence", "value": "GGGGN", "searchable": True},
+        {"query_id": 201, "kind": "bag", "value": "PEPT[GGGG]", "searchable": True},
+    ]
     profile = runner.mass_profile()
-    with sqlite3.connect(database) as db:
-        # Ensure an actual depth-two source with a baseline-cached string.
-        db.execute("UPDATE forms SET norm='NNN',sequence='NNN',modified='NNN' WHERE norm='GGG'")
-        db.execute("UPDATE owners SET norm='NNN' WHERE norm='GGG'")
-        db.execute("UPDATE norm_queries SET norm='NNN' WHERE norm='GGG'")
-        db.execute("UPDATE queries SET value='NNN' WHERE kind='sequence' AND value='GGG'")
-        db.executemany(
-            "UPDATE queries SET value=? WHERE query_id=?",
-            [
-                ("PEPT[NN]", 101),
-                ("PEPT[GGN]", 102),
-                ("[NN]", 103),
-            ],
-        )
-        db.executemany(
-            "INSERT INTO queries VALUES(?,?,?,?)",
-            [
-                (200, "sequence", "GGGGN", 1),
-                (201, "bag", "PEPT[GGGG]", 1),
-            ],
-        )
-        fields = ("sample", "source", "spectrum", "norm", "sequence", "mods", "mod_sites")
-        rows = db.execute(
-            "SELECT o.owner_id,o.sample,o.source,o.spectrum,o.norm,f.sequence,f.mods,f.mod_sites "
-            "FROM owners o JOIN forms f USING(form_id) ORDER BY evidence_row"
-        ).fetchall()
-        evidence_rows = []
-        for owner_id, *values in rows:
-            norm = values[3]
-            mass = profile["WATER"] + sum(profile[f"AA_{aa}"] for aa in norm)
-            if owner_id == 2:
-                mass += 1000 * profile["SCALE"]
-            if owner_id == 11:
-                mass += profile["ACETYLATION"]
-            evidence_rows.append(
-                {**dict(zip(fields, values, strict=True)), "observed_neutral_mass": mass / profile["SCALE"]}
-            )
-        evidence_path = Path(db.execute("SELECT path FROM evidence_files").fetchone()[0])
-        pq.write_table(pa.Table.from_pylist(evidence_rows), evidence_path)
-        evidence = runner.identity(evidence_path)
-        db.execute(
-            "UPDATE evidence_files SET sha256=?,size=?,mtime_ns=?",
-            (
-                evidence["sha256"],
-                evidence["size"],
-                evidence["mtime_ns"],
-            ),
-        )
+    fields = ("sample", "source", "spectrum", "norm", "sequence", "mods", "mod_sites")
+    forms = {row["form_id"]: row for row in graph["forms.parquet"]}
+    evidence_rows = []
+    for owner in sorted(graph["owners.parquet"], key=lambda row: row["evidence_row"]):
+        values = {**owner, **{key: forms[owner["form_id"]][key] for key in ("sequence", "mods", "mod_sites")}}
+        mass = profile["WATER"] + sum(profile[f"AA_{aa}"] for aa in owner["norm"])
+        if owner["owner_id"] == 2:
+            mass += 1000 * profile["SCALE"]
+        if owner["owner_id"] == 11:
+            mass += profile["ACETYLATION"]
+        evidence_rows.append({**{key: values[key] for key in fields}, "observed_neutral_mass": mass / profile["SCALE"]})
+    evidence_path = Path(graph["evidence_files.parquet"][0]["path"])
+    pq.write_table(pa.Table.from_pylist(evidence_rows), evidence_path)
+    graph["evidence_files.parquet"][0].update(runner.identity(evidence_path))
+    for name, rows in graph.items():
+        path = Path(preparation["files"][name]["path"])
+        pq.write_table(pa.Table.from_pylist(rows, schema=original.GRAPH_SCHEMAS[name.removesuffix(".parquet")]), path)
+        preparation["files"][name] = runner.identity(path)
+    query_path = Path(preparation["files"]["queries.parquet"]["path"])
     for reference in scan_io.REFERENCES:
         path = Path(preparation["references"][reference]["path"])
         path.write_text(
@@ -107,8 +93,7 @@ def build_immutable_fixture(root: Path, workers: int = 1) -> tuple[Path, Path]:
             else ">absent\nWWWW\n"
         )
         preparation["references"][reference] = runner.identity(path)
-    preparation["database"] = runner.identity(database)
-    preparation["query_counts"] = scan_io.query_coverage(database)["counts"]
+    preparation["query_counts"] = scan_io.query_coverage(query_path)["counts"]
     preparation["producers"] = {
         name: record
         for name, record in legacy._producers().items()
@@ -117,8 +102,7 @@ def build_immutable_fixture(root: Path, workers: int = 1) -> tuple[Path, Path]:
     runner.write_json(prepared / "PREPARATION.json", preparation)
     shared.scan(prepared, source / "scan", workers, partitions=1, chunk_residues=1024)
     serial.reduce(prepared, source / "scan", source / "reduction")
-    legacy.prepare(source, expanded / "preparation", workers, query_groups=2, memory_gb=1)
-    return source, expanded
+    return source
 
 
 def _bag_job(output: Path) -> dict:
@@ -131,6 +115,26 @@ def _bag_job(output: Path) -> dict:
         "part": 0,
         "rows": [(10, "PEPT[NN]"), (11, "[NN]"), (12, "PEPT[N]"), (13, "PEPT[NNNN]")],
     }
+
+
+def _assert_native_reduction(prepared: Path, root: Path, expected_owners: int) -> None:
+    scanned = bounded_workflow.scan(prepared, root / "scan", workers=1, concurrent_groups=1)
+    reduced = bounded_workflow.reduce(prepared, root / "scan", root / "reduction", 1, 1)
+    assert scanned["complete"]
+    assert reduced["complete"]
+    owners = pq.read_table(reduced["files"]["owner_outcomes.parquet"]["path"]).to_pylist()
+    assert len(owners) == expected_owners
+    by_owner = {row["owner_id"]: row for row in owners}
+    assert by_owner[1]["uniref_hit"]
+    assert by_owner[1]["all_hit_lca"] == 10
+    assert not by_owner[2]["uniref_hit"]
+    assert by_owner[2]["all_hit_lca"] is None
+    assert by_owner[11]["uniref_hit"]
+    assert by_owner[11]["all_hit_lca"] == 11
+    assert all(row["population_coverage_complete"] for row in owners)
+    assert by_owner[1]["search_complete"]
+    assert by_owner[11]["search_complete"]
+    assert bounded_workflow.reduce(prepared, root / "scan", root / "reduction", 1, 1) == reduced
 
 
 def test_bag_parts_keep_growth_unsearchable_and_zero_expansion_sources(tmp_path):
@@ -168,32 +172,65 @@ def test_committed_part_rejects_changed_source_and_corrupt_output(tmp_path):
         bounded._generate_part(job)
 
 
-def test_prepare_retains_exact_legacy_domain_and_resumes_all_groups(tmp_path, monkeypatch):
+@pytest.mark.parametrize("module", [legacy, bounded], ids=["expanded", "bounded"])
+def test_generation_publishes_private_completed_files_before_marker_and_retries(tmp_path, monkeypatch, module):
+    job = _bag_job(tmp_path / "output")
+    publish = module.relations._publish
+    private_paths = []
+    completed = []
+
+    def interrupted(source, destination):
+        assert not source.is_relative_to(Path(job["output"]))
+        private_paths.append(source)
+        if len(private_paths) == 2:
+            raise OSError("interrupted before completeness publication")
+        publish(source, destination)
+        completed.append(pq.read_table(destination))
+
+    with monkeypatch.context() as patch:
+        patch.setattr(module.relations, "_publish", interrupted)
+        with pytest.raises(OSError, match="interrupted before completeness"):
+            module._generate_part(job)
+    assert not list(Path(job["output"]).rglob("*.json"))
+    assert not any(path.exists() for path in private_paths)
+    assert not list(Path(job["output"]).rglob("*.partial"))
+    retried = module._generate_part(job)
+    assert pq.read_table(retried["queries"]["path"]).equals(completed[0])
+    assert retried["generated_counts"]["total"] == completed[0].num_rows
+    assert module._generate_part(job) == retried
+
+
+def test_prepare_retains_exact_depth_two_domain_without_depth_three_input_and_resumes(tmp_path, monkeypatch):
     # Only tiny generated files are accessed under this test allocation marker.
     monkeypatch.setenv("SLURM_JOB_ID", "bounded-preparation-fixture")
-    source, expanded = build_immutable_fixture(tmp_path / "inputs")
-    old = runner.read_json(expanded / "preparation" / "PREPARATION.json")
-    frozen_before = runner.identity(old["source_database"]["path"])
+    source = build_immutable_fixture(tmp_path / "inputs")
+    baseline = runner.read_json(source / "preparation" / "PREPARATION.json")
+    frozen_before = runner.identity(baseline["files"]["queries.parquet"]["path"])
     output = tmp_path / "bounded"
-    result = bounded.prepare(source, expanded, output, workers=1, memory_gb=1)
-    assert result["population"] == old["population"]
-    assert result["source_counts"] == old["source_counts"]
-    assert pq.read_table(result["sources"]["path"]).equals(pq.read_table(old["sources"]["path"]))
+    result = bounded.prepare(source, output, workers=1, memory_gb=1, sequence_groups=2)
+    assert result["population"] == baseline["population"]
+    assert result["source_counts"]["sequence"] == baseline["population"]["norms"]
+    sources = pq.read_table(result["sources"]["path"]).to_pylist()
     assert [group["group"] for group in result["groups"]] == list(range(10))
     assert [group["kind"] for group in result["groups"]] == ["sequence"] * 2 + ["bag"] * 8
-    for group, previous in zip(result["groups"][:2], old["groups"], strict=True):
-        with sqlite3.connect(previous["database"]["path"]) as db:
-            expected = db.execute(
-                "SELECT * FROM queries WHERE kind='sequence' AND ((query_id >> 30)&3)=2 ORDER BY query_id"
-            ).fetchall()
-        with sqlite3.connect(group["database"]["path"]) as db:
-            assert db.execute("SELECT * FROM queries ORDER BY query_id").fetchall() == expected
-        cached = [
-            row
-            for row in pq.read_table(previous["cached"]["path"]).to_pylist()
-            if ((row["expanded_query_id"] >> 30) & 3) == 2
-            and (row["expanded_query_id"] >> 32) <= old["source_counts"]["sequence"]
-        ]
+    catalogue = {
+        (row["kind"], row["value"]): row["query_id"]
+        for row in pq.read_table(baseline["files"]["queries.parquet"]["path"]).to_pylist()
+        if row["searchable"]
+    }
+    for group in result["groups"][:2]:
+        expected, cached = [], []
+        for source_row in sources:
+            if source_row["kind"] != "sequence" or (source_row["source_id"] - 1) % 2 != group["group"]:
+                continue
+            for ordinal, (depth, value) in enumerate(legacy.rules.sequence_variants(source_row["value"], max_depth=2)):
+                query_id = legacy.rules.encode_query_id(source_row["source_id"], depth, ordinal)
+                old = catalogue.get(("sequence", value))
+                if old is None:
+                    expected.append({"query_id": query_id, "kind": "sequence", "value": value, "searchable": True})
+                else:
+                    cached.append({"expanded_query_id": query_id, "old_query_id": old})
+        assert pq.read_table(group["queries"]["path"]).to_pylist() == expected
         assert pq.read_table(group["cached"]["path"]).to_pylist() == cached
     cached_sequences = [
         row for group in result["groups"][:2] for row in pq.read_table(group["cached"]["path"]).to_pylist()
@@ -201,34 +238,42 @@ def test_prepare_retains_exact_legacy_domain_and_resumes_all_groups(tmp_path, mo
     assert any(row["old_query_id"] == 200 for row in cached_sequences)
     cached_bags = [row for group in result["groups"][2:] for row in pq.read_table(group["cached"]["path"]).to_pylist()]
     projected_sources = {row["expanded_query_id"] >> 32 for row in cached_bags if row["old_query_id"] == 201}
-    sources = pq.read_table(old["sources"]["path"]).to_pylist()
     assert projected_sources == {row["source_id"] for row in sources if row["original_bag_query_id"] in (101, 102)}
     completeness = pq.read_table(result["bag_completeness"]["path"]).to_pylist()
     assert {row["source_id"] for row in completeness} == {row["source_id"] for row in sources if row["kind"] == "bag"}
     assert result["generated_counts"]["total"] == result["cached_rows"] + result["delta_counts"]["total"]
     assert result["generated_counts"]["by_depth"]["3"]["total"] == 0
-    committed = [group["database"] for group in result["groups"]]
+    committed = [group["queries"] for group in result["groups"]]
     # Interruption before final publication must reuse committed generation,
-    # routing and SQLite databases, including empty native scanner groups.
+    # routing and typed query files, including empty native scanner groups.
     (output / "PREPARATION.json").unlink()
-    resumed = bounded.prepare(source, expanded, output, workers=1, memory_gb=1)
-    assert [group["database"] for group in resumed["groups"]] == committed
+    resumed = bounded.prepare(source, output, workers=1, memory_gb=1, sequence_groups=2)
+    assert [group["queries"] for group in resumed["groups"]] == committed
     assert resumed["generated_counts"] == result["generated_counts"]
-    assert bounded.prepare(source, expanded, output, workers=1, memory_gb=1) == resumed
-    assert runner.identity(old["source_database"]["path"]) == frozen_before
+    assert bounded.prepare(source, output, workers=1, memory_gb=1, sequence_groups=2) == resumed
+    assert runner.identity(baseline["files"]["queries.parquet"]["path"]) == frozen_before
     with pytest.raises(ValueError, match="drift"):
-        bounded.prepare(source, expanded, output, workers=1, memory_gb=2)
+        bounded.prepare(source, output, workers=1, memory_gb=2, sequence_groups=2)
+
+    _assert_native_reduction(output, tmp_path / "bounded-workflow", baseline["population"]["owners"])
 
 
 def test_source_validation_rejects_baseline_alias_id_collision(tmp_path):
     prepared, _ = _fixture(tmp_path / "source")
     preparation = runner.read_json(prepared / "PREPARATION.json")
-    with sqlite3.connect(preparation["database"]["path"]) as db:
-        db.execute("UPDATE queries SET query_id=? WHERE query_id=104", (1 << 32,))
-        db.execute("UPDATE owners SET bag_query_id=? WHERE bag_query_id=104", (1 << 32,))
+    for name, column in (("queries", "query_id"), ("owners", "bag_query_id")):
+        path = Path(preparation["files"][f"{name}.parquet"]["path"])
+        rows = pq.read_table(path).to_pylist()
+        for row in rows:
+            if row[column] == 104:
+                row[column] = 1 << 32
+        if name == "queries":
+            rows.sort(key=lambda row: row["query_id"])
+        pq.write_table(pa.Table.from_pylist(rows, schema=original.GRAPH_SCHEMAS[name]), path)
+        preparation["files"][f"{name}.parquet"] = runner.identity(path)
     with pytest.raises(ValueError, match="encoded alias domain"):
         bounded._validate_exports(
-            tmp_path, {"preparation": preparation, "legacy": {}}, serial._Identities(), "collision"
+            tmp_path, {"preparation": preparation, "baseline": {}}, serial._Identities(), "collision"
         )
 
 
@@ -239,7 +284,7 @@ def test_source_validation_rejects_renumbered_generating_owners(tmp_path):
     exported = tmp_path / "exports"
     exported.mkdir()
     baseline = legacy._baseline_export(
-        exported, preparation, scan, serial._Identities(), "source", original._Progress(60)
+        exported, preparation, scan, serial._Identities(), "source", original._Progress(60), 1
     )
     path = Path(baseline["sources"]["path"])
     rows = pq.read_table(path).to_pylist()
@@ -248,7 +293,7 @@ def test_source_validation_rejects_renumbered_generating_owners(tmp_path):
     with pytest.raises(ValueError, match="renumber"):
         bounded._validate_exports(
             tmp_path,
-            {"preparation": preparation, "legacy": baseline, "scan": scan},
+            {"preparation": preparation, "baseline": baseline, "scan": scan},
             serial._Identities(),
             "renumber",
         )

@@ -1,7 +1,6 @@
 """Catalog publication and readers preserve actual terminal occurrence context."""
 
 import json
-import sqlite3
 from contextlib import closing
 from dataclasses import replace
 from pathlib import Path
@@ -10,6 +9,7 @@ from shutil import copy2
 import pytest
 
 from experiments.metaproteomics_explorations import dda_verification as dda
+from experiments.metaproteomics_explorations import reference_files
 from experiments.metaproteomics_explorations import reinjection_catalog as catalog
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations import uhgp_clustering_spectra as uhgp
@@ -24,7 +24,7 @@ def source_binding(tmp_path, native_digest):
         ">duplicate\nMACMMPEPTIDEK\n>nonterminal\nPEPTIDERACPEPTIDEK\n"
         ">high_fixed_mass\n" + "C" * 45 + "\n"
     )
-    source = tmp_path / "source.sqlite"
+    source = tmp_path / "source.json"
     settings = replace(screen.ScreenSettings(), min_length=3, min_mass=200.0)
     metadata = screen.build_reference_index([fasta], source, settings, native_digest=native_digest(settings))
     part = {
@@ -39,7 +39,7 @@ def source_binding(tmp_path, native_digest):
 
 def _built(tmp_path, source_binding):
     source, binding, part = source_binding
-    destination, report = tmp_path / "catalog.sqlite", tmp_path / "catalog.json"
+    destination, report = tmp_path / "catalog.index.json", tmp_path / "catalog.json"
     payload = catalog.build_catalog(binding, destination, report)
     part = part | catalog.validate_catalog(source, report)
     return source, destination, report, part, payload
@@ -51,7 +51,7 @@ def uhgp_catalog_root(tmp_path, source_binding, monkeypatch):
     stage = tmp_path / "spectra"
     (stage / "native_index").mkdir(parents=True)
     (stage / "catalog").mkdir()
-    (stage / "native_index/000.sqlite").symlink_to(source)
+    (stage / "native_index/000.index.json").symlink_to(source)
     (stage / "catalog/000.json").symlink_to(report)
     metadata = part["metadata"]
     settings = screen.ScreenSettings(**metadata["settings"])
@@ -84,6 +84,12 @@ def uhgp_catalog_root(tmp_path, source_binding, monkeypatch):
         state = original_state(path)
         return (state[0] + 1, *state[1:])
 
+    original_files = reference_files.file_states
+
+    def other_client_files(metadata):
+        return {path: (state[0] + 1, *state[1:]) for path, state in original_files(metadata).items()}
+
+    monkeypatch.setattr(reference_files, "file_states", other_client_files)
     monkeypatch.setattr(screen, "_index_file_state", another_client)
     return tmp_path, source, destination
 
@@ -111,26 +117,20 @@ def test_complete_uhgp_reference_survives_client_change_not_file_replacement(uhg
 
 def test_exact_source_masses_and_any_occurrence_terminal_context(tmp_path, source_binding):
     source, destination, _report, part, payload = _built(tmp_path, source_binding)
-    with closing(sqlite3.connect(source)) as db:
-        expected = list(
-            db.execute(
-                "SELECT p.base_mass,p.id,p.sequence,max(o.protein_nterm) "
-                "FROM peptides p JOIN occurrences o ON p.id=o.peptide_id "
-                "GROUP BY p.id ORDER BY p.base_mass,p.id"
-            )
+    with closing(reference_files.ReferenceFile(source)) as reader:
+        expected = list(reader.mass_rows(-float("inf"), float("inf")))
+        mixed = next(
+            peptide_id
+            for _, peptide_id, sequence, _ in expected
+            if sequence == "ACMMPEPTIDEK" and {row[3] for row in reader.occurrences(peptide_id)} == {False, True}
         )
-        mixed = db.execute(
-            "SELECT p.id FROM peptides p JOIN occurrences o ON p.id=o.peptide_id "
-            "WHERE p.sequence='ACMMPEPTIDEK' GROUP BY p.id "
-            "HAVING min(o.protein_nterm)=0 AND max(o.protein_nterm)=1"
-        ).fetchone()[0]
     identities = {}
     with catalog.open_catalog(part, identities=identities) as db:
         actual = list(catalog.catalog_rows(db, [(-float("inf"), float("inf"))], batch_size=2))
         for row in expected:
             assert row in list(catalog.catalog_rows(db, [(row[0], row[0])]))
-        with pytest.raises(sqlite3.OperationalError):
-            db.execute("DELETE FROM peptides")
+    with pytest.raises(ValueError, match="closed"):
+        list(db.between(0, 10000))
     assert actual == expected
     assert next(row[3] for row in actual if row[1] == mixed) == 1
     assert any(row[3] == 0 for row in actual)
@@ -140,8 +140,8 @@ def test_exact_source_masses_and_any_occurrence_terminal_context(tmp_path, sourc
     assert payload["coverage"]["peptides"] == len(expected)
 
 
-@pytest.mark.parametrize("change", ["report_coverage", "database_completion", "layout", "definitions", "incomplete"])
-def test_rebound_report_cannot_hide_incompatible_actual_database(tmp_path, source_binding, change):
+@pytest.mark.parametrize("change", ["report_coverage", "file_completion", "layout", "definitions", "incomplete"])
+def test_rebound_report_cannot_hide_incompatible_actual_file_index(tmp_path, source_binding, change):
     source, destination, report, _, payload = _built(tmp_path, source_binding)
     if change == "report_coverage":
         payload["coverage"]["peptides"] += 1
@@ -150,13 +150,13 @@ def test_rebound_report_cannot_hide_incompatible_actual_database(tmp_path, sourc
     elif change == "incomplete":
         payload["status"] = "building"
     else:
-        with closing(sqlite3.connect(destination)) as db:
-            if change == "database_completion":
-                db.execute("DELETE FROM metadata")
-            else:
-                db.execute("ALTER TABLE peptides RENAME TO old_peptides")
-                db.execute("CREATE TABLE peptides AS SELECT * FROM old_peptides")
-            db.commit()
+        actual = json.loads(destination.read_text())
+        if change == "file_completion":
+            actual["status"] = "building"
+        else:
+            actual["lookup"]["path"] = actual["files"]["mass_keys"]["path"]
+        destination.write_text(json.dumps(actual))
+        payload["coverage"] = actual
         payload["output"] = dda._file_identity(destination)
         payload["output_physical_state"] = list(screen._index_file_state(destination))
     report.write_text(json.dumps(payload))
@@ -166,16 +166,17 @@ def test_rebound_report_cannot_hide_incompatible_actual_database(tmp_path, sourc
 
 def test_changed_source_during_publication_removes_completed_outputs(tmp_path, source_binding, monkeypatch):
     source, binding, _ = source_binding
-    destination, report = tmp_path / "failed.sqlite", tmp_path / "failed.json"
-    publish = catalog._publish_report
+    destination, report = tmp_path / "failed.index.json", tmp_path / "failed.json"
+    publish = catalog.relations.atomic_complete
 
-    def mutate_source(path, payload):
-        publish(path, payload)
-        with source.open("ab") as handle:
-            handle.write(b"changed")
+    def mutate_source(path, payload, **kwargs):
+        publish(path, payload, **kwargs)
+        if Path(path) == report:
+            with source.open("ab") as handle:
+                handle.write(b"changed")
 
-    monkeypatch.setattr(catalog, "_publish_report", mutate_source)
-    with pytest.raises(ValueError, match="changed while open"):
+    monkeypatch.setattr(catalog.relations, "atomic_complete", mutate_source)
+    with pytest.raises(ValueError, match="changed"):
         catalog.build_catalog(binding, destination, report)
     assert not destination.exists()
     assert not report.exists()
@@ -200,14 +201,12 @@ def test_portable_device_guard_and_context_exit_mutation(tmp_path, source_bindin
 def test_legacy_source_without_native_domain_cannot_publish(tmp_path, source_binding):
     source, binding, part = source_binding
     part["metadata"].pop("native_digest")
-    with closing(sqlite3.connect(source)) as db:
-        db.execute("UPDATE metadata SET value=? WHERE key='completion'", (json.dumps(part["metadata"]),))
-        db.commit()
+    source.write_text(json.dumps(part["metadata"]))
     part["index"] = dda._file_identity(source)
     part["physical_state"] = catalog._portable(screen._index_file_state(source))
     binding.write_text(json.dumps(part))
-    destination, report = tmp_path / "legacy.sqlite", tmp_path / "legacy.json"
-    with pytest.raises(ValueError, match="complete actual native digestion"):
+    destination, report = tmp_path / "legacy.index.json", tmp_path / "legacy.json"
+    with pytest.raises(ValueError, match="completed native digestion"):
         catalog.build_catalog(binding, destination, report)
     assert not destination.exists()
     assert not report.exists()

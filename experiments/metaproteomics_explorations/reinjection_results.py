@@ -5,15 +5,14 @@ import hashlib
 import inspect
 import json
 import math
-import sqlite3
 import sys
 from bisect import bisect_left, bisect_right
 from collections import defaultdict
 from collections.abc import Iterable, Iterator
-from contextlib import closing
 from dataclasses import asdict
 from functools import lru_cache
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import matplotlib.pyplot as plt
@@ -24,10 +23,12 @@ import typer
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
+from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
 from alphanovo.utils.figures.baselines import BASELINE_COLORS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import dda_verification as dda
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import reinjection_raw_cache as raw_cache
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations import reinjection_screen_workflow as screen_workflow
@@ -63,7 +64,11 @@ ASSESSMENT_COLUMNS = (
 SUPPORT_COLUMNS = ("fold", "candidate_id", "observation_id", "state", "full_length", "witness")
 SUPPORT_SCHEMA = pa.schema([(name, pa.bool_() if name == "full_length" else pa.string()) for name in SUPPORT_COLUMNS])
 JOIN_POLICY = {
-    "psm": "membership in independently Philosopher-filtered psm.tsv",
+    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
+    "probability_comparator": ">=",
+    "probability_field": "Probability",
+    "probability_aggregation": "inclusive reported PSM Probability >= 0.99 in every target search condition before counting or peptide deduplication",
+    "psm": "target membership in independently Philosopher-filtered psm.tsv with reported Probability >= 0.99",
     "peptide": "literal Peptide membership in independently Philosopher-filtered peptide.tsv",
     "ion": "literal sequence, modified form and charge membership in independently Philosopher-filtered ion.tsv",
     "thresholds": {"psm": 0.01, "ion": 0.01, "peptide": 0.01},
@@ -76,7 +81,7 @@ SOURCE_POLICY = {
     "accessions": "exact identifiers in bound target FASTA components; AN support additionally requires the intact I/L-normalized parent and an actually offered localized chemical form",
     "rejected_an_assignments": "reported AN accessions with no intact offered form are retained in the audit and excluded from AN support; valid reference alternatives retain reference support",
     "completeness": "Mapped Proteins column required; empty means no alternatives reported, missing cell remains unresolved; no claim of unreported biological provenance",
-    "aggregation": "accepted observations only, within fold/arm and declared literal or I/L-normalized sequence unit",
+    "aggregation": "target observations passing the inclusive reported PSM Probability >= 0.99 threshold and the frozen report intersection, within fold/condition and declared literal or I/L-normalized sequence unit",
     "categories": "reference_shared if any reference; otherwise an_only if explicit AN and no unresolved assignment; otherwise unresolved",
     "shared_audit": "any accepted reference assignment AND any accepted AN assignment, including separate observations",
 }
@@ -284,7 +289,7 @@ def accepted_observations(  # noqa: PLR0913 -- explicit scientific inputs and re
                 "psm_report_member": True,
                 "peptide_pass": peptide_pass,
                 "ion_pass": ion_pass,
-                "accepted": target and peptide_pass and ion_pass,
+                "accepted": target and peptide_pass and ion_pass and passes_percolator_probability(row["Probability"]),
                 **assignments,
                 "primary_protein": row["Protein"],
                 "psm_report_row": ordinal + 2,
@@ -1089,6 +1094,7 @@ def prepare(root: Path) -> None:
             ],
             "acceptance": preflight["settings"]["acceptance"],
             "joins": JOIN_POLICY,
+            "psm_probability": dda._file_identity(Path(sys.modules[passes_percolator_probability.__module__].__file__)),
             "outputs": {
                 name: dda._file_identity(output / f"{name}.parquet")
                 for name in ("observations", "candidates", "searchable_products")
@@ -1209,24 +1215,89 @@ def _validate_science(validation: Path) -> dict:
     return validate_screen_proof(root)
 
 
-def assign_mass_blocks(connection: sqlite3.Connection, block_size: int) -> int:
-    """Assign whole physical owners globally, never separately by run or fold."""
-    _require(not block_size < 1, "Assessment block size must be positive")
-    connection.execute(
-        """
-        WITH ranked AS (
-            SELECT observation_id, (ROW_NUMBER() OVER (
-                ORDER BY neutral_mass, observation_id) - 1) / ? AS owner_block
-            FROM queries
+QUERY_SCHEMA = pa.schema(
+    [
+        ("observation_id", pa.string()),
+        ("neutral_mass", pa.float64()),
+        ("owner_block", pa.int64()),
+        ("original", pa.string()),
+        ("observation", pa.string()),
+        ("invalid", pa.string()),
+    ]
+)
+
+
+def assign_mass_blocks(queries: pa.Table, block_size: int) -> pa.Table:
+    """Sort whole physical owners globally and assign contiguous bounded blocks.
+
+    Parameters
+    ----------
+    queries : pyarrow.Table
+        Complete owner records with unique observation IDs and finite sorting masses.
+    block_size : int
+        Maximum whole owners in a block, independent of run or fold.
+
+    Returns
+    -------
+    pyarrow.Table
+        Owners sorted by neutral mass and identity, with typed block membership.
+    """
+    _require(block_size > 0, "Assessment block size must be positive")
+    ordered = queries.sort_by([("neutral_mass", "ascending"), ("observation_id", "ascending")])
+    identifiers = ordered.column("observation_id").to_pylist()
+    _require(len(set(identifiers)) == len(identifiers), "Prepared query owners repeat")
+    blocks = pa.array([index // block_size for index in range(len(ordered))], type=pa.int64())
+    return ordered.set_column(ordered.schema.get_field_index("owner_block"), "owner_block", blocks)
+
+
+def publish_mass_blocks(source: Path, destination: Path, block_size: int) -> int:
+    """Sort staged physical owners with bounded RAM and publish one row group per block."""
+    _require(block_size > 0, "Assessment block size must be positive")
+    with TemporaryDirectory(prefix="assessment-owner-sort-") as scratch:
+        ordered = files.external_sort(
+            source,
+            Path(scratch) / "sorted.parquet",
+            ("neutral_mass", "observation_id"),
+            schema=QUERY_SCHEMA,
+            memory_bytes=256 * 1024**2,
+            scratch_root=Path(scratch),
         )
-        UPDATE queries SET owner_block = (
-            SELECT owner_block FROM ranked
-            WHERE ranked.observation_id = queries.observation_id)
-    """,
-        (block_size,),
-    )
-    connection.execute("CREATE INDEX queries_by_block ON queries(owner_block, neutral_mass, observation_id)")
-    return connection.execute("SELECT COALESCE(MAX(owner_block) + 1, 0) FROM queries").fetchone()[0]
+        offset = 0
+        previous = None
+        with pq.ParquetWriter(destination, QUERY_SCHEMA, compression="zstd") as writer:
+            pending = []
+            for row in (
+                row for batch in files.scan_batches(ordered, batch_size=block_size) for row in batch.to_pylist()
+            ):
+                key = row["neutral_mass"], row["observation_id"]
+                _require(key != previous, "Prepared query owners repeat")
+                previous = key
+                row["owner_block"] = offset // block_size
+                pending.append(row)
+                offset += 1
+                if len(pending) == block_size:
+                    writer.write_table(pa.Table.from_pylist(pending, schema=QUERY_SCHEMA))
+                    pending.clear()
+            if pending:
+                writer.write_table(pa.Table.from_pylist(pending, schema=QUERY_SCHEMA))
+    return (offset + block_size - 1) // block_size
+
+
+def prepared_query_rows(path: Path, shard: int, block_size: int) -> list[tuple]:
+    """Read one whole-owner block directly from its sorted Parquet row group."""
+    _require(shard >= 0 and block_size > 0, "Invalid prepared owner block")
+    with pq.ParquetFile(path) as parquet:
+        _require(parquet.schema_arrow.equals(QUERY_SCHEMA), "Prepared owner file schema changed")
+        _require(
+            parquet.num_row_groups == (parquet.metadata.num_rows + block_size - 1) // block_size,
+            "Prepared owner row-group boundaries changed",
+        )
+        _require(shard < parquet.num_row_groups, "Prepared owner block is outside its file")
+        batch = parquet.read_row_group(shard, use_threads=False)
+        _require(batch.num_rows <= block_size, "Prepared owner block exceeds its resource bound")
+        rows = batch.to_pylist()
+    _require(all(row["owner_block"] == shard for row in rows), "Prepared owner block ordering changed")
+    return [(row["original"], row["observation"], row["invalid"]) for row in rows]
 
 
 def _accepted_inputs(root: Path, *, validate_outputs: bool = True) -> tuple[dict, pd.DataFrame, dict]:
@@ -1300,7 +1371,7 @@ def cache_assessment(*, root: Path, run: Annotated[str, typer.Option()], resume:
             observations.accepted & observations.arm.eq("augmented") & observations.run.eq(run), "scan"
         ]
     }
-    metadata = raw_cache.build_cache(Path(binding["source"]["path"]), scans, output / "spectra.sqlite")
+    metadata = raw_cache.build_cache(Path(binding["source"]["path"]), scans, output / "spectra.json")
     _require(
         not any(metadata[key] != binding[key] for key in ("source", "scan_digest", "observations"))
         and metadata["producers"] == binding["raw_producers"],
@@ -1308,8 +1379,8 @@ def cache_assessment(*, root: Path, run: Annotated[str, typer.Option()], resume:
     )
     dda._validate_file_identity(accepted_identity, "accepted cache population")
     dda._validate_file_identity(accepted["outputs"]["observations"], "accepted cache observations")
-    cache_identity = dda._file_identity(output / "spectra.sqlite")
-    validated_binding = raw_cache.validate_cache_binding(output / "spectra.sqlite", cache_identity)
+    cache_identity = dda._file_identity(output / "spectra.json")
+    validated_binding = raw_cache.validate_cache_binding(output / "spectra.json", cache_identity)
     _record(
         output / "COMPLETE.json",
         {
@@ -1332,7 +1403,7 @@ def _assessment_caches(
         binding = _cache_binding(preflight, accepted_identity, observations, run)
         _require(completed["binding"] == binding, "Raw cache uses another accepted population or acquisition")
         identity = completed["outputs"]["cache"]
-        path = root / "results/raw" / run / "spectra.sqlite"
+        path = root / "results/raw" / run / "spectra.json"
         _require(Path(identity["path"]).resolve() == path, "Raw cache belongs to another acquisition workspace")
         validated_binding = completed["validated_cache_binding"]
         metadata = raw_cache.cache_metadata(path, identity, validated_binding=validated_binding)
@@ -1479,35 +1550,12 @@ def _write_assessment_pools(
         outputs[f"pool_{fold}"] = dda._file_identity(output / f"pool_{fold}.json")
 
 
-@app.command("prepare-assessment")
-def prepare_assessment(
-    *, root: Path, index: Path, validation: Path, block_size: int = 2048, resume: bool = False
+def _stage_assessment_queries(
+    queries: pd.DataFrame, caches: dict, settings: screen.ScreenSettings, staged: Path
 ) -> None:
-    """Read acquisitions once and freeze global mass blocks plus fold-specific pools."""
-    root = root.resolve()
-    preflight, accepted, settings, binding = _assessment_inputs(root, index, validation, block_size)
-    output = root / "results/assessment_inputs"
-    if _completed_assessment_stage(output, binding):
-        _prepared_assessment(root, binding)
-        return
-    start_workspace(output, root, binding, resume=resume)
-    observations = pd.read_parquet(accepted["outputs"]["observations"]["path"])
-    _require(
-        not observations.observation_id.duplicated().any(), "Accepted population has duplicate observation identities"
-    )
-    queries = observations.loc[observations.accepted & observations.arm.eq("augmented")]
-    products = pd.read_parquet(accepted["outputs"]["searchable_products"]["path"])
-    caches = _assessment_caches(root, preflight, binding["accepted"], observations, set(queries.run))
-    outputs = {}
-    _write_assessment_pools(
-        observations=observations, output=output, outputs=outputs, products=products, settings=settings
-    )
-    path = output / "queries.sqlite"
-    with closing(sqlite3.connect(path)) as connection:
-        connection.execute("""CREATE TABLE queries (
-            observation_id TEXT PRIMARY KEY, neutral_mass REAL NOT NULL,
-            owner_block INTEGER, original TEXT NOT NULL,
-            observation TEXT NOT NULL, invalid TEXT)""")
+    records = []
+    writer = pq.ParquetWriter(staged, QUERY_SCHEMA, compression="zstd")
+    try:
         for run, group in queries.groupby("run"):
             translated = _translated(group)
             by_scan = {int(scan): rows for scan, rows in group.groupby("scan")}
@@ -1547,22 +1595,56 @@ def prepare_assessment(
                     serialized = asdict(observation)
                     serialized["peak_mz"] = list(map(float, observation.peak_mz))
                     serialized["peak_intensity"] = list(map(float, observation.peak_intensity))
-                    connection.execute(
-                        "INSERT INTO queries VALUES (?, ?, NULL, ?, ?, ?)",
-                        (
-                            observation.observation_id,
-                            mass,
-                            json.dumps(row),
-                            json.dumps(serialized),
-                            json.dumps(invalid) if invalid is not None else None,
-                        ),
+                    records.append(
+                        {
+                            "observation_id": observation.observation_id,
+                            "neutral_mass": mass,
+                            "owner_block": None,
+                            "original": json.dumps(row),
+                            "observation": json.dumps(serialized),
+                            "invalid": json.dumps(invalid) if invalid is not None else None,
+                        }
                     )
+                    if len(records) >= 512:
+                        writer.write_table(pa.Table.from_pylist(records, schema=QUERY_SCHEMA))
+                        records.clear()
             _require(seen == set(by_scan), "Raw cache omitted accepted scan owners")
-            connection.commit()
-        blocks = assign_mass_blocks(connection, block_size)
-        connection.commit()
+        if records:
+            writer.write_table(pa.Table.from_pylist(records, schema=QUERY_SCHEMA))
+    finally:
+        writer.close()
+
+
+@app.command("prepare-assessment")
+def prepare_assessment(
+    *, root: Path, index: Path, validation: Path, block_size: int = 2048, resume: bool = False
+) -> None:
+    """Read acquisitions once and freeze global mass blocks plus fold-specific pools."""
+    root = root.resolve()
+    preflight, accepted, settings, binding = _assessment_inputs(root, index, validation, block_size)
+    output = root / "results/assessment_inputs"
+    if _completed_assessment_stage(output, binding):
+        _prepared_assessment(root, binding)
+        return
+    start_workspace(output, root, binding, resume=resume)
+    observations = pd.read_parquet(accepted["outputs"]["observations"]["path"])
+    _require(
+        not observations.observation_id.duplicated().any(), "Accepted population has duplicate observation identities"
+    )
+    queries = observations.loc[observations.accepted & observations.arm.eq("augmented")]
+    products = pd.read_parquet(accepted["outputs"]["searchable_products"]["path"])
+    caches = _assessment_caches(root, preflight, binding["accepted"], observations, set(queries.run))
+    outputs = {}
+    _write_assessment_pools(
+        observations=observations, output=output, outputs=outputs, products=products, settings=settings
+    )
+    with TemporaryDirectory(prefix="assessment-owner-stage-") as scratch:
+        path = output / "queries.parquet"
+        staged = Path(scratch) / "unsorted.parquet"
+        _stage_assessment_queries(queries, caches, settings, staged)
+        blocks = publish_mass_blocks(staged, path, block_size)
         _require(
-            connection.execute("SELECT COUNT(*) FROM queries").fetchone()[0] == len(queries),
+            pq.ParquetFile(path).metadata.num_rows == len(queries),
             "Prepared query population differs from accepted AN+ owners",
         )
     outputs["queries"] = dda._file_identity(path)
@@ -1606,11 +1688,7 @@ def assess(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
         return
     start_workspace(output, root, binding, resume=resume)
     query_path = Path(prepared["outputs"]["queries"]["path"])
-    with closing(sqlite3.connect(query_path.as_uri() + "?mode=ro", uri=True)) as connection:
-        records = connection.execute(
-            "SELECT original, observation, invalid FROM queries WHERE owner_block = ? ORDER BY neutral_mass, observation_id",
-            (shard,),
-        ).fetchall()
+    records = prepared_query_rows(query_path, shard, block_size)
     observations = _assessment_defaults(
         pd.DataFrame([json.loads(row[0]) for row in records], columns=prepared["columns"])
     )
@@ -1847,8 +1925,8 @@ def merge_assessment(
     queries = original.loc[original.accepted & original.arm.eq("augmented")]
     caches = _assessment_caches(root, preflight, common_binding["accepted"], original, set(queries.run))
     query_path = Path(prepared["outputs"]["queries"]["path"])
-    with closing(sqlite3.connect(query_path.as_uri() + "?mode=ro", uri=True)) as connection:
-        ownership = dict(connection.execute("SELECT observation_id, owner_block FROM queries"))
+    owners = pq.read_table(query_path, columns=["observation_id", "owner_block"])
+    ownership = dict(zip(owners.column(0).to_pylist(), owners.column(1).to_pylist(), strict=True))
     partitions = _validate_assessment_parts(
         common_binding=common_binding, prepared_identity=prepared_identity, root=root, shards=shards
     )
@@ -2100,8 +2178,8 @@ def report(root: Path) -> None:
         "Twelve technical acquisitions of one digest were evaluated once each in three matched four-injection search batches per arm. "
         "Folds share discovery injections; all summaries are descriptive, not independent biological replication. "
         "Global nominal filtering does not establish subset-specific FDR or 1% error among additions.\n\n"
-        "Primary acceptance intersects separately filtered peptide.tsv, ion.tsv and psm.tsv; peptide joins are literal and ion joins use literal sequence, modified form and charge. "
-        "Target and decoy PSM rows, original scores, assigned modifications and source assignments remain in the observation table; only target intersections contribute to counts. "
+        "Primary acceptance intersects separately filtered peptide.tsv, ion.tsv and psm.tsv and requires reported PSM Probability >= 0.99 inclusively in every target search condition before counting or peptide aggregation; peptide joins are literal and ion joins use literal sequence, modified form and charge. "
+        "Target and decoy PSM rows, original scores, assigned modifications and source assignments remain in the observation table; qualifying target intersections contribute to counts and support peptide identities. "
         "A spectrum is (acquisition, native scan), independent of charge. Conventional peptide counts normalize I/L with the current package. "
         "Fold counts are set unions, not sums of per-injection counts.\n\n"
         "Literal gains/losses are also tabulated separately from I/L-normalized gains/losses. "
@@ -2147,6 +2225,9 @@ def report(root: Path) -> None:
         "status": "complete" if complete else "incomplete",
         "assessment": dda._file_identity(assessment_path),
         "accepted": dda._file_identity(accepted_path),
+        "acceptance": JOIN_POLICY,
+        "source_policy": SOURCE_POLICY,
+        "psm_probability": dda._file_identity(Path(sys.modules[passes_percolator_probability.__module__].__file__)),
         "producer": dda._file_identity(Path(__file__)),
         "outputs": [dda._file_identity(path) for path in sorted(output.iterdir()) if path.is_file()]
         + [dda._file_identity(path) for path in figure_paths],

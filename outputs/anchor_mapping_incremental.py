@@ -15,10 +15,12 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 from multiprocessing.queues import Queue
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numpy as np
 import typer
 
+from experiments.metaproteomics_explorations import file_relations as files
 from outputs import anchor_mapping_runner as runner
 
 app = typer.Typer(no_args_is_help=True)
@@ -399,7 +401,7 @@ def plan(old_mapping: Path, new_mapping: Path, output: Path) -> None:
 
 def _checked_plan(directory: Path) -> dict:
     record = runner.read_json(directory / "PLAN.json")
-    if record["schema"] != PLAN_SCHEMA or not record["complete"] or record["population"] != runner.POPULATION:
+    if record["schema"] != PLAN_SCHEMA or not record["complete"]:
         raise ValueError("A completed full-AN+ incremental plan is required")
     certificate = record["coverage_certificate"]
     if (
@@ -416,6 +418,9 @@ def _checked_plan(directory: Path) -> dict:
         preparation = runner.read_json(record["inputs"][key]["path"])
         for name in ("queries.tsv", "mass_profile.tsv"):
             runner.check_identity(preparation["files"][name], digest=True)
+    new_preparation = runner.read_json(record["inputs"]["new_preparation"]["path"])
+    if record["population"] != new_preparation["population"]:
+        raise ValueError("Incremental plan population differs from its new preparation")
     for identity in record["references"].values():
         runner.check_identity(identity)
     return record
@@ -460,35 +465,36 @@ def compose_shard(old_record: dict, delta_record: dict | None, plan_directory: P
     offsets = np.load(plan_directory / "route_offsets.npy", mmap_mode="r")
     delta_ids = np.load(plan_directory / "delta_to_new.npy", mmap_mode="r")
     destination.parent.mkdir(parents=True, exist_ok=True)
-    temporary = destination.with_suffix(".tsv.tmp")
     cached_rows, delta_rows = 0, 0
     digest = hashlib.sha256()
-    with temporary.open("wb") as stream:
-        header = ("\t".join(runner.HIT_HEADER) + "\n").encode()
-        stream.write(header)
-        digest.update(header)
-        for line in _verified_lines(old_record):
-            pattern, taxid, mass_text, witness = line.split(b"\t", 3)
-            old_id, mass = int(pattern), int(mass_text)
-            if not 0 <= old_id < len(offsets) - 1:
-                raise ValueError("Cached hit has an unknown query identifier")
-            for new_id, low, high in routes[offsets[old_id] : offsets[old_id + 1]]:
-                if low <= mass <= high:
-                    remapped = str(int(new_id)).encode() + b"\t" + taxid + b"\t" + mass_text + b"\t" + witness
+    with TemporaryDirectory(prefix="native-composite-hits-") as directory:
+        temporary = Path(directory) / destination.name
+        with temporary.open("wb") as stream:
+            header = ("\t".join(runner.HIT_HEADER) + "\n").encode()
+            stream.write(header)
+            digest.update(header)
+            for line in _verified_lines(old_record):
+                pattern, taxid, mass_text, witness = line.split(b"\t", 3)
+                old_id, mass = int(pattern), int(mass_text)
+                if not 0 <= old_id < len(offsets) - 1:
+                    raise ValueError("Cached hit has an unknown query identifier")
+                for new_id, low, high in routes[offsets[old_id] : offsets[old_id + 1]]:
+                    if low <= mass <= high:
+                        remapped = str(int(new_id)).encode() + b"\t" + taxid + b"\t" + mass_text + b"\t" + witness
+                        stream.write(remapped)
+                        digest.update(remapped)
+                        cached_rows += 1
+            if delta_record is not None:
+                for line in _verified_lines(delta_record):
+                    pattern, witness = line.split(b"\t", 1)
+                    delta_id = int(pattern)
+                    if not 0 <= delta_id < len(delta_ids):
+                        raise ValueError("Delta hit has an unknown query identifier")
+                    remapped = str(int(delta_ids[delta_id])).encode() + b"\t" + witness
                     stream.write(remapped)
                     digest.update(remapped)
-                    cached_rows += 1
-        if delta_record is not None:
-            for line in _verified_lines(delta_record):
-                pattern, witness = line.split(b"\t", 1)
-                delta_id = int(pattern)
-                if not 0 <= delta_id < len(delta_ids):
-                    raise ValueError("Delta hit has an unknown query identifier")
-                remapped = str(int(delta_ids[delta_id])).encode() + b"\t" + witness
-                stream.write(remapped)
-                digest.update(remapped)
-                delta_rows += 1
-    temporary.replace(destination)
+                    delta_rows += 1
+        files._publish(temporary, destination)
     identity = runner.identity(destination, digest=False)
     identity["sha256"] = digest.hexdigest()
     return {"output": identity, "cached_rows": cached_rows, "delta_rows": delta_rows}

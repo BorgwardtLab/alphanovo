@@ -61,7 +61,7 @@ def _scan_group(  # noqa: PLR0913 -- explicit immutable scan bindings
         "policy": POLICY,
         "group": group["group"],
         "preparation": preparation_identity,
-        "database": group["database"],
+        "queries": group["queries"],
         "query_coverage": group["query_coverage"],
         "references": preparation["references"],
         "producers": producers,
@@ -69,7 +69,7 @@ def _scan_group(  # noqa: PLR0913 -- explicit immutable scan bindings
         "partition_counts": original_scan["partition_counts"],
         "chunk_residues": original_scan["chunk_residues"],
     }
-    for identity in (group["database"], group["cached"]):
+    for identity in (group["queries"], group["cached"]):
         runner.check_identity(identity, digest=True)
     with (output / ".scan.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -115,7 +115,7 @@ def _scan_group(  # noqa: PLR0913 -- explicit immutable scan bindings
                     pending,
                 )
                 completed = shared._completed(output, digest, counts, searchable)
-            for identity in (preparation_identity, group["database"], *producers.values()):
+            for identity in (preparation_identity, group["queries"], *producers.values()):
                 runner.check_identity(identity)
             result = publish(finished=True)
         except BaseException:

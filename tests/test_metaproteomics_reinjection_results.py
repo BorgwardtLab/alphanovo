@@ -3,11 +3,11 @@
 import csv
 import hashlib
 import json
-import sqlite3
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
 import pytest
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -75,7 +75,7 @@ def psm(sequence, scan=1, modified="", charge=2, protein="reference", assigned="
         "Assigned Modifications": assigned,
         "Charge": str(charge),
         "Protein": protein,
-        "Probability": "0.97",
+        "Probability": "0.99",
         "Mapped Proteins": "",
     }
 
@@ -154,7 +154,7 @@ def ion(sequence, modified="", charge=2):
         "Modified Sequence": modified,
         "Charge": str(charge),
         "Protein": "reference",
-        "Probability": "0.97",
+        "Probability": "0.99",
     }
 
 
@@ -173,8 +173,22 @@ def test_acceptance_requires_literal_peptide_and_modified_charge_ion(reports, so
     )
     assert result.accepted.tolist() == [True, False, False, False]
     assert set(result.normalized_sequence) == {"PEPTIDE"}
-    assert json.loads(result.iloc[0].psm_raw)["Probability"] == "0.97"
+    assert json.loads(result.iloc[0].psm_raw)["Probability"] == "0.99"
     assert result.iloc[0].scan == 1
+
+
+@pytest.mark.parametrize("arm", ["standard", "augmented"])
+def test_reported_probability_is_inclusive_for_each_search_condition(reports, source_inputs, arm):
+    rows = [
+        psm("PEPTIDE", 1) | {"Probability": "0.989999"},
+        psm("PEPTIDE", 2) | {"Probability": "0.99"},
+        psm("PEPTIDE", 3) | {"Probability": "1"},
+    ]
+    result = accepted_observations(
+        *reports(rows, [ion("PEPTIDE")], [peptide("PEPTIDE")]), {"run"}, "A", arm, **source_inputs
+    )
+    assert result.accepted.tolist() == [False, True, True]
+    assert len(source_summary(result, "sequence")) == 1
 
 
 def test_peptide_report_without_psm_support_does_not_create_observation(reports, source_inputs):
@@ -559,15 +573,16 @@ def assessed_partition_fixture(block_size):
     extra["arm"] = "standard"
     extra["appended_assignment"] = False
     original = pd.concat([original, extra], ignore_index=True)
-    with sqlite3.connect(":memory:") as connection:
-        connection.execute(
-            "CREATE TABLE queries (observation_id TEXT PRIMARY KEY, neutral_mass REAL, owner_block INTEGER)"
-        )
-        connection.executemany(
-            "INSERT INTO queries VALUES (?, ?, NULL)", zip(assessed.observation_id, assessed.neutral_mass, strict=True)
-        )
-        blocks = assign_mass_blocks(connection, block_size)
-        ownership = dict(connection.execute("SELECT observation_id, owner_block FROM queries"))
+    queries = pa.table(
+        {
+            "observation_id": assessed.observation_id.tolist(),
+            "neutral_mass": assessed.neutral_mass.tolist(),
+            "owner_block": pa.array([None] * len(assessed), type=pa.int64()),
+        }
+    )
+    assigned = assign_mass_blocks(queries, block_size)
+    ownership = dict(zip(assigned["observation_id"].to_pylist(), assigned["owner_block"].to_pylist(), strict=True))
+    blocks = (len(assigned) + block_size - 1) // block_size
     parts = [(block, assessed.loc[assessed.observation_id.map(ownership).eq(block)].copy()) for block in range(blocks)]
     return original, parts, ownership, blocks
 
@@ -632,15 +647,21 @@ def test_assessment_cache_uses_accepted_psms_not_discovery_eligibility():
 
 def test_mass_blocks_are_global_contiguous_and_ties_have_stable_owners():
     rows = [("B:r2:3", 103.0), ("A:r1:1", 100.0), ("C:r3:2", 101.0), ("B:r2:1", 100.0), ("A:r1:4", 104.0)]
-    with sqlite3.connect(":memory:") as connection:
-        connection.execute(
-            "CREATE TABLE queries (observation_id TEXT PRIMARY KEY, neutral_mass REAL, owner_block INTEGER)"
-        )
-        connection.executemany("INSERT INTO queries VALUES (?, ?, NULL)", rows)
-        assert assign_mass_blocks(connection, 2) == 3
-        assert connection.execute(
-            "SELECT observation_id, owner_block FROM queries ORDER BY neutral_mass, observation_id"
-        ).fetchall() == [("A:r1:1", 0), ("B:r2:1", 0), ("C:r3:2", 1), ("B:r2:3", 1), ("A:r1:4", 2)]
+    queries = pa.table(
+        {
+            "observation_id": [row[0] for row in rows],
+            "neutral_mass": [row[1] for row in rows],
+            "owner_block": pa.array([None] * len(rows), type=pa.int64()),
+        }
+    )
+    assigned = assign_mass_blocks(queries, 2)
+    assert list(zip(assigned["observation_id"].to_pylist(), assigned["owner_block"].to_pylist(), strict=True)) == [
+        ("A:r1:1", 0),
+        ("B:r2:1", 0),
+        ("C:r3:2", 1),
+        ("B:r2:3", 1),
+        ("A:r1:4", 2),
+    ]
 
 
 def test_source_categories_aggregate_accepted_primary_and_alternative_assignments(

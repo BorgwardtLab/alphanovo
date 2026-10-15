@@ -69,7 +69,10 @@ Run Hydra commands from the project root. The `experiments/` directory is added 
 - Be conservative with resources (workers, memory) while avoiding OOM; estimate usage before submitting jobs, and start small when uncertain.
 - Optimize CPU-intensive metaproteomics work for throughput and hardware utilization across `p.hpcl93` and `p.hpcl94c` as needed; use measured CPU, memory and I/O profiles to size workers and allocations.
 - Minimize shared-filesystem I/O: avoid repeated file opens and small random writes, use bounded RAM processing when measured memory permits, and publish completed artifacts sequentially. Benchmark a full representative shard before large parallel fan-out; a small prefix can hide growing-index I/O costs.
+- Keep temporary processing and benchmark files in private node-local `/tmp` or another user-private scratch directory. Publish completed artifacts to their canonical destination; do not put processing or spill files in shared folders.
 - Coordinate concurrent metaproteomics workflows through one editor per shared module. Keep experiment/fold search FASTAs, decoys, temporary files and rescoring populations isolated; share immutable references or derived indexes only after proving matching scientific definitions, content and ownership.
+- Keep all metaproteomics workflows database-free. Use typed files, bounded Arrow processing and NumPy file indexes with existing dependencies. Measure complete representative stages before accepting throughput changes.
+- Reuse the entrapment acceptance predicate for all metaproteomics search conditions: reported `psm.tsv` `Probability >= 0.99`, inclusive, before peptide deduplication or aggregation. Peptide endpoints require qualifying PSM support; candidate confidence and nominal FDR remain separate.
 - Prefer Hydra experiment entry points under `experiments/` with launchers from `config/hydra/launcher/` for cluster training/evaluation workflows.
 - Keep generated logs, checkpoints, and run outputs out of git unless the user explicitly asks to version a small artifact.
 
@@ -208,7 +211,8 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
   belong under
   `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/`,
   not in worktree-local artifact directories. Use `outputs/<run>/`, `logs/`,
-  `cache/`, `tmp/`, and `provenance/` beneath that one shared root; keep Figure 5
+  `cache/` and `provenance/` beneath that one shared root; use private node-local
+  scratch for temporary processing files and keep Figure 5
   in `summary/`. Keep one canonical shared copy and bind provenance to its shared
   paths. Existing external reference inputs remain referenced in place; do not
   copy, move, or delete those originals as part of storage consolidation.
@@ -217,12 +221,13 @@ All metrics inherit from `torchmetrics.Metric` and must work correctly in distri
 
 - **Figure 5 has one canonical shared artifact bundle** under
   `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/summary/`.
-  Generate and verify Figure 5 there; do not maintain a separate local figure copy.
+  Publish verified Figure 5 there; generate and review in private scratch before
+  publication, and do not maintain a separate local figure copy.
 - **Layout-only requests must use a lightweight iteration loop.** Reuse the
   provenance-bound SVG for positioning, lettering, label and removal previews
   (`experiments.metaproteomics_explorations.layout_preview`); do not reload search
   tables, recompute scientific summaries or regenerate unchanged panel families
-  for each cosmetic adjustment. Keep drafts in shared `tmp/` or `outputs/`,
+  for each cosmetic adjustment. Keep drafts in private scratch,
   never overwrite canonical artwork. Review the draft first; perform the final
   publication export and scientific-preservation checks once the layout is ready.
   A draft is not a replacement for final PDF, font, clipping and data checks.

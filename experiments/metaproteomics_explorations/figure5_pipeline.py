@@ -14,12 +14,14 @@ import time
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import submitit
 import typer
 from loguru import logger
 
+from experiments.metaproteomics_explorations import file_relations
 from experiments.metaproteomics_explorations.artifact_paths import SHARED_ROOT
 
 app = typer.Typer(add_completion=False)
@@ -34,6 +36,7 @@ NEW_MODULES = (
     "figure5_publication.py",
 )
 MAPPING_HELPERS = (
+    "anchor_anplus_cohort.py",
     "anchor_mapping_inputs.py",
     "anchor_mapping_runner.py",
     "anchor_mapping_evidence.py",
@@ -42,6 +45,12 @@ MAPPING_HELPERS = (
     "anchor_mapping_figure.py",
 )
 POSTSEARCH_DEPENDENCIES = (
+    "experiments/metaproteomics_explorations/file_relations.py",
+    "experiments/metaproteomics_explorations/pattern_mass.py",
+    "experiments/metaproteomics_explorations/taxonomy_summary.py",
+    "experiments/metaproteomics_explorations/reference_files.py",
+    "alphanovo/utils/entrapment.py",
+    "scripts/dda_search/assignment_files.py",
     "experiments/metaproteomics_explorations/validation.py",
     "outputs/anchor_mapping_engine.cpp",
 )
@@ -64,6 +73,7 @@ import importlib
 import json
 import sys
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from typer.testing import CliRunner
 
@@ -215,16 +225,11 @@ def _read(path: Path) -> dict:
 
 
 def _write_new(path: Path, value: dict) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("x") as handle:
-        json.dump(value, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
+    file_relations.atomic_complete(path, value, exclusive=True)
 
 
 def _replace(path: Path, value: dict) -> None:
-    temporary = path.with_suffix(f".{os.getpid()}.tmp")
-    _write_new(temporary, value)
-    temporary.replace(path)
+    file_relations.atomic_complete(path, value)
 
 
 def _identity(path: Path) -> dict:
@@ -1737,12 +1742,14 @@ def run_stage(
     dependencies = _prerequisite_certificates(configuration, plan, row["needs"])
     logger.info("Starting {} with {} hardware threads on {}", stage, len(os.sched_getaffinity(0)), os.uname().nodename)
     os.environ["FIGURE5_STAGE"] = stage
-    scratch = Path("/scratch")
-    if not scratch.is_dir() or not os.access(scratch, os.W_OK | os.X_OK):
-        scratch = SHARED_ROOT.resolve() / "tmp" / Path(configuration["run_root"]).name / stage
-    substitutions = {"{scratch}": str(scratch), "{assets}": str(source / "figure5_assets"), "{plan}": str(plan)}
-    arguments = [substitutions.get(value, value) for value in row["argv"]]
-    _execute([sys.executable, *arguments], capture=False, cwd=source)
+    local_root = Path("/scratch")
+    if not local_root.is_dir() or not os.access(local_root, os.W_OK | os.X_OK):
+        local_root = Path("/tmp")  # noqa: S108 -- only a mode-0700 TemporaryDirectory child is used
+    with TemporaryDirectory(prefix=f"figure5-{stage}-", dir=local_root) as temporary:
+        scratch = Path(temporary)
+        substitutions = {"{scratch}": str(scratch), "{assets}": str(source / "figure5_assets"), "{plan}": str(plan)}
+        arguments = [substitutions.get(value, value) for value in row["argv"]]
+        _execute([sys.executable, *arguments], capture=False, cwd=source, env=os.environ | {"TMPDIR": str(scratch)})
     outputs = [_result_certificate(Path(name)) for name in row["certificates"]]
     _write_new(
         state / "COMPLETE.json",

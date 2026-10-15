@@ -1,6 +1,5 @@
 """Behavioral coverage for exact owner-window and protein-terminal routing."""
 
-import sqlite3
 from decimal import Decimal
 from pathlib import Path
 
@@ -8,7 +7,6 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 
-from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.mass_equivalent import AA_MASS
 from experiments.metaproteomics_explorations import package_mapping_bounded_precursor as precursor
 from experiments.metaproteomics_explorations import package_mapping_queries as queries
@@ -171,17 +169,31 @@ def _owner_fixture(root: Path) -> dict:
     evidence = root / "evidence.parquet"
     pq.write_table(pa.Table.from_pylist(rows), evidence)
     identity = runner.identity(evidence)
-    database = root / "queries.sqlite"
-    with queries._create_database(database) as db:
-        with db:
-            file_id = db.execute(
-                "INSERT INTO evidence_files(path,sha256,size,mtime_ns) VALUES(?,?,?,?)",
-                tuple(identity[key] for key in ("path", "sha256", "size", "mtime_ns")),
-            ).lastrowid
-        alphabet = Alphabet()
-        for index in (2, 0, 1):
-            queries._ingest_rows(db, file_id, [(index, rows[index])], alphabet)
-    return {"complete": True, "database": runner.identity(database)}
+    graph = {
+        "evidence_files": [{"file_id": 1, **identity}],
+        "forms": [{"form_id": 1, "norm": "GA", "sequence": "GA", "mods": "", "mod_sites": "", "modified": "GA"}],
+        "owners": [
+            {
+                "owner_id": owner_id,
+                "sample": rows[index]["sample"],
+                "source": rows[index]["source"],
+                "spectrum": rows[index]["spectrum"],
+                "norm": "GA",
+                "form_id": 1,
+                "bag_query_id": None,
+                "bag_status": "not_applicable",
+                "evidence_file_id": 1,
+                "evidence_row": index,
+            }
+            for owner_id, index in enumerate((2, 0, 1), 1)
+        ],
+    }
+    files = {}
+    for name, data in graph.items():
+        path = root / f"{name}.parquet"
+        pq.write_table(pa.Table.from_pylist(data, schema=queries.GRAPH_SCHEMAS[name]), path)
+        files[f"{name}.parquet"] = runner.identity(path)
+    return {"complete": True, "files": files, "population": {"owners": 3}}
 
 
 def test_owner_window_export_resolves_absolute_rows_without_norm_union(tmp_path):
@@ -193,19 +205,22 @@ def test_owner_window_export_resolves_absolute_rows_without_norm_union(tmp_path)
         row["owner_id"]: precursor.owner_route(options, [(row[f"lower{i}"], row[f"upper{i}"]) for i in range(4)])
         for row in exported
     }
-    with sqlite3.connect(preparation["database"]["path"]) as db:
-        by_spectrum = {
-            spectrum: by_owner[owner] for owner, spectrum in db.execute("SELECT owner_id,spectrum FROM owners")
-        }
+    by_spectrum = {
+        row["spectrum"]: by_owner[row["owner_id"]]
+        for row in pq.read_table(preparation["files"]["owners.parquet"]["path"]).to_pylist()
+    }
     assert by_spectrum == {"scan1": 1, "scan2": 2, "scan3": 0}
 
 
 def test_owner_window_export_rejects_changed_evidence_address(tmp_path):
     preparation = _owner_fixture(tmp_path)
-    database = Path(preparation["database"]["path"])
-    with sqlite3.connect(database) as db:
-        db.execute("UPDATE owners SET spectrum='wrong-spectrum' WHERE spectrum='scan1'")
-    preparation["database"] = runner.identity(database)
+    path = Path(preparation["files"]["owners.parquet"]["path"])
+    rows = pq.read_table(path).to_pylist()
+    for row in rows:
+        if row["spectrum"] == "scan1":
+            row["spectrum"] = "wrong-spectrum"
+    pq.write_table(pa.Table.from_pylist(rows, schema=queries.OWNER_SCHEMA), path)
+    preparation["files"]["owners.parquet"] = runner.identity(path)
     with pytest.raises(ValueError, match="Owner/evidence identity mismatch"):
         precursor.load_owner_windows(preparation, tmp_path / "windows")
 
@@ -285,4 +300,35 @@ def test_terminal_evidence_rejects_missing_record_instead_of_silent_no_hit(tmp_p
     candidate["record_id"] = f"{candidate['reference']}/{candidate['partition']}/99999"
     pq.write_table(pa.Table.from_pylist([candidate], schema=precursor.TERMINAL_CANDIDATE_SCHEMA), candidates)
     with pytest.raises(ValueError, match="ordinal outside bound FASTA"):
+        precursor.terminal_evidence(candidates, preparation, tmp_path / "terminal", workers=1, memory_gb=1)
+
+
+@pytest.mark.parametrize("ordinal", ["00", "+1", "1e3", "\u0661", "9223372036854775808"])
+def test_terminal_evidence_rejects_noncanonical_record_addresses(tmp_path, ordinal):
+    preparation, candidates, rows = _terminal_fixture(tmp_path)
+    candidate = next(row for row in rows if row["partitions"] == 1 and row["reference"] == "uniref100")
+    candidate["record_id"] = f"uniref100/0/{ordinal}"
+    pq.write_table(pa.Table.from_pylist([candidate], schema=precursor.TERMINAL_CANDIDATE_SCHEMA), candidates)
+    with pytest.raises(ValueError, match="record identity or geometry"):
+        precursor.terminal_evidence(candidates, preparation, tmp_path / "terminal", workers=1, memory_gb=1)
+
+
+def test_terminal_evidence_deduplicates_records_across_small_batches(tmp_path, monkeypatch):
+    preparation, candidates, rows = _terminal_fixture(tmp_path)
+    monkeypatch.setattr(precursor, "_BATCH_SIZE", 2)
+    pq.write_table(pa.Table.from_pylist([*rows, *rows], schema=precursor.TERMINAL_CANDIDATE_SCHEMA), candidates)
+    path = precursor.terminal_evidence(candidates, preparation, tmp_path / "terminal", workers=1, memory_gb=1)
+    assert pq.read_table(path).to_pylist() == [
+        {"query_id": 10, "reference": "uniref100", "taxid": 22},
+        {"query_id": 20, "reference": "human", "taxid": None},
+        {"query_id": 20, "reference": "uniref100", "taxid": 44},
+    ]
+
+
+def test_terminal_evidence_rejects_conflicting_query_values(tmp_path):
+    preparation, candidates, rows = _terminal_fixture(tmp_path)
+    originals = [row for row in rows if row["query_id"] == 20 and row["partitions"] == 1]
+    originals[0]["value"] = "MG"
+    pq.write_table(pa.Table.from_pylist(originals, schema=precursor.TERMINAL_CANDIDATE_SCHEMA), candidates)
+    with pytest.raises(ValueError, match="Conflicting terminal query identities"):
         precursor.terminal_evidence(candidates, preparation, tmp_path / "terminal", workers=1, memory_gb=1)

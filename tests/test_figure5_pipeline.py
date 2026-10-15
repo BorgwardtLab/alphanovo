@@ -30,7 +30,7 @@ def _fixture_source(manifest: Path, modules: dict[str, str]) -> Path:
         path.parent.mkdir(parents=True)
         path.write_text("")
         files.append({"relative": relative, "snapshot": pipeline._identity(path)})
-    for name in ("figure5_pipeline.py", "artifact_paths.py"):
+    for name in ("figure5_pipeline.py", "artifact_paths.py", "file_relations.py"):
         relative = f"experiments/metaproteomics_explorations/{name}"
         path = source / relative
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -536,6 +536,9 @@ def producer(argv, **kwargs):
     assert argv[1:4] == row["argv"][:3]
     assert kwargs["capture"] is False
     assert kwargs["cwd"] == Path.cwd()
+    scratch = Path(argv[argv.index("--scratch") + 1])
+    assert scratch.is_dir() and scratch.stat().st_mode & 0o777 == 0o700
+    assert not scratch.is_relative_to(pipeline.SHARED_ROOT.resolve())
     Path(row["certificates"][0]).write_text(json.dumps({"status": "complete"}))
 with patch.object(pipeline, "_execute", producer):
     pipeline.run_stage(plan, stage)
@@ -561,6 +564,7 @@ with patch.object(pipeline, "_execute", producer):
     value = json.loads(certificate.read_text())
     assert value["slurm_job_id"] == receipt["jobs"][name]["job_id"] == "7000002_1"
     assert value["slurm_raw_job_id"] == "7000013"
+    assert not Path(value["scratch_root"]).exists(), "stage scratch must be cleaned after the producer finishes"
     assert value["plan"] == pipeline._identity(assessment_plan)
     assert value["source_manifest"] == json.loads(assessment_plan.read_text())["source_manifest"]
     assert value["outputs"] == [pipeline._identity(assessment_plan.parent / f"{name}.json")]
@@ -1212,7 +1216,8 @@ def test_uncertified_or_incomplete_partition_profile_cannot_release_scan(referen
         pipeline.mapping_resources(reference_profile)
 
 
-def test_child_release_remains_idempotent_when_parent_prerequisite_finishes(stage_plan, scheduler) -> None:
+def test_child_release_remains_idempotent_when_parent_prerequisite_finishes(stage_plan, scheduler, monkeypatch) -> None:
+    monkeypatch.delenv("SLURM_JOB_ID", raising=False)
     pipeline.submit_plan(stage_plan)
     parent = json.loads(stage_plan.read_text())
     parent["run_root"] = str(stage_plan.parent / "run")

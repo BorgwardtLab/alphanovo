@@ -5,20 +5,25 @@ import fcntl
 import os
 import subprocess
 import sys
+import tempfile
 import time
 import uuid
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import typer
 from loguru import logger
 
 from experiments.metaproteomics_explorations import figure_sources, species_contribution
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations.dda_verification import REFERENCE_BASES
+from experiments.metaproteomics_explorations.pattern_mass import PatternMassIndex
 from outputs import anchor_mapping_runner as runner
-from outputs.anchor_mapping_inputs import POPULATION
+from outputs.anchor_mapping_inputs import load_manifest
 
 SCHEMA = "anchor_figure_catalogue/v2"
 TABLE = "peptide_catalogue_presence.parquet"
@@ -67,6 +72,7 @@ def _validate_mapping_reference(preparation: dict, scan: dict, reduction: dict, 
 
 def _bound_mapping(mapping: Path) -> tuple[dict, dict, dict, dict]:
     preparation = runner.checked_preparation(mapping)
+    population = preparation["population"]
     identities = {name: runner.identity(mapping / f"{name}.json") for name in ("preparation", "scan", "reduction")}
     scan = runner.read_json(mapping / "scan.json")
     reduction = runner.read_json(mapping / "reduction.json")
@@ -77,25 +83,25 @@ def _bound_mapping(mapping: Path) -> tuple[dict, dict, dict, dict]:
         or scan.get("sample_fraction") != 1.0
     ):
         raise ValueError("Mapping requires the bound full-reference scan")
-    if any(record.get("population") != POPULATION for record in (preparation, scan, reduction)):
+    if any(record.get("population") != population for record in (preparation, scan, reduction)):
         raise ValueError("Catalogue exclusion requires the full AN+ identification population")
     if (
         type(scan["shards"]) is not int
         or scan["shards"] < 1
         or set(scan["references"]) != {"uniref100", "uhgp90"}
         or set(reduction["consumed_shards"]) != {"uniref100", "uhgp90"}
-        or preparation["owners"] != POPULATION["accepted_psms"]
+        or preparation["owners"] != population["accepted_psms"]
         or sum(reduction["psm_counts"].values()) != preparation["owners"]
-        or sum(reduction["peptide_counts"].values()) != POPULATION["peptide_count"]
+        or sum(reduction["peptide_counts"].values()) != population["peptide_count"]
     ):
         raise ValueError("AN+ mapping population or reference coverage differs")
     for kind in ("uniref100", "uhgp90"):
         _validate_mapping_reference(preparation, scan, reduction, kind)
-    for name in ("mapping.sqlite", "queries.tsv", "mass_profile.tsv"):
+    for name in (*runner.NATIVE_FILES, "queries.tsv", "mass_profile.tsv"):
         record = preparation["files"][name]
-        runner.check_identity(record, digest=True)
-        if name == "mapping.sqlite" and (mapping / name).resolve() != Path(record["path"]).resolve():
-            raise ValueError("Mapping database is not the bound prepared database")
+        runner.check_identity(record)
+        if (mapping / name).resolve() != Path(record["path"]).resolve():
+            raise ValueError("Mapping file is not the bound prepared file")
         identities[name] = record
     for name in ("peptide_maps.tsv", "psm_maps.tsv"):
         record = reduction["files"][name]
@@ -137,9 +143,9 @@ def _canonical_catalogue(original_root: Path, inputs: dict) -> tuple[dict, list[
 def _bound_catalogue(original_root: Path, preparation: dict) -> dict:
     # The new AN+ census and immutable original catalogue have distinct identities.
     manifest_path = runner.check_identity(preparation["input_manifest"], digest=True)
-    cohort = runner.read_json(manifest_path)
-    if cohort.get("schema") != "anplus_identification_inputs/v1" or cohort.get("population") != POPULATION:
-        raise ValueError("Catalogue exclusion requires the new AN+ census manifest")
+    cohort = load_manifest(manifest_path)
+    if cohort["population"] != preparation["population"] or cohort["population"]["search_arm"] != "uhgp90":
+        raise ValueError("Catalogue exclusion requires the filtered AN+ census manifest")
     original_path = runner.check_identity(cohort["original_inputs"], digest=True)
     if original_path.resolve() != (original_root / species_contribution.ORIGINAL_DIRECTORY / "INPUTS.json").resolve():
         raise ValueError("AN+ census does not bind the requested immutable original root")
@@ -193,7 +199,7 @@ def _scan_reference(
         "--sample-fraction",
         "1.0",
     ]
-    entry = {
+    entry: dict = {
         "identity": reference,
         "command": command,
         "directory": str(directory),
@@ -250,104 +256,190 @@ def _boolean(value: str) -> bool:
     return value == "True"
 
 
-def _reduce_presence(
-    mapping: Path, preparation: dict, reduction: dict, references: dict, database_path: Path
+def _reduce_presence(  # noqa: C901, PLR0915 -- bounded scientific coverage and exact owner mass routing
+    mapping: Path, preparation: dict, reduction: dict, references: dict, work: Path
 ) -> tuple[pa.Table, dict]:
-    db = runner.database(database_path, transient=True)
-    try:
-        db.execute(
-            "ATTACH DATABASE ? AS prepared",
-            (Path(preparation["files"]["mapping.sqlite"]["path"]).resolve().as_uri() + "?mode=ro",),
+    memory_bytes = 256 * 1024**2
+    work.mkdir(parents=True, exist_ok=True)
+    records = [record for entry in references.values() for record in entry["shard_files"]]
+    hits = runner._ingest_hit_shards("uhgp90", records, work / "hits.parquet", 1)
+    patterns = Path(preparation["files"]["patterns.parquet"]["path"])
+    observed = runner.project_file(hits, work / "observed.raw.parquet", {"pattern_id": "pattern_id"})
+    observed = runner.sort_file(observed, work / "observed.parquet", ("pattern_id",), memory_bytes, unique=True)
+    keys = runner.project_file(
+        patterns, work / "patterns.keys.parquet", {"pattern_id": "prepared_pattern_id", "status": "pattern_status"}
+    )
+    check_schema = pa.schema(
+        [("pattern_id", pa.int64()), ("prepared_pattern_id", pa.int64()), ("pattern_status", pa.string())]
+    )
+    check = runner._native_join(
+        observed,
+        keys,
+        ("pattern_id",),
+        ("prepared_pattern_id",),
+        check_schema,
+        work / "checked.parquet",
+        memory_bytes,
+        how="left",
+    )
+    if any(
+        row["prepared_pattern_id"] is None or row["pattern_status"] != "ready" for row in relations.scan_rows(check)
+    ):
+        raise ValueError("Human/cRAP engine emitted an unknown or unseeded pattern hit")
+    owners = Path(preparation["files"]["owners.parquet"]["path"])
+    windows = Path(preparation["files"]["windows.parquet"]["path"])
+    index = PatternMassIndex(runner.file_relation(hits, ("pattern_id", "mass")), work, memory_bytes)
+
+    def present_owners() -> Iterator[dict]:
+        try:
+            for row in relations.scan_rows(windows):
+                if next(index.batches(row["pattern_id"], row["low"], row["high"]), None) is not None:
+                    yield {"present_owner_id": row["owner_id"]}
+        finally:
+            index.close()
+
+    presence_schema = pa.schema([("present_owner_id", pa.int64())])
+    relations.write_rows(work / "present.raw.parquet", presence_schema, present_owners())
+    present = runner.sort_file(
+        work / "present.raw.parquet", work / "present.owners.parquet", ("present_owner_id",), memory_bytes, unique=True
+    )
+    present = runner._native_join(
+        owners,
+        present,
+        ("owner_id",),
+        ("present_owner_id",),
+        pa.schema([("norm", pa.string())]),
+        work / "present.norm.raw.parquet",
+        memory_bytes,
+    )
+    present = runner.sort_file(present, work / "present.norm.parquet", ("norm",), memory_bytes, unique=True)
+    owner_order = runner.sort_file(owners, work / "owners.pattern.parquet", ("pattern_id",), memory_bytes)
+    owner_schema = pa.schema(
+        [("norm", pa.string()), ("evidence_complete", pa.bool_()), ("pattern_status", pa.string())]
+    )
+    owner_flags = runner._native_join(
+        owner_order,
+        keys,
+        ("pattern_id",),
+        ("prepared_pattern_id",),
+        owner_schema,
+        work / "owners.flags.parquet",
+        memory_bytes,
+        how="left",
+    )
+    coverage_schema = pa.schema(
+        [("norm", pa.string()), ("owners", pa.int64()), ("ready", pa.bool_()), ("evidence_complete", pa.bool_())]
+    )
+
+    def flags() -> Iterator[pa.Table]:
+        for batch in relations.scan_batches(owner_flags):
+            yield pa.table(
+                {
+                    "norm": batch.column("norm"),
+                    "owners": pa.repeat(1, len(batch)),
+                    "ready": pc.equal(pc.fill_null(batch.column("pattern_status"), ""), "ready"),
+                    "evidence_complete": batch.column("evidence_complete"),
+                },
+                schema=coverage_schema,
+            )
+
+    ordered = relations.sort_relation(
+        flags(), coverage_schema, ("norm",), work / "owner.flags.ordered.parquet", memory_bytes=memory_bytes
+    )
+    coverage = runner._native_aggregate(
+        ordered.paths[0],
+        work / "owner.coverage.parquet",
+        ("norm",),
+        coverage_schema,
+        {"owners": "sum", "ready": "min", "evidence_complete": "min"},
+    )
+    members = runner._native_memberships(preparation, work, memory_bytes)
+    population_schema = pa.schema([("norm", pa.string()), ("population_complete", pa.bool_())])
+
+    def population_rows() -> Iterator[dict]:
+        for row in relations.scan_rows(members):
+            yield {"norm": row["norm"], "population_complete": bool(row["complete"] and row["owners"])}
+
+    relations.write_rows(work / "population.flags.parquet", population_schema, population_rows())
+    population = runner._native_aggregate(
+        work / "population.flags.parquet",
+        work / "population.coverage.parquet",
+        ("norm",),
+        population_schema,
+        {"population_complete": "min"},
+    )
+    coverage = runner.project_file(
+        coverage,
+        work / "coverage.keys.parquet",
+        {"norm": "owner_norm", "owners": "owners", "ready": "ready", "evidence_complete": "evidence_complete"},
+    )
+    schema = pa.schema([*population_schema, *list(coverage_schema)[1:]])
+    combined = runner._native_join(
+        population, coverage, ("norm",), ("owner_norm",), schema, work / "coverage.parquet", memory_bytes, how="left"
+    )
+    present = runner.project_file(present, work / "presence.keys.parquet", {"norm": "present_norm"})
+    schema = pa.schema([*schema, ("present_norm", pa.string())])
+    combined = runner._native_join(
+        combined, present, ("norm",), ("present_norm",), schema, work / "final.parquet", memory_bytes, how="left"
+    )
+    coverage = iter(
+        (
+            row["norm"],
+            row["owners"] or 0,
+            row["ready"] or False,
+            row["evidence_complete"] or False,
+            row["population_complete"],
+            row["present_norm"] is not None,
         )
-        db.execute("PRAGMA prepared.cache_size=-4194304")
-        db.execute("PRAGMA prepared.mmap_size=2147418112")
-        db.executescript("""
-            CREATE TABLE hits(kind TEXT NOT NULL, pattern_id INTEGER NOT NULL, taxid INTEGER NOT NULL,
-                mass INTEGER NOT NULL, PRIMARY KEY(kind,pattern_id,taxid,mass));
-            CREATE TABLE present(norm TEXT PRIMARY KEY);
-        """)
-        for entry in references.values():
-            runner._ingest_hit_shards(db, "uhgp90", entry["shard_files"], SHARDS)
-        if db.execute(
-            "SELECT 1 FROM hits h LEFT JOIN prepared.patterns p USING(pattern_id) WHERE p.pattern_id IS NULL OR p.status!='ready' LIMIT 1"
-        ).fetchone():
-            raise ValueError("Human/cRAP engine emitted an unknown or unseeded pattern hit")
-        # Every mass witness is retained. Union query windows never establish owner presence.
-        db.executescript("""
-            INSERT OR IGNORE INTO present
-            SELECT o.norm FROM hits h JOIN prepared.windows w ON w.pattern_id=h.pattern_id
-                AND h.mass BETWEEN w.low AND w.high
-                JOIN prepared.owners o ON o.owner_id=w.owner_id AND o.pattern_id=w.pattern_id;
-            CREATE TEMP TABLE owner_coverage AS
-                SELECT o.norm,count(*) AS owners,min(p.status='ready') AS ready,
-                    min(o.evidence_complete) AS evidence_complete
-                FROM prepared.owners o JOIN prepared.patterns p USING(pattern_id) GROUP BY o.norm;
-            CREATE UNIQUE INDEX owner_coverage_norm ON owner_coverage(norm);
-            CREATE TEMP TABLE population_coverage AS
-                SELECT p.norm,min(COALESCE(s.complete,0)=1 AND EXISTS(
-                    SELECT 1 FROM prepared.owners o WHERE o.sample=p.sample AND o.source=p.source AND o.norm=p.norm)) AS complete
-                FROM prepared.population p LEFT JOIN prepared.evidence_scope s USING(sample,source) GROUP BY p.norm;
-            CREATE UNIQUE INDEX population_coverage_norm ON population_coverage(norm);
-        """)
-        if db.execute("SELECT count(*) FROM prepared.owners").fetchone()[0] != preparation["owners"]:
-            raise ValueError("Prepared owner population differs from preparation completion")
-        coverage = iter(
-            db.execute("""
-            SELECT p.norm,COALESCE(o.owners,0),COALESCE(o.ready,0),COALESCE(o.evidence_complete,0),
-                p.complete,h.norm IS NOT NULL
-            FROM population_coverage p LEFT JOIN owner_coverage o USING(norm) LEFT JOIN present h USING(norm)
-            ORDER BY p.norm
-        """)
-        )
-        rows = []
-        counts = {
-            "peptides": 0,
-            "host_crap_present": 0,
-            "host_crap_search_complete": 0,
-            "host_crap_search_incomplete": 0,
-            "present_search_incomplete": 0,
-            "population_coverage_incomplete": 0,
-            "owner_count": 0,
-        }
-        with (mapping / "peptide_maps.tsv").open(newline="") as stream:
-            for row in csv.DictReader(stream, delimiter="\t"):
-                prepared = next(coverage, None)
-                if prepared is None or row["norm"] != prepared[0]:
-                    raise ValueError("Peptide report does not contain exactly the prepared population in order")
-                norm, owners, ready, evidence_complete, population_complete, present = prepared
-                if int(row["owner_count"]) != owners or _boolean(row["population_coverage_complete"]) != bool(
-                    population_complete
-                ):
-                    raise ValueError("Peptide report coverage disagrees with the prepared owners/population")
-                complete = bool(owners and ready and evidence_complete and population_complete)
-                if _boolean(row["search_complete"]) != complete or _boolean(row["uhgp_search_complete"]) != complete:
-                    raise ValueError("Peptide report search completeness disagrees with owner eligibility")
-                rows.append({"norm": norm, "host_crap_present": bool(present), "host_crap_search_complete": complete})
-                counts["peptides"] += 1
-                counts["owner_count"] += owners
-                counts["host_crap_present"] += bool(present)
-                counts["host_crap_search_complete"] += complete
-                counts["host_crap_search_incomplete"] += not complete
-                counts["present_search_incomplete"] += bool(present) and not complete
-                counts["population_coverage_incomplete"] += not population_complete
-        if (
-            next(coverage, None) is not None
-            or counts["peptides"] != sum(reduction["peptide_counts"].values())
-            or counts["owner_count"] != preparation["owners"]
-        ):
-            raise ValueError("Human/cRAP reduction dropped frozen peptides or owners")
-        return pa.Table.from_pylist(
-            rows,
-            schema=pa.schema(
-                [
-                    pa.field("norm", pa.string(), nullable=False),
-                    pa.field("host_crap_present", pa.bool_(), nullable=False),
-                    pa.field("host_crap_search_complete", pa.bool_(), nullable=False),
-                ]
-            ),
-        ), counts
-    finally:
-        db.close()
+        for row in relations.scan_rows(combined)
+    )
+    rows = []
+    counts = {
+        "peptides": 0,
+        "host_crap_present": 0,
+        "host_crap_search_complete": 0,
+        "host_crap_search_incomplete": 0,
+        "present_search_incomplete": 0,
+        "population_coverage_incomplete": 0,
+        "owner_count": 0,
+    }
+    with (mapping / "peptide_maps.tsv").open(newline="") as stream:
+        for row in csv.DictReader(stream, delimiter="\t"):
+            prepared = next(coverage, None)
+            if prepared is None or row["norm"] != prepared[0]:
+                raise ValueError("Peptide report does not contain exactly the prepared population in order")
+            norm, owners, ready, evidence_complete, population_complete, present = prepared
+            if int(row["owner_count"]) != owners or _boolean(row["population_coverage_complete"]) != bool(
+                population_complete
+            ):
+                raise ValueError("Peptide report coverage disagrees with the prepared owners/population")
+            complete = bool(owners and ready and evidence_complete and population_complete)
+            if _boolean(row["search_complete"]) != complete or _boolean(row["uhgp_search_complete"]) != complete:
+                raise ValueError("Peptide report search completeness disagrees with owner eligibility")
+            rows.append({"norm": norm, "host_crap_present": bool(present), "host_crap_search_complete": complete})
+            counts["peptides"] += 1
+            counts["owner_count"] += owners
+            counts["host_crap_present"] += bool(present)
+            counts["host_crap_search_complete"] += complete
+            counts["host_crap_search_incomplete"] += not complete
+            counts["present_search_incomplete"] += bool(present) and not complete
+            counts["population_coverage_incomplete"] += not population_complete
+    if (
+        next(coverage, None) is not None
+        or counts["peptides"] != sum(reduction["peptide_counts"].values())
+        or counts["owner_count"] != preparation["owners"]
+    ):
+        raise ValueError("Human/cRAP reduction dropped frozen peptides or owners")
+    return pa.Table.from_pylist(
+        rows,
+        schema=pa.schema(
+            [
+                pa.field("norm", pa.string(), nullable=False),
+                pa.field("host_crap_present", pa.bool_(), nullable=False),
+                pa.field("host_crap_search_complete", pa.bool_(), nullable=False),
+            ]
+        ),
+    ), counts
 
 
 def build_catalogue_presence(mapping: Path, original_root: Path, output: Path, threads: int = 8) -> dict:
@@ -402,8 +494,9 @@ def build_catalogue_presence(mapping: Path, original_root: Path, output: Path, t
                 "catalogue": "Byte-exact UHGP90+human+cRAP components reconstruct the original canonical search background; only human and cRAP are scanned here.",
             },
         }
-        database_path = output / f"catalogue.{token}.building.sqlite"
-        temporary = output / f".{TABLE}.{token}.tmp"
+        scratch = tempfile.TemporaryDirectory(prefix="metaproteomics-catalogue-")
+        work = Path(scratch.name)
+        temporary = work / TABLE
         started = time.perf_counter()
         runner.write_json(completion, state)
         try:
@@ -415,9 +508,9 @@ def build_catalogue_presence(mapping: Path, original_root: Path, output: Path, t
                     output / "scans" / token / Path(reference["path"]).stem,
                     _CatalogueScanContext(threads, state, completion),
                 )
-            table, counts = _reduce_presence(mapping, preparation, reduction, state["references"], database_path)
+            table, counts = _reduce_presence(mapping, preparation, reduction, state["references"], work)
             pq.write_table(table, temporary)
-            temporary.replace(output / TABLE)
+            relations._publish(temporary, output / TABLE)
             state.update(
                 counts=counts, outputs={TABLE: runner.identity(output / TABLE)}, execution_complete=True, complete=True
             )
@@ -428,8 +521,7 @@ def build_catalogue_presence(mapping: Path, original_root: Path, output: Path, t
             state["elapsed_seconds"] = time.perf_counter() - started
             runner.write_json(completion, state)
             temporary.unlink(missing_ok=True)
-            database_path.unlink(missing_ok=True)
-            runner._remove_sqlite_sidecars(database_path)
+            scratch.cleanup()
         return state
 
 

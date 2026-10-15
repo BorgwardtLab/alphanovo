@@ -7,14 +7,13 @@ Taxonomy describes sequence ancestry, not dietary origin or species-level FDR.
 import fcntl
 import hashlib
 import json
-import os
 from itertools import chain
 from pathlib import Path
-from uuid import uuid4
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 
-from experiments.metaproteomics_explorations import species_contribution
+from experiments.metaproteomics_explorations import file_relations, species_contribution
 from experiments.metaproteomics_explorations.cli import _file_identity
 from experiments.metaproteomics_explorations.dda_verification import REFERENCE_BASES
 from experiments.metaproteomics_explorations.isobaric_taxonomy import (
@@ -128,9 +127,7 @@ def _context(output_root: Path) -> dict:
         raise ValueError("UHGP90 + human + cRAP concatenation differs from the bound canonical catalogue")
     return {
         "producer": _file_identity(Path(__file__)),
-        "scientific_producers": [
-            _file_identity(Path(species_contribution.__file__).with_name(name)) for name in plan["producer"]
-        ],
+        "scientific_producers": [_file_identity(Path(name)) for name in plan["producer"]],
         "mapping": _file_identity(mapping_path),
         "inputs": plan["inputs"],
         "plan": mapping["plan"],
@@ -238,15 +235,12 @@ def _annotations(lca: pd.DataFrame, dependencies: dict) -> pd.DataFrame:
 
 
 def _publish(directory: Path, table: pd.DataFrame, dependencies: dict) -> dict:
-    token = uuid4().hex
-    temporary_table = directory / f".{_TABLE}.{token}.tmp"
-    temporary_completion = directory / f".{_COMPLETION}.{token}.tmp"
-    try:
+    with TemporaryDirectory(prefix="metaproteomics-figure-sources-") as staging:
+        temporary_table = Path(staging) / _TABLE
         table.to_parquet(temporary_table, index=False)
-        # The lock excludes readers; removing the old marker makes an interruption
-        # between the two renames recoverable as an uncommitted generation.
+        # The lock excludes readers. An interrupted publication is uncommitted.
         (directory / _COMPLETION).unlink(missing_ok=True)
-        temporary_table.replace(directory / _TABLE)
+        file_relations._publish(temporary_table, directory / _TABLE)
         record = {
             "schema": _SCHEMA,
             "dependencies": dependencies,
@@ -254,15 +248,8 @@ def _publish(directory: Path, table: pd.DataFrame, dependencies: dict) -> dict:
             "rows": len(table),
             "outside_catalogue_peptides": int(table["outside_catalogue"].sum()),
         }
-        with temporary_completion.open("w") as handle:
-            handle.write(json.dumps(record, indent=2, sort_keys=True, allow_nan=False) + "\n")
-            handle.flush()
-            os.fsync(handle.fileno())
-        temporary_completion.replace(directory / _COMPLETION)
+        file_relations.atomic_complete(directory / _COMPLETION, record)
         return record
-    finally:
-        temporary_table.unlink(missing_ok=True)
-        temporary_completion.unlink(missing_ok=True)
 
 
 def _bound_frame(lca: pd.DataFrame, dependencies: dict) -> None:

@@ -27,7 +27,7 @@ class PreparedSequenceIndex:
     Notes
     -----
     Construct indices with :meth:`build`. Query identifiers are unique signed
-    64-bit integers, as used by SQLite primary keys. Normalization aliases share
+    64-bit integers. Normalization aliases share
     one automaton key, but retain all their query identifiers. Query strings and
     Python owner collections are not retained after construction.
 
@@ -56,7 +56,7 @@ class PreparedSequenceIndex:
         Parameters
         ----------
         queries : Iterable[tuple[int, str]]
-            Unique SQLite query identifiers and their peptide sequences. The
+            Unique integer query identifiers and their peptide sequences. The
             iterable is consumed once. Identical sequences with distinct IDs
             remain distinct queries.
         normalizer : Callable[[str], str], optional

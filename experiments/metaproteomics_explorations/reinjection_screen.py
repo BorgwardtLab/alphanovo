@@ -3,13 +3,10 @@
 import hashlib
 import itertools
 import json
-import os
 import re
-import sqlite3
-import tempfile
 import time
 from collections.abc import Iterable, Iterator
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -43,6 +40,8 @@ from alphanovo.utils.fragment_constraint_batch import compatible_fragment_rows
 from alphanovo.utils.mass_equivalent import AA_MASS, CAM_MODIFICATION, generate_modified_mass_equivalent_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from alphanovo.utils.window_scoring import compute_isotope_adjusted_precursor_bounds
+from experiments.metaproteomics_explorations import file_relations as relations
+from experiments.metaproteomics_explorations import reference_files
 from experiments.metaproteomics_explorations.validation import require as _require
 
 OXIDATION = "Oxidation@M"
@@ -496,7 +495,7 @@ def screen_pairwise(
         result["reason"] = "rewrite_deadline" if incomplete else ""
     except (ValueError, TypeError, KeyError, OverflowError) as error:
         result.update(status="invalid", reason=str(error))
-    except (MemoryError, OSError, sqlite3.Error) as error:
+    except (MemoryError, OSError) as error:
         result.update(status="incomplete", reason=f"resource_or_input_failure: {error}")
     return result
 
@@ -537,7 +536,7 @@ def chemical_candidates(
     )
     constraints = _constraints(observation, mods, sites, settings)
     _require(bool(constraints), "no_observed_source_fragments")
-    coverage = {
+    coverage: dict = {
         "forms_examined": 0,
         "forms_compatible_precursor": 0,
         "forms_compatible_nominal": 0,
@@ -588,7 +587,7 @@ def chemical_candidates(
             )
         _require(deadline is None or not time.monotonic() >= deadline, "screen_deadline", error=TimeoutError)
         coverage["domain_exhausted"] = True
-    except (ValueError, TypeError, KeyError, OverflowError, MemoryError, OSError, sqlite3.Error) as error:
+    except (ValueError, TypeError, KeyError, OverflowError, MemoryError, OSError) as error:
         coverage["failure_reason"] = f"chemical_domain_interrupted: {error}"
     return matches, coverage
 
@@ -870,7 +869,7 @@ def reference_index_scientific_definitions(definitions: dict) -> dict:
     }
 
 
-def scientific_producer_paths() -> list[Path]:
+def scientific_producer_paths() -> list[str]:
     """List actual loaded scientific source files, including dependency code."""
     modules = (
         aa_constants,
@@ -886,6 +885,8 @@ def scientific_producer_paths() -> list[Path]:
         window_scoring,
         composition_reachability,
         fragment_constraint_batch,
+        relations,
+        reference_files,
     )
     paths = {str(Path(module.__file__).resolve()) for module in modules}
     paths.add(str(Path(base_constants.CONST_FILE_FOLDER, "common_constants.yaml").resolve()))
@@ -893,82 +894,7 @@ def scientific_producer_paths() -> list[Path]:
     return sorted(paths)
 
 
-def _insert_reference_batch(db: sqlite3.Connection, rows: list[tuple]) -> None:
-    db.executemany("INSERT INTO staged VALUES (?,?,?,?,?,?)", rows)
-    db.execute("INSERT OR IGNORE INTO peptides(sequence,base_mass) SELECT DISTINCT sequence,base_mass FROM staged")
-    db.execute("""INSERT INTO occurrences
-        SELECT p.id,s.reference_id,s.start0,s.end0,s.protein_nterm
-        FROM staged s JOIN peptides p ON p.sequence=s.sequence""")
-    db.execute("DELETE FROM staged")
-    db.commit()
-    rows.clear()
-
-
-def _backup_reference_index(db: sqlite3.Connection, destination: Path) -> None:
-    """Stream SQLite pages to private experiment-root storage without serialization."""
-    with closing(sqlite3.connect(destination)) as output:
-        output.execute("PRAGMA journal_mode=MEMORY")
-        output.execute("PRAGMA synchronous=OFF")
-        db.backup(output)
-
-
-@contextmanager
-def _unpublished_reference_index(
-    index_path: Path,
-    max_index_bytes: int | None,
-    *,
-    compact: bool = False,
-) -> Iterator[sqlite3.Connection]:
-    """Publish durable bytes, optionally packing key-adjacent rows before writing."""
-    directory = Path(tempfile.mkdtemp(dir=index_path.parent, prefix=f".{index_path.name}."))
-    temporary = directory / "index.sqlite"
-    with closing(sqlite3.connect(":memory:")) as db:
-        # Keep failure artifacts private; only successful, durable bytes publish.
-        db.execute("PRAGMA page_size=32768")
-        if max_index_bytes is not None:
-            page_size = db.execute("PRAGMA page_size").fetchone()[0]
-            _require(not max_index_bytes < page_size, "RAM index budget must accommodate at least one SQLite page")
-            db.execute(f"PRAGMA max_page_count={max_index_bytes // page_size}")
-        db.execute("PRAGMA journal_mode=MEMORY")
-        db.execute("PRAGMA synchronous=OFF")
-        try:
-            yield db
-        except BaseException as error:
-            try:
-                db.rollback()
-                _backup_reference_index(db, temporary)
-            except (sqlite3.Error, OSError) as backup_error:
-                error.add_note(f"Private partial index backup failed at {temporary}: {backup_error}")
-            raise
-        if compact:
-            db.execute("VACUUM INTO ?", (str(temporary),))
-        else:
-            _backup_reference_index(db, temporary)
-    with temporary.open("rb") as handle:
-        os.fsync(handle.fileno())
-    descriptor = os.open(index_path.parent, os.O_RDONLY | os.O_DIRECTORY)
-    try:
-        published = _index_file_state(temporary)[:4]
-        index_path.hardlink_to(temporary)
-        try:
-            temporary.unlink()
-            directory.rmdir()
-            os.fsync(descriptor)
-        except BaseException as error:
-            try:
-                if _index_file_state(index_path)[:4] == published:
-                    index_path.unlink()
-                    os.fsync(descriptor)
-                else:
-                    error.add_note("Published path changed before rollback; the replacement was not removed")
-            except OSError as rollback_error:
-                error.add_note(f"Publication rollback could not be durably confirmed: {rollback_error}")
-            raise
-    finally:
-        os.close(descriptor)
-
-
-def build_reference_index(
+def build_reference_index(  # noqa: C901 -- full native occurrence enumeration and final provenance guard
     fasta_paths: Iterable[Path],
     index_path: Path,
     settings: ScreenSettings = ScreenSettings(),
@@ -976,11 +902,11 @@ def build_reference_index(
     native_digest: Path,
     max_index_bytes: int | None = None,
 ) -> dict:
-    """Build a tryptic reference occurrence index in RAM and publish it durably.
+    """Build a sorted tryptic reference occurrence index and publish it durably.
 
     Every protein occurrence and initiator-methionine clipping route is retained.
     A completion marker is committed only after every input protein is consumed.
-    The private database is closed and fsynced before exclusive publication;
+    The private file stages are completed before publication;
     interrupted builds never expose a completed index at the destination.
 
     Parameters
@@ -988,32 +914,35 @@ def build_reference_index(
     fasta_paths : sequence of pathlib.Path
         Complete reference partitions to enumerate.
     index_path : pathlib.Path
-        Exclusive destination for the completed SQLite index.
+        Exclusive destination for the completed file index.
     settings : ScreenSettings
         Frozen search chemistry and digestion limits.
     native_digest : Path
         Bound native-engine residue masses and exact digestion arithmetic.
     max_index_bytes : int or None
-        Upper bound on main-database pages during the RAM build. Temporary
-        sorting, SQLite bookkeeping and Python memory require additional job
-        memory. Exceeding the page budget fails without publishing an index.
+        Upper bound on completed data and numeric index bytes. Exceeding the
+        budget fails without publishing a completion record.
     """
     index_path = Path(index_path)
+    fasta_paths = tuple(Path(path) for path in fasta_paths)
+    if index_path.suffix != ".json":
+        raise ValueError("Reference completion path must be JSON")
     if index_path.exists():
         raise FileExistsError(index_path)
+    input_states = {path: _index_file_state(path) for path in fasta_paths}
     inputs = [_file_identity(path) for path in fasta_paths]
+    _require(
+        all(_index_file_state(path) == state for path, state in input_states.items()),
+        "Reference input changed during initial hashing",
+    )
+    producer_paths = scientific_producer_paths()
+    producers = [_file_identity(path) for path in producer_paths]
     digest_identity = _file_identity(native_digest)
     digest_definition = json.loads(Path(native_digest).read_text())
     validate_native_digest(digest_definition, settings)
-    with _unpublished_reference_index(index_path, max_index_bytes) as db:
-        db.execute("PRAGMA temp_store=MEMORY")
-        db.execute("PRAGMA cache_size=-262144")
-        db.executescript("""CREATE TABLE metadata(key TEXT PRIMARY KEY,value TEXT NOT NULL);
-            CREATE TABLE peptides(id INTEGER PRIMARY KEY,sequence TEXT UNIQUE,base_mass REAL NOT NULL);
-            CREATE TABLE occurrences(peptide_id INTEGER NOT NULL,reference_id TEXT NOT NULL,start0 INTEGER NOT NULL,
-                end0 INTEGER NOT NULL,protein_nterm INTEGER NOT NULL);
-            CREATE TEMP TABLE staged(sequence TEXT,base_mass REAL,reference_id TEXT,start0 INTEGER,end0 INTEGER,protein_nterm INTEGER);""")
-        pending = []
+    metadata = {}
+
+    def rows() -> Iterator[dict]:
         proteins = occurrences = 0
         excluded_intervals = nonstandard_proteins = 0
         unsupported_residues = set()
@@ -1052,50 +981,58 @@ def build_reference_index(
                         if not native_digest_eligible(peptide, settings, digest_definition):
                             continue
                         mass = _chemistry(peptide, "", "", settings, protein_nterm=False)[2]
-                        pending.append(
-                            (
-                                peptide,
-                                mass,
-                                f"{source}:{description.split()[0]}",
-                                start,
-                                start + len(peptide),
-                                int(start == 0 or (start == 1 and sequence.startswith("M"))),
+                        yield dict(
+                            zip(
+                                reference_files.STAGED_SCHEMA.names,
+                                (
+                                    peptide,
+                                    mass,
+                                    f"{source}:{description.split()[0]}",
+                                    start,
+                                    start + len(peptide),
+                                    bool(start == 0 or (start == 1 and sequence.startswith("M"))),
+                                ),
+                                strict=True,
                             )
                         )
                         occurrences += 1
-                    if len(pending) >= 32768:
-                        _insert_reference_batch(db, pending)
-        if pending:
-            _insert_reference_batch(db, pending)
-        db.executescript("""CREATE INDEX peptide_mass ON peptides(base_mass);
-            CREATE INDEX occurrence_peptide ON occurrences(peptide_id);""")
         _require(
             _file_identity(native_digest) == digest_identity,
             "Native digestion definition changed during reference construction",
         )
-        metadata = {
-            "inputs": inputs,
-            "settings": asdict(settings),
-            "proteins": proteins,
-            "occurrences": occurrences,
-            "status": "complete",
-            "native_digest": digest_definition,
-            "native_digest_input": digest_identity,
-            "scientific_definitions": reference_index_scientific_definitions(current_scientific_definitions()),
-            "declared_alphabet": "".join(sorted(PHYSICAL_AA_MASS)),
-            "nonstandard_proteins": nonstandard_proteins,
-            "excluded_nonstandard_intervals": excluded_intervals,
-            "unsupported_reference_residues": sorted(unsupported_residues),
-            "storage": {
-                name: db.execute(f"PRAGMA {name}").fetchone()[0]
-                for name in ("page_size", "max_page_count", "journal_mode", "synchronous", "cache_size", "temp_store")
-            },
-            "storage_backend": "memory_with_private_file_backup",
-            "publication": "private_close_fsync_exclusive_hardlink_directory_fsync",
-        }
-        db.execute("INSERT INTO metadata VALUES ('completion',?)", (json.dumps(metadata, sort_keys=True),))
-        db.commit()
-        return metadata
+        metadata.update(
+            {
+                "inputs": inputs,
+                "settings": asdict(settings),
+                "proteins": proteins,
+                "occurrences": occurrences,
+                "status": "complete",
+                "native_digest": digest_definition,
+                "native_digest_input": digest_identity,
+                "scientific_definitions": reference_index_scientific_definitions(current_scientific_definitions()),
+                "declared_alphabet": "".join(sorted(PHYSICAL_AA_MASS)),
+                "nonstandard_proteins": nonstandard_proteins,
+                "excluded_nonstandard_intervals": excluded_intervals,
+                "unsupported_reference_residues": sorted(unsupported_residues),
+            }
+        )
+
+    def validate_before_complete() -> None:
+        _require(
+            all(_index_file_state(path) == state for path, state in input_states.items()),
+            "Reference input changed during construction",
+        )
+        _require(
+            _file_identity(native_digest) == digest_identity, "Native digestion definition changed during construction"
+        )
+        _require(
+            [_file_identity(path) for path in producer_paths] == producers,
+            "Reference scientific producer changed during construction",
+        )
+
+    return reference_files.build_reference(
+        rows(), index_path, metadata, max_index_bytes=max_index_bytes, validate_before_complete=validate_before_complete
+    )
 
 
 def _fragment_filtered_routes(
@@ -1150,28 +1087,21 @@ def _fragment_filtered_routes(
 
 
 def _indexed_routes(
-    db: sqlite3.Connection, observation: ScreenObservation, settings: ScreenSettings
+    reference: reference_files.ReferenceFile, observation: ScreenObservation, settings: ScreenSettings
 ) -> Iterator[tuple]:
     routes = {}
     for neutral_low, neutral_high in precursor_neutral_windows(observation, settings):
         for acetyl in (0, 1):
             for oxidations in range(settings.max_variable_mods - acetyl + 1):
                 delta = acetyl * MOD_MASS[ACETYL] + oxidations * MOD_MASS[OXIDATION]
-                rows = db.execute(
-                    "SELECT id FROM peptides WHERE base_mass BETWEEN ? AND ?",
-                    (
-                        float(np.nextafter(neutral_low - delta, -np.inf)),
-                        float(np.nextafter(neutral_high - delta, np.inf)),
-                    ),
+                rows = reference.mass_rows(
+                    float(np.nextafter(neutral_low - delta, -np.inf)),
+                    float(np.nextafter(neutral_high - delta, np.inf)),
                 )
-                for (peptide_id,) in rows:
+                for _, peptide_id, _, _ in rows:
                     routes.setdefault(peptide_id, set()).add((acetyl, oxidations))
     for identifiers in itertools.batched(sorted(routes), 512, strict=False):
-        placeholders = ",".join("?" for _ in identifiers)
-        rows = db.execute(
-            f"SELECT id,sequence FROM peptides WHERE id IN ({placeholders}) ORDER BY id",  # noqa: S608 -- fixed SQL identifiers or escaped file paths; query values are bound
-            identifiers,
-        )
+        rows = reference.peptide_rows(identifiers)
         for peptide_id, sequence in rows:
             methionines = [i for i, aa in enumerate(sequence, 1) if aa == "M"]
             for acetyl, oxidations in sorted(routes[peptide_id]):
@@ -1184,20 +1114,17 @@ def _indexed_routes(
 
 
 def _indexed_forms(
-    db: sqlite3.Connection,
+    reference: reference_files.ReferenceFile,
     observation: ScreenObservation,
     settings: ScreenSettings,
     fragment_constraints: Iterable[tuple[str, float]] | None,
     deadline: float | None,
 ) -> Iterator[ReferenceForm]:
-    routes = _indexed_routes(db, observation, settings)
+    routes = _indexed_routes(reference, observation, settings)
     if fragment_constraints is not None:
         routes = _fragment_filtered_routes(routes, observation, settings, fragment_constraints, deadline)
     for peptide_id, sequence, acetyl, mods, sites in routes:
-        for reference_id, start, end, terminal in db.execute(
-            "SELECT reference_id,start0,end0,protein_nterm FROM occurrences WHERE peptide_id=? ORDER BY reference_id,start0,end0",
-            (peptide_id,),
-        ):
+        for reference_id, start, end, terminal in reference.occurrences(peptide_id):
             if not acetyl or terminal:
                 yield ReferenceForm(reference_id, sequence, mods, sites, start, end, bool(terminal))
 
@@ -1213,8 +1140,8 @@ def _unique_fragment_rows(fetched: list[tuple], seen: set[tuple]) -> list[tuple]
 
 
 def _fragment_indexed_forms(  # noqa: PLR0913 -- explicit scientific inputs and resource controls
-    db: sqlite3.Connection,
-    cached: sqlite3.Connection,
+    reference: reference_files.ReferenceFile,
+    cached: reference_files.NumericFile,
     dtype: np.dtype,
     observation: ScreenObservation,
     settings: ScreenSettings,
@@ -1225,12 +1152,10 @@ def _fragment_indexed_forms(  # noqa: PLR0913 -- explicit scientific inputs and 
     seen = set()
     for low, high in precursor_neutral_windows(observation, settings):
         _require(deadline is None or not time.monotonic() >= deadline, "screen_deadline", error=TimeoutError)
-        cursor = cached.execute(
-            "SELECT neutral_mass,peptide_id,mods,mod_sites,sequence,nAA,protein_nterm,fragments "
-            "FROM forms WHERE neutral_mass BETWEEN ? AND ?",
-            (low, high),
-        )
-        while fetched := cursor.fetchmany(1024):
+        for fetched_batch in cached.between(low, high):
+            fetched = [
+                tuple(row[name] for name in cached.reader.schema_arrow.names) for row in fetched_batch.to_pylist()
+            ]
             _require(deadline is None or not time.monotonic() >= deadline, "screen_deadline", error=TimeoutError)
             batch = _unique_fragment_rows(fetched, seen)
             if not batch:
@@ -1258,11 +1183,7 @@ def _fragment_indexed_forms(  # noqa: PLR0913 -- explicit scientific inputs and 
                 if not compatible:
                     continue
                 _, peptide_id, mods, sites, sequence, _, requires_terminal, _ = row
-                for reference_id, start, end, terminal in db.execute(
-                    "SELECT reference_id,start0,end0,protein_nterm FROM occurrences "
-                    "WHERE peptide_id=? ORDER BY reference_id,start0,end0",
-                    (peptide_id,),
-                ):
+                for reference_id, start, end, terminal in reference.occurrences(peptide_id):
                     if not requires_terminal or terminal:
                         yield ReferenceForm(reference_id, sequence, mods, sites, start, end, bool(terminal))
 
@@ -1276,10 +1197,10 @@ def _validate_reference_domain(metadata: dict, settings: ScreenSettings, label: 
 
 
 def reference_index_metadata(path: Path | str) -> dict:
-    """Read completed SQLite or composite reference-index coverage metadata."""
+    """Read completed file or composite reference-index coverage metadata."""
     path = Path(path)
-    if path.suffix == ".json":
-        metadata = json.loads(path.read_text())
+    metadata = json.loads(path.read_text())
+    if "partitions" in metadata:
         partitions = metadata["partitions"]
         _require(
             [part["shard"] for part in partitions] == list(range(len(partitions))) and partitions,
@@ -1297,10 +1218,7 @@ def reference_index_metadata(path: Path | str) -> dict:
                 "Reference partitions disagree on native digestion",
             )
     else:
-        with closing(sqlite3.connect(f"file:{path.resolve()}?mode=ro", uri=True)) as db:
-            row = db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
-        _require(row is not None, "Reference index has no completion record")
-        metadata = json.loads(row[0])
+        reference_files.file_states(metadata)
         _validate_reference_domain(metadata, ScreenSettings(**metadata["settings"]), "Reference index")
     _require(metadata["status"] == "complete", "Reference index is incomplete")
     return metadata
@@ -1317,29 +1235,22 @@ class ReferenceIndex:
     Parameters
     ----------
     path : pathlib.Path
-        A complete SQLite index or the parent's provenance-bound composite
+        A complete file index or the parent's provenance-bound composite
         manifest. Workflow validation verifies full digests before execution;
         this context additionally checks shard identities and actual metadata.
-    immutable : bool
-        Skip SQLite filesystem locking for immutable published artifacts.
-        Physical file identities are rechecked on successful context exit;
-        callers must publish results only after the context closes.
     fragment_indexes : dict[str, dict] | None
         Optional globally validated cache descriptors, keyed by canonical
         occurrence-index path. A composite may instead bind ``fragment_index``
         on every partition. Partial attachment is rejected, never a fallback.
     """
 
-    def __init__(
-        self, path: Path | str, *, immutable: bool = False, fragment_indexes: dict[str, dict] | None = None
-    ) -> None:
+    def __init__(self, path: Path | str, *, fragment_indexes: dict[str, dict] | None = None) -> None:
         self.path = Path(path)
-        self.immutable = immutable
         self._identities = {self.path: _index_file_state(self.path)}
         self.metadata = reference_index_metadata(self.path)
-        self.connections = []
+        self.partitions = []
         self.fragment_indexes = fragment_indexes
-        self.fragment_connections = []
+        self.fragment_files = []
         self.stack = ExitStack()
         self._verify_unchanged()
 
@@ -1348,7 +1259,9 @@ class ReferenceIndex:
             if _index_file_state(path) != expected:
                 raise ValueError(f"Reference index changed while open: {path}")
 
-    def _open_fragment_index(self, source: Path, expected: dict, identity: dict) -> tuple[sqlite3.Connection, np.dtype]:
+    def _open_fragment_index(
+        self, source: Path, expected: dict, identity: dict
+    ) -> tuple[reference_files.NumericFile, np.dtype]:
         path = Path(identity["path"])
         state = _index_file_state(path)
         fields = ("inode", "size", "mtime_ns", "ctime_ns")
@@ -1359,17 +1272,18 @@ class ReferenceIndex:
             "Fragment index identity changed",
         )
         self._identities.setdefault(path, state)
-        cached = self.stack.enter_context(
-            closing(
-                sqlite3.connect(
-                    f"{path.resolve().as_uri()}?mode=ro&immutable=1",
-                    uri=True,
-                )
-            )
+        metadata = json.loads(path.read_text())
+        self._identities.update(reference_files.file_states(metadata))
+        lookup = metadata["lookup"]
+        _require(
+            Path(lookup["path"]).resolve() == Path(metadata["files"]["rows"]["path"]).resolve()
+            and Path(lookup["keys"]).resolve() == Path(metadata["files"]["keys"]["path"]).resolve()
+            and lookup["key"] == "neutral_mass"
+            and lookup["rows"] == metadata["coverage"]["forms"],
+            "Fragment lookup does not belong to its bound forms and keys",
         )
-        row = cached.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
-        _require(row is not None, "Fragment index has no completed chemical domain")
-        metadata = json.loads(row[0])
+        cached = self.stack.enter_context(closing(reference_files.NumericFile(metadata["lookup"])))
+        _require(cached.reader.schema_arrow == reference_files.FRAGMENT_SCHEMA, "Fragment form schema differs")
         source_state = dict(zip(fields, _index_file_state(source)[1:], strict=True))
         _require(
             metadata["status"] == "complete"
@@ -1389,7 +1303,6 @@ class ReferenceIndex:
             and (metadata["candidate_prefilter_only"] is True),
             "Fragment index source, chemistry or representation changed",
         )
-        cached.execute("PRAGMA cache_size=-8192")
         return cached, np.dtype(metadata["fragment_dtype"])
 
     def _entries_and_caches(self) -> tuple[list[tuple[Path, dict]], dict | None]:
@@ -1409,7 +1322,7 @@ class ReferenceIndex:
         )
         return entries, caches
 
-    def _open_occurrence_index(self, path: Path, expected: dict, ordinal: int) -> sqlite3.Connection:
+    def _open_occurrence_index(self, path: Path, expected: dict, ordinal: int) -> reference_files.ReferenceFile:
         _require(expected["status"] == "complete", "Reference shard is incomplete")
         current_identity = _index_file_state(path)
         partitions = self.metadata.get("partitions")
@@ -1421,33 +1334,30 @@ class ReferenceIndex:
                 and ("mtime_ns" not in identity or stat.st_mtime_ns == identity["mtime_ns"]),
                 "Reference shard identity changed",
             )
-        uri = f"{path.resolve().as_uri()}?mode=ro"
-        if self.immutable:
-            uri += "&immutable=1"
-        db = self.stack.enter_context(closing(sqlite3.connect(uri, uri=True)))
-        row = db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
+        reader = self.stack.enter_context(closing(reference_files.ReferenceFile(path)))
         _require(
-            row is not None and json.loads(row[0]) == expected and (expected["settings"] == self.metadata["settings"]),
+            reader.metadata == expected and expected["settings"] == self.metadata["settings"],
             "Reference shard coverage/settings changed",
         )
+        self._identities.update(reader.states)
         self._identities.setdefault(path, current_identity)
-        return db
+        return reader
 
     def __enter__(self) -> Self:
-        _require(not self.connections, "Reference index context is already open")
+        _require(not self.partitions, "Reference index context is already open")
         self._verify_unchanged()
         try:
             entries, caches = self._entries_and_caches()
             for ordinal, (path, expected) in enumerate(entries):
-                self.connections.append(self._open_occurrence_index(path, expected, ordinal))
-                self.fragment_connections.append(
+                self.partitions.append(self._open_occurrence_index(path, expected, ordinal))
+                self.fragment_files.append(
                     None if caches is None else self._open_fragment_index(path, expected, caches[str(path.resolve())])
                 )
             self._verify_unchanged()
         except BaseException:
             self.stack.close()
-            self.connections.clear()
-            self.fragment_connections.clear()
+            self.partitions.clear()
+            self.fragment_files.clear()
             raise
         return self
 
@@ -1455,16 +1365,15 @@ class ReferenceIndex:
         self, exc_type: type[BaseException] | None, exc_value: BaseException | None, traceback: TracebackType | None
     ) -> None:
         try:
-            if self.immutable or any(self.fragment_connections):
-                self._verify_unchanged()
+            self._verify_unchanged()
         except (OSError, ValueError) as error:
             if exc_value is None:
                 raise
             exc_value.add_note(f"Reference integrity check also failed: {error}")
         finally:
             self.stack.close()
-            self.connections.clear()
-            self.fragment_connections.clear()
+            self.partitions.clear()
+            self.fragment_files.clear()
 
     def forms(
         self,
@@ -1495,18 +1404,18 @@ class ReferenceIndex:
             Every physical occurrence of each surviving chemical form.
         """
         _require(
-            self.connections and asdict(settings) == self.metadata["settings"],
+            self.partitions and asdict(settings) == self.metadata["settings"],
             "Reference index is closed or settings differ",
         )
-        for db, cached in zip(self.connections, self.fragment_connections, strict=True):
+        for reference, cached in zip(self.partitions, self.fragment_files, strict=True):
             _require(deadline is None or not time.monotonic() >= deadline, "screen_deadline", error=TimeoutError)
             if cached is None:
-                yield from _indexed_forms(db, observation, settings, fragment_constraints, deadline)
+                yield from _indexed_forms(reference, observation, settings, fragment_constraints, deadline)
             else:
-                connection, dtype = cached
+                fragment_file, dtype = cached
                 yield from _fragment_indexed_forms(
-                    db,
-                    connection,
+                    reference,
+                    fragment_file,
                     dtype,
                     observation,
                     settings,
@@ -1543,7 +1452,7 @@ class ReferenceIndex:
             Verified occurrence witnesses and explicit domain coverage.
         """
         _require(
-            self.connections and asdict(settings) == self.metadata["settings"],
+            self.partitions and asdict(settings) == self.metadata["settings"],
             "Reference index is closed or settings differ",
         )
 
@@ -1563,7 +1472,7 @@ class ReferenceIndex:
         result["coverage"].update(
             reference_proteins=self.metadata["proteins"],
             reference_occurrences=self.metadata["occurrences"],
-            reference_partitions=len(self.connections),
+            reference_partitions=len(self.partitions),
         )
         return result
 
@@ -1575,13 +1484,13 @@ def screen_index(
     *,
     deadline: float | None = None,
 ) -> dict:
-    """Screen SQLite/composite indexes, optionally reusing an open context."""
+    """Screen file or composite indexes, optionally reusing an open context."""
     try:
         if isinstance(index_path, ReferenceIndex):
             return index_path.screen(observation, settings, deadline=deadline)
         with ReferenceIndex(index_path) as index:
             return index.screen(observation, settings, deadline=deadline)
-    except (ValueError, OSError, sqlite3.Error) as error:
+    except (ValueError, OSError) as error:
         return {
             "observation_id": observation.observation_id,
             "fold": observation.fold,

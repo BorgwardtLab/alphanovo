@@ -395,6 +395,8 @@ def _producer_bindings() -> dict:
         "producer": Path(__file__),
         "fragpipe_runtime_source": Path(fragpipe.__file__),
         "protein_assignment_source": Path(protein_assignments.__file__),
+        "assignment_files_producer": Path(protein_assignments.assignment_files.__file__),
+        "file_relations_producer": Path(protein_assignments.relations.__file__),
         "peptide_input_source": Path(peptide_inputs.__file__),
         "adapter_source": peptide_inputs.ADAPTER_SOURCE,
         "adapter_entrypoint_source": peptide_inputs.FRAGPIPE_ENTRYPOINT,

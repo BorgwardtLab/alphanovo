@@ -5,19 +5,20 @@ import hashlib
 import json
 import multiprocessing
 import os
-import sqlite3
 import time
 from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
-from contextlib import closing, suppress
+from contextlib import suppress
 from multiprocessing.sharedctypes import Synchronized
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-import duckdb
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from alphanovo.utils import anchor_bag_matcher, mass_equivalent, peptides
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations import package_mapping_expanded_rules as rules
 from experiments.metaproteomics_explorations import package_mapping_incremental as incremental
 from experiments.metaproteomics_explorations import package_mapping_queries as original_queries
@@ -29,7 +30,7 @@ SOURCE_SCHEMA = pa.schema(
     [("source_id", pa.int64()), ("kind", pa.string()), ("value", pa.string()), ("original_bag_query_id", pa.int64())]
 )
 QUERY_SCHEMA = pa.schema(
-    [("query_id", pa.int64()), ("kind", pa.string()), ("value", pa.string()), ("searchable", pa.int32())]
+    [("query_id", pa.int64()), ("kind", pa.string()), ("value", pa.string()), ("searchable", pa.bool_())]
 )
 COMPLETENESS_SCHEMA = pa.schema([("source_id", pa.int64()), ("first_unsearchable_depth", pa.int32())])
 BATCH_SIZE = 32768
@@ -77,6 +78,7 @@ def _producers() -> dict:
             "anchor_bag_matcher": anchor_bag_matcher.__file__,
             "peptides": peptides.__file__,
             "baseline_validation": serial.__file__,
+            "file_relations": relations.__file__,
             "query_coverage": scan_io.__file__,
             "anchor_mapping_runner": runner.__file__,
             "baseline_composite_validation": incremental.__file__,
@@ -130,17 +132,17 @@ def _validate_source_ancestry(
     )
     if validated_history != history:
         raise ValueError("Composite scan ancestry differs from its coverage certificate")
-    checks.check(previous["database"])
+    [checks.check(record) for record in previous["files"].values()]
     route, delta = certificate["coverage"], certificate["delta"]
     checks.check(route["route"], digest=True)
-    checks.check(delta["database"], digest=True)
+    checks.check(delta["queries"], digest=True)
     if (
         route.get("disjoint_and_complete") is not True
         or route["cached_queries"] + route["uncovered_queries"] != preparation["query_counts"]["searchable"]
         or route["all_searchable_queries"] != preparation["query_counts"]["searchable"]
         or route["unsearchable_queries"] != preparation["query_counts"]["unsearchable"]
         or delta["query_coverage"]["counts"]["searchable"] != route["uncovered_queries"]
-        or scan_io.query_coverage(Path(delta["database"]["path"])) != delta["query_coverage"]
+        or scan_io.query_coverage(Path(delta["queries"]["path"])) != delta["query_coverage"]
     ):
         raise ValueError("Composite cached/delta coverage is not complete")
     old_shards = {(shard["reference"], shard["partition"]): shard for shard in old_scan["shards"]}
@@ -178,72 +180,73 @@ def _table(rows: list[tuple], schema: pa.Schema) -> pa.Table:
     )
 
 
-def _write_cursor(cursor: sqlite3.Cursor, destination: Path, schema: pa.Schema) -> int:
-    partial = destination.with_suffix(destination.suffix + ".partial")
-    count = 0
-    with pq.ParquetWriter(partial, schema, compression="zstd") as writer:
-        while rows := cursor.fetchmany(BATCH_SIZE):
-            writer.write_table(_table(rows, schema))
-            count += len(rows)
-    partial.replace(destination)
-    return count
+def _source_rows(preparation: dict, work: Path, memory_gb: int) -> Iterator[tuple]:
+    source_id = 0
+    with TemporaryDirectory(prefix="expanded-source-norms-") as scratch:
+        schema = pa.schema([("norm", pa.string())])
+        norms = relations.external_sort(
+            Path(preparation["files"]["owners.parquet"]["path"]),
+            Path(scratch) / "norms.parquet",
+            ("norm",),
+            schema=schema,
+            memory_bytes=memory_gb * 1024**3 // 2,
+            unique=True,
+        )
+        for row in relations.scan_rows(norms):
+            source_id += 1
+            yield source_id, "sequence", row["norm"], None
+    queries = Path(preparation["files"]["queries.parquet"]["path"])
+    for batch in relations.scan_batches(queries, schema=QUERY_SCHEMA):
+        if pc.any(pc.greater_equal(batch.column("query_id"), 1 << 32)).as_py():
+            raise ValueError("Baseline query IDs overlap the encoded alias domain")
+        for row in batch.filter(pc.equal(batch.column("kind"), "bag")).to_pylist():
+            source_id += 1
+            yield source_id, "bag", row["value"], row["query_id"]
 
 
-def _baseline_export(  # noqa: C901, PLR0913 -- independently validated frozen input relations
+def _baseline_export(  # noqa: PLR0913 -- independently validated frozen input relations
     output: Path,
     preparation: dict,
     scan: dict,
     checks: serial._Identities,
     request_sha256: str,
     progress: original_queries._Progress,
+    memory_gb: int,
 ) -> dict:
     marker = output / "BASELINE.json"
-    saved = _read_stage(marker, request_sha256, ("sources", "baseline_queries"))
+    saved = _read_stage(marker, request_sha256, ("sources", "baseline_queries", "baseline_keys"))
     if saved is not None:
-        if saved["query_coverage"] != scan["query_coverage"] or saved["population"] != preparation["population"]:
+        if (
+            saved["query_coverage"] != scan["query_coverage"]
+            or saved["population"] != preparation["population"]
+            or saved["source_files"] != preparation["files"]
+        ):
             raise ValueError("Committed baseline census differs from the frozen source")
         return saved
-    database = Path(preparation["database"]["path"])
-    with (
-        progress.blocking("validating frozen ownership and query census"),
-        closing(sqlite3.connect(":memory:", uri=True)) as db,
-    ):
-        db.execute("ATTACH DATABASE ? AS prepared", (database.as_uri() + "?mode=ro&immutable=1",))
-        population = serial._validate_prepared_database(db, preparation, checks)
-        coverage = scan_io._query_rows(database, progress_seconds=progress.seconds)
-        if coverage != scan.get("query_coverage") or coverage["counts"] != preparation["query_counts"]:
+    with progress.blocking("validating frozen ownership and query census"):
+        population = serial._validate_prepared_files(preparation, checks, memory_gb)
+        query_path = checks.check(preparation["files"]["queries.parquet"], digest=True)
+        coverage = scan_io.query_coverage(query_path)
+        if coverage != scan["query_coverage"] or coverage["counts"] != preparation["query_counts"]:
             raise ValueError("Frozen scan and prepared query identities differ")
-        query_path, source_path = output / "baseline_queries.parquet", output / "sources.parquet"
-        exported = _write_cursor(
-            db.execute("SELECT query_id,kind,value,searchable FROM prepared.queries ORDER BY query_id"),
-            query_path,
-            QUERY_SCHEMA,
+        source_path = output / "sources.parquet"
+        rows = (
+            dict(zip(SOURCE_SCHEMA.names, row, strict=True)) for row in _source_rows(preparation, output, memory_gb)
         )
-        if exported != coverage["counts"]["total"]:
-            raise ValueError("Baseline query export lost rows")
-        partial = source_path.with_suffix(".parquet.partial")
-        source_id = 0
-        with pq.ParquetWriter(partial, SOURCE_SCHEMA, compression="zstd") as writer:
-            cursor = db.execute("SELECT DISTINCT norm FROM prepared.owners ORDER BY norm")
-            while rows := cursor.fetchmany(BATCH_SIZE):
-                records = []
-                for (norm,) in rows:
-                    source_id += 1
-                    records.append((source_id, "sequence", norm, None))
-                writer.write_table(_table(records, SOURCE_SCHEMA))
-            if source_id != population["norms"]:
-                raise ValueError("Source normalization census differs from original owners")
-            cursor = db.execute("SELECT query_id,value FROM prepared.queries WHERE kind='bag' ORDER BY query_id")
-            while rows := cursor.fetchmany(BATCH_SIZE):
-                records = []
-                for old_query_id, value in rows:
-                    source_id += 1
-                    records.append((source_id, "bag", value, old_query_id))
-                writer.write_table(_table(records, SOURCE_SCHEMA))
-        expected_sources = population["norms"] + preparation["query_counts"]["bag"]
-        if source_id != expected_sources or source_id > rules.MAX_SOURCE_ID:
+        count = relations.write_rows(source_path, SOURCE_SCHEMA, rows)
+        if count != population["norms"] + preparation["query_counts"]["bag"] or count > rules.MAX_SOURCE_ID:
             raise ValueError("Expanded source census is invalid or exceeds its signed64 ID allocation")
-        partial.replace(source_path)
+        key_schema = pa.schema([("kind", pa.string()), ("value", pa.string()), ("old_query_id", pa.int64())])
+
+        def keys() -> Iterator[pa.RecordBatch]:
+            for batch in relations.scan_batches(query_path, schema=QUERY_SCHEMA):
+                selected = batch.filter(batch.column("searchable"))
+                yield pa.RecordBatch.from_arrays(
+                    [selected.column("kind"), selected.column("value"), selected.column("query_id")], schema=key_schema
+                )
+
+        key_path = output / "baseline_keys.parquet"
+        relations.sort_relation(keys(), key_schema, ("kind", "value"), key_path, memory_bytes=memory_gb * 1024**3 // 2)
     saved = {
         "schema": "expanded_package_baseline_export/v1",
         "complete": True,
@@ -252,11 +255,9 @@ def _baseline_export(  # noqa: C901, PLR0913 -- independently validated frozen i
         "query_coverage": coverage,
         "sources": runner.identity(source_path),
         "baseline_queries": runner.identity(query_path),
-        "source_counts": {
-            "sequence": population["norms"],
-            "bag": preparation["query_counts"]["bag"],
-            "total": source_id,
-        },
+        "baseline_keys": runner.identity(key_path),
+        "source_files": preparation["files"],
+        "source_counts": {"sequence": population["norms"], "bag": preparation["query_counts"]["bag"], "total": count},
     }
     runner.write_json(marker, saved)
     return saved
@@ -322,39 +323,45 @@ def _generate_part(job: dict) -> dict:
     if saved is not None:
         return saved
     counts, bag_rows, buffer = _counts(), [], []
-    query_partial = query_path.with_suffix(".parquet.partial")
     started = time.monotonic()
-    with pq.ParquetWriter(query_partial, QUERY_SCHEMA, compression="zstd") as writer:
-        for source_id, value in job["rows"]:
-            if job["kind"] == "sequence":
-                variants = ((depth, variant, True) for depth, variant in rules.sequence_variants(value, _SWAP_TABLE))
-            else:
-                variants = rules.bag_variants(value)
-            first_unsearchable, previous_depth, ordinal = 0, 0, 0
-            for depth, variant, searchable in variants:
-                if depth != previous_depth:
-                    previous_depth, ordinal = depth, 0
-                query_id = rules.encode_query_id(source_id, depth, ordinal)
-                ordinal += 1
-                buffer.append((query_id, job["kind"], variant, int(searchable)))
-                _add_count(counts, job["kind"], depth, searchable)
-                if not searchable and not first_unsearchable:
-                    first_unsearchable = depth
-                if len(buffer) >= BATCH_SIZE:
-                    writer.write_table(_table(buffer, QUERY_SCHEMA))
-                    buffer.clear()
-            if job["kind"] == "bag":
-                bag_rows.append((source_id, first_unsearchable))
-        if buffer:
-            writer.write_table(_table(buffer, QUERY_SCHEMA))
-    query_partial.replace(query_path)
-    bag_partial = bag_path.with_suffix(".parquet.partial")
-    pq.write_table(
-        _table(bag_rows, COMPLETENESS_SCHEMA) if bag_rows else pa.Table.from_batches([], schema=COMPLETENESS_SCHEMA),
-        bag_partial,
-        compression="zstd",
-    )
-    bag_partial.replace(bag_path)
+    with TemporaryDirectory(prefix="expanded-generation-") as directory:
+        private = Path(directory)
+        private_queries = private / "queries.parquet"
+        with pq.ParquetWriter(private_queries, QUERY_SCHEMA, compression="zstd") as writer:
+            for source_id, value in job["rows"]:
+                if job["kind"] == "sequence":
+                    variants = (
+                        (depth, variant, True) for depth, variant in rules.sequence_variants(value, _SWAP_TABLE)
+                    )
+                else:
+                    variants = rules.bag_variants(value)
+                first_unsearchable, previous_depth, ordinal = 0, 0, 0
+                for depth, variant, searchable in variants:
+                    if depth != previous_depth:
+                        previous_depth, ordinal = depth, 0
+                    query_id = rules.encode_query_id(source_id, depth, ordinal)
+                    ordinal += 1
+                    buffer.append((query_id, job["kind"], variant, bool(searchable)))
+                    _add_count(counts, job["kind"], depth, searchable)
+                    if not searchable and not first_unsearchable:
+                        first_unsearchable = depth
+                    if len(buffer) >= BATCH_SIZE:
+                        writer.write_table(_table(buffer, QUERY_SCHEMA))
+                        buffer.clear()
+                if job["kind"] == "bag":
+                    bag_rows.append((source_id, first_unsearchable))
+            if buffer:
+                writer.write_table(_table(buffer, QUERY_SCHEMA))
+        private_bags = private / "bags.parquet"
+        pq.write_table(
+            _table(bag_rows, COMPLETENESS_SCHEMA)
+            if bag_rows
+            else pa.Table.from_batches([], schema=COMPLETENESS_SCHEMA),
+            private_bags,
+            compression="zstd",
+        )
+        relations._publish(private_queries, query_path)
+        relations._publish(private_bags, bag_path)
     saved = {
         "schema": "expanded_package_generation_part/v1",
         "complete": True,
@@ -411,27 +418,24 @@ def _generate(  # noqa: PLR0913 -- bounded generation resource and provenance in
     return results
 
 
-def _connect(root: Path, memory_gb: int, threads: int | None = None) -> duckdb.DuckDBPyConnection:
-    return duckdb.connect(
-        config={
-            "threads": len(os.sched_getaffinity(0)) if threads is None else threads,
-            "memory_limit": f"{memory_gb}GB",
-            "temp_directory": str(root / "spill"),
-            "preserve_insertion_order": False,
-            "autoinstall_known_extensions": False,
-            "autoload_known_extensions": False,
-        }
+def _batch_counts(counts: dict, batch: pa.RecordBatch) -> None:
+    ids = batch.column("query_id").to_numpy(zero_copy_only=False)
+    table = pa.Table.from_arrays(
+        [
+            batch.column("kind"),
+            pa.array((ids >> 30) & 3, type=pa.int32()),
+            batch.column("searchable"),
+            pa.repeat(1, batch.num_rows),
+        ],
+        names=["kind", "depth", "searchable", "weight"],
     )
-
-
-def _copy(db: duckdb.DuckDBPyConnection, query: str, destination: Path) -> None:
-    partial = destination.with_suffix(destination.suffix + ".partial")
-    db.execute(f"COPY ({query}) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)", [str(partial)])
-    partial.replace(destination)
+    for row in table.group_by(["kind", "depth", "searchable"]).aggregate([("weight", "sum")]).to_pylist():
+        _add_count(counts, row["kind"], row["depth"], row["searchable"], row["weight_sum"])
 
 
 def _route_group(root: Path, job: dict, progress: original_queries._Progress) -> dict:
     runner.check_identity(job["baseline_queries"])
+    runner.check_identity(job["baseline_keys"])
     for part in job["parts"]:
         _checked_outputs(part, ("queries", "bag_completeness"))
     signature = _fingerprint(
@@ -439,48 +443,63 @@ def _route_group(root: Path, job: dict, progress: original_queries._Progress) ->
             "request_sha256": job["request_sha256"],
             "group": job["group"],
             "parts": [record["queries"] for record in job["parts"]],
-            "baseline_queries": job["baseline_queries"],
+            "baseline_keys": job["baseline_keys"],
         }
     )
     saved = _read_stage(root / "ROUTING.json", signature, ("cached", "delta"))
     if saved is not None:
         return saved
-    routed, cached, delta = root / "routed.parquet", root / "cached.parquet", root / "delta.parquet"
-    with _connect(root, job["memory_gb"]) as db, progress.blocking(f"routing query group {job['group']}"):
-        if job["parts"]:
-            db.read_parquet([record["queries"]["path"] for record in job["parts"]]).create_view("aliases")
-        else:
-            db.register("aliases", pa.Table.from_batches([], schema=QUERY_SCHEMA))
-        db.read_parquet(job["baseline_queries"]["path"]).create_view("baseline")
-        _copy(
-            db,
-            "SELECT a.*,b.query_id AS old_query_id FROM aliases a LEFT JOIN "
-            "(SELECT * FROM baseline WHERE searchable=1) b "
-            "ON a.searchable=b.searchable AND a.kind=b.kind AND a.value=b.value",
-            routed,
+    cached, delta = root / "cached.parquet", root / "delta.parquet"
+    budget = job["memory_gb"] * 1024**3 // 2
+    generated, delta_counts, cached_rows = _counts(), _counts(), 0
+    key_schema = pa.schema([("kind", pa.string()), ("value", pa.string()), ("old_query_id", pa.int64())])
+    with (
+        TemporaryDirectory(prefix="expanded-routing-") as scratch,
+        progress.blocking(f"routing query group {job['group']}"),
+    ):
+        private = Path(scratch)
+        aliases = relations.external_sort(
+            [Path(record["queries"]["path"]) for record in job["parts"]],
+            private / "aliases_by_value.parquet",
+            ("kind", "value"),
+            schema=QUERY_SCHEMA,
+            memory_bytes=budget,
         )
-        db.read_parquet(str(routed)).create_view("routed")
-        generated, delta_counts, cached_rows = _counts(), _counts(), 0
-        for kind, depth, searchable, is_cached, count in db.execute(
-            "SELECT kind,((query_id >> 30) & 3)::INTEGER,searchable,old_query_id IS NOT NULL,count(*) "
-            "FROM routed GROUP BY ALL"
-        ).fetchall():
-            _add_count(generated, kind, depth, bool(searchable), count)
-            if is_cached:
-                cached_rows += count
-            else:
-                _add_count(delta_counts, kind, depth, bool(searchable), count)
+        baseline = relations.Relation(
+            (Path(job["baseline_keys"]["path"]),),
+            key_schema,
+            ("kind", "value"),
+            pq.ParquetFile(job["baseline_keys"]["path"]).metadata.num_rows,
+        )
+        joined_schema = pa.schema([*QUERY_SCHEMA, pa.field("old_query_id", pa.int64())])
+        routed = relations.merge_join(
+            aliases, baseline, ("kind", "value"), ("kind", "value"), joined_schema, how="left", memory_bytes=budget
+        )
+        unsorted_cached, unsorted_delta = private / "cached_unsorted.parquet", private / "delta_unsorted.parquet"
+        cache_schema = pa.schema([("expanded_query_id", pa.int64()), ("old_query_id", pa.int64())])
+        with (
+            pq.ParquetWriter(unsorted_cached, cache_schema, compression="zstd") as cache_writer,
+            pq.ParquetWriter(unsorted_delta, QUERY_SCHEMA, compression="zstd") as delta_writer,
+        ):
+            for batch in routed:
+                _batch_counts(generated, batch.select(QUERY_SCHEMA.names))
+                selected = pc.and_(pc.is_valid(batch.column("old_query_id")), batch.column("searchable"))
+                hit = batch.filter(selected)
+                cached_rows += hit.num_rows
+                cache_writer.write_batch(
+                    pa.RecordBatch.from_arrays(
+                        [hit.column("query_id"), hit.column("old_query_id")], schema=cache_schema
+                    )
+                )
+                fresh = batch.filter(pc.invert(selected)).select(QUERY_SCHEMA.names)
+                _batch_counts(delta_counts, fresh)
+                delta_writer.write_batch(fresh)
         if generated != _sum_counts([record["generated_counts"] for record in job["parts"]]):
-            raise ValueError("Native exact-query routing duplicated or lost generated aliases")
-        _copy(
-            db,
-            "SELECT query_id AS expanded_query_id,old_query_id FROM routed "
-            "WHERE old_query_id IS NOT NULL ORDER BY query_id",
-            cached,
-        )
-        _copy(
-            db, "SELECT query_id,kind,value,searchable FROM routed WHERE old_query_id IS NULL ORDER BY query_id", delta
-        )
+            raise ValueError("Exact-query routing duplicated or lost generated aliases")
+        relations.external_sort(unsorted_cached, cached, ("expanded_query_id",), memory_bytes=budget)
+        relations.external_sort(unsorted_delta, delta, ("query_id",), memory_bytes=budget)
+        for path in (unsorted_cached, unsorted_delta, private / "aliases_by_value.parquet"):
+            path.unlink()
     saved = {
         "schema": "expanded_package_group_routing/v1",
         "complete": True,
@@ -492,7 +511,6 @@ def _route_group(root: Path, job: dict, progress: original_queries._Progress) ->
         "delta_counts": delta_counts,
     }
     runner.write_json(root / "ROUTING.json", saved)
-    routed.unlink()
     return saved
 
 
@@ -500,34 +518,14 @@ def _build_group(job: dict) -> dict:
     root = Path(job["output"]) / "groups" / f"{job['group']:04d}"
     root.mkdir(parents=True, exist_ok=True)
     marker = root / "GROUP.json"
-    saved = _read_stage(marker, job["request_sha256"], ("database", "cached"))
+    saved = _read_stage(marker, job["request_sha256"], ("queries", "cached"))
     if saved is not None:
         if saved["group"] != job["group"]:
             raise ValueError("Committed group number differs")
         return saved
-    progress = original_queries._Progress(job["progress_seconds"])
-    routed = _route_group(root, job, progress)
-    database = root / "queries.sqlite"
-    partial = root / "queries.sqlite.partial"
-    partial.unlink(missing_ok=True)
-    with progress.blocking(f"bulk importing query group {job['group']}"), closing(sqlite3.connect(partial)) as db:
-        db.executescript(
-            "PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA temp_store=FILE; "
-            "PRAGMA cache_size=-65536; CREATE TABLE queries(query_id INTEGER PRIMARY KEY, "
-            "kind TEXT NOT NULL CHECK(kind IN ('sequence','bag')),value TEXT NOT NULL, "
-            "searchable INTEGER NOT NULL CHECK(searchable IN (0,1)));"
-        )
-        inserted = 0
-        with db:
-            for batch in pq.ParquetFile(routed["delta"]["path"]).iter_batches(batch_size=BATCH_SIZE):
-                rows = zip(*(batch.column(name).to_pylist() for name in QUERY_SCHEMA.names), strict=True)
-                db.executemany("INSERT INTO queries VALUES(?,?,?,?)", rows)
-                inserted += batch.num_rows
-            db.execute("CREATE INDEX queries_searchable_kind ON queries(kind,query_id) WHERE searchable=1")
-        if inserted != routed["delta_counts"]["total"]:
-            raise ValueError("Grouped SQLite ingestion did not consume every delta alias")
-    partial.replace(database)
-    coverage = scan_io._query_rows(database, progress_seconds=job["progress_seconds"])
+    routed = _route_group(root, job, original_queries._Progress(job["progress_seconds"]))
+    queries = Path(routed["delta"]["path"])
+    coverage = scan_io.query_coverage(queries)
     if coverage["counts"] != {key: routed["delta_counts"][key] for key in COUNT_KEYS}:
         raise ValueError("Published grouped query census differs from routed aliases")
     saved = {
@@ -535,7 +533,7 @@ def _build_group(job: dict) -> dict:
         "complete": True,
         "request_sha256": job["request_sha256"],
         "group": job["group"],
-        "database": runner.identity(database),
+        "queries": runner.identity(queries),
         "query_coverage": coverage,
         "cached": routed["cached"],
         "cached_rows": routed["cached_rows"],
@@ -575,6 +573,7 @@ def _groups(  # noqa: PLR0913 -- independently bound routing and resource inputs
                     "request_sha256": request_sha256,
                     "parts": [record for record in parts if record["group"] == group],
                     "baseline_queries": baseline["baseline_queries"],
+                    "baseline_keys": baseline["baseline_keys"],
                     "memory_gb": parameters["memory_gb"] // concurrent,
                     "progress_seconds": parameters["progress_seconds"],
                 },
@@ -602,15 +601,21 @@ def _bag_completeness(  # noqa: PLR0913 -- complete census and execution binding
         return saved["bag_completeness"]
     path = output / "bag_completeness.parquet"
     files = [record["bag_completeness"]["path"] for record in parts if record["kind"] == "bag"]
-    with _connect(output, memory_gb, workers) as db:
-        if files:
-            db.read_parquet(files).create_view("completeness")
-        else:
-            db.register("completeness", pa.Table.from_batches([], schema=COMPLETENESS_SCHEMA))
-        count, distinct = db.execute("SELECT count(*),count(DISTINCT source_id) FROM completeness").fetchone()
-        if count != baseline["source_counts"]["bag"] or distinct != count:
-            raise ValueError("Bag-completeness census differs from the original bag population")
-        _copy(db, "SELECT * FROM completeness ORDER BY source_id", path)
+    result = relations.external_sort(
+        [Path(value) for value in files],
+        path,
+        ("source_id",),
+        schema=COMPLETENESS_SCHEMA,
+        memory_bytes=memory_gb * 1024**3 // 2,
+    )
+    count = result.rows
+    previous = 0
+    for row in relations.scan_rows(result):
+        if row["source_id"] <= previous:
+            raise ValueError("Duplicate bag-completeness source")
+        previous = row["source_id"]
+    if count != baseline["source_counts"]["bag"]:
+        raise ValueError("Bag-completeness census differs from the original bag population")
     record = runner.identity(path)
     runner.write_json(
         marker,
@@ -645,12 +650,12 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- resumable staged prepar
         same directory for an identity-checked restart of this exact request.
     workers : int
         Number of physical-CPU-pinned generation workers within a Slurm
-        allocation. Grouped native joins and SQLite imports share these CPUs.
+        allocation. Grouped native joins and file routing share these CPUs.
     query_groups : int
         Number of bounded scanner inputs. Source ``s`` belongs to group
         ``(s - 1) % query_groups``; aliases are never globally deduplicated.
     memory_gb : int
-        Total DuckDB memory budget, divided across concurrent group imports.
+        Total bounded Arrow working memory, divided across concurrent group imports.
         Generation retains only one source's breadth-first state per worker.
     progress_seconds : float, default=60
         Interval for progress and blocking-stage heartbeat messages.
@@ -660,7 +665,7 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- resumable staged prepar
     dict
         Complete ``expanded_package_preparation/v1`` manifest, published last
         as ``PREPARATION.json``. It binds baseline inputs, source census,
-        all group scan databases, exact cached aliases, and bag completeness.
+        all group query files, exact cached aliases, and bag completeness.
 
     Raises
     ------
@@ -699,11 +704,11 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- resumable staged prepar
         except BlockingIOError as error:
             raise RuntimeError("Another expanded preparer owns this output directory") from error
         checks = serial._Identities()
-        with progress.blocking("validating complete baseline manifests and database identity"):
+        with progress.blocking("validating complete baseline manifests and file identities"):
             preparation, scan, prepared_id, scan_id = serial._validate_manifests(
                 source / "preparation", source / "scan", checks
             )
-            checks.check(preparation["database"], digest=True)
+            [checks.check(record, digest=True) for record in preparation["files"].values()]
             _validate_source_ancestry(preparation, scan, prepared_id, checks)
             for shard in scan["shards"]:
                 checks.check(shard["output"])
@@ -725,10 +730,10 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- resumable staged prepar
             "source_preparation": prepared_id,
             "source_scan": scan_id,
             "source_reduction": reduction_id,
-            "source_database": preparation["database"],
+            "source_files": preparation["files"],
             "parameters": parameters,
             "producers": _producers(),
-            "libraries": {"duckdb": duckdb.__version__, "pyarrow": pa.__version__},
+            "libraries": {"pyarrow": pa.__version__},
         }
         request_path = output / "REQUEST.json"
         if request_path.exists():
@@ -744,10 +749,10 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- resumable staged prepar
         if manifest_path.exists():
             manifest = _read_stage(manifest_path, request_sha256, ("sources", "baseline_queries", "bag_completeness"))
             for group in manifest["groups"]:
-                _checked_outputs(group, ("database", "cached"))
+                _checked_outputs(group, ("queries", "cached"))
             checks.recheck()
             return manifest
-        baseline = _baseline_export(output, preparation, scan, checks, request_sha256, progress)
+        baseline = _baseline_export(output, preparation, scan, checks, request_sha256, progress, memory_gb)
         parts = _generate(output, baseline, query_groups, cpus, request_sha256, progress)
         groups = _groups(output, baseline, parts, parameters, cpus, request_sha256, progress)
         with progress.blocking("publishing complete bag rewrite searchability"):
@@ -770,7 +775,7 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- resumable staged prepar
             "source_preparation": prepared_id,
             "source_scan": scan_id,
             "source_reduction": reduction_id,
-            "source_database": preparation["database"],
+            "source_files": preparation["files"],
             "references": preparation["references"],
             "auxiliary_taxonomy": preparation["auxiliary_taxonomy"],
             "population": preparation["population"],
@@ -780,6 +785,7 @@ def prepare(  # noqa: C901, PLR0912, PLR0913, PLR0915 -- resumable staged prepar
             "sources": baseline["sources"],
             "source_counts": baseline["source_counts"],
             "baseline_queries": baseline["baseline_queries"],
+            "baseline_keys": baseline["baseline_keys"],
             "original_query_coverage": baseline["query_coverage"],
             "bag_completeness": completeness,
             "groups": groups,

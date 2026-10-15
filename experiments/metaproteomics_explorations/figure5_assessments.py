@@ -4,7 +4,6 @@ import json
 import math
 import os
 import resource
-import sqlite3
 import subprocess
 import sys
 import threading
@@ -239,20 +238,13 @@ def _reinjection_unit(action: dict, record: dict, native_path: Path) -> dict:
     if not 0 <= shard < prepared["blocks"]:
         raise ValueError("Reinjection owner block is outside the prepared population")
     reinjection_results._guard_prepared(prepared)
-    connection = sqlite3.connect(
-        Path(prepared["outputs"]["queries"]["path"]).as_uri() + "?mode=ro&immutable=1", uri=True
+    records = reinjection_results.prepared_query_rows(
+        Path(prepared["outputs"]["queries"]["path"]), shard, common["block_size"]
     )
-    try:
-        records = connection.execute(
-            "SELECT original, invalid FROM queries WHERE owner_block = ? ORDER BY neutral_mass, observation_id",
-            (shard,),
-        ).fetchall()
-    finally:
-        connection.close()
     original = pd.DataFrame([json.loads(row[0]) for row in records], columns=prepared["columns"])
     counters = record["resources"]
     _reference_coverage(record, record["index"], counters)
-    if record["observations"] != len(original) or counters["owners"] != sum(row[1] is None for row in records):
+    if record["observations"] != len(original) or counters["owners"] != sum(row[2] is None for row in records):
         raise ValueError("Reinjection assessment lost prepared physical owners")
     expected = {
         root / f"results/assessment_parts/{shard}/{name}"
@@ -261,7 +253,7 @@ def _reinjection_unit(action: dict, record: dict, native_path: Path) -> dict:
     artifacts = _unit_artifacts({value["path"]: value for value in record["outputs"].values()}, expected)
     table = pd.read_parquet(record["outputs"]["observations"]["path"])
     reinjection_results.merge_assessment_rows(original, [(0, table)], dict.fromkeys(original.observation_id, 0), 1)
-    invalid = {json.loads(row[0])["observation_id"]: json.loads(row[1]) for row in records if row[1] is not None}
+    invalid = {json.loads(row[0])["observation_id"]: json.loads(row[2]) for row in records if row[2] is not None}
     support = _reinjection_witnesses(Path(record["outputs"]["witnesses"]["path"]), table, invalid)
     emitted = pd.read_parquet(record["outputs"]["recovery_support"]["path"])
     if (

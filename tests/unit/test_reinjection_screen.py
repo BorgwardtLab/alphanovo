@@ -143,7 +143,7 @@ def test_mass_tolerance_boundary_is_inclusive_and_isotopes_are_directional():
 def test_repeated_occurrences_index_and_sharded_owners(tmp_path, native_digest):
     reference = tmp_path / "reference.fasta"
     reference.write_text(">p\nPEPTIDEKPEPTIDEK\n")
-    index = tmp_path / "reference.sqlite"
+    index = tmp_path / "reference.json"
     build_reference_index([reference], index, native_digest=native_digest())
     source = observation("PEPTIDEK")
     result = screen_index(source, index)
@@ -174,7 +174,7 @@ def test_terminal_acetylation_and_variable_modification_budget():
 
 def test_incomplete_reference_index_cannot_emit_a_negative(tmp_path):
     source = observation("PEPTIDEK")
-    assert screen_index(source, tmp_path / "missing.sqlite")["status"] == "incomplete"
+    assert screen_index(source, tmp_path / "missing.json")["status"] == "incomplete"
 
 
 def test_direct_package_normalized_witnesses_and_reference_decision():
@@ -192,7 +192,7 @@ def test_direct_package_normalized_witnesses_and_reference_decision():
 def test_reference_proline_cleavage_and_nonstandard_interval_accounting(tmp_path, native_digest):
     reference = tmp_path / "reference.fasta"
     reference.write_text(">p\nXAAAAAKPEPTIDEK\n")
-    index = tmp_path / "reference.sqlite"
+    index = tmp_path / "reference.json"
     metadata = build_reference_index([reference], index, native_digest=native_digest())
     assert metadata["nonstandard_proteins"] == 1
     assert metadata["excluded_nonstandard_intervals"] == 2
@@ -329,23 +329,26 @@ def test_unique_forms_and_occurrences_cross_fragment_batch_boundary(invalid_late
     assert [(hit["reference_id"], hit["start0"], hit["end0"]) for hit in result["witnesses"]] == expected
 
 
-def test_interrupted_index_preserves_private_bytes_without_publishing(tmp_path, monkeypatch, native_digest):
+def test_interrupted_index_cannot_publish_completed_occurrences(tmp_path, monkeypatch, native_digest):
     reference = tmp_path / "reference.fasta"
     reference.write_text(">p\nPEPTIDEK\n")
-    destination = tmp_path / "reference.sqlite"
-    insert = screening._insert_reference_batch
+    destination = tmp_path / "reference.json"
+    write_rows = screening.reference_files.relations.write_rows
+    private_paths = []
 
-    def interrupted(db, rows):
-        insert(db, rows)
-        raise OSError("interrupted after committed occurrence batch")
+    def interrupted(path, schema, rows, batch_size=65536):
+        write_rows(path, schema, rows, batch_size=batch_size)
+        private_paths.append(path)
+        assert path.exists()
+        raise OSError("interrupted after completed occurrence file")
 
-    monkeypatch.setattr(screening, "_insert_reference_batch", interrupted)
-    with pytest.raises(OSError, match="interrupted after committed"):
+    monkeypatch.setattr(screening.reference_files.relations, "write_rows", interrupted)
+    with pytest.raises(OSError, match="interrupted after completed"):
         build_reference_index([reference], destination, native_digest=native_digest())
     assert not destination.exists()
-    private = list(tmp_path.glob(".reference.sqlite.*/index.sqlite"))
-    assert len(private) == 1
-    result = screen_index(observation("PEPTIDEK"), private[0])
+    assert private_paths
+    assert not any(path.exists() for path in private_paths)
+    result = screen_index(observation("PEPTIDEK"), destination)
     assert result["status"] == "incomplete"
     assert result["witnesses"] == []
 
@@ -361,9 +364,9 @@ def test_native_digest_uses_bare_residues_before_fixed_and_terminal_mass(tmp_pat
     assert screening.native_digest_eligible(above, settings, definition)
     reference = tmp_path / "native_mass.fasta"
     reference.write_text(f">below_bare_limit\n{below}\n>above_modified_limit\n{above}\n")
-    database = tmp_path / "native_mass.sqlite"
+    database = tmp_path / "native_mass.json"
     build_reference_index([reference], database, settings, native_digest=native_digest(settings))
-    with screening.ReferenceIndex(database, immutable=True) as reader:
+    with screening.ReferenceIndex(database) as reader:
         supported = reader.screen(observation(above), settings, full_chemistry=True)
         excluded = reader.screen(observation(below), settings, full_chemistry=True)
     assert supported["status"] == "complete_hit"
@@ -400,9 +403,9 @@ def test_native_extended_residue_reference_remains_searchable(tmp_path, native_d
     sequence = f"PEPT{residue}DEK"
     reference = tmp_path / "extended.fasta"
     reference.write_text(f">native\n{sequence}\n")
-    database = tmp_path / "extended.sqlite"
+    database = tmp_path / "extended.json"
     build_reference_index([reference], database, native_digest=native_digest())
-    with screening.ReferenceIndex(database, immutable=True) as reader:
+    with screening.ReferenceIndex(database) as reader:
         result = reader.screen(observation(sequence), ScreenSettings(), full_chemistry=True)
     assert result["status"] == result["package_status"] == "complete_hit"
     assert {hit["literal_sequence"] for hit in result["witnesses"]} == {sequence}

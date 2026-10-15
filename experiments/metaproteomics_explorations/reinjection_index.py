@@ -3,8 +3,7 @@
 import atexit
 import hashlib
 import json
-import sqlite3
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import asdict
 from pathlib import Path
 
@@ -97,7 +96,7 @@ def prepare_partitions(fasta_path: Path, destination: Path, shards: int) -> dict
 def build_partition(
     partition_manifest: Path, shard: int, destination: Path, settings: screen.ScreenSettings, *, native_digest: Path
 ) -> dict:
-    """Build one exclusive SQLite index with the unchanged package-derived engine."""
+    """Build one exclusive file index with the unchanged package-derived engine."""
     partitioning = json.loads(partition_manifest.read_text())
     _require(
         partitioning["status"] == "complete" and 0 <= shard < partitioning["shards"],
@@ -122,7 +121,7 @@ def merge_partitions(partition_manifest: Path, index_root: Path, settings: scree
     partitioning = json.loads(partition_manifest.read_text())
     partition_identity = dda._file_identity(partition_manifest)
     _require(partitioning["status"] == "complete", "Reference partition preparation is incomplete")
-    parts = []
+    parts: list[dict] = []
     for shard in range(partitioning["shards"]):
         path = index_root / "partitions" / str(shard) / "COMPLETE.json"
         value = json.loads(path.read_text())
@@ -135,10 +134,7 @@ def merge_partitions(partition_manifest: Path, index_root: Path, settings: scree
         identity = value["outputs"]["index"]
         physical_state = _physical_state(Path(identity["path"]))
         dda._validate_file_identity(identity, "completed reference index partition")
-        with closing(sqlite3.connect(f"file:{identity['path']}?mode=ro", uri=True)) as db:
-            record = db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
-        _require(record is not None, "Reference partition has no committed scientific completion")
-        metadata = json.loads(record[0])
+        metadata = screen.reference_index_metadata(Path(identity["path"]))
         _require(
             metadata == value["coverage"]
             and metadata["status"] == "complete"
@@ -243,10 +239,8 @@ def _opened(path: Path) -> screen.ReferenceIndex:
             dda._validate_file_identity(identity, "reference partition consumer")
         _validate_published_parts(metadata)
         with ExitStack() as opening:
-            reader = opening.enter_context(screen.ReferenceIndex(path, immutable=True))
+            reader = opening.enter_context(screen.ReferenceIndex(path))
             _validate_published_parts(metadata)
-            for connection in reader.connections:
-                connection.execute("PRAGMA cache_size=-8192")
             _CONTEXTS.enter_context(opening.pop_all())
             _OPEN[key] = (reader, identities)
     return _OPEN[key][0]

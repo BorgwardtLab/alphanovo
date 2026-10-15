@@ -2,7 +2,8 @@
 
 import csv
 import json
-import sqlite3
+import os
+from contextlib import closing
 from copy import deepcopy
 from pathlib import Path
 
@@ -79,13 +80,30 @@ def test_multiple_xml_ranks_are_collected_without_detaching_siblings(tmp_path, a
     cases[0]["pepxml_query"] = etree.tostring(query, encoding="unicode")
     raw = _raw_outputs(tmp_path, cases)
     record = {"run": raw.stem, "pin": raw.with_suffix(".pin"), "pepxml": raw.with_suffix(".pepXML")}
-    with sqlite3.connect(":memory:") as connection:
-        protein_assignments._owner_tables(connection)
-        counts = protein_assignments._requests(connection, [record])
-        ranks = {row[0] for row in connection.execute("SELECT DISTINCT rank FROM row_owners")}
+    with closing(protein_assignments._owner_files(tmp_path / "ownership")) as population:
+        counts = protein_assignments._requests(population, [record])
+        ranks = {row["rank"] for row in protein_assignments.relations.scan_rows(population.row_owners)}
     assert counts["pin_rows"] == 1
     assert counts["pepxml_hits"] == 2
     assert ranks == {"1", "2"}
+
+
+def test_missing_native_pin_identity_cannot_become_an_independent_unjoined_row(tmp_path, authentic_cases):
+    raw = _raw_outputs(tmp_path, authentic_cases[:1])
+    pin = raw.with_suffix(".pin")
+    row = authentic_cases[0]["pin"]
+    columns = [name for name in row if name != "rank"] + ["rank"]
+    with pin.open("w", newline="") as handle:
+        writer = csv.writer(handle, delimiter="\t", lineterminator="\n")
+        writer.writerow(columns)
+        writer.writerow(row[name] for name in columns[:-1])
+    record = {"run": raw.stem, "pin": pin, "pepxml": raw.with_suffix(".pepXML")}
+    with (
+        closing(protein_assignments._owner_files(tmp_path / "ownership")) as population,
+        pytest.raises(ValueError, match="identity fields must be non-NULL strings"),
+    ):
+        protein_assignments._requests(population, [record])
+    assert not (tmp_path / "NATIVE_ASSIGNMENTS.json").exists()
 
 
 def test_unmatched_xml_rank_is_preserved_and_normalized(tmp_path, native_runtime, authentic_cases):
@@ -135,3 +153,32 @@ def test_invalid_join_accounting_is_rejected(fault):
         record["pin"]["counts"]["rows"] = 5.0
     with pytest.raises(ValueError):
         protein_assignments.validate_native_join_counts(record)
+
+
+def test_private_lookup_mutation_fails_before_native_output_publication(
+    tmp_path, native_runtime, authentic_cases, monkeypatch
+):
+    parameters = native_tests._inputs(tmp_path, _native_parents(authentic_cases), use_all_mods_in_first_search="0")
+    raw = _raw_outputs(tmp_path, authentic_cases)
+    original_inputs = {suffix: raw.with_suffix(suffix).read_bytes() for suffix in (".pin", ".pepXML")}
+    original = protein_assignments._normalize_pin
+
+    def mutate_after_normalization(path, run, population, owners, tallies):
+        result = original(path, run, population, owners, tallies)
+        payload = Path(population.owner_lookup.descriptor["payload"])
+        before = payload.stat()
+        value = payload.read_bytes()
+        changed = bytes([value[0] ^ 1]) + value[1:]
+        assert changed != value
+        assert len(changed) == len(value)
+        payload.write_bytes(changed)
+        os.utime(payload, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return result
+
+    monkeypatch.setattr(protein_assignments, "_normalize_pin", mutate_after_normalization)
+    java, _, adapter = native_runtime
+    with pytest.raises(ValueError, match="source or sidecar changed"):
+        protein_assignments.normalize_native_outputs(parameters, adapter, java.parent.parent, tmp_path, raw_files=[raw])
+    assert {suffix: raw.with_suffix(suffix).read_bytes() for suffix in (".pin", ".pepXML")} == original_inputs
+    assert not (tmp_path / "NATIVE_ASSIGNMENTS.json").exists()
+    assert not (tmp_path / "native_assignment_inventory.jsonl").exists()

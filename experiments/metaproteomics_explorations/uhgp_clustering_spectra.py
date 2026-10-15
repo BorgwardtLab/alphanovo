@@ -2,13 +2,14 @@
 
 import json
 import resource
-import sqlite3
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from dataclasses import asdict
+from itertools import groupby, zip_longest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import TracebackType
 from typing import Annotated, Self
 
@@ -21,6 +22,7 @@ from loguru import logger
 from pyteomics import fasta
 
 from experiments.metaproteomics_explorations import dda_verification as dda
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import reinjection_index
 from experiments.metaproteomics_explorations import reinjection_screen as screen
 from experiments.metaproteomics_explorations.reinjection_screen_workflow import settings as workflow_settings
@@ -65,7 +67,7 @@ def profile(
                 break
             output.write(f">{description}\n{sequence}\n")
     started = time.monotonic()
-    metadata = screen.build_reference_index([subset], stage / "profile.sqlite", native_digest=native_digest)
+    metadata = screen.build_reference_index([subset], stage / "profile.json", native_digest=native_digest)
     result = {
         "status": "complete",
         "reference": str(reference.resolve()),
@@ -80,19 +82,63 @@ def profile(
 @app.command()
 def profile_current(root: Annotated[Path, typer.Option()], native_digest: Annotated[Path, typer.Option()]) -> None:
     """Compare every real probe occurrence/mass after package index optimization."""
-    _profile_index(root, "profile_current.sqlite", "PROFILE_CURRENT.json", native_digest)
+    _profile_index(root, "profile_current.json", "PROFILE_CURRENT.json", native_digest)
 
 
 @app.command()
 def profile_bulk(root: Annotated[Path, typer.Option()], native_digest: Annotated[Path, typer.Option()]) -> None:
     """Prove private bulk publication preserves every real reference occurrence."""
-    _profile_index(root, "profile_bulk.sqlite", "PROFILE_BULK.json", native_digest)
+    _profile_index(root, "profile_bulk.json", "PROFILE_BULK.json", native_digest)
 
 
 @app.command()
 def profile_ram(root: Annotated[Path, typer.Option()], native_digest: Annotated[Path, typer.Option()]) -> None:
     """Compare RAM-built publication with every retained real-prefix occurrence."""
-    _profile_index(root, "profile_ram.sqlite", "PROFILE_RAM.json", native_digest)
+    _profile_index(root, "profile_ram.json", "PROFILE_RAM.json", native_digest)
+
+
+def _occurrence_relation(anchor: Path, scratch: Path, label: str) -> files.Relation:
+    metadata = screen.reference_index_metadata(anchor)
+    peptide_schema = pa.schema([("peptide_id", pa.int64()), ("sequence", pa.string()), ("base_mass", pa.float64())])
+    occurrence_schema = pa.schema(
+        [
+            ("peptide_id", pa.int64()),
+            ("reference_id", pa.string()),
+            ("start0", pa.int64()),
+            ("end0", pa.int64()),
+            ("protein_nterm", pa.bool_()),
+        ]
+    )
+    peptide_path = Path(metadata["files"]["peptides"]["path"])
+    occurrence_path = Path(metadata["files"]["occurrences"]["path"])
+    budget = 256 * 1024**2
+    peptides = files.sort_relation(
+        files.scan_batches(peptide_path, columns=peptide_schema.names),
+        peptide_schema,
+        ("peptide_id",),
+        scratch / f"{label}-peptides.parquet",
+        memory_bytes=budget,
+    )
+    occurrences = files.sort_relation(
+        files.scan_batches(occurrence_path, columns=occurrence_schema.names),
+        occurrence_schema,
+        ("peptide_id",),
+        scratch / f"{label}-occurrences.parquet",
+        memory_bytes=budget,
+    )
+    schema = pa.schema([*list(peptide_schema)[1:], *list(occurrence_schema)[1:]])
+    return files.sort_relation(
+        files.merge_join(peptides, occurrences, ("peptide_id",), ("peptide_id",), schema, memory_bytes=budget),
+        schema,
+        tuple(schema.names),
+        scratch / f"{label}.parquet",
+        memory_bytes=budget,
+    )
+
+
+def _occurrence_counts(relation: files.Relation) -> Iterator[tuple]:
+    for key, rows in groupby(files.scan_rows(relation), key=lambda row: tuple(row.values())):
+        yield key, sum(1 for _ in rows)
 
 
 def _profile_index(root: Path, database_name: str, manifest_name: str, native_digest: Path) -> None:
@@ -103,29 +149,23 @@ def _profile_index(root: Path, database_name: str, manifest_name: str, native_di
         [stage / "profile.fasta"], stage / database_name, max_index_bytes=4 * 1024**3, native_digest=native_digest
     )
     build_seconds = time.monotonic() - started
-    with closing(sqlite3.connect(f"file:{(stage / database_name).resolve()}?mode=ro", uri=True)) as db:
-        reopened_metadata = json.loads(db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()[0])
-        _require(
-            reopened_metadata == metadata,
-            "Published index metadata differs from completed builder output",
-            error=AssertionError,
-        )
-        db.execute("ATTACH DATABASE ? AS previous", (str(stage / "profile.sqlite"),))
-
-        def occurrence_query(prefix: str) -> str:
-            return (
-                f"SELECT p.sequence,p.base_mass,o.reference_id,o.start0,o.end0,o.protein_nterm,COUNT(*) "  # noqa: S608 -- attached schema names are fixed
-                f"FROM {prefix}.occurrences o JOIN {prefix}.peptides p ON p.id=o.peptide_id "
-                "GROUP BY p.sequence,p.base_mass,o.reference_id,o.start0,o.end0,o.protein_nterm"
-            )
-
-        differences = {}
-        for left, right in (("main", "previous"), ("previous", "main")):
-            differences[f"{left}_minus_{right}"] = db.execute(
-                f"SELECT COUNT(*) FROM ({occurrence_query(left)} EXCEPT {occurrence_query(right)})"  # noqa: S608 -- fixed SQL identifiers or escaped file paths; query values are bound
-            ).fetchone()[0]
+    reopened_metadata = screen.reference_index_metadata(stage / database_name)
+    _require(
+        reopened_metadata == metadata,
+        "Published index metadata differs from completed builder output",
+        error=AssertionError,
+    )
+    with TemporaryDirectory(prefix="reference-occurrence-comparison-") as temporary:
+        directory = Path(temporary)
+        first = _occurrence_relation(stage / database_name, directory, "current")
+        previous = _occurrence_relation(stage / "profile.json", directory, "previous")
+        differences = {"current_minus_previous": 0, "previous_minus_current": 0}
+        for left, right in zip_longest(_occurrence_counts(first), _occurrence_counts(previous)):
+            if left != right:
+                differences["current_minus_previous"] += left is not None
+                differences["previous_minus_current"] += right is not None
         if any(differences.values()):
-            raise AssertionError(f"Package index optimization changed complete occurrence/mass records: {differences}")
+            raise AssertionError(f"Package index changed complete occurrence/mass records: {differences}")
     record(
         stage / manifest_name,
         {
@@ -214,7 +254,7 @@ def index(
     producers = scientific_producers()
     metadata = screen.build_reference_index(
         [Path(part["path"])],
-        directory / f"{shard:03d}.sqlite",
+        directory / f"{shard:03d}.index.json",
         settings,
         max_index_bytes=max_index_bytes,
         native_digest=native_digest,
@@ -432,9 +472,10 @@ def repair_raw(root: Annotated[Path, typer.Option()]) -> None:
                         )
                     }
                 )
-        temporary = path.with_suffix(".parquet.partial")
-        frame.to_parquet(temporary, index=False)
-        temporary.replace(path)
+        with TemporaryDirectory(prefix="uhgp-raw-reconciliation-") as temporary:
+            staged = Path(temporary) / path.name
+            frame.to_parquet(staged, index=False)
+            files._publish(staged, path)
         metadata = json.loads((stage / "raw" / f"{run_index:03d}.json").read_text())
         metadata.update(original_states=metadata["states"], states=frame["status"].value_counts().to_dict())
         record(stage / "raw" / f"{run_index:03d}.json", metadata)
@@ -888,10 +929,13 @@ class ReferenceContexts:
         self.fragment_descriptors = {}
         self.stack = ExitStack()
         self.contexts, self.failures = [], []
-        self.cache_kib_per_connection = 8192
 
     def _open_context(self, path: Path, expected_definition: dict | None) -> tuple[screen.ReferenceIndex, dict | None]:
-        manifest = json.loads(path.with_suffix(".json").read_text()) if self.require_manifest else None
+        manifest = (
+            json.loads(path.with_name(path.name.removesuffix(".index.json") + ".json").read_text())
+            if self.require_manifest
+            else None
+        )
         _require(
             manifest is None
             or (
@@ -906,19 +950,17 @@ class ReferenceContexts:
         )
         fragment_indexes = None
         if self.require_fragment_cache:
-            report = json.loads((path.parent.parent / "fragment_index" / path.with_suffix(".json").name).read_text())
+            report = json.loads(
+                (path.parent.parent / "fragment_index" / (path.name.removesuffix(".index.json") + ".json")).read_text()
+            )
             _require(report["coverage"]["status"] == "complete", "Required fragment cache is incomplete")
             fragment_indexes = {str(path.resolve()): report["output"]}
-        context = self.stack.enter_context(
-            screen.ReferenceIndex(path, immutable=True, fragment_indexes=fragment_indexes)
-        )
+        context = self.stack.enter_context(screen.ReferenceIndex(path, fragment_indexes=fragment_indexes))
         _require(context.metadata["settings"] == asdict(self.settings), "Reference partition settings differ")
         _require(
             manifest is None or context.metadata == manifest["coverage"],
             "Reference partition completion metadata changed",
         )
-        for db in context.connections:
-            db.execute(f"PRAGMA cache_size=-{self.cache_kib_per_connection}")
         return context, fragment_indexes
 
     def __enter__(self) -> Self:
@@ -931,7 +973,7 @@ class ReferenceContexts:
                 self.contexts.append(context)
                 if fragment_indexes is not None:
                     self.fragment_descriptors.update(fragment_indexes)
-            except (ValueError, KeyError, OSError, sqlite3.Error, MemoryError) as error:
+            except (ValueError, KeyError, OSError, MemoryError) as error:
                 self.failures.append(f"reference_index_unavailable: {path}: {error}")
         return self
 
@@ -950,7 +992,7 @@ class ReferenceContexts:
         for context in self.contexts:
             try:
                 yield from context.forms(obs, self.settings, fragment_constraints=constraints)
-            except (ValueError, TypeError, KeyError, OverflowError, MemoryError, OSError, sqlite3.Error) as error:
+            except (ValueError, TypeError, KeyError, OverflowError, MemoryError, OSError) as error:
                 failures.append(f"reference_partition_interrupted: {context.path}: {error}")
 
 
@@ -1104,7 +1146,7 @@ def profile_read_cache(
     producers_at_start = scientific_producers()
     runner_at_start = screen._file_identity(Path(__file__))
     _, settings = inputs_and_settings(root)
-    indexes = [stage / "index" / "000.sqlite"]
+    indexes = [stage / "index" / "000.json"]
     owners = pd.read_parquet(stage / "owners" / "000.parquet")
     owners = owners[owners["status"] == "ready"].copy()
     owners["neutral_mass"] = (owners["precursor_mz"] - screen.MASS_PROTON) * owners["charge"]
@@ -1116,7 +1158,7 @@ def profile_read_cache(
         sources, key=lambda obs: ((obs.precursor_mz - screen.MASS_PROTON) * obs.charge, obs.observation_id)
     )
 
-    # Warm package compilation only; each measured phase creates its own SQLite readers.
+    # Warm package compilation only; each measured phase opens its own memory-mapped file indexes.
     for require_cache in (False, True) if compare_fragment_cache else (False,):
         with ReferenceContexts(
             indexes, settings, require_manifest=True, require_fragment_cache=require_cache
@@ -1204,7 +1246,7 @@ def profile_read_cache(
             "fragment_indexes": reference.fragment_descriptors,
             "comparison_domain": "Completed reference shard 0 only, not the full baseline.",
             "source_selection": "Eight neutral-mass quantiles within balanced owner chunk 000; no spectral pooling.",
-            "cache_kib_per_connection": 8192,
+            "cached_row_groups_per_relation": 2,
             "immutable_readers": True,
             "identity_barriers": "Package constructor/entry/exit dev,ino,size,mtime_ns,ctime_ns; publication after exit.",
             "measurements": measurements,
@@ -1256,7 +1298,7 @@ def profile_assessment(
     scientific_definitions = screen.current_scientific_definitions()
     inputs, settings = inputs_and_settings(root)
     partitioned = json.loads((stage / "PARTITION.json").read_text())
-    indexes = [stage / "index" / f"{part:03d}.sqlite" for part in range(partitioned["shards"])]
+    indexes = [stage / "index" / f"{part:03d}.index.json" for part in range(partitioned["shards"])]
     metadata = []
     for index_ in range(len(inputs["runs"])):
         path = stage / "raw" / f"{index_:03d}.parquet"
@@ -1279,7 +1321,7 @@ def profile_assessment(
     )
     measurements, phase_measurements, baseline = [], [], {}
     for mode, sequence, persistent in (
-        ("fresh_sqlite_contexts", sources, False),
+        ("fresh_file_contexts", sources, False),
         ("persistent_neutral_mass_order", ordered, True),
     ):
         before, phase_started, cpu_started = io_snapshot(), time.monotonic(), time.process_time()
@@ -1356,7 +1398,7 @@ def profile_assessment(
             "fragment_cache_required": require_fragment_cache,
             "scientific_results_equal": True,
             "scientific_results": baseline,
-            "cache_scope": "Cold versus persistent SQLite readers; filesystem caches were not flushed.",
+            "cache_scope": "Cold versus persistent memory-mapped file readers; filesystem caches were not flushed.",
             "scientific_producers": producers_at_start,
             "scientific_producers_at_finish": scientific_producers(),
             "runner_at_start": runner_at_start,
@@ -1483,7 +1525,7 @@ def catalog_reference(root: Annotated[Path, typer.Option()]) -> None:
         report = json.loads(report_path.read_text())
         completion = dda._file_identity(marker)
         value = json.loads(marker.read_text())
-        path = stage / "native_index" / f"{shard:03d}.sqlite"
+        path = stage / "native_index" / f"{shard:03d}.index.json"
         before = screen._index_file_state(path)
         metadata = screen.reference_index_metadata(path)
         _require(
@@ -1941,7 +1983,7 @@ def _smoke_context_reuse(  # noqa: PLR0913 -- explicit scientific inputs and sta
         cached_hit = global_assessment(obs, reference, settings)
         cached_no_hit = global_assessment(resolved, reference, settings)
         cached_hit_again = global_assessment(obs, reference, settings)
-    with ReferenceContexts([stage / "absent_reference.sqlite"], settings) as reference:
+    with ReferenceContexts([stage / "absent_reference.json"], settings) as reference:
         unavailable = global_assessment(obs, reference, settings)
     with ReferenceContexts(partitions, settings, require_fragment_cache=True) as reference:
         missing_cache = global_assessment(obs, reference, settings)
@@ -1975,7 +2017,7 @@ def _smoke_context_reuse(  # noqa: PLR0913 -- explicit scientific inputs and sta
             "repeated_owner_witnesses_equal": cached_hit_again["witnesses"] == cached_hit["witnesses"],
             "missing_reference_status": unavailable["status"],
             "missing_required_fragment_cache_status": missing_cache["status"],
-            "cache_kib_per_connection": 8192,
+            "cached_row_groups_per_relation": 2,
         },
     )
     uninformative = screen.ScreenObservation(
@@ -2138,7 +2180,7 @@ def _smoke_full_chemistry(
         if not scalar or scalar != actual or not coverage["domain_exhausted"]:
             raise AssertionError(f"Chemical batch differs from exhaustive scalar forms: {label}")
         path = stage / f"{label}.fasta"
-        database = stage / f"{label}.sqlite"
+        database = stage / f"{label}.json"
         if not database.exists():
             path.write_text(f">{label}\n{target_}\n")
             screen.build_reference_index([path], database, native_digest=native_digest)
@@ -2164,7 +2206,7 @@ def _smoke_full_chemistry(
             "Chemical-only modification bridge lost its explanation classification",
             error=AssertionError,
         )
-        with ReferenceContexts([database, stage / "absent_reference.sqlite"], settings) as reference:
+        with ReferenceContexts([database, stage / "absent_reference.json"], settings) as reference:
             partial = global_assessment(owned, reference, settings)
         _require(
             not partial["chemical_domain_exhausted"]
@@ -2227,7 +2269,7 @@ def _smoke_fixed_cam(*, native_digest: Path, settings: screen.ScreenSettings, st
         fixed_peaks,
         np.ones(len(fixed_peaks)),
     )
-    fixed_database, fixed_fasta = stage / "shared_fixed_cam.sqlite", stage / "shared_fixed_cam.fasta"
+    fixed_database, fixed_fasta = stage / "shared_fixed_cam.json", stage / "shared_fixed_cam.fasta"
     if not fixed_database.exists():
         fixed_fasta.write_text(f">fixed\n{fixed_sequence}\n")
         screen.build_reference_index([fixed_fasta], fixed_database, native_digest=native_digest)
@@ -2272,13 +2314,13 @@ def smoke(root: Annotated[Path, typer.Option()], native_digest: Annotated[Path, 
     )
     proteins = [("p1", target), ("p2", "AAAAAAAK")]
     whole = stage / "whole.fasta"
-    if not (stage / "whole.sqlite").exists():
+    if not (stage / "whole.json").exists():
         whole.write_text("".join(f">{name}\n{sequence}\n" for name, sequence in proteins))
-        screen.build_reference_index([whole], stage / "whole.sqlite", settings, native_digest=native_digest)
+        screen.build_reference_index([whole], stage / "whole.json", settings, native_digest=native_digest)
     partitions = []
     for index_, (name, sequence) in enumerate(proteins):
         path = stage / f"part{index_}.fasta"
-        indexed = stage / f"part{index_}.sqlite"
+        indexed = stage / f"part{index_}.json"
         if not indexed.exists():
             path.write_text(f">{name}\n{sequence}\n")
             screen.build_reference_index([path], indexed, settings, native_digest=native_digest)
@@ -2292,7 +2334,7 @@ def smoke(root: Annotated[Path, typer.Option()], native_digest: Annotated[Path, 
         ],
         settings,
     )
-    indexed = screen.screen_index(obs, stage / "whole.sqlite", settings)
+    indexed = screen.screen_index(obs, stage / "whole.json", settings)
     with ReferenceContexts(partitions, settings) as reference:
         sharded = global_assessment(obs, reference, settings)
     with ReferenceContexts(partitions[::-1], settings) as reference:

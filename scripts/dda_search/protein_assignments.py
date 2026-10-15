@@ -7,25 +7,27 @@ import math
 import multiprocessing
 import os
 import re
-import sqlite3
 import subprocess
 import time
 from _hashlib import HASH
 from collections import Counter, deque
 from collections.abc import Callable, Iterator
 from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import ExitStack, closing
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from threading import Lock, local
 from typing import Annotated
 
+import pyarrow.parquet as pq
 import typer
 from loguru import logger
 from lxml import etree
 
-from scripts.dda_search import peptide_inputs
+from experiments.metaproteomics_explorations import file_relations as relations
+from scripts.dda_search import assignment_files, peptide_inputs
 
 app = typer.Typer(add_completion=False)
 TOKEN = re.compile(r"n\[([\d.]+)\]|([A-Z])(?:\[([\d.]+)\])?")
@@ -160,7 +162,9 @@ def _pin_requests(record: dict) -> Iterator[tuple[str, list[str], tuple]]:
         if not owners:
             raise ValueError("Native PIN row has no protein annotation")
         charge = PIN_FLANKED.fullmatch(row["Peptide"]).group(3)
-        yield form, owners, (record["run"], row["ScanNr"], row["rank"], charge, form)
+        query = (record["run"], row["ScanNr"], row["rank"], charge, form)
+        assignment_files.encode_key(query)
+        yield form, owners, query
 
 
 def _xml_requests(record: dict) -> Iterator[tuple[str, list[str], tuple]]:
@@ -194,26 +198,35 @@ def _xml_requests(record: dict) -> Iterator[tuple[str, list[str], tuple]]:
             del query.getparent()[0]
 
 
-def _requests(connection: sqlite3.Connection, files: list[dict]) -> dict:
+def _requests(population: assignment_files.AssignmentFiles, files: list[dict]) -> dict:
     counts = Counter()
-    pending, row_owners = [], []
-    for record in files:
-        populations = (("pin_rows", _pin_requests(record)), ("pepxml_hits", _xml_requests(record)))
-        for kind, population in populations:
-            for form, owners, query in population:
-                pending.extend((form, owner) for owner in owners)
-                row_owners.extend((*query, owner) for owner in owners)
-                counts[kind] += 1
-                if len(pending) >= 16384:
-                    connection.executemany("INSERT OR IGNORE INTO requested VALUES (?, ?)", pending)
-                    connection.executemany("INSERT OR IGNORE INTO row_owners VALUES (?, ?, ?, ?, ?, ?)", row_owners)
-                    pending.clear()
-                    row_owners.clear()
-    connection.executemany("INSERT OR IGNORE INTO requested VALUES (?, ?)", pending)
-    connection.executemany("INSERT OR IGNORE INTO row_owners VALUES (?, ?, ?, ?, ?, ?)", row_owners)
-    connection.execute("CREATE INDEX requested_protein ON requested(protein)")
-    connection.commit()
-    counts["requested_owner_forms"] = connection.execute("SELECT COUNT(*) FROM requested").fetchone()[0]
+
+    def rows() -> Iterator[dict]:
+        for record in files:
+            for kind, requests in (("pin_rows", _pin_requests(record)), ("pepxml_hits", _xml_requests(record))):
+                for _form, owners, query in requests:
+                    counts[kind] += 1
+                    for owner in owners:
+                        yield dict(zip(assignment_files.QUERY_FIELDS, query, strict=True)) | {"protein": owner}
+
+    raw = population.root / "row_owners.raw.parquet"
+    relations.write_rows(raw, assignment_files.ROW_OWNER_SCHEMA, rows())
+    relations.external_sort(
+        raw,
+        population.row_owners,
+        tuple(assignment_files.ROW_OWNER_SCHEMA.names),
+        memory_bytes=assignment_files.MEMORY_BYTES,
+        unique=True,
+    )
+    requested = relations.sort_relation(
+        (batch.select(["form", "protein"]) for batch in relations.scan_batches(population.row_owners)),
+        assignment_files.REQUEST_SCHEMA,
+        ("form", "protein"),
+        population.requested,
+        memory_bytes=assignment_files.MEMORY_BYTES,
+        unique=True,
+    )
+    counts["requested_owner_forms"] = requested.rows
     return dict(counts)
 
 
@@ -254,11 +267,72 @@ class _InventoryChunk:
     production_profile: dict
 
 
+class _InventoryReaders:
+    def __init__(self, descriptor: dict, workers: int) -> None:
+        _positive_resources({"workers": workers})
+        self.descriptor, self.workers = descriptor, workers
+        self.cache_limit = assignment_files.CACHE_BYTES // workers
+        self.local = local()
+        self.readers: list[assignment_files.FileKeyLookup] = []
+        self.lock = Lock()
+        self.closed = False
+        self.admitted = 0
+
+    def get(self) -> assignment_files.FileKeyLookup:
+        if self.closed:
+            raise ValueError("Native inventory reader phase is closed")
+        if not hasattr(self.local, "reader"):
+            self.local.reader = self._open_reader()
+        assignment_files.validate_index_state(self.descriptor, content=False)
+        return self.local.reader
+
+    def _open_reader(self) -> assignment_files.FileKeyLookup:
+        with self.lock:
+            if self.closed:
+                raise ValueError("Native inventory reader phase is closed")
+            if self.admitted >= self.workers:
+                raise MemoryError("Native inventory readers exceed the bounded worker population")
+            self.admitted += 1
+        try:
+            reader = assignment_files.FileKeyLookup(
+                self.descriptor, cache_budget=assignment_files._CacheBudget(self.cache_limit)
+            )
+        except BaseException:
+            with self.lock:
+                self.admitted -= 1
+            raise
+        with self.lock:
+            closed = self.closed
+            if not closed:
+                self.readers.append(reader)
+        if closed:
+            reader.close()
+            raise ValueError("Native inventory reader phase is closed")
+        return reader
+
+    def close(self) -> None:
+        with self.lock:
+            if self.closed:
+                return
+            self.closed = True
+            readers = list(self.readers)
+        with _closing_readers(readers):
+            assignment_files.validate_index_state(self.descriptor)
+
+
+def _closing_readers(readers: list[assignment_files.FileKeyLookup]) -> ExitStack:
+    resources = ExitStack()
+    for reader in readers:
+        resources.callback(reader.close)
+    return resources
+
+
 @dataclass(frozen=True)
 class _InventoryContext:
     runtime: _InventoryRuntime
     requests: dict
     global_forms: frozenset[str]
+    readers: _InventoryReaders
 
 
 @dataclass(frozen=True)
@@ -324,42 +398,21 @@ def _inventory_resources(runtime: _InventoryRuntime) -> _InventoryRuntime:
     return runtime
 
 
-def _freeze_requests(connection: sqlite3.Connection, destination: Path) -> dict:
-    with closing(sqlite3.connect(destination)) as snapshot:
-        snapshot.executescript("""
-            PRAGMA journal_mode=OFF;
-            PRAGMA synchronous=OFF;
-            PRAGMA cache_size=-65536;
-            CREATE TABLE requested(form TEXT, protein TEXT, PRIMARY KEY(form, protein)) WITHOUT ROWID;
-        """)
-        snapshot.executemany(
-            "INSERT INTO requested VALUES (?, ?)", connection.execute("SELECT form, protein FROM requested")
-        )
-        snapshot.execute("CREATE INDEX requested_protein ON requested(protein)")
-        snapshot.commit()
+def _freeze_requests(population: assignment_files.AssignmentFiles, destination: Path) -> dict:
+    relations.write_batches(destination, assignment_files.REQUEST_SCHEMA, relations.scan_batches(population.requested))
     return peptide_inputs.file_identity(destination)
 
 
 def _chunk_requests(chunk: _InventoryChunk, context: _InventoryContext) -> _ChunkRequests:
-    database = Path(context.requests["path"])
-    with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)) as connection:
-        connection.executescript("""
-            PRAGMA temp_store=MEMORY;
-            PRAGMA cache_size=-8192;
-            CREATE TEMP TABLE chunk_proteins(protein TEXT PRIMARY KEY) WITHOUT ROWID;
-        """)
-        connection.executemany("INSERT INTO chunk_proteins VALUES (?)", ((protein,) for protein in chunk.proteins))
-        # The accession index avoids scanning the complete request population for each chunk.
-        requested = frozenset(
-            connection.execute("""
-            SELECT r.form, r.protein FROM chunk_proteins c
-            CROSS JOIN requested r INDEXED BY requested_protein WHERE r.protein = c.protein
-        """)
-        )
-    if any(_candidate(protein) for protein in chunk.proteins):
-        forms = context.global_forms
-    else:
-        forms = frozenset(form for form, _ in requested)
+    lookup = context.readers.get()
+    requested = frozenset(
+        (form, protein) for protein in chunk.proteins for form in lookup.column_values((protein,), "form")
+    )
+    forms = (
+        context.global_forms
+        if any(_candidate(protein) for protein in chunk.proteins)
+        else frozenset(form for form, _ in requested)
+    )
     path = chunk.fasta.with_suffix(".requests.jsonl")
     with path.open("x") as handle:
         handle.writelines(form + "\n" for form in sorted(forms))
@@ -450,36 +503,45 @@ def _occurrence_info(row: dict, owner: dict, proteins: dict[str, str]) -> str:
 
 
 def _filter_inventory(
-    connection: sqlite3.Connection,
+    output: Path,
     chunk: _InventoryChunk,
     context: _InventoryContext,
     requested: _ChunkRequests,
     exported: _NativeExport,
 ) -> Counter:
-    counts, pending = Counter(), []
-    with exported.forms.open() as handle:
-        for line in handle:
-            row = json.loads(line)
-            form = _key(row["sequence"], acetyl=row["acetyl"], oxidation=row["oxidation_sites"])
-            if form not in requested.forms:
-                raise ValueError("Filtered native inventory emitted an unrequested chemical form")
-            counts["exported_forms"] += 1
-            counts["exported_occurrences"] += len(row["occurrences"])
-            for owner in row["occurrences"]:
-                protein = owner["protein_id"]
-                if protein not in chunk.proteins:
-                    raise ValueError("Filtered native inventory emitted a foreign source accession")
-                if (form, protein) not in requested.owner_forms and not (
-                    _candidate(protein) and form in context.global_forms
-                ):
-                    continue
-                pending.append((form, protein, owner["start0"], _occurrence_info(row, owner, chunk.proteins)))
-                counts["requested_native_occurrences"] += 1
-                if len(pending) >= 16384:
-                    connection.executemany("INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)", pending)
-                    pending.clear()
-    connection.executemany("INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)", pending)
-    connection.commit()
+    counts = Counter()
+
+    def rows() -> Iterator[dict]:
+        with exported.forms.open() as handle:
+            for line in handle:
+                row = json.loads(line)
+                form = _key(row["sequence"], acetyl=row["acetyl"], oxidation=row["oxidation_sites"])
+                if form not in requested.forms:
+                    raise ValueError("Filtered native inventory emitted an unrequested chemical form")
+                counts["exported_forms"] += 1
+                counts["exported_occurrences"] += len(row["occurrences"])
+                for owner in row["occurrences"]:
+                    protein = owner["protein_id"]
+                    if protein not in chunk.proteins:
+                        raise ValueError("Filtered native inventory emitted a foreign source accession")
+                    if (form, protein) not in requested.owner_forms and not (
+                        _candidate(protein) and form in context.global_forms
+                    ):
+                        continue
+                    counts["requested_native_occurrences"] += 1
+                    yield {
+                        "form": form,
+                        "protein": protein,
+                        "start": owner["start0"],
+                        "info": _occurrence_info(row, owner, chunk.proteins),
+                    }
+
+    raw = output.with_suffix(".raw.parquet")
+    relations.write_rows(raw, assignment_files.OFFERED_SCHEMA, rows())
+    relations.external_sort(
+        raw, output, ("form", "protein", "start"), memory_bytes=assignment_files.MEMORY_BYTES, unique=True
+    )
+    raw.unlink()
     return counts
 
 
@@ -514,33 +576,28 @@ def _validate_export_census(exported: _NativeExport, requests: Path, counts: Cou
         raise ValueError("Filtered native inventory exceeds the full native form census")
 
 
-def _inventory_chunk(
-    chunk: _InventoryChunk,
-    context: _InventoryContext,
-) -> dict:
+def _inventory_chunk(chunk: _InventoryChunk, context: _InventoryContext) -> dict:
     started = _phase_start()
     requested = _chunk_requests(chunk, context)
     request_profile = _phase_profile(started)
     exported = _export_inventory(chunk.fasta, context.runtime, requested.path)
-    rows_path = chunk.fasta.with_suffix(".offered.sqlite")
+    rows_path = chunk.fasta.with_suffix(".offered.parquet")
     started = _phase_start()
-    with closing(sqlite3.connect(rows_path)) as connection:
-        _offered_table(connection)
-        counts = _filter_inventory(connection, chunk, context, requested, exported)
-        _validate_export_census(exported, requested.path, counts)
-        offered = connection.execute("SELECT COUNT(*) FROM offered").fetchone()[0]
+    counts = _filter_inventory(rows_path, chunk, context, requested, exported)
+    _validate_export_census(exported, requested.path, counts)
+    with pq.ParquetFile(rows_path) as reader:
+        offered = reader.metadata.num_rows
     filtering_profile = _phase_profile(started)
-    native_counts = Counter()
-    native_counts["native_forms"] = exported.audit["counts"]["unique_forms"]
+    native_counts = Counter(native_forms=exported.audit["counts"]["unique_forms"])
     if counts["requested_native_occurrences"]:
         native_counts["requested_native_occurrences"] = counts["requested_native_occurrences"]
-    result = {
+    result: dict = {
         "ordinal": chunk.ordinal,
         "database": peptide_inputs.file_identity(chunk.fasta),
         "parameters": exported.identities["parameters"],
         "native_forms": exported.identities["output"],
         "requests": exported.identities["requests"],
-        "request_database": context.requests,
+        "request_relation": context.requests["identity"],
         "export_audit": exported.identities["audit"],
         "export_census": exported.audit,
         "counts": dict(native_counts),
@@ -602,47 +659,61 @@ def _inventory_chunks(
     )
 
 
-def _merge_inventory_chunk(connection: sqlite3.Connection, chunk: dict) -> None:
+def _merge_inventory_chunk(writer: pq.ParquetWriter, chunk: dict) -> None:
     offered = chunk["offered"]
     peptide_inputs.validate_file_identity(offered, "private offered inventory")
-    with closing(sqlite3.connect(f"{Path(offered['path']).as_uri()}?mode=ro&immutable=1", uri=True)) as source:
-        if source.execute("SELECT COUNT(*) FROM offered").fetchone()[0] != chunk["offered_rows"]:
+    with pq.ParquetFile(offered["path"]) as source:
+        if source.metadata.num_rows != chunk["offered_rows"] or not source.schema_arrow.equals(
+            assignment_files.OFFERED_SCHEMA
+        ):
             raise ValueError("Private offered inventory row census changed")
-        connection.executemany(
-            "INSERT OR IGNORE INTO offered VALUES (?, ?, ?, ?)",
-            source.execute("SELECT form, protein, start, info FROM offered"),
-        )
-    connection.commit()
+        for batch in source.iter_batches(batch_size=65536, use_threads=False):
+            writer.write_batch(batch)
 
 
-def _inventory(connection: sqlite3.Connection, database: Path, directory: Path, runtime: _InventoryRuntime) -> dict:
+def _inventory(
+    population: assignment_files.AssignmentFiles, database: Path, directory: Path, runtime: _InventoryRuntime
+) -> dict:
     started = _phase_start()
     runtime = _inventory_resources(runtime)
-    requests = _freeze_requests(connection, directory / "requests.sqlite")
-    requested = {row[0] for row in connection.execute("SELECT DISTINCT protein FROM requested")}
-    global_forms = frozenset(row[0] for row in connection.execute("SELECT DISTINCT form FROM requested"))
+    request_identity = _freeze_requests(population, directory / "requests.parquet")
+    requests = {
+        "identity": request_identity,
+        "lookup": assignment_files.build_index(
+            Path(request_identity["path"]), ("protein",), directory / "request_index"
+        ),
+    }
+    requested = {row["protein"] for row in relations.scan_rows(population.requested, columns=["protein"])}
+    global_forms = frozenset(row["form"] for row in relations.scan_rows(population.requested, columns=["form"]))
     preparation_profile = _phase_profile(started)
-    context = _InventoryContext(runtime, requests, global_forms)
+    readers = _InventoryReaders(requests["lookup"], runtime.workers)
+    context = _InventoryContext(runtime, requests, global_forms, readers)
     chunks, coverage, pending = [], {}, deque()
     max_inflight = runtime.workers * 2
     merge_profile = Counter()
     started = _phase_start()
+    raw = directory / "offered.raw.parquet"
     with (
+        closing(readers),
+        pq.ParquetWriter(raw, assignment_files.OFFERED_SCHEMA, compression="zstd") as writer,
         closing(_inventory_chunks(database, directory, requested, coverage)) as producer,
         ThreadPoolExecutor(max_workers=runtime.workers) as pool,
     ):
         for chunk in producer:
             pending.append(pool.submit(_inventory_chunk, chunk, context))
             if len(pending) == max_inflight:
-                _consume_inventory_chunk(connection, pending, chunks, merge_profile)
+                _consume_inventory_chunk(writer, pending, chunks, merge_profile)
         while pending:
-            _consume_inventory_chunk(connection, pending, chunks, merge_profile)
-    peptide_inputs.validate_file_identity(requests, "consumed immutable inventory requests")
+            _consume_inventory_chunk(writer, pending, chunks, merge_profile)
+    offered = relations.external_sort(
+        raw, population.offered, ("form", "protein", "start"), memory_bytes=assignment_files.MEMORY_BYTES, unique=True
+    )
+    peptide_inputs.validate_file_identity(request_identity, "consumed immutable inventory requests")
     return {
         **coverage,
         "chunks": chunks,
-        "offered_owner_forms": connection.execute("SELECT COUNT(*) FROM offered").fetchone()[0],
-        "requests": requests,
+        "offered_owner_forms": offered.rows,
+        "requests": request_identity,
         "resources": {
             "workers": runtime.workers,
             "native_threads_per_worker": runtime.native_threads,
@@ -659,13 +730,13 @@ def _inventory(connection: sqlite3.Connection, database: Path, directory: Path, 
 
 
 def _consume_inventory_chunk(
-    connection: sqlite3.Connection, pending: deque[Future], chunks: list[dict], profile: Counter
+    writer: pq.ParquetWriter, pending: deque[Future], chunks: list[dict], profile: Counter
 ) -> None:
     chunk = pending.popleft().result()
     if chunk["ordinal"] != len(chunks):
         raise ValueError("Native inventory merge changed deterministic FASTA chunk order")
     started = _phase_start()
-    _merge_inventory_chunk(connection, chunk)
+    _merge_inventory_chunk(writer, chunk)
     for name in ("database", "parameters", "native_forms", "requests", "export_audit", "offered"):
         Path(chunk[name]["path"]).unlink()
     Path(chunk["native_forms"]["path"]).with_suffix(".log").unlink()
@@ -691,33 +762,31 @@ def _xml_score(hit: etree._Element) -> dict:
 
 
 def _row_owners(
-    connection: sqlite3.Connection,
+    population: assignment_files.AssignmentFiles,
     query: tuple[str, str, str, str, str],
     original: list[str],
     eligible: dict,
 ) -> list[str]:
-    reported = [
-        row[0]
-        for row in connection.execute(
-            "SELECT protein FROM row_owners WHERE run=? AND scan=? AND rank=? AND charge=? AND form=?",
-            query,
-        )
-    ]
+    reported = population.row_proteins(query)
     whole_an = sorted(protein for protein in eligible if _candidate(protein))
     return [protein for protein in dict.fromkeys([*original, *reported, *whole_an]) if protein in eligible]
 
 
 def _normalize_xml_hit(
-    element: etree._Element, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], counts: Counter
+    element: etree._Element,
+    run: str,
+    population: assignment_files.AssignmentFiles,
+    owners: Callable[[str], dict],
+    counts: Counter,
 ) -> dict:
     before = _xml_score(element)
-    form = _xml_form(element)
+    form = before["chemistry"]
     alternatives = element.findall("{*}alternative_protein")
     original = [element.attrib["protein"], *(owner.attrib["protein"] for owner in alternatives)]
     eligible = owners(form)
     query = element.getparent().getparent()
     valid = _row_owners(
-        connection,
+        population,
         (run, query.attrib["start_scan"], element.attrib["hit_rank"], query.attrib["assumed_charge"], form),
         original,
         eligible,
@@ -754,26 +823,20 @@ def _normalize_xml_hit(
         element.insert(index, alternative)
     if _xml_score(element) != before:
         raise ValueError("Native pepXML source correction changed scoring or chemical form")
-    connection.execute(
-        "INSERT INTO primary_owner(run, scan, rank, charge, form, protein, owners) VALUES (?, ?, ?, ?, ?, ?, ?)",
-        (
-            run,
-            query.attrib["start_scan"],
-            element.attrib["hit_rank"],
-            query.attrib["assumed_charge"],
-            form,
-            primary,
-            json.dumps(valid, separators=(",", ":")),
-        ),
+    population.record_primary(
+        (run, query.attrib["start_scan"], element.attrib["hit_rank"], query.attrib["assumed_charge"], form),
+        primary,
+        valid,
     )
     return {"query": dict(query.attrib), "hit": before}
 
 
 def _normalize_xml(
-    path: Path, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], counts: Counter
+    path: Path, run: str, population: assignment_files.AssignmentFiles, owners: Callable[[str], dict], counts: Counter
 ) -> tuple[dict, Path]:
     identity = peptide_inputs.file_identity(path)
-    partial = path.with_suffix(path.suffix + ".assignments.partial")
+    partial = population.root / (path.name + ".normalized")
+    population.begin_xml()
     digest, hits = hashlib.sha256(), 0
     root_context, run_context = None, None
     with partial.open("xb") as handle, etree.xmlfile(handle, encoding="UTF-8") as output:
@@ -794,7 +857,7 @@ def _normalize_xml(
                     output.write("\n")
                 continue
             if name == "search_hit":
-                _digest(digest, _normalize_xml_hit(element, run, connection, owners, counts))
+                _digest(digest, _normalize_xml_hit(element, run, population, owners, counts))
                 hits += 1
             elif name == "msms_run_summary":
                 run_context.__exit__(None, None, None)
@@ -812,13 +875,13 @@ def _normalize_xml(
                 element.clear()
                 while element.getprevious() is not None:
                     del element.getparent()[0]
-    connection.commit()
+    population.finish_xml()
     peptide_inputs.validate_file_identity(identity, "raw native pepXML")
     return {"input": identity, "counts": {"hits": hits}, "score_fingerprint": digest.hexdigest()}, partial
 
 
 def _normalize_pin_row(
-    row: dict, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], tallies: dict
+    row: dict, run: str, population: assignment_files.AssignmentFiles, owners: Callable[[str], dict], tallies: dict
 ) -> None:
     rejected, labels, counts = tallies["rejected"], tallies["labels"], tallies["counts"]
     form, previous, following, core = _pin_form(row["Peptide"])
@@ -829,23 +892,19 @@ def _normalize_pin_row(
     eligible = owners(form)
     charge = PIN_FLANKED.fullmatch(row["Peptide"]).group(3)
     query = (run, row["ScanNr"], row["rank"], charge, form)
-    valid = _row_owners(connection, query, original, eligible)
+    valid = _row_owners(population, query, original, eligible)
     for protein in set(original) - set(valid):
         rejected["AN" if _candidate(protein) else "reference"] += 1
     if not valid:
         raise ValueError(f"Native PIN row has no offered source: {run} {row['SpecId']} {form}")
-    primary = connection.execute(
-        "SELECT protein, owners FROM primary_owner WHERE run=? AND scan=? AND rank=? AND charge=? AND form=?", query
-    ).fetchone()
+    primary = population.primary(query)
     if primary is not None:
-        if set(json.loads(primary[1])) != set(valid):
+        position, annotation = primary
+        if set(json.loads(annotation["owners"])) != set(valid):
             raise ValueError(f"Native PIN/pepXML disagree about offered owners: {run} {row['SpecId']}")
-        protein = primary[0]
+        protein = annotation["protein"]
         counts["pepxml_joined_rows"] += 1
-        connection.execute(
-            "UPDATE primary_owner SET pin_rows=pin_rows+1 WHERE run=? AND scan=? AND rank=? AND charge=? AND form=?",
-            query,
-        )
+        population.pin_counts[position] += 1
     else:
         matching = [
             protein
@@ -866,20 +925,21 @@ def _normalize_pin_row(
         Peptide=f"{info['previous']}.{core}.{info['following']}",
     )
     row.pop(None, None)
+    corrected_form, _, _, corrected_core = _pin_form(row["Peptide"])
     if {
         "scores": {name: value for name, value in row.items() if name not in PIN_OWNER_FIELDS},
-        "form": _pin_form(row["Peptide"])[0],
-        "core": _pin_form(row["Peptide"])[3],
+        "form": corrected_form,
+        "core": corrected_core,
     } != protected:
         raise ValueError("Native PIN source correction changed scoring, charge or chemical form")
     counts["rows"] += 1
 
 
 def _normalize_pin(
-    path: Path, run: str, connection: sqlite3.Connection, owners: Callable[[str], dict], tallies: dict
+    path: Path, run: str, population: assignment_files.AssignmentFiles, owners: Callable[[str], dict], tallies: dict
 ) -> tuple[dict, Path]:
     identity = peptide_inputs.file_identity(path)
-    partial = path.with_suffix(path.suffix + ".assignments.partial")
+    partial = population.root / (path.name + ".normalized")
     digest = hashlib.sha256()
     counts = Counter({"rows": 0, "pepxml_joined_rows": 0, "label_changes": 0})
     row_tallies = tallies | {"digest": digest, "counts": counts}
@@ -891,7 +951,7 @@ def _normalize_pin(
         writer = csv.DictWriter(corrected, fieldnames=reader.fieldnames, delimiter="\t", lineterminator="\n")
         writer.writeheader()
         for row in reader:
-            _normalize_pin_row(row, run, connection, owners, row_tallies)
+            _normalize_pin_row(row, run, population, owners, row_tallies)
             writer.writerow(row)
     peptide_inputs.validate_file_identity(identity, "raw native PIN")
     return {"input": identity, "counts": dict(counts), "score_fingerprint": digest.hexdigest()}, partial
@@ -918,11 +978,8 @@ def validate_native_join_counts(record: dict) -> None:
         raise ValueError("Native PIN/pepXML exact shared-hit census is inconsistent")
 
 
-def _complete_join_counts(connection: sqlite3.Connection, run: str, pin: dict, xml: dict) -> None:
-    hits, joined_hits, joined_rows = connection.execute(
-        "SELECT COUNT(*), COALESCE(SUM(pin_rows > 0), 0), COALESCE(SUM(pin_rows), 0) FROM primary_owner WHERE run=?",
-        (run,),
-    ).fetchone()
+def _complete_join_counts(population: assignment_files.AssignmentFiles, run: str, pin: dict, xml: dict) -> None:
+    hits, joined_hits, joined_rows = population.join_counts()
     if hits != xml["counts"]["hits"] or joined_rows != pin["counts"]["pepxml_joined_rows"]:
         raise ValueError(f"Native PIN/pepXML exact shared-hit accounting changed: {run}")
     pin["counts"]["pepxml_unjoined_rows"] = pin["counts"]["rows"] - joined_rows
@@ -941,7 +998,7 @@ def _publish_native_outputs(
         for name in ("pin", "pepxml"):
             peptide_inputs.validate_file_identity(proof[name]["input"], f"native ownership {name}")
     for partial, destination in staged:
-        partial.replace(destination)
+        relations._publish(partial, destination)
     for proof, record in zip(proofs, files, strict=True):
         for name in ("pin", "pepxml"):
             proof[name]["output"] = peptide_inputs.file_identity(record[name])
@@ -953,7 +1010,20 @@ def _read_assignment_certificate(certificate: Path, parameters: Path, adapter: P
         raise ValueError("Existing native assignment certificate is incomplete")
     if [record["run"] for record in result["files"]] != [raw.stem for raw in raw_files]:
         raise ValueError("Existing native assignment certificate belongs to a different acquisition population")
-    expected = {"parameters": parameters, "adapter": adapter, "producer": Path(__file__)}
+    expected = {
+        "parameters": parameters,
+        "adapter": adapter,
+        "producer": Path(__file__),
+        "peptide_inputs_producer": Path(peptide_inputs.__file__),
+        "assignment_files_producer": Path(assignment_files.__file__),
+        "file_relations_producer": Path(relations.__file__),
+    }
+    if set(result["inputs"]) != set(expected) | {"database", "java"}:
+        raise ValueError(
+            "Existing native assignment certificate omits its complete input and scientific producer closure"
+        )
+    if Path(result["inputs"]["database"]["path"]).resolve() != Path(_settings(parameters)["database_name"]).resolve():
+        raise ValueError("Existing native assignment certificate binds another source FASTA")
     for name, path in expected.items():
         if peptide_inputs.file_identity(path) != result["inputs"][name]:
             raise ValueError(f"Existing native assignment certificate has different {name}")
@@ -992,70 +1062,43 @@ def validate_assignment_certificate(workdir: Path, parameters: Path, adapter: Pa
     return result
 
 
-def _owner_tables(connection: sqlite3.Connection) -> None:
-    _offered_table(connection)
-    connection.executescript("""
-        PRAGMA journal_mode=OFF;
-        PRAGMA synchronous=OFF;
-        PRAGMA cache_size=-65536;
-        CREATE TABLE requested(form TEXT, protein TEXT, PRIMARY KEY(form, protein)) WITHOUT ROWID;
-        CREATE TABLE row_owners(run TEXT, scan TEXT, rank TEXT, charge TEXT, form TEXT, protein TEXT,
-                               PRIMARY KEY(run, scan, rank, charge, form, protein)) WITHOUT ROWID;
-        CREATE TABLE primary_owner(run TEXT, scan TEXT, rank TEXT, charge TEXT, form TEXT, protein TEXT, owners TEXT,
-                                   pin_rows INTEGER NOT NULL DEFAULT 0,
-                                   PRIMARY KEY(run, scan, rank, charge, form)) WITHOUT ROWID;
-    """)
+def _owner_files(root: Path) -> assignment_files.AssignmentFiles:
+    return assignment_files.AssignmentFiles(root)
 
 
-def _offered_table(connection: sqlite3.Connection) -> None:
-    connection.executescript("""
-        PRAGMA journal_mode=OFF;
-        PRAGMA synchronous=OFF;
-        PRAGMA cache_size=-8192;
-        CREATE TABLE offered(form TEXT, protein TEXT, start INTEGER, info TEXT,
-                             PRIMARY KEY(form, protein, start)) WITHOUT ROWID;
-    """)
-
-
-def _durable_inventory(connection: sqlite3.Connection, workdir: Path) -> dict:
+def _durable_inventory(population: assignment_files.AssignmentFiles, workdir: Path) -> dict:
     path = workdir / "native_assignment_inventory.jsonl"
-    partial = workdir / ".native_assignment_inventory.jsonl.partial"
+    partial = population.root / "native_assignment_inventory.jsonl"
     with partial.open("x") as handle:
-        for form, protein, info in connection.execute("SELECT form, protein, info FROM offered"):
+        for row in relations.scan_rows(population.offered):
             handle.write(
                 json.dumps(
-                    {"form": json.loads(form), "protein": protein, "occurrence": json.loads(info)},
+                    {"form": json.loads(row["form"]), "protein": row["protein"], "occurrence": json.loads(row["info"])},
                     separators=(",", ":"),
                 )
                 + "\n"
             )
         handle.flush()
         os.fsync(handle.fileno())
-    path.hardlink_to(partial)
-    partial.unlink()
+    relations._publish(partial, path, exclusive=True)
     return peptide_inputs.file_identity(path)
 
 
 def _normalize_files(
-    connection: sqlite3.Connection, files: list[dict], tallies: dict
+    population: assignment_files.AssignmentFiles, files: list[dict], tallies: dict
 ) -> tuple[list[dict], list[tuple]]:
     @lru_cache(maxsize=16384)
     def owners(form: str) -> dict:
-        result = {}
-        for protein, info in connection.execute(
-            "SELECT protein, info FROM offered WHERE form=? ORDER BY start", (form,)
-        ):
-            if protein not in result:
-                result[protein] = json.loads(info)
-        return result
+        return population.offered_owners(form)
 
     proofs, staged = [], []
     for record in files:
-        xml, xml_partial = _normalize_xml(record["pepxml"], record["run"], connection, owners, tallies["rejected"])
-        pin, pin_partial = _normalize_pin(record["pin"], record["run"], connection, owners, tallies)
-        _complete_join_counts(connection, record["run"], pin, xml)
+        xml, xml_partial = _normalize_xml(record["pepxml"], record["run"], population, owners, tallies["rejected"])
+        pin, pin_partial = _normalize_pin(record["pin"], record["run"], population, owners, tallies)
+        _complete_join_counts(population, record["run"], pin, xml)
         proofs.append({"run": record["run"], "pin": pin, "pepxml": xml})
         staged.extend(((xml_partial, record["pepxml"]), (pin_partial, record["pin"])))
+    population.validate_lookups()
     return proofs, staged
 
 
@@ -1072,52 +1115,55 @@ def _acquisition_tasks(function: Callable, tasks: Iterator[tuple], workers: int)
 
 
 def _acquisition_requests(ordinal: int, record: dict, directory: Path) -> dict:
-    database = directory / f"acquisition-{ordinal:05d}.sqlite"
+    root = directory / f"acquisition-{ordinal:05d}"
     started = _phase_start()
-    with closing(sqlite3.connect(database)) as connection:
-        _owner_tables(connection)
-        requests = _requests(connection, [record])
+    with closing(_owner_files(root)) as population:
+        requests = _requests(population, [record])
     return {
         "ordinal": ordinal,
         "record": record,
-        "database": database,
+        "root": root,
         "requests": requests,
         "profile": _phase_profile(started),
     }
 
 
 def _parallel_requests(
-    connection: sqlite3.Connection, files: list[dict], directory: Path, workers: int
+    population: assignment_files.AssignmentFiles,
+    files: list[dict],
+    directory: Path,
+    workers: int,
 ) -> tuple[dict, list[dict]]:
     counts, acquisitions = Counter(), []
     tasks = ((ordinal, record, directory) for ordinal, record in enumerate(files))
     for acquisition in _acquisition_tasks(_acquisition_requests, tasks, workers):
         assert acquisition["ordinal"] == len(acquisitions)
-        database = acquisition["database"]
-        with closing(sqlite3.connect(f"{database.as_uri()}?mode=ro&immutable=1", uri=True)) as source:
-            connection.executemany(
-                "INSERT OR IGNORE INTO requested VALUES (?, ?)",
-                source.execute("SELECT form, protein FROM requested"),
-            )
         counts.update({key: value for key, value in acquisition["requests"].items() if key != "requested_owner_forms"})
         acquisitions.append(acquisition)
-    connection.execute("CREATE INDEX requested_protein ON requested(protein)")
-    connection.commit()
-    counts["requested_owner_forms"] = connection.execute("SELECT COUNT(*) FROM requested").fetchone()[0]
+    requested = relations.sort_relation(
+        (
+            batch
+            for acquisition in acquisitions
+            for batch in relations.scan_batches(acquisition["root"] / "requested.parquet")
+        ),
+        assignment_files.REQUEST_SCHEMA,
+        ("form", "protein"),
+        population.requested,
+        memory_bytes=assignment_files.MEMORY_BYTES,
+        unique=True,
+    )
+    counts["requested_owner_forms"] = requested.rows
     assert len(acquisitions) == len(files)
     return dict(counts), acquisitions
 
 
-def _acquisition_normalization(acquisition: dict, offered: Path) -> dict:
+def _acquisition_normalization(acquisition: dict, offered: dict) -> dict:
     started = _phase_start()
     rejected = Counter()
     labels = {"before": Counter(), "after": Counter()}
-    with closing(sqlite3.connect(acquisition["database"], uri=True)) as connection:
-        connection.executescript("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF; PRAGMA cache_size=-65536;")
-        connection.execute("DROP TABLE offered")
-        connection.execute("ATTACH DATABASE ? AS inventory", (f"{offered.as_uri()}?mode=ro&immutable=1",))
-        connection.execute("CREATE TEMP VIEW offered AS SELECT form, protein, start, info FROM inventory.offered")
-        proofs, staged = _normalize_files(connection, [acquisition["record"]], {"rejected": rejected, "labels": labels})
+    with closing(_owner_files(acquisition["root"])) as population:
+        population.prepare_lookups(offered)
+        proofs, staged = _normalize_files(population, [acquisition["record"]], {"rejected": rejected, "labels": labels})
     assert len(proofs) == 1
     assert len(staged) == 2
     return {
@@ -1131,7 +1177,7 @@ def _acquisition_normalization(acquisition: dict, offered: Path) -> dict:
 
 
 def _parallel_normalization(
-    acquisitions: list[dict], offered: Path, workers: int, tallies: dict
+    acquisitions: list[dict], offered: dict, workers: int, tallies: dict
 ) -> tuple[list[dict], list[tuple], list[dict]]:
     proofs, staged, profiles = [], [], []
     tasks = ((acquisition, offered) for acquisition in acquisitions)
@@ -1149,43 +1195,48 @@ def _parallel_normalization(
 
 
 def _normalize_population(
-    files: list[dict], database: Path, workdir: Path, runtime: _InventoryRuntime, scratch: Path | str | None
+    files: list[dict],
+    database: Path,
+    workdir: Path,
+    runtime: _InventoryRuntime,
+    directory: Path,
 ) -> tuple[dict, list[tuple]]:
     runtime = _inventory_resources(runtime)
     workers = min(runtime.workers, len(files))
     rejected, labels, profile = Counter(), {"before": Counter(), "after": Counter()}, {}
-    with TemporaryDirectory(prefix="dda-assignments-", dir=scratch) as temporary:
-        directory = Path(temporary)
-        offered = directory / "owners.sqlite"
-        with closing(sqlite3.connect(offered)) as connection:
-            _owner_tables(connection)
-            started = _phase_start()
-            if workers > 1:
-                requests, acquisitions = _parallel_requests(connection, files, directory, workers)
-                profile["acquisition_requests"] = [
-                    {"run": item["record"]["run"], **item["profile"]} for item in acquisitions
-                ]
-            else:
-                acquisitions = []
-                requests = _requests(connection, files)
-            profile["requests"] = _phase_profile(started)
-            started = _phase_start()
-            inventory = _inventory(connection, database, directory, runtime)
-            profile["inventory"] = _phase_profile(started)
-            inventory["execution_inputs_retained"] = False
-            started = _phase_start()
-            tallies = {"rejected": rejected, "labels": labels}
-            if workers > 1:
-                proofs, staged, profiles = _parallel_normalization(acquisitions, offered, workers, tallies)
-                profile["acquisition_normalization"] = profiles
-            else:
-                proofs, staged = _normalize_files(connection, files, tallies)
-            profile["normalization"] = _phase_profile(started)
-            profile["acquisition_workers"] = workers
-            profile["max_inflight_acquisitions"] = 2 * workers if workers > 1 else 1
-            started = _phase_start()
-            inventory["offered_forms"] = _durable_inventory(connection, workdir)
-            profile["durable_inventory"] = _phase_profile(started)
+    with closing(_owner_files(directory / "owners")) as population:
+        started = _phase_start()
+        if workers > 1:
+            requests, acquisitions = _parallel_requests(population, files, directory, workers)
+            profile["acquisition_requests"] = [
+                {"run": item["record"]["run"], **item["profile"]} for item in acquisitions
+            ]
+        else:
+            acquisitions = []
+            requests = _requests(population, files)
+        profile["requests"] = _phase_profile(started)
+        started = _phase_start()
+        inventory = _inventory(population, database, directory, runtime)
+        profile["inventory"] = _phase_profile(started)
+        inventory["execution_inputs_retained"] = False
+        started = _phase_start()
+        tallies = {"rejected": rejected, "labels": labels}
+        if workers > 1:
+            descriptor = assignment_files.build_index(population.offered, ("form",), directory / "offered_index")
+            proofs, staged, profiles = _parallel_normalization(acquisitions, descriptor, workers, tallies)
+            profile["acquisition_normalization"] = profiles
+        else:
+            population.prepare_lookups()
+            proofs, staged = _normalize_files(population, files, tallies)
+        if workers > 1:
+            assignment_files.validate_index_state(descriptor)
+        population.validate_lookups()
+        profile["normalization"] = _phase_profile(started)
+        profile["acquisition_workers"] = workers
+        profile["max_inflight_acquisitions"] = 2 * workers if workers > 1 else 1
+        started = _phase_start()
+        inventory["offered_forms"] = _durable_inventory(population, workdir)
+        profile["durable_inventory"] = _phase_profile(started)
     return {
         "requests": requests,
         "inventory": inventory,
@@ -1203,6 +1254,8 @@ def _normalization_inputs(parameters: Path, adapter: Path, java_home: Path, data
         "database": database,
         "producer": Path(__file__),
         "peptide_inputs_producer": Path(peptide_inputs.__file__),
+        "assignment_files_producer": Path(assignment_files.__file__),
+        "file_relations_producer": Path(relations.__file__),
         "java": java_home / "bin/java",
     }
     return {name: peptide_inputs.file_identity(path) for name, path in paths.items()}
@@ -1232,7 +1285,7 @@ def normalize_native_outputs(  # noqa: PLR0913
         are not read here; their basenames select the private native outputs.
     temporary_root : pathlib.Path or None, optional
         Existing private scratch directory for bounded inventory exports and the
-        local ownership database. The offered-form proof remains in ``workdir``.
+        private typed ownership relations. The offered-form proof remains in ``workdir``.
     inventory_workers, inventory_heap_gb, inventory_native_threads : int, optional
         Concurrent inventory chunks and acquisitions, JVM heap GiB per chunk,
         and native threads per JVM. The two parallel phases run separately.
@@ -1260,25 +1313,29 @@ def normalize_native_outputs(  # noqa: PLR0913
     inputs = _normalization_inputs(parameters, adapter, java_home, database)
     input_profile = _phase_profile(started)
     scratch = os.environ.get("TMPDIR") if temporary_root is None else temporary_root
-    population, staged = _normalize_population(files, database, workdir, runtime, scratch)
-    population["profile"]["inputs"] = input_profile
-    started = _phase_start()
-    _publish_native_outputs(inputs, population["files"], files, staged)
-    population["profile"]["publication"] = _phase_profile(started)
-    result = {
+    with TemporaryDirectory(prefix="dda-assignments-", dir=scratch) as temporary:
+        population, staged = _normalize_population(files, database, workdir, runtime, Path(temporary))
+        population["profile"]["inputs"] = input_profile
+        started = _phase_start()
+        _publish_native_outputs(inputs, population["files"], files, staged)
+        population["profile"]["publication"] = _phase_profile(started)
+    result: dict = {
         "schema": "dda_native_assignments/v1",
         "status": "complete",
         "rows_dropped": 0,
         "inputs": inputs,
     } | population
-    partial = workdir / ".NATIVE_ASSIGNMENTS.json.partial"
-    with partial.open("x") as handle:
-        json.dump(result, handle, indent=2, sort_keys=True, allow_nan=False)
-        handle.write("\n")
-        handle.flush()
-        os.fsync(handle.fileno())
-    certificate.hardlink_to(partial)
-    partial.unlink()
+    for identity in inputs.values():
+        peptide_inputs.validate_file_identity(identity, "native ownership before certificate completion")
+    for record in result["files"]:
+        for name in ("pin", "pepxml"):
+            peptide_inputs.validate_file_identity(
+                record[name]["output"], "corrected native output before certificate completion"
+            )
+    peptide_inputs.validate_file_identity(
+        result["inventory"]["offered_forms"], "offered native inventory before completion"
+    )
+    relations.atomic_complete(certificate, result, exclusive=True)
     return result
 
 

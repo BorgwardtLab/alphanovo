@@ -476,6 +476,8 @@ def _reuse_assignment_audit(stage, inputs, outputs, files):
             "database": outputs["search_database"],
             "producer": inputs["protein_assignment_source"],
             "peptide_inputs_producer": inputs["peptide_input_source"],
+            "assignment_files_producer": inputs["assignment_files_producer"],
+            "file_relations_producer": inputs["file_relations_producer"],
             "java": inputs["java"],
         },
         "files": files,

@@ -37,7 +37,6 @@ dependencies = [
     "pyahocorasick",
     "hydra-submitit-launcher",
     "alphapepttools @ git+https://github.com/pjhartout/alphapepttools.git@lazy-imports",
-    "duckdb>=1.4,<2",
 ]
 readme = "README.md"
 license = {file = "LICENSE"}

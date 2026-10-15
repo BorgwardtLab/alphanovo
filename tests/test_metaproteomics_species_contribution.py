@@ -8,6 +8,8 @@ import pytest
 from experiments.metaproteomics_explorations import isobaric_workers
 from experiments.metaproteomics_explorations import species_contribution as contribution
 from experiments.metaproteomics_explorations.isobaric_taxonomy import ReferenceFiles
+from outputs import anchor_mapping_inputs as native_inputs
+from outputs.anchor_mapping_evidence import membership_hash
 
 
 @pytest.fixture
@@ -127,11 +129,20 @@ def frozen_inputs(tmp_path):
     )
     inputs = {
         "schema": contribution.INPUT_SCHEMA,
+        "acceptance": contribution.REPORTED_PSM_ACCEPTANCE,
+        "psm_probability": contribution._file_identity(Path(contribution.entrapment.__file__)),
+        "run_memberships": {
+            sample: {source: int(group[source].sum()) for source in ("catalogue", "appended")}
+            for sample, group in evidence.groupby("sample")
+        },
         "producer": {"historical_creator": "not the current execution producer"},
         "shards": 99,
         "mapping": contribution.MAPPING_RULES,
         "population": {"kind": "anplus_identifications", "search_arm": "uhgp90", "peptide_count": 4},
-        "searches": {"uhgp90_standard": {"a": {}, "b": {}}, "uhgp90": {"a": {}, "b": {}}},
+        "searches": {
+            arm: {sample: {"validated_counts": {"background": 2, "prediction": 2}} for sample in ("a", "b")}
+            for arm in ("uhgp90_standard", "uhgp90")
+        },
         "references": {
             key: contribution._file_identity(path)
             for key, path in (("uniref100", uniref), ("uhgp90", uhgp), ("nodes", nodes), ("names", names))
@@ -142,8 +153,48 @@ def frozen_inputs(tmp_path):
     contribution._write_json_atomic(directory / "INPUTS.json", inputs)
     baseline = tmp_path / "baseline"
     baseline.mkdir()
-    original = {**inputs, "schema": "metaproteomics_isobaric_taxonomy/v1"}
+    original = {
+        **inputs,
+        "schema": "metaproteomics_isobaric_taxonomy/v1",
+        "analysis_identity": {"cohort": {"samples": ["a", "b"]}},
+    }
     contribution._write_json_atomic(baseline / "ORIGINAL.json", original)
+    frozen_baseline = {
+        "schema": native_inputs.SCHEMA,
+        "scientific_model": native_inputs.MODEL,
+        "acceptance": contribution.REPORTED_PSM_ACCEPTANCE,
+        "population": {
+            "kind": "identifications",
+            "search_arm": "uhgp90_standard",
+            "peptide_count": 1,
+            "accepted_psms": 2,
+            "catalogue_psms": 2,
+            "appended_psms": 0,
+            "acceptance": contribution.REPORTED_PSM_ACCEPTANCE,
+        },
+        "analysis_identity": original["analysis_identity"],
+        "searches": original["searches"],
+        "references": original["references"],
+        "accepted_counts": {
+            "uhgp90_standard": {sample: {"catalogue": 1, "appended": 0} for sample in ("a", "b")},
+            "uhgp90": inputs["run_memberships"],
+        },
+        "run_memberships": {
+            sample: {
+                source: {
+                    "accepted": int(source == "catalogue"),
+                    "unique_normalized_peptides": int(source == "catalogue"),
+                    "normalized_membership_sha256": membership_hash({"BASELINE"} if source == "catalogue" else set()),
+                }
+                for source in ("catalogue", "appended")
+            }
+            for sample in ("a", "b")
+        },
+        "original_inputs": contribution._file_identity(baseline / "ORIGINAL.json"),
+        "probability_filter": contribution._file_identity(Path(contribution.entrapment.__file__)),
+        "input_contract": contribution._file_identity(Path(native_inputs.__file__)),
+    }
+    contribution._write_json_atomic(baseline / "INPUTS.json", frozen_baseline)
     pd.DataFrame({"norm": ["BASELINE"], "species_taxid": pd.array([12], dtype="Int64")}).to_parquet(
         baseline / "baseline_peptide_lca.parquet", index=False
     )
@@ -157,7 +208,9 @@ def frozen_inputs(tmp_path):
             "scientific_model": "spectrum_constrained_mass_intervals/v1",
             "execution_complete": True,
             "search_arm": "uhgp90_standard",
-            "inputs": {"original_input_manifest": contribution._file_identity(baseline / "ORIGINAL.json")},
+            "acceptance": contribution.REPORTED_PSM_ACCEPTANCE,
+            "probability_filter": frozen_baseline["probability_filter"],
+            "inputs": {"original_input_manifest": contribution._file_identity(baseline / "INPUTS.json")},
             "references": inputs["references"],
             "outputs": {
                 name: contribution._file_identity(baseline / name)
@@ -381,3 +434,66 @@ def test_corrupt_commit_is_rejected_before_scheduling_missing_cells(planned_grid
     assert {path: path.read_bytes() for path in damaged} == damaged
     assert not (destination / "0_1.json").exists()
     assert not (destination / "0_1.parquet").exists()
+
+
+def test_report_probability_filter_requires_qualifying_psm_before_peptide_deduplication(tmp_path):
+    rows = [
+        {"Peptide": "PEPTIDE", "Protein": "catalogue", "Probability": "0.989999"},
+        {"Peptide": "PEPTIDE", "Protein": "catalogue", "Probability": "0.99"},
+        {"Peptide": "APPENDED", "Protein": "a|alphanovo_1", "Probability": "0.99"},
+        {"Peptide": "LOWTARGET", "Protein": "catalogue", "Probability": "0.98"},
+        {"Peptide": "LOWADDITION", "Protein": "a|alphanovo_2", "Probability": "0.98"},
+        {"Peptide": "DECOYPEPTIDE", "Protein": "rev_catalogue", "Probability": "1"},
+    ]
+    report = tmp_path / "psm.tsv"
+    pd.DataFrame(rows).assign(**{"Spectrum File": "run_a"}).to_csv(report, sep="\t", index=False)
+    assert contribution._accepted_peptides(report) == {
+        "catalogue": {contribution.normalize_peptide_sequence("PEPTIDE")},
+        "appended": {contribution.normalize_peptide_sequence("APPENDED")},
+    }
+
+
+def test_zero_qualifying_run_remains_in_bound_cohort_without_mapping_false_support(frozen_inputs):
+    root, directory, inputs = frozen_inputs
+    evidence = pd.read_parquet(inputs["evidence"]["path"])
+    evidence = evidence.loc[evidence["sample"] == "a"].reset_index(drop=True)
+    evidence.to_parquet(directory / "evidence_by_run.parquet", index=False)
+    contribution.peptide_populations(evidence)[["norm", "catalogue", "appended"]].to_parquet(
+        directory / "queries.parquet", index=False
+    )
+    inputs["run_memberships"]["b"] = {"catalogue": 0, "appended": 0}
+    inputs["population"]["peptide_count"] = 2
+    for key, name in (("queries", "queries.parquet"), ("evidence", "evidence_by_run.parquet")):
+        inputs[key] = contribution._file_identity(directory / name)
+    contribution._write_json_atomic(directory / "INPUTS.json", inputs)
+    _map_grid(root)
+    contribution.merge(output_root=root, baseline_comparison=root / "baseline")
+    table = contribution.load_taxonomy(root)
+    assert set(table["norm"]) == set(evidence["norm"])
+    assert json.loads((directory / "INPUTS.json").read_text())["run_memberships"]["b"] == {
+        "catalogue": 0,
+        "appended": 0,
+    }
+    assert (directory / "MAPPING.json").exists()
+
+
+def test_zero_qualifying_population_publishes_empty_typed_mapping(frozen_inputs):
+    root, directory, inputs = frozen_inputs
+    evidence = pd.read_parquet(inputs["evidence"]["path"]).iloc[:0]
+    evidence.to_parquet(directory / "evidence_by_run.parquet", index=False)
+    contribution.peptide_populations(evidence)[["norm", "catalogue", "appended"]].to_parquet(
+        directory / "queries.parquet", index=False
+    )
+    inputs["run_memberships"] = {sample: {"catalogue": 0, "appended": 0} for sample in ("a", "b")}
+    inputs["population"]["peptide_count"] = 0
+    for key, name in (("queries", "queries.parquet"), ("evidence", "evidence_by_run.parquet")):
+        inputs[key] = contribution._file_identity(directory / name)
+    contribution._write_json_atomic(directory / "INPUTS.json", inputs)
+    _map_grid(root, query_shards=1)
+    contribution.merge(output_root=root, baseline_comparison=root / "baseline")
+    table = contribution.load_taxonomy(root)
+    assert table.empty
+    assert table["catalogue"].dtype == bool
+    assert table["appended"].dtype == bool
+    assert pd.read_csv(directory / contribution.SPECIES_RUN_TABLE).empty
+    assert (directory / "MAPPING.json").exists()

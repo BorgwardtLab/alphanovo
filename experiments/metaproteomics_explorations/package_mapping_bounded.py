@@ -12,7 +12,6 @@ from loguru import logger
 from alphanovo.utils.logging import configure_logging
 from experiments.metaproteomics_explorations import package_mapping_bounded_rules as rules
 from experiments.metaproteomics_explorations import package_mapping_expanded as legacy
-from experiments.metaproteomics_explorations import package_mapping_expanded_rules as legacy_rules
 from experiments.metaproteomics_explorations import package_mapping_scan as scan_io
 from experiments.metaproteomics_explorations import package_mapping_shared as shared
 from experiments.metaproteomics_explorations.package_mapping_bounded_prepare import prepare
@@ -29,55 +28,6 @@ def _producers() -> dict:
         "bounded_scanner": runner.identity(__file__),
         "bounded_rules": runner.identity(rules.__file__),
     }
-
-
-def _legacy_parts(preparation: dict, group: dict, original_scan: dict) -> tuple[dict, dict | None]:
-    if group["kind"] != "sequence" or group["query_coverage"]["counts"]["searchable"] == 0:
-        return {}, None
-    root = Path(preparation["legacy_scan_root"]) / "groups" / f"{group['legacy_group']:04d}"
-    path = root / "WORK.json"
-    if not path.exists():
-        return {}, None
-    identity = runner.identity(path)
-    work = runner.read_json(path)
-    expected = {
-        "engine": legacy.ENGINE,
-        "scientific_model": legacy_rules.MODEL,
-        "policy": legacy_rules.POLICY,
-        "preparation": preparation["legacy_preparation"],
-        "database": group["legacy_database"],
-        "references": preparation["references"],
-        "group": group["legacy_group"],
-        "partitions": original_scan["partitions"],
-        "partition_counts": original_scan["partition_counts"],
-        "chunk_residues": original_scan["chunk_residues"],
-        "producers": legacy._producer_identities(),
-    }
-    if any(work[key] != value for key, value in expected.items()):
-        raise ValueError(f"Legacy group {group['group']} native candidate bindings differ")
-    prior = runner.read_json(runner.check_identity(preparation["legacy_preparation"]))
-    prior_group = prior["groups"][group["legacy_group"]]
-    if (
-        prior_group["database"] != group["legacy_database"]
-        or prior_group["query_coverage"] != work["query_coverage"]
-        or group["delta_counts"]["sequence"] != prior_group["delta_counts"]["by_depth"]["2"]["sequence"]
-        or group["query_coverage"]["counts"]["bag"] != 0
-    ):
-        raise ValueError("Bounded sequence population is not the declared complete legacy depth-two subset")
-    digest = hashlib.sha256(runner.compact(work).encode()).hexdigest()
-    found = shared._completed(root, digest, work["partition_counts"], work["query_coverage"]["counts"]["searchable"])
-    selector = {"depth": 2, "max_source_id": preparation["source_counts"]["sequence"]}
-    certificate = {
-        "work": identity,
-        "work_sha256": digest,
-        "legacy_query_coverage": work["query_coverage"],
-        "bounded_query_coverage": group["query_coverage"],
-        "query_filter": selector,
-        "meaning": "Complete unrestricted structural candidate superset; native owner windows and terminal eligibility are reapplied during reduction",
-    }
-    return {
-        key: {**shard, "query_filter": selector, "candidate_reuse": certificate} for key, shard in found.items()
-    }, certificate
 
 
 def _scan_group(  # noqa: PLR0913 -- explicit frozen scan bindings
@@ -99,7 +49,7 @@ def _scan_group(  # noqa: PLR0913 -- explicit frozen scan bindings
         "group": group["group"],
         "kind": group["kind"],
         "preparation": preparation_identity,
-        "database": group["database"],
+        "queries": group["queries"],
         "query_coverage": group["query_coverage"],
         "references": preparation["references"],
         "producers": producers,
@@ -107,7 +57,7 @@ def _scan_group(  # noqa: PLR0913 -- explicit frozen scan bindings
         "partition_counts": original_scan["partition_counts"],
         "chunk_residues": original_scan["chunk_residues"],
     }
-    for record in (group["database"], group["cached"]):
+    for record in (group["queries"], group["cached"]):
         runner.check_identity(record, digest=True)
     with (output / ".scan.lock").open("a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -117,7 +67,7 @@ def _scan_group(  # noqa: PLR0913 -- explicit frozen scan bindings
         searchable = group["query_coverage"]["counts"]["searchable"]
         completed = shared._completed(output, digest, counts, searchable)
         reuse_path = output / "REUSE.json"
-        reused, certificate = _legacy_parts(preparation, group, original_scan)
+        reused, certificate = {}, None
         reuse = {"work_sha256": digest, "certificate": certificate, "shards": [reused[key] for key in sorted(reused)]}
         if reuse_path.exists():
             if runner.read_json(reuse_path) != reuse:
@@ -328,15 +278,15 @@ def scan(  # noqa: C901, PLR0915 -- bounded group scheduling and immutable cover
 @app.command("prepare")
 def prepare_command(  # noqa: PLR0913 -- explicit CLI controls
     source: Path = typer.Option(...),
-    expanded: Path = typer.Option(...),
     output: Path = typer.Option(...),
     workers: int = typer.Option(...),
     memory_gb: int = typer.Option(...),
     progress_seconds: float = 60,
+    sequence_groups: int = typer.Option(32, min=1),
 ) -> None:
     """Prepare all bounded aliases and immutable source routing."""
     configure_logging(output.parent / "logs" / "prepare.log")
-    prepare(source, expanded, output, workers, memory_gb, progress_seconds)
+    prepare(source, output, workers, memory_gb, progress_seconds, sequence_groups)
 
 
 @app.command("scan")

@@ -2,18 +2,22 @@
 
 import json
 import re
-import sqlite3
-from contextlib import closing
+from collections.abc import Iterator
 from dataclasses import asdict
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 
 import numpy as np
 import pandas as pd
+import pyarrow as pa
+import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import typer
 from alphabase.constants.atom import MASS_PROTON
 
 from alphanovo.tokenizers.tokenizers import Alphabet
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations import reinjection_crossfit as workflow
 from experiments.metaproteomics_explorations import reinjection_raw_cache as raw_cache
 from experiments.metaproteomics_explorations.reinjection_catalog import validate_catalog
@@ -29,6 +33,7 @@ from experiments.metaproteomics_explorations.reinjection_screen import (
     ScreenObservation,
     ScreenSettings,
     current_scientific_definitions,
+    reference_index_metadata,
     reference_index_scientific_definitions,
 )
 from experiments.metaproteomics_explorations.validation import require as _require
@@ -169,10 +174,10 @@ def cache_prepare(
         return
     start_workspace(stage, root, binding, resume=resume)
     workflow.validate(owners[0]["mzml"])
-    metadata = raw_cache.build_cache(Path(owners[0]["mzml"]["path"]), scans, stage / "spectra.sqlite")
+    metadata = raw_cache.build_cache(Path(owners[0]["mzml"]["path"]), scans, stage / "spectra.json")
     workflow.record(
         stage / "COMPLETE.json",
-        {"binding": binding, "coverage": metadata, "outputs": {"cache": workflow.identity(stage / "spectra.sqlite")}},
+        {"binding": binding, "coverage": metadata, "outputs": {"cache": workflow.identity(stage / "spectra.json")}},
     )
 
 
@@ -241,12 +246,12 @@ def index_build(
         return
     start_workspace(stage, root, binding, resume=resume)
     coverage = build_partition(
-        partitioning, shard, stage / "reference.sqlite", scientific_settings, native_digest=native_digest
+        partitioning, shard, stage / "reference.json", scientific_settings, native_digest=native_digest
     )
     workflow.validate(binding["native_digest"])
     workflow.record(
         stage / "COMPLETE.json",
-        {"binding": binding, "coverage": coverage, "outputs": {"index": workflow.identity(stage / "reference.sqlite")}},
+        {"binding": binding, "coverage": coverage, "outputs": {"index": workflow.identity(stage / "reference.json")}},
     )
 
 
@@ -317,7 +322,7 @@ def _validated_adopted_parts(  # noqa: PLR0913 -- explicit scientific inputs and
             completed["complete"] and completed["reference_definition"] == expected_definition,
             "Shared index numerical chemistry or completion differs",
         )
-        path = source_index_root / f"{shard:03d}.sqlite"
+        path = source_index_root / f"{shard:03d}.index.json"
         before = physical_index_state(path)
         if verified_parts is None:
             identity = workflow.identity(path)
@@ -336,10 +341,7 @@ def _validated_adopted_parts(  # noqa: PLR0913 -- explicit scientific inputs and
             before == physical_index_state(path),
             "Shared physical index changed during complete SHA256 verification",
         )
-        with closing(sqlite3.connect(f"file:{path.resolve()}?mode=ro&immutable=1", uri=True)) as db:
-            row = db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
-        _require(row is not None, "Shared reference index lacks committed completion")
-        metadata = json.loads(row[0])
+        metadata = reference_index_metadata(path)
         _require(
             metadata == completed["coverage"]
             and metadata["status"] == "complete"
@@ -605,18 +607,62 @@ def shared_observations(frames: list[pd.DataFrame], run: str) -> pd.DataFrame:
     return ordered[0]
 
 
-def assign_owner_blocks(db: sqlite3.Connection, block_size: int) -> int:
-    """Rank the entire cohort once; ties never split an owner or change its evidence."""
-    _require(not block_size < 1, "Owner block size must be positive")
-    db.execute("CREATE TABLE owner_blocks (owner INTEGER PRIMARY KEY, rank INTEGER UNIQUE, block INTEGER)")
-    db.execute(
-        "INSERT INTO owner_blocks SELECT owner, rank, rank / ? FROM "
-        "(SELECT owner, ROW_NUMBER() OVER (ORDER BY mass, run, prediction_row) - 1 AS rank FROM owners)",
-        (block_size,),
+OWNER_INPUT_SCHEMA = pa.schema(
+    [
+        ("owner", pa.int64()),
+        ("mass", pa.float64()),
+        ("run", pa.string()),
+        ("prediction_row", pa.int64()),
+        ("candidate_id", pa.string()),
+        ("observation", pa.string()),
+        ("fold_owners", pa.string()),
+        ("peak_mz", pa.binary()),
+        ("peak_intensity", pa.binary()),
+    ]
+)
+OWNER_SCHEMA = pa.schema([*OWNER_INPUT_SCHEMA, ("rank", pa.int64()), ("block", pa.int64())])
+
+
+def assign_owner_blocks(owners: pa.Table, block_size: int) -> pa.Table:
+    """Return all owners ranked by native mass and physical acquisition identity.
+
+    Parameters
+    ----------
+    owners : pyarrow.Table
+        Owner records with mass, run and prediction-row columns.
+    block_size : int
+        Maximum physical owners in a screening block.
+
+    Returns
+    -------
+    pyarrow.Table
+        Globally sorted owners with dense rank and block columns.
+    """
+    _require(block_size > 0, "Owner block size must be positive")
+    order = pc.sort_indices(
+        owners,
+        sort_keys=[("mass", "ascending"), ("run", "ascending"), ("prediction_row", "ascending")],
+        null_placement="at_start",
     )
-    db.execute("CREATE INDEX owner_block_lookup ON owner_blocks(block, rank)")
-    count = db.execute("SELECT COUNT(*) FROM owner_blocks").fetchone()[0]
-    return (count + block_size - 1) // block_size
+    ranked = owners.take(order)
+    ranks = np.arange(len(ranked), dtype=np.int64)
+    return ranked.append_column("rank", pa.array(ranks)).append_column("block", pa.array(ranks // block_size))
+
+
+def _publish_owner_blocks(source: Path, destination: Path, block_size: int) -> int:
+    with TemporaryDirectory(prefix="reinjection-owner-sort-") as temporary:
+        ordered = relations.external_sort(
+            source, Path(temporary) / "ordered.parquet", ["mass", "run", "prediction_row"], memory_bytes=256 * 1024**2
+        )
+        offset = 0
+        with pq.ParquetWriter(destination, OWNER_SCHEMA, compression="zstd") as writer:
+            for batch in relations.scan_batches(ordered, batch_size=block_size):
+                rank = np.arange(offset, offset + len(batch), dtype=np.int64)
+                table = pa.Table.from_batches([batch]).append_column("rank", pa.array(rank))
+                table = table.append_column("block", pa.array(rank // block_size))
+                writer.write_table(table, row_group_size=block_size)
+                offset += len(batch)
+    return offset
 
 
 def _discovery_owner_inputs(*, inputs: dict, preflight: dict, root: Path) -> tuple:
@@ -643,16 +689,88 @@ def _discovery_owner_inputs(*, inputs: dict, preflight: dict, root: Path) -> tup
             "Discovery provenance or held-out exclusion changed",
         )
         workflow.validate(completed["outputs"]["observations"])
-        frame = pd.read_parquet(completed["outputs"]["observations"]["path"], columns=columns)
-        _require(
-            frame["fold"].eq(fold).all() and set(frame["run"]).issubset(split["discovery"]),
-            "Foreign or held-out discovery observation",
-        )
-        frames[fold] = frame
+        path = Path(completed["outputs"]["observations"]["path"])
+        count = 0
+        for batch in relations.scan_batches(path, columns=["fold", "run"]):
+            _require(
+                all(value == fold for value in batch.column("fold").to_pylist())
+                and set(batch.column("run").to_pylist()).issubset(split["discovery"]),
+                "Foreign or held-out discovery observation",
+            )
+            count += len(batch)
+        frames[fold] = {"path": path, "columns": columns, "rows": count}
         discoveries[fold] = workflow.identity(marker)
     for owner in inputs["runs"]:
         raw_markers[owner["run"]] = workflow.identity(root / "screen" / "raw" / owner["run"] / "COMPLETE.json")
     return discoveries, frames, raw_markers
+
+
+def _physical_owner_rows(inputs: dict, frames: dict, provenance: tuple[dict, dict, dict]) -> Iterator[dict]:
+    raw_markers, preflight, global_bindings = provenance
+    alphabet = Alphabet()
+    owner_index = 0
+    for owner in inputs["runs"]:
+        run = owner["run"]
+        run_frames = [
+            pd.read_parquet(frames[fold]["path"], columns=frames[fold]["columns"], filters=[("run", "==", run)])
+            for fold, split in sorted(inputs["folds"].items())
+            if run in split["discovery"]
+        ]
+        observations = shared_observations(run_frames, run)
+        _require(
+            bool(observations["mzml_path"].eq(owner["mzml"]["path"]).all()),
+            "Discovery raw acquisition differs from frozen owner",
+        )
+        _require(
+            bool(observations["spec_idx"].eq(observations["spec_idx"].astype("int64")).all()),
+            "Prediction native scan identity is not integral",
+        )
+        cached = workflow.load(Path(raw_markers[run]["path"]))
+        cache_identity = cached["outputs"]["cache"]
+        _require(
+            cached["binding"]["preflight"] == preflight and cached["binding"]["run"] == run,
+            "Raw cache belongs to another acquisition or input freeze",
+        )
+        metadata = raw_cache.cache_metadata(
+            Path(cache_identity["path"]), cache_identity, validated_binding=global_bindings[run]
+        )
+        _require(
+            metadata == cached["coverage"] and metadata["source"] == owner["mzml"],
+            "Raw cache physical acquisition or coverage changed",
+        )
+        by_scan = {int(scan): group.to_dict("records") for scan, group in observations.groupby("spec_idx")}
+        fold_owners = {
+            int(row): group[["fold", "observation_id"]].to_dict("records")
+            for row, group in pd.concat(run_frames).groupby("prediction_row")
+        }
+        seen = set()
+        for raw in raw_cache.read_cached(
+            Path(cache_identity["path"]),
+            set(by_scan),
+            expected=cache_identity,
+            validated_binding=global_bindings[run],
+        ):
+            for row in by_scan[raw["scan"]]:
+                observation = source_observation(row, raw, alphabet)
+                values = {
+                    key: value for key, value in vars(observation).items() if key not in ("peak_mz", "peak_intensity")
+                }
+                mass = (observation.precursor_mz - MASS_PROTON) * observation.charge
+                yield {
+                    "owner": owner_index,
+                    "mass": mass,
+                    "run": run,
+                    "prediction_row": int(row["prediction_row"]),
+                    "candidate_id": row["candidate_id"],
+                    "observation": json.dumps(values),
+                    "fold_owners": json.dumps(fold_owners[int(row["prediction_row"])]),
+                    "peak_mz": np.asarray(observation.peak_mz, dtype="<f8").tobytes(),
+                    "peak_intensity": np.asarray(observation.peak_intensity, dtype="<f8").tobytes(),
+                }
+                owner_index += 1
+                seen.add(row["prediction_row"])
+        _require(seen == set(observations["prediction_row"]), "Physical raw observation coverage is not exact")
+        raw_cache.validate_cache_unchanged(Path(cache_identity["path"]))
 
 
 @app.command("owners-prepare")
@@ -669,102 +787,33 @@ def owners_prepare(*, root: Annotated[Path, typer.Option()], block_size: int = 2
         "raw_caches": raw_markers,
         "global_raw_cache_validation": global_identity,
         "block_size": block_size,
+        "file_relations": workflow.identity(Path(relations.__file__)),
         "producer": workflow.identity(Path(__file__)),
     }
     stage = root / "screen" / "owners"
     if workflow.complete(stage, binding):
         return
     start_workspace(stage, root, binding, resume=resume)
-    path = stage / "owners.sqlite"
-    alphabet = Alphabet()
-    with closing(sqlite3.connect(path)) as db:
-        db.execute(
-            "CREATE TABLE owners (owner INTEGER PRIMARY KEY, mass REAL, run TEXT NOT NULL, "
-            "prediction_row INTEGER NOT NULL, candidate_id TEXT NOT NULL, observation TEXT NOT NULL, "
-            "fold_owners TEXT NOT NULL, peak_mz BLOB NOT NULL, peak_intensity BLOB NOT NULL, "
-            "UNIQUE(run, prediction_row))"
+    path = stage / "owners.parquet"
+    with TemporaryDirectory(prefix="reinjection-owners-") as temporary:
+        staged = Path(temporary) / "owners.parquet"
+        count = relations.write_rows(
+            staged,
+            OWNER_INPUT_SCHEMA,
+            _physical_owner_rows(inputs, frames, (raw_markers, preflight, global_bindings)),
+            batch_size=512,
         )
-        for owner in inputs["runs"]:
-            run = owner["run"]
-            run_frames = [
-                frames[fold].loc[frames[fold]["run"].eq(run)]
-                for fold, split in sorted(inputs["folds"].items())
-                if run in split["discovery"]
-            ]
-            observations = shared_observations(run_frames, run)
-            _require(
-                bool(observations["mzml_path"].eq(owner["mzml"]["path"]).all()),
-                "Discovery raw acquisition differs from frozen owner",
-            )
-            _require(
-                bool(observations["spec_idx"].eq(observations["spec_idx"].astype("int64")).all()),
-                "Prediction native scan identity is not integral",
-            )
-            cached = workflow.load(Path(raw_markers[run]["path"]))
-            cache_identity = cached["outputs"]["cache"]
-            _require(
-                cached["binding"]["preflight"] == preflight and cached["binding"]["run"] == run,
-                "Raw cache belongs to another acquisition or input freeze",
-            )
-            metadata = raw_cache.cache_metadata(
-                Path(cache_identity["path"]), cache_identity, validated_binding=global_bindings[run]
-            )
-            _require(
-                metadata == cached["coverage"] and metadata["source"] == owner["mzml"],
-                "Raw cache physical acquisition or coverage changed",
-            )
-            by_scan = {int(scan): group.to_dict("records") for scan, group in observations.groupby("spec_idx")}
-            fold_owners = {
-                int(row): group[["fold", "observation_id"]].to_dict("records")
-                for row, group in pd.concat(run_frames).groupby("prediction_row")
-            }
-            seen = set()
-            for raw in raw_cache.read_cached(
-                Path(cache_identity["path"]),
-                set(by_scan),
-                expected=cache_identity,
-                validated_binding=global_bindings[run],
-            ):
-                for row in by_scan[raw["scan"]]:
-                    observation = source_observation(row, raw, alphabet)
-                    values = {
-                        key: value
-                        for key, value in vars(observation).items()
-                        if key not in ("peak_mz", "peak_intensity")
-                    }
-                    mass = (observation.precursor_mz - MASS_PROTON) * observation.charge
-                    db.execute(
-                        "INSERT INTO owners (mass,run,prediction_row,candidate_id,observation,fold_owners,"
-                        "peak_mz,peak_intensity) VALUES (?,?,?,?,?,?,?,?)",
-                        (
-                            mass,
-                            run,
-                            int(row["prediction_row"]),
-                            row["candidate_id"],
-                            json.dumps(values),
-                            json.dumps(fold_owners[int(row["prediction_row"])]),
-                            np.asarray(observation.peak_mz, dtype="<f8").tobytes(),
-                            np.asarray(observation.peak_intensity, dtype="<f8").tobytes(),
-                        ),
-                    )
-                    seen.add(row["prediction_row"])
-            _require(seen == set(observations["prediction_row"]), "Physical raw observation coverage is not exact")
-            raw_cache.validate_cache_unchanged(Path(cache_identity["path"]))
-            db.commit()
-        blocks = assign_owner_blocks(db, block_size)
-        count = db.execute("SELECT COUNT(*) FROM owners").fetchone()[0]
-        projections = sum(len(frame) for frame in frames.values())
-        _require(projections == 2 * count, "Physical owners do not have exactly two fold projections")
-        coverage = {
-            "binding": binding,
-            "owners": count,
-            "fold_projections": projections,
-            "blocks": blocks,
-            "ordering": "native neutral precursor mass, run, prediction_row; no scientific filtering",
-        }
-        db.execute("CREATE TABLE metadata (key TEXT PRIMARY KEY, value TEXT NOT NULL)")
-        db.execute("INSERT INTO metadata VALUES ('completion', ?)", (json.dumps(coverage, sort_keys=True),))
-        db.commit()
+        _require(_publish_owner_blocks(staged, path, block_size) == count, "Owner sorting lost physical records")
+    projections = sum(frame["rows"] for frame in frames.values())
+    _require(projections == 2 * count, "Physical owners do not have exactly two fold projections")
+    coverage = {
+        "binding": binding,
+        "owners": count,
+        "fold_projections": projections,
+        "blocks": (count + block_size - 1) // block_size,
+        "ordering": "native neutral precursor mass, run, prediction_row; no scientific filtering",
+        "format": "native_screen_owners/parquet/v1",
+    }
     for item in [*discoveries.values(), *raw_markers.values(), global_identity, binding["producer"]]:
         workflow.validate(item)
     _require(
@@ -791,6 +840,7 @@ def prepared_owners(root: Path, inputs: dict) -> tuple[dict, dict]:
         "Owner cohort belongs to another input freeze",
     )
     workflow.validate(binding["producer"])
+    workflow.validate(binding["file_relations"])
     for item in [*binding["discoveries"].values(), *binding["raw_caches"].values()]:
         workflow.validate(item)
     global_bindings, global_identity = validated_cache_bindings(root, inputs)
@@ -815,12 +865,15 @@ def prepared_owners(root: Path, inputs: dict) -> tuple[dict, dict]:
         and (output["mtime_ns"] == prepared["physical_state"]["mtime_ns"]),
         "Prepared owner cohort physical identity changed",
     )
-    with closing(sqlite3.connect(f"file:{path.resolve()}?mode=ro&immutable=1", uri=True)) as db:
-        row = db.execute("SELECT value FROM metadata WHERE key='completion'").fetchone()
-    _require(
-        row is not None and json.loads(row[0]) == prepared["coverage"] and (prepared["coverage"]["binding"] == binding),
-        "Prepared owner cohort completion changed",
-    )
+    with pq.ParquetFile(path) as reader:
+        _require(
+            reader.schema_arrow == OWNER_SCHEMA
+            and reader.metadata.num_rows == prepared["coverage"]["owners"]
+            and reader.num_row_groups == prepared["coverage"]["blocks"]
+            and prepared["coverage"]["binding"] == binding
+            and prepared["coverage"]["format"] == "native_screen_owners/parquet/v1",
+            "Prepared owner cohort completion changed",
+        )
     _require(
         physical_index_state(path) == prepared["physical_state"],
         "Prepared owner cohort changed while reading completion",
@@ -873,21 +926,25 @@ def screen_block(
     start_workspace(stage, root, binding, resume=resume)
     path = Path(prepared["outputs"]["owners"]["path"])
     observations, provenance = [], []
-    with closing(sqlite3.connect(f"file:{path.resolve()}?mode=ro&immutable=1", uri=True)) as db:
-        for row in db.execute(
-            "SELECT o.observation,o.peak_mz,o.peak_intensity,o.prediction_row,o.candidate_id,o.fold_owners "
-            "FROM owner_blocks b JOIN owners o ON o.owner=b.owner WHERE b.block=? ORDER BY b.rank",
-            (block,),
-        ):
-            values = json.loads(row[0])
-            observations.append(
-                ScreenObservation(
-                    **values,
-                    peak_mz=np.frombuffer(row[1], dtype="<f8"),
-                    peak_intensity=np.frombuffer(row[2], dtype="<f8"),
-                )
+    with pq.ParquetFile(path) as reader:
+        rows = reader.read_row_group(block).to_pylist()
+    _require(rows and all(row["block"] == block for row in rows), "Physical screening block ownership differs")
+    for row in rows:
+        values = json.loads(row["observation"])
+        observations.append(
+            ScreenObservation(
+                **values,
+                peak_mz=np.frombuffer(row["peak_mz"], dtype="<f8"),
+                peak_intensity=np.frombuffer(row["peak_intensity"], dtype="<f8"),
             )
-            provenance.append({"prediction_row": row[3], "candidate_id": row[4], "fold_owners": json.loads(row[5])})
+        )
+        provenance.append(
+            {
+                "prediction_row": row["prediction_row"],
+                "candidate_id": row["candidate_id"],
+                "fold_owners": json.loads(row["fold_owners"]),
+            }
+        )
     results, counters = screen_complete_cohort(observations, reference_path)
     _require(len(results) == len(observations), "Cohort screening changed physical owner coverage")
     for observation, result, owner in zip(observations, results, provenance, strict=True):

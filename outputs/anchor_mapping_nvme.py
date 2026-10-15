@@ -11,11 +11,11 @@ from types import FrameType
 
 import typer
 
-from experiments.metaproteomics_explorations.artifact_paths import TMP_ROOT
+from experiments.metaproteomics_explorations import file_relations as files
 from outputs import anchor_mapping_runner as runner
 
 app = typer.Typer(add_completion=False)
-INPUTS = ("mapping.sqlite", "queries.tsv", "mass_profile.tsv")
+INPUTS = (*runner.NATIVE_FILES, "queries.tsv", "mass_profile.tsv")
 METADATA = ("preparation.json", "scan.json")
 TABLES = ("psm_maps.tsv", "peptide_maps.tsv")
 
@@ -69,10 +69,8 @@ def publish(source: Path, local: Path, output: Path, state: dict) -> None:
     report = runner.read_json(local / "reduction.json")
     if not report["execution_complete"]:
         raise ValueError("Cannot publish incomplete reduction")
-    for name in (*METADATA, "reduction.sqlite", "reduce.log", *TABLES):
-        temporary = output / f"{name}.tmp"
-        shutil.copyfile(local / name, temporary)
-        temporary.replace(output / name)
+    for name in (*METADATA, "reduce.log", *TABLES):
+        files._publish(local / name, output / name)
     for name in INPUTS:
         (output / name).symlink_to((source / name).resolve())
     for name in TABLES:
@@ -88,11 +86,11 @@ def publish(source: Path, local: Path, output: Path, state: dict) -> None:
 def main(
     source: Path = typer.Option(...),
     output: Path = typer.Option(...),
-    scratch_root: Path = typer.Option(TMP_ROOT),
+    scratch_root: Path = typer.Option(Path(tempfile.gettempdir())),
 ) -> None:
     """Reduce this explicitly bound AN+ cohort using configured scratch storage.
 
-    Intermediate state is disposable. Completed tables and their database are
+    Intermediate state is disposable. Completed tables and preparation files are
     copied to the configured durable output before its completion manifest.
     """
     job_id = os.environ["SLURM_JOB_ID"]
@@ -104,7 +102,6 @@ def main(
     output.mkdir(parents=True, exist_ok=False)
     scratch = Path(tempfile.mkdtemp(prefix=f"anchor-reduce-{os.getuid()}-{job_id}-", dir=scratch_root))
     (scratch / "tmp").mkdir()
-    os.environ["SQLITE_TMPDIR"] = str(scratch / "tmp")
     signal.signal(signal.SIGTERM, stop_on_signal)
     signal.signal(signal.SIGINT, stop_on_signal)
     state_path = output / "nvme_execution.json"
@@ -117,7 +114,7 @@ def main(
         "device": mount,
         "runner": runner.identity(runner.__file__),
         "launcher": runner.identity(__file__),
-        "population": runner.POPULATION,
+        "population": runner.checked_preparation(source)["population"],
         "phase": "staging_full_inputs",
     }
     started = time.perf_counter()
@@ -128,7 +125,7 @@ def main(
             "execution_complete": False,
             "scientific_model": runner.MODEL,
             "schema": "anchor_mapping_reduction/v2",
-            "population": runner.POPULATION,
+            "population": runner.checked_preparation(source)["population"],
         },
     )
     print(f"Using local NVMe {mount} at {scratch}", flush=True)
@@ -159,7 +156,7 @@ def prepare(
     manifest: Path = typer.Option(..., exists=True, dir_okay=False),
     evidence_dir: Path = typer.Option(..., exists=True, file_okay=False),
     output: Path = typer.Option(...),
-    scratch_root: Path = typer.Option(TMP_ROOT),
+    scratch_root: Path = typer.Option(Path(tempfile.gettempdir())),
     min_seed_length: int = typer.Option(1, min=1),
 ) -> None:
     """Prepare in configured scratch, then bind unchanged artifacts at durable paths."""
@@ -173,7 +170,6 @@ def prepare(
     output.mkdir(parents=True, exist_ok=False)
     scratch = Path(tempfile.mkdtemp(prefix=f"anchor-prepare-{os.getuid()}-{job_id}-", dir=scratch_root))
     (scratch / "tmp").mkdir()
-    os.environ["SQLITE_TMPDIR"] = str(scratch / "tmp")
     signal.signal(signal.SIGTERM, stop_on_signal)
     signal.signal(signal.SIGINT, stop_on_signal)
     state = {
@@ -182,7 +178,7 @@ def prepare(
         "device": mount,
         "scratch": str(scratch),
         "output": str(output),
-        "population": runner.POPULATION,
+        "population": runner.load_manifest(manifest)["population"],
         "phase": "preparing",
         "runner": runner.identity(runner.__file__),
         "launcher": runner.identity(__file__),
@@ -204,12 +200,6 @@ def prepare(
         state.update(error=f"{type(error).__name__}: {error}", phase="failed")
         raise
     finally:
-        # Preserve a recoverable, same-cohort ingestion checkpoint on failure.
-        if not state["complete"] and (local / "preparation.ingested.json").exists():
-            for name in ("mapping.sqlite", "mapping.sqlite-journal", "preparation.ingested.json", "prepare.log"):
-                if (local / name).exists():
-                    shutil.copyfile(local / name, output / name)
-            state["recovery"] = "Run anchor_mapping_finalize with this output, evidence directory and manifest"
         shutil.rmtree(scratch)
         state.update(scratch_removed=True, elapsed_seconds=time.perf_counter() - started)
         runner.write_json(state_path, state)

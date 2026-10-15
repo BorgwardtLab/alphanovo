@@ -18,8 +18,7 @@ unset SLURM_HINT SBATCH_HINT
 case "$STAGE" in
     all)
         : "${SOURCE_ROOT:?set the completed baseline cohort root}"
-        : "${EXPANDED_ROOT:?set the preserved depth-three run root}"
-        : "${MEMORY_GB:?set the SQL memory budget}"
+        : "${MEMORY_GB:?set the Arrow working-memory budget}"
         : "${CONCURRENT_GROUPS:?set the resident shared-index group count}"
         for stage in prepare scan reduce; do
             STAGE="$stage" bash "$REPO/experiments/metaproteomics_explorations/slurm/31_bounded_mapping.sbatch"
@@ -28,9 +27,8 @@ case "$STAGE" in
         ;;
     prepare)
         : "${SOURCE_ROOT:?set the completed baseline cohort root}"
-        : "${EXPANDED_ROOT:?set the preserved depth-three run root}"
-        : "${MEMORY_GB:?set the preparation SQL memory budget}"
-        args=(prepare --source "$SOURCE_ROOT" --expanded "$EXPANDED_ROOT"
+        : "${MEMORY_GB:?set the preparation Arrow working-memory budget}"
+        args=(prepare --source "$SOURCE_ROOT" --sequence-groups "${SEQUENCE_GROUPS:-32}"
               --output "$OUTPUT_ROOT/preparation" --workers "$SLURM_CPUS_PER_TASK"
               --memory-gb "$MEMORY_GB")
         ;;
@@ -40,7 +38,7 @@ case "$STAGE" in
               --workers "$SLURM_CPUS_PER_TASK" --concurrent-groups "$CONCURRENT_GROUPS")
         ;;
     reduce)
-        : "${MEMORY_GB:?set the reduction SQL memory budget}"
+        : "${MEMORY_GB:?set the reduction Arrow working-memory budget}"
         args=(reduce --prepared "$OUTPUT_ROOT/preparation" --scan-output "$OUTPUT_ROOT/scan"
               --output "$OUTPUT_ROOT/reduction" --workers "$SLURM_CPUS_PER_TASK"
               --memory-gb "$MEMORY_GB")

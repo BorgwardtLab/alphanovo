@@ -1,7 +1,7 @@
 """Freeze the reconciled paired pooled PSM-derived UHGP analysis population.
 
 Separately filtered peptide report membership is an annotation, not an extra gate.
-All accepted target PSMs and their observation-specific assignments are retained.
+All qualifying target PSMs and their observation-specific assignments are retained.
 """
 
 import csv
@@ -17,6 +17,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import typer
 
+from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.metaproteomics_explorations import dda_verification as dda
 from experiments.metaproteomics_explorations import package_mapping_pooled as pooled
@@ -26,7 +27,11 @@ from outputs import anchor_mapping_runner as runner
 
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 ACCEPTANCE = {
-    "criterion": "target membership in accepted pooled psm.tsv; separately filtered peptide report is annotation only",
+    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
+    "probability_comparator": ">=",
+    "probability_field": "Probability",
+    "probability_aggregation": "inclusive reported PSM Probability >= 0.99 in both target search conditions before counting or peptide deduplication",
+    "criterion": "target membership in independently filtered pooled psm.tsv with reported Probability >= 0.99; separately filtered peptide report membership is annotation",
     "peptide_report_join": "literal Peptide membership before normalization; does not change main acceptance",
     "psm_fdr": 0.01,
     "separate_peptide_report_fdr": 0.01,
@@ -205,13 +210,14 @@ def _census(  # noqa: PLR0913 -- explicit scientific inputs and resource control
     peptide_rows = list(_rows(Path(reports["peptide"]["path"]), {"Peptide", "Protein", "Probability"}))
     allowed = {row["Peptide"] for row in peptide_rows if _target(row)}
     psm_literals, psm_norms, accepted_norms, seen, observed_runs = set(), set(), set(), set(), set()
-    counts = Counter()
-    per_run = Counter()
+    qualifying_literals = set()
+    counts = Counter(dict.fromkeys(("psm_report_rows", "target_psm_rows", "decoy_psm_rows", "accepted_psms"), 0))
+    per_run = Counter(dict.fromkeys(runs, 0))
     observations, assignments, report_batch = [], [], []
     for ordinal, row in enumerate(
         _rows(
             Path(reports["psm"]["path"]),
-            {"Spectrum", "Peptide", "Modified Peptide", "Charge", "Protein", "Probability"},
+            {"Spectrum", "Peptide", "Modified Peptide", "Charge", "Protein", "Probability", "Mapped Proteins"},
         ),
         2,
     ):
@@ -219,7 +225,7 @@ def _census(  # noqa: PLR0913 -- explicit scientific inputs and resource control
             arm=arm, observed_runs=observed_runs, row=row, runs=runs, seen=seen
         )
         target = _target(row)
-        accepted = target
+        accepted = target and passes_percolator_probability(row["Probability"])
         norm = normalize_peptide_sequence(sequence)
         proteins = _proteins(row)
         appended = [protein for protein in proteins if protein.startswith(dda.PREDICTION_TAG)]
@@ -279,6 +285,7 @@ def _census(  # noqa: PLR0913 -- explicit scientific inputs and resource control
             psm_literals.add(sequence)
             psm_norms.add(norm)
         if accepted:
+            qualifying_literals.add(sequence)
             counts["accepted_psms"] += 1
             per_run[run] += 1
             accepted_norms.add(norm)
@@ -303,7 +310,7 @@ def _census(  # noqa: PLR0913 -- explicit scientific inputs and resource control
                 "sequence": row["Peptide"],
                 "norm": normalize_peptide_sequence(row["Peptide"]),
                 "target": _target(row),
-                "supporting_target_psm": row["Peptide"] in psm_literals,
+                "supporting_target_psm": _target(row) and row["Peptide"] in qualifying_literals,
                 "report_row": ordinal,
                 "report_raw": json.dumps(row, sort_keys=True, separators=(",", ":")),
             }
@@ -317,11 +324,11 @@ def _census(  # noqa: PLR0913 -- explicit scientific inputs and resource control
         "peptide_report_rows": len(peptide_rows),
         "target_peptide_report_literals": len(allowed),
         "target_peptide_report_norms": len({normalize_peptide_sequence(value) for value in allowed}),
-        "peptide_report_literals_without_supporting_psm": len(allowed - psm_literals),
+        "peptide_report_literals_without_supporting_psm": len(allowed - qualifying_literals),
         "psm_literals_outside_peptide_report": len(psm_literals - allowed),
-        "accepted_literal_sequences": len(psm_literals),
+        "accepted_literal_sequences": len(qualifying_literals),
         "accepted_norms": len(accepted_norms),
-        "separate_peptide_report_supported_literals": len(allowed & psm_literals),
+        "separate_peptide_report_supported_literals": len(allowed & qualifying_literals),
         "accepted_psms_by_run": dict(sorted(per_run.items())),
     }
 
@@ -495,6 +502,7 @@ def freeze(
             )
         },
         "producer": runner.identity(__file__),
+        "psm_probability": runner.identity(sys.modules[passes_percolator_probability.__module__].__file__),
         "normalization_source": runner.identity(sys.modules[normalize_peptide_sequence.__module__].__file__),
         "schemas": {
             "observations": str(OBS_SCHEMA),
@@ -552,6 +560,8 @@ def freeze(
     }
     result = {
         "complete": True,
+        "acceptance": ACCEPTANCE,
+        "psm_probability": runner.identity(sys.modules[passes_percolator_probability.__module__].__file__),
         "inputs": runner.identity(output / "INPUTS.json"),
         "counts": counts,
         "summary": summary,

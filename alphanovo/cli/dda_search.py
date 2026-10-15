@@ -213,6 +213,8 @@ def _input_bindings(config: DictConfig) -> dict[str, dict]:
         producer=Path(__file__),
         fragpipe_runtime_source=Path(fragpipe.__file__),
         assignment_source=Path(protein_assignments.__file__),
+        assignment_files_producer=Path(protein_assignments.assignment_files.__file__),
+        file_relations_producer=Path(protein_assignments.relations.__file__),
         splitter_source=Path(splitter.__file__),
     )
     paths.update({name: Path(config.tools.java_home) / "bin" / name for name in ("java", "javac", "jar")})

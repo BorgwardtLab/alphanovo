@@ -6,23 +6,26 @@ The frozen reference root and all original scientific tables remain read-only.
 
 import csv
 import json
-import sqlite3
 import sys
+import tempfile
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from itertools import groupby, zip_longest
 from pathlib import Path
 
 import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
 import typer
 
+from alphanovo.utils import entrapment
 from experiments.metaproteomics_explorations import figure_sources, isobaric_taxonomy, species_contribution
+from experiments.metaproteomics_explorations import file_relations as relations
 from outputs import anchor_mapping_runner as runner
-from outputs.anchor_mapping_inputs import POPULATION
+from outputs.anchor_mapping_inputs import ACCEPTANCE, load_manifest
 
 app = typer.Typer(add_completion=False)
 SCHEMA = "anchor_figure_data/v2"
-EXPECTED_PEPTIDES = POPULATION["peptide_count"]
-EXPECTED_PSMS = POPULATION["accepted_psms"]
 REFERENCES = ("uniref100", "uhgp90")
 BOOL_COLUMNS = (
     "catalogue",
@@ -107,30 +110,27 @@ def _validate_mapping_reference(preparation: dict, scan: dict, reduction: dict, 
     )
 
 
-def _validate_input_graph(preparation: dict, *, legacy_baseline: bool) -> dict:
+def _validate_input_graph(preparation: dict, *, baseline: bool) -> dict:
     _bound_identity(preparation["input_manifest"])
-    inputs = runner.read_json(preparation["input_manifest"]["path"])
+    inputs = load_manifest(Path(preparation["input_manifest"]["path"]))
     _require(inputs["evidence"] == preparation["population_census"], "Input manifest census differs")
     _require(inputs["references"] == preparation["references"], "Input manifest references differ")
-    if legacy_baseline:
-        species_contribution.validate_original_inputs(inputs)
-        _require("population" not in preparation, "Baseline requires the explicit legacy AN\u2212 owner reduction")
-    else:
-        _require(inputs.get("schema") == "anplus_identification_inputs/v1", "Not an AN+ census manifest")
-        _require(inputs.get("population") == POPULATION, "AN+ population metadata differs")
-        _bound_identity(inputs["original_inputs"])
-        original = runner.read_json(inputs["original_inputs"]["path"])
-        species_contribution.validate_original_inputs(original)
-        for key in ("searches", "references", "analysis_identity"):
-            _require(inputs[key] == original[key], f"Original input graph differs: {key}")
+    _require(
+        inputs["population"] == preparation["population"] and inputs["acceptance"] == ACCEPTANCE,
+        "Filtered population metadata differs",
+    )
+    _require(
+        inputs["population"]["search_arm"] == ("uhgp90_standard" if baseline else "uhgp90"),
+        "Mapping belongs to a different search condition",
+    )
     return inputs
 
 
-def _validate_mapping(mapping: Path, *, legacy_baseline: bool = False) -> tuple[dict, dict, dict, dict, dict]:
+def _validate_mapping(mapping: Path, *, baseline: bool = False) -> tuple[dict, dict, dict, dict, dict]:
     identities = {name: runner.identity(mapping / f"{name}.json") for name in ("preparation", "scan", "reduction")}
     preparation, scan, reduction = (runner.read_json(mapping / f"{name}.json") for name in identities)
     for name, record in (("preparation", preparation), ("scan", scan), ("reduction", reduction)):
-        version = "v1" if legacy_baseline or name == "scan" else "v2"
+        version = "v1" if name == "scan" else "v2"
         _require(record.get("schema") == f"anchor_mapping_{name}/{version}", f"Incompatible {name} schema")
         _require(record.get("scientific_model") == runner.MODEL, f"Incompatible {name} scientific model")
     _require(preparation.get("complete") is True, "Preparation is not complete")
@@ -149,14 +149,15 @@ def _validate_mapping(mapping: Path, *, legacy_baseline: bool = False) -> tuple[
         _require(record["preparation_sha256"] == identities["preparation"]["sha256"], "Preparation binding differs")
     _require(reduction["scan_sha256"] == identities["scan"]["sha256"], "Reduction scan binding differs")
     _require(sum(reduction["psm_counts"].values()) == preparation["owners"], "Reduction PSM denominator differs")
-    if not legacy_baseline:
-        _require(preparation.get("population") == POPULATION, "Preparation is not the full AN+ cohort")
-        for record in (scan, reduction):
-            _require(record.get("population") == POPULATION, "Execution AN+ population metadata differs")
-        _require(preparation["owners"] == EXPECTED_PSMS, "Unexpected accepted AN+ PSM population")
-        _require(
-            sum(reduction["peptide_counts"].values()) == EXPECTED_PEPTIDES, "Reduction peptide denominator differs"
-        )
+    inputs = _validate_input_graph(preparation, baseline=baseline)
+    population = inputs["population"]
+    for record in (preparation, scan, reduction):
+        _require(record["population"] == population, "Execution filtered population metadata differs")
+    _require(preparation["owners"] == population["accepted_psms"], "Unexpected accepted PSM population")
+    _require(
+        sum(reduction["peptide_counts"].values()) == population["peptide_count"],
+        "Reduction peptide denominator differs",
+    )
     _require(
         set(scan["references"]) == set(REFERENCES) and set(reduction["consumed_shards"]) == set(REFERENCES),
         "Missing or unexpected reference",
@@ -169,11 +170,10 @@ def _validate_mapping(mapping: Path, *, legacy_baseline: bool = False) -> tuple[
     for record in preparation["auxiliary_taxonomy"].values():
         _bound_identity(record)
     for name, record in preparation["files"].items():
-        _bound_identity(record, mapping / name if name == "mapping.sqlite" else None)
-    names = ("psm_maps.tsv",) if legacy_baseline else ("peptide_maps.tsv", "psm_maps.tsv")
+        _bound_identity(record, mapping / name)
+    names = ("psm_maps.tsv",) if baseline else ("peptide_maps.tsv", "psm_maps.tsv")
     for name in names:
         identities[name] = _bound_identity(reduction["files"][name], mapping / name)
-    inputs = _validate_input_graph(preparation, legacy_baseline=legacy_baseline)
     return preparation, scan, reduction, inputs, identities
 
 
@@ -181,7 +181,9 @@ def _read_peptides(path: Path, reduction: dict) -> pd.DataFrame:
     # JSON-heavy raw/resolved taxa and per-run memberships are never materialized.
     table = pd.read_csv(path, sep="\t", usecols=list(PEPTIDE_COLUMNS), dtype="string", keep_default_na=False)
     _require(
-        len(table) == EXPECTED_PEPTIDES and not table["norm"].duplicated().any() and table["norm"].ne("").all(),
+        len(table) == reduction["population"]["peptide_count"]
+        and not table["norm"].duplicated().any()
+        and table["norm"].ne("").all(),
         "Peptide table must cover each cohort norm exactly once",
     )
     for name in BOOL_COLUMNS:
@@ -189,7 +191,8 @@ def _read_peptides(path: Path, reduction: dict) -> pd.DataFrame:
         table[name] = table[name].eq("True").astype(bool)
     table["owner_count"] = pd.to_numeric(table["owner_count"], errors="raise").astype("int64")
     _require(
-        table["owner_count"].gt(0).all() and int(table["owner_count"].sum()) == EXPECTED_PSMS,
+        table["owner_count"].gt(0).all()
+        and int(table["owner_count"].sum()) == reduction["population"]["accepted_psms"],
         "Peptide owner population differs",
     )
     for name in ("known_hit_lca", "all_hit_lca"):
@@ -238,13 +241,15 @@ def _read_peptides(path: Path, reduction: dict) -> pd.DataFrame:
     return table
 
 
-def _catalogue(catalogue_output: Path, identities: dict, norms: pd.Series) -> tuple[pd.DataFrame, dict]:
+def _catalogue(
+    catalogue_output: Path, identities: dict, norms: pd.Series, population: dict
+) -> tuple[pd.DataFrame, dict]:
     manifest_path = catalogue_output / "CATALOGUE.json"
     manifest = runner.read_json(manifest_path)
     _require(
         manifest.get("schema") == "anchor_figure_catalogue/v2"
         and manifest.get("scientific_model") == runner.MODEL
-        and manifest.get("population") == POPULATION
+        and manifest.get("population") == population
         and manifest.get("complete") is True
         and manifest.get("execution_complete") is True,
         "Catalogue presence must have a completed compatible manifest",
@@ -323,6 +328,30 @@ def _species_counts(table: pd.DataFrame) -> pd.DataFrame:
     )
 
 
+def _per_run_tables(
+    local: pd.DataFrame, baseline: pd.DataFrame, baseline_memberships: pd.DataFrame, samples: list[str]
+) -> tuple[pd.DataFrame, pd.DataFrame]:
+    _require(bool(samples) and len(set(samples)) == len(samples), "Per-run comparison needs a declared cohort")
+    baseline_local = baseline_memberships.merge(
+        baseline[["norm", "species_taxid"]], on="norm", how="left", validate="m:1"
+    )
+    _require(
+        set(local["sample"]) <= set(samples) and set(baseline_local["sample"]) <= set(samples),
+        "Comparison membership contains an undeclared acquisition",
+    )
+    support_by_run = {sample: set() for sample in samples}
+    for sample, group in baseline_local.groupby("sample", sort=False):
+        support_by_run[sample] = set(group["species_taxid"].dropna().astype(int))
+    annotated_runs, by_run = [], []
+    for sample in sorted(samples):
+        annotated = _annotate(local.loc[local["sample"].eq(sample)], support_by_run[sample])
+        counts = _species_counts(annotated)
+        counts.insert(0, "sample", sample)
+        annotated_runs.append(annotated)
+        by_run.append(counts)
+    return pd.concat(by_run, ignore_index=True), pd.concat(annotated_runs, ignore_index=True)
+
+
 def _evidence(evidence_path: Path, preparation: dict, inputs: dict, table: pd.DataFrame) -> pd.DataFrame:
     _bound_identity(preparation["population_census"], evidence_path)
     evidence = pd.read_parquet(evidence_path, columns=["sample", "norm", "catalogue", "appended"])
@@ -336,13 +365,18 @@ def _evidence(evidence_path: Path, preparation: dict, inputs: dict, table: pd.Da
         )
     _require((evidence["catalogue"] | evidence["appended"]).all(), "Evidence contains an unowned peptide")
     samples = set(inputs["analysis_identity"]["cohort"]["samples"])
-    _require(set(evidence["sample"]) == samples, "Evidence cohort differs from bound original cohort")
+    _require(
+        set(evidence["sample"])
+        == {sample for sample in samples if sum(inputs["accepted_counts"]["uhgp90"][sample].values()) > 0},
+        "Evidence cohort differs from qualifying original cohort",
+    )
     for arm in ("uhgp90_standard", "uhgp90"):
         _require(set(inputs["searches"][arm]) == samples, f"Search cohort differs: {arm}")
     prepared = {Path(item["evidence"]["path"]).stem: item for item in preparation["evidence"]}
     _require(set(prepared) == samples and len(prepared) == len(preparation["evidence"]), "Prepared run cohort differs")
     emitted = 0
-    for sample, group in evidence.groupby("sample", sort=True):
+    for sample in sorted(samples):
+        group = evidence.loc[evidence["sample"] == sample]
         item = prepared[sample]
         _require(item["complete"] is True and item["sampled"] is False, f"Incomplete evidence: {sample}")
         for source in ("catalogue", "appended"):
@@ -357,7 +391,7 @@ def _evidence(evidence_path: Path, preparation: dict, inputs: dict, table: pd.Da
                 f"Per-run observation coverage differs: {sample}/{source}",
             )
             emitted += counts["emitted"]
-    _require(emitted == EXPECTED_PSMS, "Prepared accepted PSM counts differ")
+    _require(emitted == preparation["population"]["accepted_psms"], "Prepared accepted PSM counts differ")
     cohort = species_contribution.peptide_populations(evidence).set_index("norm")
     actual = table.set_index("norm")
     _require(set(cohort.index) == set(actual.index), "Evidence and mapping peptide unions differ")
@@ -368,67 +402,107 @@ def _evidence(evidence_path: Path, preparation: dict, inputs: dict, table: pd.Da
     return evidence
 
 
+BASELINE_OUTCOME_SCHEMA = pa.schema(
+    [
+        ("owner_id", pa.int64()),
+        ("sample", pa.string()),
+        ("spectrum", pa.string()),
+        ("norm", pa.string()),
+        ("pattern_id", pa.int64()),
+        ("search_complete", pa.bool_()),
+        ("uniref_complete", pa.bool_()),
+        ("uhgp_complete", pa.bool_()),
+        ("evidence_status", pa.string()),
+    ]
+)
+BASELINE_TAXA_SCHEMA = pa.schema([("norm", pa.string()), ("taxid", pa.int64())])
+
+
 def _ingest_baseline_outcomes(
-    db: sqlite3.Connection, reduction: dict, attribution: Callable[[list[int]], dict]
-) -> None:
+    work: Path, reduction: dict, attribution: Callable[[list[int]], dict]
+) -> tuple[Path, Path]:
+    pending = []
+    writer = pq.ParquetWriter(work / "taxa.raw.parquet", BASELINE_TAXA_SCHEMA, compression="zstd")
     counts = Counter()
-    with Path(reduction["files"]["psm_maps.tsv"]["path"]).open(newline="") as stream:
-        for row in csv.DictReader(stream, delimiter="\t"):
-            _require(row["source"] in ("canonical", "denovo"), "Not a legacy baseline owner population")
-            counts[f"{row['source']}:{row['status']}"] += 1
-            if row["source"] != "canonical":
-                continue
-            flags = {}
-            for key in ("search_complete", "uniref_search_complete", "uhgp_search_complete", "taxonomy_complete"):
-                _require(row[key] in ("True", "False"), f"Invalid baseline boolean: {key}")
-                flags[key] = row[key] == "True"
-            raw = json.loads(row["raw_taxids"])
-            _require(
-                isinstance(raw, list) and all(type(t) is int and t > 0 for t in raw), "Invalid baseline raw TaxIDs"
-            )
-            values = attribution(raw)
-            _require(
-                flags["taxonomy_complete"] == values["taxonomy_complete"]
-                and json.loads(row["invalid_taxids"]) == values["invalid_taxids"],
-                "Baseline invalid taxonomy evidence differs",
-            )
-            _require(
-                flags["search_complete"] == (flags["uniref_search_complete"] and flags["uhgp_search_complete"]),
-                "Baseline owner search gates differ",
-            )
-            _require(
-                row["status"]
-                == runner.result_status(
-                    search_complete=flags["search_complete"],
-                    taxonomy_complete=values["taxonomy_complete"],
-                    has_hits=bool(raw),
-                ),
-                "Baseline owner status differs",
-            )
-            db.execute(
-                "INSERT INTO outcomes VALUES(?,?,?,?,?,?,?,?,?)",
-                (
-                    int(row["owner_id"]),
-                    row["sample"],
-                    row["spectrum"],
-                    row["norm"],
-                    int(row["pattern_id"]),
-                    flags["search_complete"],
-                    flags["uniref_search_complete"],
-                    flags["uhgp_search_complete"],
-                    row["evidence_status"],
-                ),
-            )
-            db.executemany("INSERT OR IGNORE INTO taxa VALUES(?,?)", ((row["norm"], taxid) for taxid in raw))
+
+    def outcomes() -> Iterator[dict]:
+        nonlocal counts
+        with Path(reduction["files"]["psm_maps.tsv"]["path"]).open(newline="") as stream:
+            for row in csv.DictReader(stream, delimiter="\t"):
+                _require(row["source"] in ("catalogue", "appended"), "Not a legacy baseline owner population")
+                counts[f"{row['source']}:{row['status']}"] += 1
+                if row["source"] != "catalogue":
+                    continue
+                flags = {}
+                for key in ("search_complete", "uniref_search_complete", "uhgp_search_complete", "taxonomy_complete"):
+                    _require(row[key] in ("True", "False"), f"Invalid baseline boolean: {key}")
+                    flags[key] = row[key] == "True"
+                raw = json.loads(row["raw_taxids"])
+                _require(
+                    isinstance(raw, list) and all(type(t) is int and t > 0 for t in raw), "Invalid baseline raw TaxIDs"
+                )
+                values = attribution(raw)
+                _require(
+                    flags["taxonomy_complete"] == values["taxonomy_complete"]
+                    and json.loads(row["invalid_taxids"]) == values["invalid_taxids"],
+                    "Baseline invalid taxonomy evidence differs",
+                )
+                _require(
+                    flags["search_complete"] == (flags["uniref_search_complete"] and flags["uhgp_search_complete"]),
+                    "Baseline owner search gates differ",
+                )
+                _require(
+                    row["status"]
+                    == runner.result_status(
+                        search_complete=flags["search_complete"],
+                        taxonomy_complete=values["taxonomy_complete"],
+                        has_hits=bool(raw),
+                    ),
+                    "Baseline owner status differs",
+                )
+                yield {
+                    "owner_id": int(row["owner_id"]),
+                    "sample": row["sample"],
+                    "spectrum": row["spectrum"],
+                    "norm": row["norm"],
+                    "pattern_id": int(row["pattern_id"]),
+                    "search_complete": flags["search_complete"],
+                    "uniref_complete": flags["uniref_search_complete"],
+                    "uhgp_complete": flags["uhgp_search_complete"],
+                    "evidence_status": row["evidence_status"],
+                }
+                pending.extend({"norm": row["norm"], "taxid": taxid} for taxid in raw)
+                if len(pending) >= 32768:
+                    writer.write_batch(pa.RecordBatch.from_pylist(pending, schema=BASELINE_TAXA_SCHEMA))
+                    pending.clear()
+        if pending:
+            writer.write_batch(pa.RecordBatch.from_pylist(pending, schema=BASELINE_TAXA_SCHEMA))
+            pending.clear()
+
+    try:
+        relations.write_rows(work / "outcomes.raw.parquet", BASELINE_OUTCOME_SCHEMA, outcomes())
+    finally:
+        writer.close()
     _require(dict(counts) == reduction["psm_counts"], "Baseline PSM outcome population differs")
+    outcomes_path = runner.sort_file(
+        work / "outcomes.raw.parquet", work / "outcomes.parquet", ("owner_id",), 256 * 1024**2
+    )
+    previous = None
+    for row in relations.scan_rows(outcomes_path, columns=["owner_id"]):
+        _require(row["owner_id"] != previous, "Duplicate baseline owner")
+        previous = row["owner_id"]
+    taxa_path = runner.sort_file(
+        work / "taxa.raw.parquet", work / "taxa.parquet", ("norm", "taxid"), 256 * 1024**2, unique=True
+    )
+    return outcomes_path, taxa_path
 
 
-def _build_baseline(
+def _build_baseline(  # noqa: PLR0915 -- full baseline owner and population validation
     mapping: Path, preparation: dict, inputs: dict, output: Path
 ) -> tuple[pd.DataFrame, pd.DataFrame, dict]:
-    """Re-reduce only proven legacy AN\u2212 owners, never the mixed peptide LCAs."""
-    old, _, reduction, original, identities = _validate_mapping(mapping, legacy_baseline=True)
-    _require(old["input_manifest"] == inputs["original_inputs"], "Baseline binds another original cohort")
+    """Re-reduce only proven standard AN\u2212 owners, never the mixed peptide LCAs."""
+    old, _, reduction, original, identities = _validate_mapping(mapping, baseline=True)
+    _require(original["original_inputs"] == inputs["original_inputs"], "Baseline binds another original cohort")
     for key in ("references", "auxiliary_taxonomy"):
         _require(old[key] == preparation[key], f"Baseline taxonomy/reference differs: {key}")
     _bound_identity(old["population_census"])
@@ -437,77 +511,179 @@ def _build_baseline(
         not evidence.duplicated(["sample", "norm"]).any()
         and not evidence[["sample", "norm"]].isna().any().any()
         and evidence["norm"].ne("").all()
-        and evidence["canonical"].dtype == bool
-        and evidence["canonical"].notna().all(),
+        and evidence["catalogue"].dtype == bool
+        and evidence["catalogue"].notna().all(),
         "Invalid original AN\u2212 memberships",
     )
-    memberships = evidence.loc[evidence["canonical"], ["sample", "norm"]].copy()
-    _require(set(memberships["sample"]) == set(inputs["searches"]["uhgp90"]), "Baseline cohort differs")
-    database_identity = old["files"]["mapping.sqlite"]
-    temporary = output / ".baseline.building.sqlite"
-    _require(not temporary.exists(), "Uncommitted baseline workspace exists")
-    db = sqlite3.connect(temporary, uri=True)
+    memberships = evidence.loc[evidence["catalogue"], ["sample", "norm"]].copy()
+    _require(
+        set(memberships["sample"])
+        == {
+            sample
+            for sample, counts in original["accepted_counts"]["uhgp90_standard"].items()
+            if counts["catalogue"] > 0
+        },
+        "Baseline qualifying cohort differs",
+    )
+    prepared_files = old["files"]
     csv.field_size_limit(sys.maxsize)
     attribution = runner.taxonomy_resolver(old)
-    try:
-        db.execute("ATTACH DATABASE ? AS prepared", (Path(database_identity["path"]).resolve().as_uri() + "?mode=ro",))
-        db.executescript("""
-            CREATE TABLE outcomes(owner_id INTEGER PRIMARY KEY, sample TEXT, spectrum TEXT, norm TEXT,
-                pattern_id INTEGER, search_complete INTEGER, uniref_complete INTEGER, uhgp_complete INTEGER,
-                evidence_status TEXT);
-            CREATE INDEX outcomes_norm ON outcomes(norm);
-            CREATE TABLE taxa(norm TEXT, taxid INTEGER, PRIMARY KEY(norm,taxid));
-            CREATE TABLE memberships(sample TEXT, norm TEXT, PRIMARY KEY(sample,norm));
-        """)
-        db.executemany("INSERT INTO memberships VALUES(?,?)", memberships.itertuples(index=False, name=None))
+    with tempfile.TemporaryDirectory(prefix="metaproteomics-baseline-") as directory:
+        work = Path(directory)
+        memory_bytes = 256 * 1024**2
+        population = Path(prepared_files["population.parquet"]["path"])
+        member_schema = pa.schema([("sample", pa.string()), ("norm", pa.string())])
+        relations.write_rows(
+            work / "members.raw.parquet",
+            member_schema,
+            (
+                {"sample": row["sample"], "norm": row["norm"]}
+                for row in relations.scan_rows(population)
+                if row["source"] == "catalogue"
+            ),
+        )
+        prepared_members = runner.sort_file(
+            work / "members.raw.parquet", work / "members.parquet", ("sample", "norm"), memory_bytes, unique=True
+        )
+        relations.write_batches(
+            work / "census.raw.parquet",
+            member_schema,
+            [pa.Table.from_pandas(memberships, schema=member_schema, preserve_index=False)],
+        )
+        census_members = runner.sort_file(
+            work / "census.raw.parquet", work / "census.parquet", ("sample", "norm"), memory_bytes, unique=True
+        )
         _require(
-            not db.execute("""
-            SELECT sample,norm FROM prepared.population WHERE source='canonical'
-            EXCEPT SELECT sample,norm FROM memberships
-        """).fetchone()
-            and not db.execute("""
-            SELECT sample,norm FROM memberships EXCEPT
-            SELECT sample,norm FROM prepared.population WHERE source='canonical'
-        """).fetchone(),
+            all(
+                left == right
+                for left, right in zip_longest(
+                    relations.scan_rows(prepared_members), relations.scan_rows(census_members)
+                )
+            ),
             "Baseline census and prepared memberships differ",
         )
-        _ingest_baseline_outcomes(db, reduction, attribution)
-        _require(
-            not db.execute("""
-            SELECT 1 FROM prepared.owners o LEFT JOIN outcomes r USING(owner_id)
-            WHERE o.source='canonical' AND (r.owner_id IS NULL OR o.sample!=r.sample
-                OR o.spectrum!=r.spectrum OR o.norm!=r.norm OR o.pattern_id!=r.pattern_id
-                OR o.status!=r.evidence_status) LIMIT 1
-        """).fetchone(),
-            "Baseline omitted or changed an AN\u2212 owner",
+        outcomes, taxa_path = _ingest_baseline_outcomes(work, reduction, attribution)
+        expected_schema = pa.schema(
+            [
+                ("prepared_owner_id", pa.int64()),
+                ("prepared_sample", pa.string()),
+                ("prepared_spectrum", pa.string()),
+                ("prepared_norm", pa.string()),
+                ("prepared_pattern_id", pa.int64()),
+                ("prepared_status", pa.string()),
+                ("evidence_complete", pa.bool_()),
+            ]
         )
-        _require(
-            not db.execute("""
-            SELECT 1 FROM outcomes r LEFT JOIN prepared.owners o USING(owner_id)
-            WHERE o.owner_id IS NULL OR o.source!='canonical' LIMIT 1
-        """).fetchone(),
-            "Baseline contains an unbound owner",
+        relations.write_rows(
+            work / "expected.parquet",
+            expected_schema,
+            (
+                {
+                    "prepared_owner_id": row["owner_id"],
+                    "prepared_sample": row["sample"],
+                    "prepared_spectrum": row["spectrum"],
+                    "prepared_norm": row["norm"],
+                    "prepared_pattern_id": row["pattern_id"],
+                    "prepared_status": row["status"],
+                    "evidence_complete": row["evidence_complete"],
+                }
+                for row in relations.scan_rows(prepared_files["owners.parquet"]["path"])
+                if row["source"] == "catalogue"
+            ),
         )
-        db.executescript("""
-            CREATE TABLE coverage AS
-                SELECT m.norm,min(COALESCE(s.complete,0)=1 AND EXISTS(
-                    SELECT 1 FROM outcomes r WHERE r.sample=m.sample AND r.norm=m.norm)) AS complete
-                FROM memberships m LEFT JOIN prepared.evidence_scope s
-                    ON s.sample=m.sample AND s.source='canonical' GROUP BY m.norm;
-            CREATE UNIQUE INDEX coverage_norm ON coverage(norm);
-            CREATE TABLE owner_summary AS
-                SELECT r.norm,count(*) AS owners,min(r.search_complete AND o.evidence_complete) AS full,
-                    min(r.uniref_complete AND o.evidence_complete) AS uniref,
-                    min(r.uhgp_complete AND o.evidence_complete) AS uhgp
-                FROM outcomes r JOIN prepared.owners o USING(owner_id) GROUP BY r.norm;
-            CREATE UNIQUE INDEX owner_summary_norm ON owner_summary(norm);
-        """)
+        joined_schema = pa.schema([*BASELINE_OUTCOME_SCHEMA, *expected_schema])
+        joined = runner._native_join(
+            outcomes,
+            work / "expected.parquet",
+            ("owner_id",),
+            ("prepared_owner_id",),
+            joined_schema,
+            work / "checked.owners.parquet",
+            memory_bytes,
+            how="outer",
+        )
+        owner_schema = pa.schema(
+            [
+                ("norm", pa.string()),
+                ("owners", pa.int64()),
+                ("full", pa.bool_()),
+                ("uniref", pa.bool_()),
+                ("uhgp", pa.bool_()),
+            ]
+        )
+
+        def owner_rows() -> Iterator[dict]:
+            for row in relations.scan_rows(joined):
+                _require(
+                    row["owner_id"] is not None
+                    and row["prepared_owner_id"] is not None
+                    and all(
+                        row[name] == row[f"prepared_{name}"]
+                        for name in ("owner_id", "sample", "spectrum", "norm", "pattern_id")
+                    )
+                    and row["evidence_status"] == row["prepared_status"],
+                    "Baseline omitted or changed an AN\u2212 owner",
+                )
+                yield {
+                    "norm": row["norm"],
+                    "owners": 1,
+                    "full": row["search_complete"] and row["evidence_complete"],
+                    "uniref": row["uniref_complete"] and row["evidence_complete"],
+                    "uhgp": row["uhgp_complete"] and row["evidence_complete"],
+                }
+
+        relations.write_rows(work / "owner.flags.raw.parquet", owner_schema, owner_rows())
+        owner_flags = runner.sort_file(
+            work / "owner.flags.raw.parquet", work / "owner.flags.parquet", ("norm",), memory_bytes
+        )
+        summary = runner._native_aggregate(
+            owner_flags,
+            work / "owner.summary.parquet",
+            ("norm",),
+            owner_schema,
+            {"owners": "sum", "full": "min", "uniref": "min", "uhgp": "min"},
+        )
+        summary = runner.project_file(
+            summary,
+            work / "owner.summary.keys.parquet",
+            {name: "owner_norm" if name == "norm" else name for name in owner_schema.names},
+        )
+        members = runner._native_memberships(old, work, memory_bytes)
+        coverage_schema = pa.schema([("norm", pa.string()), ("covered", pa.bool_())])
+        relations.write_rows(
+            work / "coverage.flags.parquet",
+            coverage_schema,
+            (
+                {"norm": row["norm"], "covered": bool(row["complete"] and row["owners"])}
+                for row in relations.scan_rows(members)
+                if row["source"] == "catalogue"
+            ),
+        )
+        coverage = runner._native_aggregate(
+            work / "coverage.flags.parquet", work / "coverage.parquet", ("norm",), coverage_schema, {"covered": "min"}
+        )
+        final_schema = pa.schema([*coverage_schema, *list(owner_schema)[1:]])
+        coverage = runner._native_join(
+            coverage,
+            summary,
+            ("norm",),
+            ("owner_norm",),
+            final_schema,
+            work / "population.coverage.parquet",
+            memory_bytes,
+            how="left",
+        )
+        taxa = iter(groupby(relations.scan_rows(taxa_path), key=lambda row: row["norm"]))
+        taxon_group = next(taxa, None)
         rows = []
-        for norm, covered, owners, full, uniref, uhgp in db.execute("""
-            SELECT c.norm,c.complete,COALESCE(o.owners,0),o.full,o.uniref,o.uhgp
-            FROM coverage c LEFT JOIN owner_summary o USING(norm) ORDER BY c.norm
-        """):
-            raw = [row[0] for row in db.execute("SELECT taxid FROM taxa WHERE norm=? ORDER BY taxid", (norm,))]
+        for row in relations.scan_rows(coverage):
+            norm, covered, owners, full, uniref, uhgp = (row[name] for name in final_schema.names)
+            owners = owners or 0
+            _require(taxon_group is None or taxon_group[0] >= norm, "Baseline taxonomy has an unbound peptide")
+            raw = []
+            if taxon_group is not None and taxon_group[0] == norm:
+                raw = [entry["taxid"] for entry in taxon_group[1]]
+                taxon_group = next(taxa, None)
             values = attribution(raw)
             search = bool(covered and full)
             complete = search and values["taxonomy_complete"]
@@ -535,9 +711,7 @@ def _build_baseline(
                 }
             )
         baseline = _rank_annotations(pd.DataFrame(rows), old)
-        expected_owners = sum(
-            run["validated_counts"]["background"] for run in original["searches"]["uhgp90_standard"].values()
-        )
+        expected_owners = sum(run["catalogue"] for run in original["accepted_counts"]["uhgp90_standard"].values())
         _require(int(baseline["owner_count"].sum()) == expected_owners, "Baseline accepted owner denominator differs")
         _require(set(baseline["norm"]) == set(memberships["norm"]), "Baseline dropped a census peptide")
         species_contribution._atomic_parquet(baseline, output / "baseline_peptide_lca.parquet")
@@ -546,11 +720,13 @@ def _build_baseline(
             "schema": "anchor_anminus_comparison/v1",
             "scientific_model": runner.MODEL,
             "execution_complete": True,
-            "source": "canonical",
+            "source": "catalogue",
             "search_arm": "uhgp90_standard",
+            "acceptance": ACCEPTANCE,
+            "probability_filter": runner.identity(entrapment.__file__),
             "inputs": {
                 **identities,
-                "prepared_database": database_identity,
+                "prepared_files": prepared_files,
                 "census": old["population_census"],
                 "original_input_manifest": old["input_manifest"],
             },
@@ -564,14 +740,11 @@ def _build_baseline(
             "peptide_count": len(baseline),
             "status_counts": baseline["status"].value_counts().to_dict(),
             "population_coverage_incomplete": int((~baseline["population_coverage_complete"]).sum()),
-            "semantics": "Only source=canonical legacy PSM raw TaxIDs are reduced across all AN\u2212 owners. Incomplete owners, invalid taxa and membership gates remain. Per-run support uses this AN\u2212 cohort taxonomy plus AN\u2212 sample membership; lack of support is not biological absence.",
+            "semantics": "Only source=catalogue standard-condition PSM raw TaxIDs are reduced across all AN\u2212 owners. Incomplete owners, invalid taxa and membership gates remain. Per-run support uses this AN\u2212 cohort taxonomy plus AN\u2212 sample membership; lack of support is not biological absence.",
             "producer": runner.identity(__file__),
         }
         runner.write_json(output / "BASELINE.json", record)
         return baseline, memberships, record
-    finally:
-        db.close()
-        temporary.unlink(missing_ok=True)
 
 
 def build_figure_data(
@@ -590,8 +763,8 @@ def build_figure_data(
     output : pathlib.Path
         Fresh destination for figure tables and comparison artifacts.
     baseline_mapping : pathlib.Path
-        Explicit immutable legacy reduction containing source=canonical AN\u2212
-        PSM outcomes and prepared owners. Mixed peptide LCAs are never reused.
+        Fresh filtered standard-condition reduction containing source=catalogue
+        AN\u2212 PSM outcomes and prepared owners.
 
     Returns
     -------
@@ -622,7 +795,11 @@ def build_figure_data(
     for key, count in psm_counts.items():
         source_counts[key.split(":", 1)[0]] += count
     _require(
-        dict(source_counts) == {"catalogue": POPULATION["catalogue_psms"], "appended": POPULATION["appended_psms"]},
+        {source: source_counts[source] for source in ("catalogue", "appended")}
+        == {
+            "catalogue": preparation["population"]["catalogue_psms"],
+            "appended": preparation["population"]["appended_psms"],
+        },
         "PSM assignment partitions differ from the AN+ population",
     )
     baseline, baseline_memberships, baseline_record = _build_baseline(
@@ -630,11 +807,12 @@ def build_figure_data(
     )
     baseline_support = set(baseline["species_taxid"].dropna().astype(int))
     evidence = _evidence(evidence_path, preparation, inputs, table)
-    presence, catalogue_identities = _catalogue(catalogue_output, identities, table["norm"])
+    presence, catalogue_identities = _catalogue(catalogue_output, identities, table["norm"], preparation["population"])
     table = _rank_annotations(table, preparation).merge(presence, on="norm", how="left", validate="1:1")
     table = _annotate(table, baseline_support)
     _require(
-        int(table["catalogue_only"].sum()) == 237_346 and int(table["appended"].sum()) == 166_379,
+        int(table["catalogue_only"].sum()) == inputs["assignment_counts"]["basis_sequences"]
+        and int(table["appended"].sum()) == inputs["assignment_counts"]["appended_sequences"],
         "AN+ disjoint peptide partitions differ",
     )
     complete_absence = (
@@ -652,34 +830,18 @@ def build_figure_data(
     cohort_counts = _species_counts(table)
     mapped = table.drop(columns=["catalogue", "appended", "catalogue_only", "shared_assignments", "an_only_species"])
     local = evidence.merge(mapped, on="norm", how="left", validate="m:1")
-    baseline_local = baseline_memberships.merge(
-        baseline[["norm", "species_taxid"]], on="norm", how="left", validate="m:1"
-    )
-    support_by_run = {
-        sample: set(group["species_taxid"].dropna().astype(int))
-        for sample, group in baseline_local.groupby("sample", sort=False)
-    }
-    annotated_runs = []
-    by_run = []
-    for sample, group in local.groupby("sample", sort=True):
-        annotated = _annotate(group, support_by_run[sample])
-        counts = _species_counts(annotated)
-        annotated_runs.append(annotated)
-        counts.insert(0, "sample", sample)
-        by_run.append(counts)
-    run_counts = pd.concat(by_run, ignore_index=True)
-    # Per-run partitions and markers use local memberships, with cohort taxonomy.
-    supplement = pd.concat(annotated_runs, ignore_index=True)
+    run_counts, supplement = _per_run_tables(local, baseline, baseline_memberships, list(inputs["searches"]["uhgp90"]))
     _require(
         not supplement.duplicated(["sample", "norm"]).any() and len(supplement) == len(evidence),
         "Supplement changed per-run peptide membership",
     )
     species_contribution._atomic_parquet(table, output / OUTPUT_NAMES[0])
     species_contribution._atomic_parquet(supplement, output / OUTPUT_NAMES[3])
-    for name, frame in ((OUTPUT_NAMES[1], cohort_counts), (OUTPUT_NAMES[2], run_counts)):
-        temporary = output / f".{name}.tmp"
-        frame.to_csv(temporary, index=False)
-        temporary.replace(output / name)
+    with tempfile.TemporaryDirectory(prefix="metaproteomics-figure-data-") as directory:
+        for name, frame in ((OUTPUT_NAMES[1], cohort_counts), (OUTPUT_NAMES[2], run_counts)):
+            temporary = Path(directory) / name
+            frame.to_csv(temporary, index=False)
+            relations._publish(temporary, output / name)
     # Detect concurrent replacement of all bound runtime inputs before committing.
     for record in [
         *identities.values(),
@@ -712,11 +874,11 @@ def build_figure_data(
         "producer_identity": runner.identity(__file__),
         "outputs": {name: runner.identity(output / name) for name in OUTPUT_NAMES},
         "denominator": len(table),
-        "psm_denominator": EXPECTED_PSMS,
+        "psm_denominator": preparation["population"]["accepted_psms"],
         "consumed_shards": sum(len(rows) for rows in reduction["consumed_shards"].values()),
         "cohort": sorted(evidence["sample"].unique().tolist()),
         "per_run_memberships": len(evidence),
-        "population": POPULATION,
+        "population": preparation["population"],
         "baseline_status_counts": baseline_record["status_counts"],
         "source_group_counts": table["source_group"].value_counts().to_dict(),
         "population_counts": {

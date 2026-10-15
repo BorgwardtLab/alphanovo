@@ -6,18 +6,21 @@ import json
 import os
 import resource
 import shutil
-import sqlite3
 import time
-from contextlib import ExitStack, closing
+from contextlib import ExitStack
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
+import pyarrow as pa
 import pyarrow.parquet as pq
 import typer
 from loguru import logger
 
-from alphanovo.utils import anchor_bag_matcher, mass_equivalent, peptides
+from alphanovo.utils import anchor_bag_matcher, entrapment, mass_equivalent, peptides
+from alphanovo.utils.entrapment import passes_percolator_probability
 from alphanovo.utils.logging import configure_logging
+from experiments.metaproteomics_explorations import file_relations as files
 from experiments.metaproteomics_explorations import package_mapping_figures as figure_data
 from experiments.metaproteomics_explorations import package_mapping_incremental as incremental
 from experiments.metaproteomics_explorations import package_mapping_pooled as pooled
@@ -28,6 +31,7 @@ from experiments.metaproteomics_explorations import package_mapping_shared as sh
 from experiments.metaproteomics_explorations.artifact_paths import FIGURE_SUMMARY, OUTPUT_ROOT
 from outputs import anchor_mapping_evidence as evidence
 from outputs import anchor_mapping_runner as runner
+from outputs.anchor_mapping_inputs import ACCEPTANCE
 
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 DEFAULT_REFERENCE_PREPARATION = OUTPUT_ROOT / "package_mapping_pooled_20260924T074608Z/preparation"
@@ -52,6 +56,7 @@ OBSERVATION_COLUMNS = (
     "primary_appended_assignment",
     "primary_reference_assignment",
     "primary_unresolved_assignment",
+    "psm_raw",
 )
 FOOD_COLUMNS = (
     "food_group",
@@ -184,76 +189,97 @@ def _annotation_profile(template: dict, settings: dict, checks: queries._Identit
     }
 
 
-def _stream_observations(  # noqa: C901 -- one bounded pass validates and splits every accepted observation
+def _taxonomy_observation(row: dict, runs: set[str], mzml: dict) -> tuple[str, str, dict]:
+    run, sequence = row["run"], row["sequence"]
+    if run not in runs or row["accepted"] is not True or row["target"] is not True:
+        raise ValueError("Pooled taxonomy contains an unaccepted, decoy or out-of-cohort observation")
+    appended = row["primary_appended_assignment"]
+    reference = row["primary_reference_assignment"]
+    if row["primary_unresolved_assignment"] or not (appended or reference):
+        raise ValueError(f"Unresolved primary ownership for {row['spectrum']} / {row['primary_protein']}")
+    source = "appended" if appended else "catalogue"
+    if pooled._source_from_protein(row["primary_protein"]) != source:
+        raise ValueError("Primary protein and verified native source assignment disagree")
+    norm = peptides.normalize_peptide_sequence(sequence)
+    if norm != row["normalized_sequence"]:
+        raise ValueError("Pooled observation normalization changed")
+    spectrum = row["spectrum"]
+    parts = spectrum.rsplit(".", 3)
+    if (
+        len(parts) != 4
+        or parts[0] != run
+        or int(parts[1]) != row["scan"]
+        or int(parts[2]) != row["scan"]
+        or int(parts[3]) != row["charge"]
+    ):
+        raise ValueError("Pooled spectrum/run/scan/charge identity changed")
+    raw = json.loads(row["psm_raw"])
+    if not passes_percolator_probability(raw["Probability"]):
+        raise ValueError("Pooled taxonomy observation fails the accepted PSM probability threshold")
+    values = {
+        "Spectrum": spectrum,
+        "Spectrum File": mzml[run]["path"],
+        "Peptide": sequence,
+        "Peptide Length": len(sequence),
+        "Charge": row["charge"],
+        "Protein": row["primary_protein"],
+        "Assigned Modifications": row["assigned_modifications"],
+        "Calibrated Observed Mass": row["observed_mass"],
+        "Calculated Peptide Mass": row["calculated_mass"],
+        "Observed M/Z": row["precursor_mz"],
+        "Retention": row["retention"],
+        "Protein Start": row["protein_start"],
+        "Probability": raw["Probability"],
+    }
+    return source, norm, values
+
+
+def _stream_observations(
     record: dict, runs: list[str], mzml: dict[str, dict], output: Path, search_name: str
 ) -> tuple[dict, dict]:
     output.mkdir()
+    run_set = set(runs)
     per_run = {run: pooled._new_counts() for run in runs}
     cohort = pooled._new_counts()
-    columns = sorted(evidence.PSM_COLUMNS)
-    with ExitStack() as stack, closing(sqlite3.connect(output / "spectrum_census.sqlite")) as census:
-        census.execute("CREATE TABLE spectra (run TEXT, spectrum TEXT, PRIMARY KEY(run,spectrum)) WITHOUT ROWID")
-        writers = {}
-        for run in runs:
-            stream = stack.enter_context((output / f"{run}.tsv.partial").open("x", newline=""))
-            writer = csv.DictWriter(stream, fieldnames=columns, delimiter="\t", lineterminator="\n")
-            writer.writeheader()
-            writers[run] = writer
-        parquet = pq.ParquetFile(record["path"])
-        for batch in parquet.iter_batches(batch_size=8192, columns=list(OBSERVATION_COLUMNS)):
-            with census:
+    columns = sorted(evidence.PSM_COLUMNS | {"Probability"})
+    census_schema = pa.schema([("run", pa.string()), ("spectrum", pa.string())])
+    with TemporaryDirectory(prefix="taxonomy-spectrum-census-") as scratch:
+        with ExitStack() as stack:
+            census = stack.enter_context(pq.ParquetWriter(Path(scratch) / "spectrum_census.parquet", census_schema))
+            writers = {}
+            for run in runs:
+                stream = stack.enter_context((Path(scratch) / f"{run}.tsv").open("x", newline=""))
+                writer = csv.DictWriter(stream, fieldnames=columns, delimiter="\t", lineterminator="\n")
+                writer.writeheader()
+                writers[run] = writer
+            parquet = pq.ParquetFile(record["path"])
+            for batch in parquet.iter_batches(batch_size=8192, columns=list(OBSERVATION_COLUMNS)):
+                census_rows = []
                 for row in batch.to_pylist():
                     if row["search_name"] != search_name:
                         continue
-                    run, sequence = row["run"], row["sequence"]
-                    if run not in writers or row["accepted"] is not True or row["target"] is not True:
-                        raise ValueError("Pooled taxonomy contains an unaccepted, decoy or out-of-cohort observation")
-                    appended = row["primary_appended_assignment"]
-                    reference = row["primary_reference_assignment"]
-                    if row["primary_unresolved_assignment"] or not (appended or reference):
-                        raise ValueError(
-                            f"Unresolved primary ownership for {row['spectrum']} / {row['primary_protein']} cannot become a reference-only taxonomy assignment"
-                        )
-                    source = "appended" if appended else "catalogue"
-                    if pooled._source_from_protein(row["primary_protein"]) != source:
-                        raise ValueError("Primary protein and verified native source assignment disagree")
-                    norm = peptides.normalize_peptide_sequence(sequence)
-                    if norm != row["normalized_sequence"]:
-                        raise ValueError("Pooled observation normalization changed")
-                    spectrum = row["spectrum"]
-                    parts = spectrum.rsplit(".", 3)
-                    if (
-                        len(parts) != 4
-                        or parts[0] != run
-                        or int(parts[1]) != row["scan"]
-                        or int(parts[2]) != row["scan"]
-                        or int(parts[3]) != row["charge"]
-                    ):
-                        raise ValueError("Pooled spectrum/run/scan/charge identity changed")
-                    try:
-                        census.execute("INSERT INTO spectra VALUES (?,?)", (run, spectrum))
-                    except sqlite3.IntegrityError as error:
-                        raise ValueError(f"Duplicate accepted pooled spectrum: {spectrum}") from error
-                    values = {
-                        "Spectrum": spectrum,
-                        "Spectrum File": mzml[run]["path"],
-                        "Peptide": sequence,
-                        "Peptide Length": len(sequence),
-                        "Charge": row["charge"],
-                        "Protein": row["primary_protein"],
-                        "Assigned Modifications": row["assigned_modifications"],
-                        "Calibrated Observed Mass": row["observed_mass"],
-                        "Calculated Peptide Mass": row["calculated_mass"],
-                        "Observed M/Z": row["precursor_mz"],
-                        "Retention": row["retention"],
-                        "Protein Start": row["protein_start"],
-                    }
+                    source, norm, values = _taxonomy_observation(row, run_set, mzml)
+                    run = row["run"]
+                    census_rows.append({"run": run, "spectrum": row["spectrum"]})
                     writers[run].writerow(values)
                     for counts in (per_run[run], cohort):
                         counts[source]["accepted"] += 1
                         counts[source]["members"].add(norm)
-    for run in runs:
-        (output / f"{run}.tsv.partial").replace(output / f"{run}.tsv")
+                census.write_table(pa.Table.from_pylist(census_rows, schema=census_schema))
+        ordered = files.external_sort(
+            Path(scratch) / "spectrum_census.parquet",
+            Path(scratch) / "ordered.parquet",
+            ("run", "spectrum"),
+            memory_bytes=256 * 1024**2,
+        )
+        previous = None
+        for row in files.scan_rows(ordered):
+            key = row["run"], row["spectrum"]
+            if key == previous:
+                raise ValueError("Pooled taxonomy has duplicate accepted spectrum owners")
+            previous = key
+        for run in runs:
+            files._publish(Path(scratch) / f"{run}.tsv", output / f"{run}.tsv", exclusive=True)
     return per_run, cohort
 
 
@@ -389,7 +415,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         batch_size,
         progress_seconds,
     )
-    database_identity, prepared_population, forms, query_counts = pooled._build_database(
+    graph_files, prepared_population, forms, query_counts = pooled._build_graph(
         preparation_directory,
         results,
         profile,
@@ -403,6 +429,7 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         {
             "schema": "figure5_intact_taxonomy_inputs/v1",
             "scientific_model": queries.MODEL,
+            "acceptance": ACCEPTANCE,
             "population": population,
             "queries": query_identity,
             "evidence": membership_identity,
@@ -426,6 +453,8 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         "pooled_evidence": runner.identity(evidence.__file__),
         "native_runner": runner.identity(runner.__file__),
         "queries": runner.identity(queries.__file__),
+        "file_relations": runner.identity(files.__file__),
+        "psm_probability": runner.identity(entrapment.__file__),
         "mass_equivalent": runner.identity(mass_equivalent.__file__),
         "anchor_bag_matcher": runner.identity(anchor_bag_matcher.__file__),
         "peptides": runner.identity(peptides.__file__),
@@ -434,8 +463,9 @@ def prepare(  # noqa: PLR0913 -- explicit bound inputs and allocation controls
         "schema": "package_mapping_preparation/v1",
         "complete": True,
         "scientific_model": queries.MODEL,
+        "acceptance": ACCEPTANCE,
         "policy": queries.POLICY,
-        "database": database_identity,
+        "files": graph_files,
         "input_preparation": runner.identity(inputs_path),
         "cohort_input_manifest": runner.identity(inputs_path),
         "references": template["references"],
@@ -463,6 +493,7 @@ def _prepared(run_root: Path, output: Path) -> dict:
         preparation["complete"] is not True
         or preparation["scientific_model"] != queries.MODEL
         or preparation["policy"] != queries.POLICY
+        or preparation["acceptance"] != ACCEPTANCE
     ):
         raise ValueError("Taxonomy query preparation is incomplete or uses different scientific definitions")
     inputs = runner.read_json(runner.check_identity(preparation["cohort_input_manifest"], digest=True))
@@ -758,9 +789,9 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
     run_root, output : pathlib.Path
         Frozen relaunch root and optional taxonomy destination.
     scratch_root : pathlib.Path
-        Allocated temporary storage for bounded DuckDB spill.
+        Allocated temporary storage for bounded reduction scratch data.
     threads, memory_gb : int
-        Reduction CPU count and native SQL memory limit; taxonomy needs extra RAM.
+        Reduction CPU count and bounded external-sort memory; taxonomy needs extra RAM.
     progress_seconds : float
         Logging heartbeat interval.
     food_catalogue : pathlib.Path
@@ -795,6 +826,7 @@ def reduce(  # noqa: PLR0913 -- explicit analysis and spill resource controls
         "schema": "figure5_intact_taxonomy/v1",
         "status": "complete",
         "scientific_model": queries.MODEL,
+        "acceptance": ACCEPTANCE,
         "policy": queries.POLICY,
         "complete": True,
         "execution_complete": True,

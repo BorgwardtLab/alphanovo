@@ -7,17 +7,18 @@ remaining searchable bag patterns are offered to the real and shuffled microbial
 
 import hashlib
 import json
-import os
 import re
 from collections.abc import Iterator
 from heapq import nsmallest
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import pandas as pd
 import typer
 from loguru import logger
 
 from alphanovo.utils.anchor_bag_matcher import anchor_bag_search, is_searchable_pattern
+from experiments.metaproteomics_explorations import file_relations
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
     DEFAULT_PREDICTIONS_DIR,
@@ -57,9 +58,10 @@ def _file_identity(path: Path) -> dict[str, str | int]:
 
 def _atomic_text(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    temporary.write_text(content)
-    temporary.replace(path)
+    with TemporaryDirectory(prefix="metaproteomics-bag-text-") as directory:
+        temporary = Path(directory) / path.name
+        temporary.write_text(content)
+        file_relations._publish(temporary, path)
 
 
 def ambiguity_bag_locations(pattern: str) -> list[str]:
@@ -246,34 +248,32 @@ def search(
     )
 
     out_tsv.parent.mkdir(parents=True, exist_ok=True)
-    temporary = out_tsv.with_name(f".{out_tsv.name}.{os.getpid()}.tmp")
     row_count = 0
-    with temporary.open("w") as handle:
-        handle.write("pattern\tcount\tprotein_id\tgenome\n")
-        for pattern in sorted(pattern_to_proteins):
-            proteins = sorted(pattern_to_proteins[pattern])
-            count = pattern_to_count[pattern]
-            for protein_id in proteins:
-                genome = protein_id.rsplit("_", 1)[0]
-                handle.write(f"{pattern}\t{count}\t{protein_id}\t{genome}\n")
-                row_count += 1
-    output_digest = _sha256(temporary)
-    completion = {
-        "schema": "anchor_bag_shard_completion/v1",
-        "input_pattern_digest": pattern_digest,
-        "fasta_shard": _file_identity(shard),
-        "source_label": label,
-        "tag": tag,
-        "arm": resolved_arm,
-        "producer_digest": _sha256(Path(__file__)),
-        "row_count": row_count,
-        "output_digest": output_digest,
-    }
-    completion_path = _completion_path(out_tsv)
-    completion_temporary = completion_path.with_name(f".{completion_path.name}.{os.getpid()}.tmp")
-    completion_temporary.write_text(json.dumps(completion, indent=2, sort_keys=True) + "\n")
-    temporary.replace(out_tsv)
-    completion_temporary.replace(completion_path)
+    with TemporaryDirectory(prefix="metaproteomics-bag-hits-") as directory:
+        temporary = Path(directory) / out_tsv.name
+        with temporary.open("w") as handle:
+            handle.write("pattern\tcount\tprotein_id\tgenome\n")
+            for pattern in sorted(pattern_to_proteins):
+                proteins = sorted(pattern_to_proteins[pattern])
+                count = pattern_to_count[pattern]
+                for protein_id in proteins:
+                    genome = protein_id.rsplit("_", 1)[0]
+                    handle.write(f"{pattern}\t{count}\t{protein_id}\t{genome}\n")
+                    row_count += 1
+        output_digest = _sha256(temporary)
+        completion = {
+            "schema": "anchor_bag_shard_completion/v1",
+            "input_pattern_digest": pattern_digest,
+            "fasta_shard": _file_identity(shard),
+            "source_label": label,
+            "tag": tag,
+            "arm": resolved_arm,
+            "producer_digest": _sha256(Path(__file__)),
+            "row_count": row_count,
+            "output_digest": output_digest,
+        }
+        file_relations._publish(temporary, out_tsv)
+    file_relations.atomic_complete(_completion_path(out_tsv), completion)
     logger.info(f"matched patterns={len(pattern_to_proteins):,}, rows={row_count:,} -> {out_tsv}")
 
 

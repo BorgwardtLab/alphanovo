@@ -6,10 +6,10 @@ FDR estimate, threshold optimization, or held-out validation.
 """
 
 import json
-import os
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
@@ -19,6 +19,7 @@ from loguru import logger
 from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 
+from experiments.metaproteomics_explorations import file_relations
 from experiments.metaproteomics_explorations.cli import (
     DEFAULT_OUTPUT_ROOT,
     _bag_arm_provenance,
@@ -102,13 +103,11 @@ def _bag_completion_graph(output_root: Path, tag: str) -> dict:
 
 @contextmanager
 def _staged_replacement(path: Path) -> Iterator[Path]:
-    """Replace one output only after its sibling temporary file closes successfully."""
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
+    """Publish one output after its private temporary file closes successfully."""
+    with TemporaryDirectory(prefix="metaproteomics-resolved-floor-") as directory:
+        temporary = Path(directory) / path.name
         yield temporary
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+        file_relations._publish(temporary, path)
 
 
 def _write_csv_atomic(table: pd.DataFrame, path: Path) -> None:

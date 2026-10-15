@@ -25,6 +25,8 @@ PRODUCER_LABELS = (
     "modification_translator",
     "native_hit_reuse",
     "native_assignment_normalization",
+    "assignment_files",
+    "file_relations",
     "fragpipe_runtime",
 )
 OUTPUT_LABELS = {
@@ -240,6 +242,8 @@ def joined_generations(tmp_path: Path) -> SimpleNamespace:
                     "producer": producers["native_hit_reuse"],
                     "peptide_input_source": producers["peptide_inputs"],
                     "protein_assignment_source": producers["native_assignment_normalization"],
+                    "assignment_files_producer": producers["assignment_files"],
+                    "file_relations_producer": producers["file_relations"],
                     "fragpipe_runtime_source": producers["fragpipe_runtime"],
                     "adapter_source": adapter,
                     "adapter_entrypoint_source": entrypoint,
