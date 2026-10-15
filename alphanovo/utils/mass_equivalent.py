@@ -11,9 +11,11 @@ a FASTA proteome.
 
 from collections import defaultdict
 from dataclasses import dataclass
+from functools import lru_cache
 from itertools import product
 
 from alphabase.constants.aa import calc_AA_masses
+from alphabase.constants.atom import MASS_H2O
 
 from alphanovo.utils.fasta_mapping import peptide_search
 from alphanovo.utils.peptides import normalize_peptide_sequence
@@ -22,8 +24,10 @@ STANDARD_AMINO_ACIDS = "GAVLIPFWMSTCYHDENQKR"
 AA_MASS: dict[str, float] = {
     aa: float(mass) for aa, mass in zip(STANDARD_AMINO_ACIDS, calc_AA_masses(STANDARD_AMINO_ACIDS), strict=True)
 }
-MASS_TOL = 0.02
+SWAP_MAX_DELTA_DA = 0.02
+SWAP_TOLERANCE_PPM = 10.0
 CAM_MODIFICATION = "Carbamidomethyl@C"
+_DEAMIDATION_REVERSIONS = (("D", "N"), ("E", "Q"))
 
 
 @dataclass(frozen=True, slots=True)
@@ -47,7 +51,7 @@ class MassEquivalentSearchOptions:
 
 
 def _mass_equivalent_pairs() -> list[tuple[str, str]]:
-    """Enumerate ordered fragment pairs of equal mass within ``MASS_TOL``.
+    """Enumerate ordered fragment pairs within ``SWAP_MAX_DELTA_DA``.
 
     Covers single residue against di-residue (N <-> GG) and di-residue against
     di-residue (AD <-> EG). Pairs that differ only by I/L are skipped, since the
@@ -60,14 +64,14 @@ def _mass_equivalent_pairs() -> list[tuple[str, str]]:
     pairs: list[tuple[str, str]] = []
     for aa, single_mass in AA_MASS.items():
         for combo, combo_mass in di_combos.items():
-            if abs(single_mass - combo_mass) < MASS_TOL:
+            if abs(single_mass - combo_mass) < SWAP_MAX_DELTA_DA:
                 pairs.append((aa, combo))
                 pairs.append((combo, aa))
 
     combos = list(di_combos)
     for i, first in enumerate(combos):
         for second in combos[i + 1 :]:
-            if abs(di_combos[first] - di_combos[second]) < MASS_TOL and normalize_peptide_sequence(
+            if abs(di_combos[first] - di_combos[second]) < SWAP_MAX_DELTA_DA and normalize_peptide_sequence(
                 first
             ) != normalize_peptide_sequence(second):
                 pairs.append((first, second))
@@ -100,9 +104,84 @@ def build_swap_table() -> dict[str, tuple[str, ...]]:
         equivalent = normalize_peptide_sequence(replacement)
         if fragment != equivalent:
             table[fragment].add(equivalent)
-    table["D"].add("N")
-    table["E"].add("Q")
+    for original, replacement in _DEAMIDATION_REVERSIONS:
+        table[original].add(replacement)
     return {fragment: tuple(sorted(values)) for fragment, values in table.items()}
+
+
+def swap_mass_delta(original: str, replacement: str) -> float:
+    """Return the absolute mass gap between substitution fragments.
+
+    Parameters
+    ----------
+    original : str
+        Original amino-acid fragment.
+    replacement : str
+        Replacement amino-acid fragment.
+
+    Returns
+    -------
+    float
+        Absolute mass difference in daltons.
+    """
+    return abs(sum(AA_MASS[aa] for aa in original) - sum(AA_MASS[aa] for aa in replacement))
+
+
+def peptide_neutral_mass(sequence: str) -> float:
+    """Return an unmodified peptide's neutral monoisotopic mass.
+
+    Parameters
+    ----------
+    sequence : str
+        Unmodified peptide. Case, surrounding whitespace, and I/L are normalized;
+        only standard amino-acid residues contribute to the mass.
+
+    Returns
+    -------
+    float
+        Residue masses plus one water, in daltons.
+    """
+    return sum(AA_MASS[aa] for aa in normalize_peptide_sequence(sequence) if aa in AA_MASS) + MASS_H2O
+
+
+@lru_cache(maxsize=1)
+def _swap_deltas() -> tuple[tuple[str, str, float], ...]:
+    return tuple(
+        (original, replacement, swap_mass_delta(original, replacement))
+        for original, replacements in build_swap_table().items()
+        for replacement in replacements
+    )
+
+
+def swap_table_for_precursor(
+    precursor_mass: float,
+    tolerance_ppm: float = SWAP_TOLERANCE_PPM,
+) -> dict[str, tuple[str, ...]]:
+    """Return substitutions ambiguous at one peptide's precursor mass.
+
+    The relative tolerance applies to the whole peptide. Deamidation reversions
+    retain their modification interpretation and do not consume this mass budget.
+
+    Parameters
+    ----------
+    precursor_mass : float
+        Neutral peptide mass in daltons.
+    tolerance_ppm : float
+        Relative mass accuracy used to filter substitution mass gaps.
+
+    Returns
+    -------
+    dict[str, tuple[str, ...]]
+        Normalized substitution table, including directional deamidation reversions.
+    """
+    assert precursor_mass > 0.0, "a peptide has positive mass"
+    assert tolerance_ppm >= 0.0, "a relative tolerance cannot be negative"
+    budget = tolerance_ppm * 1e-6 * precursor_mass
+    table: dict[str, list[str]] = defaultdict(list)
+    for original, replacement, delta in _swap_deltas():
+        if delta <= budget or (original, replacement) in _DEAMIDATION_REVERSIONS:
+            table[original].append(replacement)
+    return {fragment: tuple(values) for fragment, values in table.items()}
 
 
 def _single_substitution_variants(peptide: str, swap_table: dict[str, tuple[str, ...]]) -> set[str]:
@@ -243,7 +322,6 @@ def generate_modified_mass_equivalent_variants(modified: str) -> set[str]:
 
 def _variant_map(
     peptides: list[str],
-    table: dict[str, tuple[str, ...]],
     peptide_to_modified: dict[str, set[str]] | None,
     options: MassEquivalentSearchOptions,
 ) -> dict[str, set[str]]:
@@ -255,6 +333,7 @@ def _variant_map(
     variant_to_peptides: dict[str, set[str]] = {}
     for peptide in peptides:
         normalized = normalize_peptide_sequence(peptide)
+        table = swap_table_for_precursor(peptide_neutral_mass(normalized))
         if options.include_exact:
             variant_to_peptides.setdefault(normalized, set()).add(peptide)
         for variant in generate_variants(normalized, table, options.max_substitutions):
@@ -298,14 +377,12 @@ def find_mass_equivalent_matches(
     if options.chunk_size is not None and options.chunk_size < 1:
         raise ValueError(f"chunk_size must be positive, got {options.chunk_size}")
 
-    table = build_swap_table()
     ordered = sorted(peptides)
     batch_size = options.chunk_size or len(ordered)
     explained: set[str] = set()
     for start in range(0, len(ordered), batch_size):
         variant_to_peptides = _variant_map(
             ordered[start : start + batch_size],
-            table,
             peptide_to_modified,
             options,
         )
