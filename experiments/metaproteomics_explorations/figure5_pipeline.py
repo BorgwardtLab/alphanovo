@@ -34,6 +34,8 @@ NEW_MODULES = (
     "figure5_assessments.py",
     "figure5_pipeline.py",
     "figure5_publication.py",
+    "figure5_taxonomy_refresh.py",
+    "figure5_validation_refresh.py",
 )
 MAPPING_HELPERS = (
     "anchor_anplus_cohort.py",
@@ -45,6 +47,7 @@ MAPPING_HELPERS = (
     "anchor_mapping_figure.py",
 )
 POSTSEARCH_DEPENDENCIES = (
+    "experiments/metaproteomics_explorations/figure5_validation_artwork.py",
     "experiments/metaproteomics_explorations/file_relations.py",
     "experiments/metaproteomics_explorations/pattern_mass.py",
     "experiments/metaproteomics_explorations/taxonomy_summary.py",
@@ -1228,11 +1231,12 @@ def _validation_artwork_plan(directory: Path, registry: dict) -> Path:
             str(root / "artwork/validation"),
             "--producer-root",
             str(source / "figure5_assets"),
+            "--scratch-root",
+            "{scratch}",
         ),
         tuple(sorted(external)),
         Resources(4, 32, 2),
         (str(root / "artwork/validation/COMPLETE.json"),),
-        ("pypdf==6.19.0",),
     )
     plan = directory / "artwork/PLAN.json"
     if plan.exists():
@@ -1476,11 +1480,12 @@ def _taxonomy_artwork_stages(root: Path, source: Path) -> list[Stage]:
                 str(root / "artwork/main"),
                 "--producer-root",
                 str(source / "figure5_assets"),
+                "--scratch-root",
+                "{scratch}",
             ),
             ("taxonomy-reduce", "aggregate"),
             Resources(4, 32, 2),
             (str(root / "artwork/main/COMPLETE.json"),),
-            ("pypdf==6.19.0",),
         ),
         Stage(
             "workflow-artwork",
@@ -1494,6 +1499,8 @@ def _taxonomy_artwork_stages(root: Path, source: Path) -> list[Stage]:
                 str(root / "taxonomy"),
                 "--output",
                 str(root / "artwork/workflow"),
+                "--scratch-root",
+                "{scratch}",
             ),
             ("taxonomy-reduce",),
             Resources(4, 32, 2),

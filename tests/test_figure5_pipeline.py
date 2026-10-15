@@ -1373,7 +1373,7 @@ def test_validation_join_queues_once_after_both_scientific_report_jobs(validatio
     second = pipeline.register_validation(**validation_plans["pooled"])
     plan = Path(second["artwork_plan"]["path"])
     stages = json.loads(plan.read_text())["stages"]
-    assert stages[0]["packages"] == ["pypdf==6.19.0"]
+    assert stages[0]["packages"] == []
     assert "render-validation" in stages[0]["argv"]
     submissions = [command for command in scheduler if command[0] == "submitit"]
     assert len(submissions) == 1

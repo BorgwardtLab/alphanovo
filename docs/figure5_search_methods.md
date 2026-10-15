@@ -37,16 +37,32 @@ confidence estimation for each. Candidate discovery and historical screening
 retain their original qualification and are not rerun or recertified by this
 correction.
 
-The selected Figure 5 results retain the nine corrected reinjection batches and
+The corrected source results retain the nine reinjection batches and
 their validation from that generation. The two pools use
 `outputs/fig5_parallel_searches_20261001T103422Z/`, which preserves the scientific
 definitions while correcting execution and I/O. Its `reporting/summary/COMPLETE.json`
-binds the eleven-search join to both completed producer lineages. Reinjection and
-pooled validation completed all 511 and 37 owner blocks, respectively. The full
-taxonomy scan and reduction preserve unsupported and incomplete states: 38,304
-observation owners and 20,740 peptides retain incomplete-search qualifications.
-The main taxonomic rate denominator is 246,570 completed UniRef100-hit peptides;
-the taxonomy hub reports 136,684 phylum-identified peptides.
+binds the eleven-search join to both completed producer lineages. These source
+reports precede the inclusive reported-PSM probability filter. Their counts and
+taxonomic denominators must not be reused as filtered results.
+
+The probability-refresh workflow preserves those corrected confidence estimates
+and their original producers, then rebuilds every report under the shared
+entrapment acceptance predicate. Qualifying PSMs supply literal peptide support
+and constituent forms before peptide attribution and mass grouping. Taxonomy
+is reaggregated from exact retained owner-local mappings; validation retains
+completed owner-local evidence while recomputing comparison support against
+the filtered reference-only owners. Reuse requires bound historical identities
+and exact observation-field equality. Incomplete search or assessment states
+remain explicit; neither a removed observation nor a resource limit establishes
+reference absence. The current bundle's reporting and taxonomy certificates
+provide the resulting counts and denominators.
+
+The filtered publication generation is
+`outputs/fig5_probability099_20261015T052800Z/`. Its matching provenance directory
+records the frozen source, executed commands, independent scientific audits,
+export checks and visual approval for the main figure and both supplements.
+The canonical bundle was installed on 2026-10-15; its cutover receipt links the
+verified replacement to the archived previous bundle.
 
 Publication requires completed scientific certificates, export checks and visual
 review of the main figure and both supplements. `summary/CUTOVER.json` and
@@ -279,7 +295,13 @@ settings are preserved per batch rather than made identical across experiments.
 
 Philosopher filters PSM, ion and peptide reports at nominal global 1% FDR
 (`--psm 0.01 --pep 0.01 --ion 0.01`); protein-level FDR filtering is not required
-by this endpoint. Reinjection acceptance requires a supporting accepted PSM,
+by this endpoint. Subsequent metaproteomics ingestion applies the entrapment
+filter to reported `psm.tsv` `Probability >= 0.99`, inclusive, for every search
+condition and target class before peptide deduplication or aggregation.
+The shared predicate is `alphanovo.utils.entrapment`; raw PEP and peptide-report
+probabilities do not replace the reported PSM value. Candidate-selection
+confidence and nominal global FDR remain separate. Peptide endpoints require
+a qualifying supporting PSM. Reinjection acceptance additionally requires
 literal peptide membership in `peptide.tsv`, and matching
 `(Peptide, Modified Peptide, Charge)` membership in `ion.tsv`. I/L normalization
 is applied after that literal acceptance intersection.

@@ -415,7 +415,7 @@ def test_plan_retains_distinct_scope_generations_and_pending_report_jobs(mixed_p
     )
     assert record["external_dependencies"] == {"validation-reinjection": "900001", "validation-pooled": "900002"}
     assert record["stages"][0]["argv"][:3] == ["-m", publication.MODULE, "render"]
-    assert record["stages"][0]["packages"] == ["pypdf==6.19.0"]
+    assert record["stages"][0]["packages"] == []
     assert plan.stat().st_mode & 0o222 == 0
     assert not case.paths.output.exists()
 
@@ -566,7 +566,7 @@ print(json.dumps({"imports": [str(Path(module.__file__).resolve()) for module in
     assert "#SBATCH --dependency=afterok:900001:900002" in batch
     assert "#SBATCH --no-requeue" in batch
     command = receipt["jobs"][publication.STAGE]["command"]
-    assert command[:5] == ["uv", "run", "--no-sync", "--with", "pypdf==6.19.0"]
+    assert command[:4] == ["uv", "run", "--no-sync", "python"]
     assert "experiments.metaproteomics_explorations.figure5_pipeline" in command
     assert command[command.index("--stage") + 1] == publication.STAGE
     pipeline._validate_identity(receipt["jobs"][publication.STAGE]["script"])

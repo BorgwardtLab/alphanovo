@@ -799,8 +799,8 @@ def test_pooled_primary_cohort_and_independent_report_endpoints(generation):
     assert "AGGQK" not in cohort.index
     endpoints = results._load(Path(complete["outputs"]["pooled_endpoints"]["path"]))
     assert endpoints["psm"]["AN+"] == {"reference": 2, "appended": 1, "unresolved": 0, "total": 3}
-    assert endpoints["ambiguity_groups"]["AN+"]["total"] == 3
-    assert endpoints["ambiguity_groups"]["AN\N{MINUS SIGN}"]["total"] == 2
+    assert endpoints["ambiguity_groups"]["AN+"]["total"] == 2
+    assert endpoints["ambiguity_groups"]["AN\N{MINUS SIGN}"]["total"] == 1
     assert set(complete["inputs"]["search_reports"]) == {"pooled_standard", "pooled_augmented"}
 
 
@@ -922,9 +922,9 @@ def test_real_native_peptide_union_resolves_actual_forms_without_relaxing_cap(tm
     with pytest.raises(ValueError, match="count exceeds"):
         results.reports._reported_form(data["sequence"], data["peptide"][0]["Assigned Modifications"], settings)
     inputs = _union_inputs(tmp_path, data, settings, data["psm"], data["ion"])
-    requested, reported = results._requested_accessions(inputs.reports)
+    requested, reported, supporting = results._requested_accessions(inputs.reports)
     assert data["protein_id"] in requested
-    peptides, ions, counts = results._membership(inputs, tmp_path, set(), inventory, reported)
+    peptides, ions, counts = results._membership(inputs, tmp_path, set(), inventory, (reported, supporting))
     frame = pd.read_parquet(tmp_path / "peptide_report.parquet")
     supported = json.loads(frame.iloc[0].supported_constituent_forms)[data["protein_id"]]
     assert {form[2] for form in supported} == {"13;15;17", "13;17;22"}
@@ -942,22 +942,15 @@ def test_real_native_peptide_union_resolves_actual_forms_without_relaxing_cap(tm
 
 
 @pytest.mark.parametrize("ion_present", [False, True])
-def test_peptide_union_membership_is_independent_of_constituent_report_filters(tmp_path, native_union, ion_present):
+def test_peptide_report_requires_qualifying_psm_support(tmp_path, native_union, ion_present):
     data, inventory, settings = native_union
     inputs = _union_inputs(tmp_path, data, settings, [], data["ion"] if ion_present else [])
-    _requested, reported = results._requested_accessions(inputs.reports)
-    peptides, _ions, counts = results._membership(inputs, tmp_path, set(), inventory, reported)
-    frame = pd.read_parquet(tmp_path / "peptide_report.parquet")
-    assert peptides == {data["sequence"]}
-    assert counts["accepted_peptide_report_rows"] == 1
-    assert bool(frame.iloc[0].primary_appended_assignment) is ion_present
-    assert bool(frame.iloc[0].primary_unresolved_assignment) is not ion_present
-    supported = json.loads(frame.iloc[0].supported_constituent_forms)
-    if ion_present:
-        assert [form[2] for form in supported[data["protein_id"]]] == ["13;15;17"]
-    else:
-        assert supported == {}
-        assert json.loads(frame.iloc[0].rejected_appended_protein_ids) == [data["protein_id"]]
+    _requested, reported, supporting = results._requested_accessions(inputs.reports)
+    peptides, ions, counts = results._membership(inputs, tmp_path, set(), inventory, (reported, supporting))
+    assert peptides == set()
+    assert bool(ions) is ion_present
+    assert counts["peptide_rows_without_qualifying_psm"] == 1
+    assert pd.read_parquet(tmp_path / "peptide_report.parquet").empty
 
 
 def test_peptide_primary_source_never_inherits_a_mapped_owners_supported_forms(native_union):
@@ -991,3 +984,16 @@ def test_ion_representative_cannot_admit_over_cap_terminal_or_wrong_mass_forms(n
     data, _inventory, settings = native_union
     row = data["ion"][0] | {"Modified Sequence": modified}
     assert results._ion_form(row, settings) is None
+
+
+@pytest.mark.parametrize("name", ["pooled_standard", "pooled_augmented", "crossfit_A_standard", "crossfit_A_augmented"])
+def test_reported_psm_probability_is_inclusive_before_peptide_deduplication(generation, name):
+    psms = [_psm("PEPTIDEK", number) for number in (1, 2, 3)]
+    for row, probability in zip(psms, ("0.989999", "0.99", "0.990001"), strict=True):
+        row["Probability"] = probability
+    _reports(generation.stage(name), psms, peptides=[_peptide("PEPTIDEK")], ions=[_ion(psms[0])])
+    complete = results._load(results.prepare_search(generation.root, name))
+    accepted = pd.read_parquet(complete["outputs"]["accepted"]["path"])
+    assert accepted.scan.tolist() == [2, 3]
+    assert complete["counts"]["accepted_psms"] == 2
+    assert pd.read_parquet(complete["outputs"]["peptide_report"]["path"]).sequence.tolist() == ["PEPTIDEK"]

@@ -1,5 +1,24 @@
 # Metaproteomics explorations
 
+All metaproteomics processing is database-free: typed files, bounded Arrow sorts
+and joins, and NumPy file indexes use existing dependencies. Processing scratch
+and benchmark files belong in private `/tmp` or another user-private directory.
+Completed scientific artifacts retain their canonical shared destinations.
+When publication crosses filesystems, completed bytes pass through a private
+directory with mode `0700` on the destination filesystem before an atomic rename.
+Processing and spill files remain in private scratch.
+
+Search-result ingestion applies the entrapment rule to every search condition:
+retain reported `psm.tsv` `Probability >= 0.99` before peptide deduplication or
+best-PSM aggregation. A peptide report contributes only with qualifying PSM
+support. The shared predicate lives in `alphanovo.utils.entrapment`; nominal FDR
+and the configured AlphaNovo candidate score remain separate. Old database
+artifacts and pre-filter cohorts require a fresh build from bound inputs.
+`outputs.anchor_anplus_cohort --search-arm uhgp90` freezes the filtered
+augmented population; `--search-arm uhgp90_standard` freezes its independently
+rescored standard comparison. Each view retains the same immutable original
+search graph and measured qualifying counts for every search condition.
+
 Match high-confidence AlphaNovo de novo peptides from Peter's stool
 metaproteomics samples against MGnify UHGP-90 v2.0.2, human UniProt
 UP000005640, and cRAP. Target and shuffled-catalogue counts are descriptive
@@ -13,13 +32,39 @@ the actual search generation. The reusable
 [DDA workflow](../../docs/dda_search_workflow.md) and
 [DIA workflow](../../docs/dia_search_workflow.md) describe their implementation.
 
-The intact-input rerun is `outputs/fig5_intact_searches_20260930T093128Z/` under
-the shared root below. Its `PREPARED.json` and the corresponding shared
-`provenance/fig5_intact_searches_20260930T093128Z/` bind the launched inputs and
-source snapshot. The canonical artwork and numerical summaries still describe
-the earlier search generation; regenerate and bind scientific reports before
-publishing intact-search results. Historical candidate screening remains
-qualified by its original provenance.
+The pre-correction intact-input rerun is
+`outputs/fig5_intact_searches_20260930T093128Z/`; its accepted augmented reports
+are superseded by the corrected native-assignment generations described in the
+Methods guide. `summary/CUTOVER.json` identifies the current verified figure
+bundle. Historical candidate screening retains its original qualification.
+
+The inclusive `Probability >= 0.99` bundle published on 2026-10-15 uses
+`outputs/fig5_probability099_20261015T052800Z/` for its refreshed reporting,
+taxonomy and validation. The main figure and both supplements passed scientific,
+export and visual checks. The matching provenance directory contains
+`REPRODUCE.md`, frozen producer sources, actual commands and independent audits;
+the previous canonical bundle is preserved under
+`outputs/fig5_previous_canonical_20261015T052800Z/summary/`.
+
+For an acceptance-only refresh of the corrected eleven-search results, use
+`figure5_search_results refresh-prepare --source-summary <bound-summary> --run-root <new-run>`,
+then `refresh --run-root <new-run> --search <name>` for each search, scoped
+`aggregate` commands and `join-results`. This explicit lineage reuses corrected
+confidence estimates and row-local native source audits while rebuilding
+qualifying PSMs, literal peptide support and peptide source attribution.
+It does not rerun searches, rescoring or historical discovery screens.
+
+`figure5_taxonomy_refresh` verifies exact retained observation rows and combines
+their immutable owner-local mapping. It recomputes peptide LCAs, source flags,
+memberships and completeness; ambiguous invalid-TaxID unions require raw
+evidence rather than an inferred absence. `figure5_validation_refresh` projects
+completed evidence onto the retained owners and recomputes comparison support
+against the filtered reference-only population. Its pooled reuse requires the
+original table-identity proof. Incomplete assessment states remain explicit.
+All stages process in private scratch and publish completed artifacts only.
+Artwork CLIs accept `--scratch-root`; main and validation exports also require
+an explicitly supplied existing `--svg-renderer` or `FIGURE5_SVG_RENDERER`.
+No extra Python package overlay is used for PDF assembly.
 
 The post-search coordinator is
 [`figure5_pipeline.py`](figure5_pipeline.py). It freezes the producer closure
@@ -159,8 +204,9 @@ zero.
 Generated artifacts live under the single shared root
 `/fs/pool/pool-mann-borgwardt/alphanovo/metaproteomics/explorations_anchor_mapping/`.
 Search results, mapping inputs, intermediates and run-specific caches retain their
-run-directory names beneath `outputs/`; logs, common caches, temporary workspace
-and migration records use `logs/`, `cache/`, `tmp/` and `provenance/`.
+run-directory names beneath `outputs/`; logs, common caches and migration records
+use `logs/`, `cache/` and `provenance/`. Temporary processing and benchmark files
+use private node-local `/tmp` or another user-private scratch directory.
 The sole canonical Figure 5 bundle is `summary/`, not a worktree-local rendering.
 External reference inputs remain at their original locations.
 
@@ -178,8 +224,8 @@ SLURM workflows take an explicit run `OUTPUT_ROOT`; keep it beneath the shared
 `outputs/` directory. Run commands from the source checkout, which is not an
 artifact destination.
 
-Supported SLURM wrappers source `slurm/artifact_environment.sh` to place runtime
-caches and temporary files in the shared tree. It opens the temporary directory
+Supported SLURM wrappers source `slurm/artifact_environment.sh` to retain runtime
+caches in the shared tree and create private node-local temporary files. It opens the temporary directory
 in the job shell and exposes `/proc/<shell-pid>/fd/9` so forkserver socket paths
 stay short. Keep that shell alive and run child steps on the same node; do not
 replace the shell with `exec`. Explicit temporary/cache environment overrides
@@ -754,7 +800,7 @@ observations have no bag query; unsearchable bags remain explicitly incomplete r
 than being turned into negative evidence. Positive hits are retained even when another
 mode is incomplete, but incomplete or invalid taxonomy cannot certify an all-hit LCA.
 
-Shared sequence queries, modified forms and owner-specific bags are factored in SQLite.
+Shared sequence queries, modified forms and owner-specific bags are factored in typed Parquet files.
 The reducer emits observation outcomes and a union across **all observations** of each
 normalized peptide. UHGP-90, human and cRAP presence are kept separately from UniRef100
 taxonomy. Catalogue/appended source flags preserve overlap; plotted contribution counts
@@ -826,30 +872,35 @@ Keep preparation, references, producers, partition grid and chunk size unchanged
 A Parquet file without its matching completion record and shared-index identity is not coverage.
 Preparation and reduction require fresh or empty output directories.
 
-`package_mapping_reduce_concurrent` is the DuckDB analysis entry point. It replaces
-per-hit SQLite inserts and custom process-pool merging with native threaded
-deduplication and joins. Scientific taxonomy attribution and output writing reuse
-the existing reducer. Python taxonomy resolution remains sequential.
+`package_mapping_reduce_concurrent` reduces immutable hit shards with the existing
+PyArrow and NumPy dependencies. It reads the prepared ownership files, validates
+raw hits in batches, externally sorts distinct evidence, and joins owners in
+bounded native Arrow blocks. Oversized equal-key groups spill into private
+scratch and remain exhaustive. Taxonomy resolution reuses the existing reducer.
 
 Submit from the repository root with `sbatch`, a CPU allocation matching `--threads`,
-and shared scratch beneath the run root. For example, the payload of an allocation
+and private node-local scratch. For example, the payload of an allocation
 with sufficient memory is:
 
 ```bash
 uv run --no-sync python -m experiments.metaproteomics_explorations.package_mapping_reduce_concurrent \
   --prepared "$METAPROTEOMICS_OUTPUTS/package_mapping/preparation" \
   --scan-output "$METAPROTEOMICS_OUTPUTS/package_mapping/scan" \
-  --output "$METAPROTEOMICS_OUTPUTS/package_mapping/reduction_duckdb" \
-  --scratch-root "$METAPROTEOMICS_ROOT/tmp" --threads "$SLURM_CPUS_PER_TASK" --memory-gb 32
+  --output "$METAPROTEOMICS_OUTPUTS/package_mapping/reduction" \
+  --scratch-root "${TMPDIR:-/tmp}" --threads "$SLURM_CPUS_PER_TASK" --memory-gb 32
 ```
 
-`--memory-gb` limits DuckDB-managed memory, not total process RSS; reserve additional
-memory for Arrow batches and the existing taxonomy resolver. Native joins and sorts
-spill to scratch. No database server or durable database is introduced: the temporary
-DuckDB file and spill files are removed after the three Parquet outputs are copied
-and verified. `REDUCTION.json` is published last.
+`--memory-gb` budgets file sort and join stages; reserve additional memory for
+the existing taxonomy resolver. Temporary runs and indexes belong in private
+scratch. Outputs preserve explicit Arrow types, including empty populations and
+boolean completeness fields. Completion manifests publish after data and
+scratch cleanup. Expanded and bounded workflows retain input-bound stage
+checkpoints; resume with the same inputs and a retained private checkpoint path.
 
-Use a fresh output directory, not an existing serial reduction's partial database.
+Node-local checkpoints require the same node and retained directory when resuming.
+For retries across nodes, pass a persistent user-private directory as `--scratch-root`.
+
+Use a fresh output directory rather than an existing serial reduction's partial files.
 No reference scan or spectral search is repeated. Comparisons against serial results
 are local analysis checks, not a separate benchmark framework. Existing jobs and their
 figure dependencies are not changed by this command.
@@ -917,7 +968,7 @@ uv run --no-sync python -m experiments.metaproteomics_explorations.package_mappi
   --output "$NEW_ROOT/scan" --workers "$SLURM_CPUS_PER_TASK"
 uv run --no-sync python -m experiments.metaproteomics_explorations.package_mapping_reduce_concurrent \
   --prepared "$NEW_ROOT/preparation" --scan-output "$NEW_ROOT/scan" \
-  --output "$NEW_ROOT/reduction" --scratch-root "$NEW_ROOT/scratch" \
+  --output "$NEW_ROOT/reduction" --scratch-root "${TMPDIR:-/tmp}" \
   --threads "$SLURM_CPUS_PER_TASK" --memory-gb 192
 uv run --no-sync python -m experiments.metaproteomics_explorations.package_mapping_figures \
   --prepared "$NEW_ROOT/preparation" --reduced "$NEW_ROOT/reduction" \
@@ -957,7 +1008,7 @@ python -m experiments.metaproteomics_explorations.package_mapping_expanded reduc
   --prepared "$METAPROTEOMICS_OUTPUTS/package_depth3_full_20260924/preparation" \
   --scan-output "$METAPROTEOMICS_OUTPUTS/package_depth3_full_20260924/scan" \
   --output "$METAPROTEOMICS_OUTPUTS/package_depth3_full_20260924/reduction" \
-  --scratch-root "$METAPROTEOMICS_OUTPUTS/package_depth3_full_20260924/scratch" \
+  --scratch-root "${TMPDIR:-/tmp}" \
   --threads 32 --memory-gb 192
 ```
 
@@ -974,7 +1025,7 @@ measurement. All hashing and large-artifact validation stays on compute nodes.
 
 Stages resume only against matching input and producer provenance. Preparation
 commits source batches and group routing; scanning reuses completed cells;
-reduction commits baseline and per-group SQL transactions. Do not edit bound
+reduction commits baseline and per-group typed file stages. Do not edit bound
 producer modules while a run is active.
 
 `reduction/depth2/` and `reduction/depth3/` contain owner outcomes, distinct-peptide
@@ -1006,22 +1057,19 @@ Selective reference rereads verify the full original record identity before
 applying that predicate. This workflow does **not** add native per-interval mass
 constraints.
 
-The preserved depth-three preparation supplies the exact depth-two sequence
-aliases without regenerating the depth-three closure. Completed legacy scan
-partitions provide raw candidate supersets only: depth-three and old bag aliases
-are excluded, and prior unconstrained taxonomic assignments are never reused.
-Each reuse certificate binds reference, engine, native query-population and
-partition provenance. Incomplete legacy groups can contribute individually
-committed partitions; uncovered partitions are scanned freshly. The bounded bag
-policy gets its own query groups. Production retains the legacy 32 sequence
-groups and adds eight bag groups; neither queries nor hits are capped.
+Bounded preparation exports its original sources and baseline keys directly,
+then generates exactly the required depth-two sequence aliases and terminal
+bag aliases. It requires no depth-three preparation. `--sequence-groups`
+controls sequence grouping; terminal bag grouping remains separate. Query IDs
+are deterministic for a fixed cohort and grouping, and cached evidence remains
+bound to the exact original modified form or owner-specific bag.
+
 
 From the repository root, submit one allocation for all dependent stages:
 
 ```bash
 export REPO="$PWD"
 export SOURCE_ROOT="$METAPROTEOMICS_OUTPUTS/package_mapping_pooled_20260924T074608Z"
-export EXPANDED_ROOT="$METAPROTEOMICS_OUTPUTS/package_depth3_full_20260924"
 export OUTPUT_ROOT="$METAPROTEOMICS_OUTPUTS/package_bounded_option3_20260925"
 export STAGE=all MEMORY_GB=1000 CONCURRENT_GROUPS=8
 mkdir -p "$OUTPUT_ROOT"
@@ -1035,7 +1083,7 @@ The launcher runs `package_mapping_bounded prepare`, `scan` and `reduce` in
 sequence within that allocation. Scanning shares one immutable native index
 within each of eight concurrent groups, with 48 pinned logical workers per group.
 CPU topology records distinguish physical cores from SMT siblings. Preparation
-and reduction use bounded pools and the explicit SQL memory budget; heavyweight
+and reduction use bounded pools and the explicit file-stage memory budget; heavyweight
 validation stays on compute nodes. Stage logs and aggregate progress are written
 under the output root.
 
@@ -1281,6 +1329,7 @@ from different genomes.
 The genome-to-lineage lookup is the `Genome`/`Lineage` mapping from the original
 UHGP genome metadata under `uhgp_root/reference/genomes-all_metadata.tsv`.
 GTDB lineage is reported at the deepest rank shared by every compatible hit.
+Count columns have explicit `int64` types and completeness columns are booleans.
 An unknown genome, missing lineage, or incomplete observation prevents a
 resolved all-hit peptide LCA; no-hit peptides remain in the output with a
 separate status. This join must be audited against the UHGP-100 FASTA because
@@ -1836,14 +1885,15 @@ silently enabled. `reinjection_spectra.read_observations` preserves native
 run/scan ownership and measured arrays; callers must exhaust it to detect missing
 or duplicate owners before publishing completion.
 `reinjection_raw_cache` stores exact native scan metadata and peak arrays in an
-acquisition-bound SQLite cache, retaining original dtypes, byte order, peak order
+acquisition-bound JSON manifest, a typed Parquet scan index and two append-only
+peak-byte files, retaining original dtypes, byte order, peak order
 and zero intensities. Every worker requests only its actual owned scan set.
 Source, parser, adapter and physical-cache identities are checked before use and
 at completion; a late duplicate or missing source scan prevents publication.
 This avoids reparsing eight full mzML acquisitions per screening worker.
 `validate_cache_binding` performs the full cache/source hash and coverage check
 once. Workers consume that explicit validated binding, check portable physical
-states, use immutable SQLite readers with an in-memory requested-scan table,
+states, use immutable file readers with an owned scan selection,
 and recheck inputs before publication. They do not rehash or recount a whole
 cache for each shard. Reusing a cache after helper changes requires an explicit
 historical extraction-equivalence proof and direct native-array comparison;
@@ -1860,13 +1910,11 @@ actual decoding and reserve space for all live fold tables and serialization
 buffers. Keep the complete witness artifacts; a memory shortfall is not grounds
 for dropping observations, witnesses or incomplete states.
 
-Reference indexes are constructed in RAM rather than through random SQLite
-page writes on GPFS. `build_reference_index(..., max_index_bytes=...)` limits
-main-database pages; allocations must also cover sorting and Python memory.
-Native SQLite backup writes the completed database to private shared storage,
-then close/fsync and exclusive publication expose it to readers. Failed builds
-remain private and cannot certify reference absence. Benchmark a full shard
-before scaling out: a small prefix does not capture growing-index costs.
+Reference occurrences and peptide identities are externally sorted into typed
+Parquet files. Numeric mass and occurrence keys use NumPy mmap indexes and
+bounded row-group caches. `max_index_bytes` limits completed file bytes; exceeding
+the limit leaves no completion record. Private scratch is cleaned before the
+completion barrier. Benchmark a full shard before scaling out.
 
 `reinjection_catalog` publishes a compact covering index of eligible peptide
 base masses, sequences and terminal availability, bound to its occurrence
@@ -1878,17 +1926,17 @@ Every survivor still undergoes owning-charge scalar verification; physical
 occurrences are expanded only afterward, retaining all applicable witnesses.
 Full-chemistry and package-rewrite evidence remain separate.
 
-Catalogs use RAM construction and packed, durable exclusive publication.
-Logical page budgets are failure limits, never truncation thresholds.
+Catalogs bind the reference's existing mass-sorted files, avoiding another copy.
+File byte budgets are failure limits, never truncation thresholds.
 Publication binds complete hashes and portable physical states, avoiding
 repeated large-file hashing by consumers. The full-fragment-cache path remains
 available for diagnostic comparisons, but is not a production prerequisite.
 
-`ReferenceIndex(path, immutable=True)` reuses read-only connections without
-per-query filesystem locking. Use it only for provenance-validated published
+`ReferenceIndex(path)` reuses numeric file indexes and bounded
+row-group caches. Use it only for provenance-validated published
 indexes; device/inode, size and modification/change times are checked across
 the context. Publish assessment completion only after the reader context exits
-successfully. Cache budgets are per connection, so account for every open shard.
+successfully. Account for every open shard when sizing row-group caches.
 The process-cached wrapper uses `reinjection_index.finalize_reference` as its
 terminal publication barrier: small-file identities are checked and every
 reader context is closed before a completion marker is written.
@@ -1903,7 +1951,7 @@ A completed composite index binds a once-validated full digest and portable
 inode/size/modification/change-time state for every physical partition.
 Device IDs are client-local on GPFS and are excluded from cross-node comparisons;
 inode replacement or size/time changes still invalidate a published artifact.
-Workers check those states and actual SQLite completion metadata rather than
+Workers check those states and actual file completion metadata rather than
 rehashing the entire reference on entry and exit. Each open reader additionally
 guards its local device/inode identity. Historical producer records are audit
 evidence, not immutable data files; current scientific validation remains a
@@ -1919,7 +1967,7 @@ matches. Completed stages require matching inputs and scientific producer
 identities. `--resume` restarts only provenance-compatible interrupted work,
 preserving the failed attempt and refusing live or unknown SLURM executions.
 Physical reference partitions are verified before screening and again before
-publishing completion; cached read-only connections do not relax that barrier.
+publishing completion; cached read-only file readers enforce the same barrier.
 Keep execution provenance distinct from current-source validation. If a completed
 run's gate also bound display-only code, preserve its original producer snapshot
 before integrating a verified layout correction. Record the display-only delta

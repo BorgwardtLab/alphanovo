@@ -1,5 +1,7 @@
-"""Reduce completed intact Figure 5 searches without reusing historical results."""
+"""Reduce intact searches and explicitly refresh bound historical Figure 5 reports."""
 
+import copy
+import hashlib
 import json
 import math
 import multiprocessing
@@ -12,6 +14,7 @@ from collections.abc import Iterator
 from concurrent.futures import FIRST_COMPLETED, ProcessPoolExecutor, wait
 from dataclasses import dataclass, field
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated, BinaryIO
 
 import pandas as pd
@@ -22,7 +25,9 @@ from loguru import logger
 from omegaconf import OmegaConf
 
 from alphanovo.cli import dda_search
-from alphanovo.utils import mass_equivalent, peptides
+from alphanovo.utils import entrapment, mass_equivalent, peptides
+from alphanovo.utils.entrapment import ACCEPT_PROBABILITY, passes_percolator_probability
+from experiments.metaproteomics_explorations import file_relations as relations
 from experiments.metaproteomics_explorations import reinjection_discovery_comparison as comparison
 from experiments.metaproteomics_explorations import reinjection_results as reports
 from experiments.metaproteomics_explorations import reinjection_screen as screening
@@ -32,6 +37,16 @@ from scripts.dda_search import fragpipe, native_hits, peptide_inputs, protein_as
 app = typer.Typer(add_completion=False, no_args_is_help=True)
 REPORT_SCHEMA = "figure5_intact_report/v1"
 RESULTS_SCHEMA = "figure5_intact_results/v1"
+REFRESH_SCHEMA = "fig5_report_refresh_preparation/v1"
+REFRESH_EXECUTION = "bound_report_probability_refresh"
+REFRESH_RECEIPTS = (
+    "prepared",
+    "search_complete",
+    "matched_complete",
+    "native_parameters",
+    "assignment_proof",
+    "assignment_inventory",
+)
 BATCH_ROWS = 10_000
 GROUP_BATCH = 1_000
 SOURCE_FLAGS = ("reference_assignment", "appended_assignment", "unresolved_assignment")
@@ -79,13 +94,18 @@ REUSE_PRODUCER_INPUTS = frozenset(
     }
 )
 POLICY = {
+    "reported_psm_probability_minimum": ACCEPT_PROBABILITY,
+    "probability_comparator": ">=",
+    "probability_field": "Probability",
+    "probability_aggregation": "inclusive reported PSM Probability >= 0.99 before counting or peptide deduplication",
+    "probability_population": "every target search arm before peptide deduplication",
     "reinjection_acceptance": reports.JOIN_POLICY,
     "reinjection_sources": reports.SOURCE_POLICY,
-    "pooled_acceptance": "target membership in independently accepted PSM or peptide report; no additional ion/peptide gate for pooled PSMs",
-    "pooled_main_b": "independent accepted PSM counts and independent peptide-report mass groups; primary source flags",
+    "pooled_acceptance": "target PSM membership with reported Probability >= 0.99; the independently filtered peptide-report endpoint requires qualifying target PSM support, while pooled PSM acceptance retains its existing report rules",
+    "pooled_main_b": "qualifying target PSM counts and independently filtered peptide-report mass groups with qualifying PSM support; primary source flags",
     "pooled_main_c_f": "PSM-derived I/L-normalized sequences; any valid appended primary assignment across runs takes precedence",
     "intact_audit": "reported AN accession requires a whole I/L-normalized parent and an offered localized form; rejected assignments stay audited and do not remove accepted observations",
-    "peptide_form_audit": "peptide/ion Assigned Modifications can aggregate distinct forms; peptide source support uses accepted target PSM localizations or the accepted ion's representative Modified Sequence, preserving independent peptide membership",
+    "peptide_form_audit": "peptide/ion Assigned Modifications can aggregate distinct forms; peptide identities require qualifying target PSM support, while source localizations use qualifying PSM forms or the accepted ion's representative Modified Sequence within independently filtered peptide membership",
     "mass_groups": "connected components over observed normalized sequences only; symmetric unmodified single/di-residue swaps; exclude directional D->N and E->Q",
     "mass_group_an_only": "any reference or unresolved member excludes that population's entire group from AN-only",
     "qualification": "historical retained candidates and screening qualification are reused; no reference-absence assessment is recertified",
@@ -659,17 +679,18 @@ def _validate_reuse_raw_files(stage: Path, original_stage: Path, record: dict, c
     protein_assignments.validate_native_join_counts(corrected)
 
 
-def _requested_accessions(report_files: dict[str, dict]) -> tuple[set[str], dict]:
-    requested, constituent_forms = set(), defaultdict(set)
+def _requested_accessions(report_files: dict[str, dict]) -> tuple[set[str], dict, set[str]]:
+    requested, constituent_forms, supported = set(), defaultdict(set), set()
     for label in ("psm", "peptide"):
-        for row in reports._rows(Path(report_files[label]["path"]), {"Protein", "Mapped Proteins"}):
+        for row in reports._rows(Path(report_files[label]["path"]), {"Protein", "Mapped Proteins", "Probability"}):
             proteins = reports._proteins(row)
             requested.update(proteins)
-            if label == "psm" and reports._target(row):
+            if label == "psm" and reports._target(row) and passes_percolator_probability(row["Probability"]):
+                supported.add(row["Peptide"])
                 for protein in proteins:
                     if protein.startswith("a|alphanovo"):
                         constituent_forms[protein].add((row["Peptide"], row["Assigned Modifications"]))
-    return requested, dict(constituent_forms)
+    return requested, dict(constituent_forms), supported
 
 
 def _extract_additions(source: Path, output: Path, requested: set[str]) -> tuple[dict[str, str], set[str]]:
@@ -874,8 +895,9 @@ def _peptide_sources(row: dict, reference: set[str], inventory: dict, constituen
 
 
 def _write_peptide_report(
-    inputs: SearchInputs, output: Path, reference: set[str], inventory: dict, constituents: dict
+    inputs: SearchInputs, output: Path, reference: set[str], inventory: dict, support: tuple[dict, set[str]]
 ) -> tuple[set, dict]:
+    constituents, supporting = support
     peptide_members, counts, rows = set(), Counter(), []
     _, condition, arm = _ownership(inputs.row["name"])
     required = {"Peptide", "Protein", "Mapped Proteins", "Assigned Modifications", "Probability"}
@@ -883,6 +905,9 @@ def _write_peptide_report(
         for ordinal, row in enumerate(reports._rows(Path(inputs.reports["peptide"]["path"]), required), 2):
             counts["peptide_report_rows"] += 1
             if not reports._target(row):
+                continue
+            if row["Peptide"] not in supporting:
+                counts["peptide_rows_without_qualifying_psm"] += 1
                 continue
             peptide_members.add(row["Peptide"])
             sources = _peptide_sources(row, reference, inventory, constituents)
@@ -910,8 +935,9 @@ def _write_peptide_report(
 
 
 def _membership(
-    inputs: SearchInputs, output: Path, reference: set[str], inventory: dict, psm_forms: dict
+    inputs: SearchInputs, output: Path, reference: set[str], inventory: dict, support: tuple[dict, set[str]]
 ) -> tuple[set, set, dict]:
+    psm_forms, supporting = support
     ion_members, counts = set(), Counter()
     constituents = _psm_form_support(psm_forms, inventory, inputs.settings)
     required_ions = {"Peptide Sequence", "Modified Sequence", "Charge", "Protein", "Mapped Proteins", "Probability"}
@@ -926,7 +952,9 @@ def _membership(
             for protein in owners:
                 if form in inventory[protein]:
                     constituents.setdefault(protein, set()).add(form)
-    peptide_members, peptide_counts = _write_peptide_report(inputs, output, reference, inventory, constituents)
+    peptide_members, peptide_counts = _write_peptide_report(
+        inputs, output, reference, inventory, (constituents, supporting)
+    )
     counts.update(peptide_counts)
     counts["peptide_supported_constituent_forms"] = sum(map(len, constituents.values()))
     return peptide_members, ion_members, dict(counts)
@@ -1025,7 +1053,11 @@ def _stream_observations(
             observed_runs.add(owner[0])
             key = reports._ion_key(row, psm=True)
             membership = key[0] in peptide_members, key in ion_members
-            accepted = reports._target(row) and (inputs.row["name"].startswith("pooled_") or all(membership))
+            accepted = (
+                reports._target(row)
+                and passes_percolator_probability(row["Probability"])
+                and (inputs.row["name"].startswith("pooled_") or all(membership))
+            )
             if not accepted:
                 counts["excluded_decoy_or_literal_intersection"] += 1
                 continue
@@ -1050,6 +1082,7 @@ def _stream_observations(
 def _producers() -> dict:
     modules = {
         "results": Path(__file__),
+        "psm_probability": Path(entrapment.__file__),
         "report_helpers": Path(reports.__file__),
         "native_products": Path(search_space.__file__),
         "chemistry": Path(screening.__file__),
@@ -1079,6 +1112,441 @@ def _new_output(run_root: Path, output: Path | None, relative: str) -> Path:
     return path
 
 
+def _refresh_finish(checks: _JoinChecks) -> None:
+    for path, identity in checks.identities.items():
+        if path in checks.digests:
+            _validated(identity, "refresh input before publication")
+        else:
+            checks.validate(identity, "authenticated unconsumed historical input", digest=False)
+
+
+def _historical_refresh_source(identity: dict, checks: _JoinChecks) -> tuple[dict, dict, dict]:
+    source = _load(checks.validate(identity, "published eleven-search summary"))
+    if source["schema"] != RESULTS_SCHEMA or source["status"] != "complete" or source["scope"] != "all":
+        raise ValueError("Probability refresh requires a complete eleven-search summary")
+    if set(source["inputs"]["search_reports"]) != set(EXPECTED_SEARCHES):
+        raise ValueError("Probability refresh requires exactly the eleven published search populations")
+    policy = source["policy"]
+    if (
+        policy["mass_groups"] != POLICY["mass_groups"]
+        or policy["mass_group_an_only"] != POLICY["mass_group_an_only"]
+        or policy["reinjection_acceptance"]["target_only"] is not True
+        or policy["reinjection_acceptance"]["thresholds"] != {"psm": 0.01, "ion": 0.01, "peptide": 0.01}
+        or policy["pooled_acceptance"]
+        != "target membership in independently accepted PSM or peptide report; no additional ion/peptide gate for pooled PSMs"
+    ):
+        raise ValueError("Published report endpoint definitions do not match the explicit refresh source contract")
+    selected = _load(checks.validate(source["inputs"]["prepared"], "selected historical search preparation"))
+    if selected["status"] != "complete" or selected["schema"] != "fig5_intact_search_preparation/v1":
+        raise ValueError("Historical search preparation is incomplete")
+    if {row["name"] for row in selected["searches"]} != set(EXPECTED_SEARCHES):
+        raise ValueError("Historical preparation does not own the exact search population")
+    reports_by_name = {}
+    for name, report_identity in source["inputs"]["search_reports"].items():
+        report = _load(checks.validate(report_identity, f"historical report {name}"))
+        if report["schema"] != REPORT_SCHEMA or report["status"] != "complete" or report["search_name"] != name:
+            raise ValueError("Historical report has incomplete or conflicting search ownership")
+        if report["policy"] != policy or report["qualification"] != source["qualification"]:
+            raise ValueError("Historical reports have different scientific definitions or qualifications")
+        for producer in report["producers"].values():
+            checks.validate(producer, "historical reporting producer")
+        reports_by_name[name] = report
+    return source, selected, reports_by_name
+
+
+def prepare_refresh(source_summary: Path, run_root: Path) -> Path:
+    """Bind a fresh reporting generation to an immutable published eleven-search cohort."""
+    checks = _JoinChecks({})
+    source_identity = peptide_inputs.file_identity(source_summary.resolve())
+    source, selected, historical = _historical_refresh_source(source_identity, checks)
+    producers = _producers()
+    rows = []
+    for row in selected["searches"]:
+        report = historical[row["name"]]
+        adopted = copy.deepcopy(row)
+        adopted["historical_reporting"] = {
+            "report": source["inputs"]["search_reports"][row["name"]],
+            **{key: report["inputs"][key] for key in REFRESH_RECEIPTS},
+        }
+        rows.append(adopted)
+    record = {
+        "schema": REFRESH_SCHEMA,
+        "status": "complete",
+        "execution": REFRESH_EXECUTION,
+        "source_summary": source_identity,
+        "selected_preparation": source["inputs"]["prepared"],
+        "historical_preparations": source["inputs"]["preparations"],
+        "historical_reports": source["inputs"]["search_reports"],
+        "policy": POLICY,
+        "producers": producers,
+        "searches": rows,
+        **{
+            key: selected[key]
+            for key in (
+                "catalog",
+                "common_reference",
+                "original_preparation",
+                "historical_acquisitions",
+                "qualification",
+            )
+        },
+    }
+    _refresh_finish(checks)
+    for identity in producers.values():
+        _validated(identity, "refresh preparation producer")
+    run_root = run_root.resolve()
+    run_root.mkdir(parents=True, exist_ok=False)
+    relations.atomic_complete(run_root / "PREPARED.json", record, exclusive=True)
+    return run_root / "PREPARED.json"
+
+
+def validate_refresh_preparation(run_root: Path) -> dict:
+    """Validate fresh policy, historical ownership and both producer generations."""
+    checks = _JoinChecks({})
+    prepared = _load(run_root / "PREPARED.json")
+    if prepared["schema"] != REFRESH_SCHEMA or prepared["status"] != "complete":
+        raise ValueError("Probability-refresh preparation is incomplete or has another schema")
+    if prepared["execution"] != REFRESH_EXECUTION or prepared["policy"] != POLICY:
+        raise ValueError("Probability-refresh scientific policy changed")
+    if prepared["producers"] != _producers():
+        raise ValueError("Probability-refresh consumer producers changed")
+    source, selected, historical = _historical_refresh_source(prepared["source_summary"], checks)
+    if (
+        prepared["selected_preparation"] != source["inputs"]["prepared"]
+        or prepared["historical_preparations"] != source["inputs"]["preparations"]
+        or prepared["historical_reports"] != source["inputs"]["search_reports"]
+    ):
+        raise ValueError("Probability refresh changed its original preparation or report ownership")
+    _validate_refresh_searches(prepared, selected, historical, checks)
+    for key in ("catalog", "common_reference", "original_preparation", "historical_acquisitions", "qualification"):
+        if prepared[key] != selected[key]:
+            raise ValueError("Probability refresh changed the frozen cohort or screening qualification")
+    return prepared
+
+
+def _validate_refresh_searches(prepared: dict, selected: dict, historical: dict, checks: _JoinChecks) -> None:
+    expected_rows = {row["name"]: row for row in selected["searches"]}
+    if len(prepared["searches"]) != len(EXPECTED_SEARCHES):
+        raise ValueError("Probability refresh changed its exact search population")
+    for row in prepared["searches"]:
+        original = {key: value for key, value in row.items() if key != "historical_reporting"}
+        if original != expected_rows.pop(row["name"]):
+            raise ValueError("Probability refresh changed a frozen scientific search definition")
+        report = historical[row["name"]]
+        if row["historical_reporting"] != {
+            "report": prepared["historical_reports"][row["name"]],
+            **{key: report["inputs"][key] for key in REFRESH_RECEIPTS},
+        }:
+            raise ValueError("Probability refresh changed historical native/confidence receipts")
+        old = _load(checks.validate(report["inputs"]["prepared"], "historical report preparation"))
+        original_rows = [item for item in old["searches"] if item["name"] == row["name"]]
+        if len(original_rows) != 1:
+            raise ValueError("Historical preparation does not own its report population")
+        _join_scientific_row(original_rows[0], original, checks)
+        for key in ("settings", "originals", "run_stems"):
+            if report[key] != original_rows[0][key]:
+                raise ValueError("Historical report changed its prepared scientific ownership")
+
+
+def _refresh_copy(identity: dict, target: Path, checks: _JoinChecks) -> Path:
+    source = checks.validate(identity, "consumed historical report artifact")
+    with source.open("rb") as reader, target.open("xb") as writer:
+        digest = hashlib.sha256()
+        while chunk := reader.read(8 * 1024**2):
+            digest.update(chunk)
+            writer.write(chunk)
+    if digest.hexdigest() != identity["sha256"]:
+        raise ValueError("Historical report changed while staging private processing input")
+    return target
+
+
+def _refresh_reference(path: Path, inventory: dict) -> set[str]:
+    references = set()
+    appended = set(inventory)
+    for batch in relations.scan_batches(path):
+        for row in batch.to_pylist():
+            proteins = set(json.loads(row["protein_ids"]))
+            unknown = set(json.loads(row["unresolved_protein_ids"]))
+            references.update(proteins - appended - unknown)
+    for batch in relations.scan_batches(path):
+        for row in batch.to_pylist():
+            proteins = set(json.loads(row["protein_ids"]))
+            unknown = proteins - references - appended
+            primary = (row["primary_protein"] or "").split()[0] if row["primary_protein"] else ""
+            if (
+                unknown != set(json.loads(row["unresolved_protein_ids"]))
+                or bool(proteins & references) != row["reference_assignment"]
+                or (primary in references) != row["primary_reference_assignment"]
+            ):
+                raise ValueError("Historical audited reference accession membership is inconsistent")
+    return references
+
+
+def _refresh_psm_row(row: dict, forms: dict, supporting: set, counts: Counter, *, dense: bool) -> bool:
+    raw = json.loads(row["psm_raw"])
+    if not passes_percolator_probability(raw["Probability"]):
+        return False
+    if dense:
+        supporting.add(raw["Peptide"])
+        for protein in reports._proteins(raw):
+            if protein.startswith("a|alphanovo"):
+                forms[protein].add((raw["Peptide"], raw["Assigned Modifications"]))
+    counts["accepted_psms"] += 1
+    counts["rejected_an_assignments"] += bool(json.loads(row["rejected_appended_protein_ids"]))
+    for key in (*SOURCE_FLAGS, *PRIMARY_FLAGS):
+        counts[key] += int(row[key])
+    return True
+
+
+def _refresh_psms(source: Path, work: Path, historical: dict) -> tuple[dict, dict, set[str]]:
+    counts = Counter(dict.fromkeys(("accepted_psms", "rejected_an_assignments", *SOURCE_FLAGS, *PRIMARY_FLAGS), 0))
+    before, forms, supporting = Counter(), defaultdict(set), set()
+    dense = historical["counts"]["accepted_psms"] == historical["counts"]["psm_report_rows"]
+    ordinal = 2
+    with (
+        pq.ParquetFile(source) as reader,
+        pq.ParquetWriter(work / "accepted.parquet", OBS_SCHEMA, compression="zstd") as writer,
+        pq.ParquetWriter(work / "assignments.parquet", ASSIGN_SCHEMA, compression="zstd") as assignments,
+    ):
+        if reader.schema_arrow != OBS_SCHEMA:
+            raise ValueError("Historical accepted observation schema changed")
+        for batch in reader.iter_batches(batch_size=BATCH_ROWS, use_threads=False):
+            selected, sources = [], []
+            for row in batch.to_pylist():
+                if row["accepted"] is not True or row["target"] is not True:
+                    raise ValueError("Historical accepted report contains an unaccepted or decoy observation")
+                if dense and row["psm_report_row"] != ordinal:
+                    raise ValueError("Complete historical PSM reuse does not cover every original report ordinal")
+                ordinal += 1
+                before["accepted_psms"] += 1
+                for key in (*SOURCE_FLAGS, *PRIMARY_FLAGS):
+                    before[key] += int(row[key])
+                if not _refresh_psm_row(row, forms, supporting, counts, dense=dense):
+                    continue
+                selected.append(row)
+                sources.append(_assignment(row))
+            _flush(writer, selected, OBS_SCHEMA)
+            _flush(assignments, sources, ASSIGN_SCHEMA)
+    for key in ("accepted_psms", *SOURCE_FLAGS, *PRIMARY_FLAGS):
+        if before[key] != historical["counts"].get(key, 0):
+            raise ValueError("Historical accepted PSM/source census changed")
+    counts["psm_report_rows"] = historical["counts"]["psm_report_rows"]
+    counts["excluded_decoy_or_literal_intersection"] = counts["psm_report_rows"] - counts["accepted_psms"]
+    counts["runs_with_report_psms"] = historical["counts"]["runs_with_report_psms"]
+    counts["runs_without_report_psms"] = historical["counts"]["runs_without_report_psms"]
+    return dict(counts), dict(forms), supporting
+
+
+def _refresh_historical_search(prepared: dict, name: str, checks: _JoinChecks) -> tuple[dict, dict]:
+    historical = _load(checks.validate(prepared["historical_reports"][name], "historical report receipt"))
+    completed = _load(checks.validate(historical["inputs"]["search_complete"], "historical confidence completion"))
+    matched = _load(checks.validate(historical["inputs"]["matched_complete"], "historical matched search"))
+    audit = _load(checks.validate(historical["inputs"]["assignment_proof"], "historical native assignment proof"))
+    if (
+        not _reused_native_hits(completed)
+        or completed["status"] != "complete"
+        or matched["status"] != "complete"
+        or matched["name"] != name
+        or matched["preparation"] != historical["inputs"]["prepared"]
+        or matched["search"] != historical["inputs"]["search_complete"]
+        or matched["qualification"] != historical["qualification"]
+        or audit["schema"] != "dda_native_assignments/v1"
+        or audit["status"] != "complete"
+        or audit["rows_dropped"] != 0
+        or audit["inventory"]["offered_forms"] != completed["outputs"]["assignment_inventory"]
+        or historical["inputs"]["assignment_inventory"] != completed["outputs"]["assignment_inventory"]
+        or historical["inputs"]["assignment_proof"] != completed["outputs"]["assignment_proof"]
+    ):
+        raise ValueError("Historical report lacks complete corrected native/confidence ownership")
+    expected = {
+        str(Path(record["path"]).relative_to(Path(historical["inputs"]["search_complete"]["path"]).parent)): record
+        for record in historical["reports"].values()
+    }
+    if completed["reports"] != expected:
+        raise ValueError("Historical confidence completion binds other reports")
+    for identity in (*historical["reports"].values(), historical["inputs"]["assignment_inventory"]):
+        checks.validate(identity, "authenticated historical confidence input", digest=False)
+    settings = matched["matched_native_settings"]
+    if (
+        settings["original"] != historical["inputs"]["original_parameters"]
+        or settings["executed"] != historical["inputs"]["native_parameters"]
+        or settings["executed"] != completed["outputs"]["parameters"]
+        or settings["equal_except"] != ["database_name", "num_threads"]
+    ):
+        raise ValueError("Historical native chemistry differs from its matched confidence search")
+    _native_settings(
+        checks.validate(settings["original"], "historical original chemistry"),
+        checks.validate(settings["executed"], "historical executed chemistry"),
+    )
+    return historical, completed
+
+
+def refresh_search(run_root: Path, search_name: str) -> Path:
+    """Recompute accepted reports from bound historical confidence without searching again."""
+    run_root = run_root.resolve()
+    prepared = validate_refresh_preparation(run_root)
+    _ownership(search_name)
+    row = next(row for row in prepared["searches"] if row["name"] == search_name)
+    checks = _JoinChecks({})
+    historical, completed = _refresh_historical_search(prepared, search_name, checks)
+    producers = _producers()
+    preparation = peptide_inputs.file_identity(run_root / "PREPARED.json")
+    checks.validate(preparation, "fresh reporting preparation")
+    output = _new_output(run_root, None, f"reporting/searches/{search_name}")
+    published = []
+    try:
+        with TemporaryDirectory(prefix="figure5-report-refresh-") as temporary:
+            work = Path(temporary)
+            accepted = _refresh_copy(historical["outputs"]["accepted"], work / "old_accepted.parquet", checks)
+            old_peptides = _refresh_copy(historical["outputs"]["peptide_report"], work / "old_peptides.parquet", checks)
+            products = _refresh_copy(historical["outputs"]["searchable_products"], work / "products.parquet", checks)
+            counts, psm_forms, supporting = _refresh_psms(accepted, work, historical)
+            settings = _screen_settings(
+                _native_settings(
+                    checks.validate(historical["inputs"]["original_parameters"], "original native chemistry"),
+                    checks.validate(historical["inputs"]["native_parameters"], "executed native chemistry"),
+                )
+            )
+            product_frame = pd.read_parquet(products)
+            inventory = reports._appended_form_inventory(product_frame, set(product_frame.protein_id), settings)
+            reference = _refresh_reference(old_peptides, inventory)
+            local_reports = {}
+            dense = historical["counts"]["accepted_psms"] == historical["counts"]["psm_report_rows"]
+            for label, identity in historical["reports"].items():
+                if label == "psm" and dense:
+                    continue
+                path = _refresh_copy(identity, work / f"{label}.tsv", checks)
+                local_reports[label] = dict(identity, path=str(path))
+            if not dense:
+                _requested, psm_forms, supporting = _requested_accessions(local_reports)
+            inputs = SearchInputs(
+                row,
+                Path(historical["inputs"]["search_complete"]["path"]).parent,
+                preparation,
+                completed,
+                {},
+                {},
+                local_reports,
+                settings,
+            )
+            _peptides, _ions, peptide_counts = _membership(inputs, work, reference, inventory, (psm_forms, supporting))
+            counts.update(peptide_counts)
+            _refresh_finish(checks)
+            outputs = {
+                key: value
+                for key, value in historical["outputs"].items()
+                if key not in {"accepted", "assignments", "peptide_report"}
+            }
+            for label in ("accepted", "assignments", "peptide_report"):
+                destination = output / f"{label}.parquet"
+                relations._publish(work / destination.name, destination, exclusive=True)
+                published.append(destination)
+                outputs[label] = peptide_inputs.file_identity(destination)
+        _refresh_finish(checks)
+        for identity in producers.values():
+            _validated(identity, "fresh reporting consumer before completion")
+        record = {
+            **{
+                key: historical[key]
+                for key in (
+                    "schema",
+                    "search_name",
+                    "originals",
+                    "reports",
+                    "search_inputs",
+                    "native_inventory_counts",
+                    "settings",
+                    "qualification",
+                    "run_stems",
+                )
+            },
+            "status": "complete",
+            "execution": REFRESH_EXECUTION,
+            "policy": POLICY,
+            "inputs": historical["inputs"]
+            | {
+                "prepared": preparation,
+                "historical_prepared": historical["inputs"]["prepared"],
+                "historical_report": prepared["historical_reports"][search_name],
+            },
+            "historical_producers": historical["producers"],
+            "producers": producers,
+            "counts": counts,
+            "outputs": outputs,
+            "peptide_support_source": "complete historical PSM report ordinal coverage"
+            if dense
+            else "all qualifying target rows in original psm.tsv",
+        }
+        relations.atomic_complete(output / "COMPLETE.json", record, exclusive=True)
+    except BaseException:
+        for path in published:
+            path.unlink(missing_ok=True)
+        raise
+    return output / "COMPLETE.json"
+
+
+def _validate_refreshed_report(run_root: Path, search_name: str, prepared: dict, checks: _JoinChecks) -> dict:
+    historical, _completed = _refresh_historical_search(prepared, search_name, checks)
+    path = run_root / "reporting/searches" / search_name / "COMPLETE.json"
+    report = _load(path)
+    if (
+        report["schema"] != REPORT_SCHEMA
+        or report["status"] != "complete"
+        or report["execution"] != REFRESH_EXECUTION
+        or report["policy"] != POLICY
+        or report["search_name"] != search_name
+        or report["producers"] != _producers()
+        or report["historical_producers"] != historical["producers"]
+        or report["inputs"]
+        != historical["inputs"]
+        | {
+            "prepared": peptide_inputs.file_identity(run_root / "PREPARED.json"),
+            "historical_prepared": historical["inputs"]["prepared"],
+            "historical_report": prepared["historical_reports"][search_name],
+        }
+    ):
+        raise ValueError("Refreshed report changed historical ownership, policy or current producers")
+    for key in (
+        "originals",
+        "reports",
+        "search_inputs",
+        "native_inventory_counts",
+        "settings",
+        "qualification",
+        "run_stems",
+    ):
+        if report[key] != historical[key]:
+            raise ValueError("Refreshed report changed a frozen confidence or native input")
+    if set(report["outputs"]) != set(historical["outputs"]):
+        raise ValueError("Refreshed report changed the complete historical artifact population")
+    for label, identity in report["outputs"].items():
+        checks.validate(identity, "refreshed report output")
+        if label in {"accepted", "assignments", "peptide_report"}:
+            if Path(identity["path"]) != path.parent / f"{label}.parquet":
+                raise ValueError("Refreshed report relabels another generation's observations")
+        elif identity != historical["outputs"][label]:
+            raise ValueError("Refreshed report changed an adopted native inventory")
+    with pq.ParquetFile(report["outputs"]["accepted"]["path"]) as reader:
+        if reader.schema_arrow != OBS_SCHEMA or reader.metadata.num_rows != report["counts"].get("accepted_psms", 0):
+            raise ValueError("Refreshed accepted PSM census or schema changed")
+    return report
+
+
+def validate_refreshed_reports(run_root: Path, names: tuple[str, ...]) -> dict[str, dict]:
+    """Validate selected refreshed populations with one shared source/artifact traversal."""
+    run_root = run_root.resolve()
+    if not names or len(set(names)) != len(names) or set(names) - set(EXPECTED_SEARCHES):
+        raise ValueError("Refreshed report validation requires distinct declared search names")
+    prepared = validate_refresh_preparation(run_root)
+    checks = _JoinChecks({})
+    return {name: _validate_refreshed_report(run_root, name, prepared, checks) for name in names}
+
+
+def validate_refreshed_report(run_root: Path, search_name: str) -> dict:
+    """Validate a fresh refresh receipt without relabeling historical native producers."""
+    return validate_refreshed_reports(run_root, (search_name,))[search_name]
+
+
 def prepare_search(run_root: Path, search_name: str, output: Path | None = None) -> Path:
     """Audit and reduce one completed native search in a new report workspace.
 
@@ -1105,9 +1573,11 @@ def prepare_search(run_root: Path, search_name: str, output: Path | None = None)
     sink = logger.add(output / "reporting.log", mode="x")
     try:
         logger.info("Preparing native intact inventory and accepted reports: {}", search_name)
-        requested, psm_forms = _requested_accessions(inputs.reports)
+        requested, psm_forms, supporting = _requested_accessions(inputs.reports)
         inventory, reference, inventory_outputs, inventory_counts = _native_inventory(inputs, output, requested)
-        peptide_members, ion_members, counts = _membership(inputs, output, reference, inventory, psm_forms)
+        peptide_members, ion_members, counts = _membership(
+            inputs, output, reference, inventory, (psm_forms, supporting)
+        )
         counts.update(_stream_observations(inputs, output, reference, inventory, (peptide_members, ion_members)))
         for identity in (
             *inputs.bindings.values(),
@@ -1249,6 +1719,8 @@ def mass_groups(sequences: set[str], workers: int = 1) -> pd.DataFrame:
     if workers < 1 or len(sequences) >= 2**32:
         raise ValueError("Invalid CPU count or sequence population exceeds the uint32 representation")
     ordered = sorted(sequences)
+    if not ordered:
+        return pd.DataFrame({column: pd.Series(dtype="string") for column in ("normalized_sequence", "group_id")})
     if any(peptides.normalize_peptide_sequence(value) != value for value in ordered):
         raise ValueError("Sequence grouping requires normalized observed inputs")
     index = {sequence: offset for offset, sequence in enumerate(ordered)}
@@ -1271,6 +1743,8 @@ def mass_groups(sequences: set[str], workers: int = 1) -> pd.DataFrame:
 
 def _validated_reports(run_root: Path, names: tuple[str, ...]) -> dict[str, dict]:
     prepared = peptide_inputs.file_identity(run_root / "PREPARED.json")
+    if _load(run_root / "PREPARED.json")["schema"] == REFRESH_SCHEMA:
+        return validate_refreshed_reports(run_root, names)
     stages = {}
     for name in names:
         path = run_root / "reporting/searches" / name / "COMPLETE.json"
@@ -1302,7 +1776,7 @@ def _reinjection_membership(stages: dict[str, dict], *, literal: bool = False) -
     ]
     frame = pd.concat(frames, ignore_index=True)
     sequence = "sequence" if literal else "normalized_sequence"
-    return frame.groupby(["fold", "condition", sequence], as_index=False)[list(SOURCE_FLAGS)].any()
+    return pd.DataFrame(frame.groupby(["fold", "condition", sequence], as_index=False)[list(SOURCE_FLAGS)].any())
 
 
 def _yield_rows(grouped: pd.DataFrame) -> list[dict]:
@@ -1474,6 +1948,17 @@ def _pooled_outputs(stages: dict, output: Path, workers: int) -> dict:
     return result
 
 
+def _aggregate_validate(bindings: dict, producers: dict, stages: dict) -> None:
+    for identity in (bindings["prepared"], *bindings["search_reports"].values(), *producers.values()):
+        _validated(identity, "aggregate input after reduction")
+    for name, stage in stages.items():
+        for identity in stage["outputs"].values():
+            _validated(identity, f"aggregate consumed report after reduction {name}")
+    prepared = Path(bindings["prepared"]["path"])
+    if _load(prepared)["schema"] == REFRESH_SCHEMA:
+        validate_refresh_preparation(prepared.parent)
+
+
 def aggregate_results(run_root: Path, output: Path | None = None, workers: int = 1, scope: str = "all") -> Path:
     """Combine every certified report into matched yields and fresh pooled inputs.
 
@@ -1513,34 +1998,48 @@ def aggregate_results(run_root: Path, output: Path | None = None, workers: int =
         },
     }
     outputs = {}
-    if scope in {"all", "reinjection"}:
-        outputs.update(_reinjection_outputs(stages, output, workers))
-    if scope in {"all", "pooled"}:
-        outputs.update(_pooled_outputs(stages, output, workers))
-    for identity in (bindings["prepared"], *bindings["search_reports"].values(), *producers.values()):
-        _validated(identity, "aggregate input after reduction")
-    for name, stage in stages.items():
-        for identity in stage["outputs"].values():
-            _validated(identity, f"aggregate consumed report after reduction {name}")
-    completed = {
-        "schema": RESULTS_SCHEMA,
-        "status": "complete",
-        "inputs": bindings,
-        "outputs": outputs,
-        "producers": producers,
-        "policy": POLICY,
-        "scope": scope,
-        "qualification": _load(run_root / "PREPARED.json")["qualification"],
-        "wall_seconds": time.monotonic() - started,
-        "workers": workers,
-    }
-    _record(output / "COMPLETE.json", completed)
+    published = []
+    try:
+        with TemporaryDirectory(prefix="figure5-report-aggregate-") as temporary:
+            work = Path(temporary)
+            staged = {}
+            if scope in {"all", "reinjection"}:
+                staged.update(_reinjection_outputs(stages, work, workers))
+            if scope in {"all", "pooled"}:
+                staged.update(_pooled_outputs(stages, work, workers))
+            _aggregate_validate(bindings, producers, stages)
+            for label, identity in staged.items():
+                source = Path(identity["path"])
+                destination = output / source.name
+                relations._publish(source, destination, exclusive=True)
+                published.append(destination)
+                outputs[label] = peptide_inputs.file_identity(destination)
+        _aggregate_validate(bindings, producers, stages)
+        completed = {
+            "schema": RESULTS_SCHEMA,
+            "status": "complete",
+            "inputs": bindings,
+            "outputs": outputs,
+            "producers": producers,
+            "policy": POLICY,
+            "scope": scope,
+            "qualification": _load(run_root / "PREPARED.json")["qualification"],
+            "wall_seconds": time.monotonic() - started,
+            "workers": workers,
+        }
+        relations.atomic_complete(output / "COMPLETE.json", completed, exclusive=True)
+    except BaseException:
+        for destination in published:
+            destination.unlink(missing_ok=True)
+        raise
     logger.info("Completed Figure 5 native report aggregation: {}", output)
     return output / "COMPLETE.json"
 
 
 def _join_preparation(identity: dict, checks: _JoinChecks) -> dict:
     prepared = _load(checks.validate(identity, "joined preparation"))
+    if prepared["schema"] == REFRESH_SCHEMA:
+        return validate_refresh_preparation(Path(identity["path"]).parent)
     if prepared["schema"] != "fig5_intact_search_preparation/v1" or prepared["status"] != "complete":
         raise ValueError("Joined results require complete intact search preparations")
     names = [row["name"] for row in prepared["searches"]]
@@ -1559,6 +2058,15 @@ def _join_producers(producers: dict, expected: dict, checks: _JoinChecks) -> Non
 
 
 def _join_report_lineage(report: dict, row: dict, preparation: dict, checks: _JoinChecks) -> None:
+    if _load(Path(preparation["path"]))["schema"] == REFRESH_SCHEMA:
+        expected = validate_refreshed_report(Path(preparation["path"]).parent, row["name"])
+        if report != expected:
+            raise ValueError("Joined probability refresh differs from its certified report")
+        return
+    _join_native_report_lineage(report, row, preparation, checks)
+
+
+def _join_native_report_lineage(report: dict, row: dict, preparation: dict, checks: _JoinChecks) -> None:
     completed = _load(checks.validate(report["inputs"]["search_complete"], "joined native search"))
     matched = _load(checks.validate(report["inputs"]["matched_complete"], "joined matched search"))
     if completed["status"] != "complete" or matched["status"] != "complete":
@@ -1612,6 +2120,30 @@ def _join_report_lineage(report: dict, row: dict, preparation: dict, checks: _Jo
     )
 
 
+def _join_report_ownership(report: dict, row: dict, prepared: dict, completed: dict, checks: _JoinChecks) -> None:
+    if (report["schema"], report["status"], report["search_name"]) != (REPORT_SCHEMA, "complete", row["name"]):
+        raise ValueError("Joined report is incomplete or has incorrect population ownership")
+    if report["inputs"]["prepared"] != completed["inputs"]["prepared"] or report["policy"] != POLICY:
+        raise ValueError("Joined report stages use different preparation or endpoint definitions")
+    if prepared["schema"] == REFRESH_SCHEMA:
+        historical = _load(checks.validate(prepared["historical_reports"][row["name"]], "joined historical report"))
+        expected_inputs = historical["search_inputs"]
+    else:
+        expected_inputs = row["frozen_inputs"]
+    if (
+        report["qualification"] != prepared["qualification"]
+        or report["run_stems"] != row["run_stems"]
+        or report["settings"] != row["settings"]
+        or report["search_inputs"] != expected_inputs
+    ):
+        raise ValueError("Joined report changes its frozen scientific population")
+    _join_producers(report["producers"], completed["producers"], checks)
+    if any(
+        not _content_equal(identity, completed["producers"][label]) for label, identity in report["producers"].items()
+    ):
+        raise ValueError("Joined scope was aggregated with different report producers")
+
+
 def _join_reports(completed: dict, prepared: dict, checks: _JoinChecks) -> dict[str, dict]:
     scope = completed["scope"]
     names = tuple(name for name in EXPECTED_SEARCHES if name.startswith("pooled_") == (scope == "pooled"))
@@ -1626,24 +2158,13 @@ def _join_reports(completed: dict, prepared: dict, checks: _JoinChecks) -> dict[
         if path != root / "reporting/searches" / name / "COMPLETE.json":
             raise ValueError("Joined report points outside its original generation workspace")
         report = _load(path)
-        if (report["schema"], report["status"], report["search_name"]) != (REPORT_SCHEMA, "complete", name):
-            raise ValueError("Joined report is incomplete or has incorrect population ownership")
-        if report["inputs"]["prepared"] != completed["inputs"]["prepared"] or report["policy"] != POLICY:
-            raise ValueError("Joined report stages use different preparation or endpoint definitions")
         row = rows[name]
-        if (
-            report["qualification"] != prepared["qualification"]
-            or report["run_stems"] != row["run_stems"]
-            or report["settings"] != row["settings"]
-            or report["search_inputs"] != row["frozen_inputs"]
-        ):
-            raise ValueError("Joined report changes its frozen scientific population")
-        _join_producers(report["producers"], completed["producers"], checks)
-        if any(
-            not _content_equal(identity, completed["producers"][label])
-            for label, identity in report["producers"].items()
-        ):
-            raise ValueError("Joined scope was aggregated with different report producers")
+        _join_report_ownership(report, row, prepared, completed, checks)
+        if prepared["schema"] == REFRESH_SCHEMA:
+            if report != _validate_refreshed_report(root, name, prepared, checks):
+                raise ValueError("Joined probability refresh differs from its certified report")
+            stages[name] = report
+            continue
         for section in ("inputs", "outputs", "reports"):
             for label, identity in report[section].items():
                 checks.validate(
@@ -1806,6 +2327,24 @@ def join_results(
     _record(output / "COMPLETE.json", completed)
     logger.info("Joined complete Figure 5 reinjection and pooled results without scientific recomputation")
     return output / "COMPLETE.json"
+
+
+@app.command("refresh-prepare")
+def refresh_prepare_cli(
+    source_summary: Annotated[Path, typer.Option(exists=True, dir_okay=False)],
+    run_root: Annotated[Path, typer.Option()],
+) -> None:
+    """Bind a new reporting generation to the original published search receipts."""
+    typer.echo(prepare_refresh(source_summary, run_root))
+
+
+@app.command("refresh")
+def refresh_cli(
+    run_root: Annotated[Path, typer.Option(exists=True, file_okay=False)],
+    search: Annotated[str, typer.Option()],
+) -> None:
+    """Refresh one historical accepted report with the inclusive probability policy."""
+    typer.echo(refresh_search(run_root, search))
 
 
 @app.command("prepare")

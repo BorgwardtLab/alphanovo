@@ -15,6 +15,7 @@ from scripts.dda_search import native_hits, peptide_inputs
 
 PRODUCER_LABELS = (
     "results",
+    "psm_probability",
     "report_helpers",
     "native_products",
     "chemistry",
@@ -328,13 +329,14 @@ def test_join_rejects_validly_bound_different_scientific_generations(joined_gene
     assert not (case.new / "reporting/summary").exists()
 
 
-@pytest.mark.parametrize("mutation", ["producer", "table", "search", "report"])
+@pytest.mark.parametrize("mutation", ["producer", "psm_probability", "table", "search", "report"])
 def test_join_rejects_changed_bound_source_artifacts(joined_generations, mutation: str) -> None:
     case = joined_generations
     aggregate = _load(case.reinjection / "COMPLETE.json")
     report = _load(Path(aggregate["inputs"]["search_reports"]["all12_A"]["path"]))
     identities = {
         "producer": aggregate["producers"]["native_assignment_normalization"],
+        "psm_probability": aggregate["producers"]["psm_probability"],
         "table": aggregate["outputs"]["reinjection_observations"],
         "search": report["inputs"]["search_complete"],
         "report": aggregate["inputs"]["search_reports"]["all12_A"],

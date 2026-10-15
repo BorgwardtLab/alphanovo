@@ -9,6 +9,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.utils.entrapment import REPORTED_PSM_ACCEPTANCE
 from alphanovo.utils.logging import configure_logging
 from experiments.metaproteomics_explorations import figures, isobaric_taxonomy, species_contribution
 from experiments.metaproteomics_explorations.artifact_paths import FIGURE_SUMMARY, OUTPUT_ROOT
@@ -79,11 +80,12 @@ def _read_completed(prepared: Path, reduced: Path) -> tuple[dict, dict, dict]:
     reduction_path = reduced / "REDUCTION.json"
     preparation = runner.read_json(preparation_path)
     reduction = runner.read_json(reduction_path)
-    for record, schema in (
-        (preparation, "package_mapping_preparation/v1"),
-        (reduction, "package_mapping_reduction/v1"),
+    subset = preparation["schema"] == "figure5_taxonomy_subset_preparation/v1"
+    for record, schemas in (
+        (preparation, {"package_mapping_preparation/v1", "figure5_taxonomy_subset_preparation/v1"}),
+        (reduction, {"package_mapping_reduction/v1"}),
     ):
-        if record["schema"] != schema or record["scientific_model"] != MODEL or not record["complete"]:
+        if record["schema"] not in schemas or record["scientific_model"] != MODEL or not record["complete"]:
             raise ValueError("Package figures require complete, correctly labelled package mapping results")
     if preparation["policy"] != POLICY:
         raise ValueError("Package matching policy differs from this figure adapter")
@@ -92,6 +94,28 @@ def _read_completed(prepared: Path, reduced: Path) -> tuple[dict, dict, dict]:
     runner.check_identity(reduction["scan"], digest=True)
     runner.check_identity(preparation["cohort_input_manifest"], digest=True)
     inputs = runner.read_json(preparation["cohort_input_manifest"]["path"])
+    if subset:
+        audit = runner.read_json(runner.check_identity(preparation["coverage_audit"], digest=True))
+        if (
+            audit["schema"] != "figure5_taxonomy_subset_audit/v1"
+            or audit["status"] != "complete"
+            or audit["scientific_model"] != MODEL
+            or audit["policy"] != POLICY
+            or any(record["acceptance"] != REPORTED_PSM_ACCEPTANCE for record in (audit, preparation, inputs))
+            or audit["invalid_exception_norms"] != 0
+            or reduction["method"] != "exact_retained_owner_lca_union/v1"
+            or reduction["coverage_audit"] != preparation["coverage_audit"]
+            or inputs["coverage_audit"] != preparation["coverage_audit"]
+            or inputs["native_results"] != audit["inputs"]["current_results"]
+            or inputs["prepared_searches"] != audit["inputs"]["current_prepared"]
+            or preparation["population"]["owners"] != audit["owners"]
+            or preparation["population"]["norms"] != audit["norms"]
+        ):
+            raise ValueError("Subset figure data lacks an exact complete retained-owner derivation")
+        runner.check_identity(reduction["historical_reduction"], digest=True)
+        runner.check_identity(preparation["historical_preparation"], digest=True)
+        for record in audit["outputs"].values():
+            runner.check_identity(record, digest=True)
     return preparation, reduction, inputs
 
 
@@ -223,8 +247,15 @@ def build_figure_data(prepared: Path, reduced: Path, output: Path) -> dict:
     species_contribution._atomic_parquet(table, output / "fig5_peptide_lca.parquet")
     species_contribution._atomic_parquet(local, output / "peptides_by_run.parquet")
     cohort_counts.to_csv(output / "fig5_species_contributions.csv", index=False)
-    pd.concat(run_counts, ignore_index=True).to_csv(output / "fig5_species_contributions_by_run.csv", index=False)
-    pd.DataFrame(by_assignment).to_csv(output / "mapping_by_assignment.csv", index=False)
+    run_table = (
+        pd.concat(run_counts, ignore_index=True)
+        if run_counts
+        else cohort_counts.iloc[:0].assign(sample=pd.Series(dtype="string"))
+    )
+    run_table.to_csv(output / "fig5_species_contributions_by_run.csv", index=False)
+    pd.DataFrame(by_assignment, columns=["assignment", "status", "distinct_peptides"]).to_csv(
+        output / "mapping_by_assignment.csv", index=False
+    )
     record = {
         "schema": "package_mapping_figure_data/v1",
         "scientific_model": MODEL,

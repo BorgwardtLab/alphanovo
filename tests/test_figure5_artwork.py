@@ -1,6 +1,7 @@
 import copy
 import json
 import math
+import shutil
 import subprocess
 from collections import Counter
 from pathlib import Path
@@ -20,6 +21,99 @@ from experiments.metaproteomics_explorations import (
     uhgp_clustering_align,
     uhgp_clustering_report,
 )
+
+
+def test_staged_render_rejects_input_mutation_during_publication(tmp_path, monkeypatch):
+    source = tmp_path / "science.txt"
+    source.write_text("original")
+    identity = artwork.peptide_inputs.file_identity(source)
+    publish = artwork.file_relations.publish_completed_directory
+
+    def mutate_during_copy(private, destination):
+        receipt = publish(private, destination)
+        source.write_text("changed!")
+        return receipt
+
+    def render(private, root):
+        private.mkdir()
+        record = {"status": "complete", "inputs": {"science": identity}}
+        artwork._write(private / "COMPLETE.json", record)
+        return record
+
+    monkeypatch.setattr(artwork.file_relations, "publish_completed_directory", mutate_during_copy)
+    destination = tmp_path / "published"
+    with pytest.raises(ValueError, match="changed"):
+        artwork._staged_render(render, destination, tmp_path)
+    assert not destination.exists()
+    assert source.read_text() == "changed!"
+
+
+def test_guarded_publication_preserves_a_replaced_destination(tmp_path):
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    artwork._write(private / "COMPLETE.json", {"status": "complete"})
+    destination = tmp_path / "published"
+    original = tmp_path / "our-published-family"
+    checks = 0
+
+    def validate():
+        nonlocal checks
+        checks += 1
+        if checks == 2:
+            destination.rename(original)
+            destination.mkdir()
+            (destination / "unrelated.txt").write_text("preserved")
+            raise ValueError("Source changed")
+
+    with pytest.raises(RuntimeError, match="refusing unrelated cleanup"):
+        artwork._publish_guarded(private, destination, validate)
+    assert (destination / "unrelated.txt").read_text() == "preserved"
+    assert (original / "COMPLETE.json").is_file()
+    shutil.rmtree(original)
+
+
+def test_staged_render_validates_portable_panel_outputs_and_external_inputs(tmp_path):
+    science = tmp_path / "science.txt"
+    science.write_text("external science")
+    binding = artwork.peptide_inputs.file_identity(science)
+
+    def render(private, root):
+        panel = private / "artwork/panels/crossfit_design.pdf"
+        panel.parent.mkdir(parents=True)
+        panel.write_bytes(b"completed panel")
+        identity = artwork.peptide_inputs.file_identity(panel)
+        portable = {"path": "panels/crossfit_design.pdf", "sha256": identity["sha256"], "size": identity["size"]}
+        record = {"status": "complete", "inputs": {"science": binding}, "panels": {"outputs": {"pdf": portable}}}
+        artwork._write(private / "COMPLETE.json", record)
+        return record
+
+    output = tmp_path / "published"
+    artwork._staged_render(render, output, tmp_path)
+    assert (output / "artwork/panels/crossfit_design.pdf").read_bytes() == b"completed panel"
+    assert artwork._json(output / "COMPLETE.json")["inputs"]["science"] == binding
+
+
+@pytest.mark.parametrize("location", ["inputs", "outputs"])
+def test_relative_identity_cannot_escape_private_output_guard(tmp_path, location):
+    science = tmp_path / "science.txt"
+    science.write_text("external science")
+    binding = artwork.peptide_inputs.file_identity(science)
+    binding["path"] = "../../science.txt"
+    private = tmp_path / "private"
+    private.mkdir()
+    with pytest.raises(ValueError, match="declared internal outputs"):
+        list(artwork._external_identities({location: {"science": binding}}, private))
+
+
+def test_relative_panel_identity_must_match_completed_bytes(tmp_path):
+    panel = tmp_path / "artwork/panels/crossfit_design.pdf"
+    panel.parent.mkdir(parents=True)
+    panel.write_bytes(b"completed panel")
+    binding = artwork.peptide_inputs.file_identity(panel)
+    binding["path"] = "panels/crossfit_design.pdf"
+    panel.write_bytes(b"changed artwork")
+    with pytest.raises(ValueError, match="Relative artwork output changed"):
+        list(artwork._external_identities({"outputs": {"pdf": binding}}, tmp_path))
 
 
 @pytest.fixture
@@ -104,6 +198,23 @@ def test_zero_yield_denominator_is_undefined(endpoints, yields):
     yields["per_fold"][0]["yield_percent"] = 0
     with pytest.raises(ValueError, match="undefined"):
         artwork.validate_endpoints(endpoints, yields)
+
+
+def test_main_caption_uses_filtered_counts_and_explicit_coverage(endpoints, yields):
+    lca = pd.DataFrame(
+        {
+            "status": ["complete_hit", "complete_hit", "incomplete_search_known_hits"],
+            "phylum_taxid": [2, None, 2],
+            "phylum": ["Named phylum", None, "Named phylum"],
+        }
+    )
+    caption = artwork._main_caption(endpoints, yields, lca)
+    assert "Probability >= 0.99 inclusively" in caption
+    assert "A: 2/4 (50.0%)" in caption
+    assert "among 2 distinct" in caption
+    assert "1 phylum-identified peptides" in caption
+    assert "1 distinct peptide summaries retain incomplete" in caption
+    assert "Incomplete evidence never establishes reference absence" in caption
 
 
 def test_food_counts_keep_named_zero_and_recompute_whole_tail():
@@ -841,7 +952,11 @@ def test_workflow_exhausts_four_group_pairs_and_emits_unlettered_panels(tmp_path
     pd.DataFrame(rows).to_parquet(source, index=False)
     artwork._write(
         taxonomy / "COMPLETE.json",
-        {"status": "complete", "outputs": {"identifications_by_run": artwork.peptide_inputs.file_identity(source)}},
+        {
+            "status": "complete",
+            "acceptance": artwork.entrapment.REPORTED_PSM_ACCEPTANCE,
+            "outputs": {"identifications_by_run": artwork.peptide_inputs.file_identity(source)},
+        },
     )
     record = artwork.render_workflow(tmp_path, taxonomy, tmp_path / "workflow")
     assert record["pair_counts"] == {

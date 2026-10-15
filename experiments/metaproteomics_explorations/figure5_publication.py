@@ -269,7 +269,6 @@ def prepare_publication(reinjection: ReleasedScope, pooled: ReleasedScope, publi
         tuple(sorted(dependencies)),
         publication.resources,
         (str(plan.parent / "stages" / STAGE / "PUBLICATION.json"), str(output / "COMPLETE.json")),
-        ("pypdf==6.19.0",),
     )
     configuration = {
         "schema": PLAN_SCHEMA,

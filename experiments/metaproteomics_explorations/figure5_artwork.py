@@ -11,30 +11,37 @@ import subprocess
 import sys
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from itertools import groupby
 from pathlib import Path
+from tempfile import TemporaryDirectory, gettempdir
 from types import ModuleType
 from typing import Annotated
 
-import duckdb
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import typer
 from loguru import logger
 from lxml import etree
+from matplotlib.colors import to_rgba
 from matplotlib.lines import Line2D
 from matplotlib.patches import Patch, Rectangle
 from matplotlib.transforms import Bbox
 from PIL import Image
 
+from alphanovo.utils import entrapment
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.metaproteomics_explorations import (
     figure5_assessments,
+    figure5_search_results,
+    figure5_validation_artwork,
     figures,
+    file_relations,
     reinjection_catalog,
     reinjection_index,
     reinjection_provenance,
@@ -85,14 +92,81 @@ def _write(path: Path, value: dict) -> None:
         handle.write("\n")
 
 
-def _fresh(output: Path, run_root: Path) -> Path:
-    output, run_root = output.resolve(), run_root.resolve()
+def _publish_guarded(source: Path, output: Path, validate: Callable[[], None]) -> dict:
+    validate()
+    receipt = file_relations.publish_completed_directory(source, output)
+    published = output.lstat()
+    try:
+        validate()
+    except BaseException:
+        current = output.lstat()
+        if (current.st_dev, current.st_ino) != (published.st_dev, published.st_ino):
+            raise RuntimeError("Failed publication destination was replaced; refusing unrelated cleanup") from None
+        shutil.rmtree(output)
+        raise
+    return receipt
+
+
+def _external_identities(value: object, private: Path, *, outputs: bool = False) -> Iterator[dict]:
+    if isinstance(value, dict):
+        if {"path", "sha256", "size"} <= value.keys():
+            path = Path(value["path"])
+            if not path.is_absolute():
+                target = (private / "artwork" / path).resolve()
+                if not outputs or not target.is_relative_to(private):
+                    raise ValueError("Relative artwork identities must name declared internal outputs")
+                actual = peptide_inputs.file_identity(target)
+                if any(actual[key] != value[key] for key in ("sha256", "size")):
+                    raise ValueError(f"Relative artwork output changed: {path}")
+            elif not path.resolve().is_relative_to(private):
+                yield value
+        for key, child in value.items():
+            yield from _external_identities(child, private, outputs=outputs or key == "outputs")
+    elif isinstance(value, (list, tuple)):
+        for child in value:
+            yield from _external_identities(child, private, outputs=outputs)
+
+
+def _staged_render(callback: Callable, output: Path, scratch_root: Path) -> dict:
+    if output.exists() or output.resolve().is_relative_to((SHARED / "summary").resolve()):
+        raise ValueError("Artwork publication requires a new generation destination")
+    with TemporaryDirectory(prefix="figure5-artwork-", dir=scratch_root) as temporary:
+        root = Path(temporary)
+        log = root / "stage.log"
+        sink = logger.add(log)
+        producers = [
+            peptide_inputs.file_identity(Path(module.__file__))
+            for module in (
+                sys.modules[__name__],
+                figure5_validation_artwork,
+                figures,
+                file_relations,
+                peptide_inputs,
+                entrapment,
+            )
+        ]
+        try:
+            record = callback(root / "family", root)
+        finally:
+            logger.remove(sink)
+        shutil.move(log, root / "family/stage.log")
+
+        def unchanged() -> None:
+            for identity in [*producers, *_external_identities(record, root / "family")]:
+                peptide_inputs.validate_file_identity(identity, "unchanged artwork publication input")
+
+        return _publish_guarded(root / "family", output, unchanged)
+
+
+def _fresh(output: Path, run_root: Path, staging_root: Path | None = None) -> Path:
+    output, run_root = output.resolve(), (staging_root or run_root).resolve()
+    if staging_root is not None and (run_root.stat().st_mode & 0o077):
+        raise ValueError("Artwork staging must use a private directory")
     if not output.is_relative_to(run_root) or output == run_root:
         raise ValueError("Output must be a new child of the intact run root")
     if output.is_relative_to((SHARED / "summary").resolve()):
         raise ValueError("Canonical artwork is not a stage output")
     output.mkdir(parents=True, exist_ok=False)
-    logger.add(output / "stage.log")
     return output
 
 
@@ -117,7 +191,7 @@ def validate_endpoints(endpoints: dict, yields: dict) -> None:
     Parameters
     ----------
     endpoints : dict
-        Independent pooled PSM and peptide-report group counts.
+        Qualifying pooled PSM and supported peptide-report group counts.
     yields : dict
         Matched reinjection AN-only group yields for A, B and C.
     """
@@ -462,7 +536,7 @@ def _check_strokes(fig: plt.Figure) -> None:
         for artist in [*ax.lines, *ax.spines.values(), *ax.patches, *ax.collections]:
             if not artist.get_visible() or artist.get_alpha() == 0:
                 continue
-            if isinstance(artist, Patch) and artist.get_edgecolor()[3] == 0:
+            if isinstance(artist, Patch) and to_rgba(artist.get_edgecolor())[3] == 0:
                 continue
             widths = np.atleast_1d(artist.get_linewidth())
             if any(value > 0 and not 0.25 <= value <= 1 for value in widths):
@@ -489,7 +563,7 @@ def _check_figure(fig: plt.Figure) -> dict:
     for text in texts:
         if not text.get_visible() or not text.get_text():
             continue
-        if not 5 <= text.get_fontsize() <= 7:
+        if not 5 <= float(text.get_fontsize()) <= 7:
             raise ValueError(f"Text outside 5-7 pt: {text.get_text()}")
         box = text.get_window_extent(renderer)
         if box.x0 < -0.5 or box.y0 < -0.5 or box.x1 > fig.bbox.width + 0.5 or box.y1 > fig.bbox.height + 0.5:
@@ -769,7 +843,89 @@ def _main_layout(drawers: dict[str, Callable], output: Path, canonical: Path) ->
     }
 
 
-def _legend(micro: pd.DataFrame, output: Path) -> dict:
+def _svg_ink_bounds(path: Path, svg_renderer: Path) -> Bbox:
+    identity = peptide_inputs.file_identity(svg_renderer)
+    point_pad = plot_settings.font_sizes["small"]
+    dpi = plot_settings.resolution["dpi"]
+    tree = etree.parse(str(path))
+    root = tree.getroot()
+    width, height = (float(root.attrib[name].removesuffix("pt")) for name in ("width", "height"))
+    root.attrib.update(
+        {
+            "width": f"{width + 2 * point_pad}pt",
+            "height": f"{height + 2 * point_pad}pt",
+            "viewBox": f"{-point_pad} {-point_pad} {width + 2 * point_pad} {height + 2 * point_pad}",
+        }
+    )
+    with TemporaryDirectory(prefix="legend-glyphs-") as temporary:
+        padded, raster = Path(temporary) / "padded.svg", Path(temporary) / "padded.png"
+        tree.write(str(padded), encoding="utf-8", xml_declaration=True)
+        subprocess.run(  # noqa: S603 -- explicit SHA-bound renderer supplied to the publication stage
+            [
+                str(svg_renderer),
+                "--format=png",
+                "--dpi-x",
+                str(dpi),
+                "--dpi-y",
+                str(dpi),
+                "--output",
+                str(raster),
+                str(padded),
+            ],
+            check=True,
+        )
+        with Image.open(raster) as image:
+            pixels = np.asarray(image.convert("RGBA"))
+            ys, xs = np.where((pixels[:, :, 3] > 20) & (pixels[:, :, :3].min(axis=2) < 235))
+        if not len(xs):
+            raise ValueError("Legend SVG has no rendered glyphs")
+    peptide_inputs.validate_file_identity(identity, "legend SVG renderer after glyph measurement")
+    pad_pixels = point_pad / 72 * dpi
+    return Bbox.from_extents(
+        (xs.min() - pad_pixels) / dpi,
+        (ys.min() - pad_pixels) / dpi,
+        (xs.max() + 1 - pad_pixels) / dpi,
+        (ys.max() + 1 - pad_pixels) / dpi,
+    )
+
+
+def _fit_legend(fig: plt.Figure, output: Path, svg_renderer: Path) -> dict:
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
+    inverse = fig.dpi_scale_trans.inverted()
+    texts = [(text, inverse.transform(text.get_transform().transform(text.get_position()))) for text in fig.texts]
+    anchors = [(legend, legend.get_bbox_to_anchor().transformed(inverse).frozen()) for legend in fig.legends]
+    bounds = Bbox.union(
+        [artist.get_window_extent(renderer).transformed(inverse) for artist in [*fig.texts, *fig.legends]]
+    )
+    measured = output / "legend_measurement.svg"
+    fig.savefig(measured, bbox_inches=None, pad_inches=0)
+    glyphs = _svg_ink_bounds(measured, svg_renderer)
+    old_height = fig.get_size_inches()[1]
+    glyphs = Bbox.from_extents(glyphs.x0, old_height - glyphs.y1, glyphs.x1, old_height - glyphs.y0)
+    bounds = Bbox.union([bounds, glyphs])
+    pad = max(plot_settings.linewidths["small"] / 72, 1 / fig.dpi)
+    width = min(value / 25.4 for value in plot_settings.preset_sizes.values() if value / 25.4 >= bounds.width + 2 * pad)
+    height = bounds.height + 2 * pad
+    dx, dy = (width - bounds.width) / 2 - bounds.x0, pad - bounds.y0
+    fig.set_size_inches(width, height)
+    for text, position in texts:
+        text.set_transform(fig.dpi_scale_trans)
+        text.set_position((position[0] + dx, position[1] + dy))
+    for legend, anchor in anchors:
+        legend.set_bbox_to_anchor(
+            (anchor.x0 + dx, anchor.y0 + dy, anchor.width, anchor.height), transform=fig.dpi_scale_trans
+        )
+    measured.unlink()
+    return {
+        "unscaled_native_artists": True,
+        "measured_bounds_inches": list(bounds.bounds),
+        "clearance_points": pad * 72,
+        "svg_renderer": peptide_inputs.file_identity(svg_renderer),
+    }
+
+
+def _legend(micro: pd.DataFrame, output: Path, svg_renderer: Path) -> dict:
     root = figures._build_taxonomy_tree(micro)
     fig = figures._taxonomy_legend_figure(root)
     handles = [
@@ -785,12 +941,65 @@ def _legend(micro: pd.DataFrame, output: Path) -> dict:
     box = legend.get_window_extent(fig.canvas.get_renderer())
     width, height = fig.get_size_inches()
     fig.set_size_inches(width, height + box.height / fig.dpi + 0.7 / 25.4)
+    fit = _fit_legend(fig, output, svg_renderer)
     record = _save(fig, output / "fig5_legend")
+    record["glyph_fit"] = fit
     plt.close(fig)
     return record
 
 
-def render_main(run_root: Path, results_root: Path, taxonomy_root: Path, output: Path, producer_root: Path) -> dict:
+def _main_caption(endpoints: dict, yields: dict, lca: pd.DataFrame) -> str:
+    micro = figures._complete_uniref_hits(lca)
+    ratios = []
+    for row in sorted(yields["per_fold"], key=lambda value: value["fold"]):
+        ratio = "undefined" if row["yield_percent"] is None else f"{row['yield_percent']:.1f}%"
+        ratios.append(f"{row['fold']}: {row['heldout_an_only_groups']:,}/{row['all12_an_only_groups']:,} ({ratio})")
+    psm, groups = endpoints["psm"], endpoints["ambiguity_groups"]
+    incomplete = int(lca.status.str.startswith("incomplete").sum())
+    phylum = int((micro.phylum_taxid.notna() & micro.phylum.notna()).sum())
+    return (
+        "**AlphaNovo search yields and taxonomic evidence in complex metaproteomes.**\n\n"
+        "**Acceptance.** Every target search condition requires reported PSM Probability >= 0.99 inclusively "
+        "before counting or peptide aggregation. Peptide-report membership requires qualifying PSM support.\n\n"
+        "**a, Reference building and search.** Twelve technical injections of one digest form three disjoint "
+        "four-injection evaluation groups. Extensions built from eight or all twelve injections are searched "
+        "against the same evaluation group. AN-only group yields relative to the all-twelve extension are "
+        + "; ".join(ratios)
+        + ". These are yield ratios, not accuracy or recovery estimates; the sets need not be nested.\n\n"
+        f"**b, Search yield.** Independently accepted {MINUS} and AN+ searches contain {psm[MINUS]['total']:,} "
+        f"and {psm['AN+']['total']:,} target PSMs and {groups[MINUS]['total']:,} and {groups['AN+']['total']:,} "
+        "peptide mass-equivalence groups. PSM attribution uses primary assignments; group attribution aggregates "
+        "accepted peptide-ID source flags. Shared-source and unresolved groups remain explicit. AN-only groups "
+        "exclude reference or unresolved members. The sequence-only mass grouping has no group-specific FDR estimate.\n\n"
+        f"**c, Taxonomic resolution.** Named-rank coverage among {len(micro):,} distinct I/L-normalized AN+ "
+        "peptides with completed UniRef100 hits. Every percentage uses this denominator; ranks overlap.\n\n"
+        f"**d, Peptide source and evidence.** NCBI lineage/evidence categories partition the same {len(micro):,} "
+        "completed-hit peptides; broad UniRef LCAs remain separate.\n\n"
+        "**e, Food-associated AlphaNovo hits.** Species-resolved appended-peptide counts retain the reviewed "
+        "named foods and recompute all remaining AN-supported catalogue taxa into Other categories. Plant and "
+        "animal scales are independent. These counts do not establish dietary intake or species-unique evidence.\n\n"
+        "**f, Taxonomic containment.** The NCBI hierarchy shows catalogue/appended contributions within AN+. "
+        f"The hub contains {phylum:,} phylum-identified peptides.\n\n"
+        f"**Coverage.** {incomplete:,} distinct peptide summaries retain incomplete search or taxonomy states "
+        "in the underlying tables and remain outside the completed-hit denominator. Incomplete evidence never "
+        "establishes reference absence or exhaustive LCA resolution.\n\n"
+        "**Qualification.** Reference proteins are digested under the frozen MSFragger settings; AlphaNovo "
+        "entries are intact, retaining internal cleavage sites and leading methionines. Targets and decoys "
+        "compete together. Native peptide-to-protein ownership is corrected before confidence estimation on "
+        "each complete search population. Search-level error control does not establish an AlphaNovo-specific "
+        "or recovered-subset FDR. " + QUALIFICATION + "\n"
+    )
+
+
+def render_main(  # noqa: PLR0913 -- separate science inputs and private publication staging
+    run_root: Path,
+    results_root: Path,
+    taxonomy_root: Path,
+    output: Path,
+    producer_root: Path,
+    staging_root: Path | None = None,
+    svg_renderer: Path | None = None,
+) -> dict:
     """Regenerate all main panels from completed intact-search populations.
 
     Parameters
@@ -804,8 +1013,14 @@ def render_main(run_root: Path, results_root: Path, taxonomy_root: Path, output:
     dict
         Input, panel, scientific endpoint and output bindings.
     """
+    if svg_renderer is None:
+        raise ValueError("Main legend requires an explicit existing SVG renderer for glyph bounds")
     result_record, rp = _completed(results_root, {"pooled_endpoints", "reinjection_yields"})
     taxonomy_record, tp = _completed(taxonomy_root, {"peptide_lca", "identifications_by_run", "food_counts"})
+    if result_record["policy"] != figure5_search_results.POLICY:
+        raise ValueError("Main artwork requires current probability-filtered reports")
+    if taxonomy_record["acceptance"] != entrapment.REPORTED_PSM_ACCEPTANCE:
+        raise ValueError("Main artwork requires probability-filtered taxonomy")
     endpoints, yields = _json(rp["pooled_endpoints"]), _json(rp["reinjection_yields"])
     validate_endpoints(endpoints, yields)
     lca, pm = pd.read_parquet(tp["peptide_lca"]), pd.read_parquet(tp["identifications_by_run"])
@@ -829,10 +1044,11 @@ def render_main(run_root: Path, results_root: Path, taxonomy_root: Path, output:
         "foods": lambda fig, panel: _foods(fig, panel, foods),
         "taxonomy": lambda fig, panel: _taxonomy(fig, panel, micro),
     }
-    output = _fresh(output, run_root)
+    output = _fresh(output, run_root, staging_root)
     with manuscript_style():
         artwork = _main_layout(drawers, output, producer_root / "canonical")
-        artwork["legend"] = _legend(micro, output)
+        artwork["legend"] = _legend(micro, output, svg_renderer)
+    (output / "MAIN_CAPTION.md").write_text(_main_caption(endpoints, yields, lca))
     with Image.open(output / "fig5.png") as image:
         image.resize((round(image.width * 2 / 3), round(image.height * 2 / 3)), Image.Resampling.LANCZOS).save(
             output / "fig5_preview.png", dpi=(200, 200)
@@ -845,6 +1061,8 @@ def render_main(run_root: Path, results_root: Path, taxonomy_root: Path, output:
             "prepared": peptide_inputs.file_identity(run_root / "PREPARED.json"),
             "results": peptide_inputs.file_identity(results_root / "COMPLETE.json"),
             "taxonomy": peptide_inputs.file_identity(taxonomy_root / "COMPLETE.json"),
+            "result_outputs": {name: result_record["outputs"][name] for name in rp},
+            "taxonomy_outputs": {name: taxonomy_record["outputs"][name] for name in tp},
             "canonical_display": peptide_inputs.file_identity(assets),
         },
         "producer": peptide_inputs.file_identity(Path(__file__)),
@@ -857,7 +1075,11 @@ def render_main(run_root: Path, results_root: Path, taxonomy_root: Path, output:
             "results": result_record.get("qualification"),
             "taxonomy": taxonomy_record.get("qualification"),
         },
-        "outputs": {path.name: peptide_inputs.file_identity(path) for path in output.glob("fig5.*")},
+        "acceptance": entrapment.REPORTED_PSM_ACCEPTANCE,
+        "outputs": {
+            path.name: peptide_inputs.file_identity(path)
+            for path in [*output.glob("fig5.*"), output / "MAIN_CAPTION.md"]
+        },
     }
     _write(output / "MAIN_ARTWORK.json", record)
     _write(output / "COMPLETE.json", record)
@@ -874,15 +1096,23 @@ def render_main(run_root: Path, results_root: Path, taxonomy_root: Path, output:
 
 
 @app.command("render")
-def render_cli(
+def render_cli(  # noqa: PLR0913 -- explicit science, layout and staging paths
     run_root: Annotated[Path, typer.Option()],
     results_root: Annotated[Path, typer.Option()],
     taxonomy_root: Annotated[Path, typer.Option()],
     output: Annotated[Path, typer.Option()],
     producer_root: Annotated[Path, typer.Option(envvar="FIGURE5_SOURCE_ASSETS")],
+    svg_renderer: Annotated[Path, typer.Option(exists=True, dir_okay=False, envvar="FIGURE5_SVG_RENDERER")],
+    scratch_root: Annotated[Path, typer.Option()] = Path(gettempdir()),
 ) -> None:
     """Render all main panels into a new reviewable artifact bundle."""
-    render_main(run_root, results_root, taxonomy_root, output, producer_root)
+    _staged_render(
+        lambda private, root: render_main(
+            run_root, results_root, taxonomy_root, private, producer_root, root, svg_renderer
+        ),
+        output,
+        scratch_root,
+    )
 
 
 def adopt_reference(run_root: Path, source_index: Path, output: Path) -> dict:
@@ -958,7 +1188,7 @@ def adopt_reference_cli(
     adopt_reference(run_root, source_index, output)
 
 
-def render_workflow(run_root: Path, taxonomy_root: Path, output: Path) -> dict:
+def render_workflow(run_root: Path, taxonomy_root: Path, output: Path, staging_root: Path | None = None) -> dict:
     """Regenerate workflow schematic and all descriptive within-group Jaccards.
 
     Parameters
@@ -971,7 +1201,9 @@ def render_workflow(run_root: Path, taxonomy_root: Path, output: Path) -> dict:
     dict
         Complete run-pair coverage and artwork provenance.
     """
-    _, inputs = _completed(taxonomy_root, {"identifications_by_run"})
+    completed, inputs = _completed(taxonomy_root, {"identifications_by_run"})
+    if completed["acceptance"] != entrapment.REPORTED_PSM_ACCEPTANCE:
+        raise ValueError("Workflow artwork requires probability-filtered identifications")
     frame = pd.read_parquet(inputs["identifications_by_run"])
     counts = figures._arm_run_counts(frame)
     expected = {"Technical replicates": 12, "Workflow replicates": 15, "Intra-individual": 11, "Inter-individual": 10}
@@ -980,7 +1212,7 @@ def render_workflow(run_root: Path, taxonomy_root: Path, output: Path) -> dict:
     pairs = figures._source_similarity_rows(frame)
     if pairs.groupby("group").size().to_dict() != {group: math.comb(size, 2) for group, size in expected.items()}:
         raise ValueError("Jaccards do not exhaust all within-group run pairs")
-    output = _fresh(output, run_root)
+    output = _fresh(output, run_root, staging_root)
     pairs.to_csv(output / "descriptive_jaccard_pairs.csv", index=False, float_format="%.17g")
     width, height = plot_settings.preset_sizes["0.75"], 49
     with manuscript_style():
@@ -1017,6 +1249,18 @@ def render_workflow(run_root: Path, taxonomy_root: Path, output: Path) -> dict:
         legend = _workflow_legend(output)
     _group_letters(output / "fig5_workflow_jaccard.svg")
     artwork["outputs"]["svg"] = peptide_inputs.file_identity(output / "fig5_workflow_jaccard.svg")
+    caption = (
+        "**Four-group replicate design and descriptive peptide overlap.**\n\n"
+        "**a, Replicate design.** Donor, stool, digest and LC-MS/MS stages distinguish the four groups; "
+        "icons are schematic and group sizes denote acquisitions.\n\n"
+        "**b, Descriptive overlap.** Within-group Jaccard similarity is the shared/union ratio of distinct "
+        "PSM-derived I/L-normalized AN+ peptide sets. Reported target PSM Probability >= 0.99 is required "
+        "inclusively in every search condition before peptide aggregation. All within-group pairs are retained: "
+        + "; ".join(f"{name}: {math.comb(count, 2)} pairs from {count} acquisitions" for name, count in counts.items())
+        + ". Pairs share acquisitions and are not independent biological replicates. AN+ denotes the augmented "
+        "search, not necessarily appended-only attribution.\n"
+    )
+    (output / "CAPTION.md").write_text(caption)
     record = {
         "status": "complete",
         "qualification": "Descriptive shared/union peptide-set overlap; run pairs share acquisitions and are not independent biological replicates.",
@@ -1026,10 +1270,15 @@ def render_workflow(run_root: Path, taxonomy_root: Path, output: Path) -> dict:
         "lettering": lettering,
         "panels": panels,
         "legend": legend,
-        "inputs": {"taxonomy": peptide_inputs.file_identity(taxonomy_root / "COMPLETE.json")},
+        "inputs": {
+            "taxonomy": peptide_inputs.file_identity(taxonomy_root / "COMPLETE.json"),
+            "identifications_by_run": completed["outputs"]["identifications_by_run"],
+        },
         "producer": peptide_inputs.file_identity(Path(__file__)),
+        "acceptance": entrapment.REPORTED_PSM_ACCEPTANCE,
         "outputs": {
             "descriptive_jaccard_pairs.csv": peptide_inputs.file_identity(output / "descriptive_jaccard_pairs.csv"),
+            "CAPTION.md": peptide_inputs.file_identity(output / "CAPTION.md"),
             **artwork["outputs"],
         },
     }
@@ -1043,9 +1292,10 @@ def workflow_cli(
     run_root: Annotated[Path, typer.Option()],
     taxonomy_root: Annotated[Path, typer.Option()],
     output: Annotated[Path, typer.Option()],
+    scratch_root: Annotated[Path, typer.Option()] = Path(gettempdir()),
 ) -> None:
     """Render fresh descriptive workflow overlap into a new output directory."""
-    render_workflow(run_root, taxonomy_root, output)
+    _staged_render(lambda private, root: render_workflow(run_root, taxonomy_root, private, root), output, scratch_root)
 
 
 def _preparation(run_root: Path) -> tuple[dict, dict, dict]:
@@ -1365,6 +1615,7 @@ def _pooled_bridge(run_root: Path, results_root: Path, output: Path, reference_r
         "runs": sorted(acquisitions),
         "mzml": acquisitions,
         "acceptance": population.ACCEPTANCE,
+        "psm_probability": peptide_inputs.file_identity(entrapment.__file__),
         "references": {"baseline": basis, "augmented_target_decoy": plus["database"]},
         "search_settings": {
             "anplus_workflow": plus["frozen_inputs"]["fragpipe_workflow"],
@@ -1390,6 +1641,8 @@ def _pooled_bridge(run_root: Path, results_root: Path, output: Path, reference_r
         "complete": True,
         "status": "complete",
         "schema": "figure5_intact_clustering_inputs/v1",
+        "acceptance": population.ACCEPTANCE,
+        "psm_probability": peptide_inputs.file_identity(entrapment.__file__),
         "inputs": peptide_inputs.file_identity(destination / "INPUTS.json"),
         "counts": counts,
         "summary": summary,
@@ -1720,7 +1973,7 @@ def _validation_assets(source: Path, output: Path) -> tuple[dict, dict]:
         for name in names
     }
     identities["style"] = _copy_certificate(source / "STYLE.json", output / "STYLE.json")
-    modules = {name: _load_asset(name, output / "source" / (name + ".py")) for name in names}
+    modules = {name: _load_asset(name, output / "source" / (name + ".py")) for name in names[:-1]}
     return modules, identities
 
 
@@ -1860,8 +2113,14 @@ def _fresh_spectrum(example: dict, output: Path, colors: dict) -> dict:
     }
 
 
-def render_validation(
-    run_root: Path, reinjection_root: Path, clustering_root: Path, output: Path, producer_root: Path
+def render_validation(  # noqa: PLR0913 -- independent scientific populations, assets and export resources
+    run_root: Path,
+    reinjection_root: Path,
+    clustering_root: Path,
+    output: Path,
+    producer_root: Path,
+    staging_root: Path | None = None,
+    svg_renderer: Path | None = None,
 ) -> dict:
     """Render the canonical validation families from completed fresh assessments.
 
@@ -1876,8 +2135,12 @@ def render_validation(
     dict
         Review-ready bundle with current observations, example and endpoint bindings.
     """
+    if svg_renderer is None:
+        raise ValueError("Validation PDF export requires an explicit existing SVG renderer")
     reinjection, _ = _completed(reinjection_root / "results/report", {"candidate_recovery.parquet"})
-    _completed(clustering_root / "summary", set())
+    clustering, _ = _completed(clustering_root / "summary", set())
+    if any(value["acceptance"] != entrapment.REPORTED_PSM_ACCEPTANCE for value in (reinjection, clustering)):
+        raise ValueError("Validation artwork requires probability-filtered owner assessments")
     example_inputs = {
         name: peptide_inputs.file_identity(clustering_root / name)
         for name in (
@@ -1898,10 +2161,13 @@ def render_validation(
     )
     if len(pair) != 1 or len(locus) != 1 or not locus.iloc[0].verified_omission:
         raise ValueError("Fresh example lacks a unique completed verified pair/locus")
-    output = _fresh(output, run_root)
+    output = _fresh(output, run_root, staging_root)
     data = output / "data"
     data.mkdir()
     bindings = {
+        "source_fold_summary": peptide_inputs.file_identity(reinjection_root / "results/report/per_fold.csv"),
+        "source_population_flow": peptide_inputs.file_identity(clustering_root / "summary/population_flow.csv"),
+        "source_folds": peptide_inputs.file_identity(reinjection_root / "preflight/COMPLETE.json"),
         "fold_summary": _copy_certificate(reinjection_root / "results/report/per_fold.csv", data / "per_fold.csv"),
         "population_flow": _copy_certificate(
             clustering_root / "summary/population_flow.csv", data / "population_flow.csv"
@@ -1933,7 +2199,7 @@ def render_validation(
             artwork / "panels", example, pair.iloc[0], locus.iloc[0]
         )
     panels["example_spectrum"] = _fresh_spectrum(example, artwork / "panels", modules["common"].COLORS)
-    assembled = modules["render_supplementary"].assemble(panels, artwork)
+    assembled = figure5_validation_artwork.assemble(panels, artwork, modules, svg_renderer)
     composite_svg = artwork / "figure5_supplementary.svg"
     tree = etree.parse(str(composite_svg))
     tree.getroot()[-1].set("id", "assembly-lettering")
@@ -1941,10 +2207,10 @@ def render_validation(
     assembled["outputs"] = [
         modules["common"].identity(artwork / f"figure5_supplementary.{suffix}") for suffix in ("pdf", "svg", "png")
     ]
-    legend = modules["render_supplementary"].legend(artwork)
+    legend = figure5_validation_artwork.legend(artwork, modules)
     qualifier = (
         "All assessment owners completed."
-        if reinjection["scientific_coverage_complete"]
+        if reinjection["scientific_coverage_complete"] and clustering["scientific_coverage_complete"]
         else "Invalid/incomplete assessment owners remain explicit; exhaustive non-recovery is not certified for those owners."
     )
     caption = (
@@ -1954,10 +2220,26 @@ def render_validation(
         f"Example {example['norm']}, observation {example['observation_id']}; displayed ion {panels['example_spectrum']['displayed_excluding_ions'][0]['ion_type']}:"
         f"{panels['example_spectrum']['displayed_excluding_ions'][0]['ion_number']}. Its global assessment state is {example['global_status']}. "
         "e, Nested descriptive clustering-evidence tiers in the separate pooled all-accession PSM-derived population; "
-        "reference-compatible cases remain separate. Counts and denominators are bound in data/population_flow.csv and data/per_fold.csv. "
+        "reference-compatible cases remain separate. Target PSMs require reported Probability >= 0.99 inclusively before counting and peptide aggregation in every search condition; peptide identities require qualifying PSM support and retain their declared report membership. Counts and denominators are bound in data/population_flow.csv and data/per_fold.csv. "
         + qualifier
         + " "
         + QUALIFICATION
+    )
+    recovered = panels["candidate_recovery"]["numeric_rows"]
+    flow = panels["clustering_evidence"]
+    caption += "\n\nCandidate recoveries: " + "; ".join(
+        f"{row['fold']}: {row['exact_full_length_recovered']:,} exact plus "
+        f"{row['additional_compatible_only']:,} compatible-only = "
+        f"{row['full_length_recovered_at_least_once']:,}/{row['frozen_candidate_denominator']:,} "
+        f"({row['total_percent']:.1f}%)"
+        for row in recovered
+    )
+    caption += (
+        f". Pooled evidence: {flow['appended']:,} appended-assigned peptides; "
+        f"{flow['eligible']:,} exact-supported, full-baseline-absent eligible peptides; "
+        f"{flow['omission']:,}/{flow['eligible']:,} verified omissions and "
+        f"{flow['strongest']:,}/{flow['eligible']:,} additionally supported peptides. "
+        f"The {flow['reference_compatible']:,}/{flow['eligible']:,} reference-compatible peptides remain separate."
     )
     (artwork / "CAPTION.md").write_text(caption + "\n")
     for identity in example_inputs.values():
@@ -1965,6 +2247,7 @@ def render_validation(
     record = {
         "status": "complete",
         "publication": "candidate_pending_visual_review",
+        "acceptance": entrapment.REPORTED_PSM_ACCEPTANCE,
         "qualification": qualifier + " " + QUALIFICATION,
         "inputs": bindings,
         "source_assets": producers,
@@ -1992,15 +2275,23 @@ def render_validation(
 
 
 @app.command("render-validation")
-def render_validation_cli(
+def render_validation_cli(  # noqa: PLR0913 -- explicit source populations, assets and existing renderer
     run_root: Annotated[Path, typer.Option()],
     reinjection_root: Annotated[Path, typer.Option()],
     clustering_root: Annotated[Path, typer.Option()],
     output: Annotated[Path, typer.Option()],
     producer_root: Annotated[Path, typer.Option(envvar="FIGURE5_SOURCE_ASSETS")],
+    svg_renderer: Annotated[Path, typer.Option(exists=True, dir_okay=False, envvar="FIGURE5_SVG_RENDERER")],
+    scratch_root: Annotated[Path, typer.Option()] = Path(gettempdir()),
 ) -> None:
     """Render fresh validation panels, separate legend and canonical assembly order."""
-    render_validation(run_root, reinjection_root, clustering_root, output, producer_root)
+    _staged_render(
+        lambda private, root: render_validation(
+            run_root, reinjection_root, clustering_root, private, producer_root, root, svg_renderer
+        ),
+        output,
+        scratch_root,
+    )
 
 
 def _scientific_result(result: dict) -> dict:
@@ -2082,7 +2373,7 @@ def _fresh_digest(run_root: Path, destination: Path) -> tuple[dict, dict]:
         str(destination),
     ]
     with destination.with_suffix(".log").open("x") as log:
-        subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603
+        subprocess.run(command, check=True, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603 -- validated native producer command
     definition = _json(destination)
     if definition["origin"] != inputs:
         raise ValueError("Actual native digestion export consumed different sources")
@@ -2128,7 +2419,7 @@ def validate_science(run_root: Annotated[Path, typer.Option()], root: Annotated[
         str(destination / "oracle.xml"),
     ]
     with (destination / "oracle.log").open("x") as log:
-        subprocess.run(test_command, check=True, stdout=log, stderr=subprocess.STDOUT, cwd=repository)  # noqa: S603
+        subprocess.run(test_command, check=True, stdout=log, stderr=subprocess.STDOUT, cwd=repository)  # noqa: S603 -- fixed oracle test command
     cases = etree.parse(str(destination / "oracle.xml")).findall(".//testcase")
     direct = [case for case in cases if "direct_" in case.get("name", "")]
     exhaustive = [
@@ -2228,22 +2519,106 @@ def audit_links(root: Annotated[Path, typer.Option()]) -> None:
     path = root / "linkage/extracted/links.parquet"
     identity = peptide_inputs.file_identity(path)
     started = time.monotonic()
-    with duckdb.connect() as connection:
-        connection.execute("SET threads=4")
-        connection.execute("SET memory_limit='16GB'")
-        connection.from_parquet(str(path)).create_view("links")
-        row = connection.execute("""WITH all_links AS (
-            SELECT DISTINCT member_id, representative_id FROM links
-        ), direct AS (
-            SELECT DISTINCT member_id, representative_id FROM links WHERE member_id=original_member_id
-        ), additional AS (
-            SELECT * FROM all_links ANTI JOIN direct USING(member_id, representative_id)
-        ) SELECT (SELECT COUNT(*) FROM direct), (SELECT COUNT(*) FROM additional),
-                 (SELECT COUNT(DISTINCT member_id) FROM additional),
-                 (SELECT COUNT(DISTINCT member_id) FROM all_links ANTI JOIN direct USING(member_id))""").fetchone()
-        conflicts = connection.execute("""SELECT COUNT(*) FROM (
-            SELECT original_member_id FROM links GROUP BY original_member_id
-            HAVING COUNT(DISTINCT member_id)>1)""").fetchone()[0]
+    with TemporaryDirectory(prefix="direct_lookup_audit-") as scratch:
+        directory = Path(scratch)
+        budget = 256 * 1024**2
+        pair_schema = pa.schema([("member_id", pa.string()), ("representative_id", pa.string())])
+
+        def pairs(*, direct_only: bool = False) -> Iterator[pa.RecordBatch]:
+            for original in file_relations.scan_batches(path, columns=[*pair_schema.names, "original_member_id"]):
+                batch = (
+                    original.filter(pc.equal(original.column("member_id"), original.column("original_member_id")))
+                    if direct_only
+                    else original
+                )
+                yield pa.RecordBatch.from_arrays([batch.column(name) for name in pair_schema.names], schema=pair_schema)
+
+        all_links = file_relations.sort_relation(
+            pairs(), pair_schema, tuple(pair_schema.names), directory / "all.parquet", memory_bytes=budget, unique=True
+        )
+        direct = file_relations.sort_relation(
+            pairs(direct_only=True),
+            pair_schema,
+            tuple(pair_schema.names),
+            directory / "direct.parquet",
+            memory_bytes=budget,
+            unique=True,
+        )
+        additional = file_relations.sort_relation(
+            file_relations.merge_join(
+                all_links,
+                direct,
+                tuple(pair_schema.names),
+                tuple(pair_schema.names),
+                pair_schema,
+                how="left_anti",
+                memory_bytes=budget,
+            ),
+            pair_schema,
+            tuple(pair_schema.names),
+            directory / "additional.parquet",
+            memory_bytes=budget,
+        )
+        member_schema = pa.schema([("member_id", pa.string())])
+
+        def members(relation: file_relations.Relation) -> Iterator[pa.RecordBatch]:
+            return (
+                pa.RecordBatch.from_arrays([batch.column(0)], schema=member_schema)
+                for batch in file_relations.scan_batches(relation, columns=member_schema.names)
+            )
+
+        all_members = file_relations.sort_relation(
+            members(all_links),
+            member_schema,
+            ("member_id",),
+            directory / "all_members.parquet",
+            memory_bytes=budget,
+            unique=True,
+        )
+        direct_members = file_relations.sort_relation(
+            members(direct),
+            member_schema,
+            ("member_id",),
+            directory / "direct_members.parquet",
+            memory_bytes=budget,
+            unique=True,
+        )
+        no_direct = file_relations.merge_join(
+            all_members,
+            direct_members,
+            ("member_id",),
+            ("member_id",),
+            member_schema,
+            how="left_anti",
+            memory_bytes=budget,
+        )
+        row = (
+            direct.rows,
+            additional.rows,
+            sum(
+                member is not None
+                for member, _ in groupby(file_relations.scan_rows(additional), key=lambda item: item["member_id"])
+            ),
+            sum(len(batch) - batch.column(0).null_count for batch in no_direct),
+        )
+        conflict_schema = pa.schema([("original_member_id", pa.string()), ("member_id", pa.string())])
+        conflict_batches = (
+            batch.cast(conflict_schema) for batch in file_relations.scan_batches(path, columns=conflict_schema.names)
+        )
+        conflict_pairs = file_relations.sort_relation(
+            conflict_batches,
+            conflict_schema,
+            tuple(conflict_schema.names),
+            directory / "conflicts.parquet",
+            memory_bytes=budget,
+            unique=True,
+        )
+        conflicts = sum(
+            sum(item["member_id"] is not None for item in rows) > 1
+            for _, rows in groupby(
+                file_relations.scan_rows(conflict_pairs), key=lambda item: item["original_member_id"]
+            )
+        )
     peptide_inputs.validate_file_identity(identity, "fresh linkage audit input")
     _write(
         root / "linkage/direct_lookup_audit.json",
@@ -2696,7 +3071,7 @@ def execute(
     reused = _assessment_action(action) and all(Path(path).is_file() for path in action["native_certificates"])
     with (destination.parent / "stage.log").open("x") as log:
         if not reused:
-            subprocess.run([sys.executable, *action["argv"]], check=True, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603
+            subprocess.run([sys.executable, *action["argv"]], check=True, stdout=log, stderr=subprocess.STDOUT)  # noqa: S603 -- provenance-bound producer action
     native = {}
     for path in map(Path, action["native_certificates"]):
         value = _json(path)
