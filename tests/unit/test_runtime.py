@@ -188,6 +188,18 @@ class TestTrainerInitialization:
         # Verify accelerator type (it's an object, not a string)
         assert hasattr(controller.trainer, "accelerator")
 
+    @pytest.mark.parametrize(
+        ("resume", "auto_requeue"), [("none", False), ("false", False), (False, False), (None, True), ("auto", True)]
+    )
+    def test_slurm_requeue_respects_fresh_training(self, controller, monkeypatch, resume, auto_requeue):
+        monkeypatch.setenv("SLURM_JOB_ID", "12345")
+        controller.config.training.resume_from_checkpoint = resume
+        with patch("alphanovo.runtime.controller.pl.Trainer") as trainer:
+            controller.initialize_trainer()
+        plugin = trainer.call_args.kwargs["plugins"][0]
+        assert plugin.auto_requeue is auto_requeue
+        assert plugin.requeue_signal is not None
+
     def test_release_inference_data_drops_datamodule_and_rebuilds_trainer(self, controller):
         controller._initialize_inference_trainer()
         old_trainer = controller.trainer

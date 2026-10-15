@@ -574,7 +574,12 @@ class ModelController(SetupMixin, TrainingMixin, InferenceMixin):
         plugins = []
 
         if os.environ.get("SLURM_JOB_ID"):
-            plugins.append(SLURMEnvironment(auto_requeue=True, requeue_signal=signal.SIGUSR2))
+            plugins.append(
+                SLURMEnvironment(
+                    auto_requeue=self.config.training.resume_from_checkpoint not in ("none", "false", False),
+                    requeue_signal=signal.SIGUSR2,
+                )
+            )
         if plugins:
             trainer_cfg["plugins"] = plugins
 
