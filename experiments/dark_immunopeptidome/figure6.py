@@ -273,8 +273,8 @@ TITLES = {
 }
 
 
-def _axes(fig: Figure, box: tuple[float, float, float, float], *, boxed: bool = True) -> Axes:
-    """Place plot axes in millimetres; quantitative panels keep all four spines."""
+def _axes(fig: Figure, box: tuple[float, float, float, float], *, boxed: bool = False) -> Axes:
+    """Place open plot axes in millimetres, with optional boxes for flow cytometry."""
     x, y, w, h = box
     ax = fig.add_axes((x / SIZE[0], y / SIZE[1], w / SIZE[0], h / SIZE[1]))
     if not boxed:
@@ -353,7 +353,7 @@ def _draw_contour(fig: Figure, cytometry: dict) -> Axes:
     x, y, width, _ = SCHEMATIC_BOX
     scale = width / 178
     height = 29 * scale
-    ax = _axes(fig, (x + 142 * scale, y + 5 * scale, height, height))
+    ax = _axes(fig, (x + 142 * scale, y + 5 * scale, height, height), boxed=True)
     ax.set_box_aspect(1)
     outliers = display["outliers"]
     ax.scatter(outliers[:, 0], outliers[:, 1], s=0.12, color=MUTED, linewidths=0)
@@ -632,12 +632,12 @@ def _draw_replicate_screen(fig: Figure, screen: pd.DataFrame, named: pd.DataFram
 
 
 def _draw_screen(fig: Figure, screen: pd.DataFrame, cytometry: dict) -> None:
-    ax = _axes(fig, (7, 40, 31, 22), boxed=False)
+    ax = _axes(fig, (7, 40, 31, 22))
     _flow(ax, "f", cytometry)
     _title(ax, TITLES["g"])
     named = _draw_ranked_screen(fig, screen)
     _draw_replicate_screen(fig, screen, named)
-    ax = _axes(fig, (7, 6, 35, 27), boxed=False)
+    ax = _axes(fig, (7, 6, 35, 27))
     _flow(ax, "i", cytometry)
     _title(ax, TITLES["k"])
 
@@ -647,7 +647,7 @@ def _draw_motifs(fig: Figure, matrices: dict[int, pd.DataFrame], positive_count:
     info = matrices[9]
     ceiling = info.clip(lower=0).sum(axis=1).max() * 1.05
     floor = info.clip(upper=0).sum(axis=1).min() * 1.12
-    ax = _axes(fig, (143, 40, plot_settings.preset_sizes["0.15"], 22), boxed=False)
+    ax = _axes(fig, (143, 40, plot_settings.preset_sizes["0.15"], 22))
     draw_logo(ax, info)
     ax.axhline(0, color=INK, linewidth=LW["small"])
     ax.set(ylim=(floor, ceiling), xticks=range(1, 10, 2), xlabel="position", ylabel="bits")
@@ -670,7 +670,7 @@ def draw_rna(fig: Figure, values: pd.DataFrame) -> None:
     samples = [values.loc[values.group.eq(group), "mean_cpm"].to_numpy() for group in groups]
     if any(not len(sample) or np.any(sample <= 0) for sample in samples):
         raise ValueError("RNA boxplots require expressed genes in every group")
-    ax = _axes(fig, (42, 6, plot_settings.preset_sizes["0.175"], 22), boxed=False)
+    ax = _axes(fig, (42, 6, plot_settings.preset_sizes["0.175"], 22))
     boxes = ax.boxplot(
         samples,
         widths=0.55,

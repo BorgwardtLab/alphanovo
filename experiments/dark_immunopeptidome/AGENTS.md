@@ -17,3 +17,14 @@ totals in the bar labels or the accompanying Results and caption wording.
 Use “no prior” / “peptide evidence” on two lines for the ORFs without peptide
 support recorded in the GENCODE annotation. Keep the cell-line labels at 6 pt. Keep the two panel-c y-labels horizontally aligned despite
 the different widths of their numeric tick labels.
+
+## Flow cytometry reporting
+
+Use the Nature Portfolio flow-cytometry reporting checklist when reviewing the
+artwork, captions and Methods:
+https://www.nature.com/documents/nr-reporting-summary-flat.pdf#page=6.
+Check marker/fluorochrome labels, visible scales, contour plots with outliers or
+pseudocolour plots, numerical cell counts or percentages with statistics, Methods
+details and supplementary gating. Distinguish these requirements from axis-border
+styling; the checklist does not prescribe boxed axes. Describe one-dimensional
+fluorescence distributions explicitly rather than claiming they are contour plots.
