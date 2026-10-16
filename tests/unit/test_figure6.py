@@ -123,23 +123,23 @@ def test_cytometry_overlay_includes_every_replicate_with_distinct_condition_key(
 def test_screen_highlights_same_peptide_and_retains_all_observations(figure, cytometry):
     screen = pd.DataFrame(
         {
-            "peptide": ["FIRST", EXAMPLE_PEPTIDE, "LAST"],
+            "peptide": ["SLHHGPVAPL", EXAMPLE_PEPTIDE, "LAST"],
             "rank": [1, 2, 3],
             "weighted_log2fc": [4.0, 0.456, -1.8],
             "replicate_1": [3.9, 0.827, -2.0],
             "replicate_2": [4.1, 0.085, -1.6],
             "is_binder": [True, True, False],
             "phase1_orf": [True, False, True],
-            "peptidein": ["GENE1", "", ""],
+            "peptidein": ["PSMB8-AS1", "", ""],
         }
     )
     _draw_screen(figure, screen, cytometry)
     ranked, replicate = figure.axes[1:3]
     np.testing.assert_allclose(ranked.collections[-1].get_offsets(), [[1, 4.0], [2, 0.456]])
     np.testing.assert_allclose(replicate.collections[-1].get_offsets(), [[3.9, 4.1], [0.827, 0.085]])
-    assert [t.get_text() for t in replicate.texts] == ["FIRST", EXAMPLE_PEPTIDE]
+    assert [t.get_text() for t in replicate.texts] == ["SLHHGPVAPL", EXAMPLE_PEPTIDE]
     labels = [t.get_text() for t in ranked.texts if t.get_text() != "2/3 binders"]
-    assert labels == ["FIRST  GENE1", f"{EXAMPLE_PEPTIDE}  ABL1 intORF"]
+    assert labels == ["SLHHGPVAPL  PSMB8-AS1", f"{EXAMPLE_PEPTIDE}  ABL1 intORF"]
     for ax, x, y in (
         (ranked, screen["rank"], screen.weighted_log2fc),
         (replicate, screen.replicate_1, screen.replicate_2),

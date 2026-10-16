@@ -2,34 +2,38 @@
 
 The renderer preserves the accepted mass-spectrometry measurements and uses a
 four-row a–l arrangement in narrative order. Panels a–d show sources, ORF
-recovery, peptide counts and interferon response. Panel e compares source-gene
-RNA to the left of the compact workflow f. Panels g–j show the pooled library,
-screen response, screen replicates and peptide pulsing; k contains the positive
-9-mer logo and l shows the recorded DIA extraction. The fixed canvas is
-180 mm wide and at most 170 mm high. Axis labels are 7 pt; panel c's cell-line
-sample IDs use 6 pt. Titles,
-ticks, general annotations and workflow text are 6 pt; compact sorting labels
-and ticks use the 5 pt floor. Fragment labels and the
-peptide sequence are 7 pt; composite letters are bold 8 pt. Fragment numbers
+counts by prior peptide evidence, peptide counts and interferon response. Panel e
+compares source-gene RNA to the left of the compact workflow f. Panels g–j show the pooled library,
+screen response, screen replicates and the positive 9-mer logo. Panel k shows
+peptide pulsing beside l, which shows the recorded DIA extraction. The fixed canvas
+is 180 mm wide and at most 170 mm high. Axis labels are 7 pt; panel c's cell-line
+sample IDs use 6 pt. Titles, ticks, general annotations and workflow text are 6 pt;
+compact sorting labels and ticks use the 5 pt floor. Fragment labels and the
+peptide sequence are 7 pt; composite letters are bold 7 pt. Fragment numbers
 use full-height digits, and displaced ion labels have gray dashed leaders to
 their peaks, visually distinct from the measured sticks. Cleavage marks around
-the peptide sequence use the heavier shared stroke for visibility. Panel e's
+the peptide sequence use physical offsets from the rendered residue positions.
+Mirror peaks and fragment-elution curves use the same shared stroke width as Figure 4.
+Panel b shows absolute ORF counts without catalogue denominators; “no prior” /
+“peptide evidence” appears on two lines and refers to the GENCODE annotation. Plot
+edges align within rows, and the two panel-c y-labels share the same horizontal
+position. Panel e's
 title identifies RNA expression; peptide-to-gene mapping coverage remains in
 the RNA audits rather than the title.
 The fragment-ion key sits beside the elution curves in panel l and is also
 exported as an independent artifact; it is not repeated in the workflow.
-Condition keys identify control and treatment within panels g and j, with
+Condition keys identify control and treatment within panels g and k, with
 separate standalone keys for pooled-library and peptide-pulsing conditions.
 The bubble-size key sits beneath d, with a compact class-colour key beside d
-and a second class-colour key beside k. All reserve their measured dimensions
+and a second class-colour key beside j. All reserve their measured dimensions
 in the layout and use the same palette. The compact workflow
 resizes construct cells to their rendered labels and keeps complete cell
 descriptions within its canvas. Input cytometry records retain their original
 e/f/i identifiers; displayed lettering follows the new narrative order.
 The workflow uses the `0.725` width preset, with RNA centred vertically beside
 it to reduce the gap between panels while preserving readable typography.
-The FACS sorting inset in f uses a square axes box, centred on the previous
-inset position; its recorded density, outliers and gate coordinates are unchanged.
+The flow-cytometry plot in f uses a square axes box; its recorded density,
+outliers and gate coordinates are unchanged.
 Panel i retains every observed point and tightens the negative axis margins;
 two peptide annotations approach from above the main cluster and the third
 from below-right, with arrowheads touching the highlighted circles.

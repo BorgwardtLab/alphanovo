@@ -130,7 +130,7 @@ def export_legends(output_dir: Path, response: pd.DataFrame, fragments: pd.DataF
     }
     ordered = fragments.sort_values("library_mz")
     ions = [
-        Line2D([], [], color=color, lw=plot_settings.linewidths["small"], label=_ion_label(*_parse_fragment_label(ion)))
+        Line2D([], [], color=color, lw=plot_settings.linewidths["large"], label=_ion_label(*_parse_fragment_label(ion)))
         for ion, color in zip(ordered.fragment, fragment_ramp(len(ordered)), strict=True)
     ]
     return [

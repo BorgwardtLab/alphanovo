@@ -6,30 +6,24 @@ from pathlib import Path
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-from matplotlib.colors import hsv_to_rgb, rgb_to_hsv, to_hex, to_rgb
+from matplotlib.colors import to_hex, to_rgb
 from matplotlib.figure import Figure
 from matplotlib.text import Text
-from matplotlib.transforms import Bbox
+from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation
 
 from experiments.dark_immunopeptidome import figure6
 from experiments.dark_immunopeptidome.figure6 import BLUE, INK, LW, MUTED, SMALL
-from experiments.dark_immunopeptidome.shared.panel_style import AXIS_LABEL_SIZE, FRAGMENT_LABEL_SIZE, ORANGE
+from experiments.dark_immunopeptidome.shared.panel_style import AXIS_LABEL_SIZE, FRAGMENT_LABEL_SIZE, ORANGE, XIC_COLORS
 
 SERIES_COLORS = {"b": BLUE, "y": ORANGE}
 
 
 def fragment_ramp(n: int) -> list[str]:
     """Blue-to-orange fragment colours, ordered by m/z."""
-    h0, s0, v0 = rgb_to_hsv(to_rgb(BLUE))
-    h1, s1, v1 = rgb_to_hsv(to_rgb(ORANGE))
-    colors = []
-    for t in np.linspace(0, 1, n):
-        hue = h0 + t * (h1 - h0)
-        dip = np.sin(np.pi * t)
-        colors.append(
-            to_hex(hsv_to_rgb((hue, (s0 + t * (s1 - s0)) * (1 - 0.1 * dip), (v0 + t * (v1 - v0)) * (1 - 0.18 * dip))))
-        )
-    return colors
+    stops = np.array([to_rgb(color) for color in XIC_COLORS])
+    positions = np.linspace(0, 1, len(stops))
+    channels = [np.interp(np.linspace(0, 1, n), positions, stops[:, channel]) for channel in range(3)]
+    return [to_hex(color) for color in np.column_stack(channels)]
 
 
 def _ion_label(series: str, number: int, charge: int) -> str:
@@ -39,39 +33,41 @@ def _ion_label(series: str, number: int, charge: int) -> str:
 
 def _sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> None:
     """Mark observed b ions above the sequence and y ions below it."""
-    xs = np.linspace(0.28, 0.72, len(sequence))
+    transform = Affine2D().scale(1 / 72) + ax.figure.dpi_scale_trans + ScaledTranslation(0.5, 0.86, ax.transAxes)
+    pitch = FRAGMENT_LABEL_SIZE * 1.4
+    xs = (np.arange(len(sequence)) - (len(sequence) - 1) / 2) * pitch
+    letters = []
     for x, letter in zip(xs, sequence, strict=True):
-        ax.text(
-            x,
-            0.91,
-            letter,
-            transform=ax.transAxes,
-            fontsize=FRAGMENT_LABEL_SIZE,
-            fontweight="normal",
-            ha="center",
-            va="center",
-            color=INK,
+        letters.append(
+            ax.text(
+                x,
+                0,
+                letter,
+                transform=transform,
+                fontsize=FRAGMENT_LABEL_SIZE,
+                ha="center",
+                va="center",
+                color=INK,
+            )
         )
+    ax.figure.canvas.draw()
+    renderer = ax.figure.canvas.get_renderer()
+    letter_bounds = Bbox.union([letter.get_window_extent(renderer) for letter in letters])
+    bottom, top = transform.inverted().transform([[0, letter_bounds.y0], [0, letter_bounds.y1]])[:, 1]
+    clearance = FRAGMENT_LABEL_SIZE / 7
+    stem = FRAGMENT_LABEL_SIZE / 3
     covered = {(row.series, int(row.number)) for row in measured.itertuples()}
-    for series, sign, base in (("b", 1, 0.955), ("y", -1, 0.865)):
+    for series, sign, base in (("b", 1, top + clearance), ("y", -1, bottom - clearance)):
         for gap in range(1, len(sequence)):
             number = gap if series == "b" else len(sequence) - gap
             if (series, number) not in covered:
                 continue
             x = (xs[gap - 1] + xs[gap]) / 2
-            offset = -0.018 if series == "b" else 0.018
+            offset = -sign * pitch * 0.4
             ax.plot(
-                [x, x],
-                [base, base + sign * 0.035],
-                transform=ax.transAxes,
-                color=SERIES_COLORS[series],
-                linewidth=LW["large"],
-                clip_on=False,
-            )
-            ax.plot(
-                [x, x + offset],
-                [base + sign * 0.035] * 2,
-                transform=ax.transAxes,
+                [x, x, x + offset],
+                [base, base + sign * stem, base + sign * stem],
+                transform=transform,
                 color=SERIES_COLORS[series],
                 linewidth=LW["large"],
                 clip_on=False,
@@ -129,12 +125,12 @@ def mpnst_mirror(ax: plt.Axes, table: pd.DataFrame) -> None:
     """Mirror observed DIA fragment areas against the recorded AlphaPeptDeep prediction."""
     measured = table[table.source == "measured"]
     predicted = table[table.source == "predicted"]
-    ax.set_ylim(-1.4, 2.0)
+    ax.set_ylim(-1.4, 2.2)
     ax.set_xlim(0, 1.08 * table.mz.max())
     ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
     for frame, sign in ((measured, 1), (predicted, -1)):
         for series, group in frame.groupby("series"):
-            ax.vlines(group.mz, 0, sign * group.intensity, colors=SERIES_COLORS[series], linewidth=LW["medium"])
+            ax.vlines(group.mz, 0, sign * group.intensity, colors=SERIES_COLORS[series], linewidth=LW["large"])
     _sequence_coverage(ax, figure6.EXAMPLE_PEPTIDE, measured)
     ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
     ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"], fontsize=SMALL)
@@ -183,7 +179,7 @@ def evidence_xic(ax: plt.Axes, xic: pd.DataFrame, fragments: pd.DataFrame) -> No
             xic.rt_min,
             xic[column] / 1e4,
             color=color,
-            linewidth=LW["small"],
+            linewidth=LW["large"],
             alpha=0.9,
             label=_ion_label(*_parse_fragment_label(column)),
         )
@@ -241,13 +237,13 @@ def draw_evidence(fig: Figure, evidence_dir: Path) -> None:
     xic_table = pd.read_csv(evidence_dir / "ilwp_dia_xic.csv").loc[:, ["rt_min", *fragments.fragment]]
     spectrum_width = figure6.plot_settings.preset_sizes["0.33"]
     elution_width = figure6.plot_settings.preset_sizes["0.15"]
-    mirror = figure6._axes(fig, (8, 13, spectrum_width, 17), boxed=False)
+    mirror = figure6._axes(fig, (8, 13, spectrum_width, 20), boxed=False)
     mpnst_mirror(mirror, prepare_mirror(fragments))
     figure6._title(mirror, f"ABL1 intORF DIA evidence\nPEP {selected.PEP:.0e}; r = {receipt['mirror_pearson']:.2f}")
     mirror.tick_params(labelbottom=False)
     ppm = figure6._axes(fig, (8, 6, spectrum_width, 6), boxed=False)
     evidence_ppm(ppm, fragments, mirror.get_xlim())
-    xic = figure6._axes(fig, (8 + spectrum_width + 14, 6, elution_width, 24), boxed=False)
+    xic = figure6._axes(fig, (8 + spectrum_width + 14, 6, elution_width, 27), boxed=False)
     evidence_xic(xic, xic_table, fragments)
     figure6._title(xic, "fragment elution")
     xic.tick_params(axis="x", labelrotation=45)

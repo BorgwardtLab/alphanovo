@@ -12,13 +12,27 @@ INK = "#1E2530"
 MUTED = "#8A93A1"
 BLUE = "#3682BA"
 ORANGE = "#EE6445"
+XIC_COLORS = (
+    "#5B8CBC",
+    "#64A7BA",
+    "#6AB7B0",
+    "#6AB496",
+    "#6AB27F",
+    "#70B25D",
+    "#98BB62",
+    "#B3C264",
+    "#CBC466",
+    "#D1AF64",
+    "#D89662",
+    "#DF7A5F",
+)
 TEXT_SIZE = plot_settings.font_sizes["medium"]
 AXIS_LABEL_SIZE = plot_settings.font_sizes["large"]
 SAMPLE_ID_SIZE = plot_settings.font_sizes["medium"]
 FRAGMENT_LABEL_SIZE = plot_settings.font_sizes["large"]
 TITLE_SIZE = plot_settings.font_sizes["medium"]
 TICK_SIZE = plot_settings.axes["tick_size"]
-PANEL_LABEL_SIZE = plot_settings.panel_label["size"]
+PANEL_LABEL_SIZE = plot_settings.font_sizes["large"]
 
 
 def apply_panel_style() -> None:

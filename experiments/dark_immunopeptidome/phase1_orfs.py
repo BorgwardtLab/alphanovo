@@ -20,7 +20,7 @@ TIER_LABELS = {
     "peptidein_hla": "peptidein, HLA",
     "peptidein_nonhla": "peptidein, non-HLA",
     "nonhla_only": "non-HLA only",
-    "none": "no peptide evidence",
+    "none": "no prior\npeptide evidence",
 }
 _CANONICAL = re.compile(r"^(sp|tr)\|[A-Z0-9-]+\||^NP_")
 
