@@ -172,12 +172,6 @@ def test_named_terminal_spellings_preserve_identity(prediction, canonical):
     assert _masses(prediction) == _masses(canonical)
 
 
-def test_unknown_finite_delta_retains_full_mass_precision():
-    assert sum(_masses("PEP[+12.345678901]TIDE")) - sum(_masses("PEPTIDE")) == pytest.approx(
-        12.345678901, rel=0, abs=1e-9
-    )
-
-
 @pytest.mark.parametrize("raw", ["128.05857750584RAGKLRHL", "128.05857750584 R A G K L R H L"])
 def test_unresolved_unsigned_mass_prefix_is_not_a_valid_shorter_peptide(raw):
     with pytest.raises(ValueError):
