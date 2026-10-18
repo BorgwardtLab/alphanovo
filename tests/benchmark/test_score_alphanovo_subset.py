@@ -8,7 +8,6 @@ import pytest
 
 from alphanovo.constants import MODIFICATIONS
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.data import result_artifacts_complete
 from alphanovo.utils.metrics import MassPrecisionRecallBatched
 from experiments.benchmark import score_alphanovo_subset
 from experiments.benchmark.score_alphanovo_subset import (
@@ -94,8 +93,8 @@ def test_score_prediction_species_scores_only_requested_directory(tmp_path):
     count = score_prediction_species(species_dir, target_hdf, alphabet)
 
     assert count == 3
-    assert (species_dir / "species_metrics.csv").is_file()
-    assert result_artifacts_complete(species_dir, "species", expected_predictions=3)
+    metrics = pd.read_csv(species_dir / "species_metrics.csv", index_col=0)["value"]
+    assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(1.0)
     assert prediction_path.stat().st_ino == prediction_inode
     provenance_path = species_dir / "species_metrics.csv.provenance.json"
     assert score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)[0]

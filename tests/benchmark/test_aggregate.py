@@ -194,26 +194,29 @@ def _write_complete_alphanovo_result(
     ).save(pred_dir / species)
 
 
-def test_alphanovo_coverage_counts_only_charge_known_native_predictions(tmp_path, monkeypatch):
+@pytest.mark.parametrize("missing_filename", ["Homo_predictions.csv", "Homo_metrics.csv"])
+def test_alphanovo_coverage_requires_predictions_and_metrics(tmp_path, monkeypatch, missing_filename):
     monkeypatch.setattr(staging, "_configured_prediction_dirs", lambda _config: {})
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
     (mgf_dir / "Homo.mgf").touch()
     hdf_dir = tmp_path / "hdf"
-    _write_alphanovo_source(hdf_dir, "Homo", n_spectra=3)
-    with h5py.File(hdf_dir / "Homo.hdf", "a") as handle:
-        handle.create_dataset("library/precursor_df/charge_observed", data=[2, 0, 3])
+    hdf_dir.mkdir()
+    (hdf_dir / "Homo.hdf").touch()
     model = _alphanovo_model()
-    cell = DatasetCell("charge_cell", "five", hdf_dir, mgf_dir)
+    cell = DatasetCell("cell", "five", hdf_dir, mgf_dir)
     predictions = prediction_dir(tmp_path, model.name, cell.key)
-    _write_complete_alphanovo_result(predictions, "Homo", n_spectra=2)
+    _write_complete_alphanovo_result(predictions, "Homo")
 
     records = build_coverage_records({model.name: model}, {cell.key: cell}, tmp_path)
 
     assert records[0]["status"] == "complete"
     assert records[0]["done"] == 1
-    with h5py.File(hdf_dir / "Homo.hdf", "r") as handle:
-        assert len(handle["library/precursor_df/sequence"]) == 3
+    (predictions / "Homo" / missing_filename).unlink()
+    records = build_coverage_records({model.name: model}, {cell.key: cell}, tmp_path)
+    assert records[0]["status"] == "partial"
+    assert records[0]["done"] == 0
+    assert records[0]["missing_species"] == ["homo"]
 
 
 def test_build_coverage_records_marks_inapplicable_checkpoint_cell(fake_bench_root, monkeypatch):

@@ -4,18 +4,18 @@ This script contains utility functions for parallel processing.
 """
 
 import contextlib
-import csv
 import datetime
-import os
-import shutil
-import tempfile
 from collections.abc import Callable, Generator, Iterable
-from typing import Any
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, SupportsFloat
 
 import joblib
 import pandas as pd
 from joblib import Parallel, delayed
 from tqdm import tqdm
+
+type MetricValues = dict[str, SupportsFloat | dict[str, SupportsFloat]]
 
 PREDICTION_COLUMN_SCORE = "score"
 PREDICTION_COLUMN_PEPTIDE_UNMODIFIED = "peptide_prediction_detokenized_unmodified"
@@ -207,95 +207,11 @@ def distribute_function(  # noqa: PLR0913 # Too many arguments
     return xt
 
 
-def _temporary_path(directory: Path, filename: str) -> Path:
-    descriptor, raw_path = tempfile.mkstemp(prefix=f".{filename}.", suffix=".tmp", dir=directory)
-    os.close(descriptor)
-    return Path(raw_path)
-
-
-def _backup_path(path: Path) -> Path | None:
-    if not path.exists():
-        return None
-    backup = _temporary_path(path.parent, path.name)
-    backup.unlink()
-    try:
-        os.link(path, backup)
-    except OSError:
-        shutil.copyfile(path, backup)
-    return backup
-
-
-def _prediction_row_count(path: Path) -> int | None:
-    try:
-        with path.open(newline="") as handle:
-            reader = csv.reader(handle, strict=True)
-            header = next(reader, None)
-            if not header or len(set(header)) != len(header):
-                return None
-            row_count = 0
-            for row in reader:
-                if len(row) != len(header):
-                    return None
-                row_count += 1
-    except (OSError, UnicodeError, csv.Error):
-        return None
-    return row_count
-
-
-def result_artifacts_complete(
-    path: Path,
-    name: str,
-    *,
-    expected_predictions: int | None = None,
-) -> bool:
-    """Check that prediction and metric CSVs can be read.
-
-    Parameters
-    ----------
-    path : Path
-        Directory containing the result CSV files.
-    name : str
-        Result name used as the filename prefix.
-    expected_predictions : int, optional
-        Required number of saved predictions, one per prediction-table entry.
-
-    Returns
-    -------
-    bool
-        Whether both CSVs are readable, metrics include a nonempty numeric ``value``
-        column, and the prediction count matches ``expected_predictions`` when supplied.
-    """
-    prediction_path = path / f"{name}_predictions.csv"
-    metrics_path = path / f"{name}_metrics.csv"
-    if not prediction_path.is_file() or not metrics_path.is_file():
-        return False
-
-    row_count = _prediction_row_count(prediction_path)
-    if row_count is None or (expected_predictions is not None and row_count != expected_predictions):
-        return False
-
-    try:
-        metrics = pd.read_csv(metrics_path, index_col=0)
-        if "value" not in metrics or metrics.empty:
-            return False
-        pd.to_numeric(metrics["value"], errors="raise")
-    except (OSError, UnicodeError, ValueError, pd.errors.ParserError):
-        return False
-    return True
-
-
-def _metric_float(value: object) -> float:
-    """Convert a numeric scalar or scalar tensor to a Python float."""
-    if hasattr(value, "item"):
-        return float(value.item())
-    return float(value)
-
-
 @dataclass
 class Results:
     """Results of a model evaluation."""
 
-    metrics: dict[str, object] | None
+    metrics: MetricValues | None
     predictions: pd.DataFrame = field(default_factory=pd.DataFrame)
     timestamp: str = datetime.datetime.now(tz=datetime.UTC).strftime("%Y-%m-%d_%H-%M-%S")
     name: str | None = None
@@ -314,12 +230,12 @@ class Results:
         else:
             self.metrics_df = None
 
-    def format_metrics(self, metrics: dict[str, object]) -> pd.DataFrame:
+    def format_metrics(self, metrics: MetricValues) -> pd.DataFrame:
         """Convert scalar metrics to a single-column table.
 
         Parameters
         ----------
-        metrics : dict[str, object]
+        metrics : MetricValues
             Scalar metrics or one level of nested metric dictionaries. Numeric values
             and scalar tensors are converted to floats.
 
@@ -333,13 +249,13 @@ class Results:
         for metric_name, value in metrics.items():
             if isinstance(value, dict):
                 for k, v in value.items():
-                    flat_metrics[f"{metric_name}_{k}"] = _metric_float(v)
+                    flat_metrics[f"{metric_name}_{k}"] = float(v)
             else:
-                flat_metrics[metric_name] = _metric_float(value)
+                flat_metrics[metric_name] = float(value)
         return pd.DataFrame.from_dict(flat_metrics, orient="index", columns=["value"])
 
     def save_metrics(self, path: Path) -> None:
-        """Atomically publish metrics beside an existing prediction artifact.
+        """Write metrics beside an existing prediction artifact.
 
         Parameters
         ----------
@@ -364,17 +280,11 @@ class Results:
         if not prediction_path.is_file():
             raise FileNotFoundError(f"prediction artifact is missing: {prediction_path}")
 
-        metrics_tmp = _temporary_path(path, metrics_path.name)
-        try:
-            self.metrics_df.to_csv(metrics_tmp)
-            os.replace(metrics_tmp, metrics_path)
-        finally:
-            metrics_tmp.unlink(missing_ok=True)
+        self.metrics_df.to_csv(metrics_path)
 
     def save(self, path: Path) -> None:
-        """Save prediction and metric CSVs, restoring previous files if replacement fails.
+        """Save prediction and metric CSVs.
 
-        Each CSV is written to a temporary file before replacing its destination.
         When metrics are absent, save predictions and remove any existing metrics CSV.
 
         Parameters
@@ -385,45 +295,11 @@ class Results:
         path.mkdir(parents=True, exist_ok=True)
         prediction_path = path / f"{self.name}_predictions.csv"
         metrics_path = path / f"{self.name}_metrics.csv"
-        prediction_tmp = _temporary_path(path, prediction_path.name)
-        metrics_tmp: Path | None = None
-        prediction_backup: Path | None = None
-        metrics_backup: Path | None = None
-        try:
-            self.predictions.to_csv(prediction_tmp, index=False)
-            if self.metrics_df is None:
-                metrics_path.unlink(missing_ok=True)
-                os.replace(prediction_tmp, prediction_path)
-                return
-
-            metrics_tmp = _temporary_path(path, metrics_path.name)
-            self.metrics_df.to_csv(metrics_tmp)
-
-            prediction_backup = _backup_path(prediction_path)
-            metrics_backup = _backup_path(metrics_path)
-            try:
-                os.replace(prediction_tmp, prediction_path)
-                os.replace(metrics_tmp, metrics_path)
-            except BaseException:
-                if prediction_backup is None:
-                    prediction_path.unlink(missing_ok=True)
-                else:
-                    os.replace(prediction_backup, prediction_path)
-                    prediction_backup = None
-                if metrics_backup is None:
-                    metrics_path.unlink(missing_ok=True)
-                else:
-                    os.replace(metrics_backup, metrics_path)
-                    metrics_backup = None
-                raise
-        finally:
-            prediction_tmp.unlink(missing_ok=True)
-            if metrics_tmp is not None:
-                metrics_tmp.unlink(missing_ok=True)
-            if prediction_backup is not None:
-                prediction_backup.unlink(missing_ok=True)
-            if metrics_backup is not None:
-                metrics_backup.unlink(missing_ok=True)
+        self.predictions.to_csv(prediction_path, index=False)
+        if self.metrics_df is None:
+            metrics_path.unlink(missing_ok=True)
+        else:
+            self.metrics_df.to_csv(metrics_path)
 
     def log_results(self) -> None:
         logger.info(f"Results for {self.name}:")

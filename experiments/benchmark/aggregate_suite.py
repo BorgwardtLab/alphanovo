@@ -9,12 +9,10 @@ import re
 from math import isfinite
 from pathlib import Path
 
-import h5py
 import pandas as pd
 import typer
 from loguru import logger
 
-from alphanovo.utils.data import result_artifacts_complete
 from experiments.benchmark.aggregate import build_master_table, write_master
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
@@ -82,45 +80,34 @@ def _alphanovo_cell_csv(pred_dir: Path, cell: DatasetCell, model: ModelSpec) -> 
 
 
 def _complete_alphanovo_species(pred_dir: Path, cell: DatasetCell) -> dict[str, Path]:
-    """Return AlphaNovo species with complete charge-known native predictions.
+    """Return AlphaNovo species with prediction and metric CSVs.
 
     Parameters
     ----------
     pred_dir : Path
         Cell-level AlphaNovo prediction directory containing species subdirectories.
     cell : DatasetCell
-        Dataset cell whose HDF files define expected prediction cardinality.
+        Dataset cell whose HDF files identify the expected species.
 
     Returns
     -------
     dict[str, Path]
-        Complete artifacts keyed by normalized species name, with each value
+        Result directories keyed by normalized species name, with each value
         pointing to its species result directory.
     """
     if cell.hdf_dir is None or not cell.hdf_dir.is_dir():
         return {}
-    source_hdfs = {
-        normalize_species(path.name): path for path in cell.hdf_dir.glob("*.hdf") if not path.name.startswith(".")
+    source_species = {
+        normalize_species(path.name) for path in cell.hdf_dir.glob("*.hdf") if not path.name.startswith(".")
     }
     complete: dict[str, Path] = {}
     for species_dir in sorted(path for path in pred_dir.iterdir() if path.is_dir() and not path.name.startswith(".")):
         species = normalize_species(species_dir.name)
-        source_hdf = source_hdfs.get(species)
-        if source_hdf is None:
+        if species not in source_species:
             continue
-        try:
-            with h5py.File(source_hdf, "r") as handle:
-                precursors = handle["library/precursor_df"]
-                charge_column = "charge_observed" if "charge_observed" in precursors else "charge"
-                expected_predictions = int((precursors[charge_column][:] > 0).sum())
-        except (OSError, KeyError):
-            logger.warning("Cannot validate AlphaNovo source HDF: {}", source_hdf)
-            continue
-        if result_artifacts_complete(
-            species_dir,
-            species_dir.name,
-            expected_predictions=expected_predictions,
-        ):
+        if (species_dir / f"{species_dir.name}_predictions.csv").is_file() and (
+            species_dir / f"{species_dir.name}_metrics.csv"
+        ).is_file():
             complete[species] = species_dir
         else:
             logger.warning("Incomplete AlphaNovo artifact pair: {}", species_dir)
