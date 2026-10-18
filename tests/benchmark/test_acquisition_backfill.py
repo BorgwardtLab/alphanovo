@@ -70,6 +70,18 @@ def reference_pair(tmp_path):
     return source, shard, table, manifest, metadata
 
 
+@pytest.fixture
+def converter_acquisition():
+    return pa.table(
+        {
+            "precursor_mz_observed": [499.75],
+            "isolation_center": [500.0],
+            "isolation_window_lower_offset": [0.6],
+            "isolation_window_upper_offset": [0.6],
+        }
+    )
+
+
 def _write_arrow(path, table):
     with path.open("wb") as handle, ipc.new_stream(handle, table.schema) as writer:
         writer.write_table(table)
@@ -274,6 +286,34 @@ def test_converter_selected_ion_rule_preserves_upstream_boundary_semantics(mono,
     assert result.to_pylist() == [expected]
 
 
+@pytest.mark.parametrize(
+    ("kind", "missing"),
+    [
+        (SourceMzKind.MONOISOTOPIC, "precursor_mz_observed"),
+        (SourceMzKind.ISOLATION_CENTER, "isolation_center"),
+        (SourceMzKind.THERMO_RAW_FILE_PARSER_2, "isolation_window_upper_offset"),
+    ],
+)
+def test_declared_source_mz_requires_its_acquisition_fields(converter_acquisition, kind, missing):
+    with pytest.raises(ValueError, match=f"lacks declared {kind} source m/z"):
+        _source_mz_values(converter_acquisition.drop([missing]), kind, identity=("fixture",))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("precursor_mz_observed", float("nan")),
+        ("isolation_center", float("inf")),
+        ("isolation_window_lower_offset", float("nan")),
+        ("isolation_window_upper_offset", -2.0),
+    ],
+)
+def test_converter_selected_ion_rule_rejects_invalid_acquisition_values(converter_acquisition, field, value):
+    raw = converter_acquisition.set_column(converter_acquisition.column_names.index(field), field, pa.array([value]))
+    with pytest.raises(ValueError, match="invalid acquisition metadata for declared thermorawfileparser-2.0"):
+        _source_mz_values(raw, SourceMzKind.THERMO_RAW_FILE_PARSER_2, identity=("fixture",))
+
+
 @pytest.mark.parametrize("declaration", [None, "", "monoisotope", "MONOISOTOPIC"])
 def test_missing_or_invalid_manifest_mz_convention_refuses_publication(reference_pair, tmp_path, declaration):
     source, _shard, _table, manifest, _metadata = reference_pair
@@ -376,6 +416,47 @@ def test_wrong_offset_that_hits_real_scans_still_fails_retention_time_identity(r
             scan_column="source_spec_idx",
             scan_offset=0,
         )
+    assert not output.exists()
+
+
+def test_unsorted_acquisition_metadata_keeps_source_spectrum_order(reference_pair, tmp_path):
+    source, shard, table, manifest, metadata = reference_pair
+    raw = pq.read_table(metadata).take(pa.array([1, 0]))
+    raw = raw.append_column("sequence", pa.array(["UNRELATED", "LABELS"]))
+    pq.write_table(raw, metadata)
+    output = tmp_path / "unsorted"
+
+    backfill_tree(source, manifest, output, scan_column="source_spec_idx", scan_offset=-1)
+
+    result = _read_arrow(output / shard.name)
+    assert result.column("precursor_mz_observed").to_pylist() == [600.25, 500.125]
+    assert result.column("charge_observed").to_pylist() == [4, 3]
+    assert result.column("sequence").equals(table.column("sequence"))
+    assert result.column("source_spec_idx").equals(table.column("source_spec_idx"))
+
+
+@pytest.mark.parametrize("indices", [pa.array([10, None], type=pa.int64()), pa.array([10.0, 20.0])])
+def test_acquisition_indices_must_be_non_null_integers(reference_pair, tmp_path, indices):
+    source, _shard, _table, manifest, metadata = reference_pair
+    raw = pq.read_table(metadata)
+    pq.write_table(raw.set_column(raw.column_names.index("spec_idx"), "spec_idx", indices), metadata)
+    output = tmp_path / "invalid-indices"
+
+    with pytest.raises(ValueError, match="acquisition spectrum indices must be non-null integers"):
+        backfill_tree(source, manifest, output, scan_column="source_spec_idx", scan_offset=-1)
+
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("missing", ["spec_idx", "rt", "precursor_mz_observed", "charge_observed"])
+def test_missing_acquisition_fields_report_schema_error_before_join(reference_pair, tmp_path, missing):
+    source, _shard, _table, manifest, metadata = reference_pair
+    pq.write_table(pq.read_table(metadata).drop([missing]), metadata)
+    output = tmp_path / "missing-field"
+
+    with pytest.raises(ValueError, match=f"missing acquisition metadata columns.*{missing}"):
+        backfill_tree(source, manifest, output, scan_column="source_spec_idx", scan_offset=-1)
+
     assert not output.exists()
 
 

@@ -1,4 +1,11 @@
-"""Join independently extracted acquisition precursors to unchanged Arrow references."""
+"""Add acquisition precursor m/z and charge to labelled Arrow datasets.
+
+The manifest maps each literal project, partition and raw-file identity to a
+Parquet metadata file and the source's observed-m/z convention. Spectra join by
+an explicitly selected scan column and offset; retention time and any existing
+observed m/z must agree. A new Arrow tree retains the original spectra and labels
+while recording the acquisition m/z, charge, metadata path and scan index.
+"""
 
 import csv
 import json
@@ -18,6 +25,7 @@ app = typer.Typer(add_completion=False)
 
 _IDENTITY_COLUMNS = ("metadata_project_name", "metadata_partition_name", "metadata_raw_name")
 _METADATA_COLUMNS = ("spec_idx", "rt", "precursor_mz_observed", "charge_observed")
+_ISOLATION_COLUMNS = ("isolation_center", "isolation_window_lower_offset", "isolation_window_upper_offset")
 _MAX_SHARD_ROWS = 200_000
 _MAX_ACQUISITION_ROWS = 5_000_000
 
@@ -28,6 +36,13 @@ class SourceMzKind(StrEnum):
     MONOISOTOPIC = "monoisotopic"
     ISOLATION_CENTER = "isolation-center"
     THERMO_RAW_FILE_PARSER_2 = "thermorawfileparser-2.0"
+
+
+_SOURCE_MZ_COLUMNS = {
+    SourceMzKind.MONOISOTOPIC: ("precursor_mz_observed",),
+    SourceMzKind.ISOLATION_CENTER: ("isolation_center",),
+    SourceMzKind.THERMO_RAW_FILE_PARSER_2: ("precursor_mz_observed", *_ISOLATION_COLUMNS),
+}
 
 
 @dataclass(frozen=True)
@@ -103,30 +118,28 @@ def _read_arrow(path: Path) -> pa.Table:
     return pa.Table.from_batches(batches, schema=schema)
 
 
-def _acquisition_index(path: Path) -> tuple[pa.Table, np.ndarray, np.ndarray]:
+def _read_acquisition_metadata(path: Path) -> pa.Table:
     parquet = pq.ParquetFile(path)
     if parquet.metadata.num_rows > _MAX_ACQUISITION_ROWS:
         raise ValueError(f"{path}: acquisition metadata exceeds {_MAX_ACQUISITION_ROWS} rows")
     missing = set(_METADATA_COLUMNS) - set(parquet.schema_arrow.names)
     if missing:
         raise ValueError(f"{path}: missing acquisition metadata columns {sorted(missing)}")
-    columns = [
-        *_METADATA_COLUMNS,
-        *(
-            name
-            for name in ("isolation_center", "isolation_window_lower_offset", "isolation_window_upper_offset")
-            if name in parquet.schema_arrow.names
-        ),
-    ]
-    table = parquet.read(columns=columns)
+    columns = [*_METADATA_COLUMNS, *(name for name in _ISOLATION_COLUMNS if name in parquet.schema_arrow.names)]
+    return parquet.read(columns=columns)
+
+
+def _acquisition_index(path: Path) -> tuple[pa.Table, np.ndarray, np.ndarray]:
+    table = _read_acquisition_metadata(path)
     indices = table.column("spec_idx")
     if not pa.types.is_integer(indices.type) or indices.null_count:
         raise ValueError(f"{path}: acquisition spectrum indices must be non-null integers")
     values = indices.to_numpy(zero_copy_only=False)
     order = np.argsort(values)
     sorted_indices = values[order]
-    if len(sorted_indices) > 1 and np.any(sorted_indices[1:] == sorted_indices[:-1]):
+    if np.any(sorted_indices[1:] == sorted_indices[:-1]):
         raise ValueError(f"{path}: duplicate acquisition spectrum indices")
+    assert np.all(sorted_indices[1:] > sorted_indices[:-1]), "scan lookup requires strictly increasing indices"
     return table, sorted_indices, order
 
 
@@ -148,15 +161,16 @@ def _require_float32_parity(
 
 
 def _source_mz_values(raw: pa.Table, kind: SourceMzKind, *, identity: tuple) -> pa.ChunkedArray:
-    comparison = "precursor_mz_observed" if kind == SourceMzKind.MONOISOTOPIC else "isolation_center"
-    required = {comparison}
-    if kind == SourceMzKind.THERMO_RAW_FILE_PARSER_2:
-        required.update(("precursor_mz_observed", "isolation_window_lower_offset", "isolation_window_upper_offset"))
-    if not required.issubset(raw.column_names):
+    required = _SOURCE_MZ_COLUMNS[kind]
+    if not set(required).issubset(raw.column_names):
         raise ValueError(f"{identity}: acquisition metadata lacks declared {kind} source m/z")
-    if kind != SourceMzKind.THERMO_RAW_FILE_PARSER_2:
-        return raw.column(comparison)
+    if kind == SourceMzKind.THERMO_RAW_FILE_PARSER_2:
+        return _thermo_parser_mz(raw, identity=identity)
+    return raw.column(required[0])
 
+
+def _thermo_parser_mz(raw: pa.Table, *, identity: tuple) -> pa.ChunkedArray:
+    assert set(_SOURCE_MZ_COLUMNS[SourceMzKind.THERMO_RAW_FILE_PARSER_2]).issubset(raw.column_names)
     mono = raw.column("precursor_mz_observed").to_numpy(zero_copy_only=False)
     center = raw.column("isolation_center").to_numpy(zero_copy_only=False)
     half_width = (
@@ -164,7 +178,9 @@ def _source_mz_values(raw: pa.Table, kind: SourceMzKind, *, identity: tuple) -> 
         + raw.column("isolation_window_upper_offset").to_numpy(zero_copy_only=False)
     ) / 2
     if not np.all(np.isfinite(mono) & np.isfinite(center) & np.isfinite(half_width) & (half_width >= 0)):
-        raise ValueError(f"{identity}: invalid acquisition metadata for declared {kind} source m/z")
+        raise ValueError(
+            f"{identity}: invalid acquisition metadata for declared {SourceMzKind.THERMO_RAW_FILE_PARSER_2} source m/z"
+        )
     # ThermoRawFileParser v.2.0.0-dev, SpectrumWriter.CalculateSelectedIonMz (a30bbac).
     # Its narrow-window bounds are fixed offsets, rather than the physical isolation width.
     inside_window = np.where(
@@ -173,7 +189,9 @@ def _source_mz_values(raw: pa.Table, kind: SourceMzKind, *, identity: tuple) -> 
         (mono >= center - half_width) & (mono <= center + half_width),
     )
     use_mono = (mono > 0.0001) & (np.abs(center - mono) > 0.0001) & inside_window
-    return pa.chunked_array([pa.array(np.where(use_mono, mono, center), type=pa.float64())])
+    selected_mz = np.where(use_mono, mono, center)
+    assert np.all(np.isfinite(selected_mz)), "source-convention validation must not introduce unavailable m/z values"
+    return pa.chunked_array([pa.array(selected_mz, type=pa.float64())])
 
 
 def _set_column(table: pa.Table, name: str, values: list, dtype: pa.DataType) -> pa.Table:
@@ -262,7 +280,7 @@ def backfill_table(
 
 
 def backfill_tree(source: Path, manifest: Path, destination: Path, *, scan_column: str, scan_offset: int) -> None:
-    """Backfill Arrow shards into a fresh tree and publish the complete tree atomically.
+    """Backfill Arrow shards into a fresh tree and save the complete tree atomically.
 
     Parameters
     ----------

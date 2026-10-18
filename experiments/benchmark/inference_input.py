@@ -1,4 +1,9 @@
-"""Stage spectrum-only MGF inputs before invoking native benchmark models."""
+"""Remove reference annotations from benchmark MGFs before running model inference.
+
+Keep spectrum identities, acquisition headers and fragment peaks. Spectra with
+unknown acquisition charge remain in scoring references but are excluded from
+inference; a companion file records their positions for restoring predictions.
+"""
 
 import os
 import shlex
@@ -87,9 +92,10 @@ def stage_mgf(source: Path, target: Path) -> None:
     source : Path
         Labelled reference MGF whose spectrum identities and order are retained.
     target : Path
-        Separate native input, replaced atomically on every invocation. Unknown
-        charge rows remain in scoring references and are excluded from every
-        model's native input; a receipt maps dense native IDs to source rows.
+        Separate inference input, replaced atomically on every invocation.
+        Spectra with unknown charge remain in scoring references and are
+        excluded from inference; a receipt maps inference IDs to source
+        spectrum positions.
     """
     if source.resolve() == target.resolve():
         raise ValueError("reference MGF and inference input must have different paths")
