@@ -333,8 +333,7 @@ def score_predictions(
         Reference metadata and same-spectrum Novor matches, AA counts, confidence,
         and emission flags. Missing predictions remain recall misses. ``valid`` and
         ``pep_pred`` describe resolved backbones; ``mass_valid`` identifies finite
-        scoreable chemistry. Neither descriptive backbone equality nor vocabulary
-        membership determines correctness.
+        scoreable chemistry. Correctness uses PTM-aware mass matching.
     """
     labels = _reference_frame(gt, cohort_path, _registered_sources(gt, cohort_path))
     predictions = _prediction_frame(

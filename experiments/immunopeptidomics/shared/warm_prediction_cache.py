@@ -50,7 +50,7 @@ def prediction_dirs() -> list[tuple[str, str | None]]:
 
 
 def warm_one(prediction: tuple[str, str | None], *, refresh: bool = False) -> WarmResult:
-    """Load one directory through the cache, recording rows and elapsed time.
+    """Warm one prediction directory and record its spectrum count and elapsed time.
 
     Parameters
     ----------
@@ -62,7 +62,7 @@ def warm_one(prediction: tuple[str, str | None], *, refresh: bool = False) -> Wa
     Returns
     -------
     WarmResult
-        Rows and elapsed time, or the captured failure for this directory.
+        Spectrum count and elapsed time, or the captured failure for this directory.
     """
     pred_dir, alphabet_contract = prediction
     started = time.time()

@@ -32,7 +32,7 @@ NO_STROKE_STYLE = ("", " ", "None", "none", None)
 
 
 def _clamp_stroke(width: float) -> float | None:
-    """Nearest legal weight for ``width``, or ``None`` when it is already in band."""
+    """Return a configured replacement width if the stroke is outside the allowed range."""
     if width < MIN_LINEWIDTH_PT:
         return plot_settings.linewidths["small"]
     if width > MAX_LINEWIDTH_PT:
@@ -53,12 +53,10 @@ def _normalize_line_stroke(line: Line2D) -> None:
 
 
 def normalize_figure_strokes(fig: Figure) -> None:
-    """Clamp every stroke on a figure into the 0.25-1 pt band.
+    """Normalize line, tick, grid, and figure-legend strokes.
 
-    Covers tick marks, gridlines, plotted lines and the lines inside figure-level
-    legends. Ticks and gridlines are furniture and go to the hairline weight outright
-    rather than being clamped, so they read the same across panels drawn by different
-    scripts.
+    Ticks and gridlines use the smallest configured width. Line strokes and
+    marker edges outside the allowed range use a configured replacement width.
 
     Parameters
     ----------
@@ -95,8 +93,7 @@ def normalize_tick_label_sizes(fig: Figure, size_pt: float = MIN_FONT_PT) -> Non
     fig : matplotlib.figure.Figure
         Figure to normalize in place.
     size_pt : float, optional
-        Point size for major and minor tick labels on both axes. Defaults to the 5 pt
-        floor, which is what a dense multi-panel page can afford.
+        Point size for major and minor tick labels on both axes. Defaults to 5 pt.
 
     Example
     -------
@@ -113,11 +110,10 @@ def normalize_tick_label_sizes(fig: Figure, size_pt: float = MIN_FONT_PT) -> Non
 
 
 def artist_stroke_widths(artist: Artist) -> list[tuple[str, float]]:
-    """Report the stroke widths an artist actually paints.
+    """Report nonzero line, marker, patch, and collection stroke widths.
 
-    Only strokes that render are reported: a line with no linestyle, a patch with a
-    transparent edge or a zero-width collection paints nothing, so it has no width to
-    hold to the band.
+    Absent line styles, absent markers, and fully transparent patch or collection
+    edges are excluded.
 
     Parameters
     ----------
@@ -250,8 +246,7 @@ def validate_text_sizes(texts: list[Text], *, panel_label_gid_prefix: str | None
     Raises
     ------
     AssertionError
-        If any text falls outside the band it is held to. The message names the first
-        ten offenders with their size.
+        If text falls outside 5-7 pt or a tagged panel label has the wrong size.
 
     Example
     -------

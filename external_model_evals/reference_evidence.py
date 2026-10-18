@@ -133,10 +133,9 @@ def reference_repair_dependencies(manifest: Path) -> list[Path]:
 
 
 def reference_repair_rows(manifest: Path, mgf_path: Path, target_hdf: Path) -> set[int] | None:
-    """Verify a named repaired pair and its patch assertions, or return unclaimed.
+    """Validate a repaired MGF/HDF pair, including named staged copies.
 
-    Named staged copies are supported. Any target-row mismatch for a claimed
-    pair is fatal; no file-content authentication is performed.
+    Only pairs declared in the repair record are checked.
 
     Parameters
     ----------

@@ -43,7 +43,7 @@ MANUSCRIPT_RCPARAMS = {
 
 
 def assert_manuscript_font() -> None:
-    """Reject matplotlib's silent font fallback when Arimo is unavailable."""
+    """Raise ``AssertionError`` if Arimo is absent from the matplotlib font registry."""
     installed = {font.name for font in font_manager.fontManager.ttflist}
     assert MANUSCRIPT_FONT_FAMILY in installed, (
         f"{MANUSCRIPT_FONT_FAMILY} is not installed. Install it through Fontconfig: {MANUSCRIPT_FONT_URL}"

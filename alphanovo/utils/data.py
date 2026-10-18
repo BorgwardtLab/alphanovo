@@ -248,24 +248,22 @@ def result_artifacts_complete(
     *,
     expected_predictions: int | None = None,
 ) -> bool:
-    """Check saved result structure and optional prediction cardinality.
+    """Check that prediction and metric CSVs can be read.
 
     Parameters
     ----------
     path : Path
-        Directory containing the per-result CSV files.
+        Directory containing the result CSV files.
     name : str
-        Result name used as the CSV filename prefix.
+        Result name used as the filename prefix.
     expected_predictions : int, optional
-        Required number of prediction rows. If omitted, cardinality is not
-        checked against an external source.
+        Required number of saved predictions, one per prediction-table entry.
 
     Returns
     -------
     bool
-        ``True`` only when both CSVs parse, the prediction row count matches
-        ``expected_predictions`` when supplied, and nonempty numeric metrics
-        are present. This does not authenticate either file's content.
+        Whether both CSVs are readable, metrics include a nonempty numeric ``value``
+        column, and the prediction count matches ``expected_predictions`` when supplied.
     """
     prediction_path = path / f"{name}_predictions.csv"
     metrics_path = path / f"{name}_metrics.csv"
@@ -287,15 +285,7 @@ def result_artifacts_complete(
 
 
 def _metric_float(value: object) -> float:
-    """Coerce one metric value to a Python float.
-
-    Lightning hands metrics back as 0-d tensors, and writing one into the metrics CSV persists the
-    repr ``tensor(0.8535)`` instead of a number, which every downstream reader then has to undo.
-    Unwrapping is by duck typing rather than ``isinstance(value, torch.Tensor)`` so that this module
-    stays importable without torch: converters reach it through ``make_chunks`` and
-    ``distribute_function``, and paying for a torch import there is what moved the tensor helpers out
-    to :mod:`alphanovo.utils.data_tensors`. Numpy scalars expose ``.item()`` too, so they come along.
-    """
+    """Convert a numeric scalar or scalar tensor to a Python float."""
     if hasattr(value, "item"):
         return float(value.item())
     return float(value)
@@ -325,22 +315,19 @@ class Results:
             self.metrics_df = None
 
     def format_metrics(self, metrics: dict[str, object]) -> pd.DataFrame:
-        """Flatten the metrics dictionary into a DataFrame with Python float values.
-
-        Nested dicts are flattened to ``metric_subkey`` keys. Tensor values are
-        converted to Python floats via ``.item()`` so that CSV serialisation never
-        produces ``"tensor(0.5)"`` strings.
+        """Convert scalar metrics to a single-column table.
 
         Parameters
         ----------
         metrics : dict[str, object]
-            Metric names to scalars, or to nested dicts of scalars. Values may be Python numbers or
-            0-d tensors; both are coerced with :func:`_metric_float`.
+            Scalar metrics or one level of nested metric dictionaries. Numeric values
+            and scalar tensors are converted to floats.
 
         Returns
         -------
         pd.DataFrame
-            Single-column DataFrame indexed by metric name with ``float`` values.
+            A numeric ``value`` column indexed by metric name. Nested names become
+            ``metric_subkey``.
         """
         flat_metrics: dict[str, float] = {}
         for metric_name, value in metrics.items():
@@ -385,17 +372,15 @@ class Results:
             metrics_tmp.unlink(missing_ok=True)
 
     def save(self, path: Path) -> None:
-        """Publish predictions and metrics with rollback on replacement failure.
+        """Save prediction and metric CSVs, restoring previous files if replacement fails.
 
-        Both CSVs are serialized to same-directory temporary files before any
-        published artifact is changed. Predictions are replaced first and metrics
-        last. If an ordinary replacement failure occurs, previous artifacts are
-        restored. The files do not carry content-authentication markers.
+        Each CSV is written to a temporary file before replacing its destination.
+        When metrics are absent, save predictions and remove any existing metrics CSV.
 
         Parameters
         ----------
         path : Path
-            Directory in which to publish the result CSV files.
+            Output directory, created if needed.
         """
         path.mkdir(parents=True, exist_ok=True)
         prediction_path = path / f"{self.name}_predictions.csv"

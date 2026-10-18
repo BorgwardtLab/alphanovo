@@ -43,7 +43,7 @@ def _modification_names() -> dict[str, str]:
 
 @cache
 def prediction_modification_masses() -> dict[str, float]:
-    """Return locally resolved modification names and UniMod IDs for provenance.
+    """Map modification names and UniMod IDs to delta masses in Da.
 
     Returns
     -------
@@ -127,7 +127,7 @@ def _prediction_fields(raw: str) -> tuple[str, list[tuple[int, tuple[float, str 
 
 
 def _numeric_modification_name(residue: str | None, shift: float, site: int) -> str | None:
-    """Recognize rounded native tokens, not arbitrary masses within a tolerance."""
+    """Identify a known modification whose mass rounds to the supplied numeric value."""
     name = ModificationParser.get_modification_name(residue, shift, site)
     if name is None:
         return None
@@ -180,7 +180,11 @@ def _named_annotation(sequence: str, site: int, name: str) -> tuple[int, str]:
 
 
 def parse_prediction(raw: str) -> tuple[str, list[str], list[int]]:
-    """Normalize a predicted peptide while retaining out-of-vocabulary masses.
+    """Parse a predicted peptide while preserving its modification masses.
+
+    Numeric tags name known modifications only when their masses round to the
+    supplied values; other finite shifts retain their values. Named and UniMod
+    tags keep their declared chemical identity.
 
     Parameters
     ----------
@@ -190,16 +194,14 @@ def parse_prediction(raw: str) -> tuple[str, list[str], list[int]]:
     Returns
     -------
     tuple[str, list[str], list[int]]
-        Backbone, modification annotations and one-based residue positions;
-        terminal deltas use zero or minus one. Pyro-Glu replaces the first
-        residue, irrespective of the prediction's terminal spelling.
+        Backbone, modification annotations and one-based residue sites. N- and
+        C-terminal shifts use sites zero and minus one. Pyro-Glu is assigned to
+        the first residue, including when written as a terminal modification.
 
     Raises
     ------
     ValueError
-        If the syntax or a named modification cannot be resolved. Numeric native
-        tokens can name a known modification only when they are its rounded
-        mass; other finite deltas retain their mass. Named tags never mass-snap.
+        If peptide syntax or a modification tag cannot be resolved.
     """
     sequence, modifications = _prediction_fields(_CHARGE.sub("", raw.strip()))
     declared: dict[int, list[tuple[float, str | None]]] = defaultdict(list)
@@ -371,10 +373,9 @@ def evaluation_alphabet(*modification_collections: Sequence[str]) -> Alphabet:
     Returns
     -------
     alphanovo.tokenizers.Alphabet
-        A file-local alphabet retaining the training alphabet's token indices
-        and appending prediction-only masses. The unresolved-notation sentinel
-        is an emitted, non-special token with NaN mass, so it never matches a
-        finite reference mass and cannot vanish from the precision denominator.
+        Alphabet retaining the training token indices and appending observed
+        modifications. Unresolved predictions use a non-special token with NaN
+        mass: they count as emitted peptides but cannot match finite references.
     """
     extra = sorted(
         {

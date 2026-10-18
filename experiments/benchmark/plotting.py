@@ -69,14 +69,9 @@ ATLAS_TITLE_PAD_PT = 5.0
 
 
 def atlas_grid_metrics(nrows: int, *, legend_rows: int = 0, extra_bottom_pt: float = 0.0) -> tuple[float, float]:
-    """Row gap and cell height for an ``nrows`` grid, both kept under the page ceiling.
+    """Return row gap and cell height that fit the figure-height limit.
 
-    The cell is the fixed quantity everywhere else, but a tall grid has to give somewhere: a
-    five-metric stack at the full gap stands 195 mm against Nature's 170 mm, and a figure
-    over the ceiling is scaled down at placement, which drags its 5 pt labels under the 5 pt
-    floor. The gap goes first -- these stacks carry no titles or tick labels between rows --
-    and only when the gap is spent does the cell lose height. Width never changes, so
-    columns still line up with every other atlas.
+    Reduce the gap first, then cell height if needed. Cell width stays fixed.
 
     Parameters
     ----------
@@ -117,10 +112,9 @@ def atlas_figsize(  # noqa: PLR0913 - explicit absolute-grid dimensions must rem
     ygap_pt: float | None = None,
     cell_width_pt: float | None = None,
 ) -> tuple[float, float]:
-    """Figure size in inches that holds an ``nrows`` x ``ncols`` grid of pinned cells.
+    """Return the figure size in inches for a grid of fixed-size cells.
 
-    Derived from the cell box outwards rather than the other way round, so the axes box is
-    the fixed quantity and the page grows to fit it.
+    Include the shared margins and space reserved for the legend and tick labels.
 
     Parameters
     ----------
@@ -129,9 +123,7 @@ def atlas_figsize(  # noqa: PLR0913 - explicit absolute-grid dimensions must rem
     ncols : int
         Panel columns in the grid.
     legend_rows : int
-        Rows in the shared model legend. The band below the cells has to be reserved up
-        front: the cells are pinned afterwards and will not yield, so a legend that does
-        not fit lands on top of the bottom row's tick labels.
+        Rows in the shared model legend, reserved below the cells.
     extra_bottom_pt : float
         Further points below the cells, for rotated tick labels that hang past the axes.
     ygap_pt : float, optional
@@ -167,14 +159,10 @@ def pin_atlas_grid(  # noqa: PLR0913 - the grid is identified by its figure, axe
     ygap_pt: float | None = None,
     cell_width_pt: float | None = None,
 ) -> None:
-    """Force every axes onto the shared cell grid, in points, and freeze the layout.
+    """Place axes on the shared grid and disable automatic layout.
 
-    Constrained layout sizes margins from content, so the same nominal panel came out
-    58.7 pt wide in the curve atlas and 66.9 pt wide in the regime bar stack -- the bar
-    stack suppresses its y tick labels, and its cells absorbed the space those would have
-    taken. Pinning makes the axes box the invariant instead of the leftover.
-
-    Call after every artist is placed and after one draw.
+    Call after adding all artists and drawing the figure. Use the same spacing and
+    legend settings as :func:`atlas_figsize`. The top margin grows to fit titles.
 
     Parameters
     ----------
@@ -187,17 +175,13 @@ def pin_atlas_grid(  # noqa: PLR0913 - the grid is identified by its figure, axe
     ncols : int
         Panel columns in the grid.
     legend : matplotlib.legend.Legend, optional
-        The shared model key. Pinned directly under the grid: constrained layout anchors it
-        to the page bottom, which opens a void once the cells stop stretching to meet it.
+        Shared model legend to place directly below the grid.
     legend_rows : int
-        Rows in that key. Must match what the page was sized with.
+        Rows in the shared model legend.
     extra_bottom_pt : float
-        Points below the cells. Must match what the page was sized with: a tall grid loses
-        cell height to stay under the ceiling, and sizing the page for a 74 pt cell while
-        pinning an 80 pt one is what ran the five-metric stack off the bottom.
+        Additional space below the cells, in points.
     ygap_pt : float, optional
-        Row gap. Must match the value the page was sized with, or the pinned rows and the
-        page disagree; defaults to :func:`atlas_grid_metrics` as :func:`atlas_figsize` does.
+        Row gap in points. Defaults to :func:`atlas_grid_metrics`.
     cell_width_pt : float, optional
         Width of each axes box. Defaults to the shared atlas cell width.
     """

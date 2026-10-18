@@ -55,18 +55,11 @@ _CONSTANT_SCORE_ROW_FLOOR = 32
 
 
 def reject_decode_corruption(native_path: Path, frame: pd.DataFrame) -> None:
-    """Fail when native output carries the sm_90 decode-corruption signature.
+    """Reject output with empty predictions or constant confidence scores.
 
-    The `helixnovo` env pins torch 1.13.1+cu117, whose gencode list stops at sm_86 and ships no
-    PTX. On an sm_90 card the CUB prefix-scan behind `nonzero()`/boolean-mask indexing returns
-    garbage rather than raising, so `greedy_decode` emits nothing and the job still exits 0. v1
-    usually dies loudly at `pad_sequence` ("received an empty list of sequences"), but not always:
-    on one PTM stratum the same corruption made the stop-mask read all-True, the loop broke early,
-    and 432 rows of empty prediction were written, converted, and scored as `pep_precision` 1.0 --
-    a perfect score manufactured from zero predictions.
-
-    A runner-side preflight now refuses Hopper before inference starts, but a file converted
-    outside that runner would still pass silently, so the invariant is enforced here too.
+    These patterns can indicate decoding corruption on unsupported GPUs. An empty
+    file is allowed; the constant-score check applies at ``_CONSTANT_SCORE_ROW_FLOOR``
+    predictions or more.
 
     Parameters
     ----------

@@ -109,12 +109,11 @@ def _modified_token(token: str, observed_mass: float, alphabet: Alphabet) -> tup
 
 
 def _prediction_tokens(token_ids: Sequence[int], alphabet: Alphabet) -> Iterator[tuple[str, str | None]]:
-    """Yield each emitted backbone residue and annotation in native token order.
+    """Yield residues and modifications in native emission order.
 
-    A modification token replaces its declared residue. Generic terminal tokens
-    have no residue; unresolved emissions have a '?' residue and a NaN sentinel.
-    Keeping this stream separate from canonical site grouping lets mass scoring
-    preserve emitted token order, including invalid terminal placements.
+    Modified residue tokens replace their residue; generic terminal shifts add
+    none. Unresolved emissions yield ``?`` and a NaN mass. Invalid terminal
+    placements retain their original position for scoring.
     """
     for token_id in token_ids:
         if isinstance(token_id, bool) or not isinstance(token_id, Integral):

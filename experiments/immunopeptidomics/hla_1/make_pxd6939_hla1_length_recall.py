@@ -68,12 +68,7 @@ HLA1_LENGTH_RANGE = (8, 11)
 
 
 def panel_models(*, deleaked: bool) -> list[str]:
-    """Model keys with a scored eval table for this benchmark variant, in canonical panel order.
-
-    ``MODEL_PRED_DIRS`` is the registry of every prediction directory, which is written the moment a
-    model's inference campaign starts. Gating on the eval tables instead keeps a directory registered
-    mid-campaign from joining a panel on a partial run set, where its denominator would not be the one
-    every other model was scored against.
+    """Return models with scored evaluation tables for this variant in canonical order.
 
     Parameters
     ----------

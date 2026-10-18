@@ -43,8 +43,7 @@ def baseline_color(name: str) -> tuple:
     Raises
     ------
     KeyError
-        If the model is not registered. Unregistered models raise rather than falling back to a
-        default colour, because a silently grey series in a finished panel reads as a real result.
+        If the model name is not registered.
 
     Example
     -------
@@ -58,7 +57,7 @@ def baseline_color(name: str) -> tuple:
 
 
 def baseline_hex(name: str) -> str:
-    """Hex string for one model, for callers that need ``#RRGGBB`` rather than RGBA.
+    """Return the registered model color as a hex string.
 
     Parameters
     ----------

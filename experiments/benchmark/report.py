@@ -731,17 +731,10 @@ def _resolve_panel_arg(value: object) -> object:
 
 
 def _panel_export_task(task: tuple[Callable[..., object], tuple, Path, dict]) -> tuple[list[FigureRecord], float]:
-    """Build one panel, or one builder's stack of panels, and export it in the calling process.
+    """Build and export a panel or panel stack in one worker process.
 
-    Panels are built here rather than handed in already drawn because a matplotlib figure cannot
-    cross a process boundary. Only the plotting function, its arguments and the narrative fields
-    travel out; only FigureRecords of paths and strings travel back.
-
-    Construction is 81% of a catalog render (307.9 s of 378.6 s measured) against 15% for savefig,
-    so the pool has to own the build, not just the write.
-
-    Returns the records with the seconds they cost, because a pool is only ever as fast as its
-    slowest task and that panel is invisible from the outside.
+    Return figure records and elapsed seconds. Tasks pass plotting functions and
+    arguments between processes; rendered figures stay in their worker.
     """
     plot_fn, plot_args, output_dir, record_fields = task
     started = time.perf_counter()
@@ -756,11 +749,7 @@ def _panel_export_task(task: tuple[Callable[..., object], tuple, Path, dict]) ->
 
 
 def _log_panel_timings(timings: Sequence[tuple[str, float]], workers: int, wall: float) -> None:
-    """Report where a panel batch spent its time, and what is capping it.
-
-    Permanent rather than a profiling session: an unmeasured stage is where the time hides, and a
-    pool cannot finish before its slowest single task no matter how many workers it is given.
-    """
+    """Log total panel-rendering time and the slowest tasks."""
     if not timings:
         return
     total = sum(seconds for _, seconds in timings)
@@ -863,8 +852,7 @@ def _regime_panel_records(  # noqa: PLR0913 - each panel is identified by every 
     output_dir : pathlib.Path
         Directory receiving the PDF and PNG bundles.
     workers : int, default=1
-        Processes building and writing panels. Panel construction is 81% of a catalog
-        render, so this is where the time is; one is serial.
+        Processes building and writing panels; one runs serially.
 
     Returns
     -------
@@ -1753,10 +1741,7 @@ def load_pooled_regime_evidence(regime_root: Path, dataset: str, regimes: Sequen
     FileNotFoundError
         If a required pooled bundle is absent.
     ValueError
-        If the loaded bundles' ``species`` keys are not exactly ``regimes``.
-        ``bootstrap_pooled_group`` writes its free-form ``--regime`` argument
-        into that field, so a bundle built under a different spelling would
-        otherwise load cleanly and then match no figure column.
+        If the bundles' ``species`` keys do not exactly match ``regimes``.
     """
     prefixes = [regime_root / dataset / regime / "bootstrap" for regime in regimes]
     absent = [prefix for prefix in prefixes if not prefix.with_suffix(".json").exists()]

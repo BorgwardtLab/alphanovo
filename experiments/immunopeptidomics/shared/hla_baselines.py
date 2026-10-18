@@ -256,7 +256,7 @@ def parse_benchmark_mztab(path: Path, mgf: Path) -> pd.DataFrame:
 
 
 def adapt_one(bench_key: str, model: str, rawbase: str) -> int:
-    """Convert one staged benchmark output into the HLA predictions schema; return row count."""
+    """Adapt one native baseline export; return the number of spectrum predictions written."""
     target = BENCHES[bench_key]
     mgf = target.mgf_dir / f"{rawbase}.mgf"
     source = raw_output(target, model, rawbase)
@@ -289,7 +289,7 @@ def manifest(
         help="Comma-separated benchmark keys; default is every configured campaign benchmark.",
     ),
 ) -> None:
-    """Emit one row per (model, run) whose prediction CSV is still missing."""
+    """List each model/run pair whose prediction CSV is missing."""
     if arch not in ("hopper", "pre_hopper"):
         raise typer.BadParameter("arch must be 'hopper' or 'pre_hopper'")
     selected = PRE_HOPPER_MODELS if arch == "pre_hopper" else set(REGISTRY_NAME).difference(PRE_HOPPER_MODELS)

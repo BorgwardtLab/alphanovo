@@ -725,7 +725,7 @@ def save_artwork(fig: Figure, pdf_path: Path) -> None:
 
 
 def rect_pt(fig: Figure, x: float, y: float, width: float, height: float) -> list[float]:
-    """Convert a point-space rectangle to the figure fractions matplotlib wants.
+    """Convert a rectangle from points to figure fractions.
 
     Parameters
     ----------
@@ -755,7 +755,7 @@ def rect_pt(fig: Figure, x: float, y: float, width: float, height: float) -> lis
 
 
 def add_axes_pt(fig: Figure, x: float, y: float, width: float, height: float) -> Axes:
-    """Add an axes whose box is pinned in points.
+    """Add axes at a position and size specified in points.
 
     Parameters
     ----------
@@ -785,10 +785,7 @@ def add_axes_pt(fig: Figure, x: float, y: float, width: float, height: float) ->
 
 
 def set_axes_rect_pt(ax: Axes, x: float, y: float, width: float, height: float) -> None:
-    """Move an existing axes onto a point-space rectangle.
-
-    Used to pull axes created by a grid helper onto an absolute cell grid, so a
-    composite's cells match the standalone panels they sit beside.
+    """Set an existing axes position and size in points.
 
     Parameters
     ----------
@@ -813,11 +810,7 @@ def set_axes_rect_pt(ax: Axes, x: float, y: float, width: float, height: float) 
 
 
 def set_axis_xlabel_bottom(fig: Figure, ax: Axes, y: float) -> None:
-    """Pin an axes' x label to a shared baseline, centred under its axes box.
-
-    Matplotlib places an x label relative to its own axes, so labels under cells of
-    different depths land at different heights. Anchoring them all to one figure-space
-    baseline is what makes a row of panels read as a row.
+    """Center an x-axis label under its axes at a figure-relative height.
 
     Parameters
     ----------
@@ -845,10 +838,7 @@ def set_axis_xlabel_bottom(fig: Figure, ax: Axes, y: float) -> None:
 
 
 def set_text_bottom(fig: Figure, text: Text, y: float) -> None:
-    """Pin a text's bottom edge to a figure-space baseline, keeping its x position.
-
-    The companion to :func:`set_axis_xlabel_bottom` for labels that are free text rather
-    than axis labels, so a hand-placed group label lines up with the axis labels beside it.
+    """Set a text label's bottom edge at a figure-relative height, preserving its x position.
 
     Parameters
     ----------
@@ -878,12 +868,7 @@ def set_text_bottom(fig: Figure, text: Text, y: float) -> None:
 
 
 def draw_panel_label(fig: Figure, label: str, x: float, y: float, *, gid: str | None = None) -> Text:
-    """Stamp one panel label at a point-space position, in the panel-label style.
-
-    The style comes from :data:`~alphanovo.utils.figures.defaults.plot_settings` so every
-    lettered figure in a paper letters the same way. Panel scripts do not letter
-    themselves: this is for the assembly step, which is the only place that knows how the
-    panels were finally ordered.
+    """Draw a panel label at a position in points using the shared label style.
 
     Parameters
     ----------
@@ -894,7 +879,7 @@ def draw_panel_label(fig: Figure, label: str, x: float, y: float, *, gid: str | 
     x, y : float
         Top-left corner of the label, in points from the page's bottom-left.
     gid : str, optional
-        Artist GID, so a validator can find the label again after drawing.
+        Optional artist identifier.
 
     Returns
     -------

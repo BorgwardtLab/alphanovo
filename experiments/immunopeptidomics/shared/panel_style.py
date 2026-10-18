@@ -112,13 +112,7 @@ def model_marker(key: str) -> str:
 
 
 def models_with_eval(dataset: str, *, deleaked: bool) -> list[str]:
-    """Model keys that have a scored eval table for one benchmark variant, in :data:`MODEL_ORDER`.
-
-    Panels populate themselves from this instead of a hard-coded list. A hard-coded list is what kept
-    AdaNovo, ContraNovo, RefineNovo, pi-HelixNovo and pi-HelixNovo 2 out of every HLA panel for the
-    whole of the campaign that produced them: their inference finished, their eval tables were
-    written, and not one figure showed them because seven scripts each enumerated their own five to
-    seven models.
+    """Return scored model keys for a benchmark variant in canonical panel order.
 
     Parameters
     ----------
@@ -137,17 +131,9 @@ def models_with_eval(dataset: str, *, deleaked: bool) -> list[str]:
 
 
 def apply_panel_style() -> None:
-    """Apply the manuscript typography, then the compact panel-tile layout on top.
+    """Apply shared Arimo typography and compact panel spacing to Matplotlib.
 
-    Typography is taken from the shared figure toolkit rather than restated here, so a panel reads the
-    same as the species-benchmark figures it will sit beside in the manuscript: one sans face, mathtext
-    resolved into that same face, and every size inside Nature's 5-7 pt window.
-
-    Only layout is set locally -- spines, tick geometry, padding, legend spacing -- because that is what
-    genuinely differs between a dense panel tile and a full-width figure. This module used to own a
-    parallel typography stack (Arimo at 7.5-9 pt, no mathtext configuration), which is how the composite
-    directory ended up carrying four typefaces, eight panels set in DejaVu Sans, and four panels mixing
-    two faces inside a single file because ``$\\pi$`` fell out of the text font.
+    Require the manuscript font and use sizes from ``plot_settings``.
     """
     assert_manuscript_font()
     mpl.rcParams.update(MANUSCRIPT_RCPARAMS)
@@ -191,10 +177,10 @@ def apply_panel_style() -> None:
 
 
 def best_grid(n: int) -> tuple[int, int]:
-    """(nrow, ncol): fewest empty cells among near-square layouts (columns near sqrt(n)), landscape-preferred.
+    """Return a compact ``(nrows, ncols)`` grid with few empty cells.
 
-    Searching all column counts would pick the degenerate 1xn strip for primes (zero empties); restricting
-    the column count to a band around sqrt(n) keeps the grid compact while still minimising empty cells.
+    Search column counts near the square root of ``n``; prefer landscape layouts
+    when equally compact.
 
     Example
     -------
@@ -214,11 +200,7 @@ def best_grid(n: int) -> tuple[int, int]:
 
 
 def height_stacks(items: Sequence[object], per_row_in: float, ncols: int, extra_in: float = 0.0) -> list[list]:
-    """Split ``items`` into row-groups that each fit Nature's 170 mm figure-height ceiling.
-
-    A figure taller than the ceiling cannot sit on a page beside its legend, and the fix at assembly time
-    is to scale it down -- which drags 6 pt labels under the 5 pt floor. Splitting into stacks keeps every
-    piece at final size instead.
+    """Split facets into stacks within the configured maximum figure height.
 
     Parameters
     ----------
@@ -249,11 +231,7 @@ def height_stacks(items: Sequence[object], per_row_in: float, ncols: int, extra_
 
 
 def draw_order(keys: Iterable[str], last: str = "alphanovo") -> list[str]:
-    """Model keys with ``last`` moved to the end so it paints over the baselines.
-
-    Matplotlib layers in call order, so whichever model is plotted first ends up underneath. Where the lines
-    bunch together -- and on these panels the top models sit within a couple of points of each other -- that
-    decides which one is legible.
+    """Move ``last`` to the end of the model list so its lines are drawn on top.
 
     Example
     -------
@@ -268,11 +246,7 @@ def draw_order(keys: Iterable[str], last: str = "alphanovo") -> list[str]:
 def model_handles(
     keys: Iterable[str], display: dict[str, str] | None = None, *, markers: bool = False
 ) -> list[plt.Line2D]:
-    """Legend proxies in the given order, independent of the order the lines were drawn in.
-
-    Drawing order is a layering decision and legend order is a reading decision; building the proxies keeps
-    the two from being forced to match. ``display`` overrides :data:`MODEL_DISPLAY` per key, for figures whose
-    font needs a name rendered through mathtext.
+    """Build legend handles in the requested order, with optional name overrides.
 
     Parameters
     ----------
@@ -311,26 +285,21 @@ def count_backdrop(
     fontsize: float = plot_settings.font_sizes["small"],
     label_rotation: float = 0.0,
 ) -> plt.Axes:
-    """Draw pale count bars behind a metric plot, scaled on a hidden twin axis.
-
-    The bars answer "how much data sits in each bin" without stealing the metric axis: they carry their own
-    scale, so the host axes keeps its 0-1 limits and the reader cannot confuse a bar height for a metric.
+    """Draw labelled bin-population bars behind a metric plot on a separate y scale.
 
     Parameters
     ----------
     ax : plt.Axes
-        Axes holding the metric series. Bars land on integer positions ``0..len(counts)-1``, so the metric
-        series must be plotted against the same integer positions rather than against category labels.
+        Metric axes. Bars and metric points must share integer bin positions
+        ``0..len(counts)-1``.
     counts : Sequence[float]
         Bin populations, ordered left to right.
     fontsize : float
         Count-label font size within the manuscript artwork band.
     headroom : float
-        Bar-axis top as a multiple of the tallest bar. Above 1 the bars stay in the lower part of the panel
-        so they read as context rather than as a plotted series.
+        Bar-axis maximum as a multiple of the tallest bar.
     label_rotation : float
-        Count-label rotation in degrees. Dense categorical panels can turn labels vertically rather
-        than shrinking them below the artwork's 5 pt floor.
+        Count-label rotation in degrees.
 
     Returns
     -------
@@ -457,14 +426,7 @@ def panel_figure(
     figsize: tuple[float, float] | tuple[str, str] | None = None,
     **kwargs: object,
 ) -> tuple[plt.Figure, object]:
-    """:func:`alphanovo.utils.figures.figure.create_figure` with the panel layout applied on top.
-
-    ``create_figure`` supplies the Nature width presets and the manuscript typography, then this adds
-    the panel-tile layout that ``create_figure`` has no opinion about. Both now agree on the typeface,
-    so this is a layout pass rather than the typography fight it used to be: it previously existed to
-    undo ``create_figure``'s font choice, which is how panels built through it and panels built without
-    it ended up in different faces inside one manuscript figure.
-    """
+    """Create a figure with shared manuscript typography and compact panel spacing."""
     fig, axes = create_figure(nrows=nrows, ncols=ncols, figsize=figsize, **kwargs)  # type: ignore[arg-type]
     apply_panel_style()
     return fig, axes
@@ -478,17 +440,9 @@ def save_legend_panel(
     *,
     markers: bool = False,
 ) -> Path:
-    """Render a figure family's shared legend as its own panel file.
+    """Save a shared model legend as editable PDF and PNG.
 
-    The legend is a separate artifact so it can be moved, resized and re-ordered during assembly without
-    touching a data panel. One per figure family rather than one per panel: repeating it on every tile is
-    what forces a manual delete pass in Illustrator.
-
-    A legend panel is sized by its own content, so laying twelve entries on one row produced a figure
-    8.6 in wide against Nature's 7.2 in double-column measure. Nothing clipped -- the page simply grew,
-    which is worse, because the overflow is invisible until the panel is placed and then has to be scaled
-    down, and scaling a 6 pt label past 5 pt is the one thing Nature's type rules forbid. When ``ncol`` is
-    not pinned, the widest layout that still fits the measure wins, so a large family wraps onto rows.
+    When ``ncol=0``, choose the widest layout within the configured figure-width limit.
 
     Parameters
     ----------

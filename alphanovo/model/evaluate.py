@@ -28,7 +28,7 @@ def get_batchable_metrics(  # noqa: PLR0913
     isotope_error_range: tuple[int, int],
     precursor_match_mode: str,
 ) -> dict[str, torchmetrics.Metric]:
-    """Get a dictionary of metrics for evaluating peptide sequence predictions.
+    """Build peptide metrics that accumulate results across batches.
 
     Parameters
     ----------
@@ -37,21 +37,19 @@ def get_batchable_metrics(  # noqa: PLR0913
     alphabet : Alphabet
         The alphabet object containing the mapping between tokens and indices.
     max_len : int, optional
-        Maximum peptide sequence length supported by mass-based metrics.
+        Minimum padding width for mass-based metrics; longer sequences are preserved.
     precursor_mass_tol : float
         Ppm tolerance for ppm-mode precursor matching.
     isotope_error_range : tuple[int, int]
         Inclusive isotope-error range used by the match-rate metric.
     precursor_match_mode : str
-        Precursor matching mode. The ``match_rate_window`` metric is only emitted in
-        ``'window'`` mode, since it requires a per-spectrum isolation window for every
-        spectrum and would otherwise raise ``IsolationWindowMissing``.
+        Matching mode. ``'window'`` adds ``match_rate_window``, which requires
+        an isolation window for each spectrum.
 
     Returns
     -------
     Dict[str, torchmetrics.Metric]
-        Dictionary mapping metric names to metric objects. Includes all metrics
-        that are batchable.
+        Metrics keyed by prefixed names.
     """
     metrics: dict[str, torchmetrics.Metric] = {
         # Micro-averaged amino acid F1, precision, recall and accuracy coincide.
@@ -85,7 +83,7 @@ def get_unbatchable_metrics(
     alphabet: Alphabet,
     max_len: int = 100,
 ) -> dict[str, torchmetrics.Metric]:
-    """Get a dictionary of metrics for evaluating peptide sequence predictions.
+    """Build peptide metrics that require the full dataset.
 
     Parameters
     ----------
@@ -94,13 +92,12 @@ def get_unbatchable_metrics(
     alphabet : Alphabet
         The alphabet object containing the mapping between tokens and indices.
     max_len : int, optional
-        Maximum peptide sequence length supported by mass-based metrics.
+        Minimum padding width for mass-based metrics; longer sequences are preserved.
 
     Returns
     -------
     Dict[str, torchmetrics.Metric]
-        Dictionary mapping metric names to metric objects. Includes all metrics
-        that are not batchable.
+        Metrics keyed by prefixed names; call ``compute_unbatched()`` to score them.
     """
     return {
         f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),

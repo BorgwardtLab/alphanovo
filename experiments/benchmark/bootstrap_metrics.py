@@ -482,50 +482,17 @@ def _weight_chunks(
     seed: int,
     chunk_size: int,
 ) -> Iterator[np.ndarray]:
-    """Yield exact-N multinomial spectrum weights from one deterministic stream.
+    """Yield multinomial bootstrap weights in deterministic chunks.
 
-    ``rng.multinomial(n_spectra, 1 / n_spectra, ...)`` is the textbook
-    non-parametric bootstrap -- draw ``n_spectra`` spectra with replacement --
-    encoded as per-spectrum multiplicities rather than as a resampled index
-    array. Four properties motivate that encoding over a gathered index array,
-    or over Poisson / Dirichlet weights whose totals fluctuate:
-
-    1. Every statistic in :func:`_reduce` is linear in the per-spectrum counts,
-       so a replicate costs a handful of dot products against cached arrays
-       that never move. Gathering rows would rebuild the entire per-spectrum
-       table once per model per replicate.
-    2. Multiplicities do not reorder rows, so :func:`_bootstrap_replicates`
-       sorts each model by confidence once and reuses that permutation for
-       every FDR sweep. A resampled index array forces an O(N log N) re-sort
-       per model per replicate.
-    3. ``weights.sum()`` is exactly ``n_spectra`` in every draw, so the recall
-       and FDR denominators are one constant shared by every model and every
-       replicate. Poisson weights make the denominator itself random, which
-       runs the FDR threshold search against a different total each draw.
-    4. The direct point estimate is the degenerate all-ones draw, so point and
-       replicates go through one kernel and cannot drift apart.
-
-    Weights are drawn in chunks because the full matrix does not fit a sane
-    memory budget: 5,000 replicates over the 355,245-spectrum ``five_leaked``
-    cell is 14.2 GB of int64, against 91 MB for the default 32-wide chunk.
-    Chunking does not perturb the draws -- one generator is consumed in order,
-    so a given ``(n_spectra, num_replicates, seed)`` yields identical weights
-    at any chunk size.
-
-    References
-    ----------
-    .. [1] Efron, B. and Tibshirani, R. J. (1993). *An Introduction to the
-           Bootstrap*. Chapman & Hall. Non-parametric bootstrap, and the
-           percentile intervals reported by :func:`_bootstrap_replicates`.
-    .. [2] Davison, A. C. and Hinkley, D. V. (1997). *Bootstrap Methods and
-           Their Application*. Cambridge University Press. Frequency
-           (multiplicity) representation of a resample, used here.
+    Each replicate draws ``n_spectra`` spectra with replacement. Weights record
+    per-spectrum multiplicities and sum to ``n_spectra``. The seed determines the
+    same draws at any chunk size.
 
     Yields
     ------
     numpy.ndarray
-        Integer weights of shape ``(chunk, n_spectra)``, each row summing to
-        exactly ``n_spectra``.
+        Integer weights of shape ``(chunk, n_spectra)``, where ``chunk`` is at most
+        ``chunk_size`` and each replicate sums to ``n_spectra``.
     """
     if n_spectra <= 0 or num_replicates < 2 or chunk_size <= 0:
         raise ValueError("n_spectra and chunk_size must be positive and num_replicates must be at least two")
@@ -534,9 +501,7 @@ def _weight_chunks(
     for start in range(0, num_replicates, chunk_size):
         size = min(chunk_size, num_replicates - start)
         weights = rng.multinomial(n_spectra, probabilities, size=size)
-        # Property 3 above only holds if every row really sums to n_spectra, so check it
-        # rather than trust the generator contract. Once per chunk, not per replicate, to
-        # keep it off the reduce path.
+        # Check fixed spectrum totals once per chunk, outside the reduction loop.
         assert weights.shape == (size, n_spectra)
         assert np.all(weights.sum(axis=1) == n_spectra)
         yield weights
@@ -568,17 +533,12 @@ def _reduce(
     include_fdr: bool = True,
     fdr: float = 0.05,
 ) -> dict[str, float]:
-    """Reduce one weighted draw to the race metrics.
+    """Compute peptide and amino-acid precision and recall from spectrum weights.
 
-    Every numerator and denominator here is a dot product against a
-    per-spectrum array, which is what lets :func:`_weight_chunks` express a
-    resample as multiplicities instead of gathered rows. Keep it that way: a
-    statistic that is not linear in the weights cannot be bootstrapped from
-    this cache without re-materializing the resampled table.
-
-    ``order`` is the caller's fixed descending-confidence permutation. Weights
-    are multiplicities, so resampling never reorders rows and one sort serves
-    every replicate.
+    Peptide recall uses all weighted spectra; peptide precision uses spectra with
+    nonempty predictions. Amino-acid rates use weighted target and predicted residue
+    counts. Include FDR recall when requested and confidence scores are available.
+    ``order`` is an optional descending-confidence permutation shared by replicates.
     """
     total = float(weights.sum())
     target_aa = float(np.dot(weights, arrays["aa_target"]))
@@ -1007,11 +967,10 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
 ) -> pd.DataFrame:
     """Bootstrap one spectrum-pooled group spanning several species.
 
-    The species caches are concatenated in ``species_order`` into a single
-    sample, so a replicate resamples spectra across the whole pool and each
-    species contributes in proportion to its spectrum count. ``fdr_recall``
-    therefore uses one global confidence ranking over the pooled cell rather
-    than a per-species ranking.
+    Concatenate species caches in ``species_order``. Point estimates weight spectra
+    equally, and FDR recall uses one confidence ranking over the pool. Resampling
+    uses reference-backbone clusters by default or individual spectra in diagnostic
+    mode.
 
     Parameters
     ----------
@@ -1029,6 +988,8 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
         Seed for the shared multinomial draw stream.
     chunk_size : int, optional
         Replicates drawn per chunk. Defaults to 32.
+    resampling_unit : {"backbone", "spectrum"}, default="backbone"
+        Unit sampled with replacement. Backbone clusters retain all member spectra.
 
     Returns
     -------

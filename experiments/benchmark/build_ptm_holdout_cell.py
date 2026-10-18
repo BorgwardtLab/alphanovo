@@ -20,8 +20,8 @@ Three properties the rest of the suite silently depends on:
   also a fixed point of :func:`experiments.benchmark.staging.normalize_species`, which every read
   path applies, so the on-disk name and the name in ``master_table.csv`` are the same string.
 * **Isobaric tokens share strata here, and the merge map is the alphabet's own.**
-  ``Alphabet.mass_equivalences`` collapses every exactly-isobaric token (4 dp) onto one
-  representative and ``Alphabet._decode_to_mass_equivalent`` already applies it at scoring time,
+  ``Alphabet.mass_equivalences`` groups tokens with equal masses (allowing floating-point
+  roundoff) onto one representative. ``Alphabet._decode_to_mass_equivalent`` applies the same map at scoring time,
   so a builder that split them would emit two strata the scorer cannot tell apart —
   ``Pro->(2S,4R)-4-fluoroproline`` and ``Pro->(2S,4S)-4fluoroproline`` are one measurement, not two.
   The source annotation itself remains unchanged because isobaric full-residue tokens can name
@@ -74,8 +74,8 @@ MODIFICATION_TOKENS: frozenset[str] = frozenset(
     name.strip("[]") for name in _MODIFICATION_MASSES if name.startswith("[")
 )
 
-#: `Alphabet.mass_equivalences` maps every exactly-isobaric token (4 dp) onto one representative,
-#: and `Alphabet._decode_to_mass_equivalent` already applies it at scoring time. Deriving the
+#: `Alphabet.mass_equivalences` groups equal masses, allowing floating-point roundoff, onto one
+#: representative. `Alphabet._decode_to_mass_equivalent` applies the same map at scoring time. Deriving the
 #: builder's merges from the same map is what keeps a stratum from splitting across two token
 #: strings the scorer cannot tell apart — a hand-maintained list drifts the moment the alphabet does.
 _EQUIVALENCES: dict[str, str] = {
@@ -111,8 +111,8 @@ FORBIDDEN_SLUG_SUFFIXES = ("_predictions", "_reverse_false", "_default")
 def canonical_token(token: str) -> str | None:
     """Resolve a modification token to the stratum that owns it.
 
-    Returns ``None`` when the token is mass-identical to a bare amino acid, which means it is not
-    measurable as a modification at all and gets no stratum.
+    Returns ``None`` for a modification isobaric with a bare amino acid, since
+    mass-based scoring cannot distinguish them.
 
     Example
     -------
@@ -149,15 +149,11 @@ def stratum_slug(token: str) -> str:
 
 
 def parse_row_tokens(mods: str, mod_sites: str, sequence: str) -> list[tuple[str, int]]:
-    """Return this PSM's original ``(token, site)`` pairs after validating them.
+    """Return a PSM's original ``(token, site)`` pairs.
 
-    An unmeasurable token keeps its own name here: the PSM still exists, the MGF must still carry
-    the modification, and the scorer collapses it onto the residue itself. Only the *stratum axis*
-    drops it — see :func:`canonical_token`.
-
-    Raises rather than warns on an unknown modification or two modifications sharing a site: the
-    MGF writer would silently drop one of a colliding pair, and a silently corrupted ground truth
-    is worse than a failed build.
+    Reject missing or unknown modifications, invalid sites and multiple modifications
+    at one site. Preserve token names here; :func:`canonical_token` handles stratum
+    grouping separately.
     """
     if not mods:
         raise ValueError(f"unmodified PSM in a PTM holdout: {sequence!r}")
@@ -196,18 +192,11 @@ def allocate_cap(
     cap: int,
     rng: random.Random,
 ) -> list[int]:
-    """Draw at most ``cap`` row indices, proportional over source project and charge.
+    """Sample at most ``cap`` PSM indices by source project and charge.
 
-    Largest-remainder allocation, so the drawn subset reproduces the stratum's project/charge mix
-    instead of over-representing whichever group the shard order happened to put first. Ties in the
-    remainder are broken by group key, not by dict order, so the result does not depend on
-    insertion order.
-
-    Proportional means exactly that: a group holding a fraction of the stratum smaller than one
-    drawn row **rounds to zero and is not sampled**. That is the correct estimator — a project
-    contributing 0.02% of a stratum should contribute 0 or 1 spectra, and forcing it to 1 would
-    over-weight the smallest studies. The manifest therefore reports project diversity from the
-    *available* rows, not the drawn ones, so a stratum never looks less diverse than its source.
+    Allocate each group's quota in proportion to its PSM count using the
+    largest-remainder method, with ties broken by group key. Small groups may
+    receive no PSMs. Return sorted indices.
     """
     total = sum(len(rows) for rows in groups.values())
     if total <= cap:
@@ -238,18 +227,10 @@ def _stratum_rng(seed: int, slug: str) -> random.Random:
 
 
 def reindex_spectra(table: pa.Table) -> pa.Table:
-    """Renumber ``spec_idx``/``_spec_idx`` to this stratum's own row order.
+    """Assign consecutive spectrum IDs in the stratum's table order.
 
-    ``spec_idx`` is unique only WITHIN one source raw file, and a stratum draws from many -- 149 of
-    them for ``acetyl_k`` alone. Carrying the source value through gives a stratum with duplicate
-    keys, and the two consumers then disagree: the MGF numbers spectra ``Index=0..n-1`` so every
-    competitor sees all n, while the HDF keys on ``spec_idx`` and collapses the collisions, so
-    AlphaNovo sees fewer. Measured on the first build: 5,000 MGF spectra against 4,699 unique
-    ``spec_idx``, i.e. AlphaNovo scored on a 6% smaller denominator than every competitor.
-
-    Even ``(raw_name, spec_idx)`` is not unique here (4,924 of 5,000), so the row index is the only
-    sound key. It is assigned before the Arrow, HDF and MGF are written from the same table, which
-    is what makes ``spec_idx == TITLE=Index=N == SCANS=N`` hold by construction.
+    Source IDs can repeat across raw files. Replacing ``spec_idx`` and ``_spec_idx``
+    keeps the Arrow, HDF and MGF exports aligned, with one ID per spectrum.
     """
     index = pa.array(range(table.num_rows), type=pa.int64())
     for column in ("spec_idx", "_spec_idx"):

@@ -4,12 +4,9 @@ import numpy as np
 
 
 def compact_count(value: float, _position: int | None = None) -> str:
-    """Format a count as a short decade-suffixed label.
+    """Format a count with ``k`` or ``M`` suffixes and up to three significant figures.
 
-    Three significant figures inside every decade, so a bar label and the tick
-    label on the axis behind it round the same way. The two-argument signature is
-    :class:`matplotlib.ticker.FuncFormatter`-compatible: matplotlib passes the tick
-    index second, and a label does not depend on it.
+    Accepts the tick-position argument passed by ``matplotlib.ticker.FuncFormatter``.
 
     Parameters
     ----------
@@ -21,7 +18,7 @@ def compact_count(value: float, _position: int | None = None) -> str:
     Returns
     -------
     str
-        The count with a ``k`` or ``M`` suffix once it reaches that decade.
+        Rounded count, using ``k`` for thousands and ``M`` for millions.
 
     Example
     -------

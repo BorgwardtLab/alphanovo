@@ -48,34 +48,11 @@ def _reject_decode_corruption(native_path: Path, rows: list[tuple[str, str, floa
 
 
 def convert_helixnovo2(native_path: Path, output_path: Path) -> int:
-    """Convert headerless native output to ``title,prediction,score`` CSV.
+    """Convert headerless pi-HelixNovo2 output to ``title,prediction,score`` CSV.
 
-    The file-level invariant enforced here is that the native output holds real
-    predictions, not that its scores fall in ``[0, 1]``.
-
-    pi-HelixNovo2 runs on the authors' torch 1.13.1+cu117 build, whose gencode list
-    ends at sm_86 and ships no PTX. On an sm_90 device (H100, including MIG slices)
-    there is neither a matching cubin nor anything to JIT from, and the CUB
-    prefix-scan behind ``nonzero()`` and boolean-mask indexing returns garbage
-    instead of failing. ``greedy_decode`` then emits no tokens: every prediction
-    field is empty and the score column degenerates to one constant per predict
-    batch. ``experiments/benchmark/reinference.sbatch:18-30`` documents the same
-    hardware fault for pi-HelixNovo v1.
-
-    The score column is sound by construction whenever inference runs on supported
-    hardware. It is the mean over decoded positions of the maximum softmax
-    probability, so it is confined to ``[1 / vocab, 1]``: ``denovo/model.py:1065-1066``
-    and ``:1073-1074`` reduce ``self.softmax(scores)``, built at
-    ``denovo/model.py:162`` and applied at ``:340`` and ``:797``. The field is never
-    a logit, so this converter applies no normalization to it.
-
-    An earlier version rejected the whole file as soon as one score fell outside
-    ``[0, 1]``. That invariant was wrong in both directions. On the 58-stratum
-    ``ptm_holdout`` cell it passed 18 of the 29 corrupted files, 6 of which reached
-    published CSVs holding 100% empty predictions, which would have scored the model
-    at ~0 recall against a correct denominator. And where it did fire it killed a
-    whole file for a symptom instead of naming the corruption. Out-of-range scores
-    are now counted and logged, and only corruption fails the conversion.
+    Preserve native confidence scores without normalization. Log scores outside
+    ``[0, 1]`` and reject nonfinite scores, all-empty predictions or a large file
+    with one constant score. These patterns can indicate decoding corruption.
 
     Parameters
     ----------

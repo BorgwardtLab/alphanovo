@@ -251,43 +251,39 @@ def recall_at_fdr(  # noqa: PLR0913 - ranking, weighting, and threshold inputs a
     denominator: float | None = None,
     order: list[int] | np.ndarray | torch.Tensor | None = None,
 ) -> tuple[float, float]:
-    """Select maximal recall at an attainable, tie-complete FDR threshold.
+    """Find the highest peptide recall within the requested false-discovery rate.
 
-    NaN confidence values are excluded only from the ranking. Their rows remain
-    in the default recall denominator, as do all rows represented by a supplied
-    denominator.
+    Predictions with equal confidence are included together. Predictions with
+    ``NaN`` confidence are excluded from ranking but remain in the recall denominator.
 
     Parameters
     ----------
     matches : list[bool], numpy.ndarray, or torch.Tensor
-        Whether each prediction is peptide-correct.
+        Whether each peptide prediction is correct.
     confidence : list[float], numpy.ndarray, or torch.Tensor
-        Confidence used to rank predictions in descending order.
+        Confidence scores, ranked from highest to lowest.
     fdr : float, default=0.05
         Maximum false-discovery rate, between zero and one.
     weights : list[float], numpy.ndarray, or torch.Tensor, optional
-        Non-negative row weights, such as bootstrap multiplicities.
+        Non-negative prediction weights, such as bootstrap multiplicities.
     denominator : float, optional
-        Recall denominator. When omitted, the sum of all row weights is used,
-        including weights for rows with NaN confidence.
+        Recall denominator. Defaults to the sum of all prediction weights,
+        including predictions with ``NaN`` confidence.
     order : list[int], numpy.ndarray, or torch.Tensor, optional
-        Precomputed descending-confidence permutation. Supplying it avoids
-        repeatedly sorting a fixed ranking, such as across bootstrap draws.
+        Precomputed descending-confidence permutation of all prediction indices.
 
     Returns
     -------
     recall : float
-        Maximal recall at a complete confidence group satisfying ``fdr``.
+        Highest recall at a confidence threshold satisfying ``fdr``.
     threshold : float
-        Lowest confidence in the selected group, or ``1.0`` when no group
-        qualifies.
+        Lowest accepted confidence, or ``1.0`` when no threshold qualifies.
 
     Raises
     ------
     ValueError
-        If inputs are not one-dimensional and aligned, if ``order`` is not a
-        permutation of every row, or if ``fdr``, weights, or the denominator
-        are invalid.
+        If input vectors differ in length or are not one-dimensional, ``order``
+        is not a permutation, or ``fdr``, weights, or the denominator are invalid.
     """
     match_array = _numpy_vector(matches)
     confidence_array = _numpy_vector(confidence, dtype=float)
@@ -386,9 +382,9 @@ class AbstractPeptideMetric(torchmetrics.Metric, ABC):
     def pad_and_stack_sequences(
         self, preds: torch.Tensor | list[torch.Tensor], targets: torch.Tensor | list[torch.Tensor]
     ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Pad and stack sequences without truncating any emitted content.
+        """Pad sequences to a common width and stack them into batches.
 
-        ``max_len`` is a minimum padding width, never a scoring length limit.
+        ``max_len`` sets the minimum width; longer sequences are preserved.
         Lists may contain individual sequences or batches.
         """
 
@@ -1214,7 +1210,10 @@ class MassAUC(MassMetrics):
         *,
         alignment: MassAlignment | None = None,
     ) -> float:
-        """Calculate peptide AUC, or NaN when no confidence-ranked predictions exist."""
+        """Integrate the peptide precision-recall curve using the trapezoidal rule.
+
+        Return ``NaN`` when no predictions have a usable confidence score.
+        """
         if conf is None:
             raise ValueError("Confidence vector is not provided")
         assert targs.dim() == 2
@@ -1242,16 +1241,23 @@ class MassAUC(MassMetrics):
         *,
         alignment: MassAlignment | None = None,
     ) -> tuple[list[float], list[float]]:
-        """Compute precision-recall curve at N threshold points.
+        """Sample peptide precision and recall at confidence thresholds.
 
-        Args:
-            targs: Target sequences
-            preds: Predicted sequences
-            conf: Confidence scores
-            N: Number of points to sample on the curve
+        Parameters
+        ----------
+        targs : torch.Tensor
+            Reference token sequences, one peptide per batch element.
+        preds : torch.Tensor
+            Predicted token sequences aligned with ``targs``.
+        conf : torch.Tensor
+            Confidence scores. ``NaN`` predictions are excluded from threshold selection.
+        N : int, default=20
+            Number of evenly spaced rank positions to sample, plus the highest confidence.
 
-        Returns:
-            Tuple of (recall_values, precision_values)
+        Returns
+        -------
+        tuple[list[float], list[float]]
+            Recall and precision at each sampled threshold, in ascending confidence order.
         """
         recall_values, precision_values = [], []
 
@@ -1361,34 +1367,26 @@ class MassRecallAtFDR(MassMetrics):
         conf: torch.Tensor | np.ndarray | list[float],
         fdr: float = 0.05,
     ) -> tuple[float, float]:
-        """Get model recall and confidence threshold at the specified FDR.
-
-        NaN-confidence predictions (empty or unparseable outputs) are excluded
-        from the ranked set used to compute precision, but they are counted in
-        the recall denominator. This means an empty prediction is a miss: it
-        lowers recall rather than being invisible.
+        """Find peptide recall and the confidence threshold at the requested FDR.
 
         Parameters
         ----------
-        targs : torch.Tensor or list[torch.Tensor]
-            Ground-truth token sequences of shape (N, L) or a list of N tensors.
-        preds : torch.Tensor or list[torch.Tensor]
-            Predicted token sequences of shape (N, L) or a list of N tensors.
+        targs : torch.Tensor
+            Reference token sequences of shape ``(N, L)``, one peptide per batch element.
+        preds : torch.Tensor
+            Predicted token sequences aligned with ``targs``.
         conf : torch.Tensor, numpy.ndarray, or list[float]
-            Per-prediction confidence scores. Use ``float("nan")`` for empty or
-            unparseable predictions.
+            Confidence scores. ``NaN`` predictions are excluded from ranking but count
+            in the recall denominator.
         fdr : float, default=0.05
-            Target false-discovery rate. Recall is maximized over all complete
-            confidence groups where precision is at least ``1 - fdr``.
+            Maximum false-discovery rate. Equal-confidence predictions stay together.
 
         Returns
         -------
         recall : float
-            Recall at the specified FDR, computed as (# correct at threshold) / N_total.
-            N_total includes NaN-confidence predictions as misses.
+            Highest eligible number of correct predictions divided by all reference peptides.
         threshold : float
-            Confidence threshold corresponding to the reported recall. Returns
-            ``1.0`` when no threshold achieves the requested FDR.
+            Lowest accepted confidence, or ``1.0`` when no threshold qualifies.
         """
         matches = self._get_peptide_matches(targs, preds)
         return recall_at_fdr(matches, conf, fdr=fdr, denominator=len(matches))

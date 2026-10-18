@@ -269,7 +269,7 @@ def top_powered_alleles(
     cores: pd.DataFrame,
     count: int = TOP_ALLELE_COUNT,
 ) -> list[str]:
-    """Return the most search-powered typed alleles in descending PSM order.
+    """Rank typed alleles by attributed search binding-core PSM count.
 
     Parameters
     ----------
@@ -332,7 +332,7 @@ def top_allele_mirrors(
     *,
     count: int = TOP_ALLELE_COUNT,
 ) -> dict[str, tuple[list[str], list[str]]]:
-    """Return aligned peptide-flank mirrors for the most search-powered typed alleles.
+    """Return core-aligned mirrors for typed alleles with the most search PSMs.
 
     Parameters
     ----------

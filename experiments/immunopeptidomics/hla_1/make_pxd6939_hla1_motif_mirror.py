@@ -146,11 +146,7 @@ def load_inputs(
 def best_powered_allele(
     lab: pd.DataFrame, binders: pd.DataFrame, genotypes: dict[str, list[str]], available: list[str]
 ) -> str:
-    """Allele with the most attributed 9-mer PSMs.
-
-    Chosen from the data rather than hardcoded, so the illustrative facet cannot drift out of date when the
-    ground truth or the binder attribution is rebuilt.
-    """
+    """Return the allele with the most attributed search nine-mer PSMs."""
     is_core = lab["nAA"] == CORE_LEN
     powered = {a: int((allele_mask(lab, binders, a, genotypes) & is_core).sum()) for a in available}
     best = max(powered, key=lambda a: powered[a])
@@ -161,7 +157,7 @@ def best_powered_allele(
 def top_locus_mirrors(
     gt: str = GT_PARQUET,
 ) -> dict[str, tuple[str, list[str], list[str]]]:
-    """Best-powered HLA-A, HLA-B, and HLA-C mirrors for one ground-truth variant.
+    """Return mirrors for the HLA-A, HLA-B and HLA-C alleles with most search PSMs.
 
     Parameters
     ----------

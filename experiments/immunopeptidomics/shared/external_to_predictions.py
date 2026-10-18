@@ -50,7 +50,7 @@ def resolved_backbone(backbone: str, annotations: list[str]) -> bool:
 
 
 def normalize_alphanovo_prediction(value: object, alphabet: Alphabet) -> tuple[str, str, bool, bool]:
-    """Decode saved native IDs, never the lossy detokenized CSV decorations.
+    """Decode native prediction IDs using their saved alphabet.
 
     Parameters
     ----------
@@ -108,7 +108,7 @@ def normalize_prediction(value: object) -> tuple[str, str, bool, bool]:
 
 
 def prediction_frame(frame: pd.DataFrame, peptide_column: str = "pep") -> pd.DataFrame:
-    """Build the adapter CSV contract without dropping blank or invalid rows."""
+    """Build adapter CSV fields while retaining blank and invalid predictions."""
     out = frame[["spec_idx", "score"]].copy()
     parsed = pd.DataFrame(
         [normalize_prediction(value) for value in frame[peptide_column]],
@@ -126,7 +126,7 @@ def prediction_frame(frame: pd.DataFrame, peptide_column: str = "pep") -> pd.Dat
 
 
 def _join_tokens(s: str) -> str:
-    """instanovoplus_predictions is a list-repr like "['K','P','T[UNIMOD:21]',...]"."""
+    """Join a serialized InstaNovo+ token list into a peptide string."""
     try:
         tokens = ast.literal_eval(s)
         if not isinstance(tokens, list) or not all(isinstance(token, str) for token in tokens):
@@ -137,7 +137,7 @@ def _join_tokens(s: str) -> str:
 
 
 def mgf_pos_to_specidx(mgf_path: str) -> list[int]:
-    """Ordered spec_idx (from TITLE=Index=...) = file-position -> spec_idx map for one MGF."""
+    """Read original spectrum indices from MGF titles, in MGF position order."""
     out = []
     with open(mgf_path) as f:
         for line in f:
@@ -149,7 +149,7 @@ def mgf_pos_to_specidx(mgf_path: str) -> list[int]:
 
 
 def parse_casanovo(mztab_path: str) -> pd.DataFrame:
-    """-> DataFrame[rawbase, pos, pep, score] across all ms_runs in the mzTab."""
+    """Read all mzTab runs into ``rawbase``, MGF ``pos``, ``pep`` and ``score`` columns."""
     ms_run: dict[int, str] = {}
     rows = []
     with open(mztab_path) as f:
@@ -166,8 +166,11 @@ def parse_casanovo(mztab_path: str) -> pd.DataFrame:
 
 
 def parse_modanovo(mztab_path: str) -> pd.DataFrame:
-    """Modanovo mzTab carries spec_idx directly in PSM_ID (``Index=N``) and the source filename in
-    spectra_ref, so spec_idx is known without the MGF-position step. -> [rawbase, spec_idx, pep, score]."""
+    """Read ModaNovo peptides with run names and original spectrum indices.
+
+    Run names come from ``spectra_ref`` and indices from ``PSM_ID=Index=...``.
+    Return ``rawbase``, ``spec_idx``, ``pep`` and ``score`` columns.
+    """
     rows = []
     with open(mztab_path) as f:
         for line in f:
@@ -196,8 +199,7 @@ def write_predictions_direct(df: pd.DataFrame, out_dir: str) -> int:
 
 
 def parse_primenovo(tsv_path: str) -> pd.DataFrame:
-    """π-PrimeNovo denovo.tsv: columns label (``Index=N,...``), prediction, charge, score.
-    label = MGF TITLE = ``Index={spec_idx}``. -> [spec_idx, pep, score]."""
+    """Read PiPrimeNovo TSV peptides, scores and original ``Index=`` spectrum labels."""
     d = pd.read_csv(tsv_path, sep="\t", keep_default_na=False)
     idx = d["label"].astype(str).str.extract(r"Index=(\d+)")[0]
     if idx.isna().any():
@@ -220,7 +222,7 @@ def _rnova_sequence(raw: str) -> str:
 
 
 def parse_rnova(csv_path: str) -> pd.DataFrame:
-    """Raw stage-five RNoVA output with summed native per-token Q-score confidence."""
+    """Read stage-five RNoVA peptides and sum native token Q-scores for confidence."""
     if "seq001fdr" in os.path.basename(csv_path):
         raise ValueError("HLA recall requires raw stage-five RNoVA sequences, not peptide-FDR-filtered output")
     d = pd.read_csv(csv_path, keep_default_na=False)
@@ -241,7 +243,7 @@ def parse_rnova(csv_path: str) -> pd.DataFrame:
 
 
 def parse_instanovo(csv_path: str, pep_col: str, score_col: str, *, listcol: bool = False) -> pd.DataFrame:
-    """-> DataFrame[rawbase, pos, pep, score] from a multi-file InstaNovo CSV."""
+    """Read InstaNovo CSVs into ``rawbase``, MGF ``pos``, ``pep`` and ``score`` columns."""
     d = pd.read_csv(csv_path, keep_default_na=False)
     seqs = d[pep_col].map(_join_tokens) if listcol else d[pep_col]
     return pd.DataFrame(
@@ -256,7 +258,7 @@ def parse_instanovo(csv_path: str, pep_col: str, score_col: str, *, listcol: boo
 
 
 def write_predictions(df: pd.DataFrame, mgf_dir: str, out_dir: str) -> int:
-    """Map (rawbase, pos) -> spec_idx via each rawbase's MGF; write {rawbase}_predictions.csv."""
+    """Map MGF positions to original spectrum indices and write one CSV per run."""
     os.makedirs(out_dir, exist_ok=True)
     total = 0
     for rawbase, g in df.groupby("rawbase"):

@@ -9,28 +9,17 @@ import pandas as pd
 
 
 def _default_file_mode() -> int:
-    """Permissions an ordinary file creation would land on, i.e. ``0666`` minus the process umask."""
+    """Return ordinary file permissions after applying the process umask."""
     umask = os.umask(0)
     os.umask(umask)
     return 0o666 & ~umask
 
 
 def write_parquet_atomic(frame: pd.DataFrame, out: str | Path) -> None:
-    """Write ``frame`` to ``out`` so a reader sees either the previous table or the whole new one.
+    """Write a Parquet table atomically, preserving destination permissions.
 
-    The temp file is a sibling IN the destination directory, then ``os.replace``d onto the final path.
-    ``os.replace`` is atomic only within one filesystem, and these targets live on GPFS while ``/tmp`` is
-    node-local: staging through ``/tmp`` would degrade to a cross-device copy and reintroduce exactly the
-    torn read this removes.
-
-    ``os.replace`` carries the temp file's permissions onto the target, and ``mkstemp`` deliberately
-    creates 0600. Left alone that quietly makes every republished table group-unreadable, where the
-    in-place writes it replaces kept the 0664 these shared benchmark trees are maintained at. So the mode
-    is carried over from the table being replaced, falling back to what an ordinary create would produce.
-
-    A failed write propagates. Unlike :func:`denovo_spectra._store`, which guards an optional cache, the
-    aggregate here IS the deliverable: a partial one may never be published, and a broken one may never be
-    reported as success.
+    Use a temporary file in the destination directory so replacement stays on one
+    filesystem. Failed writes raise an error and leave the previous file intact.
 
     Parameters
     ----------
@@ -54,10 +43,9 @@ def write_parquet_atomic(frame: pd.DataFrame, out: str | Path) -> None:
 
 
 def write_csv_atomic(frame: pd.DataFrame, out: str | Path, *, sep: str = ",") -> None:
-    """Write ``frame`` to ``out`` without exposing a partial CSV.
+    """Write a CSV atomically, preserving destination permissions.
 
-    The sibling temp file and permission handling follow :func:`write_parquet_atomic`. A failed
-    serialization leaves the previous final path untouched and propagates to the caller.
+    Failed writes raise an error and leave the previous file intact.
 
     Parameters
     ----------
@@ -83,13 +71,9 @@ def write_csv_atomic(frame: pd.DataFrame, out: str | Path, *, sep: str = ",") ->
 
 
 def write_text_atomic(text: str, out: str | Path) -> None:
-    """Write ``text`` to ``out`` so a reader sees either the previous file or the whole new one.
+    """Write text atomically, preserving destination permissions.
 
-    Same publish discipline and same reasons as :func:`write_parquet_atomic`: sibling temp file in the
-    destination directory, permissions carried from the file being replaced, ``os.replace`` onto the final
-    path. ``eval_matrix.sbatch`` rewrites ``shared_rawbases.txt`` from every array task of a benchmark
-    while sibling tasks read it, and a torn read there is silent -- a short run list shrinks the shared
-    denominator instead of raising.
+    Failed writes raise an error and leave the previous file intact.
 
     Parameters
     ----------

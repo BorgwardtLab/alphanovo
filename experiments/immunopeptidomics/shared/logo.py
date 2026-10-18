@@ -97,13 +97,9 @@ def draw_logo_stack(  # noqa: PLR0913
     min_height: float = MIN_LETTER_HEIGHT_BITS,
     letter_width: float = LETTER_WIDTH,
 ) -> float:
-    """Stack amino-acid glyphs per position, growing away from ``baseline``.
+    """Draw amino-acid stacks growing upward or downward from ``baseline``.
 
-    Glyphs are stacked smallest-first so the tallest sits farthest from the
-    baseline (big-on-top). ``direction=+1`` grows upward; ``direction=-1`` grows
-    downward (for a mirrored logo below the axis). Glyph heights stay positive in
-    both cases, so a downward stack reflects the layout without vertically
-    flipping individual letters.
+    Stack smaller glyphs first and keep letters upright in both directions.
 
     Parameters
     ----------
@@ -132,12 +128,13 @@ def draw_logo_stack(  # noqa: PLR0913
     >>> matplotlib.use("Agg")
     >>> import matplotlib.pyplot as plt
     >>> import pandas as pd
-    >>> from logo import draw_logo_stack
+    >>> from experiments.immunopeptidomics.shared.logo import draw_logo_stack
     >>> info = pd.DataFrame({aa: [0.0] for aa in "ACDEFGHIKLMNPQRSTVWY"})
     >>> info.loc[0, "A"] = 2.0
-    >>> _fig, ax = plt.subplots()
+    >>> fig, ax = plt.subplots()
     >>> round(draw_logo_stack(ax, info), 1)
     2.0
+    >>> plt.close(fig)
     """
     max_total = 0.0
     for position in range(1, len(info) + 1):
@@ -200,12 +197,9 @@ def shared_mirror_ylim(
     *,
     isoleucine_as_leucine: bool = False,
 ) -> float:
-    """Return the exact tallest rendered stack across mirrored sequence pairs.
+    """Return the tallest visible stack height across all mirror-logo facets.
 
-    Letter heights below :data:`MIN_LETTER_HEIGHT_BITS` are not rendered, so
-    they must not reserve invisible vertical space. One shared limit preserves
-    the bits scale across every facet while letting the tallest visible stack
-    reach the edge of its half-axis.
+    Ignore glyphs below ``MIN_LETTER_HEIGHT_BITS`` when measuring the shared scale.
 
     Parameters
     ----------
@@ -370,13 +364,10 @@ def draw_mirror_logo(  # noqa: C901, PLR0913, PLR0915 - render one paired popula
     isoleucine_as_leucine: bool = False,
     population_counts: dict[str, int | str | None] | None = None,
 ) -> dict[str, float]:
-    """Draw aligned sequence logos back to back about y=0.
+    """Draw paired sequence logos above and below zero on a shared bits scale.
 
-    The mirror puts one motif per side on a shared register and bits scale. Class-II inputs may include
-    gap-padded peptide flanks around the predicted binding core; missing termini do not enter the residue
-    frequencies. Similarity is always calculated over the declared binding core, not its flanks.
-    Gray in-panel labels identify the Search and AlphaNovo halves behind the amino-acid stacks.
-    ``context_x`` and ``context_alignment`` may move both labels when centered text would obscure a stack.
+    Gap-padded terminal positions use only observed residues. Similarity uses the
+    declared binding core. Context labels identify the Search and AlphaNovo halves.
 
     Parameters
     ----------

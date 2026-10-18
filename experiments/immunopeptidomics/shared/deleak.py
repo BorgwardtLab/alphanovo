@@ -194,11 +194,7 @@ BENCHMARKS = _configured_benchmarks()
 
 
 def variant(dataset: str, *, deleaked: bool) -> tuple[str, str, str]:
-    """Ground truth, eval-table directory and output-name suffix for one benchmark variant.
-
-    The three move together on purpose. Pairing a deleaked ground truth with full-ground-truth eval tables
-    (or overwriting the full-GT figure with a deleaked one) is a silent inconsistency no reader could spot,
-    so every figure derives all three from this one call rather than from three separate flags.
+    """Return matching reference, evaluation and output paths for a benchmark variant.
 
     Parameters
     ----------
@@ -265,11 +261,7 @@ def model_rawbases(pred_dir: str) -> set[str]:
 
 
 def shared_rawbases(bench: Benchmark) -> set[str]:
-    """Return the frozen declared cohort, never an intersection of prediction availability.
-
-    The historical function name is retained for its existing figure callers. Absence of the
-    versioned cohort manifest is an error, not permission to rediscover a smaller population.
-    """
+    """Return runs declared in the frozen cohort; raise if its manifest is absent."""
     return set(load_cohort(bench.cohort_path)["runs"])
 
 
@@ -287,15 +279,9 @@ def write_shared_rawbases(key: str) -> str:
 
 
 def eval_matrix() -> list[tuple[str, str, str, str, str, str]]:
-    """Every (dataset, variant, model, pred_dir, gt, out prefix) the benchmark eval has to cover.
+    """List evaluation tasks for every registered model on full and heldout references.
 
-    Both ground-truth variants are included: the full search truth and the deleaked subset. They share a
-    matrix because they must be regenerated together — when the ground truth itself changes, a stale
-    full-GT table beside a fresh deleaked one is the same silent inconsistency :func:`variant` exists to
-    prevent.
-
-    Every registered model is included. Missing predictions are a failed campaign, not an implicit
-    instruction to narrow the comparison roster.
+    Include models with missing predictions so incomplete campaigns remain visible.
 
     Returns
     -------

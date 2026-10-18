@@ -109,8 +109,7 @@ def parse_alleles(cell: object) -> list[str]:
     Returns
     -------
     list[str]
-        Well-formed allele names. A cell that is present but yields nothing well-formed raises, so a
-        transcription quirk we have not seen cannot silently empty a sample's genotype.
+        Unique allele names in source order, or an empty list for missing typing.
 
     Raises
     ------
@@ -135,11 +134,7 @@ def parse_alleles(cell: object) -> list[str]:
 
 
 def read_run(path: Path) -> pd.DataFrame:
-    """Read precursor labels with validated authoritative reference chemistry.
-
-    Fragment tables are deliberately not read. Missing modification columns are
-    not evidence that the source peptides were unmodified.
-    """
+    """Read precursor labels and required modification fields, skipping fragment tables."""
     with h5py.File(path, "r") as handle:
         precursors = handle["library/precursor_df"]
         required = {"sequence", "mods", "mod_sites", "spec_idx"}

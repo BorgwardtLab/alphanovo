@@ -67,10 +67,7 @@ LEN_ORDER = ["<=12", "13-15", "16-18", "19-21", "22-25", ">25"]
 
 
 def panel_models(*, deleaked: bool) -> list[str]:
-    """Model keys scored on this benchmark variant, in panel order.
-
-    Discovered rather than enumerated: a hard-coded list is what kept the baselines added later out of
-    these panels long after their eval tables had been written.
+    """Return models with scored evaluation tables for this variant in canonical order.
 
     Parameters
     ----------

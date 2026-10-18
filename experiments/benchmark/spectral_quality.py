@@ -300,9 +300,8 @@ def residue_masses(peptide: str) -> list[float] | None:
     Returns
     -------
     list[float] | None
-        One mass per residue, or ``None`` if any base residue is not one of the
-        twenty standard amino acids (so unparseable annotations are skipped
-        loudly rather than silently mis-scored).
+        One mass in Da per residue, or ``None`` if the annotation cannot be parsed
+        using the twenty standard amino acids.
 
     Example
     -------
@@ -602,16 +601,11 @@ def validate_sequence_coverage_artifact(  # noqa: C901, PLR0912
 
 
 def analyse_species(path: Path, sample: int, tol: float, seed: int, max_read: int) -> QualityStats:
-    """Compute :class:`QualityStats` for up to ``sample`` spectra of one MGF.
+    """Summarize spectral quality for a reservoir sample of up to ``sample`` spectra.
 
-    Reservoir-samples so a species is characterised by a random subset rather
-    than only its first spectra, which matters when file order correlates with
-    acquisition batch. ``max_read`` bounds how many spectra are streamed: the
-    multi-GB reference species (Bacillus, yeast) would otherwise take tens of
-    minutes to read end-to-end. When the cap is hit the sample is a random draw
-    from the file's leading ``max_read`` spectra rather than the whole file —
-    fine for the reference baseline, and the small species (human 166, mus 3044)
-    never reach the cap so they are read in full.
+    Read at most ``max_read`` annotated spectra from the MGF. If that limit is
+    reached, the sample represents only the file's leading spectra. Skip sampled
+    peptides whose annotations cannot be parsed.
     """
     rng = random.Random(seed)  # noqa: S311  sampling only, not cryptographic
     reservoir: list[tuple[str, int, np.ndarray, np.ndarray]] = []

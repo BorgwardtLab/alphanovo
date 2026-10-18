@@ -209,14 +209,7 @@ def measure_text_height_pt(content: str, fontsize: float, rotation: float) -> fl
 
 
 def measure_tick_band_pt(labels: list[str]) -> float:
-    """Return the band height, in points, that a 45-degree stack of ``labels`` actually needs.
-
-    Sized from the artists rather than guessed. The label set is data-dependent -- a cell whose
-    display floor drops gains modifications with longer names -- so a pinned band is a number that
-    is wrong the first time the cell changes, and the error leaves the page rather than being
-    absorbed. Every label is measured, not the one with the most characters: the face is
-    proportional, so `Pro->(2S)-1,3-thiazolidine` and `mTRAQ:13C(6)15N(2)@Any_N-term` do not sort
-    the same way by width as by length.
+    """Return the rendered height of 45-degree tick labels plus padding, in points.
 
     Example
     -------
@@ -228,13 +221,10 @@ def measure_tick_band_pt(labels: list[str]) -> float:
 
 
 def measure_tick_overhang_pt(labels: list[str], axis_w_pt: float) -> float:
-    """Return how far, in points, a 45-degree tick stack runs left of the start of its axis.
+    """Return tick-label overhang to the left of the axis, in points.
 
-    The companion to :func:`measure_tick_band_pt`: a label anchored at its tick runs down *and*
-    left by the same amount, so a long name on one of the first bars crosses whatever the margin
-    holds. `Acetyl@Any_N-term` printed straight through the y-axis label until this was reserved.
-    Only the leading bars can offend -- a name at bar 8 spends its run over its own axis -- so the
-    answer depends on the bar pitch, and through it on the axis width the reservation decides.
+    Measure the 45-degree labels at their positions on an axis of width
+    ``axis_w_pt``. Return zero when all labels fit within its left edge.
 
     Example
     -------
@@ -252,12 +242,9 @@ def measure_tick_overhang_pt(labels: list[str], axis_w_pt: float) -> float:
 
 
 def measure_name_column_pt(labels: list[str]) -> float:
-    """Return the width, in points, that ``labels`` need as horizontal y-axis tick text.
+    """Return the width needed for horizontal y-axis labels, in points.
 
-    The companion to :func:`measure_tick_band_pt` for the row-per-modification layout, where a name
-    costs width instead of height. Measured for the same reason: a reservation pinned to the
-    longest name in today's cell clips the first time a longer one is scored, and a clipped
-    chemistry name is the defect this layout exists to avoid.
+    Include the widest rendered label, tick length and tick padding.
 
     Example
     -------
@@ -270,18 +257,10 @@ def measure_name_column_pt(labels: list[str]) -> float:
 
 
 def stratum_labels(frame: pd.DataFrame, strata: list[str]) -> list[str]:
-    """Return the tick labels for ``strata``, in order: the full modification token, never a slug.
+    """Return full modification names in ``strata`` order.
 
-    The one place tick text is derived. Nothing is shortened. Fixed-width truncation was tried and
-    removed: ``Any_N-term`` alone is 10 characters, so a tight budget printed five different strata
-    as an identical ``...@Any_N-term`` and merged two ``Pro->`` isomers. Growing the budget until
-    every label was unique fixed the ambiguity but still shipped names like ``Pro->(1R,3S,5R)-2-…``,
-    which names no chemistry at all. Height is the cheaper thing to spend, and
-    :func:`measure_tick_band_pt` is how a caller finds out how much.
-
-    `strata` are filesystem slugs while the ticks show the modification names, so a caller that
-    wants to *measure* the labels before sizing a page has to come through here, or the reserved
-    band is sized from strings the figure never draws.
+    When available, append the reference-backbone count and flag counts below 32.
+    Use these labels when measuring layout so the reserved space matches the plot.
     """
     labels = list(frame.groupby("stratum").modification.first().reindex(strata))
     if "n_backbones" in frame:
@@ -585,11 +564,7 @@ def _strip_label(key: str) -> str:
 def availability_rows(
     frame: pd.DataFrame, strata: list[str], metric: str, *, exceptions_only: bool = False
 ) -> tuple[list[str], dict[str, set[str]]]:
-    """Return the grid's model rows and each model's covered strata.
-
-    A competitor sitting on zero and a competitor that never ran look identical on a scatter --
-    both are an absent or floor-level dot -- but they mean opposite things. One is a measured
-    failure, the other is no measurement. The grid separates them for every model at once.
+    """Return models in display order and their strata with observed metric values.
 
     Parameters
     ----------
@@ -600,8 +575,7 @@ def availability_rows(
     metric : str
         Metric whose presence defines "produced a result".
     exceptions_only : bool, optional
-        Return only models missing at least one stratum. Used by the composite, where three
-        stacked grids would not fit the 170 mm artwork ceiling.
+        Return only models missing a result for at least one requested stratum.
 
     Returns
     -------
@@ -644,15 +618,10 @@ def _capability_positions(
 
 
 def draw_availability(gax: plt.Axes, frame: pd.DataFrame, strata: list[str], metric: str) -> int:
-    """Fill ``gax`` with the coverage grid: one row per model, one cell per stratum.
+    """Draw decoder capability and result availability for each model and stratum.
 
-    The grid gets its own axes, x-shared with the metric panel above it, rather than floating in
-    the margin. Twelve rows plus a legend plus a stack of rotated tick labels do not fit a panel
-    authored at 2.2 in, so the figure grows a dedicated band instead of squeezing: an earlier
-    free-floating version had `tight_layout` silently reject the reservation and drop the grid.
-
-    Absence is drawn as well as presence -- an empty cell on a pale track, not blank paper --
-    because "no marker here" is exactly the ambiguity the grid exists to remove.
+    Use ``gax`` for the grid, sharing x positions with the metric panel. Strata
+    without a result retain an empty background track.
 
     Parameters
     ----------
@@ -857,15 +826,10 @@ def draw_metric_horizontal(
     strata: list[str],
     intervals: pd.DataFrame | None = None,
 ) -> list[str]:
-    """Draw one metric with modifications on the y axis and the value on x.
+    """Draw metric values on x against full modification labels on y.
 
-    The vertical layout has to rotate the modification names 45 degrees, and a rotated stack costs
-    height proportional to the label length -- which is why it truncates. Turned on its side the
-    names read horizontally at full length and cost WIDTH, of which a 183 mm page has plenty.
-    Nothing is abbreviated here.
-
-    It also makes the comparison literal: with the value on x, recall on the left and precision on
-    the right are the same axis read twice, and a modification's row lines up across both columns.
+    Show reference-spectrum counts in the background and available bootstrap
+    intervals beside model markers.
 
     Parameters
     ----------
@@ -940,17 +904,10 @@ def coverage_labels(
     total_strata: int,
     intervals: pd.DataFrame | None = None,
 ) -> list[str]:
-    """Return legend labels, stating coverage and interval availability where either is partial.
+    """Return model labels with partial stratum coverage and unavailable intervals.
 
-    A model absent from a stratum simply has no marker there, which is easy to miss on a 58-tick
-    axis. Without the count a reader compares a model scored on 13 strata against one scored on 58
-    as though they were the same measurement. Models at full coverage are left unannotated so the
-    suffix means something when it appears.
-
-    A missing error bar is easier to miss still, and worse: the marker is drawn either way, so a
-    model with no interval reads as a model whose interval is too small to see. When bootstrap
-    rows are absent, :func:`_interval_bounds` returns None. Saying so in the key distinguishes an
-    absent measurement and a precise one.
+    Coverage counts strata with observed values. Missing or non-estimable intervals
+    are reported among those covered strata.
 
     Parameters
     ----------
@@ -1125,19 +1082,9 @@ def add_legend(  # noqa: PLR0913 - figure, data, keys, intervals and both reserv
     reserve_left: float = 0.0,
     intervals: pd.DataFrame | None = None,
 ) -> None:
-    """Draw the model key inside ``fig`` as a strip below the axes, and reserve room for it.
+    """Draw model and capability legends below the axes and reserve their height.
 
-    Every figure carries its own legend so a panel is readable on its own. Placing it is not
-    enough: the strip has to be reserved, or it lands on whatever is already at that edge -- an
-    earlier version anchored at the top and printed straight over the axes title. The reservation
-    and the legend are computed together here because a hand-tuned `rect` drifts the moment the
-    model list changes length or a coverage suffix appears.
-
-    Below the axes the strip has to clear the rotated tick labels and the x label, both of which
-    are taller than anything at the top edge, so the measurement matters more here, not less.
-
-    `borderpad=0` matters for the same reason it does elsewhere: matplotlib's default 0.4 padding
-    lives inside the artist, where `bbox_inches="tight"` cannot see it.
+    Measure the legends before adjusting the layout to clear the plot labels.
 
     Parameters
     ----------
@@ -1152,8 +1099,7 @@ def add_legend(  # noqa: PLR0913 - figure, data, keys, intervals and both reserv
     reserve_left : float, optional
         Extra figure-fraction band to keep clear at the left, for the strip's row labels.
     intervals : pd.DataFrame or None, optional
-        Loaded bootstrap intervals, forwarded to :func:`coverage_labels` so a model drawn
-        without whiskers is named as such rather than reading as a precise one.
+        Bootstrap metadata used to label unavailable intervals.
     """
     height_pt = draw_panel_legends(fig, frame, keys, intervals)
     strip = height_pt / (fig.get_figheight() * POINTS_PER_INCH)
@@ -1161,7 +1107,10 @@ def add_legend(  # noqa: PLR0913 - figure, data, keys, intervals and both reserv
 
 
 def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
-    """Export availability and distinct estimands without pretending balanced points have intervals."""
+    """Export availability, spectrum-weighted and backbone-balanced points, and capabilities.
+
+    Mark backbone-balanced intervals as unavailable because they are not computed.
+    """
     out_dir.mkdir(parents=True, exist_ok=True)
     frame.to_csv(out_dir / "ptm_population_availability.csv", index=False)
     sensitivity = frame.copy()

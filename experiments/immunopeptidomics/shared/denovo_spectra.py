@@ -64,11 +64,7 @@ def load_labels(gt_parquet: str) -> pd.DataFrame:
 
 
 def has_predictions(pred_dir: str) -> bool:
-    """Whether ``pred_dir`` holds any prediction CSVs for :func:`load_top_beam` to read.
-
-    Staging creates a model's output directory before its inference job writes into it, so the directory
-    existing is not evidence that the model has run: a mid-flight model must be skipped, not loaded.
-    """
+    """Return whether the directory contains any ``*_predictions.csv`` files."""
     return bool(glob.glob(os.path.join(pred_dir, "*_predictions.csv")))
 
 
@@ -135,16 +131,10 @@ def _cache_path(pred_dir: str, files: list[str], alphabet_contract: str | Path |
 
 
 def _store(cache: Path, frame: pd.DataFrame) -> None:
-    """Publish a cache entry atomically, then drop the entries it supersedes.
+    """Write a shared cache atomically and remove superseded entries.
 
-    Renders run concurrently against these paths, so the parquet is written to a sibling temp file and
-    renamed: a reader sees either the previous entry or the complete new one, never a partial file. The
-    temp file must be a sibling because os.replace is only atomic within a filesystem, and these
-    targets are on GPFS while a node's /tmp is local.
-
-    mkstemp creates 0600, which in this group-shared tree would publish a cache only its author can
-    read, so the mode is widened to match the prediction files beside it. A cache is an optimisation,
-    not a requirement: an unwritable root warns and recomputes rather than failing a figure.
+    Use a sibling temporary file with group-readable permissions. If writing
+    fails, log a warning; the caller can continue with the computed table.
     """
     tmp = None
     try:
@@ -166,10 +156,10 @@ def _store(cache: Path, frame: pd.DataFrame) -> None:
 
 
 def load_top_beam(pred_dir: str, *, alphabet_contract: str | Path | None = None, refresh: bool = False) -> pd.DataFrame:
-    """Top-beam prediction per spectrum for one model, cached across processes.
+    """Load one top-beam prediction per spectrum, using a shared normalization cache.
 
-    The saved vocabulary is loaded on every call. Cached normalization is not
-    authenticated; request refresh after replacing predictions or saved alphabets.
+    Set ``refresh=True`` after replacing prediction files or saved alphabets;
+    cache keys track paths and schema, not file contents.
 
     Parameters
     ----------
@@ -212,34 +202,26 @@ def load_top_beam(pred_dir: str, *, alphabet_contract: str | Path | None = None,
 def novel_on_unidentified(
     preds: pd.DataFrame, lab: pd.DataFrame, length_range: tuple[int, int] | None = None
 ) -> pd.DataFrame:
-    """Predictions that go beyond the search engine: unidentified scan, peptide the search never reported.
+    """Select new peptide backbones on spectra unidentified by the search engine.
 
-    Three filters, all necessary. The scan must carry no ground-truth PSM, because a peptide missing from the
-    ground truth on an *identified* spectrum is a sequencing error rather than a discovery. The peptide must
-    be absent from the whole ground-truth peptide set, so re-detecting a known peptide on another scan does
-    not count as new. And it must be a real sequence: decoder tokens leak into the peptide string on exactly
-    these noisy spectra (11.7% of AlphaNovo's predictions here), and a ``<UNK>`` is not a discovery.
-
-    Restricted to raw files the search actually processed: a run nobody searched cannot support a claim
-    about what the search missed.
+    Keep only searched runs, spectra without a search PSM, and standard-residue
+    backbones absent from the complete search peptide set.
 
     Parameters
     ----------
     preds : pd.DataFrame
-        Output of :func:`load_top_beam`, covering every spectrum the model was run on.
+        Top-beam predictions returned by ``load_top_beam``.
     lab : pd.DataFrame
-        Output of :func:`load_labels`.
-    length_range : tuple[int, int] | None
-        Inclusive peptide-length window, e.g. ``(8, 11)`` for class I. Pass it whenever the yield is compared
-        against a binding predictor: the predictors only score the ligand window, so an unrestricted count
-        would be measured over a wider population than its validated subset.
+        Search-labelled spectra returned by ``load_labels``.
+    length_range : tuple[int, int] or None
+        Inclusive peptide-length bounds. Use the binding predictor's bounds when
+        comparing this population with binding results.
 
     Returns
     -------
     pd.DataFrame
-        ``rawbase``, ``scan``, ``pep_pred``, ``score`` and the ``sample`` the raw file belongs to (needed to
-        know which genotype a peptide should be scored against). Empty when the model only ever saw labelled
-        spectra, which is the case for every model run on ``mgf_labeled/``.
+        Selected predictions with run, scan, backbone, confidence and sample fields.
+        Empty if all predicted spectra already have search labels.
     """
     rawbase_sample = lab.drop_duplicates("rawbase").set_index("rawbase")["sample"]
     labelled_scans = set(zip(lab["rawbase"], lab["scan"], strict=True))

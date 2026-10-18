@@ -77,11 +77,9 @@ _NON_L_IDX = [i for i in range(len(AMINO_ACIDS)) if i != _L_IDX]
 
 
 def merge_il(matrix: np.ndarray) -> np.ndarray:
-    """Fold leucine mass into isoleucine, zeroing the L column.
+    """Combine leucine frequencies into isoleucine and zero the L column in a copy.
 
-    Mass spectrometry cannot distinguish isobaric I and L, and the upstream
-    pipeline relabels L as I. Apply the same convention to both motif matrices
-    before comparison.
+    Apply this I/L convention to both motif matrices before comparing them.
 
     Parameters
     ----------
@@ -97,7 +95,7 @@ def merge_il(matrix: np.ndarray) -> np.ndarray:
     Example
     -------
     >>> import numpy as np
-    >>> from motifs import merge_il, AA_TO_IDX
+    >>> from experiments.immunopeptidomics.shared.motifs import merge_il, AA_TO_IDX
     >>> m = np.zeros((1, 20))
     >>> m[0, AA_TO_IDX["L"]] = 0.3
     >>> m[0, AA_TO_IDX["I"]] = 0.1

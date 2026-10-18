@@ -43,33 +43,26 @@ def _sequences_from_arrow(file_path: Path) -> set[str]:
 
 
 def extract_training_sequences(training_dir: str, output: Path | None = None) -> set:
-    """
-    Extract unique peptide sequences from training data, with an optional text output.
+    """Read unique training peptide sequences and optionally write them to a text file.
 
-    Handles both HDF spectral libraries and Arrow IPC shards, because the
-    training splits changed format between versions: v0.7 is HDF, v0.8 is a
-    HuggingFace/Arrow dataset. The format is chosen by what the directory
-    actually contains rather than by a flag, so pointing this at either version
-    just works.
+    Search recursively for HDF files. If none are found, read Arrow shards.
 
     Parameters
     ----------
     training_dir : str
-        Directory containing training data (``*.hdf`` or ``*.arrow``, searched
-        recursively).
-    output : Path | None
-        Optional newline-separated output path
+        Directory containing HDF spectral libraries or Arrow shards.
+    output : Path | None, optional
+        Optional output file with one unique sequence per line.
 
     Returns
     -------
-    set
-        Set of unique peptide sequences
+    set[str]
+        Unique peptide sequences.
 
     Raises
     ------
     FileNotFoundError
-        If the directory holds neither HDF nor Arrow files. Silently returning an
-        empty set here would produce a de-leaking filter that removes nothing.
+        If no HDF files or Arrow shards are found.
     """
     root = Path(training_dir)
     hdf_files = sorted(root.rglob("*.hdf"))
