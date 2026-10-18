@@ -13,6 +13,8 @@
 # rendered from tables that are not comparable. That failure is otherwise invisible: a figure with one
 # model scored on a different spectrum population looks exactly like a figure where that model is worse.
 set -euo pipefail
-cd "${EVAL_REPO:-/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite}"
+REPO="${EVAL_REPO:-${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}}"
+[[ -f "$REPO/pyproject.toml" ]] || { echo "REPO_ROOT must name the alphanovo repository root" >&2; exit 1; }
+cd "$REPO"
 uv run python -m experiments.immunopeptidomics.shared.audit_denominators
 echo "AUDIT PASSED $(date +%T)"

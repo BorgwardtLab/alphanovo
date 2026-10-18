@@ -8,7 +8,7 @@
 # Sets TMPDIR and TMPDIR_TIER, creates the directory, and registers an EXIT trap
 # that removes it. Returns non-zero if nothing satisfies REQUIRED_GB.
 #
-# Why this exists: the login environment exports TMPDIR=/fs/pool/pool-hartout/.tmp,
+# Why this exists: a login environment can export a shared TMPDIR,
 # which every SLURM job inherits through --export=ALL. That path is shared GPFS,
 # tens of thousands of entries deep, and it gets pruned: on 2026-07-28 three
 # PiHelixNovo tasks had their spectrum-cache HDF5 deleted underneath them and died

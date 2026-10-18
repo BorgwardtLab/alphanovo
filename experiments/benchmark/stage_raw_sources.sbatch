@@ -23,7 +23,8 @@
 #SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/stage_raw_%A_%a.err
 set -euo pipefail
 
-REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
+REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}"
+[[ -f "$REPO/pyproject.toml" ]] || { echo "REPO_ROOT must name the alphanovo repository root" >&2; exit 1; }
 cd "$REPO"
 
 # Species order is the plan's key order, which is the cell's sorted HDF order.

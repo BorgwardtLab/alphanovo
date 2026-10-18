@@ -31,7 +31,9 @@
 # score: the matrix, the prediction dirs and the shared-run denominator all come from that file, so
 # scoring from a worktree on another branch silently evaluates a different set of models.
 set -euo pipefail
-cd "${EVAL_REPO:-/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite}"
+REPO="${EVAL_REPO:-${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}}"
+[[ -f "$REPO/pyproject.toml" ]] || { echo "REPO_ROOT must name the alphanovo repository root" >&2; exit 1; }
+cd "$REPO"
 EXPECTED=$(uv run python -m experiments.immunopeptidomics.shared.deleak plan --count)
 if [[ "${EVAL_SUBSET:-0}" != "1" && "${SLURM_ARRAY_TASK_COUNT:-0}" -ne "$EXPECTED" ]]; then
   echo "FAILED: array has ${SLURM_ARRAY_TASK_COUNT:-0} tasks but the registry needs $EXPECTED; resubmit with --array=0-$((EXPECTED - 1)), or set EVAL_SUBSET=1 for a deliberate partial re-run" >&2

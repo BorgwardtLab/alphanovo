@@ -18,7 +18,7 @@ fi
 readonly GROUP_MANIFEST=$1
 readonly MODEL_MANIFEST=$2
 readonly TASK_ID="${SLURM_ARRAY_TASK_ID:?submit this launcher as a SLURM array}"
-readonly BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
+readonly BENCH="${BENCHMARK_SUITE_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628}"
 readonly OUTPUT_ROOT="${3:-${BOOTSTRAP_OUTPUT_ROOT:-$BENCH/bootstrap/results/spectrum}}"
 readonly REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:?submit from the repository root or set REPO_ROOT}}"
 readonly NUM_REPLICATES=5000

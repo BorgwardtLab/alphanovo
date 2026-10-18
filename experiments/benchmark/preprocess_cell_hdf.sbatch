@@ -9,7 +9,9 @@
 #SBATCH --output=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/prep_%x_%j.out
 #SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/prep_%x_%j.err
 set -uo pipefail
-cd /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
+REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}"
+[[ -f "$REPO/pyproject.toml" ]] || { echo "REPO_ROOT must name the alphanovo repository root" >&2; exit 1; }
+cd "$REPO"
 uv run python - "$MGFDIR" "$OUT" <<'PY'
 import sys
 from pathlib import Path

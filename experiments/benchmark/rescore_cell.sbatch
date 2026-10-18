@@ -17,7 +17,7 @@
 set -euo pipefail
 
 REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:?submit from the repository root or set REPO_ROOT}}"
-BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
+BENCH="${BENCHMARK_SUITE_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628}"
 
 # Cells are an input, not a property of the driver: the published set is the three species cells,
 # and a run that also spans ptm_holdout passes it in rather than forking this script.

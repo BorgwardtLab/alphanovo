@@ -8,7 +8,9 @@
 # PXD006939 HLA-I results tail: adapt each model's raw output to predictions and
 # score PTM-aware reference recall. Writes eval_<model>_* under the bench dir.
 set -euo pipefail
-cd /fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/logo-plot-pipeline
+REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}"
+[[ -f "$REPO/pyproject.toml" ]] || { echo "REPO_ROOT must name the alphanovo repository root" >&2; exit 1; }
+cd "$REPO"
 SHARED=experiments/immunopeptidomics/shared
 CAMPAIGN=experiments.immunopeptidomics.shared.campaign
 BENCH=/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench

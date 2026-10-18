@@ -28,7 +28,7 @@
 #SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/iso_backfill_%A_%a.err
 set -euo pipefail
 
-RAWISO=/fs/pool/pool-hartout/pixi/rawiso
+RAWISO="${RAWISO:?set RAWISO to the prepared rawiso Pixi project}"
 PY=$RAWISO/.pixi/envs/default/bin/python
 
 read -r -a SPECIES <<< "${BENCH_SPECIES:-Chromera_Velia Monodelphis_domestica N_crassa Oryzias_latipes Phaeodactylum_tricornutum}"
