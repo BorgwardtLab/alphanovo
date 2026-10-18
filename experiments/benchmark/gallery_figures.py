@@ -1,7 +1,5 @@
 """Pure Matplotlib builders for exhaustive bootstrap gallery figures."""
 
-from __future__ import annotations
-
 from collections.abc import Iterable, Mapping, Sequence
 from typing import Literal
 

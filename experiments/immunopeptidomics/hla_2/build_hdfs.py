@@ -9,11 +9,12 @@ import os
 import sys
 from pathlib import Path
 
+from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
+
 
 def main() -> None:
     src_glob, out_dir = sys.argv[1], sys.argv[2]
     os.makedirs(out_dir, exist_ok=True)
-    from alphanovo.utils.converters.mzml_to_speclib import MzMLParser
 
     files = sorted(glob.glob(src_glob, recursive=True))
     print(f"{len(files)} mzML -> {out_dir}", flush=True)

@@ -26,7 +26,6 @@ from experiments.benchmark.bootstrap_metrics import (
     _token_rows,
 )
 from experiments.benchmark.registry import CFG, DatasetCell, load_datasets, load_models
-from experiments.benchmark.score import hdf_keeps_all_spectra
 from experiments.benchmark.score_cell import _competitor_models, _loader, _prediction_path, _target_hdf
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
 from external_model_evals.alphanovo import load_alphabet_contract
@@ -196,7 +195,6 @@ def evaluate_species(
     prepared = prepare_ground_truth(
         str(mgf),
         target_hdf=hdf,
-        accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
         reference_repair=cell.reference_repair,
     )
     with h5py.File(hdf, "r") as handle:

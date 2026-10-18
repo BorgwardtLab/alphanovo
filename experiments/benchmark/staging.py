@@ -1,7 +1,5 @@
 """Canonical on-pool paths and species-name normalization for the suite."""
 
-from __future__ import annotations
-
 import os
 import tempfile
 from functools import cache

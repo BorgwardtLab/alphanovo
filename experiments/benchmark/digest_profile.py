@@ -15,8 +15,6 @@ Scientific schema checks match the spectral-quality artifact; refresh explicitly
 after replacing source data.
 """
 
-from __future__ import annotations
-
 import random
 from collections import Counter
 from pathlib import Path

@@ -359,7 +359,6 @@ def test_load_sequence_coverage_requires_validated_full_distribution(tmp_path):
 
 
 def test_figure_catalog_keeps_violin_main_and_mean_supplement_without_fallback(tmp_path, monkeypatch):
-    from experiments.benchmark import publication_figures, report
 
     table = pd.DataFrame(
         [
@@ -435,7 +434,7 @@ def test_figure_catalog_keeps_violin_main_and_mean_supplement_without_fallback(t
         "plot_precision_recall_panel",
     ):
         figure = [object()] if name in stack_builders else object()
-        monkeypatch.setattr(publication_figures, name, lambda *_args, _figure=figure, **_kwargs: _figure)
+        monkeypatch.setattr(report, name, lambda *_args, _figure=figure, **_kwargs: _figure)
     monkeypatch.setattr(
         report,
         "_export_record",
@@ -612,7 +611,6 @@ GALLERY_VARIANTS = {
 
 
 def _stub_catalog_exports(monkeypatch, tmp_path):
-    from experiments.benchmark import gallery_figures, publication_figures, report
 
     monkeypatch.setattr(
         report,
@@ -637,34 +635,22 @@ def _stub_catalog_exports(monkeypatch, tmp_path):
     monkeypatch.setattr(report, "load_quality", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(report, "load_cell_pr_curves", lambda *_args, **_kwargs: {})
     monkeypatch.setattr(report, "load_mgf_spectrum_counts", lambda *_: {"species_a": 1})
-    for module, names in (
-        (
-            publication_figures,
-            (
-                "plot_availability_matrix",
-                "plot_benchmark_landscape",
-                "plot_challenging_generalization",
-                "plot_challenging_generalization_means",
-                "plot_precision_coverage_panel",
-                "plot_precision_recall_panel",
-                "plot_species_race",
-            ),
-        ),
-        (
-            gallery_figures,
-            (
-                "plot_bar_legend",
-                "plot_model_bars",
-            ),
-        ),
+    for name in (
+        "plot_availability_matrix",
+        "plot_benchmark_landscape",
+        "plot_challenging_generalization",
+        "plot_challenging_generalization_means",
+        "plot_precision_coverage_panel",
+        "plot_precision_recall_panel",
+        "plot_species_race",
+        "plot_bar_legend",
+        "plot_model_bars",
     ):
-        for name in names:
-            figure = [object()] if name in stack_builders else object()
-            monkeypatch.setattr(module, name, lambda *_args, _figure=figure, **_kwargs: _figure)
+        figure = [object()] if name in stack_builders else object()
+        monkeypatch.setattr(report, name, lambda *_args, _figure=figure, **_kwargs: _figure)
 
 
 def test_gallery_catalog_covers_every_cell_metric_and_species(monkeypatch, gallery_inputs, tmp_path):
-    from experiments.benchmark import report
 
     _stub_catalog_exports(monkeypatch, tmp_path)
 
@@ -717,7 +703,6 @@ def test_gallery_catalog_covers_every_cell_metric_and_species(monkeypatch, galle
 
 
 def test_gallery_catalog_filenames_encode_hierarchy(monkeypatch, gallery_inputs, tmp_path):
-    from experiments.benchmark import report
 
     _stub_catalog_exports(monkeypatch, tmp_path)
 

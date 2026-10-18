@@ -1,7 +1,5 @@
 """Single-file HTML report of every benchmark figure, built from real results."""
 
-from __future__ import annotations
-
 import html
 import multiprocessing
 import os
@@ -25,8 +23,25 @@ import typer
 from loguru import logger
 
 from experiments.benchmark.gallery_data import BootstrapEvidence, aggregate_dataset_intervals, load_bootstrap_evidence
-from experiments.benchmark.gallery_figures import POOLED_REGIME
-from experiments.benchmark.plotting import FIGURE_FORMATS, HEADLINE_CELLS, PR_COMPARISON_CELLS, ordered_models
+from experiments.benchmark.gallery_figures import (
+    POOLED_REGIME,
+    bar_legend_statuses,
+    plot_bar_legend,
+    plot_five_species_regime_summary,
+    plot_five_species_summary,
+    plot_model_bars,
+    plot_regime_digest_panel,
+    plot_regime_metric_panel,
+    regime_column_key,
+    regime_columns,
+)
+from experiments.benchmark.plotting import (
+    FIGURE_FORMATS,
+    HEADLINE_CELLS,
+    PR_COMPARISON_CELLS,
+    export_figure_bundle,
+    ordered_models,
+)
 from experiments.benchmark.pr_reporting import (
     PrBootstrapConfig,
     PrCurveRequirements,
@@ -35,8 +50,23 @@ from experiments.benchmark.pr_reporting import (
     load_mgf_spectrum_counts,
     load_species_pr_curves,
 )
+from experiments.benchmark.publication_figures import (
+    availability_header,
+    plot_availability_matrix,
+    plot_benchmark_landscape,
+    plot_challenging_generalization,
+    plot_challenging_generalization_means,
+    plot_precision_coverage_panel,
+    plot_precision_recall_panel,
+    plot_species_race,
+)
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import HEADLINE_METRICS as METRICS
+from experiments.benchmark.spectral_quality import (
+    quality_metadata_path,
+    validate_quality_metadata,
+    validate_sequence_coverage_artifact,
+)
 from experiments.benchmark.staging import bench_root, normalize_species
 from external_model_evals._common import publishes_fdr
 
@@ -481,10 +511,6 @@ def load_quality(
         Normalized quality data with source metadata in ``attrs``, or ``None``
         when no candidate has a matching provenance sidecar.
     """
-    from experiments.benchmark.spectral_quality import (
-        quality_metadata_path,
-        validate_quality_metadata,
-    )
 
     if expected_mgf_dir is None:
         cells = load_datasets(CFG / "datasets.yaml")
@@ -525,7 +551,6 @@ def load_sequence_coverage(
     expected_mgf_dir: Path | None = None,
 ) -> pd.DataFrame | None:
     """Read a provenance-validated full sequence-coverage distribution."""
-    from experiments.benchmark.spectral_quality import validate_sequence_coverage_artifact
 
     if expected_mgf_dir is None:
         expected_mgf_dir = load_datasets(CFG / "datasets.yaml")[cell].mgf_dir
@@ -573,10 +598,6 @@ def load_digest_profile(
     expected_mgf_dir: Path | None = None,
 ) -> pd.DataFrame | None:
     """Read a provenance-validated per-species PTM and C-terminal digest profile."""
-    from experiments.benchmark.spectral_quality import (
-        quality_metadata_path,
-        validate_quality_metadata,
-    )
 
     if expected_mgf_dir is None:
         expected_mgf_dir = load_datasets(CFG / "datasets.yaml")[cell].mgf_dir
@@ -641,7 +662,6 @@ def species_lead_takeaway(
     ValueError
         If the cell has no observed values for the metric.
     """
-    from experiments.benchmark.plotting import ordered_models
 
     status_column = f"status_{metric}"
     required = {"model", "dataset", "species", metric, status_column}
@@ -694,7 +714,6 @@ def _export_record(  # noqa: PLR0913 - narrative fields travel together with eac
     variant: str,
 ) -> FigureRecord:
     """Export one figure and pair it with its report narrative."""
-    from experiments.benchmark.plotting import export_figure_bundle
 
     paths = export_figure_bundle(fig, filename, output_dir)
     plt.close(fig)
@@ -874,12 +893,6 @@ def _regime_panel_records(  # noqa: PLR0913 - each panel is identified by every 
     list[FigureRecord]
         One record per metric-by-regime panel, then per digest-row panel.
     """
-    from experiments.benchmark.gallery_figures import (
-        plot_regime_digest_panel,
-        plot_regime_metric_panel,
-        regime_column_key,
-        regime_columns,
-    )
 
     columns = regime_columns(digest, list(species_order))
     tasks: list[tuple] = []
@@ -981,7 +994,6 @@ def _species_race_tasks(
     tasks in one ordered list. Rendering races eagerly while deferring the rest is what reordered
     the catalog once already: the records came out grouped by kind instead of by dataset.
     """
-    from experiments.benchmark.publication_figures import availability_header, plot_species_race
 
     output_dir.mkdir(parents=True, exist_ok=True)
     tasks: list[tuple] = []
@@ -1202,7 +1214,6 @@ def _gallery_records(  # noqa: PLR0913 - each catalog input stays explicit
     workers: int = 1,
 ) -> list[FigureRecord]:
     """Export one standalone model-bar panel per species and metric."""
-    from experiments.benchmark.gallery_figures import bar_legend_statuses, plot_bar_legend, plot_model_bars
 
     tasks: list[tuple] = []
     direct = bootstrap_evidence.direct
@@ -1334,14 +1345,6 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
     list[FigureRecord]
         Ordered figure catalog for the HTML report.
     """
-    from experiments.benchmark.publication_figures import (
-        plot_availability_matrix,
-        plot_benchmark_landscape,
-        plot_challenging_generalization,
-        plot_challenging_generalization_means,
-        plot_precision_coverage_panel,
-        plot_precision_recall_panel,
-    )
 
     output_dir.mkdir(parents=True, exist_ok=True)
     # Published before any pool forks so workers inherit these copy-on-write instead of unpickling
@@ -1479,8 +1482,6 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
     digest = load_digest_profile(root, "five_deleaked", expected_mgf_dir=five_deleaked_mgf)
     test_species = dataset_species.get("five_deleaked") if dataset_species is not None else None
     if digest is not None and bootstrap_evidence is not None and test_species:
-        from experiments.benchmark.gallery_figures import plot_five_species_regime_summary, plot_five_species_summary
-
         if pooled_evidence is None:
             raise ValueError(
                 "pooled_evidence is required to draw the digest-regime summary; run "

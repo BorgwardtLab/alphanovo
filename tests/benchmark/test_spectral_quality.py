@@ -1,7 +1,5 @@
 """Tests for the spectral-quality / digest analysis."""
 
-from __future__ import annotations
-
 import numpy as np
 import pytest
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON

@@ -23,8 +23,6 @@ Run
 ``uv run python -m experiments.benchmark.spectral_quality --help``
 """
 
-from __future__ import annotations
-
 import json
 import random
 import re

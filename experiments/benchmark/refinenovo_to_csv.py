@@ -9,8 +9,6 @@ recovers a ``title,prediction,charge,score`` table in file order (which matches 
 order), so the ``instanovo`` scorer (``prediction_column: prediction``) can read it.
 """
 
-from __future__ import annotations
-
 import re
 from pathlib import Path
 

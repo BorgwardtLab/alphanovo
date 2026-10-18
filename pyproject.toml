@@ -98,9 +98,6 @@ line-length = 120
 target-version = "py313"
 # output-format = "concise"  # for LLM agents
 
-[tool.ruff.per-file-target-version]
-"experiments/benchmark/refinenovo_native.py" = "py310"
-
 [tool.ruff.lint.pydocstyle]
 convention = "numpy"
 
@@ -151,7 +148,6 @@ ignore = [
     "TRY003", # Avoid specifying long messages outside the exception class
     "ANN002", # Missing type annotation for `*args`
     "ANN003", # Missing type annotation for `**kwargs
-    "FA102", # Missing `from __future__ import annotations
     "EM101", # Exception must not use a string literal, assign to variable first
     "D104", # Missing docstring in public package
     "ANN204", # Missing return type annotation for special method `__init__`
@@ -160,7 +156,6 @@ ignore = [
 
     # Surfaced by newer ruff releases under select=["ALL"]; the pinned pre-commit ruff never
     # enforced them, so the repo has never been clean against them.
-    "PLC0415", # import-outside-top-level: local imports are allowed where strictly necessary
     "RUF059", # TODO fix: unused-unpacked-variable
     "PLC0207", # TODO fix: missing-maxsplit-arg
     "RUF043", # TODO fix: pytest-raises-ambiguous-pattern

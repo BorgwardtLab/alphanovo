@@ -14,8 +14,6 @@ Spectra are never downloaded: parquet column projection over
 :class:`huggingface_hub.HfFileSystem` transfers only the peptide column.
 """
 
-from __future__ import annotations
-
 import io
 import json
 import zipfile

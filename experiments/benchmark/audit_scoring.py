@@ -35,7 +35,6 @@ from experiments.benchmark.bootstrap_metrics import (
     _token_rows,
 )
 from experiments.benchmark.registry import load_datasets, load_models
-from experiments.benchmark.score import hdf_keeps_all_spectra
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.score_cell import _competitor_models, _loader, _prediction_path, _target_hdf
 from experiments.benchmark.scoring_validation import (
@@ -237,7 +236,6 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
     prepared = prepare_ground_truth(
         str(mgf),
         target_hdf=hdf,
-        accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
         reference_repair=cell.reference_repair,
     )
     target_identity = _target_identity(prepared)

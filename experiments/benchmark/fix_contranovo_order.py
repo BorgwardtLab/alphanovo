@@ -25,8 +25,6 @@ Two id schemes:
   logged, and refused under ``require_clean`` since only re-inference can resolve it.
 """
 
-from __future__ import annotations
-
 import re
 from collections import Counter, defaultdict, deque
 from pathlib import Path

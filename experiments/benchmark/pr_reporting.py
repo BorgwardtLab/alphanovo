@@ -1,7 +1,5 @@
 """Validated precision curves, bootstrap bands, and availability reporting."""
 
-from __future__ import annotations
-
 import hashlib
 import json
 import os
