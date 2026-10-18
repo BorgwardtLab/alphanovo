@@ -6,6 +6,10 @@ import yaml
 from alphabase.constants.modification import MOD_MASS
 from alphabase.peptide.fragment import filter_valid_charged_frag_types, get_charged_frag_types
 
+MODIFICATION_TERMINI = frozenset(
+    name.rsplit("@", 1)[1].rsplit("^", 1)[-1] for name in MOD_DF["mod_name"] if name.endswith(("_N-term", "_C-term"))
+)
+
 # Load vocabulary configuration
 VOCABULARY = {}
 vocabulary_path = os.path.join(os.path.dirname(__file__), "vocabulary.yaml")

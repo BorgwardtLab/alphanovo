@@ -317,7 +317,10 @@ def prepare_alphanovo_pair(
         raise ValueError("Prepared HDF references and AlphaNovo predictions differ in row count")
 
     native_rows = coerce_token_sequences(best["peptide_prediction"].tolist())
-    prediction_rows = [list(alphanovo._prediction_tokens(row.tolist(), prediction_alphabet)) for row in native_rows]
+    prediction_rows = [
+        list(alphanovo._iter_prediction_residues_and_annotations(row.tolist(), prediction_alphabet))
+        for row in native_rows
+    ]
     prediction_mods = [
         ";".join(annotation for _residue, annotation in row if annotation is not None) for row in prediction_rows
     ]
