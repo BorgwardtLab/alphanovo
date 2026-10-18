@@ -837,6 +837,66 @@ def test_scoring_registries_materialize_validation_excluded_input_views(
     assert set(audit["cells"]) == {"five_leaked", "ptm_holdout", "five_derived"}
 
 
+def test_species_hla_selection_excludes_unselected_ptm_inputs_and_panels(campaign: Path) -> None:
+    base = campaign / "waves/benchmark-full/plan.json"
+    payload = _read(base)
+    payload["tasks"] = [task for task in payload["tasks"] if task["cell"] != "ptm_holdout"]
+    for index, task in enumerate(payload["tasks"]):
+        task["index"] = index
+        task["environment"]["TMPDIR"] = str(base.parent / "work" / str(index))
+    _write(base, payload)
+    replacement = _replacement(campaign)
+    selection_path = _declare(campaign, replacement)
+    selection, plans = _native_selection(campaign, selection_path)
+    generation = campaign / "product_generations/species-hla"
+
+    dependencies = _scoring_registries(campaign, generation, None, selection, plans, ())
+
+    datasets = repair_products.yaml.safe_load((generation / "config/datasets.yaml").read_text())
+    assert set(datasets["cells"]) == {"five_leaked", "five_derived"}
+    assert not any("ptm_holdout" in str(path) or "reference_repair" in str(path) for path in dependencies)
+    models = repair_products.yaml.safe_load((generation / "config/models.yaml").read_text())
+    assert all("ptm_holdout" not in model["prediction_dirs"] for model in models["models"].values())
+    hla = _read(generation / "config/hla_config.json")["hla1_pxd6939"]
+    assert set(hla["alphabet_contracts"]) == {"alphanovo"}
+    assert Path(hla["gt"]).resolve() == campaign / "inputs/hla1_pxd6939/reference.parquet"
+    commands = repair_products._panel_commands(campaign, {"ptm_cell_root": None, "workers": 2}, generation / "panels")
+    assert [command[2] for command in commands] == ["experiments.benchmark.report"]
+
+
+@pytest.mark.parametrize("ptm_root", [None, "missing-contract"])
+def test_registered_ptm_still_requires_authoritative_reference_repair(campaign: Path, ptm_root: str | None) -> None:
+    replacement = _replacement(campaign)
+    selection_path = _declare(campaign, replacement)
+    selection, plans = _native_selection(campaign, selection_path)
+    generation = campaign / "product_generations/invalid-ptm"
+    root = campaign / ptm_root if ptm_root is not None else None
+
+    if root is None:
+        with pytest.raises(ValueError, match="registered PTM products require --ptm-cell-root"):
+            _scoring_registries(campaign, generation, root, selection, plans, ())
+    else:
+        root.mkdir()
+        with pytest.raises(FileNotFoundError, match="reference_repair.json"):
+            _scoring_registries(campaign, generation, root, selection, plans, ())
+    assert not (generation / "config").exists()
+
+
+def test_registered_ptm_retains_both_panel_populations(campaign: Path) -> None:
+    ptm = campaign / "inputs/benchmark/ptm_holdout"
+    destination = campaign / "product_generations/full/panels"
+    commands = repair_products._panel_commands(campaign, {"ptm_cell_root": str(ptm), "workers": 2}, destination)
+    assert [command[2] for command in commands] == [
+        "experiments.benchmark.report",
+        "experiments.benchmark.ptm_holdout_panels",
+        "experiments.benchmark.ptm_holdout_panels",
+    ]
+    assert commands[1][commands[1].index("--cell-root") + 1] == str(ptm)
+    assert commands[1][commands[1].index("--out-dir") + 1] == str(destination / "ptm")
+    assert commands[2][commands[2].index("--out-dir") + 1] == str(destination / "ptm_all_strata")
+    assert commands[2][-2:] == ["--min-psms", "3"]
+
+
 @pytest.mark.parametrize("storage_alias", [False, True])
 def test_product_plan_refuses_existing_or_nested_generation_roots(campaign: Path, *, storage_alias: bool) -> None:
     generation = campaign / "product_generations/first"

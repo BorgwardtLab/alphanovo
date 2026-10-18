@@ -99,6 +99,78 @@ def _publish(bench: deleak.Benchmark, gt_path: Path, shared_path: Path) -> None:
         )
 
 
+def test_explicit_unavailable_model_is_reported_without_imputing_predictions(tmp_path, monkeypatch):
+    original, gt, runs = _benchmark(tmp_path, monkeypatch)
+    config = tmp_path / "campaign.json"
+    reason = "Native candidate initialization failed"
+    config.write_text(
+        json.dumps(
+            {
+                "fixture": {
+                    "gt": original.gt,
+                    "eval_dir": original.eval_dir,
+                    "cohort_path": original.cohort_path,
+                    "pred_dirs": {"model_a": original.pred_dirs["model_a"]},
+                    "unavailable_models": {"model_b": reason},
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("HLA_CAMPAIGN_CONFIG", str(config))
+    configured = deleak._configured_benchmarks()
+    monkeypatch.setattr(deleak, "BENCHMARKS", configured)
+    monkeypatch.setattr(audit_denominators, "BENCHMARKS", configured)
+    bench = configured["fixture"]
+    assert bench.unavailable_models == {"model_b": reason}
+    assert bench.gt == original.gt
+    assert bench.cohort_path == original.cohort_path
+    _publish(bench, gt, runs)
+    report = audit_denominators.audit_variant("fixture", deleaked=False)
+    assert report["ok"] is True
+    assert report["models_expected"] == 2
+    assert report["models_complete"] == 1
+    assert report["unavailable_models"] == {"model_b": reason}
+    assert report["gt_labeled"] == 1
+    assert not (Path(bench.eval_dir) / "eval_model_b_overall.csv").exists()
+    Path(bench.cohort_path).unlink()
+    assert audit_denominators.audit_variant("fixture", deleaked=False)["unavailable_models"] == {"model_b": reason}
+
+
+@pytest.mark.parametrize(
+    ("active", "unavailable"),
+    [
+        (("model_a",), {}),
+        (("model_a",), {"model_b": ""}),
+        (("model_a",), {"model_b": "   "}),
+        (("model_a",), {"model_b": None}),
+        (("model_a", "model_b"), {"model_b": "Unavailable"}),
+        (("model_a",), {"unknown": "Unavailable"}),
+        (("model_a", "unknown"), {"model_b": "Unavailable"}),
+    ],
+)
+def test_hla_availability_rejects_silent_missing_overlap_unknown_or_empty_reasons(
+    tmp_path, monkeypatch, active, unavailable
+):
+    original, _, _ = _benchmark(tmp_path, monkeypatch)
+    config = tmp_path / "campaign.json"
+    config.write_text(
+        json.dumps(
+            {
+                "fixture": {
+                    "gt": original.gt,
+                    "eval_dir": original.eval_dir,
+                    "cohort_path": original.cohort_path,
+                    "pred_dirs": {model: str(tmp_path / model) for model in active},
+                    "unavailable_models": unavailable,
+                }
+            }
+        )
+    )
+    monkeypatch.setenv("HLA_CAMPAIGN_CONFIG", str(config))
+    with pytest.raises(ValueError, match="every registered model exactly once"):
+        deleak._configured_benchmarks()
+
+
 def _marker(prefix: Path) -> dict[str, Any]:
     return json.loads(Path(f"{prefix}_generation.json").read_text())
 

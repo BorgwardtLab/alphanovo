@@ -43,6 +43,8 @@ class Benchmark:
         :func:`materialize` validates and preserves its derived parquet.
     heldout_rows : int or None
         Expected rows in a source-managed heldout parquet.
+    unavailable_models : dict[str, str]
+        Explicit reasons for registered models without prediction outputs.
     """
 
     hla_class: str
@@ -53,6 +55,7 @@ class Benchmark:
     heldout_rows: int | None = None
     cohort_path: str = ""
     alphabet_contracts: dict[str, str] = field(default_factory=dict)
+    unavailable_models: dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         """Validate the source-managed heldout contract."""
@@ -160,9 +163,18 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
     for key, entry in config.items():
         original = BENCHMARKS[key]
         required = {"gt", "eval_dir", "pred_dirs", "cohort_path"}
-        if not required <= entry.keys() or set(entry["pred_dirs"]) != set(original.pred_dirs):
+        unavailable = entry.get("unavailable_models", {})
+        if (
+            not required <= entry.keys()
+            or not isinstance(entry["pred_dirs"], dict)
+            or not isinstance(unavailable, dict)
+            or any(not isinstance(reason, str) or not reason.strip() for reason in unavailable.values())
+            or set(entry["pred_dirs"]) & set(unavailable)
+            or set(entry["pred_dirs"]) | set(unavailable) != set(original.pred_dirs)
+        ):
             raise ValueError(
-                f"{key}: configure GT, eval_dir, cohort_path and every registered model prediction directory"
+                f"{key}: configure GT, eval_dir, cohort_path and every registered model exactly once "
+                "as a prediction directory or an explicit nonempty unavailable reason"
             )
         result[key] = Benchmark(
             original.hla_class,
@@ -173,6 +185,7 @@ def _configured_benchmarks() -> dict[str, Benchmark]:
             original.heldout_rows,
             entry["cohort_path"],
             alphabet_contracts=entry.get("alphabet_contracts", {}),
+            unavailable_models=unavailable,
         )
     return result
 

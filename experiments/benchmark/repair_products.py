@@ -682,11 +682,30 @@ def _registries(product_root: Path) -> tuple[dict, dict, Path]:
     return load_models(CFG / "models.yaml"), load_datasets(CFG / "datasets.yaml"), bench_root("20260628")
 
 
+def _selected_datasets(campaign: Path, selection: dict, plans: dict[Path, dict]) -> dict:
+    """Select benchmark cells produced by this native matrix and their derived cells."""
+    datasets = yaml.safe_load((campaign / "config/datasets.yaml").read_text())
+    selected = set()
+    for entry in selection["selected_tasks"]:
+        task = plans[Path(entry["plan"])]["tasks"][entry["task_index"]]
+        if task["group"] == "benchmark":
+            selected.add(task["cell"])
+    missing = selected - datasets["cells"].keys()
+    if missing:
+        raise ValueError(f"selected native cells are absent from the dataset registry: {sorted(missing)}")
+    datasets["cells"] = {
+        key: entry
+        for key, entry in datasets["cells"].items()
+        if key in selected or (entry.get("execution", "direct") == "derived" and entry["source_cell"] in selected)
+    }
+    return datasets
+
+
 def _selected_configs(  # noqa: C901, PLR0912 - reconcile native and scoring paths across explicit dataset contracts
     campaign: Path, selection: dict, plans: dict[Path, dict], product_root: Path | None = None
 ) -> tuple[dict, dict]:
     models = yaml.safe_load((campaign / "config/models.yaml").read_text())
-    datasets = yaml.safe_load((campaign / "config/datasets.yaml").read_text())
+    datasets = _selected_datasets(campaign, selection, plans)
     for model in models["models"].values():
         model["prediction_dirs"] = {}
     hla = _read(campaign / "waves/hla-full/hla_config.json")
@@ -771,17 +790,20 @@ def _normalize_validation_species(species: list[str] | tuple[str, ...]) -> tuple
 def _scoring_registries(  # noqa: PLR0913 - explicit source, generation, selection, and exclusion contracts
     campaign: Path,
     product_root: Path,
-    ptm_cell_root: Path,
+    ptm_cell_root: Path | None,
     selection: dict,
     plans: dict[Path, dict],
     validation_species: tuple[str, ...],
 ) -> list[Path]:
     """Derive explicit prediction and test-only input paths."""
-    manifest = ptm_cell_root.resolve() / "reference_repair.json"
-    dependencies = reference_repair_dependencies(manifest)
-    original = campaign / "config"
-    datasets = yaml.safe_load((original / "datasets.yaml").read_text())
-    datasets["cells"]["ptm_holdout"]["reference_repair"] = str(manifest)
+    datasets = _selected_datasets(campaign, selection, plans)
+    dependencies = []
+    if "ptm_holdout" in datasets["cells"]:
+        if ptm_cell_root is None:
+            raise ValueError("registered PTM products require --ptm-cell-root with its reference-repair contract")
+        manifest = ptm_cell_root.resolve() / "reference_repair.json"
+        dependencies = reference_repair_dependencies(manifest)
+        datasets["cells"]["ptm_holdout"]["reference_repair"] = str(manifest)
     models, hla = _selected_configs(campaign, selection, plans, product_root)
     for cell, entry in hla.items():
         original_reference = Path(entry["gt"])
@@ -876,10 +898,10 @@ def plan(  # noqa: PLR0913 - explicit scientific inputs and immutable plan assem
         help="Scientific native-method limitations; infrastructure failures remain blocking.",
     ),
     product_root: Path = typer.Option(...),
-    ptm_cell_root: Path = typer.Option(
-        ...,
+    ptm_cell_root: Path | None = typer.Option(
+        None,
         exists=True,
-        help="Original PTM cell with manifest.csv and reference_repair.json; inference inputs stay unchanged.",
+        help="Required for registered PTM products: original cell with manifest.csv and reference_repair.json.",
     ),
     hla1_reference: Path = typer.Option(..., exists=True, help="Explicit reference-only filtered class-I parquet."),
     hla2_reference: Path = typer.Option(..., exists=True, help="Explicit reference-only filtered class-II parquet."),
@@ -904,8 +926,8 @@ def plan(  # noqa: PLR0913 - explicit scientific inputs and immutable plan assem
         Exact failed native tasks accepted only as documented scientific method limitations.
     product_root : Path
         Fresh generation directory within the campaign, outside legacy products.
-    ptm_cell_root : Path
-        Original PTM cell carrying the reference-repair contract.
+    ptm_cell_root : Path or None
+        Original PTM cell carrying the reference-repair contract, required when PTM is selected.
     hla1_reference, hla2_reference : Path
         Explicit reference-only filtered class-I and class-II tables.
     validation_species : list[str] or None
@@ -926,6 +948,13 @@ def plan(  # noqa: PLR0913 - explicit scientific inputs and immutable plan assem
     normalized_validation_species = _normalize_validation_species(validation_species or [])
     native_selection = native_selection.resolve(strict=True)
     selection, native_plans = _native_selection(campaign, native_selection)
+    datasets = _selected_datasets(campaign, selection, native_plans)
+    if "ptm_holdout" in datasets["cells"]:
+        if ptm_cell_root is None:
+            raise typer.BadParameter("registered PTM products require --ptm-cell-root")
+        ptm_cell_root = ptm_cell_root.resolve(strict=True)
+    else:
+        ptm_cell_root = None
     native_limitations = native_limitations.resolve(strict=True) if native_limitations is not None else None
     _native_method_limitations(native_limitations, file_identity(native_selection), selection, native_plans)
     producer_record = source_identity(ROOT)
@@ -955,9 +984,10 @@ def plan(  # noqa: PLR0913 - explicit scientific inputs and immutable plan assem
         *(Path(identity["path"]) for identity, _ in _selection_lineage(campaign, native_selection)),
         *native_plans,
         campaign / "waves/hla-full/hla_config.json",
-        ptm_cell_root.resolve() / "manifest.csv",
         *references.values(),
     ]
+    if ptm_cell_root is not None:
+        paths.append(ptm_cell_root / "manifest.csv")
     if native_limitations is not None:
         paths.append(native_limitations)
     paths.extend(
@@ -995,8 +1025,8 @@ def plan(  # noqa: PLR0913 - explicit scientific inputs and immutable plan assem
         "runtime_paths": [str(NETMHCPAN.parent.resolve()), str(Path(NETMHCIIPAN_HOME).resolve())],
         "packages": _packages(),
         "references": {key: str(path) for key, path in references.items()},
-        "ptm_cell_root": str(ptm_cell_root.resolve()),
-        "reference_repair": str(ptm_cell_root.resolve() / "reference_repair.json"),
+        "ptm_cell_root": str(ptm_cell_root) if ptm_cell_root is not None else None,
+        "reference_repair": str(ptm_cell_root / "reference_repair.json") if ptm_cell_root is not None else None,
         "validation_species": list(normalized_validation_species),
         "validation_policy": "validation_only_excluded_from_all_test_results",
         "replicates": replicates,
@@ -1238,7 +1268,7 @@ def _motifs(settings: dict) -> None:
 
 def _panel_commands(campaign: Path, settings: dict, destination: Path) -> list[list[str]]:
     root = bench_root("20260628")
-    return [
+    commands = [
         _command(
             "experiments.benchmark.report",
             "--out",
@@ -1258,23 +1288,30 @@ def _panel_commands(campaign: Path, settings: dict, destination: Path) -> list[l
             "--workers",
             settings["workers"],
         ),
-        _command(
-            "experiments.benchmark.ptm_holdout_panels",
-            "--cell-root",
-            settings["ptm_cell_root"],
-            "--out-dir",
-            destination / "ptm",
-        ),
-        _command(
-            "experiments.benchmark.ptm_holdout_panels",
-            "--cell-root",
-            settings["ptm_cell_root"],
-            "--out-dir",
-            destination / "ptm_all_strata",
-            "--min-psms",
-            "3",
-        ),
     ]
+    if settings["ptm_cell_root"] is None:
+        return commands
+    commands.extend(
+        [
+            _command(
+                "experiments.benchmark.ptm_holdout_panels",
+                "--cell-root",
+                settings["ptm_cell_root"],
+                "--out-dir",
+                destination / "ptm",
+            ),
+            _command(
+                "experiments.benchmark.ptm_holdout_panels",
+                "--cell-root",
+                settings["ptm_cell_root"],
+                "--out-dir",
+                destination / "ptm_all_strata",
+                "--min-psms",
+                "3",
+            ),
+        ]
+    )
+    return commands
 
 
 def _product_inputs(campaign: Path, settings: dict) -> list[Path]:

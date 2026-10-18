@@ -204,7 +204,8 @@ def audit_variant(key: str, *, deleaked: bool) -> dict[str, object]:
             "variant": suffix.lstrip("_") or "full",
             "ok": False,
             "marker_errors": f"cohort:{exc}",
-            "models_expected": len(bench.pred_dirs),
+            "models_expected": len(bench.pred_dirs) + len(bench.unavailable_models),
+            "unavailable_models": bench.unavailable_models,
             "models_complete": 0,
         }
 
@@ -233,7 +234,8 @@ def audit_variant(key: str, *, deleaked: bool) -> dict[str, object]:
         "runs_extra": ",".join(sorted(listed_runs - expected_run_set)),
         "run_list_match": run_list_match,
         "gt_labeled": labeled,
-        "models_expected": len(bench.pred_dirs),
+        "models_expected": len(bench.pred_dirs) + len(bench.unavailable_models),
+        "unavailable_models": bench.unavailable_models,
         "models_scored": len(counts),
         "models_complete": len(bench.pred_dirs) - len(incomplete_models),
         "models_missing": ",".join(model for model in bench.pred_dirs if model not in counts),
@@ -257,7 +259,7 @@ def main(dataset: str = typer.Option(None, help="Single benchmark key; omit for 
     if not broken.empty:
         logger.error(f"{len(broken)} variant(s) do not share one denominator")
         sys.exit(1)
-    logger.info("every model of every variant was scored on the same labeled spectra")
+    logger.info("every available model of every variant was scored on the same labeled spectra")
 
 
 if __name__ == "__main__":
