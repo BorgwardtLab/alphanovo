@@ -249,7 +249,7 @@ def _annotation_mass(annotation: str) -> float:
     local_mass = prediction_modification_masses().get(annotation.casefold())
     if local_mass is not None:
         return local_mass
-    for candidate in ModificationConfig.COMPETITOR_ONLY_MODIFICATIONS:
+    for candidate in ModificationConfig.ADDITIONAL_MODIFICATIONS:
         if candidate.name == annotation:
             return candidate.mass_shift
     raise ValueError(f"Unresolved scoring annotation: {annotation}")
