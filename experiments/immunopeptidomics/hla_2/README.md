@@ -18,7 +18,7 @@ Inference inputs must include every reference-labelled spectrum in the frozen co
 `scripts/inference.py`; native prediction decoding requires the saved alphabet contract.
 
 Baseline setup and execution live in the
-[shared baseline runtime](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md).
+[shared baseline runtime](../../benchmark/README.md#baseline-execution-source).
 Run its PXD006939-II launchers from that source root; the preserved workflows
 include Casanovo/InstaNovo, PrimeNovo, ModaNovo and sharded RNoVA inference.
 AlphaNovo inference remains in this repository. Shared

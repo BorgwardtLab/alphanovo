@@ -18,7 +18,7 @@ Figure 2 dependency chain remain active. Existing shared datasets and published 
    freeze the declared runs and supply every reference-labelled spectrum to each model. Existing
    input files cannot silently define a smaller evaluation cohort.
 3. Native model runners in the
-   [shared baseline runtime](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md)
+   [shared baseline runtime](../benchmark/README.md#baseline-execution-source)
    and `shared/external_to_predictions.py` preserve spectrum identity, saved token
    semantics and unresolved emissions. Baseline campaign orchestration lives in
    that runtime; local `../benchmark/repair_products.py` builds scored products.

@@ -75,13 +75,12 @@ Declared cohort + source MGF/HDF + model/checkpoint/configuration
 [`models.yaml`](../experiments/benchmark/config/models.yaml) records model
 checkpoints, output formats, runner commands, applicable cells, and selected
 decoding controls. Additional native settings live in the corresponding
-[shared baseline runtime](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md)'s
+[shared baseline runtime](../experiments/benchmark/README.md#baseline-execution-source)'s
 `model_runners/` scripts and pinned native configurations. Baseline setup and
 execution code is maintained outside this repository; shared preparation,
 saved-output adapters, scoring, figures and AlphaNovo inference remain here.
-Different recommended
-beam widths or a native greedy/CTC decoder are not replaced with a common
-arbitrary decoder for the convenience of the benchmark.
+Different recommended beam widths or a native greedy/CTC decoder are not replaced
+with a common arbitrary decoder for the convenience of the benchmark.
 
 A model need not support every PTM to be scored. Unsupported PTMs are a model
 capability limitation, not permission for the evaluator to erase that PTM from

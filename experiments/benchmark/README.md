@@ -9,7 +9,7 @@ modification-discovery-and-sequencing workflow.
 This repository contains shared input preparation, saved-output adapters,
 scoring, uncertainty estimation, figure producers and AlphaNovo inference.
 Baseline environments, setup recipes, launchers, execution helpers and their tests
-live in the [shared baseline runtime](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md).
+live in the [shared baseline runtime](#baseline-execution-source).
 Large inputs, checkpoints, licensed predictors and generated results also live on
 shared storage; a checkout or figure download alone is not a reproduction bundle.
 
@@ -176,8 +176,11 @@ InstaNovo-P and PrimeNovo-PTM are PTM-specific baselines. Registration does not 
 inclusion in every panel: applicability, decoder capability, and task completion
 are recorded separately.
 
-Use each model's native adapter and declared settings. Baseline execution is
-maintained in a separate shared source release:
+### Baseline execution source
+
+Use each model's native adapter and declared settings. Baseline setup and execution
+are maintained in the
+[shared source release](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md):
 
 ```bash
 BASELINE_SOURCE=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/source
@@ -197,6 +200,9 @@ environments remain separate artifacts; the export does not duplicate them.
 Run baseline commands from that source directory, with its own prepared runtime,
 without this checkout's `PYTHONPATH`. The repository does not import shared
 execution code when preparing inputs, loading saved predictions or making figures.
+Existing campaigns retain their recorded frozen sources and runtimes; the release
+above is the maintained execution-code location, not a replacement producer for
+completed runs.
 
 [`models.yaml`](config/models.yaml) retains scoring routes, checkpoint and decoder
 metadata. Its baseline `run_cmd` paths are relative to the shared source root.
@@ -259,8 +265,8 @@ shares one discovered candidate list across its input MGFs. Prepare a deduplicat
 sequence-blind mixed discovery input before scoring by reference PTM. Define the
 run/study population before looking at outcomes; reference PTM names must not
 partition discovery, supply per-spectrum candidates, or choose a winning protocol.
-The existing `rnova_discovery_pool` and `rnova_pool_scatter` commands retain exact
-spectrum mapping and restore per-stratum scoring order. Historical independent
+The shared runtime's `rnova_discovery_pool` and `rnova_pool_scatter` commands retain
+exact spectrum mapping and restore per-stratum scoring order. Historical independent
 per-stratum discovery is a separate sensitivity condition, not the new baseline.
 The refreshed Arrow/HDF carries the canonical `acquisition_metadata` path and
 original `acquisition_spec_idx` after the declared source offset. Together they identify the physical spectrum for
@@ -548,10 +554,12 @@ RNoVA is explicitly unavailable under the approved unchanged author protocol;
 historical results using formula-table
 extensions are excluded.
 
-The shared suite root is
+The default suite root for shared dependencies and older campaigns is
 `/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/`.
-Campaign outputs live under `repair_campaigns/`; each product generation keeps its
-own configuration, metrics, caches, and producer records. The separate
+Its older campaign outputs live under `repair_campaigns/`; the current
+acquisition-input campaign and publications use `suite_20261015_acquisition/`
+as linked above. Each product generation keeps its own configuration, metrics,
+caches, and producer records. The separate
 `figure_data/benchmark/ptm_holdout/` release is historical: its presence is not proof
 that a later repair or pooled comparison has been published. Read the selected
 generation's availability and producer records rather than inferring status from
