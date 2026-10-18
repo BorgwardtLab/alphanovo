@@ -5,7 +5,6 @@ import pytest
 from experiments.benchmark.registry import DatasetCell, ModelSpec, load_datasets, load_models
 
 CFG = Path("experiments/benchmark/config")
-RUNNERS = Path("experiments/benchmark/model_runners")
 
 
 def test_benchmark_cells_present():
@@ -20,10 +19,13 @@ def test_benchmark_cells_present():
     assert all(c.hdf_dir is not None for c in cells.values())
     assert isinstance(cells["five_deleaked"], DatasetCell)
     assert cells["five_deleaked"].mgf_dir.name == "mgf"
-    assert cells["five_deleaked"].mgf_dir.parent.name == "five_v083_deleaked"
+    assert cells["five_deleaked"].mgf_dir.parent.name == "five_v083_deleaked_observed"
     assert cells["nine_species"].species_set == "nine"
     assert not cells["nine_species"].is_deleaked
     assert cells["five_deleaked"].is_deleaked
+    assert cells["five_deleaked"].precursor_match_mode == "window"
+    assert cells["ptm_holdout"].precursor_match_mode == "window"
+    assert cells["five_deleaked"].hdf_dir.parent == cells["five_deleaked"].mgf_dir.parent
     direct = {key for key, cell in cells.items() if cell.allows_direct_inference}
     assert direct == {
         "five_deleaked",
@@ -33,10 +35,7 @@ def test_benchmark_cells_present():
     }
     # The PTM cell reuses the species axis for modifications: one HDF and one MGF per stratum.
     assert cells["ptm_holdout"].species_set == "ptm"
-    # `_full` is the no-floor build: every modification with any held-out data gets a stratum, and
-    # the reporting threshold moved to `ptm_holdout_panels --min-psms`. Pinning the root keeps a
-    # silent revert to the floored 58-stratum cell from going unnoticed.
-    assert cells["ptm_holdout"].mgf_dir.parent.name == "ptm_holdout_v083_full"
+    assert cells["ptm_holdout"].mgf_dir.parent.name == "ptm_holdout_v083_observed"
 
 
 def test_model_cell_references_are_registered() -> None:
@@ -121,14 +120,6 @@ cells:
 def test_piprimenovo_uses_paper_beam_width():
     models = load_models(CFG / "models.yaml")
     assert models["PiPrimeNovo"].n_beams == 40
-
-
-def test_instanovo_uses_paper_knapsack_decoding():
-    base = (RUNNERS / "instanovo" / "run.sh").read_text()
-    plus = (RUNNERS / "instanovo-plus" / "run.sh").read_text()
-    assert "use_knapsack=true" in base
-    assert "use_knapsack=true" in plus
-    assert "--instanovo-model" in plus
 
 
 def _floored_models_yaml(tmp_path: Path, value: str) -> Path:

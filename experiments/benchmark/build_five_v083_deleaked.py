@@ -18,8 +18,8 @@ from pyteomics import mgf
 
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.converters.speclib_to_mgf import format_sequence_with_mods
-from experiments.benchmark.audit_leakage import hdf_rows
 from experiments.benchmark.deleak_v2 import bare_sequence
+from experiments.benchmark.preprocess import hdf_rows
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf
 
 _MAX_SOURCE_SPECTRA = 500_000
@@ -37,7 +37,19 @@ _EXPECTED_SPECIES_COUNTS = {
 }
 _EXPECTED_SPECIES = tuple(_EXPECTED_SPECIES_COUNTS)
 _REQUIRED_ARROW_COLUMNS = frozenset(
-    {"spec_idx", "sequence", "mods", "mod_sites", "charge", "precursor_mz", "rt", "mzs", "intensities"}
+    {
+        "spec_idx",
+        "sequence",
+        "mods",
+        "mod_sites",
+        "charge",
+        "charge_observed",
+        "precursor_mz",
+        "precursor_mz_observed",
+        "rt",
+        "mzs",
+        "intensities",
+    }
 )
 _MANIFEST_COLUMNS = (
     "species",
@@ -51,7 +63,9 @@ _MANIFEST_COLUMNS = (
     "scan",
     "sequence",
     "charge",
+    "charge_observed",
     "precursor_mz",
+    "precursor_mz_observed",
     "retention_time",
     "retained",
 )
@@ -119,7 +133,7 @@ def _spectrum_fingerprint(
     mzs: list[float] | np.ndarray,
     intensities: list[float] | np.ndarray,
 ) -> bytes:
-    """Hash exact acquisition data, excluding mutable peptide annotations."""
+    """Match historical MGF rows using their saved precursor hypothesis and peaks."""
     mz_array = np.asarray(mzs, dtype="<f4")
     intensity_array = np.asarray(intensities, dtype="<f4")
     if mz_array.ndim != 1 or intensity_array.ndim != 1:
@@ -137,10 +151,29 @@ def _spectrum_fingerprint(
 
 def _arrow_targets(table: pa.Table) -> tuple[dict[bytes, list[int]], list[dict]]:
     columns = table.select(
-        ["spec_idx", "sequence", "mods", "mod_sites", "charge", "precursor_mz", "rt", "mzs", "intensities"]
+        [
+            "spec_idx",
+            "sequence",
+            "mods",
+            "mod_sites",
+            "charge",
+            "charge_observed",
+            "precursor_mz",
+            "precursor_mz_observed",
+            "rt",
+            "mzs",
+            "intensities",
+        ]
     ).to_pylist()
     targets: dict[bytes, list[int]] = {}
     for row_index, row in enumerate(columns):
+        charge = row["charge_observed"]
+        if charge is None or not np.isfinite(charge) or charge < 0 or charge != int(charge):
+            raise ValueError(f"Arrow row {row_index}: charge_observed must be a nonnegative integer")
+        observed_mz = row["precursor_mz_observed"]
+        if observed_mz is None or not np.isfinite(observed_mz) or observed_mz <= 0:
+            raise ValueError(f"Arrow row {row_index}: precursor_mz_observed must be finite and positive")
+        # Only historical row matching uses the search-derived precursor; inference uses the observed value.
         fingerprint = _spectrum_fingerprint(row["charge"], row["precursor_mz"], row["mzs"], row["intensities"])
         targets.setdefault(fingerprint, []).append(row_index)
     if sum(len(rows) for rows in targets.values()) != table.num_rows:
@@ -204,15 +237,15 @@ def _format_arrow_sequence(row: dict) -> str:
 def _write_mgf_spectrum(handle: TextIO, row: dict, species: str, output_row: int) -> None:
     mzs = np.asarray(row["mzs"], dtype="<f4")
     intensities = np.asarray(row["intensities"], dtype="<f4")
-    _spectrum_fingerprint(row["charge"], row["precursor_mz"], mzs, intensities)
+    _spectrum_fingerprint(row["charge_observed"], row["precursor_mz_observed"], mzs, intensities)
     handle.write("BEGIN IONS\n")
     handle.write(f"TITLE=Index={output_row},SourceFile={species}\n")
     handle.write(f"SCANS={output_row}\n")
-    handle.write(f"PEPMASS={float(row['precursor_mz'])!r}\n")
-    handle.write(f"CHARGE={int(row['charge'])}+\n")
+    handle.write(f"PEPMASS={float(row['precursor_mz_observed'])!r}\n")
+    handle.write(f"CHARGE={int(row['charge_observed'])}+\n")
     retention_time = float(row["rt"])
     if retention_time > 0:
-        handle.write(f"RTINSECONDS={retention_time!r}\n")
+        handle.write(f"RTINSECONDS={retention_time * 60!r}\n")
     handle.write(f"SEQ={_format_arrow_sequence(row)}\n")
     handle.writelines(f"{float(mz)!r} {float(intensity)!r}\n" for mz, intensity in zip(mzs, intensities, strict=True))
     handle.write("END IONS\n\n")
@@ -239,7 +272,9 @@ def _manifest_row(
         target_row, target_mgf_row, target = target_match
         sequence = str(target["sequence"])
         charge = int(target["charge"])
+        charge_observed = int(target["charge_observed"])
         precursor_mz = float(target["precursor_mz"])
+        precursor_mz_observed = float(target["precursor_mz_observed"])
         retention_time = float(target["rt"])
         hdf_spec_idx = int(target["spec_idx"])
     else:
@@ -248,6 +283,8 @@ def _manifest_row(
         target_row = None
         target_mgf_row = None
         sequence, charge, precursor_mz, _mzs, _intensities = _source_values(spectrum)
+        precursor_mz_observed = pd.NA
+        charge_observed = pd.NA
         retention_time = float(spectrum["params"].get("rtinseconds", 0.0))
         hdf_spec_idx = pd.NA
     return {
@@ -262,7 +299,9 @@ def _manifest_row(
         "scan": source_scan,
         "sequence": sequence,
         "charge": charge,
+        "charge_observed": charge_observed,
         "precursor_mz": precursor_mz,
+        "precursor_mz_observed": precursor_mz_observed,
         "retention_time": retention_time,
         "retained": retained,
     }
@@ -270,6 +309,9 @@ def _manifest_row(
 
 def _write_arrow(path: Path, table: pa.Table, target_rows: list[int]) -> None:
     reordered = table.take(pa.array(target_rows, type=pa.int64()))
+    reordered = reordered.set_column(
+        reordered.schema.get_field_index("charge"), "charge", reordered.column("charge_observed").cast(pa.int64())
+    )
     with path.open("wb") as handle, ipc.new_stream(handle, reordered.schema) as writer:
         writer.write_table(reordered)
 

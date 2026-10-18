@@ -32,7 +32,6 @@ from experiments.benchmark.export_psm import psm_inputs, publish_psm_frame
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
     _prediction_files,
-    hdf_keeps_all_spectra,
     metrics_inputs,
     publish_metrics_artifact,
 )
@@ -86,14 +85,12 @@ def _loader(model: ModelSpec) -> Callable[[str], LoadedPredictions | None]:
     return _competitor_loader(model.score_sub, model.prediction_column)
 
 
-def score_species(  # noqa: PLR0913
+def score_species(
     cell_key: str,
     species_name: str,
     mgf_path: str,
     runtag: str,
     shard_dir: str,
-    *,
-    accept_malformed_pyroglu: bool,
 ) -> dict[str, dict[str, float | dict[str, float]]]:
     """Score every applicable competitor on one species from one parse.
 
@@ -112,9 +109,6 @@ def score_species(  # noqa: PLR0913
     shard_dir : str
         Directory receiving ``<model>.<species>.psm.csv`` shards.
 
-    accept_malformed_pyroglu : bool
-        Whether the MGF parser retains the benchmark's known malformed
-        pyro-Glu encodings before HDF alignment.
     Returns
     -------
     dict
@@ -127,7 +121,6 @@ def score_species(  # noqa: PLR0913
     started = time.perf_counter()
     prepared = prepare_ground_truth(
         mgf_path,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
         target_hdf=_target_hdf(cell, species_name),
         reference_repair=cell.reference_repair,
     )
@@ -218,8 +211,6 @@ def _input_snapshots(
     models: list[ModelSpec],
     cell: DatasetCell,
     root: Path,
-    *,
-    accept_malformed_pyroglu: bool,
 ) -> dict[str, tuple[dict[str, object], dict[str, object]]]:
     """Capture metrics and PSM provenance before or after scoring."""
     snapshots = {}
@@ -230,7 +221,6 @@ def _input_snapshots(
                 model,
                 cell,
                 pred_dir,
-                accept_malformed_pyroglu=accept_malformed_pyroglu,
             ),
             psm_inputs(model, cell, pred_dir),
         )
@@ -261,12 +251,10 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
     assert mgfs, f"{cell_key}: no MGF files under {cell.mgf_dir}"
     species = {extract_species_name(path.name): path for path in mgfs}
     assert len(species) == len(mgfs), f"{cell_key}: duplicate species keys among {len(mgfs)} MGF files"
-    accept_malformed_pyroglu = hdf_keeps_all_spectra(cell)
     input_snapshots = _input_snapshots(
         models,
         cell,
         root,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
 
     allocated = int(os.environ.get("SLURM_CPUS_PER_TASK", os.cpu_count() or 1))
@@ -287,7 +275,6 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
                 str(path),
                 runtag,
                 str(shard_dir),
-                accept_malformed_pyroglu=accept_malformed_pyroglu,
             )
             for name, path in species.items()
         }
@@ -298,7 +285,6 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
         models,
         cell,
         root,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     if current_inputs != input_snapshots:
         raise RuntimeError(f"{cell_key}: scoring inputs changed while workers were running")

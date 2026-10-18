@@ -18,11 +18,12 @@
 #SBATCH --error=/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/logs/ptm_cell_%j.err
 set -euo pipefail
 
-REPO=/fs/gpfs41/lv11/fileset01/pool/pool-hartout/Documents/Git/alphanovo/worktrees/feat/benchmark-suite
-SOURCE=${SOURCE:-/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8.3_ptm_eval/ptm_holdout_tokens_only}
-OUTPUT=${OUTPUT:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/ptm_holdout_v083}
+REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}"
+[[ -f "$REPO/pyproject.toml" ]] || { echo "REPO_ROOT must name the alphanovo repository root" >&2; exit 1; }
+SOURCE=${SOURCE:?set SOURCE to the acquisition-backfilled PTM holdout Arrow directory}
+OUTPUT=${OUTPUT:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/ptm_holdout_v083_observed}
 CAP=${CAP:-5000}
-MIN_PSMS=${MIN_PSMS:-200}
+MIN_PSMS=${MIN_PSMS:-3}
 SEED=${SEED:-42}
 
 cd "$REPO"

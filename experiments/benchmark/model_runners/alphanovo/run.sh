@@ -30,12 +30,34 @@ if [[ -z "$output_dir" ]]; then
   echo "output directory must not be the filesystem root" >&2
   exit 64
 fi
+shopt -s nullglob
+reference_hdfs=("$hdf_dir"/*.hdf)
+if [[ -f "$hdf_dir" ]]; then
+  reference_hdfs=("$hdf_dir")
+fi
+for reference_hdf in "${reference_hdfs[@]}"; do
+  species=$(basename "$reference_hdf" .hdf)
+  prediction="$output_dir/$species/${species}_predictions.csv"
+  if [[ -e "$prediction" || -L "$prediction" ]]; then
+    echo "use a fresh AlphaNovo prediction path; existing output: $prediction" >&2
+    exit 73
+  fi
+done
 hydra_root=${ALPHANOVO_HYDRA_ROOT:-"${output_dir}.hydra"}
 
 if [[ "$multi_objective" != "true" && "$multi_objective" != "false" ]]; then
   echo "multi-objective must be true or false, got: $multi_objective" >&2
   exit 64
 fi
+
+stage_inputs() {
+  local staged_input="${output_dir}.inputs"
+  if [[ -f "$hdf_dir" ]]; then
+    staged_input="$staged_input/$(basename "$hdf_dir")"
+  fi
+  uv run --no-sync python -m experiments.benchmark.precursor_inputs stage "$hdf_dir" "$staged_input"
+  hdf_dir="$staged_input"
+}
 
 if [[ "$source_root" == "-" ]]; then
   if [[ "$source_revision" != "-" ]]; then
@@ -46,7 +68,8 @@ if [[ "$source_root" == "-" ]]; then
     echo "multi-objective checkpoints require their tracked source root" >&2
     exit 64
   fi
-  uv run python -m experiments.benchmark.run_alphanovo \
+  stage_inputs
+  uv run --no-sync python -m experiments.benchmark.run_alphanovo \
     inference=benchmark_suite \
     "hydra.run.dir=$hydra_root/$cell" \
     "inference.model.checkpoint=$checkpoint" \
@@ -54,12 +77,14 @@ if [[ "$source_root" == "-" ]]; then
     "inference.results.path=$output_dir" \
     "inference.results.filename=${cell}_alphanovo.csv" \
     "inference.precursor_match_mode=$precursor_match_mode" \
+    inference.compute_metrics=false \
     "model.n_beams=$n_beams" \
     "model.num_return_sequences=$num_return_sequences" \
     "model.prediction_method=$prediction_method" \
     logs.wandb.enable=false \
     logs.comet.enable=false \
     data.dataset_type=in_memory \
+    preprocessing.min_sequence_coverage=0 \
     training.multi_objective.enabled=false \
     training.multi_objective.fragment_annotation.enabled=false \
     training.multi_objective.composition.enabled=false \
@@ -90,6 +115,7 @@ if ! git -C "$source_root" diff --quiet || ! git -C "$source_root" diff --cached
   exit 65
 fi
 
+stage_inputs
 if [[ -f "$hdf_dir" ]]; then
   hdf_paths=("$hdf_dir")
 else
@@ -120,6 +146,7 @@ for hdf_path in "${hdf_paths[@]}"; do
       "model.n_beams=$n_beams" \
       "model.num_return_sequences=$num_return_sequences" \
       data.dataset_type=in_memory \
+      preprocessing.min_sequence_coverage=0 \
       "training.multi_objective.enabled=$multi_objective" \
       "loaders.val_batch_size=$batch_size" \
       logs.wandb.enable=false \

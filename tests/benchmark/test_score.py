@@ -139,18 +139,14 @@ def test_score_species_treats_missing_native_target_as_unavailable(tmp_path, mon
     shards.mkdir()
     psm = shards / "RNoVA.repaired.psm.csv"
 
-    unavailable = score_cell.score_species(
-        cell.key, "repaired", str(paths["mgf"]), "run", str(shards), accept_malformed_pyroglu=False
-    )
+    unavailable = score_cell.score_species(cell.key, "repaired", str(paths["mgf"]), "run", str(shards))
     assert unavailable == {}
     assert not psm.exists()
 
     native.write_text(
         "title,sequence,score\nfirst,PEPTIDE,1;1;1;1;1;1;1\nsecond,PEPTIDE,1;1;1;1;1;1;1\nthird,PEPTIDE,1;1;1;1;1;1;1\n"
     )
-    available = score_cell.score_species(
-        cell.key, "repaired", str(paths["mgf"]), "run", str(shards), accept_malformed_pyroglu=False
-    )
+    available = score_cell.score_species(cell.key, "repaired", str(paths["mgf"]), "run", str(shards))
     metrics = available[model.name]
     assert float(metrics["test/mass_precision_recall_batched"]["pep_recall"]) == pytest.approx(1 / 3)
     assert "test/mass_recall_at_fdr" not in metrics

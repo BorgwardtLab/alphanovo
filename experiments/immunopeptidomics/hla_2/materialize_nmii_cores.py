@@ -3,7 +3,9 @@
 Data layer for the class-II motif mirror. For each DRB1 allele it scores, against that allele,
 the GT peptides and each model's de novo predictions drawn from samples carrying the allele.
 Samples are multi-allelic, so peptides cannot be attributed to a single DRB1 from metadata.
-One parquet per allele; ``merge`` concatenates them.
+Both reference and prediction peptides use the same I/L-normalized sequence for
+binding prediction. Rebuild core tables and downstream motifs after this input
+convention changes. One parquet per allele; ``merge`` concatenates them.
 
     # one SLURM array task per allele
     uv run python -m experiments.immunopeptidomics.hla_2.materialize_nmii_cores build \\
@@ -43,7 +45,7 @@ def _carrying_samples(gt: pd.DataFrame, allele: str) -> list[str]:
 
 def _gt_peptides(gt: pd.DataFrame, samples: list[str]) -> list[str]:
     sub = gt[gt["sample"].isin(samples)]
-    peps = sub["peptide_unmod"].dropna().astype(str).unique()
+    peps = sub["peptide_unmod"].dropna().astype(str).str.replace("I", "L", regex=False).unique()
     return [p for p in peps if MIN_LEN <= len(p) <= MAX_LEN]
 
 

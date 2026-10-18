@@ -84,7 +84,7 @@ def _complete_audit(model_name: str) -> pd.DataFrame:
     )
 
 
-def test_registry_promotes_v083_source_and_selected_checkpoint():
+def test_registry_uses_shared_acquisition_inputs_and_selected_checkpoint():
     cells = load_datasets(CONFIG_ROOT / "datasets.yaml")
     models = load_models(CONFIG_ROOT / "models.yaml")
 
@@ -92,12 +92,10 @@ def test_registry_promotes_v083_source_and_selected_checkpoint():
     assert cell.species_set == "five"
     assert cell.is_deleaked
     assert cell.allows_direct_inference
-    # AlphaNovo reads the isowin mirror so it can bound the precursor by the per-spectrum isolation
-    # window; competitors read the unchanged MGF beside the published cell, so both see the same
-    # spectra in the same order.
+    observed_root = derive.DEFAULT_CURATED_ROOT.with_name("five_v083_deleaked_observed")
     assert cell.precursor_match_mode == "window"
-    assert cell.hdf_dir == derive.DEFAULT_CURATED_ROOT.with_name("five_v083_deleaked_isowin") / "hdf"
-    assert cell.mgf_dir == derive.DEFAULT_CURATED_ROOT / "mgf"
+    assert cell.hdf_dir == observed_root / "hdf"
+    assert cell.mgf_dir == observed_root / "mgf"
 
     base = models["AlphaNovo"]
     selected = "/fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt"

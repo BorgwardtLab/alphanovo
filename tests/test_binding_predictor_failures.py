@@ -9,7 +9,7 @@ import pandas as pd
 import pytest
 
 from experiments.immunopeptidomics.hla_2 import materialize_nmii_cores
-from experiments.immunopeptidomics.shared import binder_by_allele, nmii
+from experiments.immunopeptidomics.shared import binder_by_allele, denovo_spectra, nmii
 
 
 @pytest.fixture(params=["class_i", "class_ii_ranks", "class_ii_cores"])
@@ -105,3 +105,24 @@ def test_class_two_materialization_retains_explicit_unscored_rows(monkeypatch):
     assert pd.isna(scored.loc[1, "core"])
     assert pd.isna(scored.loc[1, "rank_el"])
     assert scored.loc[1, "scoring_reason"] == "U"
+
+
+def test_class_two_reference_and_prediction_inputs_share_il_normalization(tmp_path, monkeypatch):
+    source = tmp_path / "predictions"
+    source.mkdir()
+    (source / "run_predictions.csv").write_text("spec_idx,score,prediction_raw\n1,1,ACDEFGHIK\n2,1,ACDEFGHLK\n")
+    monkeypatch.setattr(denovo_spectra, "CACHE_ROOT", tmp_path / "cache")
+    labels = pd.DataFrame(
+        {
+            "sample": ["carrying", "carrying", "other", "carrying"],
+            "peptide_unmod": ["ACDEFGHIK", "ACDEFGHLK", "CCCCCCCCC", "TOOSHORT"],
+        }
+    )
+
+    reference = materialize_nmii_cores._gt_peptides(labels, ["carrying"])
+    prediction = materialize_nmii_cores._model_peptides(
+        str(source), {("run", 1): "carrying", ("run", 2): "carrying"}, ["carrying"]
+    )
+
+    assert reference == prediction == ["ACDEFGHLK"]
+    assert labels["peptide_unmod"].tolist() == ["ACDEFGHIK", "ACDEFGHLK", "CCCCCCCCC", "TOOSHORT"]

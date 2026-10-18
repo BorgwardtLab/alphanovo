@@ -70,14 +70,15 @@ def main(config: DictConfig) -> None:
         if result is None:
             logger.warning(f"Skipping {hdf_path.stem}: evaluate returned None (non-rank-0 in DDP)")
             continue
-        result.log_results()
+        if result.metrics_df is not None:
+            result.log_results()
         result.save(Path(config.inference.results.path) / hdf_path.stem)
         result.predictions = pd.DataFrame()
         results_by_species.append(result)
 
     frames = []
     for result in results_by_species:
-        metrics = result.metrics_df["value"].to_dict()
+        metrics = result.metrics_df["value"].to_dict() if result.metrics_df is not None else {}
         row = {"name": result.name, "runtime": result.runtime, "timestamp": result.timestamp, **metrics}
         frames.append(pd.DataFrame([row]))
     df_all = pd.concat(frames, ignore_index=True)

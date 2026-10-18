@@ -221,6 +221,113 @@ def test_prepare_alphanovo_pair_rejects_inconsistent_saved_truth(tmp_path, saved
         score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
 
 
+@pytest.mark.parametrize("truth", [None, "", "[]", "framing"])
+def test_label_free_inference_uses_independent_hdf_reference(tmp_path, truth):
+    alphabet = Alphabet()
+    prediction = alphabet.encode("A", "", "")
+    data = {"peptide_prediction": [prediction], "score": [0.9], "spec_idx": [0], "beam_rank": [0]}
+    if truth is not None:
+        data["truth"] = [alphabet.encode("", "", "") if truth == "framing" else truth]
+    prediction_path = tmp_path / "species_predictions.csv"
+    pd.DataFrame(data).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["A"])
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+    assert len(pair.targets) == 1
+    metric = MassPrecisionRecallBatched(pair.alphabet)
+    metric.update(pair.predictions, pair.targets)
+    assert metric.compute()["pep_recall"].item() == 1.0
+
+
+@pytest.fixture
+def alpha_unknown_charge_reference(tmp_path):
+    path = tmp_path / "targets.hdf"
+    _write_hdf(path, ["A", "R", "D"])
+    with h5py.File(path, "r+") as handle:
+        group = handle["library/precursor_df"]
+        group["spec_idx"][:] = [10, 20, 30]
+        group.create_dataset("charge_observed", data=np.asarray([2, 0, 3]))
+    return path
+
+
+def test_alphanovo_dense_native_ordinals_expand_to_full_reference(alpha_unknown_charge_reference, tmp_path):
+    alphabet = Alphabet()
+    path = tmp_path / "native.csv"
+    pd.DataFrame(
+        {
+            "truth": [alphabet.encode("D", "", ""), alphabet.encode("A", "", "")],
+            "peptide_prediction": [alphabet.encode("D", "", ""), alphabet.encode("A", "", "")],
+            "score": [0.8, 0.9],
+            "spec_idx": [1, 0],
+            "beam_rank": [0, 0],
+        }
+    ).to_csv(path, index=False)
+
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(path, alpha_unknown_charge_reference, alphabet)
+    metrics = score_alphanovo_subset.compute_prediction_metrics(pair)
+
+    assert pair.targets.shape[0] == pair.predictions.shape[0] == 3
+    assert pair.charge.tolist() == [2, 0, 3]
+    assert np.isnan(pair.confidence[1].item())
+    assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(2 / 3)
+    assert metrics["test/mass_precision_recall_batched_aa_recall"] == pytest.approx(2 / 3)
+    assert metrics["test/mass_recall_at_fdr_recall"] == pytest.approx(2 / 3)
+
+
+def test_alphanovo_cannot_credit_prediction_of_an_unavailable_reference(alpha_unknown_charge_reference, tmp_path):
+    alphabet = Alphabet()
+    path = tmp_path / "native.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction": [alphabet.encode("A", "", ""), alphabet.encode("R", "", "")],
+            "score": [0.9, 1.0],
+            "spec_idx": [0, 1],
+            "beam_rank": [0, 0],
+        }
+    ).to_csv(path, index=False)
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(path, alpha_unknown_charge_reference, alphabet)
+    metrics = score_alphanovo_subset.compute_prediction_metrics(pair)
+    assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(1 / 3)
+    assert np.isnan(pair.confidence[1].item())
+
+
+def test_all_known_alphanovo_inputs_preserve_original_noncontiguous_spectrum_ids(tmp_path):
+    alphabet = Alphabet()
+    target_hdf = tmp_path / "targets.hdf"
+    _write_hdf(target_hdf, ["A", "D"])
+    with h5py.File(target_hdf, "r+") as handle:
+        handle["library/precursor_df/spec_idx"][:] = [10, 30]
+    path = tmp_path / "native.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction": [alphabet.encode("D", "", ""), alphabet.encode("A", "", "")],
+            "score": [0.8, 0.9],
+            "spec_idx": [30, 10],
+            "beam_rank": [0, 0],
+        }
+    ).to_csv(path, index=False)
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(path, target_hdf, alphabet)
+    metrics = score_alphanovo_subset.compute_prediction_metrics(pair)
+    assert metrics["test/mass_precision_recall_batched_pep_recall"] == 1.0
+    assert pair.confidence.tolist() == [0.9, 0.8]
+
+
+@pytest.mark.parametrize("native_indices", [[0, 1, 2], [0, 2], [10, 30]])
+def test_alphanovo_rejects_indices_outside_dense_usable_view(alpha_unknown_charge_reference, tmp_path, native_indices):
+    alphabet = Alphabet()
+    path = tmp_path / "native.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction": [alphabet.encode("A", "", "")] * len(native_indices),
+            "score": [0.9] * len(native_indices),
+            "spec_idx": native_indices,
+            "beam_rank": [0] * len(native_indices),
+        }
+    ).to_csv(path, index=False)
+    with pytest.raises(ValueError, match="dense best-beam row per usable"):
+        score_alphanovo_subset.prepare_alphanovo_pair(path, alpha_unknown_charge_reference, alphabet)
+
+
 def test_prepare_alphanovo_pair_accepts_mass_equivalent_saved_truth_alias(tmp_path):
     alphabet = Alphabet()
     saved_truth = alphabet.encode("A", "Acetyl@Any_N-term", "0")

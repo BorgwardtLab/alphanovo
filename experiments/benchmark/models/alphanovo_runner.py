@@ -1,7 +1,5 @@
 """Run AlphaNovo over a benchmark cell, reusing the species-benchmark scaffolding."""
 
-from __future__ import annotations
-
 import subprocess
 from dataclasses import replace
 from pathlib import Path
@@ -286,6 +284,9 @@ def _run_native(cell: DatasetCell, out_dir: Path, command: list[str]) -> None:
     hdf_root = Path(cell.hdf_dir)
     hdfs = [hdf_root] if hdf_root.is_file() else sorted(hdf_root.glob("*.hdf"))
     outputs = [out_dir / path.stem / f"{path.stem}_predictions.csv" for path in hdfs]
+    for output in outputs:
+        if output.exists() or output.is_symlink():
+            raise FileExistsError(f"use a fresh AlphaNovo prediction path; existing output: {output}")
     subprocess.run(command, check=True)  # noqa: S603
     for output in outputs:
         if not output.is_file() or output.stat().st_size == 0:

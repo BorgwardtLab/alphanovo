@@ -1,6 +1,8 @@
-"""Build a de-leaked nine-species-v2 benchmark subset."""
+"""Build a de-leaked nine-species-v2 benchmark subset.
 
-from __future__ import annotations
+Rebuild exclusion manifests and curated cells after changing peptide normalization;
+existing materialized cohorts do not inherit the I/L overlap filter.
+"""
 
 import io
 import json
@@ -52,7 +54,7 @@ def _main() -> None:
 
 
 def bare_sequence(sequence: str) -> str:
-    """Remove modification syntax while preserving amino-acid identity.
+    """Remove modification syntax and normalize mass-indistinguishable I/L residues.
 
     Parameters
     ----------
@@ -63,7 +65,7 @@ def bare_sequence(sequence: str) -> str:
     Returns
     -------
     str
-        Uppercase residue sequence. Isoleucine and leucine remain distinct.
+        Uppercase residue sequence with isoleucine represented as leucine.
 
     Raises
     ------
@@ -74,7 +76,7 @@ def bare_sequence(sequence: str) -> str:
     unmodified = _MODIFICATION.sub("", sequence)
     if re.fullmatch(r"[A-Za-z]*", unmodified) is None:
         raise ValueError(f"unsupported peptide syntax: {sequence!r}")
-    return unmodified.upper()
+    return unmodified.upper().replace("I", "L")
 
 
 def _canonical_path(path: Path) -> Path:
@@ -356,7 +358,7 @@ def _iter_mgf_blocks(path: Path) -> Iterator[list[str]]:
         raise ValueError(f"unterminated MGF block in {path}")
 
 
-def _parse_mgf_block(lines: list[str], mgf_row: int, *, accept_malformed_pyroglu: bool = False) -> dict:
+def _parse_mgf_block(lines: list[str], mgf_row: int) -> dict:
     fields = {
         "title": "",
         "scan": mgf_row,
@@ -380,10 +382,7 @@ def _parse_mgf_block(lines: list[str], mgf_row: int, *, accept_malformed_pyroglu
         fields["retention_time"] = MGFParser._extract_retention_time(params)
 
         if fields["sequence"]:
-            aa_sequence, _mods, _mod_sites, n_aa = ModificationParser.parse_modifications(
-                fields["sequence"],
-                accept_malformed_pyroglu=accept_malformed_pyroglu,
-            )
+            aa_sequence, _mods, _mod_sites, n_aa = ModificationParser.parse_modifications(fields["sequence"])
         else:
             aa_sequence = ""
             n_aa = 0
@@ -426,8 +425,6 @@ def build_keep_manifest(  # noqa: PLR0915 - one pass validates and records the a
     hdf_dir: Path,
     exclusion_files: Sequence[Path],
     exclusion_loader: Callable[[Sequence[Path]], set[str]] = load_exclusion_union,
-    *,
-    accept_malformed_pyroglu: bool = False,
 ) -> tuple[pd.DataFrame, dict]:
     """Build the canonical source-row manifest for the de-leaked cell.
 
@@ -441,10 +438,6 @@ def build_keep_manifest(  # noqa: PLR0915 - one pass validates and records the a
         Exactly the canonical capped20 and MassiveKB training-sequence files.
     exclusion_loader : Callable
         Validated loader for ``exclusion_files``.
-    accept_malformed_pyroglu : bool, optional
-        Parse the legacy terminal ``-145.085``/``-147.053`` encodings when the
-        source HDF retained those rows.
-
     Returns
     -------
     tuple[pandas.DataFrame, dict]
@@ -513,7 +506,7 @@ def build_keep_manifest(  # noqa: PLR0915 - one pass validates and records the a
         retained = 0
         species_total = 0
         for mgf_row, block in enumerate(_iter_mgf_blocks(mgf_path)):
-            fields = _parse_mgf_block(block, mgf_row, accept_malformed_pyroglu=accept_malformed_pyroglu)
+            fields = _parse_mgf_block(block, mgf_row)
             hdf_row = None
             hdf_spec_idx = None
             keep = False
@@ -729,14 +722,12 @@ def _validate_source_scans(manifest: pd.DataFrame, source_mgf_dir: Path, species
             )
 
 
-def _materialize_species(  # noqa: PLR0913 - materialization keeps source and both destinations explicit
+def _materialize_species(
     species: str,
     manifest: pd.DataFrame,
     source_mgf_dir: Path,
     out_mgf_dir: Path,
     out_hdf_dir: Path,
-    *,
-    accept_malformed_pyroglu: bool,
 ) -> dict:
     species_manifest = manifest[manifest["species"] == species]
     retained_rows = species_manifest.loc[species_manifest["retained"], "mgf_row"].astype(int).tolist()
@@ -755,11 +746,7 @@ def _materialize_species(  # noqa: PLR0913 - materialization keeps source and bo
         )
 
     output_hdf = out_hdf_dir / f"{species}.hdf"
-    mgf_to_hdf(
-        output_mgf,
-        output_hdf,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
-    )
+    mgf_to_hdf(output_mgf, output_hdf)
     with h5py.File(output_hdf, "r") as handle:
         hdf_rows = len(handle["library/precursor_df"]["sequence"])
     if hdf_rows != written:
@@ -771,14 +758,13 @@ def _materialize_species(  # noqa: PLR0913 - materialization keeps source and bo
     }
 
 
-def materialize_curated_cell(  # noqa: PLR0913 - provenance keeps source and both destinations explicit
+def materialize_curated_cell(
     manifest: pd.DataFrame,
     source_mgf_dir: Path,
     out_mgf_dir: Path,
     out_hdf_dir: Path,
     *,
     exclusion_files: Sequence[Path],
-    accept_malformed_pyroglu: bool = False,
 ) -> dict:
     """Write retained MGF blocks and their converted HDF files.
 
@@ -795,10 +781,6 @@ def materialize_curated_cell(  # noqa: PLR0913 - provenance keeps source and bot
     exclusion_files : Sequence[Path]
         Exactly the exclusion sources the manifest was built from; the
         manifest's recorded ``exclusion_paths`` must name this same set.
-    accept_malformed_pyroglu : bool, optional
-        Parse legacy terminal pyro-Glu encodings while converting the curated
-        MGF to HDF.
-
     Returns
     -------
     dict
@@ -835,7 +817,6 @@ def materialize_curated_cell(  # noqa: PLR0913 - provenance keeps source and bot
             source_mgf_dir,
             out_mgf_dir,
             out_hdf_dir,
-            accept_malformed_pyroglu=accept_malformed_pyroglu,
         )
         for species in species_names
     }
@@ -880,11 +861,6 @@ def build(
     hdf_dir: Path = typer.Argument(..., help="Directory of source per-species HDF files."),
     out_mgf_dir: Path = typer.Option(..., "--out-mgf-dir", help="Destination curated MGF directory."),
     out_hdf_dir: Path = typer.Option(..., "--out-hdf-dir", help="Destination curated HDF directory."),
-    accept_malformed_pyroglu: bool = typer.Option(  # noqa: FBT001
-        False,  # noqa: FBT003
-        "--accept-malformed-pyroglu",
-        help="Source HDF retained legacy terminal pyro-Glu encodings.",
-    ),
 ) -> None:
     """Build the curated cell using the canonical capped20 and MassiveKB exclusions."""
     exclusion_files = [CAPPED20_EXCLUSION_FILE, MASSIVEKB_EXCLUSION_FILE]
@@ -892,7 +868,6 @@ def build(
         mgf_dir,
         hdf_dir,
         exclusion_files,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     summary = materialize_curated_cell(
         manifest,
@@ -900,7 +875,6 @@ def build(
         out_mgf_dir,
         out_hdf_dir,
         exclusion_files=exclusion_files,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     typer.echo(
         f"materialized {summary['retained']} retained spectra "
@@ -909,17 +883,12 @@ def build(
 
 
 @app.command("build-maximal")
-def build_maximal(  # noqa: PLR0913 - Typer exposes curation inputs explicitly
+def build_maximal(
     mgf_dir: Path = typer.Argument(..., help="Directory of source per-species MGF files."),
     hdf_dir: Path = typer.Argument(..., help="Directory of source per-species HDF files."),
     out_mgf_dir: Path = typer.Option(..., "--out-mgf-dir", help="Destination curated MGF directory."),
     out_hdf_dir: Path = typer.Option(..., "--out-hdf-dir", help="Destination curated HDF directory."),
     model: list[str] = typer.Option(None, "--model", help="Models intended for this cell (repeatable)."),
-    accept_malformed_pyroglu: bool = typer.Option(  # noqa: FBT001
-        False,  # noqa: FBT003
-        "--accept-malformed-pyroglu",
-        help="Source HDF retained legacy terminal pyro-Glu encodings.",
-    ),
 ) -> None:
     """Build a maximally de-leaked cell for the selected model field."""
     if model:
@@ -934,7 +903,6 @@ def build_maximal(  # noqa: PLR0913 - Typer exposes curation inputs explicitly
         hdf_dir,
         exclusion_files,
         exclusion_loader=partial(load_maximal_exclusion_union, model_names=model_names),
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     summary = materialize_curated_cell(
         manifest,
@@ -942,7 +910,6 @@ def build_maximal(  # noqa: PLR0913 - Typer exposes curation inputs explicitly
         out_mgf_dir,
         out_hdf_dir,
         exclusion_files=exclusion_files,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     typer.echo(
         f"materialized {summary['retained']} retained spectra "

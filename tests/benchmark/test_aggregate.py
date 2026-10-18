@@ -179,6 +179,7 @@ def _write_alphanovo_source(hdf_dir: Path, species: str, n_spectra: int = 1) -> 
             "library/precursor_df/sequence",
             data=np.asarray([f"PEP{i}".encode() for i in range(n_spectra)]),
         )
+        handle.create_dataset("library/precursor_df/charge", data=np.full(n_spectra, 2))
 
 
 def _write_complete_alphanovo_result(
@@ -191,6 +192,28 @@ def _write_complete_alphanovo_result(
         predictions=pd.DataFrame({"spec_idx": range(n_spectra)}),
         name=species,
     ).save(pred_dir / species)
+
+
+def test_alphanovo_coverage_counts_only_charge_known_native_predictions(tmp_path, monkeypatch):
+    monkeypatch.setattr(staging, "_configured_prediction_dirs", lambda _config: {})
+    mgf_dir = tmp_path / "mgf"
+    mgf_dir.mkdir()
+    (mgf_dir / "Homo.mgf").touch()
+    hdf_dir = tmp_path / "hdf"
+    _write_alphanovo_source(hdf_dir, "Homo", n_spectra=3)
+    with h5py.File(hdf_dir / "Homo.hdf", "a") as handle:
+        handle.create_dataset("library/precursor_df/charge_observed", data=[2, 0, 3])
+    model = _alphanovo_model()
+    cell = DatasetCell("charge_cell", "five", hdf_dir, mgf_dir)
+    predictions = prediction_dir(tmp_path, model.name, cell.key)
+    _write_complete_alphanovo_result(predictions, "Homo", n_spectra=2)
+
+    records = build_coverage_records({model.name: model}, {cell.key: cell}, tmp_path)
+
+    assert records[0]["status"] == "complete"
+    assert records[0]["done"] == 1
+    with h5py.File(hdf_dir / "Homo.hdf", "r") as handle:
+        assert len(handle["library/precursor_df/sequence"]) == 3
 
 
 def test_build_coverage_records_marks_inapplicable_checkpoint_cell(fake_bench_root, monkeypatch):
@@ -577,7 +600,6 @@ def _write_attested_metrics(
     temporary_csv = metric_csv.with_name(f".{metric_csv.name}.test.tmp")
     pd.DataFrame(rows).to_csv(temporary_csv, index=False)
     pred_dir = prediction_dir(tmp_path, model.name, cell.key)
-    accept_malformed_pyroglu = score.hdf_keeps_all_spectra(cell)
     publish_metrics_artifact(
         temporary_csv,
         metric_csv,
@@ -585,7 +607,6 @@ def _write_attested_metrics(
             model,
             cell,
             pred_dir,
-            accept_malformed_pyroglu=accept_malformed_pyroglu,
         ),
     )
     return metric_csv
@@ -735,7 +756,6 @@ def test_score_competitor_keeps_published_pair_when_child_fails(tmp_path, monkey
     cell = replace(cell, hdf_dir=hdf_dir)
     pred_dir = prediction_dir(tmp_path, model.name, cell.key)
     out_csv = aggregate_suite.metrics_path(tmp_path, f"{model.name}_{cell.key}")
-    monkeypatch.setattr(score, "hdf_keeps_all_spectra", lambda _cell: False)
 
     def write_scored_csv(command, check):
         assert check

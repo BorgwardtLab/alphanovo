@@ -1,7 +1,5 @@
 """Score competitor predictions with provenance and reshape metrics to long format."""
 
-from __future__ import annotations
-
 import ast
 import json
 import os
@@ -10,15 +8,13 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import asdict
-from functools import cache
 from pathlib import Path
 
-import h5py
 import pandas as pd
 from loguru import logger
 
 from experiments.benchmark.registry import DatasetCell, ModelSpec
-from experiments.benchmark.staging import normalize_species, temporary_sibling
+from experiments.benchmark.staging import temporary_sibling
 from external_model_evals._common import (
     FDR_METRIC_NAME,
     published_metric_names,
@@ -162,8 +158,6 @@ def metrics_inputs(
     model: ModelSpec,
     cell: DatasetCell,
     pred_dir: Path,
-    *,
-    accept_malformed_pyroglu: bool | None = None,
 ) -> dict[str, object]:
     """Record the inputs and configuration for one scored metrics artifact.
 
@@ -175,19 +169,12 @@ def metrics_inputs(
         Current dataset-cell configuration.
     pred_dir : pathlib.Path
         Prediction artifact directory.
-    accept_malformed_pyroglu : bool or None, optional
-        Explicit competitor parsing policy. When omitted, derive it from the
-        cell's HDF-to-MGF cardinality.
 
     Returns
     -------
     dict[str, object]
         JSON-compatible scoring provenance.
     """
-    if model.kind == "alphanovo":
-        accept_malformed_pyroglu = None
-    elif accept_malformed_pyroglu is None:
-        accept_malformed_pyroglu = hdf_keeps_all_spectra(cell)
     mgf_dir = Path(cell.mgf_dir)
     prediction_root = Path(pred_dir)
     mgfs = _visible_artifacts(mgf_dir, "*.mgf")
@@ -204,7 +191,6 @@ def metrics_inputs(
             "subcommand": model.score_sub,
             "prediction_column": model.prediction_column,
             "confidence_policy": RNOVA_CONFIDENCE_POLICY if model.score_sub == "rnova" else None,
-            "accept_malformed_pyroglu": accept_malformed_pyroglu,
         },
         "prediction_root": str(prediction_root.resolve()),
         "prediction_files": _file_manifest(_prediction_files(model, prediction_root), prediction_root),
@@ -313,58 +299,6 @@ def publish_metrics_artifact(
     finally:
         temporary_csv.unlink(missing_ok=True)
         temporary_sidecar.unlink(missing_ok=True)
-
-
-@cache
-def hdf_keeps_all_spectra(cell: DatasetCell) -> bool:
-    """Whether competitor parsing must retain known malformed pyro-Glu rows.
-
-    AlphaNovo scores the HDF while competitors read the MGF. The evaluator
-    aligns every competitor to the exact HDF row subset after parsing. This
-    count check controls only the parser's malformed-pyro-Glu opt-in:
-
-    * Equal HDF and MGF counts mean the HDF retained every raw spectrum, so the
-      parser must accept the known malformed encodings before alignment.
-    * A shorter HDF uses strict parsing first. Exact key-based alignment then
-      removes any additional MGF rows that the historical HDF conversion
-      rejected for parser or spectrum-validation reasons.
-
-    Parameters
-    ----------
-    cell : DatasetCell
-        The cell being scored; ``cell.hdf_dir`` is AlphaNovo's HDF source.
-
-    Returns
-    -------
-    bool
-        True only if every species' HDF row count equals its MGF spectrum count.
-    """
-    if cell.hdf_dir is None:
-        return False
-    hdf_dir, mgf_dir = Path(cell.hdf_dir), Path(cell.mgf_dir)
-    if not hdf_dir.is_dir():
-        raise FileNotFoundError(f"Cell {cell.key!r} hdf_dir is configured but missing: {hdf_dir}")
-    hdfs = {normalize_species(p.stem): p for p in hdf_dir.glob("*.hdf")}
-    mgfs = {normalize_species(p.stem): p for p in mgf_dir.glob("*.mgf")}
-    common = hdfs.keys() & mgfs.keys()
-    if not common:
-        return False
-    # An MGF species with no matching HDF was never scored via HDF, so we cannot
-    # claim the HDF kept its spectra — treat that as a shortfall (strict), never
-    # crediting competitors on a species AlphaNovo's HDF never covered.
-    if mgfs.keys() - hdfs.keys():
-        return False
-    # Scan the smallest MGFs first so a deleaked cell (every species HDF < MGF)
-    # short-circuits on a cheap file instead of counting a millions-of-spectra
-    # one like Bacillus.
-    for species in sorted(common, key=lambda s: mgfs[s].stat().st_size):
-        with h5py.File(hdfs[species], "r") as handle:
-            n_hdf = handle[SEQ_KEY].shape[0]
-        with mgfs[species].open() as handle:
-            n_mgf = sum(1 for line in handle if line.startswith("BEGIN IONS"))
-        if n_hdf != n_mgf:
-            return False
-    return True
 
 
 _SCALAR_WRAPPER = re.compile(r"(?:tensor|np\.(?:float|int)(?:16|32|64))\(\s*([-+]?(?:[0-9.eE+-]+|inf|nan))\s*\)")
@@ -486,12 +420,10 @@ def score_competitor(
     if model.score_sub is None:
         raise ValueError(f"{model.name} has no score_sub")
     out_csv.parent.mkdir(parents=True, exist_ok=True)
-    accept_malformed_pyroglu = hdf_keeps_all_spectra(cell)
     inputs = metrics_inputs(
         model,
         cell,
         pred_dir,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     if not force:
         reusable, reason = metrics_artifact_status(
@@ -526,8 +458,6 @@ def score_competitor(
     ):
         if value is not None:
             cmd += [option, str(value)]
-    if accept_malformed_pyroglu:
-        cmd.append("--accept-malformed-pyroglu")
     try:
         subprocess.run(cmd, check=True)  # noqa: S603
         if not temporary_csv.is_file():

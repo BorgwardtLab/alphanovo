@@ -58,7 +58,7 @@ RTINSECONDS=14.0
 END IONS
 BEGIN IONS
 TITLE=Index=19,SourceFile=species.raw
-{last_scan}SEQ=PEPTLDE
+{last_scan}SEQ=PEPTLDEK
 PEPMASS=700.25
 CHARGE=3+
 RTINSECONDS=16.5
@@ -71,7 +71,7 @@ END IONS
 def _write_source_hdf(path, *, second_mz=700.25, spec_idx=None):
     with h5py.File(path, "w") as handle:
         precursor = handle.create_group("library/precursor_df")
-        precursor.create_dataset("sequence", data=np.asarray([b"PEPTIDE", b"PEPTLDE"]))
+        precursor.create_dataset("sequence", data=np.asarray([b"PEPTIDE", b"PEPTLDEK"]))
         precursor.create_dataset("charge", data=np.asarray([2, 3]))
         precursor.create_dataset("precursor_mz", data=np.asarray([500.25, second_mz]))
         precursor.create_dataset("rt", data=np.asarray([12.5, 16.5]))
@@ -94,7 +94,7 @@ def test_extract_massivekb_sequences_writes_sorted_unique_cache_and_provenance(t
 
     metadata = extract_massivekb_sequences(source_dir, output_path)
 
-    assert output_path.read_text() == "ALPHA\nBETA\nPEPTIDE\n"
+    assert output_path.read_text() == "ALPHA\nBETA\nPEPTLDE\n"
     assert metadata["source_hdf_count"] == 2
     assert metadata["source_precursor_rows"] == 4
     assert metadata["unique_sequences"] == 3
@@ -158,7 +158,7 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
         extract_massivekb_sequences(source_dir, output_path)
 
     assert output_path.is_file()
-    assert output_path.read_text() == "FIRST\n"
+    assert output_path.read_text() == "FLRST\n"
     assert metadata_path.is_file() is (interrupted_member == "metadata")
     assert not marker_path.exists()
 
@@ -171,12 +171,12 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
     quarantine_dirs = list(tmp_path.glob(".training_sequences_massive.txt.torn-*"))
     assert len(quarantine_dirs) == 1
     assert {path.name for path in quarantine_dirs[0].iterdir()} == quarantined_names
-    assert (quarantine_dirs[0] / output_path.name).read_text() == "FIRST\n"
+    assert (quarantine_dirs[0] / output_path.name).read_text() == "FLRST\n"
 
 
-def test_bare_sequence_removes_modifications_but_preserves_il():
-    assert bare_sequence("+42.011PEP[+79.966]TIDE") == "PEPTIDE"
-    assert bare_sequence("PEPTLDE") != bare_sequence("PEPTIDE")
+def test_bare_sequence_removes_modifications_and_normalizes_il():
+    assert bare_sequence("+42.011PEP[+79.966]TIDE") == "PEPTLDE"
+    assert bare_sequence("PEPTLDE") == bare_sequence("PEPTIDE")
 
 
 def test_bare_sequence_rejects_unsupported_syntax():
@@ -184,10 +184,11 @@ def test_bare_sequence_rejects_unsupported_syntax():
         bare_sequence("PEP/TIDE")
 
 
-def test_parse_mgf_block_can_match_hdf_that_kept_legacy_pyroglu():
-    block = """BEGIN IONS
+@pytest.mark.parametrize("sequence", ["-145.085QTSEFLPSLF", "-147.053ETSEFLPSLF"])
+def test_parse_mgf_block_rejects_impossible_terminal_pyroglu_mass(sequence):
+    block = f"""BEGIN IONS
 TITLE=Index=27,SourceFile=species.raw
-SEQ=-145.085QTSEFLPSLF
+SEQ={sequence}
 PEPMASS=576.284597
 CHARGE=2+
 RTINSECONDS=38.868
@@ -195,13 +196,12 @@ RTINSECONDS=38.868
 END IONS
 """.splitlines(keepends=True)
 
-    assert not _parse_mgf_block(block, 27)["accepted"]
-    parsed = _parse_mgf_block(block, 27, accept_malformed_pyroglu=True)
-    assert parsed["accepted"]
-    assert parsed["parsed_sequence"] == "QTSEFLPSLF"
+    parsed = _parse_mgf_block(block, 27)
+    assert not parsed["accepted"]
+    assert parsed["sequence"] == sequence
 
 
-def test_materialized_hdf_keeps_opted_in_pyroglu_and_dense_scan(tmp_path, monkeypatch):
+def test_build_keep_manifest_rejects_hdf_retaining_impossible_pyroglu_mass(tmp_path, monkeypatch):
     source_mgf_dir = tmp_path / "source_mgf"
     source_hdf_dir = tmp_path / "source_hdf"
     source_mgf_dir.mkdir()
@@ -224,28 +224,11 @@ END IONS
         precursor.create_dataset("precursor_mz", data=np.asarray([576.284597]))
         precursor.create_dataset("rt", data=np.asarray([38.868]))
     exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
-    manifest, _ = build_keep_manifest(
-        source_mgf_dir,
-        source_hdf_dir,
-        exclusions,
-        accept_malformed_pyroglu=True,
-    )
-    out_mgf_dir = tmp_path / "curated" / "maximal_deleaked" / "mgf"
-    out_hdf_dir = tmp_path / "curated" / "maximal_deleaked" / "hdf"
+    with pytest.raises(ValueError, match="HDF precursor mismatch for species at source row 1"):
+        build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
 
-    materialize_curated_cell(
-        manifest,
-        source_mgf_dir,
-        out_mgf_dir,
-        out_hdf_dir,
-        exclusion_files=exclusions,
-        accept_malformed_pyroglu=True,
-    )
-
-    with h5py.File(out_hdf_dir / "species.hdf", "r") as handle:
-        precursor = handle["library/precursor_df"]
-        assert len(precursor["sequence"]) == 1
-        assert precursor["spec_idx"][:].tolist() == [0]
+    with h5py.File(source_hdf_dir / "species.hdf", "r") as handle:
+        assert handle["library/precursor_df/sequence"][:].tolist() == [b"QTSEFLPSLF"]
 
 
 def test_load_exclusion_union_requires_every_source(tmp_path):
@@ -312,6 +295,29 @@ def test_build_keep_manifest_replays_parser_acceptance_and_records_provenance(tm
     assert metadata["retained"] == 1
 
 
+@pytest.mark.parametrize("training_peptide", ["PEPTIDE", "PEPTLDE"])
+@pytest.mark.parametrize("candidate_peptide", ["PEPTIDE", "PEPTLDE"])
+def test_build_keep_manifest_excludes_il_equivalent_training_peptides(
+    tmp_path, monkeypatch, training_peptide, candidate_peptide
+):
+    mgf_dir = tmp_path / "mgf"
+    hdf_dir = tmp_path / "hdf"
+    mgf_dir.mkdir()
+    hdf_dir.mkdir()
+    source_mgf = mgf_dir / "species.mgf"
+    _write_source_mgf(source_mgf)
+    source_mgf.write_text(source_mgf.read_text().replace("SEQ=PEPTIDE\n", f"SEQ={candidate_peptide}\n"))
+    _write_source_hdf(hdf_dir / "species.hdf")
+    exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20=f"{training_peptide}\n")
+
+    manifest, _ = build_keep_manifest(mgf_dir, hdf_dir, exclusions)
+
+    assert load_exclusion_union(exclusions) == {"PEPTLDE"}
+    assert manifest["retained"].tolist() == [False, False, True]
+    assert manifest.loc[0, "sequence"] == candidate_peptide
+    assert manifest.loc[0, "bare_sequence"] == "PEPTLDE"
+
+
 def test_build_keep_manifest_replaces_zero_placeholder_spec_idx_with_row_ordinals(tmp_path, monkeypatch):
     mgf_dir = tmp_path / "mgf"
     hdf_dir = tmp_path / "hdf"
@@ -376,7 +382,7 @@ def test_curated_cell_rejects_species_with_no_retained_spectra_before_writing(tm
     source_hdf_dir.mkdir()
     _write_source_mgf(source_mgf_dir / "species.mgf")
     _write_source_hdf(source_hdf_dir / "species.hdf")
-    exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="PEPTIDE\nPEPTLDE\n")
+    exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="PEPTIDE\nPEPTLDEK\n")
     manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
     out_mgf_dir = tmp_path / "curated" / "maximal" / "mgf"
     out_hdf_dir = tmp_path / "curated" / "maximal" / "hdf"

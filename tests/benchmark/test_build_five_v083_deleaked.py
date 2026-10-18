@@ -1,4 +1,5 @@
 import json
+from io import StringIO
 from pathlib import Path
 
 import pandas as pd
@@ -32,7 +33,9 @@ def _row(
         "mods": mods,
         "mod_sites": mod_sites,
         "charge": 2,
+        "charge_observed": 2,
         "precursor_mz": precursor_mz,
+        "precursor_mz_observed": precursor_mz + 0.25,
         "rt": 12.5,
         "mzs": [mz for mz, _ in peaks],
         "intensities": [intensity for _, intensity in peaks],
@@ -63,6 +66,36 @@ def _paths(tmp_path: Path, source_mgf: Path, source_arrow: Path) -> SpeciesCellP
         tmp_path / "out" / "missing.mgf",
         tmp_path / "out" / "missing.csv",
     )
+
+
+def test_species_uses_acquisition_charge_for_both_model_formats(tmp_path: Path):
+    peaks = [(100.0, 10.0)]
+    source_mgf = tmp_path / "source.mgf"
+    source_mgf.write_text(_mgf_block(0, "OLD", 500.0, peaks))
+    source_arrow = tmp_path / "source.arrow"
+    row = {**_row(1, "PEPTIDE", 500.0, peaks), "charge_observed": 3}
+    _write_arrow(source_arrow, [row])
+    paths = _paths(tmp_path, source_mgf, source_arrow)
+    build_species_cell("Test_species", paths)
+    with paths.output_arrow.open("rb") as handle:
+        table = ipc.open_stream(handle).read_all()
+    assert table["charge"].to_pylist() == [3]
+    assert table["charge_observed"].to_pylist() == [3]
+    assert "CHARGE=3+" in paths.output_mgf.read_text()
+    assert "CHARGE=2+" not in paths.output_mgf.read_text()
+    assert "RTINSECONDS=750.0\n" in paths.output_mgf.read_text()
+
+
+@pytest.mark.parametrize("charge", [None, -1, 2.5, float("nan")])
+def test_species_refuses_missing_or_invalid_acquisition_charge(tmp_path: Path, charge):
+    source_mgf = tmp_path / "source.mgf"
+    source_mgf.write_text(_mgf_block(0, "OLD", 500.0, [(100.0, 10.0)]))
+    source_arrow = tmp_path / "source.arrow"
+    _write_arrow(source_arrow, [{**_row(1, "PEPTIDE", 500.0, [(100.0, 10.0)]), "charge_observed": charge}])
+    paths = _paths(tmp_path, source_mgf, source_arrow)
+    with pytest.raises(ValueError, match="charge_observed must be a nonnegative integer"):
+        build_species_cell("Test_species", paths)
+    assert not paths.output_mgf.exists()
 
 
 def test_build_species_cell_uses_source_order_and_arrow_annotations(tmp_path: Path):
@@ -100,6 +133,11 @@ def test_build_species_cell_uses_source_order_and_arrow_annotations(tmp_path: Pa
     assert manifest["source_mgf_row"].tolist() == [0, 1, 2]
     assert manifest["target_mgf_row"].tolist()[::2] == [0.0, 1.0]
     assert manifest["target_arrow_row"].tolist()[::2] == [1.0, 0.0]
+    assert manifest.loc[manifest["retained"], "precursor_mz_observed"].tolist() == [500.25, 700.25]
+    assert pd.isna(manifest["precursor_mz_observed"].iloc[1])
+    assert "PEPMASS=500.25\n" in output_text
+    assert "PEPMASS=700.25\n" in output_text
+    assert "PEPMASS=500.0\n" not in output_text
     assert "SEQ=PEM+15.995PTIDE" in output_text
     assert "OUTDATED" not in output_text
     assert output_text.index("SEQ=PEM+15.995PTIDE") < output_text.index("SEQ=ANOTHER")
@@ -107,6 +145,48 @@ def test_build_species_cell_uses_source_order_and_arrow_annotations(tmp_path: Pa
     missing_manifest = pd.read_csv(paths.missing_manifest_path)
     assert missing_manifest.empty
     assert tuple(missing_manifest.columns) == builder._MANIFEST_COLUMNS
+
+
+def test_species_mgf_spectral_payload_is_invariant_to_reference_labels() -> None:
+    reference = _row(1, "PEMPTIDE", 500.0, [(100.0, 10.0)], mods="Oxidation@M", mod_sites="3")
+    relabelled = {**reference, "sequence": "ANOTHER", "mods": "", "mod_sites": "", "precursor_mz": 900.0}
+    original_mgf, relabelled_mgf = StringIO(), StringIO()
+
+    builder._write_mgf_spectrum(original_mgf, reference, "Test_species", 0)
+    builder._write_mgf_spectrum(relabelled_mgf, relabelled, "Test_species", 0)
+
+    original_payload = [line for line in original_mgf.getvalue().splitlines() if not line.startswith("SEQ=")]
+    relabelled_payload = [line for line in relabelled_mgf.getvalue().splitlines() if not line.startswith("SEQ=")]
+    assert original_payload == relabelled_payload
+    assert "PEPMASS=500.25" in original_payload
+
+
+@pytest.mark.parametrize("observed_mz", [None, float("nan"), float("inf"), 0.0, -1.0])
+def test_species_builder_rejects_invalid_observed_precursor(tmp_path: Path, observed_mz: float | None) -> None:
+    source_mgf = tmp_path / "source.mgf"
+    source_mgf.write_text(_mgf_block(0, "PEPTIDE", 500.0, [(100.0, 10.0)]))
+    reference = {**_row(1, "PEPTIDE", 500.0, [(100.0, 10.0)]), "precursor_mz_observed": observed_mz}
+    source_arrow = tmp_path / "source.arrow"
+    _write_arrow(source_arrow, [reference])
+    paths = _paths(tmp_path, source_mgf, source_arrow)
+
+    with pytest.raises(ValueError, match="precursor_mz_observed must be finite and positive"):
+        build_species_cell("Test_species", paths)
+
+    assert not paths.output_mgf.exists()
+
+
+def test_species_builder_requires_observed_precursor(tmp_path: Path) -> None:
+    reference = _row(1, "PEPTIDE", 500.0, [(100.0, 10.0)])
+    reference.pop("precursor_mz_observed")
+    source_arrow = tmp_path / "source.arrow"
+    _write_arrow(source_arrow, [reference])
+    paths = _paths(tmp_path, tmp_path / "source.mgf", source_arrow)
+
+    with pytest.raises(ValueError, match="missing required columns.*precursor_mz_observed"):
+        build_species_cell("Test_species", paths)
+
+    assert not paths.output_mgf.exists()
 
 
 def test_build_species_cell_appends_arrow_only_spectra(tmp_path: Path):

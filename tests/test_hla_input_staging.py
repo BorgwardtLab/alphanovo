@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,8 +10,6 @@ from experiments.immunopeptidomics.shared import hdf_to_mgf, input_evidence
 
 @pytest.fixture
 def hdf_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
-    from alphabase.spectral_library import flat
-
     source = tmp_path / "run.hdf"
     source.write_bytes(b"source-v1")
     gt = tmp_path / "gt.parquet"
@@ -21,14 +20,17 @@ def hdf_source(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
             {
                 "spec_idx": [1, 2],
                 "precursor_mz": [400.0, 500.0],
+                "precursor_mz_observed": [400.2, 500.3],
                 "charge": [2, 2],
+                "charge_observed": [3, 4],
+                "rt": [12.5, 13.0],
                 "flat_frag_start_idx": [0, 1],
                 "flat_frag_stop_idx": [1, 2],
             }
         ),
         _fragment_df=pd.DataFrame({"mz": [100.0, 200.0], "intensity": [10.0, 20.0]}),
     )
-    monkeypatch.setattr(flat, "SpecLibFlat", lambda: library)
+    monkeypatch.setattr(hdf_to_mgf, "SpecLibFlat", lambda: library)
     return source, gt
 
 
@@ -71,4 +73,35 @@ def test_incomplete_existing_mgf_is_not_reused(hdf_source: tuple[Path, Path], tm
     output = tmp_path / "old.mgf"
     output.write_text("BEGIN IONS\nSCANS=1\nEND IONS\n")
     with pytest.raises(ValueError, match="incomplete or mismatched conversion"):
+        hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt))
+
+
+def test_hla_export_uses_observed_masses_without_reference_labels(
+    hdf_source: tuple[Path, Path], tmp_path: Path
+) -> None:
+    source, gt = hdf_source
+    output = tmp_path / "input.mgf"
+    hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt))
+    content = output.read_text()
+    assert "PEPMASS=400.2" in content
+    assert "PEPMASS=500.3" in content
+    assert "PEPMASS=400.0" not in content
+    assert "CHARGE=3+" in content
+    assert "CHARGE=4+" in content
+    assert "CHARGE=2+" not in content
+    assert "RTINSECONDS=750.0" in content
+    assert "RTINSECONDS=780.0" in content
+    assert "SEQ=" not in content
+    assert content.count("BEGIN IONS") == 2
+
+
+def test_hla_export_refuses_legacy_mass_conversion(hdf_source: tuple[Path, Path], tmp_path: Path) -> None:
+    source, gt = hdf_source
+    output = tmp_path / "input.mgf"
+    hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt))
+    marker = output.with_suffix(".mgf.conversion.json")
+    record = json.loads(marker.read_text())
+    del record["identity"]["precursor_mz_column"]
+    marker.write_text(json.dumps(record))
+    with pytest.raises(ValueError, match="refresh"):
         hdf_to_mgf.export(str(source), str(output), {1, 2}, gt_parquet=str(gt))

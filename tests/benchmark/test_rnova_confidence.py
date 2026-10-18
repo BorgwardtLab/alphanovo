@@ -44,6 +44,44 @@ def test_native_scan_labels_do_not_sort_or_scatter_predictions(native_export):
     assert loaded.sequences == ["PEP", "AAA", "GGG"]
     assert loaded.confidence.tolist() == [6.0, 15.0, 24.0]
     assert not loaded.index_addressed
+    assert not loaded.reference_aligned
+
+
+def test_scattered_export_explicitly_declares_full_reference_alignment(tmp_path):
+    path = tmp_path / "scattered.csv"
+    pd.DataFrame(
+        {
+            "title": [0, 1, 2],
+            "sequence": ["PEP", "", "AAA"],
+            "score": ["1;2;3", "nan", "4;5;6"],
+            "benchmark_alignment": ["full_reference"] * 3,
+        }
+    ).to_csv(path, index=False)
+    loaded = _competitor_loader("rnova", None)(str(path))
+    assert loaded.reference_aligned
+    assert loaded.sequences == ["PEP", "", "AAA"]
+    assert loaded.confidence[[0, 2]].tolist() == [6.0, 15.0]
+    assert math.isnan(loaded.confidence[1])
+
+
+def test_unmarked_native_export_cannot_use_scattered_nan_score(native_export):
+    with pytest.raises(ValueError, match="score count|native score"):
+        _competitor_loader("rnova", None)(str(native_export([[0, "", "nan"]])))
+
+
+@pytest.mark.parametrize("marker", ["", "native", "FULL_REFERENCE"])
+def test_partial_or_unknown_alignment_marker_is_rejected(tmp_path, marker):
+    path = tmp_path / "misdeclared.csv"
+    pd.DataFrame(
+        {
+            "title": [0, 1],
+            "sequence": ["PEP", "AAA"],
+            "score": ["1;2;3", "4;5;6"],
+            "benchmark_alignment": ["full_reference", marker],
+        }
+    ).to_csv(path, index=False)
+    with pytest.raises(ValueError, match="benchmark_alignment.*uniformly"):
+        _competitor_loader("rnova", None)(str(path))
 
 
 def test_decimal_token_sums_preserve_complete_fdr_ties(native_export):

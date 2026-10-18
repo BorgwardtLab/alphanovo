@@ -29,13 +29,12 @@ from external_model_evals.external_model_helpers import (
 
 REQUIRED_COLUMNS = {
     "peptide_prediction",
-    "truth",
     "score",
     "spec_idx",
     "beam_rank",
 }
 
-SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION = 2
+SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION = 3
 SAVED_TRUTH_MASS_ATOL = 1e-5
 
 
@@ -141,18 +140,28 @@ def _hdf_spec_indices(target_hdf: Path) -> np.ndarray:
         return np.asarray(handle[dataset_path][:], dtype=np.int64)
 
 
-def _aligned_best_frame(prediction_path: Path, target_hdf: Path) -> pd.DataFrame:
+def _aligned_best_frame(prediction_path: Path, target_hdf: Path, authoritative: PreparedGroundTruth) -> pd.DataFrame:
     frame = pd.read_csv(prediction_path)
     missing = REQUIRED_COLUMNS - set(frame.columns)
     if missing:
         raise ValueError(f"AlphaNovo prediction is missing columns: {sorted(missing)}")
     best = frame.loc[frame["beam_rank"].astype(int).eq(0)].copy()
-    if best.empty or best["spec_idx"].duplicated().any():
+    if best["spec_idx"].duplicated().any():
         raise ValueError("AlphaNovo prediction must contain one best-beam row per spectrum")
 
     hdf_spec_idx = _hdf_spec_indices(target_hdf)
     prediction_spec_idx = pd.to_numeric(best["spec_idx"], errors="raise").to_numpy(dtype=np.int64)
-    if len(prediction_spec_idx) != len(hdf_spec_idx):
+    usable = torch.where(authoritative.charge > 0)[0].numpy()
+    if len(usable) != len(hdf_spec_idx):
+        if not np.array_equal(np.sort(prediction_spec_idx), np.arange(len(usable))):
+            raise ValueError("AlphaNovo prediction must contain one dense best-beam row per usable HDF spectrum")
+        best["_target_row"] = usable[prediction_spec_idx]
+        best = best.set_index("_target_row").reindex(range(len(hdf_spec_idx)))
+        unavailable = authoritative.charge.numpy() == 0
+        best.loc[unavailable, "peptide_prediction"] = "[]"
+        best.loc[unavailable, "score"] = np.nan
+        return best.reset_index()
+    if best.empty or len(prediction_spec_idx) != len(hdf_spec_idx):
         raise ValueError("AlphaNovo prediction must contain one best-beam prediction per HDF spectrum")
 
     if np.all(hdf_spec_idx == 0):
@@ -253,7 +262,13 @@ def _validate_saved_truth_consistency(
     authoritative: PreparedGroundTruth,
     prediction_alphabet: Alphabet,
 ) -> None:
-    saved_rows = coerce_token_sequences(best["truth"].tolist())
+    if "truth" not in best:
+        return
+    values = best["truth"].fillna("").tolist()
+    saved_rows = coerce_token_sequences([value if str(value).strip() else [] for value in values])
+    saved_canonical = _diagnostic_truth_rows(saved_rows, prediction_alphabet)
+    if not any(saved_canonical):
+        return
     hdf_rows = [
         torch.tensor(prediction_alphabet.encode(sequence, mods, mod_sites), dtype=torch.long)
         for sequence, mods, mod_sites in zip(
@@ -263,12 +278,11 @@ def _validate_saved_truth_consistency(
             strict=True,
         )
     ]
-    saved_canonical = _diagnostic_truth_rows(saved_rows, prediction_alphabet)
     hdf_canonical = _diagnostic_truth_rows(hdf_rows, prediction_alphabet)
     mismatches = [
         row_index
         for row_index, (saved, hdf) in enumerate(zip(saved_canonical, hdf_canonical, strict=True))
-        if saved != hdf
+        if saved and saved != hdf
     ]
     if mismatches:
         reference_rows, reference_alphabet = encode_reference_annotations(authoritative)
@@ -295,8 +309,8 @@ def prepare_alphanovo_pair(
     """Prepare saved AlphaNovo predictions against authoritative HDF references."""
     prediction_path = Path(prediction_path)
     target_hdf = Path(target_hdf)
-    best = _aligned_best_frame(prediction_path, target_hdf)
     authoritative = prepare_hdf_ground_truth(target_hdf)
+    best = _aligned_best_frame(prediction_path, target_hdf, authoritative)
     _validate_saved_truth_consistency(best, authoritative, prediction_alphabet)
     if prepared is None or not _matches_hdf_reference(prepared, authoritative):
         prepared = authoritative

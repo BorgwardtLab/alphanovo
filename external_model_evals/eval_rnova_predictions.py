@@ -18,8 +18,8 @@ from external_model_evals.external_model_helpers import (
 CONFIDENCE_POLICY = "native_token_q_score_sum"
 
 
-def _native_score(raw: str, residue_count: int | None) -> float:
-    if not raw.strip() and residue_count == 0:
+def _native_score(raw: str, residue_count: int | None, *, reference_aligned: bool = False) -> float:
+    if residue_count == 0 and (not raw.strip() or (reference_aligned and raw == "nan")):
         return math.nan
     try:
         scores = [Decimal(value.strip()) for value in raw.split(";")]
@@ -51,7 +51,8 @@ def load_rnova_predictions(pred_path: str) -> LoadedPredictions | None:
     LoadedPredictions | None
         Sequences and summed native Q-scores in physical CSV order, or None for
         a header-only export. Native titles are SCANS labels, which may repeat
-        and are not positional indices. The caller must enforce row alignment.
+        and are not positional indices. Canonical scattered exports declare
+        full reference row order with ``benchmark_alignment=full_reference``.
 
     Notes
     -----
@@ -66,16 +67,19 @@ def load_rnova_predictions(pred_path: str) -> LoadedPredictions | None:
         required = {"title", "sequence", "score"}
         if reader.fieldnames is None or not required.issubset(reader.fieldnames):
             raise ValueError(f"RNoVA export requires columns {sorted(required)}: {pred_path}")
+        reference_aligned = "benchmark_alignment" in reader.fieldnames
         rows = list(reader)
     if not rows:
         return None
     if any(row["sequence"] is None or row["score"] is None for row in rows):
         raise ValueError(f"Incomplete RNoVA sequence or native score row: {pred_path}")
+    if reference_aligned and any(row["benchmark_alignment"] != "full_reference" for row in rows):
+        raise ValueError(f"RNoVA benchmark_alignment must uniformly equal full_reference: {pred_path}")
     sequences, mods, mod_sites, failed = extract_aa_sequence_and_mod_details(
         [row["sequence"] for row in rows], prediction=True
     )
     scores = [
-        _native_score(row["score"], None if parse_failed else len(sequence))
+        _native_score(row["score"], None if parse_failed else len(sequence), reference_aligned=reference_aligned)
         for row, sequence, parse_failed in zip(rows, sequences, failed, strict=True)
     ]
     return LoadedPredictions(
@@ -84,6 +88,7 @@ def load_rnova_predictions(pred_path: str) -> LoadedPredictions | None:
         mod_sites=mod_sites,
         confidence=torch.tensor(scores, dtype=torch.float64),
         index_addressed=False,
+        reference_aligned=reference_aligned,
     )
 
 
@@ -103,7 +108,6 @@ def run(config: EvalRunConfig) -> None:
             config.output,
             ".csv",
             load_rnova_predictions,
-            accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
             reference_repair=config.reference_repair,
             metric_names=published_metric_names(score_sub="rnova"),
@@ -115,7 +119,6 @@ def run(config: EvalRunConfig) -> None:
             config.output_tokenized,
             ".csv",
             load_rnova_predictions,
-            accept_malformed_pyroglu=config.accept_malformed_pyroglu,
             hdf_dir=config.hdf_dir,
             reference_repair=config.reference_repair,
         )

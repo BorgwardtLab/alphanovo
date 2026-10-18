@@ -20,18 +20,17 @@ def _pin(monkeypatch, path):
 
 def test_bare_strips_proforma_terminal_linker_and_mods():
     # ProForma N-terminal mod uses a "-" linker that survives modification removal.
-    assert _bare("[+42.011]-M[+15.995]AR[+0.984]IIIER") == "MARIIIER"
-    assert _bare("VVVIPYVS[+79.966]SR") == "VVVIPYVSSR"
-    # I/L stay distinct; bare peptides pass through unchanged.
-    assert _bare("PEPTLDE") != _bare("PEPTIDE")
-    assert _bare("PEPTIDE") == "PEPTIDE"
+    assert _bare("[+42.011]-M[+15.995]AR[+0.984]IIIER") == "MARLLLER"
+    assert _bare("VVVIPYVS[+79.966]SR") == "VVVLPYVSSR"
+    assert _bare("PEPTLDE") == _bare("PEPTIDE")
+    assert _bare("PEPTIDE") == "PEPTLDE"
 
 
 def test_peptides_from_mgf_extracts_seq_labels(tmp_path):
     mgf = tmp_path / "s.mgf"
     mgf.write_text("BEGIN IONS\nSEQ=+42.011PEPTIDE\nEND IONS\nBEGIN IONS\nSEQ=AC[+57.02]DEK\nEND IONS\n")
     peptides, read, rejected = peptides_from_mgf(mgf)
-    assert peptides == {"PEPTIDE", "ACDEK"}
+    assert peptides == {"PEPTLDE", "ACDEK"}
     assert read == 2
     assert rejected == 0
 
@@ -40,7 +39,7 @@ def test_peptides_from_mgf_accumulates_streamed_lines_into_a_shared_target():
     target = {"ALREADYK"}
     peptides, read, rejected = peptides_from_mgf(["SEQ=PEPTIDE\n", "TITLE=x\n", "SEQ=PEP/TIDE\n"], target)
     assert peptides is target
-    assert peptides == {"ALREADYK", "PEPTIDE"}
+    assert peptides == {"ALREADYK", "PEPTLDE"}
     assert read == 2
     assert rejected == 1
 
@@ -55,7 +54,7 @@ def test_collect_mgf_corpus_requires_and_combines_every_named_file(tmp_path):
 
     peptides, provenance = _collect_mgf_corpus(spec)
 
-    assert peptides == {"PEPTIDE", "ACDEK"}
+    assert peptides == {"PEPTLDE", "ACDEK"}
     assert provenance["files"] == ["a.mgf", "b.mgf"]
     assert provenance["seq_lines_read"] == 2
     assert provenance["seq_lines_rejected"] == 0
@@ -101,7 +100,7 @@ def test_load_exclusion_union_generalizes_beyond_two_sources(tmp_path, monkeypat
         deleak_v2._canonical_path(extra),
     }
     union = deleak_v2.load_maximal_exclusion_union(list(sources))
-    assert union == {"PEPTIDE", "MASSIVE", "EXTRAK", "ACDEK"}
+    assert union == {"PEPTLDE", "MASSLVE", "EXTRAK", "ACDEK"}
 
 
 def test_maximal_exclusion_sources_filter_per_model_field(tmp_path, monkeypatch):
@@ -139,7 +138,7 @@ def test_maximal_exclusion_sources_filter_per_model_field(tmp_path, monkeypatch)
     assert deleak_v2._canonical_path(source_b) not in sources
     assert deleak_v2.load_maximal_exclusion_union(list(sources), model_names=["ModelA"]) == {
         "CAPPED",
-        "MASSIVE",
+        "MASSLVE",
         "MODELA",
     }
 

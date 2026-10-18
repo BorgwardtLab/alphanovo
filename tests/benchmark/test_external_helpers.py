@@ -18,8 +18,12 @@ import numpy as np
 import pandas as pd
 import pytest
 import torch
+from alphabase.spectral_library.flat import SpecLibFlat
+from typer.testing import CliRunner
 
 import external_model_evals.external_model_helpers as external_helpers
+from alphanovo.utils.converters.speclib_to_mgf import convert_speclib_to_mgf
+from external_model_evals.cli import app
 from external_model_evals.eval_casanovo_predictions import _load_casanovo_predictions_helper
 from external_model_evals.eval_instanovo_predictions import (
     _load_instanovo_predictions_helper,
@@ -207,7 +211,7 @@ def test_process_file_pair_raises_on_shortfall_from_flat_row_order_export(tmp_pa
     bare peak filename, so its loader reports False and lands here.
     """
     mgf = tmp_path / "sp.mgf"
-    mgf.write_text(_TINY_MGF)  # two spectra
+    mgf.write_text(_TWO_PARSEABLE_MGF)
 
     def flat_loader(_path):
         return LoadedPredictions(
@@ -251,19 +255,13 @@ def test_prepare_file_pair_pads_trailing_shortfall_from_index_addressed_export(t
 
 
 def test_extract_aa_sequence_flags_malformed_nterm_shift_without_raising():
-    """A malformed N-terminal mass shift is flagged (not raised) so the cell can fail-soft."""
+    """The annotation audit identifies malformed source rows for regeneration."""
     sequences, _mods, _sites, parse_failed = extract_aa_sequence_and_mod_details(["PEPTIDE", "-147.053PEPTIDE"])
     assert parse_failed == [False, True]
     assert sequences[0] == "PEPTIDE"
 
 
-def test_load_ground_truth_failsoft_on_malformed_nterm_shift(tmp_path):
-    """``_load_ground_truth`` must return the parse-failed mask instead of aborting the whole cell.
-
-    Regression guard: a ground-truth ``-147.053PEPTIDE`` sequence (a malformed
-    N-terminal encoding equal to ``-(E residue + H2O)``) used to raise
-    ``ValueError`` and abort scoring for every model on that cell.
-    """
+def test_load_ground_truth_identifies_malformed_reference_positions(tmp_path):
     mgf_path = tmp_path / "cell.mgf"
     mgf_path.write_text(_TINY_MGF)
     sequences, _mods, _sites, prec_mz, prec_charge, parse_failed = _load_ground_truth(str(mgf_path))
@@ -278,7 +276,7 @@ def test_load_ground_truth_failsoft_on_malformed_nterm_shift(tmp_path):
 def test_prepare_ground_truth_returns_exact_fields_and_retained_rows(tmp_path):
     mgf_path = tmp_path / "targets.mgf"
     mgf_path.write_text(
-        _TINY_MGF
+        _TWO_PARSEABLE_MGF
         + """BEGIN IONS
 TITLE=scan:3
 PEPMASS=650.5
@@ -292,13 +290,13 @@ END IONS
 
     prepared = external_helpers.prepare_ground_truth(str(mgf_path))
 
-    assert prepared.retained_source_rows.tolist() == [0, 2]
-    assert prepared.sequence == ["PEPTIDE", "ILPAIR"]
-    assert prepared.mods == ["", ""]
-    assert prepared.mod_sites == ["", ""]
-    assert prepared.source_row_excluded.tolist() == [False, True, False]
-    assert prepared.precursor_mz.tolist() == pytest.approx([500.25, 650.5])
-    assert prepared.charge.tolist() == [2, 3]
+    assert prepared.retained_source_rows.tolist() == [0, 1, 2]
+    assert prepared.sequence == ["PEPTIDE", "PEPTIDER", "ILPAIR"]
+    assert prepared.mods == ["", "", ""]
+    assert prepared.mod_sites == ["", "", ""]
+    assert prepared.source_row_excluded.tolist() == [False, False, False]
+    assert prepared.precursor_mz.tolist() == pytest.approx([500.25, 400.2, 650.5])
+    assert prepared.charge.tolist() == [2, 2, 3]
     assert len(prepared.mods) == len(prepared.sequence)
 
 
@@ -316,6 +314,102 @@ def test_unparseable_mgf_cannot_certify_same_count_hdf_identity(tmp_path):
 
     with pytest.raises(ValueError):
         external_helpers.prepare_ground_truth(str(mgf_path), target_hdf=hdf_path)
+
+
+@pytest.mark.parametrize(
+    ("sequence", "modification", "malformed", "regenerated"),
+    [
+        ("QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "-145.085QPEPTIDE", "Q-17.027PEPTIDE"),
+        ("EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "-147.053EPEPTIDE", "E-18.011PEPTIDE"),
+    ],
+)
+def test_malformed_pyroglu_reference_requires_regeneration_from_hdf(
+    tmp_path, sequence, modification, malformed, regenerated
+):
+    library = SpecLibFlat()
+    library._precursor_df = pd.DataFrame(
+        {
+            "sequence": [sequence],
+            "mods": [modification],
+            "mod_sites": ["1"],
+            "charge": [3],
+            "charge_observed": [2],
+            "precursor_mz": [499.0],
+            "precursor_mz_observed": [500.25],
+            "rt": [12.5],
+            "spec_idx": [0],
+            "flat_frag_start_idx": [0],
+            "flat_frag_stop_idx": [1],
+        }
+    )
+    library._fragment_df = pd.DataFrame({"mz": [100.0], "intensity": [10.0]})
+    library._protein_df = pd.DataFrame()
+    hdf = tmp_path / "authoritative.hdf"
+    library.save_hdf(str(hdf))
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text(f"BEGIN IONS\nPEPMASS=500.25\nCHARGE=2+\nSEQ={malformed}\nEND IONS\n")
+
+    with pytest.raises(ValueError, match="Unparseable MGF reference rows.*regenerate the MGF"):
+        external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+
+    convert_speclib_to_mgf(hdf, mgf)
+    prepared = external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+
+    assert f"SEQ={regenerated}\n" in mgf.read_text()
+    assert prepared.sequence == [sequence]
+    assert prepared.mods == [modification]
+    assert prepared.mod_sites == ["1"]
+    assert prepared.charge.tolist() == [2]
+    assert prepared.precursor_mz.tolist() == [500.25]
+    assert prepared.source_row_excluded.tolist() == [False]
+
+
+@pytest.mark.parametrize("model", ["casanovo", "instanovo", "piprimenovo", "rnova"])
+def test_external_cli_rejects_malformed_reference_override(tmp_path, model):
+    result = CliRunner().invoke(
+        app,
+        [
+            model,
+            str(tmp_path),
+            "--mgf-dir",
+            str(tmp_path),
+            "--output",
+            str(tmp_path / "metrics.csv"),
+            "--accept-malformed-pyroglu",
+        ],
+    )
+
+    assert result.exit_code != 0
+    assert "No such option" in result.output
+    assert not (tmp_path / "metrics.csv").exists()
+
+
+@pytest.mark.parametrize("pepmass", [500.25, 499.0])
+def test_hdf_alignment_uses_observed_precursor_mass(tmp_path, pepmass):
+    mgf = tmp_path / "targets.mgf"
+    mgf.write_text(f"BEGIN IONS\nPEPMASS={pepmass}\nCHARGE=2+\nSEQ=PEPTIDE\nEND IONS\n")
+    hdf = tmp_path / "targets.hdf"
+    with h5py.File(hdf, "w") as handle:
+        group = handle.create_group("library/precursor_df")
+        for name, values in {
+            "sequence": [b"PEPTIDE"],
+            "mods": [b""],
+            "mod_sites": [b""],
+            "charge": [3],
+            "charge_observed": [2],
+            "precursor_mz": [499.0],
+            "precursor_mz_observed": [500.25],
+        }.items():
+            group.create_dataset(name, data=np.asarray(values))
+
+    if pepmass == 499.0:
+        with pytest.raises(ValueError, match="absent from the parsed MGF row order"):
+            external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+    else:
+        prepared = external_helpers.prepare_ground_truth(str(mgf), target_hdf=hdf)
+        assert prepared.precursor_mz.tolist() == [500.25]
+        assert prepared.charge.tolist() == [2]
+        assert prepared.retained_source_rows.tolist() == [0]
 
 
 def test_export_prediction_folder_uses_hdf_denominator(tmp_path):
@@ -399,7 +493,7 @@ def test_prediction_folder_omits_dangling_aliases(tmp_path):
 
 def test_prepare_file_pair_returns_aligned_metric_inputs(tmp_path):
     mgf_path = tmp_path / "cell.mgf"
-    mgf_path.write_text(_TINY_MGF)
+    mgf_path.write_text(_TWO_PARSEABLE_MGF)
 
     def loader(_path):
         return LoadedPredictions(
@@ -416,11 +510,142 @@ def test_prepare_file_pair_returns_aligned_metric_inputs(tmp_path):
         loader,
     )
 
-    assert pair.predictions.shape[0] == 1
-    assert pair.targets.shape[0] == 1
-    assert pair.precursor_mz.shape == (1,)
-    assert pair.charge.shape == (1,)
+    assert pair.predictions.shape[0] == 2
+    assert pair.targets.shape[0] == 2
+    assert pair.precursor_mz.shape == (2,)
+    assert pair.charge.shape == (2,)
     assert pair.confidence is None
+
+
+@pytest.fixture
+def unknown_charge_reference(tmp_path):
+    path = tmp_path / "reference.mgf"
+    path.write_text(_THREE_TITLED_MGF.replace("PEPMASS=400.2\nCHARGE=2+", "PEPMASS=400.2\nCHARGE=0"))
+    return path
+
+
+@pytest.mark.parametrize("addressing", ["index", "flat", "named"])
+def test_common_unavailable_charge_expands_native_predictions_to_full_denominator(unknown_charge_reference, addressing):
+    loaded = LoadedPredictions(
+        sequences=["PEPTIDE", "ILPAIR"],
+        mods=["", ""],
+        mod_sites=["", ""],
+        confidence=torch.tensor([0.9, 0.8]),
+        index_addressed=addressing == "index",
+    )
+    if addressing == "named":
+        loaded = _named_loader(
+            ["ILPAIR", "PEPTIDE"],
+            [("Index=1", 3, 650.5), ("Index=0", 2, 500.25)],
+            confidence=torch.tensor([0.8, 0.9]),
+        )
+    prepared = external_helpers.prepare_ground_truth(str(unknown_charge_reference))
+    pair = prepare_file_pair("native.csv", str(unknown_charge_reference), lambda _path: loaded, prepared=prepared)
+    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    metrics = external_helpers.calculate_metrics(
+        pair.predictions,
+        pair.targets,
+        pair.alphabet,
+        pair.precursor_mz,
+        pair.charge,
+        pair.confidence,
+        metric_names=("test/mass_precision_recall_batched", "test/mass_recall_at_fdr", "test/mass_matches_precursor"),
+    )
+    assert prepared.sequence == ["PEPTIDE", "PEPTIDER", "ILPAIR"]
+    assert prepared.source_row_excluded.tolist() == [False, False, False]
+    assert prepared.retained_source_rows.tolist() == [0, 1, 2]
+    assert pair.charge.tolist() == [2, 0, 3]
+    assert [row["emitted"] for row in rows] == [True, False, True]
+    assert [row["is_correct"] for row in rows] == [True, False, True]
+    assert math.isnan(rows[1]["score"])
+    assert metrics["test/mass_precision_recall_batched"]["pep_recall"].item() == pytest.approx(2 / 3)
+    assert metrics["test/mass_precision_recall_batched"]["aa_recall"].item() == pytest.approx(13 / 21)
+    assert metrics["test/mass_recall_at_fdr"]["recall"] == pytest.approx(2 / 3)
+    assert "test/mass_matches_precursor" not in metrics
+
+
+def test_native_prediction_cannot_get_credit_on_an_unavailable_reference(unknown_charge_reference):
+    loaded = LoadedPredictions(
+        ["PEPTIDE", "PEPTIDER"], ["", ""], ["", ""], torch.tensor([0.9, 1.0]), index_addressed=True
+    )
+    pair = prepare_file_pair("native.csv", str(unknown_charge_reference), lambda _path: loaded)
+    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    assert [row["is_correct"] for row in rows] == [True, False, False]
+    assert rows[1]["emitted"] is False
+    assert math.isnan(rows[1]["score"])
+
+
+def test_full_reference_index_predictions_are_rejected_for_filtered_native_input(unknown_charge_reference):
+    loaded = LoadedPredictions(
+        ["PEPTIDE", "PEPTIDER", "ILPAIR"], ["", "", ""], ["", "", ""], torch.ones(3), index_addressed=True
+    )
+    with pytest.raises(ValueError, match="3 predictions.*2 spectra"):
+        prepare_file_pair("malicious.csv", str(unknown_charge_reference), lambda _path: loaded)
+
+
+def test_marked_full_reference_export_preserves_unavailable_rows_without_expanding_twice(
+    unknown_charge_reference, tmp_path
+):
+    path = tmp_path / "scattered.csv"
+    pd.DataFrame(
+        {
+            "title": [0, 1, 2],
+            "sequence": ["PEPTIDE", "", "ILPAIR"],
+            "score": ["1;1;1;1;1;1;1", "nan", "1;1;1;1;1;1"],
+            "benchmark_alignment": ["full_reference"] * 3,
+        }
+    ).to_csv(path, index=False)
+    pair = prepare_file_pair(str(path), str(unknown_charge_reference), load_rnova_predictions)
+    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    assert [row["is_correct"] for row in rows] == [True, False, True]
+    assert [row["emitted"] for row in rows] == [True, False, True]
+    assert math.isnan(rows[1]["score"])
+
+
+@pytest.mark.parametrize("unavailable_peptide", ["PEPTIDER", ""])
+def test_marked_full_reference_export_rejects_nonblank_or_ranked_unavailable_rows(
+    unknown_charge_reference, unavailable_peptide
+):
+    loaded = LoadedPredictions(
+        ["PEPTIDE", unavailable_peptide, "ILPAIR"],
+        ["", "", ""],
+        ["", "", ""],
+        torch.ones(3),
+        index_addressed=False,
+        reference_aligned=True,
+    )
+    with pytest.raises(ValueError, match="unavailable rows"):
+        prepare_file_pair("malicious.csv", str(unknown_charge_reference), lambda _path: loaded)
+
+
+def test_full_mgf_native_opportunities_align_before_hdf_reference_subset(unknown_charge_reference, tmp_path):
+    hdf = tmp_path / "subset.hdf"
+    with h5py.File(hdf, "w") as handle:
+        group = handle.create_group("library/precursor_df")
+        for name, values in {
+            "sequence": [b"PEPTIDE", b"PEPTIDER"],
+            "mods": [b"", b""],
+            "mod_sites": [b"", b""],
+            "charge": [2, 0],
+            "precursor_mz": [500.25, 400.2],
+        }.items():
+            group.create_dataset(name, data=np.asarray(values))
+    loaded = LoadedPredictions(
+        ["PEPTIDE", "ILPAIR"], ["", ""], ["", ""], torch.tensor([0.9, 0.8]), index_addressed=True
+    )
+    pair = prepare_file_pair("native.csv", str(unknown_charge_reference), lambda _path: loaded, target_hdf=hdf)
+    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    assert [row["is_correct"] for row in rows] == [True, False]
+    assert pair.charge.tolist() == [2, 0]
+    assert math.isnan(rows[1]["score"])
+
+
+@pytest.mark.parametrize("replacement", ["", "CHARGE=\n", "CHARGE=2-\n", "CHARGE=-2\n"])
+def test_certified_reference_distinguishes_unknown_from_missing_or_negative_charge(tmp_path, replacement):
+    path = tmp_path / "invalid.mgf"
+    path.write_text(_TWO_PARSEABLE_MGF.replace("CHARGE=2+\n", replacement, 1))
+    with pytest.raises(ValueError, match="explicit nonnegative charge"):
+        external_helpers.prepare_ground_truth(str(path))
 
 
 def test_export_prediction_folder_uses_headline_mass_matching_semantics(tmp_path, monkeypatch):
@@ -801,7 +1026,7 @@ def test_prediction_terminal_token_canonicalization_leaves_ground_truth_unchange
 
     assert strict_sequences == ["CPEPTIDE"]
     assert strict_mods == ["Ammonia-loss@C^Any_N-term"]
-    assert strict_sites == ["0"]
+    assert strict_sites == ["1"]
     assert strict_failed == [False]
     assert prediction_sequences == ["CPEPTIDE"]
     assert prediction_mods == ["Ammonia-loss@C^Any_N-term"]

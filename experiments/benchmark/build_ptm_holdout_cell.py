@@ -259,13 +259,33 @@ def reindex_spectra(table: pa.Table) -> pa.Table:
     return table
 
 
+def _observed_precursors(table: pa.Table) -> np.ndarray:
+    """Require measured precursor masses for labelled inference spectra."""
+    if "precursor_mz_observed" not in table.column_names:
+        raise ValueError("labelled Arrow spectra require precursor_mz_observed for inference")
+    precursors = np.asarray(table.column("precursor_mz_observed").to_pylist(), dtype=np.float64)
+    if not np.all(np.isfinite(precursors) & (precursors > 0)):
+        raise ValueError("precursor_mz_observed must be finite and positive for every Arrow spectrum")
+    return precursors
+
+
+def _observed_charges(table: pa.Table) -> np.ndarray:
+    """Require acquisition charges, with zero retaining common-unavailable references."""
+    if "charge_observed" not in table.column_names:
+        raise ValueError("labelled Arrow spectra require charge_observed from the acquisition for inference")
+    charges = np.asarray(table.column("charge_observed").to_pylist(), dtype=np.float64)
+    if not np.all(np.isfinite(charges) & (charges >= 0) & (charges == np.floor(charges))):
+        raise ValueError("charge_observed must be a nonnegative integer for every Arrow spectrum")
+    return charges.astype(np.int64)
+
+
 def _write_mgf(table: pa.Table, path: Path, slug: str) -> None:
     """Write one stratum's MGF, mirroring the benchmark-suite convention (``SEQ=`` included)."""
+    precursors = _observed_precursors(table)
     sequences = table.column("sequence").to_pylist()
     mods = table.column("mods").to_pylist()
     mod_sites = table.column("mod_sites").to_pylist()
-    charges = table.column("charge").to_pylist()
-    precursors = table.column("precursor_mz").to_pylist()
+    charges = _observed_charges(table)
     retention_times = table.column("rt").to_pylist()
     peak_mzs = table.column("mzs").to_pylist()
     peak_intensities = table.column("intensities").to_pylist()
@@ -279,7 +299,7 @@ def _write_mgf(table: pa.Table, path: Path, slug: str) -> None:
             handle.write(f"CHARGE={int(charges[row])}+\n")
             retention_time = float(retention_times[row])
             if retention_time > 0:
-                handle.write(f"RTINSECONDS={retention_time!r}\n")
+                handle.write(f"RTINSECONDS={retention_time * 60!r}\n")
             handle.write(f"SEQ={format_sequence_with_mods(sequences[row], mods[row], mod_sites[row])}\n")
             mz_array = np.asarray(peak_mzs[row], dtype="<f4")
             intensity_array = np.asarray(peak_intensities[row], dtype="<f4")
@@ -308,6 +328,8 @@ def load_source(source: Path) -> pa.Table:
         with pa.memory_map(str(shard), "rb") as handle:
             tables.append(pa.ipc.open_stream(handle).read_all())
     table = pa.concat_tables(tables)
+    _observed_precursors(table)
+    _observed_charges(table)
     logger.info(f"loaded {table.num_rows:,} rows from {len(shards)} shards in {source}")
     return table
 
@@ -349,7 +371,7 @@ def build(  # noqa: PLR0913 - each build knob stays an explicit CLI option
     source: Path = typer.Argument(..., help="Arrow directory of the PTM holdout subset"),
     output_root: Path = typer.Argument(..., help="Cell root to create"),
     cap: int = typer.Option(5000, help="Maximum PSMs per stratum"),
-    min_psms: int = typer.Option(200, help="Strata below this are recorded but not materialized"),
+    min_psms: int = typer.Option(3, help="Strata below this are recorded but not materialized"),
     seed: int = typer.Option(42, help="Subsample seed"),
     overwrite: bool = typer.Option(  # noqa: FBT001
         False,  # noqa: FBT003
@@ -434,6 +456,9 @@ def _materialize(  # noqa: PLR0913 - one stratum is identified by its data, plan
         }
         if built:
             subset = reindex_spectra(references.take(pa.array(drawn, type=pa.int64())))
+            subset = subset.set_column(
+                subset.schema.get_field_index("charge"), "charge", pa.array(_observed_charges(subset), type=pa.int64())
+            )
             _write_arrow(subset, staging / "arrow" / slug)
             mgf_path = staging / "mgf" / f"{slug}.mgf"
             _write_mgf(subset, mgf_path, slug)

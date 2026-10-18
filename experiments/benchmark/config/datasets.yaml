@@ -1,41 +1,15 @@
 root: /fs/pool/pool-mann-borgwardt/alphanovo
 cells:
-  # The official v0.8.3 Arrow validation split defines the 82,993-spectrum
-  # publication holdout. Its MGF is materialized from those authoritative Arrow
-  # rows, so AlphaNovo and every competitor are scored on the same spectra in
-  # the same order. See ../README.md for cohort and alignment requirements.
-  #
-  # AlphaNovo reads the `_isowin` HDF and bounds the precursor by the per-spectrum isolation window.
-  # That HDF is a byte copy of the published one plus the three isolation-window columns, backfilled
-  # from the staged acquisitions at 100% coverage with zero NaN rows, so it is the same spectra in
-  # the same order and the MGF every competitor reads is untouched.
-  #
-  # Measured over all five species (82,993 spectra, identical decoding otherwise): window changes
-  # 3.34% of predictions and nets +461 exact sequences, +0.77pp peptide recall. The gain is entirely
-  # N_crassa (+1.26pp) and Phaeodactylum (+2.22pp), the two species where the 50 ppm bound was
-  # rejecting 11-13% of predictions; the other three move by at most 0.03pp.
-  #
-  # NOT an isotope effect: both modes apply the same `isotope_error_range=[0,1]` correction, so a
-  # +/-1 Da mis-pick is handled identically either way. The discriminator is which search engine
-  # produced the labels. N_crassa (muller_2024_2) and Phaeodactylum (muller_2020) are MaxQuant,
-  # which re-detects each peptide's monoisotopic m/z from its own MS1 envelope independently of the
-  # instrument-selected center; with co-eluting features inside the 1.400 Da window that lands the
-  # label a continuous 0.02-0.7 m/z off-center -- inside the window, outside 50 ppm. The other three
-  # species (muller_2024_5) are MSFragger, which pins labels within +/-20 ppm of the selected
-  # precursor, so there is no population to rescue. So window mode is a safety net for
-  # MaxQuant-labelled data, near-neutral elsewhere.
-  #
-  # CAVEAT for any head-to-head reading: the isolation window is instrument metadata that the MGF
-  # does not carry, so no competitor can use it. AlphaNovo's window number is its best configuration,
-  # not a like-for-like comparison against the baselines. The ppm arm is retained under
-  # ablation_precursor_match_mode/ppm/ for exactly that comparison.
+  # Headline models share measured precursor m/z and charge; AlphaNovo uses instrument isolation windows.
+  # Rebuild these cells from source Arrow before running; historical theoretical-mass
+  # MGFs and predictions cannot be reused. Window decoding requires complete acquisition metadata.
   five_deleaked:
     species_set: five
     variant: deleaked
     execution: direct
     precursor_match_mode: window
-    hdf_dir: benchmark_suite/suite_20260628/curated/five_v083_deleaked_isowin/hdf
-    mgf_dir: benchmark_suite/suite_20260628/curated/five_v083_deleaked/mgf
+    hdf_dir: benchmark_suite/suite_20260628/curated/five_v083_deleaked_observed/hdf
+    mgf_dir: benchmark_suite/suite_20260628/curated/five_v083_deleaked_observed/mgf
   five_leaked:
     species_set: five
     variant: leaked
@@ -52,34 +26,12 @@ cells:
     execution: direct
     hdf_dir: benchmark_suite/suite_20260628/hdf/nine_species
     mgf_dir: benchmarks/nine_species_v2/nine-species-balanced/nine-species-balanced
-  # Per-modification cell built from the MetaPTCM v0.8.3 PTM holdout (12,341 peptide backbones
-  # withheld from training; 373.8M training rows scanned, zero hits). The "species" axis here is
-  # the MODIFICATION: one HDF and one MGF per stratum, capped at 5,000 PSMs each. Strata overlap
-  # by construction — a PSM carrying three modifications is scored in three of them, which is what
-  # a per-PTM recall means.
-  #
-  # Built at `--min-psms 3`, per the cell's own metadata.json: `strata_planned: 78`,
-  # `strata_built: 75`. Three planned strata carry fewer than 3 held-out PSMs and are recorded
-  # `built: False` — `gg_s`, `gg_t`, `satp_succinamide_any_n_term`. An earlier build applied a
-  # 200-PSM floor and materialized 58, which put a reporting threshold inside the data; a floor
-  # belongs at display time, where it can be changed without re-running inference (see
-  # `ptm_holdout_panels --min-psms`). A floor of 3 is not that: below it a stratum cannot be
-  # sampled at all.
-  #
-  # Every competitor arm still held prediction files for the three unbuilt strata, left over from
-  # a `--min-psms 1` build. The scorer correctly raises on a prediction whose MGF does not exist,
-  # so they were moved to `$BENCH/quarantine/ptm_holdout_orphan_strata_20260825/` (51 files, with
-  # a manifest) rather than skipped silently.
-  #
-  # The per-stratum RNG is keyed on (seed, slug), so adding strata cannot perturb existing ones:
-  # all 58 MGFs from the floored build are byte-identical here, and their predictions stayed valid.
-  #
-  # Built and verified by experiments/benchmark/build_ptm_holdout_cell.py; see its metadata.json
-  # for the isobaric merges and the seven tokens excluded as mass-identical to a bare residue.
+  # Modification strata retain their full reference populations. Report display floors
+  # separately; source annotation changes require rebuilt references and inference inputs.
   ptm_holdout:
     species_set: ptm
     variant: holdout
     execution: direct
-    hdf_dir: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_full/hdf
-    mgf_dir: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_full/mgf
-    reference_repair: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_full/reference_repair.json
+    precursor_match_mode: window
+    hdf_dir: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_observed/hdf
+    mgf_dir: benchmark_suite/suite_20260628/curated/ptm_holdout_v083_observed/mgf

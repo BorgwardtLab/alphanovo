@@ -5,10 +5,14 @@ survive the read path's normalization, an isobaric alias left unmerged, a cap th
 one source project, and a modification encoding the MGF writer would quietly mangle.
 """
 
+import json
 import random
+from pathlib import Path
 
+import h5py
 import pyarrow as pa
 import pytest
+from typer.testing import CliRunner
 
 from alphanovo.tokenizers.tokenizers import Alphabet
 from experiments.benchmark.build_ptm_holdout_cell import (
@@ -17,6 +21,7 @@ from experiments.benchmark.build_ptm_holdout_cell import (
     UNMEASURABLE_TOKENS,
     _write_mgf,
     allocate_cap,
+    app,
     canonical_token,
     parse_row_tokens,
     plan_strata,
@@ -57,6 +62,130 @@ def holdout_table() -> pa.Table:
             "charge": [2, 2, 3, 2, 2],
         }
     )
+
+
+@pytest.fixture
+def inference_spectrum() -> pa.Table:
+    return pa.table(
+        {
+            "sequence": ["PEMPTIDE"],
+            "mods": ["Oxidation@M"],
+            "mod_sites": ["3"],
+            "charge": [2],
+            "charge_observed": [2],
+            "precursor_mz": [500.0],
+            "precursor_mz_observed": [500.25],
+            "rt": [12.5],
+            "mzs": [[100.0, 200.0]],
+            "intensities": [[10.0, 20.0]],
+        }
+    )
+
+
+def test_ptm_mgf_spectral_payload_is_invariant_to_reference_labels(
+    tmp_path: Path, inference_spectrum: pa.Table
+) -> None:
+    reference = inference_spectrum.to_pylist()[0]
+    relabelled = pa.Table.from_pylist(
+        [{**reference, "sequence": "ANOTHER", "mods": "", "mod_sites": "", "precursor_mz": 900.0, "charge": 7}]
+    )
+    original_mgf, relabelled_mgf = tmp_path / "original.mgf", tmp_path / "relabelled.mgf"
+
+    _write_mgf(inference_spectrum, original_mgf, "stratum")
+    _write_mgf(relabelled, relabelled_mgf, "stratum")
+
+    original_payload = [line for line in original_mgf.read_text().splitlines() if not line.startswith("SEQ=")]
+    relabelled_payload = [line for line in relabelled_mgf.read_text().splitlines() if not line.startswith("SEQ=")]
+    assert original_payload == relabelled_payload
+    assert "PEPMASS=500.25" in original_payload
+    assert "CHARGE=2+" in original_payload
+    assert "RTINSECONDS=750.0" in original_payload
+
+
+@pytest.mark.parametrize("observed_charge", [None, -1, 2.5, float("nan")])
+def test_ptm_mgf_refuses_invalid_acquisition_charge(tmp_path: Path, inference_spectrum: pa.Table, observed_charge):
+    column = inference_spectrum.schema.get_field_index("charge_observed")
+    table = inference_spectrum.set_column(column, "charge_observed", pa.array([observed_charge]))
+    output = tmp_path / "spectra.mgf"
+    with pytest.raises(ValueError, match="charge_observed must be a nonnegative integer"):
+        _write_mgf(table, output, "stratum")
+    assert not output.exists()
+
+
+def test_ptm_mgf_requires_acquisition_charge(tmp_path: Path, inference_spectrum: pa.Table):
+    output = tmp_path / "spectra.mgf"
+    with pytest.raises(ValueError, match="require charge_observed"):
+        _write_mgf(inference_spectrum.drop(["charge_observed"]), output, "stratum")
+    assert not output.exists()
+
+
+def test_ptm_reference_retains_unknown_acquisition_charge(tmp_path: Path, inference_spectrum: pa.Table):
+    table = inference_spectrum.set_column(
+        inference_spectrum.schema.get_field_index("charge_observed"), "charge_observed", pa.array([0])
+    )
+    output = tmp_path / "reference.mgf"
+    _write_mgf(table, output, "stratum")
+    content = output.read_text()
+    assert content.count("BEGIN IONS") == 1
+    assert "CHARGE=0+\n" in content
+    assert "SEQ=PEM+15.995PTIDE" in content
+
+
+@pytest.mark.parametrize("observed_mz", [None, float("nan"), float("inf"), 0.0, -1.0])
+def test_ptm_mgf_rejects_invalid_observed_precursor(
+    tmp_path: Path, inference_spectrum: pa.Table, observed_mz: float | None
+) -> None:
+    observed_column = inference_spectrum.schema.get_field_index("precursor_mz_observed")
+    invalid = inference_spectrum.set_column(observed_column, "precursor_mz_observed", pa.array([observed_mz]))
+    output = tmp_path / "spectra.mgf"
+
+    with pytest.raises(ValueError, match="precursor_mz_observed must be finite and positive"):
+        _write_mgf(invalid, output, "stratum")
+
+    assert not output.exists()
+
+
+def test_ptm_mgf_requires_observed_precursor(tmp_path: Path, inference_spectrum: pa.Table) -> None:
+    output = tmp_path / "spectra.mgf"
+
+    with pytest.raises(ValueError, match="require precursor_mz_observed"):
+        _write_mgf(inference_spectrum.drop(["precursor_mz_observed"]), output, "stratum")
+
+    assert not output.exists()
+
+
+def test_default_build_preserves_small_strata_and_uses_acquisition_charge(tmp_path, inference_spectrum):
+    reference = inference_spectrum.to_pylist()[0]
+    rows = [
+        {
+            **reference,
+            "spec_idx": index,
+            "metadata_project_name": "project",
+            "charge": 7,
+            "mods": "Oxidation@M" if index < 3 else "Acetyl@Any_N-term",
+            "mod_sites": "3" if index < 3 else "0",
+        }
+        for index in range(5)
+    ]
+    table = pa.Table.from_pylist(rows)
+    source = tmp_path / "source"
+    source.mkdir()
+    with (source / "data-00000-of-00001.arrow").open("wb") as handle, pa.ipc.new_stream(handle, table.schema) as writer:
+        writer.write_table(table)
+    output = tmp_path / "observed"
+
+    result = CliRunner().invoke(app, ["build", str(source), str(output)])
+
+    assert result.exit_code == 0, result.output
+    metadata = json.loads((output / "metadata.json").read_text())
+    assert metadata["min_psms"] == 3
+    assert metadata["strata_built"] == 1
+    assert metadata["stratum_rows_emitted"] == 3
+    assert {path.stem for path in (output / "mgf").glob("*.mgf")} == {"oxidation_m"}
+    assert (output / "mgf" / "oxidation_m.mgf").read_text().count("CHARGE=2+\n") == 3
+    with h5py.File(output / "hdf" / "oxidation_m.hdf", "r") as handle:
+        assert handle["library/precursor_df/charge"][:].tolist() == [2, 2, 2]
+        assert handle["library/precursor_df/charge_observed"][:].tolist() == [2, 2, 2]
 
 
 class TestStratumSlug:
@@ -147,7 +276,9 @@ class TestIsobaricEquivalence:
                 "mod_sites": ["1", "1"],
                 "metadata_project_name": ["project_e", "project_q"],
                 "charge": [2, 3],
+                "charge_observed": [2, 3],
                 "precursor_mz": [456.203272966621, 304.471274133288],
+                "precursor_mz_observed": [456.22, 304.49],
                 "rt": [0.0, 0.0],
                 "mzs": [[100.0], [200.0]],
                 "intensities": [[10.0], [20.0]],
@@ -169,9 +300,9 @@ class TestIsobaricEquivalence:
         mgf_path = tmp_path / "pyro.mgf"
         _write_mgf(planned, mgf_path, slug)
         spectra = mgf_path.read_text().split("END IONS")
-        assert "PEPMASS=456.203272966621\n" in spectra[0]
+        assert "PEPMASS=456.22\n" in spectra[0]
         assert "SEQ=E-18.011PEPTIDE\n" in spectra[0]
-        assert "PEPMASS=304.471274133288\n" in spectra[1]
+        assert "PEPMASS=304.49\n" in spectra[1]
         assert "SEQ=Q-17.027PEPTIDE\n" in spectra[1]
 
     def test_a_deamidation_only_psm_reaches_no_stratum(self, holdout_table: pa.Table) -> None:

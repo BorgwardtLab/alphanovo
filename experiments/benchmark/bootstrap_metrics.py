@@ -23,9 +23,8 @@ import typer
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
 from alphanovo.utils.metrics import MassPrecisionRecallBatched, PeptideMassView, recall_at_fdr
-from experiments.benchmark.models.competitor_runner import output_ext
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
-from experiments.benchmark.score import hdf_keeps_all_spectra, reference_repair_inputs
+from experiments.benchmark.score import reference_repair_inputs
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir, temporary_sibling
 from external_model_evals._common import publishes_fdr
@@ -297,7 +296,6 @@ def build_cache(  # noqa: PLR0913
     model_kind: str | None = None,
     score_sub: str | None = None,
     prediction_column: str | None = None,
-    accept_malformed_pyroglu: bool = False,
     alphabet_contract: Path | None = None,
     target_hdf: Path | None = None,
     reference_repair: Path | None = None,
@@ -326,7 +324,6 @@ def build_cache(  # noqa: PLR0913
         else:
             prepared = prepare_ground_truth(
                 str(target_mgf),
-                accept_malformed_pyroglu=accept_malformed_pyroglu,
                 target_hdf=target_hdf,
                 reference_repair=reference_repair,
             )
@@ -425,7 +422,7 @@ def build_registered_cache(
         )
         prediction = species_dir / f"{species_dir.name}_predictions.csv"
     else:
-        extension = output_ext(model)
+        extension = {"mztab": "mztab", "csv": "csv", "tsv": "tsv"}[model.output_format]
         prediction = _species_path(
             list(pred_root.glob(f"*.{extension}")),
             species,
@@ -452,7 +449,6 @@ def build_registered_cache(
         model_kind=model.kind,
         score_sub=model.score_sub,
         prediction_column=model.prediction_column,
-        accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
         alphabet_contract=Path(contract) if contract is not None else None,
         target_hdf=target_hdf,
         reference_repair=cell.reference_repair,
@@ -474,7 +470,6 @@ def build_registered_cache_group(
     target_hdf = _species_path(list(Path(cell.hdf_dir).glob("*.hdf")), species, f"{cell.key} HDF")
     prepared = prepare_ground_truth(
         str(mgf),
-        accept_malformed_pyroglu=hdf_keeps_all_spectra(cell),
         target_hdf=target_hdf,
         reference_repair=cell.reference_repair,
     )
@@ -1334,7 +1329,6 @@ def build_cache_command(  # noqa: PLR0913
     model_kind: str | None = None,
     score_sub: str | None = None,
     prediction_column: str | None = None,
-    accept_malformed_pyroglu: bool = False,  # noqa: FBT001, FBT002
     alphabet_contract: Path | None = None,
     target_hdf: Path | None = None,
     reference_repair: Path | None = None,
@@ -1350,7 +1344,6 @@ def build_cache_command(  # noqa: PLR0913
         model_kind=model_kind,
         score_sub=score_sub,
         prediction_column=prediction_column,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
         alphabet_contract=alphabet_contract,
         target_hdf=target_hdf,
         reference_repair=reference_repair,

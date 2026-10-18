@@ -10,7 +10,7 @@ from alphanovo.tokenizers import Alphabet, BatchConverter
 from alphanovo.utils.metrics import MassRecallAtFDR, recall_at_fdr
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
-    _load_ground_truth,
+    prepare_ground_truth,
     process_file_pair,
     process_prediction_folder,
 )
@@ -182,19 +182,10 @@ class TestRecallAtFDRSelection:
             recall_at_fdr([True, False], [0.9, 0.8], order=[0, 0])
 
 
-class TestC4H2GTParseFailureFailsSoft:
-    """Regression test for C4/H2: unparseable ground-truth is flagged and excluded uniformly.
+class TestInvalidReferencesFailScoring:
+    """Invalid reference chemistry requires repair before metric calculation."""
 
-    The consistent-denominator concern is met by dropping the failed ground-truth
-    rows (and their paired prediction rows) at identical positions for every
-    model, since the ground truth is shared per cell. Aborting the whole cell
-    (the previous behavior) instead lost all metrics for otherwise-scoreable
-    spectra, e.g. the malformed ``-147.053E...`` / ``-145.085Q...`` N-terminal
-    encodings present in the leaked/balanced cells.
-    """
-
-    def test_load_ground_truth_flags_invalid_sequence_without_raising(self, tmp_path) -> None:
-        """_load_ground_truth returns the parse-failed mask instead of raising."""
+    def test_unparseable_ground_truth_requires_regeneration(self, tmp_path) -> None:
         mgf_content = textwrap.dedent("""\
             BEGIN IONS
             SEQ=[+invalid_mod]ACDE
@@ -205,8 +196,8 @@ class TestC4H2GTParseFailureFailsSoft:
         mgf_path = tmp_path / "bad_gt.mgf"
         mgf_path.write_text(mgf_content)
 
-        _sequences, _mods, _sites, _prec_mz, _prec_charge, parse_failed = _load_ground_truth(str(mgf_path))
-        assert parse_failed == [True]
+        with pytest.raises(ValueError, match="Unparseable MGF reference rows.*regenerate the MGF"):
+            prepare_ground_truth(str(mgf_path))
 
 
 class TestH8CountMismatchRaises:

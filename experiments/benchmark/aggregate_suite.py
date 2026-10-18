@@ -5,8 +5,6 @@ atomically refreshes stale artifacts. Aggregation-only mode never invokes heavy
 scoring and rejects missing or stale provenance.
 """
 
-from __future__ import annotations
-
 import re
 from math import isfinite
 from pathlib import Path
@@ -20,7 +18,6 @@ from alphanovo.utils.data import result_artifacts_complete
 from experiments.benchmark.aggregate import build_master_table, write_master
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
-    SEQ_KEY,
     _prediction_files,
     metrics_artifact_status,
     metrics_inputs,
@@ -85,7 +82,7 @@ def _alphanovo_cell_csv(pred_dir: Path, cell: DatasetCell, model: ModelSpec) -> 
 
 
 def _complete_alphanovo_species(pred_dir: Path, cell: DatasetCell) -> dict[str, Path]:
-    """Return AlphaNovo species with a complete, source-sized artifact pair.
+    """Return AlphaNovo species with complete charge-known native predictions.
 
     Parameters
     ----------
@@ -113,7 +110,9 @@ def _complete_alphanovo_species(pred_dir: Path, cell: DatasetCell) -> dict[str, 
             continue
         try:
             with h5py.File(source_hdf, "r") as handle:
-                expected_predictions = int(handle[SEQ_KEY].shape[0])
+                precursors = handle["library/precursor_df"]
+                charge_column = "charge_observed" if "charge_observed" in precursors else "charge"
+                expected_predictions = int((precursors[charge_column][:] > 0).sum())
         except (OSError, KeyError):
             logger.warning("Cannot validate AlphaNovo source HDF: {}", source_hdf)
             continue

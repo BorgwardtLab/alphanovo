@@ -30,7 +30,7 @@ from loguru import logger
 
 from alphanovo.tokenizers.tokenizers import Alphabet
 from experiments.benchmark.registry import CFG, DatasetCell, ModelSpec, load_datasets, load_models
-from experiments.benchmark.score import hdf_keeps_all_spectra, metrics_inputs
+from experiments.benchmark.score import metrics_inputs
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir
 from external_model_evals.alphanovo import load_alphabet_contract
@@ -442,11 +442,6 @@ def export_competitor(model: ModelSpec, cell: DatasetCell, pred_dir: Path, out_c
         cmd += ["--reference-repair", str(cell.reference_repair)]
     if model.score_sub == "instanovo" and model.prediction_column:
         cmd += ["--instanovo-column", model.prediction_column]
-    if hdf_keeps_all_spectra(cell):
-        # Same per-cell gate as score_competitor: a cell whose HDF keeps the
-        # malformed-pyro-Glu spectra needs them parsed so the exported per-PSM
-        # rows (and thus the PR curve's denominator) match AlphaNovo's full set.
-        cmd.append("--accept-malformed-pyroglu")
     subprocess.run(cmd, check=True)  # noqa: S603
 
     if not raw.exists():

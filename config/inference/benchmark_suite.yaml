@@ -25,8 +25,8 @@ context_path: null
 
 # Max absolute difference allowed with respect to observed precursor m/z.
 precursor_mass_tol: 50  # ppm
-# Keep benchmark scoring independent of optional isolation-window metadata.
-precursor_match_mode: ppm
+# Constrained decoding requires complete acquisition isolation-window metadata.
+precursor_match_mode: window
 # Isotopes to consider when comparing predicted and observed precursor m/z's.
 isotope_error_range: [0, 1]
 # The minimum length of predicted peptides.

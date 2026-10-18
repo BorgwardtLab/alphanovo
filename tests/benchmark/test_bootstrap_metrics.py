@@ -822,7 +822,6 @@ def test_registered_cache_group_reuses_one_ground_truth_parse(
         "prepare_ground_truth",
         lambda *args, **kwargs: parse_calls.append((args, kwargs)) or prepared,
     )
-    monkeypatch.setattr(bootstrap_metrics, "hdf_keeps_all_spectra", lambda _cell: False)
     monkeypatch.setattr(
         bootstrap_metrics,
         "build_registered_cache",

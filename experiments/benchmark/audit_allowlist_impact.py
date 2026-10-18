@@ -51,11 +51,9 @@ LEGACY_ALLOWED_MODIFICATIONS: tuple[Modification, ...] = (
 )
 
 
-def _retained(sequences: list[str], *, accept_malformed_pyroglu: bool) -> int:
+def _retained(sequences: list[str]) -> int:
     """Count ground-truth sequences whose every modification resolves under the active allow-list."""
-    _, _, _, parse_failed = extract_aa_sequence_and_mod_details(
-        sequences, accept_malformed_pyroglu=accept_malformed_pyroglu
-    )
+    _, _, _, parse_failed = extract_aa_sequence_and_mod_details(sequences)
     return sum(not failed for failed in parse_failed)
 
 
@@ -63,11 +61,6 @@ def _retained(sequences: list[str], *, accept_malformed_pyroglu: bool) -> int:
 def audit(
     cell_key: str = typer.Argument(..., help="Registered dataset cell"),
     out: Path | None = typer.Option(None, help="Write the per-species report as JSON here"),
-    accept_malformed_pyroglu: bool = typer.Option(  # noqa: FBT001
-        False,  # noqa: FBT003
-        "--accept-malformed-pyroglu",
-        help="Match the cell's scoring policy for legacy terminal pyro-Glu encodings.",
-    ),
 ) -> None:
     """Report per-species ground-truth retention under the legacy and alphabet-derived allow-lists."""
     cell = load_datasets(CFG / "datasets.yaml")[cell_key]
@@ -79,9 +72,9 @@ def audit(
         sequences, _, _ = extract_spectrum_info(str(mgf))
 
         ModificationConfig.ALLOWED_MODIFICATIONS = LEGACY_ALLOWED_MODIFICATIONS
-        legacy = _retained(sequences, accept_malformed_pyroglu=accept_malformed_pyroglu)
+        legacy = _retained(sequences)
         ModificationConfig.ALLOWED_MODIFICATIONS = alphabet_list
-        widened = _retained(sequences, accept_malformed_pyroglu=accept_malformed_pyroglu)
+        widened = _retained(sequences)
 
         rows.append(
             {
@@ -97,7 +90,6 @@ def audit(
     report = {
         "cell": cell_key,
         "mgf_dir": str(cell.mgf_dir),
-        "accept_malformed_pyroglu": accept_malformed_pyroglu,
         "legacy_entries": len(LEGACY_ALLOWED_MODIFICATIONS),
         "alphabet_entries": len(alphabet_list),
         "spectra": sum(row["spectra"] for row in rows),

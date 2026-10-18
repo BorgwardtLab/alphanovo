@@ -10,6 +10,7 @@ import re
 from collections import defaultdict
 from pathlib import Path
 
+import h5py
 import typer
 
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
@@ -20,6 +21,23 @@ app = typer.Typer(add_completion=False, help="Benchmark dataset-cell preprocessi
 @app.callback()
 def _main() -> None:
     """Benchmark dataset-cell preprocessing (keeps subcommand names explicit)."""
+
+
+def hdf_rows(path: Path) -> int:
+    """Return the spectrum row count from a spectral-library HDF.
+
+    Parameters
+    ----------
+    path : Path
+        HDF containing the precursor sequence column.
+
+    Returns
+    -------
+    int
+        Number of precursor rows.
+    """
+    with h5py.File(path, "r") as handle:
+        return int(handle["library/precursor_df/sequence"].shape[0])
 
 
 def map_five_leaked_shards(validation_dir: Path) -> dict[str, list[Path]]:
@@ -47,7 +65,7 @@ def map_five_leaked_shards(validation_dir: Path) -> dict[str, list[Path]]:
     return dict(groups)
 
 
-def mgf_to_hdf(mgf_path: Path, hdf_out: Path, *, accept_malformed_pyroglu: bool = False) -> Path:
+def mgf_to_hdf(mgf_path: Path, hdf_out: Path) -> Path:
     """Convert a single MGF file to AlphaNovo HDF spectral-library format.
 
     Delegates to ``MGFParser.process_single_file`` from
@@ -67,9 +85,6 @@ def mgf_to_hdf(mgf_path: Path, hdf_out: Path, *, accept_malformed_pyroglu: bool 
         Path to the source MGF file.
     hdf_out : Path
         Desired path for the output HDF file.
-    accept_malformed_pyroglu : bool, optional
-        Parse legacy terminal pyro-Glu encodings instead of dropping those
-        spectra during conversion.
 
     Returns
     -------
@@ -80,7 +95,6 @@ def mgf_to_hdf(mgf_path: Path, hdf_out: Path, *, accept_malformed_pyroglu: bool 
     MGFParser.process_single_file(
         mgf_path,
         hdf_out.parent,
-        accept_malformed_pyroglu=accept_malformed_pyroglu,
     )
     produced = hdf_out.parent / (mgf_path.stem + ".hdf")
     if produced != hdf_out:

@@ -11,7 +11,9 @@ import sys
 import tempfile
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
+from alphabase.spectral_library.flat import SpecLibFlat
 
 from experiments.benchmark.artifacts import file_identity, source_identity
 
@@ -25,6 +27,19 @@ def labeled_scans(gt_parquet: str, rawbase: str) -> set[int]:
     return {scan for run, scan in _evidence.spectrum_keys(gt) if run == rawbase}
 
 
+def _validate_observed_precursors(precursors: pd.DataFrame, source: str) -> None:
+    if "charge_observed" not in precursors:
+        raise ValueError(f"{source} lacks charge_observed; rebuild the HDF from the acquisition")
+    charges = precursors["charge_observed"].to_numpy(dtype=float)
+    if not np.all(np.isfinite(charges) & (charges > 0) & (charges == np.floor(charges))):
+        raise ValueError(f"{source} contains invalid observed precursor charge values")
+    if "precursor_mz_observed" not in precursors:
+        raise ValueError(f"{source} lacks precursor_mz_observed; rebuild the HDF from the acquisition")
+    observed_mzs = precursors["precursor_mz_observed"].to_numpy(dtype=float)
+    if not np.all(np.isfinite(observed_mzs) & (observed_mzs > 0)):
+        raise ValueError(f"{source} contains invalid observed precursor m/z values")
+
+
 def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference and refresh controls
     hdf: str,
     out_mgf: str,
@@ -35,12 +50,12 @@ def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference a
     refresh: bool = False,
 ) -> int:
     """Export exact HDF spectrum IDs, refusing missing requested spectra or mismatched selections."""
-    from alphabase.spectral_library.flat import SpecLibFlat
-
     target = Path(out_mgf)
     marker = target.with_suffix(target.suffix + ".conversion.json")
     identity = {
         "schema_version": 2,
+        "precursor_mz_column": "precursor_mz_observed",
+        "charge_column": "charge_observed",
         "source": file_identity(hdf),
         "reference": _evidence.reference_identity(gt_parquet) if gt_parquet else None,
         "keep": sorted(keep) if keep is not None else None,
@@ -60,6 +75,8 @@ def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference a
             )
             if (
                 previous.get("source", {}).get("path") == identity["source"]["path"]
+                and previous.get("precursor_mz_column") == identity["precursor_mz_column"]
+                and previous.get("charge_column") == identity["charge_column"]
                 and same_reference
                 and previous.get("keep") == identity["keep"]
                 and previous.get("exclude") == identity["exclude"]
@@ -72,6 +89,7 @@ def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference a
     library = SpecLibFlat()
     library.load_hdf(str(hdf))
     precursors = library.precursor_df
+    _validate_observed_precursors(precursors, hdf)
     frame = precursors[["spec_idx"]].rename(columns={"spec_idx": "scan"})
     frame["rawbase"] = Path(hdf).stem
     available = {scan for _, scan in _evidence.spectrum_keys(frame)}
@@ -94,10 +112,10 @@ def export(  # noqa: PLR0913, PLR0915 - explicit spectrum selection, reference a
                     continue
                 scans.append(scan)
                 output.write(f"BEGIN IONS\nTITLE=Index={scan}\nSCANS={scan}\n")
-                output.write(f"PEPMASS={float(row.precursor_mz)}\nCHARGE={int(row.charge)}+\n")
+                output.write(f"PEPMASS={float(row.precursor_mz_observed)}\nCHARGE={int(row.charge_observed)}+\n")
                 rt = float(getattr(row, "rt", 0.0) or 0.0)
                 if rt > 0:
-                    output.write(f"RTINSECONDS={rt}\n")
+                    output.write(f"RTINSECONDS={rt * 60}\n")
                 start, stop = int(row.flat_frag_start_idx), int(row.flat_frag_stop_idx)
                 output.write("".join(f"{mz[j]} {intensity[j]}\n" for j in range(start, stop)))
                 output.write("END IONS\n\n")
