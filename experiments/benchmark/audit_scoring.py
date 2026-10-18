@@ -15,7 +15,6 @@ import typer
 from loguru import logger
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.metrics import PeptideMassView
 from experiments.benchmark.artifacts import source_identity
 from experiments.benchmark.audit_tokenization import (
     _compare_arrays,
@@ -156,8 +155,7 @@ def _save_arrays(path: Path, arrays: dict[str, np.ndarray]) -> None:
 
 
 def _mass_rows(alphabet: Alphabet, tokens: object) -> list[list[float]]:
-    view = PeptideMassView(alphabet)
-    return [view(row) for row in _token_rows(alphabet, tokens)]
+    return [alphabet.get_residue_masses(row) for row in _token_rows(alphabet, tokens)]
 
 
 def _write_changes(
@@ -210,7 +208,12 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
 ) -> None:
     """Score every model on one species, validating every reference mass row."""
     source_root = source_root.resolve()
-    scorer_functions = (prepare_file_pair, PeptideMassView.__call__, annotation_masses, independent_mass_peptide_match)
+    scorer_functions = (
+        prepare_file_pair,
+        Alphabet.get_residue_masses,
+        annotation_masses,
+        independent_mass_peptide_match,
+    )
     if any(
         not Path(function.__code__.co_filename).resolve().is_relative_to(source_root) for function in scorer_functions
     ):
@@ -347,7 +350,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         "baseline_summary": str(baseline_dir / "summary.json"),
         "scorer": {
             "endpoint": "mass-NOVOR peptide equivalence",
-            "mass_view": "generic terminal deltas folded into adjacent residues at valid termini",
+            "mass_view": "Alphabet.get_residue_masses folds generic terminal deltas into adjacent residues at valid termini",
             "individual_tolerance_da_exclusive": 0.1,
             "cumulative_tolerance_da_exclusive": 0.5,
             "limitations": "Mass-equivalence does not establish chemical or modification identity; I/L and K/Q can match.",
@@ -356,7 +359,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
             "identity": ORACLE_IDENTITY,
             "source": str(source_root / "experiments/benchmark/scoring_validation.py"),
             "reference_mass_source": "original HDF annotations and alphabase ontology",
-            "prediction_mass_source": "current production PeptideMassView",
+            "prediction_mass_source": "current production Alphabet.get_residue_masses",
             "correctness": "equal nonempty lengths, corresponding residue and prefix mass tolerances",
         },
         "runtime_versions": {

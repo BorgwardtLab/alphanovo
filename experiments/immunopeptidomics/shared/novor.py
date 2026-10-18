@@ -8,7 +8,7 @@ import h5py
 import pandas as pd
 
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.metrics import PeptideMassView, mass_aa_match_count
+from alphanovo.utils.metrics import mass_aa_match_count
 from experiments.immunopeptidomics.shared import denovo_spectra as ds
 from experiments.immunopeptidomics.shared import input_evidence as ie
 from experiments.immunopeptidomics.shared.deleak import BENCHMARKS, Benchmark
@@ -95,10 +95,9 @@ def _source_text(values: list, path: Path, column: str) -> list[str]:
 
 def _encoded_masses(fields: list[tuple[str, str, str]], *, reference: bool) -> list[list[float]]:
     alphabet = evaluation_alphabet([mods for _sequence, mods, _sites in fields])
-    mass_view = PeptideMassView(alphabet)
     rows = []
     for sequence, mods, sites in fields:
-        masses = mass_view(alphabet.encode(sequence, mods, sites))
+        masses = alphabet.get_residue_masses(alphabet.encode(sequence, mods, sites))
         if reference and (not masses or not all(math.isfinite(mass) for mass in masses)):
             raise ValueError(f"reference chemistry is not completely resolved: {(sequence, mods, sites)!r}")
         rows.append(masses)
@@ -164,9 +163,7 @@ def _encode_reference(labels: pd.DataFrame, path: Path) -> pd.DataFrame:
     return labels
 
 
-def _native_prediction(
-    value: object, alphabet: Alphabet, mass_view: PeptideMassView
-) -> tuple[list[float], bool, bool, str]:
+def _native_prediction(value: object, alphabet: Alphabet) -> tuple[list[float], bool, bool, str]:
     if value is None or (isinstance(value, str) and not value.strip()):
         return [], False, False, ""
     if isinstance(value, str):
@@ -179,11 +176,11 @@ def _native_prediction(
     sequence, annotations, _sites = parse_alphanovo_prediction(value, alphabet)
     emitted = bool(sequence or annotations)
     valid = resolved_backbone(sequence, annotations)
-    # The native parser ends emission at the first EOS; the mass view consumes only that prefix.
+    # The native parser ends emission at the first EOS; resolve masses only for that prefix.
     end = value.index(alphabet.eos_idx) if alphabet.eos_idx in value else len(value)
     # Primary native benchmark remapping treats MASK as an unknown residue, not framing.
     tokens = [alphabet.unk_idx if alphabet.idx_to_tok[token] == "<mask>" else token for token in value[:end]]
-    return mass_view(tokens), emitted, valid, sequence.replace("I", "L") if valid else ""
+    return alphabet.get_residue_masses(tokens), emitted, valid, sequence.replace("I", "L") if valid else ""
 
 
 def _external_predictions(values: pd.Series) -> tuple[list[list[float]], list[bool], list[bool], list[str]]:
@@ -231,8 +228,7 @@ def _prediction_frame(
         if not native_columns:
             raise ValueError("AlphaNovo prediction table requires saved native token IDs")
         alphabet = load_alphabet_contract(Path(contract))
-        mass_view = PeptideMassView(alphabet)
-        parsed = [_native_prediction(value, alphabet, mass_view) for value in predictions[native_columns[0]]]
+        parsed = [_native_prediction(value, alphabet) for value in predictions[native_columns[0]]]
         masses = [row[0] for row in parsed]
         emitted = [row[1] for row in parsed]
         valid = [row[2] for row in parsed]

@@ -22,7 +22,7 @@ import typer
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.metrics import MassPrecisionRecallBatched, PeptideMassView, recall_at_fdr
+from alphanovo.utils.metrics import MassPrecisionRecallBatched, recall_at_fdr
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import reference_repair_inputs
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
@@ -140,9 +140,8 @@ def _cache_arrays(
         raise ValueError("predictions and targets must have the same row count")
 
     matcher = MassPrecisionRecallBatched(alphabet=alphabet)
-    mass_view = PeptideMassView(alphabet)
-    pred_masses = [mass_view(row) for row in pred_rows]
-    target_masses = [mass_view(row) for row in target_rows]
+    pred_masses = [alphabet.get_residue_masses(row) for row in pred_rows]
+    target_masses = [alphabet.get_residue_masses(row) for row in target_rows]
     aa_matches = np.fromiter(
         (matcher._novor_match(target, pred) for target, pred in zip(target_masses, pred_masses, strict=True)),
         dtype=np.int32,

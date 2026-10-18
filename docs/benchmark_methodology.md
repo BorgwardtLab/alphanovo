@@ -220,7 +220,7 @@ Implementation: [`external_model_evals/peptide.py`](../external_model_evals/pept
 
 ## 4. The match rule: mass correctness is not chemical identity
 
-`PeptideMassView` converts each peptide into one mass per residue. Valid generic
+`Alphabet.get_residue_masses()` converts each peptide into one mass per residue. Valid generic
 N/C-terminal deltas are folded into the adjacent residue, so a terminal token
 does not inflate the amino-acid count. Misplaced terminal tokens and unresolved
 emissions remain unmatchable.
@@ -253,7 +253,8 @@ Consequences that must not be hidden:
 Changing these tolerances or replacing this endpoint with exact chemical
 identity would be a scientific metric change, not a parser cleanup.
 
-Implementation: [`PeptideMassView`, `mass_peptide_match`, and
+Implementation: [`Alphabet.get_residue_masses()`](../alphanovo/tokenizers/tokenizers.py),
+[`mass_peptide_match` and
 `MassPrecisionRecallBatched`](../alphanovo/utils/metrics.py).
 
 ### Metric denominators

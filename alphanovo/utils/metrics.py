@@ -59,65 +59,6 @@ from alphanovo.utils.window_scoring import (
 UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
 
 
-class PeptideMassView:
-    """Resolve tokens to residue masses, folding terminal deltas into adjacent residues.
-
-    Parameters
-    ----------
-    alphabet : Alphabet
-        Token semantics. Generic terminal modifications contribute mass but are
-        not separate amino acids. Residue-specific terminal tokens already
-        include their residue mass and must occupy their declared terminus.
-
-    Notes
-    -----
-    This scoring view leaves token identities and chemical annotations intact.
-    Misplaced or residue-free terminal tokens remain emitted, unmatchable masses.
-    The view holds no metric state or device tensors; distributed metric states
-    remain managed by the calling torchmetrics metric.
-    """
-
-    def __init__(self, alphabet: Alphabet) -> None:
-        self.masses = alphabet.idx_to_mass
-        self.unknown = alphabet.unk_idx
-        self.special = frozenset(alphabet.special_indices - {self.unknown})
-        self.nterm = frozenset(alphabet.possible_n_term_mod_tokens.tolist())
-        self.cterm = frozenset(alphabet.possible_c_term_mod_tokens.tolist())
-        self.terminal = self.nterm | self.cterm
-        self.residue_nterm = frozenset(
-            token for token, name in alphabet.idx_to_tok.items() if "^" in name and "_N-term" in name
-        )
-        self.residue_cterm = frozenset(
-            token for token, name in alphabet.idx_to_tok.items() if "^" in name and "_C-term" in name
-        )
-
-    def __call__(self, tokens: Sequence[int]) -> list[float]:
-        row = [token for token in tokens if token not in self.special]
-        if not row:
-            return []
-        start, end = 0, len(row)
-        while start < end and row[start] in self.nterm:
-            start += 1
-        while end > start and row[end - 1] in self.cterm:
-            end -= 1
-        if start == end:
-            return [float("nan")]
-        masses = [
-            float("nan")
-            if (
-                token == self.unknown
-                or token in self.terminal
-                or (token in self.residue_nterm and index != start)
-                or (token in self.residue_cterm and index != end - 1)
-            )
-            else float(self.masses[token])
-            for index, token in enumerate(row[start:end], start=start)
-        ]
-        masses[0] += sum(self.masses[token] for token in row[:start])
-        masses[-1] += sum(self.masses[token] for token in row[end:])
-        return masses
-
-
 def mass_aa_match_count(
     target_masses: Sequence[float],
     prediction_masses: Sequence[float],
@@ -956,7 +897,6 @@ class MassMetrics(AbstractPeptideMetric):
         self.isotope_error_range = isotope_error_range
         self.cum_mass_threshold = cum_mass_threshold
         self.ind_mass_threshold = ind_mass_threshold
-        self.mass_view = PeptideMassView(alphabet)
 
     @property
     def is_batchable(self) -> bool:
@@ -1113,8 +1053,8 @@ class MassMetrics(AbstractPeptideMetric):
             pred = preds[i].unsqueeze(0) if preds[i].dim() == 0 else preds[i]
             conf_i = conf[i]
 
-            masses_targ = self.mass_view(targ.tolist())
-            masses_pred = self.mass_view(pred.tolist())
+            masses_targ = self.alphabet.get_residue_masses(targ.tolist())
+            masses_pred = self.alphabet.get_residue_masses(pred.tolist())
 
             n_targ_aa += len(masses_targ)
             if conf_i >= threshold and len(masses_pred) > 0:
@@ -1401,8 +1341,8 @@ class MassRecallAtFDR(MassMetrics):
             targ = targets[i]
             pred = predictions[i]
 
-            masses_targ = self.mass_view(targ.tolist())
-            masses_pred = self.mass_view(pred.tolist())
+            masses_targ = self.alphabet.get_residue_masses(targ.tolist())
+            masses_pred = self.alphabet.get_residue_masses(pred.tolist())
 
             matches.append(
                 mass_peptide_match(

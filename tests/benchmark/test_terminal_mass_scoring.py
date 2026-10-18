@@ -8,7 +8,6 @@ from alphanovo.utils.metrics import (
     MassPrecisionRecall,
     MassPrecisionRecallBatched,
     MassRecallAtFDR,
-    PeptideMassView,
     mass_peptide_match,
 )
 from experiments.benchmark.bootstrap_metrics import _cache_arrays
@@ -84,11 +83,10 @@ def test_invalid_terminal_tokens_remain_emitted_nonmatches(placement):
         "without_residue": [terminal],
         "unresolved": [unresolved],
     }[placement]
-    view = PeptideMassView(alphabet)
-    masses = view(tokens)
+    masses = alphabet.get_residue_masses(tokens)
     assert masses
     assert not mass_peptide_match(masses, masses)
-    assert view([alphabet.cls_idx, alphabet.eos_idx, alphabet.padding_idx]) == []
+    assert alphabet.get_residue_masses([alphabet.cls_idx, alphabet.eos_idx, alphabet.padding_idx]) == []
 
 
 @pytest.mark.parametrize("container", ["sequence", "batch", "sequence_list", "batch_list"])
@@ -122,20 +120,20 @@ def test_native_unknown_token_stays_emitted_and_cannot_be_erased_into_a_match():
     aa = alphabet.tok_to_idx["A"]
     prediction = torch.tensor([[aa, alphabet.unk_idx]])
     target = torch.tensor([[aa]])
-    view = PeptideMassView(alphabet)
-    assert math.isnan(view([alphabet.unk_idx])[0])
+    assert math.isnan(alphabet.get_residue_masses([alphabet.unk_idx])[0])
     counts = MassPrecisionRecallBatched(alphabet).aa_pep_matching(prediction, target, None, None)
     assert counts[3:] == (1, 0)
-    assert not mass_peptide_match(view([aa]), view([aa, alphabet.unk_idx]))
+    assert not mass_peptide_match(
+        alphabet.get_residue_masses([aa]), alphabet.get_residue_masses([aa, alphabet.unk_idx])
+    )
 
 
 def test_residue_specific_terminal_token_cannot_match_at_an_internal_site():
     alphabet = evaluation_alphabet(["Gln->pyro-Glu@Q^Any_N-term"])
     aa = alphabet.tok_to_idx["A"]
     terminal = alphabet.encode("Q", "Gln->pyro-Glu@Q^Any_N-term", "1")[0]
-    view = PeptideMassView(alphabet)
-    assert all(math.isfinite(mass) for mass in view([terminal, aa]))
-    misplaced = view([aa, terminal])
+    assert all(math.isfinite(mass) for mass in alphabet.get_residue_masses([terminal, aa]))
+    misplaced = alphabet.get_residue_masses([aa, terminal])
     assert any(math.isnan(mass) for mass in misplaced)
     assert not mass_peptide_match(misplaced, misplaced)
 
