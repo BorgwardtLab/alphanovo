@@ -21,6 +21,7 @@ from alphanovo.cli.dia_search import (
 from alphanovo.cli.search import select_steps
 from alphanovo.entrapment.panels import MASS_EQUIV_MAX_SUBSTITUTIONS, validate_foreign_panel_inputs
 from alphanovo.utils.peptides import normalize_peptide_sequence
+from alphanovo.utils.submitit import submitit_executor
 from experiments.entrapment.build import (
     DEFAULT_CONTAMINANT_FASTAS,
     DEFAULT_OUTPUT_ROOT,
