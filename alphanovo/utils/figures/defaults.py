@@ -1,7 +1,7 @@
 """Central plot-aesthetics configuration.
 
-Ported from MannLabs ``alphapepttools`` ``pl/defaults.py``:
-https://github.com/MannLabs/alphapepttools/blob/main/src/alphapepttools/pl/defaults.py
+``PlotSettings`` is adapted from MannLabs ``alphapepttools`` with local size and stroke limits:
+https://github.com/MannLabs/alphapepttools/blob/66ee3072bdaa4dc3d70b119d713a2dc22b275043/src/alphapepttools/pl/defaults.py#L83-L178
 
 See the shared publication figure guidelines linked from ``AGENTS.md`` for
 article-type widths and caption-dependent artwork heights. Heights must be

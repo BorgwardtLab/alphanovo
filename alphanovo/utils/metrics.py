@@ -18,12 +18,15 @@ main categories:
    - MassMatchesPrecursor: Precursor mass matching accuracy
 
 Mass-based metrics use the NOVOR matching algorithm (cumulative mass alignment).
-They measure mass-equivalence at the configured tolerances, not chemical identity:
+They compare residue and cumulative masses at the configured tolerances.
 I/L have identical masses; K/Q differ by about 0.0364 Da but fall within the
 default 0.1 Da individual tolerance. Cumulative differences must also remain
 below 0.5 Da. Generic terminal deltas fold into adjacent residues only at their
 declared terminus, so terminal and first/last-residue spellings can be
 mass-equivalent without establishing identical modification chemistry.
+
+TODO: Switch residue and cumulative mass matching from fixed Da thresholds to
+ppm-based tolerances.
 
 All metrics inherit from AbstractPeptideMetric and follow the torchmetrics API:
     metric = MetricClass(alphabet=alphabet)
@@ -67,6 +70,9 @@ def mass_aa_match_count(
 ) -> int:
     """Count amino-acid matches using Novor cumulative-mass alignment.
 
+    Adapted from InstaNovo's ``Metrics._novor_match`` [1]_ to accept
+    precomputed residue masses.
+
     Parameters
     ----------
     target_masses : Sequence[float]
@@ -82,6 +88,11 @@ def mass_aa_match_count(
     -------
     int
         Number of aligned residues satisfying both mass tolerances.
+
+    References
+    ----------
+    .. [1] InstaNovo, ``Metrics._novor_match``.
+       https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L207-L230
     """
     matches = 0
     target_cumulative = np.cumsum(target_masses)
@@ -109,6 +120,9 @@ def mass_peptide_match(
 ) -> bool:
     """Determine whether two peptides match under NOVOR mass tolerances.
 
+    Adapted from InstaNovo's ``Metrics._get_peptide_matches`` [1]_, with
+    explicit rejection of empty peptides.
+
     Parameters
     ----------
     target_masses : collections.abc.Sequence[float]
@@ -125,6 +139,11 @@ def mass_peptide_match(
     bool
         ``True`` when both non-empty peptides have equal length and every
         amino acid matches under NOVOR alignment.
+
+    References
+    ----------
+    .. [1] InstaNovo, ``Metrics._get_peptide_matches``.
+       https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L232-L245
     """
     if len(target_masses) == 0 or len(target_masses) != len(prediction_masses):
         return False
@@ -730,7 +749,7 @@ class MassAlignment(NamedTuple):
 
 
 class MassMetrics(AbstractPeptideMetric):
-    """Peptide metrics class. Adapted from InstaNovo.
+    """Base for peptide mass metrics, adapted from InstaNovo's ``Metrics`` [1]_.
 
     Parameters
     ----------
@@ -747,6 +766,11 @@ class MassMetrics(AbstractPeptideMetric):
         Threshold in Daltons for individual amino acid mass matching.
     max_len : int, default=100
         Minimum padding width; longer sequences are scored in full.
+
+    References
+    ----------
+    .. [1] InstaNovo, ``Metrics``.
+       https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L12-L30
     """
 
     # Whether ``update`` or ``compute_unbatched`` accepts a precomputed ``alignment``.
@@ -898,6 +922,34 @@ class MassMetrics(AbstractPeptideMetric):
         *,
         alignment: MassAlignment | None = None,
     ) -> tuple[int, int, int, int, int]:
+        """Count residue and peptide matches for tokenized predictions.
+
+        Adapted from InstaNovo's ``Metrics.compute_precision_recall`` [1]_
+        with residue-mass conversion through the evaluation alphabet.
+        InstaNovo credits Casanovo's evaluator [2]_.
+
+        Parameters
+        ----------
+        preds, targets : torch.Tensor or list[torch.Tensor]
+            Aligned predicted and reference token sequences.
+        conf : torch.Tensor, numpy.ndarray, list[float], or None
+            Per-prediction confidence scores.
+        threshold : float or None
+            Minimum accepted confidence; None counts every emitted prediction.
+
+        Returns
+        -------
+        tuple[int, int, int, int, int]
+            Reference, predicted, and matched residue counts, followed by emitted
+            and matched peptide counts.
+
+        References
+        ----------
+        .. [1] InstaNovo, ``Metrics.compute_precision_recall``.
+           https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L69-L127
+        .. [2] Casanovo, ``aa_match_metrics``.
+           https://github.com/Noble-Lab/casanovo/blob/c60e7ec64a00feeedca08b32960109b62ced7135/casanovo/denovo/evaluate.py#L253-L291
+        """
         n_targ_aa, n_pred_aa, n_match_aa, n_pred_pep, n_match_pep = (
             0,
             0,
@@ -1020,7 +1072,13 @@ class MassAUC(MassMetrics):
     ) -> float:
         """Integrate the peptide precision-recall curve using the trapezoidal rule.
 
-        Return ``NaN`` when no predictions have a usable confidence score.
+        Adapted from InstaNovo's ``Metrics.calc_auc`` [1]_. Return ``NaN``
+        when no predictions have a usable confidence score.
+
+        References
+        ----------
+        .. [1] InstaNovo, ``Metrics.calc_auc``.
+           https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L129-L143
         """
         if conf is None:
             raise ValueError("Confidence vector is not provided")
@@ -1051,6 +1109,9 @@ class MassAUC(MassMetrics):
     ) -> tuple[list[float], list[float]]:
         """Sample peptide precision and recall at confidence thresholds.
 
+        Adapted from InstaNovo's ``Metrics._get_pr_curve`` [1]_, with
+        tensor confidence handling and an empty-ranking check.
+
         Parameters
         ----------
         targs : torch.Tensor
@@ -1066,6 +1127,11 @@ class MassAUC(MassMetrics):
         -------
         tuple[list[float], list[float]]
             Recall and precision at each sampled threshold, in ascending confidence order.
+
+        References
+        ----------
+        .. [1] InstaNovo, ``Metrics._get_pr_curve``.
+           https://github.com/instadeepai/InstaNovo/blob/55a9a3ff7c18e2748c0ef7fc6ba3213002ad6a0f/instanovo/utils/metrics.py#L180-L195
         """
         recall_values, precision_values = [], []
 

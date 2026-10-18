@@ -32,6 +32,13 @@ def submitit_executor(
     -------
     submitit.AutoExecutor
         Configured Slurm executor.
+
+    Notes
+    -----
+    Executor setup and resource-key translation are adapted from Hydra's
+    ``BaseSubmititLauncher.launch`` (hydra-submitit-launcher 1.2.0;
+    Facebook, Inc. and affiliates; MIT):
+    https://github.com/facebookresearch/hydra/blob/66c3b37bffde8a0b00258d032505eef7b5720fd4/plugins/hydra_submitit_launcher/hydra_plugins/hydra_submitit_launcher/submitit_launcher.py#L97-L118
     """
     raw = OmegaConf.to_container(launcher, resolve=True)
     if not isinstance(raw, dict):
