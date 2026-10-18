@@ -614,16 +614,16 @@ def compute_mass_metrics(
     # Check if metric is batchable and handle accordingly
     if not metric.is_batchable:
         return metric.compute_unbatched(
-            truth,
-            pred,
+            preds=pred,
+            targets=truth,
             prec_mz=precursor_mzs,
             prec_charge=precursor_charges,
             conf=confidences,
         )
     # Use update/compute pattern for batchable metrics
     metric.update(
-        truth,
-        pred,
+        preds=pred,
+        targets=truth,
         prec_mz=precursor_mzs,
         prec_charge=precursor_charges,
         conf=confidences,
@@ -1078,37 +1078,18 @@ def test_mass_matches_precursor_rejects_missing_inputs(test_peptide_base, batch_
         metric.update(pep, pep, prec_mz=torch.tensor([500.0]), prec_charge=None)
 
 
-def test_mass_precision_recall_equivalence(test_peptide_base, test_peptide_different, batch_converter):
-    """Test that MassPrecisionRecall and MassPrecisionRecallBatched return same results."""
-    # Test cases with different confidence values
-    peptides = [test_peptide_base, test_peptide_different, "MASSIVE"]
-    confidences = [0.8, 0.3, 0.9]
+@pytest.mark.parametrize("metric_class", [MassPrecisionRecall, MassPrecisionRecallBatched])
+def test_mass_precision_recall_uses_correct_denominators(encode_peptides, metric_class):
+    """Missing a target residue lowers recall while every predicted residue matches."""
+    truth = encode_peptides(["ACD"])
+    pred = encode_peptides(["AC"])
 
-    _, truth = batch_converter({"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)})
-    _, pred = batch_converter({"sequence": peptides, "mods": [""] * len(peptides), "mod_sites": [""] * len(peptides)})
-    conf = torch.tensor(confidences)
+    result = compute_mass_metrics(truth, pred, metric_class)
 
-    unbatched_precision_recall = MassPrecisionRecall(alphabet=alphabet)
-    batched_precision_recall = MassPrecisionRecallBatched(alphabet=alphabet)
-
-    # Create dummy precursor information (not used by the metric but required by the API)
-    prec_mz = torch.zeros(len(peptides))
-    prec_charge = torch.ones(len(peptides), dtype=torch.int)
-
-    unbatched_result = unbatched_precision_recall.compute_unbatched(truth, pred, conf=conf)
-
-    batched_precision_recall.update(truth, pred, prec_mz=prec_mz, prec_charge=prec_charge, conf=conf)
-    batched_result = batched_precision_recall.compute()
-
-    # Compare results
-    for key in unbatched_result:
-        assert torch.allclose(
-            torch.tensor(unbatched_result[key]),
-            torch.tensor(batched_result[key]),
-            rtol=1e-5,
-        ), f"Results differ for {key}: {unbatched_result[key]} vs {batched_result[key]}"
-
-    logger.info("MassPrecisionRecall and MassPrecisionRecallBatched results match")
+    assert float(result["aa_prec"]) == 1.0
+    assert float(result["aa_recall"]) == pytest.approx(2 / 3)
+    assert float(result["pep_recall"]) == 0.0
+    assert float(result["pep_precision"]) == 0.0
 
 
 def test_dataset_mass_alignment_preserves_full_and_truncated_peptides(hydra_config):
