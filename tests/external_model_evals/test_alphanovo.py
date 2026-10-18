@@ -115,6 +115,45 @@ def test_native_eos_ends_backbone_before_trailing_residues_or_unknowns():
     assert parse_alphanovo_prediction(ids, alphabet) == parse_prediction("M")
 
 
+@pytest.mark.parametrize("trailing_token_id", [True, 1.5, -1, 999999])
+def test_token_validation_stops_at_native_eos(alphabet, trailing_token_id):
+    ids = [alphabet.tok_to_idx["M"], alphabet.eos_idx, trailing_token_id]
+
+    assert parse_alphanovo_prediction(ids, alphabet) == ("M", [], [])
+
+
+@pytest.mark.parametrize("mass", [math.nan, math.inf, -math.inf])
+def test_nonfinite_saved_modification_masses_fail_clearly(mass):
+    alphabet = Alphabet(amino_acids=["A"], modifications={"[Custom@A]": mass}, smiles_equivalences={})
+
+    with pytest.raises(ValueError, match="Nonfinite AlphaNovo alphabet token mass"):
+        parse_alphanovo_prediction([alphabet.tok_to_idx["[Custom@A]"]], alphabet)
+
+
+@pytest.mark.parametrize(
+    ("terminal", "site"),
+    [("Any_N-term", 0), ("Protein_N-term", 0), ("Any_C-term", -1), ("Protein_C-term", -1)],
+)
+@pytest.mark.parametrize("misplaced", [False, True])
+def test_custom_terminal_tokens_preserve_mass_and_emission_placement(terminal, site, misplaced):
+    token = f"[Custom@{terminal}]"
+    alphabet = Alphabet(amino_acids=["A"], modifications={token: 12.5}, smiles_equivalences={})
+    tokens = [token, "A"] if site == 0 else ["A", token]
+    if misplaced:
+        tokens.reverse()
+    ids = [alphabet.tok_to_idx[value] for value in tokens]
+
+    expected_annotation = UNRESOLVED_MODIFICATION if misplaced else f"MassShift:+12.500000@{terminal}"
+    assert parse_alphanovo_prediction(ids, alphabet) == ("A", [expected_annotation], [site])
+
+
+def test_modifications_at_the_same_terminal_site_are_combined(alphabet):
+    tokens = ["[Acetyl@Any_N-term]", "[Dimethyl@Any_N-term]", "A"]
+    ids = [alphabet.tok_to_idx[token] for token in tokens]
+
+    assert parse_alphanovo_prediction(ids, alphabet) == parse_prediction("[Acetyl][Dimethyl]-A")
+
+
 @pytest.mark.parametrize(
     ("tokens", "sequence"),
     [
@@ -142,11 +181,13 @@ def test_unknown_token_ids_fail_instead_of_disappearing():
         parse_alphanovo_prediction([alphabet.tok_to_idx["A"], alphabet.vocab_size], alphabet)
 
 
-def test_unsupported_saved_modification_location_fails_clearly():
-    alphabet = Alphabet(amino_acids=["A"], modifications={"[Custom@Anywhere]": 12.345}, smiles_equivalences={})
+@pytest.mark.parametrize("location", ["Anywhere", "A^", "A^Anywhere", "Custom_N-term", "A^Custom_C-term"])
+def test_unsupported_saved_modification_location_fails_clearly(location):
+    token = f"[Custom@{location}]"
+    alphabet = Alphabet(amino_acids=["A"], modifications={token: 12.345}, smiles_equivalences={})
 
     with pytest.raises(ValueError, match="Unsupported AlphaNovo alphabet modification location"):
-        parse_alphanovo_prediction([alphabet.tok_to_idx["[Custom@Anywhere]"]], alphabet)
+        parse_alphanovo_prediction([alphabet.tok_to_idx[token]], alphabet)
 
 
 @pytest.mark.parametrize("token_id", [True, 1.0, 1.5, "1"])

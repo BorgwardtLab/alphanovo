@@ -62,7 +62,7 @@ def test_arbitrary_mass_shift_preserves_the_rest_of_the_prediction():
     assert shifted[3] - plain[3] == pytest.approx(57.023, abs=1e-4)
 
 
-def test_competitor_only_modification_retains_its_mass():
+def test_additional_modification_retains_its_mass():
     assert _masses("[+43.006]-PEPTIDE")[0] == pytest.approx(43.006, abs=1e-3)
     assert _masses("S[+203.079]PEPTIDE")[0] - _masses("SPEPTIDE")[0] == pytest.approx(203.079, abs=1e-3)
 
