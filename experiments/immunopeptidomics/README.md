@@ -17,9 +17,11 @@ Figure 2 dependency chain remain active. Existing shared datasets and published 
 2. `shared/campaign.py`, `shared/input_evidence.py`, `shared/convert_slice.py` and `shared/hdf_to_mgf.py`
    freeze the declared runs and supply every reference-labelled spectrum to each model. Existing
    input files cannot silently define a smaller evaluation cohort.
-3. Native model runners and `shared/external_to_predictions.py` preserve spectrum identity,
-   saved token semantics and unresolved emissions. Campaign orchestration lives in
-   `../benchmark/repair_campaign.py` and `../benchmark/repair_products.py`.
+3. Native model runners in the
+   [shared baseline runtime](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md)
+   and `shared/external_to_predictions.py` preserve spectrum identity, saved token
+   semantics and unresolved emissions. Baseline campaign orchestration lives in
+   that runtime; local `../benchmark/repair_products.py` builds scored products.
 4. `shared/eval_model.py` and `shared/novor.py` produce PTM-aware same-spectrum metrics.
    `shared/search_recovery.py` reports unique reference-backbone recovery from matching PSMs;
    it does not perform an augmented search.

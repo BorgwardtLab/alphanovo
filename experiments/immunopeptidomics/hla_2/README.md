@@ -17,17 +17,14 @@ MGF export to `shared/convert_slice.py`, requiring the frozen cohort JSON in `HL
 Inference inputs must include every reference-labelled spectrum in the frozen cohort. AlphaNovo uses
 `scripts/inference.py`; native prediction decoding requires the saved alphabet contract.
 
-The PXD006939-II launchers are:
-
-- `run_external.sh`: conversion, Casanovo/InstaNovo(+), adaptation and evaluation.
-- `run_primenovo.sh [dep_jobid]` and `run_modanovo.sh [dep_jobid]`: inference on existing MGFs,
-  adaptation and evaluation.
-- `run_rnova.sh [budget_dep_jobid]`: conversion and sharded RNovA inference, adaptation and evaluation.
-
-These drivers no longer accept a dataset argument. Generic inference and RNovA staging helpers remain
-available to the retained PXD006939 class-I/II complete-input workflow. Shared
-`external_to_predictions.py` normalizes external outputs; `shared.eval_model` scores PTM-aware peptide
-and micro-AA precision/recall using the frozen cohort and, for native IDs, `--alphabet-contract`.
+Baseline setup and execution live in the
+[shared baseline runtime](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md).
+Run its PXD006939-II launchers from that source root; the preserved workflows
+include Casanovo/InstaNovo, PrimeNovo, ModaNovo and sharded RNoVA inference.
+AlphaNovo inference remains in this repository. Shared
+`external_to_predictions.py` normalizes saved external outputs;
+`shared.eval_model` scores PTM-aware peptide and micro-AA precision/recall using
+the frozen cohort and, for native IDs, `--alphabet-contract`.
 
 Artifacts remain under `$IMMUNO/pxd6939_bench` and `$IMMUNO/external_bench/pxd6939`, where
 `IMMUNO=/fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics`. Removing source workflows does not

@@ -75,7 +75,11 @@ Declared cohort + source MGF/HDF + model/checkpoint/configuration
 [`models.yaml`](../experiments/benchmark/config/models.yaml) records model
 checkpoints, output formats, runner commands, applicable cells, and selected
 decoding controls. Additional native settings live in the corresponding
-`model_runners/` scripts and pinned native configurations. Different recommended
+[shared baseline runtime](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md)'s
+`model_runners/` scripts and pinned native configurations. Baseline setup and
+execution code is maintained outside this repository; shared preparation,
+saved-output adapters, scoring, figures and AlphaNovo inference remain here.
+Different recommended
 beam widths or a native greedy/CTC decoder are not replaced with a common
 arbitrary decoder for the convenience of the benchmark.
 
@@ -114,8 +118,10 @@ predictions CSV; those routes must be tested as well as the final peptide parser
 
 For native AlphaNovo, the selected row is `beam_rank == 0`, aligned by `spec_idx`
 to the HDF. Missing, duplicated, or inconsistent best-beam assignments fail.
-The saved `truth` column is checked for consistency but does not replace the
-independent HDF reference.
+Native inference uses an acquisition-only HDF with empty reference annotations,
+so the saved `truth` column may be absent or contain framing only. Any nonempty
+saved truth is checked as a diagnostic; the independent labelled HDF remains
+the scoring reference.
 
 External outputs are aligned using their actual scan-index or source-spectrum
 keys. An indexed export may omit a spectrum: its missing prediction is restored
@@ -131,6 +137,13 @@ missing-string vocabulary and accept empty fields and `null` as missing instead.
 RNoVA's native CSV contract uses an empty field for abstention; a literal `null`
 remains an invalid emission there. The short-sequence regression tests exercise
 the loader contract, not a claim about native decoding minimum lengths.
+
+Reference parse failures raise with source-row locations and a regeneration
+instruction. Do not enable malformed chemistry to force matching row counts.
+Residue-specific terminal pyro-Glu attaches to residue one and preserves peptide
+length; impossible historical mass encodings must be regenerated from source
+annotations. Train/test exclusion lookups collapse I/L symmetrically. HLA-II
+binding-predictor reference and prediction inputs use that same convention.
 
 Implementation:
 [`prepare_file_pair`](../external_model_evals/external_model_helpers.py) and
@@ -337,11 +350,26 @@ its replicate count and seed; they are part of the result configuration.
 
 ## 7. What still limits a fairness claim?
 
-1. **Input-information asymmetry.** The configured `five_deleaked` AlphaNovo
-   decoder uses isolation-window metadata in its HDF. Competitor MGFs do not
-   contain that metadata. Its window-mode result is therefore not an
-   identical-information comparison. The retained ppm-mode ablation is the
-   closer comparison. Alphabet tests do not resolve this design difference.
+1. **Acquisition inputs require rebuilding.** Species/PTM/HLA exports require
+   `precursor_mz_observed` and `charge_observed`, and the native competitor
+   boundary removes reference annotations. Theoretical precursor masses and
+   search-assigned charges must not reach decoding. The primary AlphaNovo
+   configuration uses isolation-window constrained decoding with complete window
+   targets and offsets recovered independently from the original acquisition.
+   Decoding in ppm mode is a separate condition.
+   For the PTM campaign, the user approved a temporary source-specific ppm
+   exception on 2026-10-18 for the eleven Heymann mzMLs with prefix
+   `20250115_Zeno1_Evo11_21min_TiHe_SA_H032_DDA_` and suffixes `CID_01`–`CID_03`,
+   `EAD_15eV_01`–`EAD_15eV_03`, `EAD_7eV_01`–`EAD_7eV_03`,
+   `EAD_7eV_CID_02`, and `EAD_7eV_CID_03`. Apply ppm mode to these source files,
+   rather than switching their entire PTM strata to ppm. Other sources retain
+   window mode. Declare the decoding condition per source and in the resulting
+   comparison; preserve acquisition m/z, charge and all reference denominators.
+   Missing isolation widths remain unresolved and must not be fabricated.
+   Revisit these sources when original acquisition settings become available.
+   Existing predictions are not evidence of this repaired input policy. Original
+   acquisition m/z and charge backfill and matching native inference are required
+   before a new comparison.
 2. **Training independence is not established.** Reference overlap filtering
    is not a checkpoint-linked training/validation/pretraining/augmentation audit.
    Neither plain run records nor a successful computation justify a stronger
