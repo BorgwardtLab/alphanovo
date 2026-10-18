@@ -861,7 +861,8 @@ def test_species_hla_selection_excludes_unselected_ptm_inputs_and_panels(campaig
     assert set(hla["alphabet_contracts"]) == {"alphanovo"}
     assert Path(hla["gt"]).resolve() == campaign / "inputs/hla1_pxd6939/reference.parquet"
     commands = repair_products._panel_commands(campaign, {"ptm_cell_root": None, "workers": 2}, generation / "panels")
-    assert [command[2] for command in commands] == ["experiments.benchmark.report"]
+    assert [command[2] for command in commands] == ["experiments.benchmark.figures"]
+    assert commands[0][3] == "catalog"
 
 
 @pytest.mark.parametrize("ptm_root", [None, "missing-contract"])
@@ -887,10 +888,11 @@ def test_registered_ptm_retains_both_panel_populations(campaign: Path) -> None:
     destination = campaign / "product_generations/full/panels"
     commands = repair_products._panel_commands(campaign, {"ptm_cell_root": str(ptm), "workers": 2}, destination)
     assert [command[2] for command in commands] == [
-        "experiments.benchmark.report",
+        "experiments.benchmark.figures",
         "experiments.benchmark.ptm_holdout_panels",
         "experiments.benchmark.ptm_holdout_panels",
     ]
+    assert commands[0][3] == "catalog"
     assert commands[1][commands[1].index("--cell-root") + 1] == str(ptm)
     assert commands[1][commands[1].index("--out-dir") + 1] == str(destination / "ptm")
     assert commands[2][commands[2].index("--out-dir") + 1] == str(destination / "ptm_all_strata")

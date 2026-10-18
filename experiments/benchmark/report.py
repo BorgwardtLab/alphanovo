@@ -1,14 +1,11 @@
-"""Single-file HTML report of every benchmark figure, built from real results."""
+"""Benchmark evidence loading and publication figure catalog."""
 
-import html
 import multiprocessing
 import os
-import re
 import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
 from typing import Literal
@@ -19,12 +16,10 @@ mpl.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import typer
 from loguru import logger
 
-from experiments.benchmark.gallery_data import BootstrapEvidence, aggregate_dataset_intervals, load_bootstrap_evidence
+from experiments.benchmark.gallery_data import BootstrapEvidence, load_bootstrap_evidence
 from experiments.benchmark.gallery_figures import (
-    POOLED_REGIME,
     bar_legend_statuses,
     plot_bar_legend,
     plot_five_species_regime_summary,
@@ -48,7 +43,6 @@ from experiments.benchmark.pr_reporting import (
     PrCurveSettings,
     load_cell_pr_curves,
     load_mgf_spectrum_counts,
-    load_species_pr_curves,
 )
 from experiments.benchmark.publication_figures import (
     availability_header,
@@ -60,14 +54,14 @@ from experiments.benchmark.publication_figures import (
     plot_precision_recall_panel,
     plot_species_race,
 )
-from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, ModelSpec, load_datasets, load_models
+from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import HEADLINE_METRICS as METRICS
 from experiments.benchmark.spectral_quality import (
     quality_metadata_path,
     validate_quality_metadata,
     validate_sequence_coverage_artifact,
 )
-from experiments.benchmark.staging import bench_root, normalize_species
+from experiments.benchmark.staging import normalize_species
 from external_model_evals._common import publishes_fdr
 
 _PR_CURVE_SETTINGS = PrCurveSettings(n_points=400, bootstrap=PrBootstrapConfig())
@@ -88,9 +82,6 @@ METRIC_LABELS = {
     "fdr_recall": "Retrospective mass recall at FDR",
 }
 
-# The model this report is built to showcase. It gets deliberate visual emphasis
-# everywhere — a bold, highlighted table row and a thicker on-top curve — so a
-# reader never has to hunt for it among the baselines.
 ALPHANOVO = "AlphaNovo"
 
 MetricStatus = Literal["observed", "missing", "not_applicable", "not_evaluated"]
@@ -103,27 +94,14 @@ CLEAVAGE_COVERAGE_DEFINITION = (
 )
 
 
-NORD = {
-    "bg": "#2e3440",
-    "card": "#3b4252",
-    "border": "#4c566a",
-    "text": "#d8dee9",
-    "head": "#eceff4",
-    "accent": "#88c0d0",
-    "good": "#a3be8c",
-    "warn": "#ebcb8b",
-    "bad": "#bf616a",
-}
-
-
 @dataclass(frozen=True)
 class FigureRecord:
-    """Narrative and exported assets for one report figure.
+    """Narrative and exported assets for one publication figure.
 
     Parameters
     ----------
     slug : str
-        Stable HTML anchor for the figure.
+        Stable identifier for the figure.
     title : str
         Human-readable figure title.
     question : str
@@ -713,7 +691,7 @@ def _export_record(  # noqa: PLR0913 - narrative fields travel together with eac
     metric: str | None,
     variant: str,
 ) -> FigureRecord:
-    """Export one figure and pair it with its report narrative."""
+    """Export one figure and pair it with its narrative."""
 
     paths = export_figure_bundle(fig, filename, output_dir)
     plt.close(fig)
@@ -1343,7 +1321,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
     Returns
     -------
     list[FigureRecord]
-        Ordered figure catalog for the HTML report.
+        Ordered publication figure catalog.
     """
 
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -1707,629 +1685,14 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
     return records
 
 
-def _asset_href(path: Path, report_dir: Path) -> str:
-    """Return a report-relative path for a figure asset."""
-    return Path(os.path.relpath(path.resolve(), start=report_dir.resolve())).as_posix()
-
-
-def _asset_file_uri(path: Path) -> str:
-    """Return the canonical file URI used after a relative image fails."""
-    return path.resolve().as_uri()
-
-
 def _display_name(value: str) -> str:
-    """Turn an internal benchmark key into concise report copy."""
+    """Turn an internal benchmark key into a figure label."""
     labels = {
         "five_deleaked": "Four test species · deleaked",
         "five_leaked": "Four test species · leaked control",
         "nine_species": "Nine species · leaked control",
     }
     return labels.get(value, value.replace("_", " ").title())
-
-
-def _anchor(value: str) -> str:
-    """Return a deterministic HTML-safe anchor fragment."""
-    anchor = re.sub(r"[^a-z0-9]+", "-", value.casefold()).strip("-")
-    return anchor or "unnamed"
-
-
-def _models_for(table: pd.DataFrame, intervals: pd.DataFrame) -> list[str]:
-    models: set[str] = set()
-    for frame in (table, intervals):
-        if "model" in frame:
-            models.update(frame["model"].dropna().astype(str))
-    return ordered_models(models)
-
-
-def _published_interval_rows(intervals: pd.DataFrame) -> pd.DataFrame:
-    if intervals.empty or not {"model", "metric"}.issubset(intervals):
-        return intervals
-    keep = [
-        metric != "fdr_recall" or publishes_fdr(model_name=str(model))
-        for model, metric in intervals[["model", "metric"]].itertuples(index=False, name=None)
-    ]
-    return intervals.loc[keep]
-
-
-def _metric_status_html(rows: pd.DataFrame, metric: str) -> str:
-    if rows.empty:
-        return '<span class="state missing">No result</span>'
-    status_column = f"status_{metric}"
-    if status_column in rows:
-        statuses = rows[status_column].dropna().astype(str)
-        if not statuses.empty and statuses.eq("not_evaluated").all():
-            return '<span class="state not-evaluated">Not evaluated by policy</span>'
-        if not statuses.empty and statuses.eq("not_applicable").all():
-            return '<span class="state not-applicable">Not applicable</span>'
-        if statuses.eq("observed").any():
-            return '<span class="state unavailable">CI unavailable</span>'
-    elif metric in rows and rows[metric].notna().any():
-        return '<span class="state unavailable">CI unavailable</span>'
-    return '<span class="state missing">No result</span>'
-
-
-def _interval_html(row: object, *, include_coverage: bool) -> str:
-    if np.isfinite((row.ci_low, row.ci_high)).all():
-        value = f"{float(row.point):.3f} [{float(row.ci_low):.3f}, {float(row.ci_high):.3f}]"
-    else:
-        value = f"{float(row.point):.3f} (CI unavailable)"
-    coverage = ""
-    if include_coverage and int(row.n_observed) < int(row.n_expected):
-        coverage = f' <small class="coverage">{int(row.n_observed)}/{int(row.n_expected)} partial</small>'
-    return f'<span class="uncertainty">{value}</span>{coverage}'
-
-
-def _results_table_html(table: pd.DataFrame, aggregate_intervals: pd.DataFrame, cell: str) -> str:
-    """Render aggregate point estimates, confidence intervals, and coverage."""
-    aggregate_intervals = _published_interval_rows(aggregate_intervals)
-    table_rows = table[table["dataset"].eq(cell)] if "dataset" in table else table.iloc[0:0]
-    interval_rows = (
-        aggregate_intervals[aggregate_intervals["dataset"].eq(cell)]
-        if {"dataset", "model", "metric"}.issubset(aggregate_intervals)
-        else pd.DataFrame(columns=("model", "metric"))
-    )
-    heading = "".join(f'<th scope="col">{html.escape(label)}</th>' for label in METRIC_LABELS.values())
-    rows = []
-    for model in _models_for(table_rows, interval_rows):
-        model_table = table_rows[table_rows["model"].eq(model)]
-        model_intervals = interval_rows[interval_rows["model"].eq(model)]
-        metric_cells = []
-        for metric in METRICS:
-            interval = model_intervals[model_intervals["metric"].eq(metric)]
-            content = (
-                _interval_html(interval.iloc[0], include_coverage=True)
-                if not interval.empty
-                else _metric_status_html(model_table, metric)
-            )
-            metric_cells.append(f"<td>{content}</td>")
-        row_class = ' class="alpha"' if model == ALPHANOVO else ""
-        rows.append(f'<tr{row_class}><th scope="row">{html.escape(model)}</th>{"".join(metric_cells)}</tr>')
-    body = "".join(rows) or '<tr><td colspan="6"><span class="state missing">No result rows</span></td></tr>'
-    return (
-        '<div class="table-wrap"><table class="result-table"><caption>'
-        f"Dataset aggregate confidence intervals for {html.escape(_display_name(cell))}"
-        '</caption><thead><tr><th scope="col">Model</th>'
-        f"{heading}</tr></thead><tbody>{body}</tbody></table></div>"
-    )
-
-
-def _species_table_html(
-    table: pd.DataFrame,
-    direct_intervals: pd.DataFrame,
-    cell: str,
-    species: str,
-) -> str:
-    """Render direct species point estimates and confidence intervals."""
-    direct_intervals = _published_interval_rows(direct_intervals)
-    table_rows = (
-        table[table["dataset"].eq(cell) & table["species"].eq(species)]
-        if {"dataset", "species"}.issubset(table)
-        else table.iloc[0:0]
-    )
-    interval_rows = (
-        direct_intervals[direct_intervals["dataset"].eq(cell) & direct_intervals["species"].eq(species)]
-        if {"dataset", "species", "model", "metric"}.issubset(direct_intervals)
-        else pd.DataFrame(columns=("model", "metric"))
-    )
-    heading = "".join(f'<th scope="col">{html.escape(label)}</th>' for label in METRIC_LABELS.values())
-    rows = []
-    for model in _models_for(table_rows, interval_rows):
-        model_table = table_rows[table_rows["model"].eq(model)]
-        model_intervals = interval_rows[interval_rows["model"].eq(model)]
-        metric_cells = []
-        for metric in METRICS:
-            interval = model_intervals[model_intervals["metric"].eq(metric)]
-            content = (
-                _interval_html(interval.iloc[0], include_coverage=False)
-                if not interval.empty
-                else _metric_status_html(model_table, metric)
-            )
-            metric_cells.append(f"<td>{content}</td>")
-        row_class = ' class="alpha"' if model == ALPHANOVO else ""
-        rows.append(f'<tr{row_class}><th scope="row">{html.escape(model)}</th>{"".join(metric_cells)}</tr>')
-    body = "".join(rows) or '<tr><td colspan="6"><span class="state missing">No result rows</span></td></tr>'
-    return (
-        '<div class="table-wrap"><table class="result-table species-result-table"><caption>'
-        f"Direct confidence intervals for {html.escape(_display_name(species))}"
-        '</caption><thead><tr><th scope="col">Model</th>'
-        f"{heading}</tr></thead><tbody>{body}</tbody></table></div>"
-    )
-
-
-_PR_STATUS_LABELS = {
-    "observed": "Observed",
-    "missing_export": "Missing Export",
-    "missing_species": "Missing Species",
-    "unsweepable": "Unsweepable",
-    "insufficient_variation": "Insufficient Variation",
-    "not_evaluated": "Not Evaluated",
-}
-
-
-def _pr_availability_html(pr_availability: pd.DataFrame, datasets: Sequence[str]) -> str:
-    """Render species-aware PR statuses as a model-by-dataset matrix."""
-    if pr_availability.empty or not {"dataset", "model", "status"}.issubset(pr_availability):
-        return '<p class="section-note">No precision-recall availability records were supplied.</p>'
-    models = ordered_models(pr_availability["model"].dropna().astype(str))
-    heading = "".join(f'<th scope="col">{html.escape(_display_name(dataset))}</th>' for dataset in datasets)
-    rows = []
-    status_order = [*_PR_STATUS_LABELS, *sorted(set(pr_availability["status"]) - set(_PR_STATUS_LABELS))]
-    for model in models:
-        cells = []
-        for dataset in datasets:
-            subset = pr_availability[pr_availability["model"].eq(model) & pr_availability["dataset"].eq(dataset)]
-            if subset.empty:
-                content = '<span class="state missing">No availability record</span>'
-            else:
-                parts = []
-                total = len(subset)
-                for status in status_order:
-                    status_rows = subset[subset["status"].eq(status)]
-                    if status_rows.empty:
-                        continue
-                    label = _PR_STATUS_LABELS.get(str(status), _display_name(str(status)))
-                    details = (
-                        "; ".join(dict.fromkeys(status_rows["detail"].dropna().astype(str)))
-                        if "detail" in status_rows
-                        else ""
-                    )
-                    detail_html = f"<small>{html.escape(details)}</small>" if details else ""
-                    parts.append(
-                        f'<span class="pr-status status-{_anchor(str(status))}">'
-                        f"{html.escape(label)} {len(status_rows)}/{total}{detail_html}</span>"
-                    )
-                content = "".join(parts)
-            cells.append(f"<td>{content}</td>")
-        row_class = ' class="alpha"' if model == ALPHANOVO else ""
-        rows.append(f'<tr{row_class}><th scope="row">{html.escape(model)}</th>{"".join(cells)}</tr>')
-    return (
-        '<div class="table-wrap"><table class="availability-matrix"><caption>'
-        "Explicit per-species precision-recall export states"
-        '</caption><thead><tr><th scope="col">Model</th>'
-        f"{heading}</tr></thead><tbody>{''.join(rows)}</tbody></table></div>"
-    )
-
-
-def _appendix_value(value: object, column: str) -> str:
-    if pd.isna(value):
-        return "Missing"
-    if column in {"point", "point_backbone_balanced", "bootstrap_mean", "bootstrap_std", "ci_low", "ci_high"}:
-        return f"{float(value):.3f}"
-    if column in {"n_spectra", "n_backbones", "num_replicates", "seed"}:
-        return f"{int(value):,}"
-    return html.escape(str(value))
-
-
-def _source_contains_unpublished_fdr(csv_path: Path) -> bool:
-    if not csv_path.exists():
-        return False
-    try:
-        identities = pd.read_csv(csv_path, usecols=["model", "metric"])
-    except (OSError, UnicodeDecodeError, ValueError, pd.errors.ParserError):
-        return True
-    return any(
-        metric == "fdr_recall" and not publishes_fdr(model_name=str(model))
-        for model, metric in identities[["model", "metric"]].itertuples(index=False, name=None)
-    )
-
-
-def _withheld_source_notice() -> str:
-    return '<span class="state not-evaluated">Source withheld: regenerate under the current publication policy</span>'
-
-
-def _bootstrap_appendix_html(
-    direct_intervals: pd.DataFrame,
-    summary_path: Path | None,
-    bundle_prefixes: Sequence[Path],
-) -> str:
-    """Render validated direct rows and links to policy-safe sources."""
-    direct_intervals = _published_interval_rows(direct_intervals)
-    columns = (
-        "dataset",
-        "species",
-        "model",
-        "metric",
-        "point",
-        "point_backbone_balanced",
-        "estimand",
-        "bootstrap_mean",
-        "bootstrap_std",
-        "ci_low",
-        "ci_high",
-        "interval_status",
-        "resampling_unit",
-        "n_spectra",
-        "n_backbones",
-        "num_replicates",
-        "seed",
-    )
-    headings = "".join(f'<th scope="col">{html.escape(column.replace("_", " ").title())}</th>' for column in columns)
-    present_sort = [column for column in ("dataset", "species", "model", "metric") if column in direct_intervals]
-    ordered = (
-        direct_intervals.sort_values(present_sort, kind="stable")
-        if present_sort and not direct_intervals.empty
-        else direct_intervals
-    )
-    rows = []
-    for values in ordered.reindex(columns=columns).itertuples(index=False, name=None):
-        cells = "".join(
-            f"<td>{_appendix_value(value, column)}</td>" for column, value in zip(columns, values, strict=True)
-        )
-        rows.append(f'<tr class="bootstrap-row">{cells}</tr>')
-    body = "".join(rows) or (
-        f'<tr><td colspan="{len(columns)}"><span class="state missing">No bootstrap rows supplied</span></td></tr>'
-    )
-    if summary_path is None:
-        summary_link = '<span class="state missing">Consolidated summary CSV not supplied</span>'
-    elif _source_contains_unpublished_fdr(summary_path):
-        summary_link = _withheld_source_notice()
-    else:
-        summary_href = summary_path.resolve().as_posix()
-        summary_link = f'<a href="{html.escape(summary_href)}"><code>{html.escape(summary_href)}</code></a>'
-    bundle_links = []
-    for supplied_prefix in bundle_prefixes:
-        prefix = Path(supplied_prefix).with_suffix("")
-        if _source_contains_unpublished_fdr(prefix.with_suffix(".csv")):
-            bundle_links.append(
-                f'<li class="bundle-source"><span>{html.escape(prefix.name)}</span>{_withheld_source_notice()}</li>'
-            )
-            continue
-        assets = []
-        for suffix in (".csv", ".npz", ".json"):
-            asset = prefix.with_suffix(suffix).resolve().as_posix()
-            assets.append(f'<a href="{html.escape(asset)}"><code>{html.escape(asset)}</code></a>')
-        bundle_links.append(f'<li class="bundle-source"><span>{html.escape(prefix.name)}</span>{"".join(assets)}</li>')
-    sources = "".join(bundle_links) or '<li><span class="state missing">No group bundles supplied</span></li>'
-    return (
-        '<div class="bootstrap-sources"><p><strong>Consolidated summary CSV</strong> '
-        f"{summary_link}</p><ol>{sources}</ol></div>"
-        '<div class="table-wrap appendix-wrap"><table class="bootstrap-table"><caption>'
-        f"All {len(direct_intervals):,} validated direct bootstrap interval rows"
-        f"</caption><thead><tr>{headings}</tr></thead><tbody>{body}</tbody></table></div>"
-    )
-
-
-def _figure_html(record: FigureRecord, index: int, report_dir: Path) -> str:
-    """Render one gallery figure with linked lazy PNG and all static assets."""
-    png = _asset_href(record.paths["png"], report_dir)
-    png_file_uri = _asset_file_uri(record.paths["png"])
-    assets = "".join(
-        f'<a href="{html.escape(path)}"><code>{html.escape(path)}</code></a>'
-        for suffix in FIGURE_FORMATS
-        if suffix in record.paths
-        for path in (_asset_href(record.paths[suffix], report_dir),)
-    )
-    return f"""
-    <article class="evidence" id="{html.escape(record.slug)}">
-      <header class="evidence-head">
-        <span class="figure-number">Figure {index}</span>
-        <h3>{html.escape(record.title)}</h3>
-        <p class="question">{html.escape(record.question)}</p>
-      </header>
-      <p class="takeaway"><span>Recorded result</span>{html.escape(record.takeaway)}</p>
-      <figure>
-        <a class="preview-link" href="{html.escape(png)}"><img loading="lazy" src="{html.escape(png)}" data-file-src="{html.escape(png_file_uri)}" alt="{html.escape(record.alt)}"></a>
-        <figcaption>
-          <span>{html.escape(record.interpretation)}</span>
-          <span class="asset-links"><span>Figure files</span>{assets}</span>
-        </figcaption>
-      </figure>
-      <p class="caveat"><span>Coverage note</span>{html.escape(record.caveat)}</p>
-    </article>"""
-
-
-def _variant_figures_html(
-    records: Sequence[FigureRecord],
-    figure_indices: Mapping[int, int],
-    report_dir: Path,
-) -> str:
-    """Render records grouped by stable hierarchy variant."""
-    if not records:
-        return '<p class="section-note">No figures are assigned to this hierarchy node.</p>'
-    groups = []
-    variants = dict.fromkeys(record.variant for record in records)
-    for variant in variants:
-        variant_records = [record for record in records if record.variant == variant]
-        figures_html = "".join(
-            _figure_html(record, figure_indices[id(record)], report_dir) for record in variant_records
-        )
-        groups.append(
-            '<section class="variant-group">'
-            f"<h4>{html.escape(_display_name(variant))}</h4>"
-            f'<div class="figure-catalog">{figures_html}</div></section>'
-        )
-    return "".join(groups)
-
-
-def _toc_figure_links(records: Sequence[FigureRecord], level: int) -> str:
-    return "".join(
-        f'<li class="toc-level-{level} minor"><a href="#{html.escape(record.slug)}">'
-        f"{html.escape(record.title)}</a></li>"
-        for record in records
-    )
-
-
-def _resolve_figure_traversal(
-    figures: Sequence[FigureRecord],
-    datasets: Sequence[str],
-    species_by_dataset: Mapping[str, Sequence[str]],
-) -> tuple[dict[tuple[str | None, str | None], list[FigureRecord]], dict[int, int]]:
-    """Resolve hierarchy membership and figure indices in display order."""
-    node_order = [
-        node
-        for dataset in datasets
-        for node in [(dataset, None), *((dataset, species) for species in species_by_dataset[dataset])]
-    ]
-    node_order.append((None, None))
-    records_by_node: dict[tuple[str | None, str | None], list[FigureRecord]] = {node: [] for node in node_order}
-    for record in figures:
-        node = (record.dataset, record.species if record.dataset is not None else None)
-        records_by_node[node].append(record)
-    for node_records in records_by_node.values():
-        node_records.sort(key=lambda record: (record.variant, record.slug))
-    display_records = [record for node in node_order for record in records_by_node[node]]
-    figure_indices = {id(record): index for index, record in enumerate(display_records, start=1)}
-    return records_by_node, figure_indices
-
-
-def render_html(  # noqa: PLR0913 - validated gallery inputs remain independently consumable
-    table: pd.DataFrame,
-    runtag: str,
-    root: Path,
-    figures: Sequence[FigureRecord],
-    report_path: Path | None = None,
-    *,
-    direct_intervals: pd.DataFrame | None = None,
-    aggregate_intervals: pd.DataFrame | None = None,
-    pr_availability: pd.DataFrame | None = None,
-    dataset_species: Mapping[str, Sequence[str]] | None = None,
-    bootstrap_summary_path: Path | None = None,
-    bootstrap_prefixes: Sequence[Path] | None = None,
-) -> str:
-    """Render an exhaustive dataset-to-species engineering gallery."""
-    direct = _published_interval_rows(direct_intervals if direct_intervals is not None else pd.DataFrame())
-    aggregates = _published_interval_rows(aggregate_intervals if aggregate_intervals is not None else pd.DataFrame())
-    availability = pr_availability if pr_availability is not None else pd.DataFrame()
-    species_mapping = dataset_species or {}
-    prefixes = bootstrap_prefixes or ()
-    report_dir = report_path.parent if report_path is not None else Path.cwd()
-    generated = datetime.now(UTC).strftime("%Y-%m-%d %H:%M UTC")
-
-    configured_datasets = list(dict.fromkeys(str(dataset) for dataset in species_mapping))
-    dataset_values: set[str] = set(configured_datasets)
-    for frame in (table, direct, aggregates, availability):
-        if "dataset" in frame:
-            dataset_values.update(frame["dataset"].dropna().astype(str))
-    dataset_values.update(str(record.dataset) for record in figures if record.dataset is not None)
-    datasets = [*configured_datasets, *sorted(dataset_values.difference(configured_datasets))]
-
-    species_by_dataset: dict[str, list[str]] = {}
-    for dataset in datasets:
-        configured = [str(species) for species in species_mapping.get(dataset, ())]
-        extras: set[str] = set()
-        for frame in (table, direct, availability):
-            if {"dataset", "species"}.issubset(frame):
-                extras.update(frame.loc[frame["dataset"].eq(dataset), "species"].dropna().astype(str))
-        extras.update(
-            str(record.species) for record in figures if record.dataset == dataset and record.species is not None
-        )
-        species_by_dataset[dataset] = [*dict.fromkeys(configured), *sorted(extras.difference(configured))]
-
-    records_by_node, figure_indices = _resolve_figure_traversal(figures, datasets, species_by_dataset)
-    legacy_records = records_by_node[None, None]
-    toc_items = ['<li class="toc-level-0"><a href="#overview">Overview</a></li>']
-    dataset_sections = []
-    for dataset in datasets:
-        dataset_anchor = f"dataset-{_anchor(dataset)}"
-        dataset_records = records_by_node[dataset, None]
-        toc_items.append(
-            f'<li class="toc-level-0"><a href="#{dataset_anchor}">{html.escape(_display_name(dataset))}</a></li>'
-        )
-        toc_items.append(_toc_figure_links(dataset_records, 1))
-        species_sections = []
-        for species in species_by_dataset[dataset]:
-            species_anchor = f"{dataset_anchor}-species-{_anchor(species)}"
-            species_records = records_by_node[dataset, species]
-            toc_items.append(
-                f'<li class="toc-level-1"><a href="#{species_anchor}">{html.escape(_display_name(species))}</a></li>'
-            )
-            toc_items.append(_toc_figure_links(species_records, 2))
-            species_sections.append(
-                f'<section class="species-section" id="{species_anchor}">'
-                f'<div class="section-kicker">Species · {html.escape(dataset)}</div>'
-                f"<h3>{html.escape(_display_name(species))}</h3>"
-                f"{_species_table_html(table, direct, dataset, species)}"
-                f"{_variant_figures_html(species_records, figure_indices, report_dir)}</section>"
-            )
-        dataset_sections.append(
-            f'<section class="block dataset-section" id="{dataset_anchor}">'
-            '<div class="section-kicker">Dataset</div>'
-            f"<h2>{html.escape(_display_name(dataset))}</h2>"
-            '<p class="section-note">Dataset aggregate intervals use equal species weighting; '
-            "partial coverage remains attached to each numeric cell.</p>"
-            f"{_results_table_html(table, aggregates, dataset)}"
-            f"{_variant_figures_html(dataset_records, figure_indices, report_dir)}"
-            f"{''.join(species_sections)}</section>"
-        )
-    toc_items.extend(
-        [
-            '<li class="toc-level-0"><a href="#legacy">Legacy and migrated figures</a></li>',
-            _toc_figure_links(legacy_records, 1),
-            '<li class="toc-level-0"><a href="#bootstrap-appendix">Complete bootstrap appendix</a></li>',
-            '<li class="toc-level-0"><a href="#provenance">Provenance</a></li>',
-        ]
-    )
-
-    status_columns = [f"status_{metric}" for metric in METRICS if f"status_{metric}" in table]
-    statuses = (
-        pd.concat([table[column] for column in status_columns], ignore_index=True)
-        if status_columns
-        else pd.Series(dtype="object")
-    )
-    n_observed = int(statuses.eq("observed").sum())
-    n_missing = int(statuses.eq("missing").sum())
-    n_not_applicable = int(statuses.eq("not_applicable").sum())
-    n_not_evaluated = int(statuses.eq("not_evaluated").sum())
-    appendix_html = _bootstrap_appendix_html(direct, bootstrap_summary_path, prefixes)
-
-    css = f"""
-    :root{{--night:{NORD["bg"]};--card:{NORD["card"]};--line:{NORD["border"]};--text:{NORD["text"]};
-      --head:{NORD["head"]};--frost:{NORD["accent"]};--good:{NORD["good"]};--warn:{NORD["warn"]};
-      --bad:{NORD["bad"]};--paper:#ffffff}}
-    *{{box-sizing:border-box}}
-    html{{scroll-behavior:smooth}}
-    body{{margin:0;background:var(--night);color:var(--text);font:15px/1.6 Inter,ui-sans-serif,system-ui,sans-serif}}
-    a{{color:var(--frost);text-underline-offset:3px}}
-    .shell{{display:grid;grid-template-columns:280px minmax(0,1fr);min-height:100vh}}
-    nav{{position:sticky;top:0;height:100vh;padding:30px 24px;border-right:1px solid var(--line);overflow:auto}}
-    .mark{{display:flex;align-items:center;gap:10px;color:var(--head);font-weight:750;letter-spacing:.04em}}
-    .mark::before{{content:"\N{GREEK SMALL LETTER ALPHA}";display:grid;place-items:center;width:34px;height:34px;border-radius:50%;background:var(--frost);color:var(--night);font:700 20px/1 serif}}
-    nav .run{{margin:18px 0 26px;color:var(--frost);font:600 11px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.12em}}
-    nav ol{{list-style:none;padding:0;margin:0}}
-    nav li{{margin:7px 0}}
-    nav li.toc-level-1{{padding-left:14px;border-left:1px solid var(--line);font-size:13px}}
-    nav li.toc-level-2{{padding-left:28px;border-left:1px solid var(--line);font-size:12px}}
-    nav li.minor{{color:#b8c0ce}}
-    nav a{{color:inherit;text-decoration:none}}nav a:hover{{color:var(--frost)}}
-    main{{width:min(1320px,100%);padding:52px clamp(24px,5vw,72px) 90px}}
-    .eyebrow,.section-kicker{{color:var(--frost);font:700 11px/1.4 ui-monospace,monospace;letter-spacing:.14em;text-transform:uppercase}}
-    h1{{max-width:900px;margin:16px 0 18px;color:var(--head);font:760 clamp(38px,6vw,70px)/.98 Georgia,serif;letter-spacing:-.035em}}
-    h2{{margin:0 0 24px;color:var(--head);font:700 29px/1.15 Georgia,serif}}
-    h3{{color:var(--head)}}h4{{margin:24px 0 12px;color:var(--frost);font-size:14px}}
-    .dek{{max-width:860px;margin:0;color:#b8c0ce;font-size:18px}}
-    .measure{{display:flex;gap:2px;height:7px;margin:38px 0 56px}}
-    .measure span{{display:block;background:var(--frost)}}.measure span:nth-child(1){{width:58%}}
-    .measure span:nth-child(2){{width:27%;background:var(--good)}}.measure span:nth-child(3){{width:15%;background:var(--warn)}}
-    section.block{{margin:0 0 76px;scroll-margin-top:25px}}
-    .section-kicker{{margin-bottom:8px}}.section-note{{max-width:860px;margin:-10px 0 24px;color:#b8c0ce}}
-    .status-grid{{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin-bottom:22px}}
-    .status-card{{padding:22px;background:var(--card);border:1px solid var(--line);border-radius:3px}}
-    .status-card strong{{display:block;color:var(--head);font:700 28px/1 Georgia,serif}}
-    .status-card span{{display:block;margin-top:8px;color:#b8c0ce;font-size:12px}}
-    .key{{display:flex;flex-wrap:wrap;gap:12px;margin-bottom:26px;padding:14px 16px;border:1px solid var(--line)}}
-    .key b{{color:var(--head)}}.derivation{{margin:18px 0;padding:20px 22px;background:var(--card);border-left:3px solid var(--warn)}}
-    .derivation h3{{margin:0 0 10px}}.derivation p{{margin:7px 0;color:#c4cbd6;font-size:13px}}
-    .dataset-section{{padding-top:8px;border-top:2px solid var(--frost)}}
-    .species-section{{margin:48px 0 0;padding:32px 0 0;border-top:1px solid var(--line);scroll-margin-top:25px}}
-    .species-section>h3{{margin:8px 0 20px;font:700 24px/1.15 Georgia,serif}}
-    .variant-group{{margin-top:26px}}
-    .evidence{{margin:0 0 30px;padding:clamp(20px,4vw,36px);background:var(--card);border:1px solid var(--line);border-radius:4px;scroll-margin-top:25px}}
-    .evidence-head{{display:grid;grid-template-columns:125px 1fr;gap:2px 20px;margin-bottom:18px}}
-    .figure-number{{grid-row:1/3;color:var(--frost);font:700 11px/1.4 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.12em}}
-    .evidence h3{{margin:0;font:700 24px/1.15 Georgia,serif}}.question{{margin:7px 0 0;color:#b8c0ce;font-style:italic}}
-    .takeaway,.caveat{{display:grid;grid-template-columns:125px 1fr;gap:20px;margin:16px 0;padding:14px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}}
-    .takeaway span,.caveat span{{color:var(--frost);font:700 10px/1.5 ui-monospace,monospace;text-transform:uppercase;letter-spacing:.1em}}
-    figure{{margin:22px 0 0}}.preview-link{{display:block}}
-    figure img{{display:block;width:100%;height:auto;background:var(--paper);border:1px solid #c8cbd1}}
-    figcaption{{display:grid;gap:10px;margin-top:12px;color:#b8c0ce;font-size:12px}}
-    .asset-links{{display:grid;gap:3px}}.asset-links>span{{color:var(--frost);font-weight:700;text-transform:uppercase}}
-    .asset-links a{{width:fit-content;max-width:100%}}code{{white-space:normal;overflow-wrap:anywhere}}
-    .table-wrap{{max-width:100%;overflow-x:auto;margin:16px 0 26px;padding:0 18px 18px;background:var(--card);border:1px solid var(--line)}}
-    table{{width:100%;border-collapse:collapse;font-size:12px}}caption{{padding:10px 0;text-align:left;color:#b8c0ce}}
-    th,td{{padding:8px 10px;border-bottom:1px solid var(--line);text-align:right;vertical-align:top;white-space:nowrap}}
-    th:first-child{{position:sticky;left:0;background:var(--card);text-align:left}}thead th{{color:var(--frost)}}tbody th{{color:var(--head)}}
-    tr.alpha{{background:rgba(136,192,208,.12)}}.uncertainty{{font-variant-numeric:tabular-nums}}
-    .coverage{{display:block;color:var(--warn)}}.state{{font-weight:650}}.missing{{color:var(--bad)}}
-    .not-applicable{{color:#b8c0ce}}.not-evaluated,.unavailable{{color:var(--warn)}}
-    .pr-status{{display:block;text-align:left}}.pr-status small{{display:block;color:#b8c0ce;white-space:normal}}
-    .bootstrap-sources{{padding:20px;background:var(--card);border-left:3px solid var(--frost)}}
-    .bootstrap-sources ol{{columns:2;column-gap:30px}}.bundle-source{{break-inside:avoid;margin-bottom:12px}}
-    .bundle-source span,.bundle-source a{{display:block}}.appendix-wrap{{max-height:72vh}}
-    .bootstrap-table thead{{position:sticky;top:0;background:var(--card)}}.provenance{{padding:22px;background:var(--card);border-left:3px solid var(--frost)}}
-    @media(max-width:850px){{.shell{{display:block}}nav{{position:relative;height:auto;border-right:0;border-bottom:1px solid var(--line)}}nav ol{{columns:2}}main{{padding-top:34px}}.status-grid{{grid-template-columns:1fr}}.bootstrap-sources ol{{columns:1}}}}
-    @media(max-width:600px){{.evidence-head,.takeaway,.caveat{{grid-template-columns:1fr}}.figure-number{{grid-row:auto}}nav ol{{columns:2}}nav li.minor{{display:none}}}}
-    """
-    return f"""<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>AlphaNovo exhaustive benchmark gallery · {html.escape(runtag)}</title>
-  <style>{css}</style>
-  <script type="text/javascript">
-document.addEventListener("error", (event) => {{
-  const image = event.target;
-  if (!(image instanceof HTMLImageElement)) return;
-  const fallback = image.dataset.fileSrc;
-  if (!fallback || image.src === fallback) return;
-  image.src = fallback;
-}}, true);
-  </script>
-</head>
-<body>
-<div class="shell">
-  <nav aria-label="Report contents">
-    <div class="mark">AlphaNovo</div>
-    <div class="run">Engineering gallery<br>run {html.escape(runtag)}</div>
-    <ol>{"".join(toc_items)}</ol>
-  </nav>
-  <main>
-    <header>
-      <div class="eyebrow">De novo peptide sequencing · complete benchmark evidence</div>
-      <h1>Exhaustive benchmark engineering gallery</h1>
-      <p class="dek">This exhaustive engineering gallery organizes every exported figure and uncertainty row by dataset and species. Leaked controls are first-class diagnostic cells in the same hierarchy, never hidden or relegated by editorial priority.</p>
-      <div class="measure" aria-hidden="true"><span></span><span></span><span></span></div>
-    </header>
-
-    <section class="block" id="overview">
-      <div class="section-kicker">Overview</div>
-      <h2>Coverage and precision-recall availability</h2>
-      <div class="status-grid">
-        <div class="status-card"><strong>{n_observed:,}</strong><span>Observed metric values</span></div>
-        <div class="status-card"><strong>{n_missing:,}</strong><span>No-result metric entries</span></div>
-        <div class="status-card"><strong>{n_not_evaluated:,}</strong><span>Not-evaluated metric entries</span></div>
-        <div class="status-card"><strong>{n_not_applicable:,}</strong><span>Not-applicable metric entries</span></div>
-      </div>
-      <div class="key"><span><b>No result</b> export or metric absent</span><span><b>Not evaluated by policy</b> deliberately excluded metric</span><span><b>Not applicable</b> structurally unavailable</span><span><b>n/N partial</b> incomplete species coverage</span></div>
-      <h3>Precision-recall availability</h3>
-      {_pr_availability_html(availability, datasets)}
-    </section>
-
-    {"".join(dataset_sections)}
-
-    <section class="block" id="legacy">
-      <div class="section-kicker">Legacy</div>
-      <h2>Legacy and migrated figures</h2>
-      <p class="section-note">Figures without dataset-species hierarchy metadata remain available here exactly once.</p>
-      {_variant_figures_html(legacy_records, figure_indices, report_dir)}
-    </section>
-
-    <section class="block" id="bootstrap-appendix">
-      <div class="section-kicker">Numerical evidence</div>
-      <h2>Complete bootstrap appendix</h2>
-      <p class="section-note">Every validated direct species interval is listed; no rows are sampled or curated away.</p>
-      {appendix_html}
-    </section>
-
-    <section class="block" id="provenance">
-      <div class="section-kicker">Provenance</div>
-      <h2>Provenance</h2>
-      <div class="provenance">Generated {generated}. Benchmark root: <code>{html.escape(str(root))}</code>. Figure previews link to PNG assets and retain report-relative PDF and PNG source links. Missing, not-applicable, partial, and unsweepable states remain explicit; no unavailable value is replaced with a number.</div>
-    </section>
-  </main>
-</div>
-</body>
-</html>"""
 
 
 def discover_bootstrap_prefixes(
@@ -2406,135 +1769,6 @@ def load_pooled_regime_evidence(regime_root: Path, dataset: str, regimes: Sequen
     if loaded != set(regimes):
         raise ValueError(
             f"pooled regime bundles under {regime_root / dataset} carry regime keys {sorted(loaded)}, "
-            f"but the report looks them up as {sorted(set(regimes))}"
+            f"but the figure catalog looks them up as {sorted(set(regimes))}"
         )
     return direct
-
-
-def main(  # noqa: PLR0913 - CLI paths remain explicit
-    runtag: str = DEFAULT_RUNTAG,
-    out: Path = Path("docs/benchmark_report.html"),
-    figure_dir: Path = Path("outputs/benchmark_report/figures"),
-    supplementary_dir: Path = Path("outputs/supplementary_figures"),
-    bootstrap_summary: list[Path] | None = None,
-    bootstrap_root: Path | None = None,
-    pooled_regime_root: Path | None = None,
-    bootstrap_summary_path: Path | None = None,
-    exclude_bootstrap_metric: list[str] | None = None,
-    workers: int = typer.Option(1, min=1, help="Independent panel and precision-curve worker processes."),
-) -> None:
-    """Build the benchmark HTML report and publication figure bundles.
-
-    Parameters
-    ----------
-    runtag : str
-        Suite run tag selecting the benchmark root.
-    out : Path
-        Output HTML path.
-    figure_dir : Path
-        Directory receiving PDF and PNG figure assets.
-    supplementary_dir : Path
-        Directory containing migrated real-data supplementary bundles.
-    bootstrap_summary : list[Path], optional
-        Bootstrap bundle prefixes loaded and validated once for the exhaustive gallery.
-    bootstrap_root : pathlib.Path, optional
-        Root containing ``dataset/species/bootstrap`` bundles. Exact configured
-        dataset/species coverage is required.
-    pooled_regime_root : pathlib.Path, optional
-        Root containing ``dataset/regime/bootstrap`` spectrum-pooled bundles.
-        Defaults to the ``regime`` directory beside ``bootstrap_root``.
-    bootstrap_summary_path : pathlib.Path, optional
-        Consolidated direct-interval CSV linked from the complete appendix.
-    exclude_bootstrap_metric : list[str], optional
-        Bootstrap metrics to omit from reconciliation, intervals, and gallery
-        evidence. The current master-table point remains visible with its
-        confidence interval marked unavailable.
-    workers : int, default=1
-        Independent processes used for precision curves and panel rendering.
-    """
-    if bootstrap_summary and bootstrap_root is not None:
-        raise ValueError("supply either bootstrap_summary or bootstrap_root, not both")
-    root = bench_root(runtag)
-    table = build_table(root)
-    prefixes = bootstrap_summary
-    if bootstrap_summary or bootstrap_root is not None:
-        configured_datasets = load_datasets(CFG / "datasets.yaml")
-        dataset_species = {
-            dataset: list(dict.fromkeys(table.loc[table["dataset"].eq(dataset), "species"].dropna().astype(str)))
-            for dataset in configured_datasets
-        }
-        if bootstrap_root is not None:
-            prefixes = discover_bootstrap_prefixes(bootstrap_root, dataset_species)
-        assert prefixes is not None
-        bootstrap_evidence = _exclude_bootstrap_metrics(
-            load_bootstrap_evidence(prefixes),
-            exclude_bootstrap_metric or (),
-        )
-        table = reconcile_direct_intervals(table, bootstrap_evidence.direct)
-        aggregate_intervals = aggregate_dataset_intervals(
-            bootstrap_evidence,
-            dataset_species,
-            macro_prefixes={dataset: root / "metrics/bootstrap" / f"{dataset}_macro" for dataset in dataset_species},
-        )
-        status_columns = [f"status_{metric}" for metric in METRICS if f"status_{metric}" in table]
-        evaluated_rows = table.loc[
-            table[status_columns].eq("observed").any(axis=1),
-            ["model", "dataset"],
-        ]
-        evaluated_pairs = {(str(row.model), str(row.dataset)) for row in evaluated_rows.itertuples(index=False)}
-        pr_catalog = load_species_pr_curves(
-            root,
-            dataset_species,
-            list(load_models(CFG / "models.yaml")),
-            settings=replace(_PR_CURVE_SETTINGS, workers=workers),
-            requirements=PrCurveRequirements(evaluated_pairs=evaluated_pairs),
-        )
-        regime_root = _resolve_regime_root(pooled_regime_root, bootstrap_root)
-        pooled_prefixes = [] if regime_root is None else [regime_root / "five_deleaked" / POOLED_REGIME / "bootstrap"]
-        pooled_evidence = (
-            None if regime_root is None else load_pooled_regime_evidence(regime_root, "five_deleaked", [POOLED_REGIME])
-        )
-    else:
-        bootstrap_evidence = None
-        dataset_species = None
-        aggregate_intervals = None
-        pr_catalog = None
-        pooled_evidence = None
-        pooled_prefixes = []
-    figures = build_figure_catalog(
-        table,
-        root,
-        figure_dir,
-        supplementary_dir,
-        bootstrap_evidence=bootstrap_evidence,
-        aggregate_intervals=aggregate_intervals,
-        dataset_species=dataset_species,
-        pooled_evidence=pooled_evidence,
-        workers=workers,
-    )
-    out.parent.mkdir(parents=True, exist_ok=True)
-    out.write_text(
-        render_html(
-            table,
-            runtag,
-            root,
-            figures,
-            direct_intervals=bootstrap_evidence.direct if bootstrap_evidence is not None else None,
-            aggregate_intervals=aggregate_intervals,
-            pr_availability=pr_catalog.availability if pr_catalog is not None else None,
-            dataset_species=dataset_species,
-            bootstrap_summary_path=bootstrap_summary_path,
-            bootstrap_prefixes=[*(prefixes or []), *pooled_prefixes],
-            report_path=out,
-        ),
-        encoding="utf-8",
-    )
-    unavailable = int((~table["status_pep_recall"].eq("observed")).sum())
-    typer.echo(
-        f"{out}: {len(table)} rows, {unavailable} unavailable ({unavailable / len(table):.0%}), "
-        f"{len(figures)} publication figures"
-    )
-
-
-if __name__ == "__main__":
-    typer.run(main)

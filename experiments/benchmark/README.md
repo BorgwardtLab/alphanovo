@@ -432,7 +432,11 @@ The command interfaces are available without submitting work:
 ```bash
 uv run --no-sync python -m experiments.benchmark.repair_products --help
 uv run --no-sync python -m experiments.benchmark.validate_cells --help
+uv run --no-sync python -m experiments.benchmark.figures catalog --help
 ```
+
+Benchmark products contain scientific tables and figure bundles. The panel stage
+calls `figures catalog` directly; there is no separate HTML report.
 
 For AlphaNovo, this checkout's `submit run` uses the Submitit Slurm executor.
 Baseline submissions use `submit` or `repair_campaign` from the shared source.

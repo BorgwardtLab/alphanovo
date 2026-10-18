@@ -433,9 +433,6 @@ pyrightconfig.json
 figures/*.pdf
 figures/*.png
 
-# generated benchmark report HTML (rebuilt from experiments.benchmark.report)
-docs/benchmark_report.html
-
 # Historical local baseline environments and upstream checkouts.
 .pixi/
 experiments/benchmark/envs/*/.pixi/

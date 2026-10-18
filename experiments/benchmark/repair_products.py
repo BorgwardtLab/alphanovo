@@ -1270,9 +1270,8 @@ def _panel_commands(campaign: Path, settings: dict, destination: Path) -> list[l
     root = bench_root("20260628")
     commands = [
         _command(
-            "experiments.benchmark.report",
-            "--out",
-            destination / "report.html",
+            "experiments.benchmark.figures",
+            "catalog",
             "--figure-dir",
             destination / "figures",
             "--supplementary-dir",
@@ -1281,8 +1280,6 @@ def _panel_commands(campaign: Path, settings: dict, destination: Path) -> list[l
             root / "bootstrap/results/spectrum",
             "--pooled-regime-root",
             root / "bootstrap/results/regime",
-            "--bootstrap-summary-path",
-            root / "bootstrap/summary.csv",
             "--exclude-bootstrap-metric",
             "fdr_recall",
             "--workers",

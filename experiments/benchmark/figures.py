@@ -1,10 +1,4 @@
-"""Regenerate benchmark figure bundles without building the HTML report.
-
-``experiments.benchmark.report`` owns the figure catalog, but its entry point
-always renders ``report.html`` alongside it. This module exposes the figure
-half on its own so a panel can be re-exported after a plotting change without
-paying for, or producing, the report.
-"""
+"""Export benchmark publication figure bundles and precision curves."""
 
 import multiprocessing
 import time
@@ -17,14 +11,13 @@ import matplotlib.pyplot as plt
 import pandas as pd
 import typer
 
-from experiments.benchmark.gallery_data import load_bootstrap_evidence
+from experiments.benchmark.gallery_data import aggregate_dataset_intervals, load_bootstrap_evidence
 from experiments.benchmark.gallery_figures import POOLED_REGIME, bar_legend_statuses, plot_bar_legend, plot_model_bars
 from experiments.benchmark.plotting import export_figure_bundle, ordered_models
 from experiments.benchmark.registry import DEFAULT_RUNTAG
 from experiments.benchmark.report import (
     _exclude_bootstrap_metrics,
     _resolve_regime_root,
-    aggregate_dataset_intervals,
     build_figure_catalog,
     build_table,
     discover_bootstrap_prefixes,
@@ -81,7 +74,7 @@ def catalog(  # noqa: PLR0913 - each catalog input stays an explicit CLI option
     exclude_bootstrap_metric: list[str] = typer.Option(None, "--exclude-bootstrap-metric"),
     workers: int = typer.Option(8, "--workers", help="Processes building and writing panels."),
 ) -> None:
-    """Export the full publication and gallery catalog, skipping the HTML report."""
+    """Export the full publication and gallery figure catalog."""
     root = bench_root(runtag)
     table = build_table(root)
     species = _dataset_species(table)
