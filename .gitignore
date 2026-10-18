@@ -431,26 +431,3 @@ pyrightconfig.json
 # Ignore only PDF and PNG files in the figures folder
 figures/*.pdf
 figures/*.png
-
-# throwaway probes and one-off verification scripts
-/scratch/
-# generated analysis tables written next to the docs that cite them; regenerate
-# with the spectral_quality / digest_profile / sequence_coverage / audit_leakage CLIs
-docs/*.csv
-docs/*.metadata.json
-# planning artifacts: local per AGENTS.md, never versioned
-docs/superpowers/
-docs/plans/
-# loose per-model analysis notes: working artifacts, same class as docs/superpowers
-docs/pihelixnovo2_benchmark_progress.md
-docs/rnova_batchsize_infeasibility.md
-docs/rnova_reproduction_analysis.md
-# competitor audit working notes: current contracts live in
-# experiments/benchmark/README.md; historical findings remain in Git history
-docs/competitor_audit_handoff.md
-docs/competitor_benchmark_validation.md
-docs/competitor_documented_performance.md
-# scored run outputs: local artifacts per AGENTS.md
-/results/
-### Logo pipeline intermediate results and environments ###
-experiments/logo/data/
