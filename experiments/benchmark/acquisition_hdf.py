@@ -1,9 +1,10 @@
-"""Backfill acquisition precursors while preserving an existing HLA peak HDF."""
+"""Match acquisition scans to an HDF and copy their measured m/z and charge into it.
 
-import os
+The output retains the source HDF's spectra, peak arrays, order, and reference
+labels. Only the observed and model-facing precursor m/z and charge are replaced.
+"""
+
 import shutil
-import stat
-import tempfile
 from pathlib import Path
 from typing import Annotated
 
@@ -11,6 +12,7 @@ import h5py
 import numpy as np
 import pyarrow as pa
 import typer
+from loguru import logger
 
 from experiments.benchmark.acquisition_backfill import (
     SourceMzKind,
@@ -22,35 +24,47 @@ from experiments.benchmark.acquisition_backfill import (
 app = typer.Typer(add_completion=False)
 
 
-def _source_columns(source: Path, scan_column: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _source_columns(source: Path, scan_column: str) -> dict[str, np.ndarray]:
     with h5py.File(source, "r") as handle:
         group = handle["library/precursor_df"]
-        required = {scan_column, "rt"}
-        if missing := required - set(group):
-            raise ValueError(f"{source}: missing acquisition join columns {sorted(missing)}")
         mz_column = "precursor_mz_observed" if "precursor_mz_observed" in group else "precursor_mz"
+        names = {scan_column, "rt", mz_column}
         if mz_column == "precursor_mz":
-            for name in ("sequence", "mods", "mod_sites"):
-                if name not in group or any(value not in ("", b"") for value in group[name][:]):
-                    raise ValueError(f"{source}: source precursor_mz requires acquisition-only reference fields")
-            if "nAA" in group and np.any(group["nAA"][:] != 0):
+            names.update(("sequence", "mods", "mod_sites", "nAA"))
+        return {name: group[name][:] for name in names if name in group}
+
+
+def _validate_source_columns(source: Path, scan_column: str, columns: dict[str, np.ndarray]) -> None:
+    mz_column = "precursor_mz_observed" if "precursor_mz_observed" in columns else "precursor_mz"
+    if missing := {scan_column, "rt", mz_column} - columns.keys():
+        raise ValueError(f"{source}: missing acquisition join columns {sorted(missing)}")
+    if mz_column == "precursor_mz":
+        for name in ("sequence", "mods", "mod_sites"):
+            if name not in columns or any(value not in ("", b"") for value in columns[name]):
                 raise ValueError(f"{source}: source precursor_mz requires acquisition-only reference fields")
-        scans, times, mzs = (group[name][:] for name in (scan_column, "rt", mz_column))
+        if "nAA" in columns and np.any(columns["nAA"] != 0):
+            raise ValueError(f"{source}: source precursor_mz requires acquisition-only reference fields")
+    scans, times, mzs = (columns[name] for name in (scan_column, "rt", mz_column))
     if scans.ndim != 1 or not np.issubdtype(scans.dtype, np.integer):
         raise ValueError(f"{source}: scan column {scan_column} must contain integer spectrum indices")
     if len(scans) == 0 or len(np.unique(scans)) != len(scans):
         raise ValueError(f"{source}: source spectrum indices must be nonempty and unique")
     if times.shape != scans.shape or mzs.shape != scans.shape:
         raise ValueError(f"{source}: acquisition join columns have inconsistent shapes")
-    return scans, times, mzs
 
 
 def _observed_columns(
     source: Path, metadata: Path, scan_column: str, scan_offset: int, source_mz_kind: SourceMzKind
 ) -> tuple[np.ndarray, np.ndarray]:
-    scans, times, mzs = _source_columns(source, scan_column)
+    columns = _source_columns(source, scan_column)
+    _validate_source_columns(source, scan_column, columns)
+    mz_column = "precursor_mz_observed" if "precursor_mz_observed" in columns else "precursor_mz"
+    scans, times, mzs = (columns[name] for name in (scan_column, "rt", mz_column))
     raw_scans = np.asarray([int(value) + scan_offset for value in scans], dtype=np.int64)
     raw = _matching_metadata(metadata, raw_scans)
+    assert np.array_equal(raw.column("spec_idx").to_numpy(zero_copy_only=False), raw_scans), (
+        "matched acquisition metadata must preserve source spectrum order"
+    )
     _require_float32_parity(pa.array(times), raw.column("rt"), field="rt", identity=(str(source),))
     _require_float32_parity(
         pa.array(mzs),
@@ -65,15 +79,11 @@ def _observed_columns(
     if not np.all(
         np.isfinite(observed_charges) & (observed_charges >= 0) & (observed_charges == np.floor(observed_charges))
     ):
-        raise ValueError(f"{metadata}: invalid acquisition precursor charge; every source row is required")
+        raise ValueError(f"{metadata}: invalid acquisition precursor charge; every source spectrum is required")
+    assert observed_mzs.shape == observed_charges.shape == scans.shape, (
+        "every source spectrum must retain one measured m/z and charge"
+    )
     return observed_mzs, observed_charges.astype(np.int64)
-
-
-def _replace_column(group: h5py.Group, name: str, values: np.ndarray) -> None:
-    attributes = dict(group[name].attrs) if name in group else {}
-    if name in group:
-        del group[name]
-    group.create_dataset(name, data=values).attrs.update(attributes)
 
 
 def backfill_hdf(  # noqa: PLR0913 - acquisition source and indexing convention are explicit
@@ -85,12 +95,12 @@ def backfill_hdf(  # noqa: PLR0913 - acquisition source and indexing convention 
     scan_offset: int,
     source_mz_kind: SourceMzKind,
 ) -> None:
-    """Publish acquired precursor values without changing source spectra or labels.
+    """Write acquired precursor values without changing source spectra or labels.
 
     Parameters
     ----------
     source : Path
-        Existing peak HDF. Its spectrum IDs, row order, peaks, and reference fields remain intact.
+        Existing peak HDF. Its spectrum IDs, spectrum order, peaks, and reference fields remain intact.
     metadata : Path
         Independently extracted acquisition metadata Parquet for this exact run.
     destination : Path
@@ -114,21 +124,27 @@ def backfill_hdf(  # noqa: PLR0913 - acquisition source and indexing convention 
         source, metadata, scan_column, scan_offset, SourceMzKind(source_mz_kind)
     )
     destination.parent.mkdir(parents=True, exist_ok=True)
-    descriptor, name = tempfile.mkstemp(prefix=f".{destination.name}.", dir=destination.parent)
-    os.close(descriptor)
-    temporary = Path(name)
+    output_handle = destination.open("xb")
     try:
-        shutil.copyfile(source, temporary)
-        with h5py.File(temporary, "r+") as handle:
+        with output_handle, source.open("rb") as input_handle:
+            shutil.copyfileobj(input_handle, output_handle)
+        with h5py.File(destination, "r+") as handle:
             group = handle["library/precursor_df"]
-            for column in ("precursor_mz_observed", "precursor_mz"):
-                _replace_column(group, column, observed_mzs)
-            for column in ("charge_observed", "charge"):
-                _replace_column(group, column, observed_charges)
-        os.chmod(temporary, stat.S_IMODE(source.stat().st_mode))
-        os.link(temporary, destination)
-    finally:
-        temporary.unlink()
+            for column, values in {
+                "precursor_mz_observed": observed_mzs,
+                "precursor_mz": observed_mzs,
+                "charge_observed": observed_charges,
+                "charge": observed_charges,
+            }.items():
+                attributes = dict(group[column].attrs) if column in group else {}
+                if column in group:
+                    del group[column]
+                group.create_dataset(column, data=values).attrs.update(attributes)
+        shutil.copymode(source, destination)
+    except Exception:
+        destination.unlink()
+        logger.exception("HDF write failed for {}; removed incomplete output. Retry the same command.", destination)
+        raise
 
 
 @app.command()

@@ -328,6 +328,39 @@ def test_explicit_scan_column_preserves_native_ids(acquisition_pair, tmp_path):
         np.testing.assert_array_equal(handle["library/precursor_df/source_scan"][:], [3, 8, 2])
 
 
+@pytest.mark.parametrize("missing", ["spec_idx", "rt", "precursor_mz"])
+def test_missing_source_join_columns_fail_before_creating_output(acquisition_pair, tmp_path, missing):
+    source, metadata = acquisition_pair
+    with h5py.File(source, "r+") as handle:
+        del handle[f"library/precursor_df/{missing}"]
+    output = tmp_path / "observed/run.hdf"
+    with pytest.raises(ValueError, match="missing acquisition join columns"):
+        _backfill(source, metadata, output)
+    assert not output.parent.exists()
+
+
+@pytest.mark.parametrize(
+    ("column", "values", "message"),
+    [
+        ("spec_idx", [3.0, 8.0, 2.0], "integer spectrum indices"),
+        ("spec_idx", [3, 3, 2], "nonempty and unique"),
+        ("spec_idx", np.array([], dtype=np.int64), "nonempty and unique"),
+        ("rt", [20.0, 30.0], "inconsistent shapes"),
+        ("precursor_mz", [[601.0], [701.0], [501.0]], "inconsistent shapes"),
+    ],
+)
+def test_invalid_source_join_columns_fail_before_creating_output(acquisition_pair, tmp_path, column, values, message):
+    source, metadata = acquisition_pair
+    with h5py.File(source, "r+") as handle:
+        group = handle["library/precursor_df"]
+        del group[column]
+        group[column] = values
+    output = tmp_path / "observed/run.hdf"
+    with pytest.raises(ValueError, match=message):
+        _backfill(source, metadata, output)
+    assert not output.parent.exists()
+
+
 @pytest.mark.parametrize("existing", ["file", "symlink", "broken-symlink"])
 def test_existing_outputs_are_never_replaced(acquisition_pair, tmp_path, existing):
     source, metadata = acquisition_pair
@@ -354,19 +387,63 @@ def test_output_cannot_modify_either_immutable_input(acquisition_pair, input_pat
     assert destination.read_bytes() == before
 
 
-def test_atomic_publication_refuses_a_destination_created_during_preparation(acquisition_pair, tmp_path, monkeypatch):
+def test_destination_created_during_validation_is_not_overwritten(acquisition_pair, tmp_path, monkeypatch):
     source, metadata = acquisition_pair
     output = tmp_path / "observed/run.hdf"
+    observed_columns = acquisition_hdf._observed_columns
 
-    def competing_publish(_temporary, destination):
-        destination.write_bytes(b"other worker")
-        raise FileExistsError(destination)
+    def competing_write(*args):
+        columns = observed_columns(*args)
+        output.parent.mkdir()
+        output.write_bytes(b"other worker")
+        return columns
 
-    monkeypatch.setattr(acquisition_hdf.os, "link", competing_publish)
+    monkeypatch.setattr(acquisition_hdf, "_observed_columns", competing_write)
     with pytest.raises(FileExistsError):
         _backfill(source, metadata, output)
     assert output.read_bytes() == b"other worker"
-    assert list(output.parent.iterdir()) == [output]
+
+
+@pytest.mark.parametrize("failure", ["copy", "dataset"])
+def test_write_failure_reports_error_removes_own_output_and_allows_retry(
+    acquisition_pair, tmp_path, monkeypatch, caplog, failure
+):
+    source, metadata = acquisition_pair
+    original_source, original_metadata = source.read_bytes(), metadata.read_bytes()
+    output = tmp_path / "observed/run.hdf"
+
+    def failing_copy(input_handle, output_handle):
+        output_handle.write(input_handle.read(32))
+        raise OSError("injected HDF write failure")
+
+    create_dataset = h5py.Group.create_dataset
+
+    def failing_dataset(group, name, *args, **kwargs):
+        if name == "charge_observed":
+            raise OSError("injected HDF write failure")
+        return create_dataset(group, name, *args, **kwargs)
+
+    with monkeypatch.context() as patcher:
+        if failure == "copy":
+            patcher.setattr(acquisition_hdf.shutil, "copyfileobj", failing_copy)
+        else:
+            patcher.setattr(h5py.Group, "create_dataset", failing_dataset)
+        with pytest.raises(OSError, match="injected HDF write failure"):
+            _backfill(source, metadata, output)
+
+    assert not output.exists()
+    assert source.read_bytes() == original_source
+    assert metadata.read_bytes() == original_metadata
+    assert any(
+        record.levelname == "ERROR"
+        and str(output) in record.message
+        and "removed incomplete output. Retry the same command." in record.message
+        for record in caplog.records
+    )
+    _backfill(source, metadata, output)
+    validate_hdf(output)
+    with h5py.File(output, "r") as handle:
+        assert handle["library/precursor_df/charge_observed"][:].tolist() == [4, 5, 3]
 
 
 @pytest.mark.parametrize("option", ["--scan-offset", "--source-mz-kind"])
