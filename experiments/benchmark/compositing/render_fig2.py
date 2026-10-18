@@ -71,7 +71,6 @@ from experiments.benchmark.pr_reporting import (
 )
 from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.report import (
-    _exclude_bootstrap_metrics,
     build_table,
     load_digest_profile,
     reconcile_direct_intervals,
@@ -222,8 +221,6 @@ HLA1_BOTTOM_PT = HLA2_BOTTOM_PT + HLA_ROW_HEIGHT_PT + HLA_ROW_GAP_PT
 BENCHMARK_BOTTOM_PT = HLA1_BOTTOM_PT + HLA_ROW_HEIGHT_PT + BENCHMARK_HLA_GAP_PT
 HLA1_NON_TRYPTIC_CONTRAST_ALLELE = "B*15:01"
 BENCHMARK_BAR_METRICS = ("pep_recall", "pep_precision")
-# This figure reports unthresholded mass agreement; calibrated deployment claims are separate.
-EXCLUDED_BOOTSTRAP_METRICS = ("fdr_recall",)
 BOOTSTRAP_CI_ATOL = np.finfo(np.float64).eps
 HLA_KINDS = ("hla1", "hla2")
 COMPOSITE_GROUP_LABELS = tuple("abcdefgh")
@@ -497,10 +494,9 @@ def _load_benchmark_data() -> BenchmarkData:
     direct_prefixes = tuple(
         SOURCE_ROOT / "bootstrap/results/spectrum" / DATASET / species / "bootstrap" for species in species_order
     )
-    direct_evidence = _exclude_bootstrap_metrics(load_bootstrap_evidence(direct_prefixes), EXCLUDED_BOOTSTRAP_METRICS)
-    pooled_evidence = _exclude_bootstrap_metrics(
-        load_bootstrap_evidence((SOURCE_ROOT / "bootstrap/results/regime" / DATASET / POOLED_REGIME / "bootstrap",)),
-        EXCLUDED_BOOTSTRAP_METRICS,
+    direct_evidence = load_bootstrap_evidence(direct_prefixes)
+    pooled_evidence = load_bootstrap_evidence(
+        (SOURCE_ROOT / "bootstrap/results/regime" / DATASET / POOLED_REGIME / "bootstrap",)
     )
     direct = _filter_model_rows(direct_evidence.direct, models)
     pooled = _filter_model_rows(pooled_evidence.direct, models)

@@ -247,6 +247,6 @@ models:
     # No generic spectrum-count floor: native sparse campaigns can succeed below 487.
     # Native discovery still requires adequate filtered n-grams; failures publish no predictions.
     # Keep the native quality filters and explicit pipeline failures unchanged.
-    # Native summed token Q-scores support PR diagnostics, not published empirical-FDR metrics.
+    # Native summed token Q-scores support PR diagnostics.
     applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}

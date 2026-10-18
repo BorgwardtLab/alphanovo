@@ -319,21 +319,16 @@ paired search/prediction population, eligibility filters, and retained counts
 with each motif. A binding logo does not establish de novo correctness, PTM
 localization, training independence, or biological validation.
 
-## 6. Confidence, FDR diagnostics, and uncertainty
+## 6. Confidence and uncertainty
 
 Raw peptide/AA accuracy uses all outputs, without selecting a favourable
 confidence threshold. Confidence curves use each model's native ranking score;
 scores from different models are not assumed to share a calibrated scale.
 
-Where the shared retrospective recall-at-FDR diagnostic is permitted, thresholds
-include complete confidence-tie groups. Missing confidence is excluded from
-ranking, not from the recall denominator. Threshold selection on the evaluated
-labels is descriptive and does not establish prospective FDR control.
-
 **RNoVA is an explicit exception:** preserve its native internal path-quality
 filter for PTM discovery, but score raw stage-five predictions without final
-peptide-FDR filtering. Do not publish an RNoVA empirical-FDR metric. Native
-Q-score confidence remains available for precision–recall diagnostics. An
+peptide-FDR filtering. Native Q-score confidence remains available for
+precision–recall diagnostics. An
 insufficient native discovery null is a recorded method limitation; benchmark
 labels must not be used to manufacture candidate support.
 

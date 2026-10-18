@@ -102,11 +102,11 @@ def test_loader_reads_every_numeric_repr(tmp_path):
     metrics = tmp_path / "metrics"
     metrics.mkdir()
     (metrics / "Casanovo_nine_v1_leaked.csv").write_text(
-        "species,test/mass_precision_recall_batched,test/mass_auc,test/mass_recall_at_fdr\n"
+        "species,test/mass_precision_recall_batched,test/mass_auc,test/mass_precision_recall\n"
         "saccharomyces_cerevisiae,"
         "\"{'aa_prec': tensor(0.7140), 'pep_recall': tensor(0.6085)}\","
         "0.7738694805877192,"
-        "\"{'recall': np.float64(4.1694462975316875e-05), 'threshold': np.float32(0.9389192)}\"\n"
+        "\"{'pep_recall': np.float64(0.6085), 'aa_prec': np.float32(0.7140)}\"\n"
     )
     (metrics / "Casanovo_nine_v1_leaked.csv.provenance.json").write_text(
         json.dumps({"scoring_schema_version": SCORING_SCHEMA_VERSION})
@@ -117,8 +117,8 @@ def test_loader_reads_every_numeric_repr(tmp_path):
     assert values["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(0.6085)
     assert values["test/mass_auc"] == pytest.approx(0.7738694805877192)
     # numpy reprs are the third generation, and the one that broke the first parser.
-    assert values["test/mass_recall_at_fdr_recall"] == pytest.approx(4.1694462975316875e-05)
-    assert values["test/mass_recall_at_fdr_threshold"] == pytest.approx(0.9389192, abs=1e-6)
+    assert values["test/mass_precision_recall_pep_recall"] == pytest.approx(0.6085)
+    assert values["test/mass_precision_recall_aa_prec"] == pytest.approx(0.7140, abs=1e-6)
     assert long["model"].unique().tolist() == ["Casanovo"]
 
 

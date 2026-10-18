@@ -36,7 +36,7 @@ from experiments.benchmark.score import (
     publish_metrics_artifact,
 )
 from experiments.benchmark.staging import bench_root, metrics_path, prediction_dir, temporary_sibling
-from external_model_evals._common import published_metric_names
+from external_model_evals._common import PUBLISHED_METRIC_NAMES
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
     calculate_metrics,
@@ -150,7 +150,7 @@ def score_species(
             pair.precursor_mz,
             pair.charge,
             pair.confidence,
-            metric_names=published_metric_names(model_name=model.name, score_sub=model.score_sub),
+            metric_names=PUBLISHED_METRIC_NAMES,
         )
         # Tensor scalars otherwise require resource-sharing sockets across workers.
         metrics[model.name] = {

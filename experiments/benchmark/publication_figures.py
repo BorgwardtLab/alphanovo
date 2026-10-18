@@ -242,7 +242,7 @@ def availability_header(
     Returns
     -------
     tuple[str, set[str]]
-        Header text for partial, missing, policy-excluded, and structurally
+        Header text for partial, missing, and structurally
         unavailable models, plus the models with at least one observed species
         value.
     """
@@ -253,11 +253,9 @@ def availability_header(
     observed_models: set[str] = set()
     partial = []
     missing = []
-    not_evaluated = []
     not_applicable = []
     unavailable = {
         "missing": missing,
-        "not_evaluated": not_evaluated,
         "not_applicable": not_applicable,
     }
 
@@ -286,8 +284,6 @@ def availability_header(
         lines.append(f"Partial · {', '.join(partial)}")
     if missing:
         lines.append(f"No result · {', '.join(missing)}")
-    if not_evaluated:
-        lines.append(f"Not evaluated by policy · {', '.join(not_evaluated)}")
     if not_applicable:
         lines.append(f"Not applicable · {', '.join(not_applicable)}")
     return "\n".join(lines), observed_models
@@ -337,7 +333,6 @@ def _race_axis_label(metric: str) -> str:
         "pep_precision": "matched peptides / emitted predictions",
         "aa_recall": "matched amino acids / reference amino acids",
         "aa_precision": "matched amino acids / emitted amino acids",
-        "fdr_recall": "matched peptides / reference spectra",
     }
     denominator = denominators.get(metric)
     return _label(metric) if denominator is None else f"{_label(metric)} ({denominator})"
@@ -1281,8 +1276,6 @@ def _availability(rows: pd.DataFrame, metric: str) -> tuple[str, int, int]:
         return "partial", observed, total
     if rows[f"status_{metric}"].eq("not_applicable").all():
         return "not_applicable", 0, total
-    if rows[f"status_{metric}"].eq("not_evaluated").all():
-        return "not_evaluated", 0, total
     return "missing", 0, total
 
 
@@ -1306,7 +1299,7 @@ def plot_availability_matrix(table: pd.DataFrame, metric: str = "pep_recall") ->
     present_cells = set(table["dataset"])
     cells = [cell for cell in HEADLINE_CELLS if cell in present_cells]
     cells.extend(sorted(present_cells.difference(cells)))
-    categories = {"missing": 0, "partial": 1, "observed": 2, "not_evaluated": 3, "not_applicable": 4}
+    categories = {"missing": 0, "partial": 1, "observed": 2, "not_applicable": 3}
     values = np.zeros((len(models), len(cells)), dtype=int)
     annotations = np.empty((len(models), len(cells)), dtype=object)
 
@@ -1321,20 +1314,18 @@ def plot_availability_matrix(table: pd.DataFrame, metric: str = "pep_recall") ->
                 annotations[row_index, column_index] = ""
             elif status == "not_applicable":
                 annotations[row_index, column_index] = "—"
-            elif status == "not_evaluated":
-                annotations[row_index, column_index] = "\N{LOZENGE}"
             else:
                 annotations[row_index, column_index] = "\N{MULTIPLICATION SIGN}"
 
     cmap = ListedColormap(
-        [plot_settings.na_color, "#ebcb8b", "#88c0d0", "#b48ead", "#b8bec9"],
+        [plot_settings.na_color, "#ebcb8b", "#88c0d0", "#b8bec9"],
         name="benchmark_availability",
     )
     width = plot_settings.preset_sizes["double"] / 25.4
     height = max(2.0, 0.22 * len(models) + 1.0)
     fig, axm = create_figure(figsize=(width, height))
     ax = axm.next()
-    ax.imshow(values, cmap=cmap, vmin=-0.5, vmax=4.5, aspect="auto")
+    ax.imshow(values, cmap=cmap, vmin=-0.5, vmax=3.5, aspect="auto")
     for row_index in range(len(models)):
         for column_index in range(len(cells)):
             ax.text(
@@ -1353,15 +1344,15 @@ def plot_availability_matrix(table: pd.DataFrame, metric: str = "pep_recall") ->
         Patch(
             facecolor=cmap(categories[status]),
             edgecolor="none",
-            label="Not evaluated by policy" if status == "not_evaluated" else _label(status),
+            label=_label(status),
         )
-        for status in ("observed", "partial", "missing", "not_evaluated", "not_applicable")
+        for status in ("observed", "partial", "missing", "not_applicable")
     ]
     fig.legend(
         handles=handles,
         loc="outside lower center",
         frameon=False,
-        ncol=5,
+        ncol=len(handles),
         fontsize=plot_settings.legend["font_size"],
     )
     return fig

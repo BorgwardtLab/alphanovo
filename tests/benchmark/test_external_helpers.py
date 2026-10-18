@@ -483,7 +483,6 @@ def test_prediction_folder_omits_dangling_aliases(tmp_path):
     )
     scored = pd.read_csv(metrics)
     assert scored["species"].tolist() == ["available"]
-    assert "test/mass_recall_at_fdr" not in scored.columns
 
     external_helpers.export_prediction_folder(str(predictions), str(mgfs), str(psms), ".csv", load_rnova_predictions)
     exported = pd.read_csv(psms)
@@ -549,7 +548,7 @@ def test_common_unavailable_charge_expands_native_predictions_to_full_denominato
         pair.precursor_mz,
         pair.charge,
         pair.confidence,
-        metric_names=("test/mass_precision_recall_batched", "test/mass_recall_at_fdr", "test/mass_matches_precursor"),
+        metric_names=("test/mass_precision_recall_batched", "test/mass_matches_precursor"),
     )
     assert prepared.sequence == ["PEPTIDE", "PEPTIDER", "ILPAIR"]
     assert prepared.source_row_excluded.tolist() == [False, False, False]
@@ -560,7 +559,6 @@ def test_common_unavailable_charge_expands_native_predictions_to_full_denominato
     assert math.isnan(rows[1]["score"])
     assert metrics["test/mass_precision_recall_batched"]["pep_recall"].item() == pytest.approx(2 / 3)
     assert metrics["test/mass_precision_recall_batched"]["aa_recall"].item() == pytest.approx(13 / 21)
-    assert metrics["test/mass_recall_at_fdr"]["recall"] == pytest.approx(2 / 3)
     assert "test/mass_matches_precursor" not in metrics
 
 

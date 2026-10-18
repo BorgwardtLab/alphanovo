@@ -97,7 +97,14 @@ def test_score_prediction_species_scores_only_requested_directory(tmp_path):
     assert (species_dir / "species_metrics.csv").is_file()
     assert result_artifacts_complete(species_dir, "species", expected_predictions=3)
     assert prediction_path.stat().st_ino == prediction_inode
-    assert (species_dir / "species_metrics.csv.provenance.json").is_file()
+    provenance_path = species_dir / "species_metrics.csv.provenance.json"
+    assert score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)[0]
+    recorded = json.loads(provenance_path.read_text())
+    del recorded["scoring_metric_names"]
+    provenance_path.write_text(json.dumps(recorded))
+    reusable, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
+    assert not reusable
+    assert "metric selection" in reason
 
 
 def test_score_prediction_species_uses_persisted_alphabet_contract(tmp_path):
@@ -271,7 +278,6 @@ def test_alphanovo_dense_native_ordinals_expand_to_full_reference(alpha_unknown_
     assert np.isnan(pair.confidence[1].item())
     assert metrics["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(2 / 3)
     assert metrics["test/mass_precision_recall_batched_aa_recall"] == pytest.approx(2 / 3)
-    assert metrics["test/mass_recall_at_fdr_recall"] == pytest.approx(2 / 3)
 
 
 def test_alphanovo_cannot_credit_prediction_of_an_unavailable_reference(alpha_unknown_charge_reference, tmp_path):

@@ -22,12 +22,11 @@ import typer
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from alphanovo.utils.metrics import MassPrecisionRecallBatched, recall_at_fdr
+from alphanovo.utils.metrics import MassPrecisionRecallBatched
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import reference_repair_inputs
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.staging import bench_root, normalize_species, prediction_dir, temporary_sibling
-from external_model_evals._common import publishes_fdr
 from external_model_evals.alphanovo import load_alphabet_contract
 from external_model_evals.eval_casanovo_predictions import _load_casanovo_predictions_helper
 from external_model_evals.eval_instanovo_predictions import _load_instanovo_predictions_helper
@@ -42,10 +41,10 @@ from external_model_evals.external_model_helpers import (
     target_backbone_id,
 )
 
-RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision", "fdr_recall")
+RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
 _REQUIRED_ARRAYS = {"pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target", "backbone_id"}
 CACHE_SCHEMA_VERSION = 9
-OUTPUT_SCHEMA_VERSION = 3
+OUTPUT_SCHEMA_VERSION = 4
 
 
 def _token_rows(alphabet: Alphabet, sequences: object) -> list[list[int]]:
@@ -506,38 +505,15 @@ def _weight_chunks(
         yield weights
 
 
-def _fdr_recall(
-    arrays: dict[str, np.ndarray],
-    weights: np.ndarray,
-    fdr: float = 0.05,
-    order: np.ndarray | None = None,
-    denominator: float | None = None,
-) -> float:
-    recall, _threshold = recall_at_fdr(
-        arrays["pep_match"],
-        arrays["confidence"],
-        fdr=fdr,
-        weights=weights,
-        denominator=float(weights.sum()) if denominator is None else denominator,
-        order=order,
-    )
-    return recall
-
-
 def _reduce(
     arrays: dict[str, np.ndarray],
     weights: np.ndarray,
-    order: np.ndarray | None = None,
-    *,
-    include_fdr: bool = True,
-    fdr: float = 0.05,
 ) -> dict[str, float]:
     """Compute peptide and amino-acid precision and recall from spectrum weights.
 
     Peptide recall uses all weighted spectra; peptide precision uses spectra with
     nonempty predictions. Amino-acid rates use weighted target and predicted residue
-    counts. Include FDR recall when requested and confidence scores are available.
-    ``order`` is an optional descending-confidence permutation shared by replicates.
+    counts.
     """
     total = float(weights.sum())
     target_aa = float(np.dot(weights, arrays["aa_target"]))
@@ -545,7 +521,7 @@ def _reduce(
     matched_aa = float(np.dot(weights, arrays["aa_matches"]))
     predicted_peptides = float(np.dot(weights, arrays["pred_nonempty"]))
     matched_peptides = float(np.dot(weights, arrays["pep_match"]))
-    values = {
+    return {
         "pep_recall": matched_peptides / total if total else float("nan"),
         "pep_precision": 1.0 if predicted_peptides == 0 else matched_peptides / predicted_peptides,
         "aa_recall": matched_aa / target_aa if target_aa else float("nan"),
@@ -553,11 +529,6 @@ def _reduce(
             1.0 if predicted_peptides == 0 else matched_aa / predicted_aa if predicted_aa else float("nan")
         ),
     }
-    if include_fdr and "confidence" in arrays:
-        values["fdr_recall"] = (
-            _fdr_recall(arrays, weights, fdr=fdr, order=order, denominator=total) if total else float("nan")
-        )
-    return values
 
 
 def _atomic_outputs(
@@ -689,9 +660,8 @@ def validate_outputs(output_prefix: Path) -> pd.DataFrame:  # noqa: C901, PLR091
             direct, balanced = [], []
             for arrays in parts:
                 _, weights, _ = _cluster_layout(arrays["backbone_id"], str(unit))
-                kwargs = {"include_fdr": publishes_fdr(model_name=model), "fdr": metadata.get("fdr", 0.05)}
-                direct.append(_reduce(arrays, np.ones(len(weights)), **kwargs))
-                balanced.append(_reduce(arrays, weights, **kwargs))
+                direct.append(_reduce(arrays, np.ones(len(weights))))
+                balanced.append(_reduce(arrays, weights))
             if any(set(values) != set(direct[0]) for values in direct):
                 raise ValueError("bootstrap source endpoint cohorts differ across strata")
             model_rows = summary.loc[summary["model"].eq(model)]
@@ -843,7 +813,6 @@ def _bootstrap_replicates(  # noqa: PLR0913 - all cohort and sampling axes are r
     seed: int,
     chunk_size: int,
     resampling_unit: str = "backbone",
-    fdr: float = 0.05,
 ) -> tuple[pd.DataFrame, dict[str, np.ndarray], list[str]]:
     """Use the same reference-cluster multiplicities for every compared model."""
     backbones = next(iter(caches.values()))[0]["backbone_id"]
@@ -851,18 +820,8 @@ def _bootstrap_replicates(  # noqa: PLR0913 - all cohort and sampling axes are r
         raise ValueError("cache alignment: models disagree on reference backbone identities")
     inverse, balanced_weights, n_units = _cluster_layout(backbones, resampling_unit)
     n_backbones = len(np.unique(backbones))
-    include_fdr = {model: publishes_fdr(model_name=model) for model in caches}
-    orders = {
-        model: np.argsort(-arrays["confidence"], kind="stable")
-        for model, (arrays, _) in caches.items()
-        if "confidence" in arrays and include_fdr[model]
-    }
-
-    def reduce_model(model: str, arrays: dict[str, np.ndarray], weights: np.ndarray) -> dict[str, float]:
-        return _reduce(arrays, weights, orders.get(model), include_fdr=include_fdr[model], fdr=fdr)
-
-    points = {model: reduce_model(model, arrays, np.ones(n_spectra)) for model, (arrays, _) in caches.items()}
-    balanced = {model: reduce_model(model, arrays, balanced_weights) for model, (arrays, _) in caches.items()}
+    points = {model: _reduce(arrays, np.ones(n_spectra)) for model, (arrays, _) in caches.items()}
+    balanced = {model: _reduce(arrays, balanced_weights) for model, (arrays, _) in caches.items()}
     replicates = {
         f"{model}__{metric}": np.empty(num_replicates, dtype=np.float64)
         for model, values in points.items()
@@ -873,7 +832,7 @@ def _bootstrap_replicates(  # noqa: PLR0913 - all cohort and sampling axes are r
         for cluster_weights in chunk:
             weights = cluster_weights[inverse]
             for model, (arrays, _) in caches.items():
-                for metric, value in reduce_model(model, arrays, weights).items():
+                for metric, value in _reduce(arrays, weights).items():
                     replicates[f"{model}__{metric}"][index] = value
             index += 1
     rows = [
@@ -967,9 +926,8 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
     """Bootstrap one spectrum-pooled group spanning several species.
 
     Concatenate species caches in ``species_order``. Point estimates weight spectra
-    equally, and FDR recall uses one confidence ranking over the pool. Resampling
-    uses reference-backbone clusters by default or individual spectra in diagnostic
-    mode.
+    equally. Resampling uses reference-backbone clusters by default or individual
+    spectra in diagnostic mode.
 
     Parameters
     ----------
@@ -999,8 +957,7 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
     ------
     ValueError
         If the caches span several datasets, do not cover ``species_order``
-        exactly, disagree on a species' target row order, or give one model
-        confidence in some species but not others.
+        exactly, or disagree on a species' target row order.
     """
     keyed = _load_model_caches(cache_paths, output_prefix)
     species_list = list(species_order)
@@ -1035,9 +992,6 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
     caches: dict[str, tuple[dict[str, np.ndarray], dict[str, object]]] = {}
     for model in models:
         parts = [keyed[(model, species)] for species in species_list]
-        has_confidence = {"confidence" in arrays for arrays, _metadata in parts}
-        if len(has_confidence) != 1:
-            raise ValueError(f"{model} has peptide confidence in some pooled species but not others")
         names = set(parts[0][0]).intersection(*(set(arrays) for arrays, _metadata in parts[1:]))
         pooled_arrays = {name: np.concatenate([arrays[name] for arrays, _metadata in parts]) for name in sorted(names)}
         caches[model] = (
@@ -1046,7 +1000,6 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
                 "model": model,
                 "dataset": dataset,
                 "species": regime,
-                "confidence_available": has_confidence.pop(),
                 "members": [metadata for _arrays, metadata in parts],
             },
         )
@@ -1082,13 +1035,12 @@ def bootstrap_pooled_group(  # noqa: PLR0913 - pooled identity needs every axis 
     return validate_outputs(output_prefix)
 
 
-def bootstrap_macro_group(  # noqa: C901, PLR0913 - paired overlapping-stratum resampling
+def bootstrap_macro_group(  # noqa: C901 - paired overlapping-stratum resampling
     cache_paths: list[Path],
     output_prefix: Path,
     *,
     replicates: int = 2000,
     seed: int = 42,
-    fdr: float = 0.05,
     resampling_unit: str = "backbone",
 ) -> pd.DataFrame:
     """Equal-stratum macro bootstrap with one shared reference-backbone stream.
@@ -1118,17 +1070,10 @@ def bootstrap_macro_group(  # noqa: C901, PLR0913 - paired overlapping-stratum r
     inverse, _, n_units = _cluster_layout(all_backbones, resampling_unit)
     offsets = np.cumsum([0, *map(len, references)])
     memberships = [inverse[left:right] for left, right in pairwise(offsets)]
-    orders = {
-        key: np.argsort(-arrays["confidence"], kind="stable")
-        for key, (arrays, _) in keyed.items()
-        if "confidence" in arrays and publishes_fdr(model_name=key[0])
-    }
 
     def reduce_part(model: str, stratum: str, weights: np.ndarray) -> dict[str, float]:
         arrays = keyed[(model, stratum)][0]
-        values = _reduce(
-            arrays, weights, orders.get((model, stratum)), include_fdr=publishes_fdr(model_name=model), fdr=fdr
-        )
+        values = _reduce(arrays, weights)
         return values if weights.sum() else {metric: float("nan") for metric in values}
 
     points, balanced = {}, {}
@@ -1185,7 +1130,6 @@ def bootstrap_macro_group(  # noqa: C901, PLR0913 - paired overlapping-stratum r
         "aggregation": "equal_stratum_macro",
         "num_replicates": replicates,
         "seed": seed,
-        "fdr": fdr,
         "n_spectra": len(all_backbones),
         "resampling_unit": resampling_unit,
         "model_order": models,
@@ -1431,17 +1375,16 @@ def run_pooled_command(  # noqa: PLR0913 - pooled identity needs every axis name
 
 
 @app.command("run-macro")
-def run_macro_command(  # noqa: PLR0913 - explicit CLI options
+def run_macro_command(
     output_prefix: Path = typer.Option(..., "--output-prefix"),
     cache_path: list[Path] = typer.Option(..., "--cache-path"),
     replicates: int = 2000,
     seed: int = 42,
-    fdr: float = 0.05,
     resampling_unit: str = "backbone",
 ) -> None:
     """Run an equal-stratum macro with shared backbone weights across strata."""
     summary = bootstrap_macro_group(
-        cache_path, output_prefix, replicates=replicates, seed=seed, fdr=fdr, resampling_unit=resampling_unit
+        cache_path, output_prefix, replicates=replicates, seed=seed, resampling_unit=resampling_unit
     )
     typer.echo(f"{output_prefix}: {len(summary)} summary rows")
 

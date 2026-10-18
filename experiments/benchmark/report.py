@@ -62,7 +62,6 @@ from experiments.benchmark.spectral_quality import (
     validate_sequence_coverage_artifact,
 )
 from experiments.benchmark.staging import normalize_species
-from external_model_evals._common import publishes_fdr
 
 _PR_CURVE_SETTINGS = PrCurveSettings(n_points=400, bootstrap=PrBootstrapConfig())
 # Scored metric CSVs preserve four decimal places; cache-derived bootstrap
@@ -79,12 +78,11 @@ METRIC_LABELS = {
     "pep_precision": "Peptide mass precision",
     "aa_recall": "Residue mass recall",
     "aa_precision": "Residue mass precision",
-    "fdr_recall": "Retrospective mass recall at FDR",
 }
 
 ALPHANOVO = "AlphaNovo"
 
-MetricStatus = Literal["observed", "missing", "not_applicable", "not_evaluated"]
+MetricStatus = Literal["observed", "missing", "not_applicable"]
 
 
 CLEAVAGE_COVERAGE_DEFINITION = (
@@ -247,15 +245,11 @@ def expected_grid(models: Mapping[str, ModelSpec] | Sequence[str], cells: dict, 
     return pd.DataFrame(rows)
 
 
-def metric_status(model: str, metric: str, value: float, *, applicable: bool = True) -> MetricStatus:
+def metric_status(value: float, *, applicable: bool = True) -> MetricStatus:
     """Classify whether a benchmark metric is observed or unavailable.
 
     Parameters
     ----------
-    model : str
-        Model name.
-    metric : str
-        Metric key from :data:`METRICS`.
     value : float
         Observed value or a missing value.
     applicable : bool, optional
@@ -266,13 +260,10 @@ def metric_status(model: str, metric: str, value: float, *, applicable: bool = T
     MetricStatus
         ``"observed"`` when an applicable value is present,
         ``"not_applicable"`` for an invalid checkpoint/cell pair,
-        ``"not_evaluated"`` for a metric excluded by publication policy, and
         ``"missing"`` otherwise.
     """
     if not applicable:
         return "not_applicable"
-    if metric == "fdr_recall" and not publishes_fdr(model_name=model):
-        return "not_evaluated"
     if pd.notna(value):
         return "observed"
     return "missing"
@@ -303,11 +294,10 @@ def merge_expected_results(grid: pd.DataFrame, real: pd.DataFrame) -> pd.DataFra
             table[metric] = np.nan
         table.loc[~table["applicable"], metric] = np.nan
         statuses = [
-            metric_status(row.model, metric, getattr(row, metric), applicable=row.applicable)
-            for row in table.itertuples()
+            metric_status(value, applicable=applicable)
+            for value, applicable in table[[metric, "applicable"]].itertuples(index=False, name=None)
         ]
         table[f"status_{metric}"] = statuses
-        table.loc[pd.Series(statuses, index=table.index).eq("not_evaluated"), metric] = np.nan
     return table
 
 
@@ -345,8 +335,6 @@ def _reconcile_direct_interval(
         raise ValueError(f"direct bootstrap interval is outside benchmark grid: {'/'.join(direct_key)}")
     if metric not in METRICS:
         raise ValueError(f"unknown direct bootstrap metric: {metric}")
-    if metric == "fdr_recall" and not publishes_fdr(model_name=identity[0]):
-        return
     point, low, high = float(raw_point), float(raw_low), float(raw_high)
     finite_bounds = np.isfinite((low, high)).all() and 0 <= low <= high <= 1
     unavailable_bounds = np.isnan((low, high)).all()
@@ -419,27 +407,15 @@ def _exclude_bootstrap_metrics(evidence: BootstrapEvidence, excluded: Sequence[s
     unknown = excluded_metrics.difference(METRICS)
     if unknown:
         raise ValueError(f"unknown excluded bootstrap metrics: {sorted(unknown)}")
-    if not excluded_metrics and evidence.direct.empty and not evidence.replicates:
+    if not excluded_metrics:
         return evidence
     if evidence.direct.empty:
         direct = evidence.direct.copy()
     else:
-        direct_keep = ~evidence.direct["metric"].isin(excluded_metrics)
-        direct_keep &= pd.Series(
-            [
-                metric != "fdr_recall" or publishes_fdr(model_name=str(model))
-                for model, metric in evidence.direct[["model", "metric"]].itertuples(index=False, name=None)
-            ],
-            index=evidence.direct.index,
-        )
-        direct = evidence.direct.loc[direct_keep].copy()
+        direct = evidence.direct.loc[~evidence.direct["metric"].isin(excluded_metrics)].copy()
     return BootstrapEvidence(
         direct=direct,
-        replicates={
-            key: values
-            for key, values in evidence.replicates.items()
-            if key[-1] not in excluded_metrics and (key[-1] != "fdr_recall" or publishes_fdr(model_name=str(key[-2])))
-        },
+        replicates={key: values for key, values in evidence.replicates.items() if key[-1] not in excluded_metrics},
         provenance=evidence.provenance.copy(),
     )
 
@@ -1465,7 +1441,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     "title": "Four test species: benchmark and digestion profile",
                     "question": "How does each test organism's model performance relate to its digestion regime and PTM "
                     "enrichment?",
-                    "takeaway": "Every configured test species is shown across two stacks: five benchmark-metric rows, "
+                    "takeaway": "Every configured test species is shown across two stacks: benchmark metric panels, "
                     "then its PTM breakdown and C-terminal residue fingerprint.",
                     "interpretation": "Columns are species in configured order. The first stack is per-model point-and-interval bars "
                     "for each benchmark metric; the second gives the fraction of peptides carrying each "
@@ -1507,8 +1483,7 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
                     "percentile intervals; the lower rows give the pooled C-terminal residue composition and the "
                     "fraction of peptides carrying any modification.",
                     "caveat": "The pooled point is spectrum-weighted across the concatenated non-tryptic species; shared "
-                    "backbones are resampled together rather than treated as independent spectra. Retrospective "
-                    "recall at FDR uses one confidence ranking across the pooled cell. Digest profile source: "
+                    "backbones are resampled together rather than treated as independent spectra. Digest profile source: "
                     f"{digest.attrs['source_path']} with a validated SHA-256 MGF manifest.",
                     "alt": "Compact regime-column grid of model metric bars over pooled C-terminal residue and "
                     "modified-fraction bars.",
@@ -1639,31 +1614,6 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
             },
         )
     )
-    catalog_tasks.append(
-        (
-            partial(plot_availability_matrix, metric="fdr_recall"),
-            (_SharedRef("table"),),
-            output_dir,
-            {
-                "filename": "fdr_result_availability",
-                "slug": "fdr-result-availability",
-                "title": "Recall-at-FDR availability",
-                "question": "Where can confidence-ranked recall at FDR be compared without inventing a confidence score?",
-                "takeaway": "Recall at FDR is substantially less complete than peptide recall, so its evidence base "
-                "is reported explicitly instead of being folded into a universal model ranking.",
-                "interpretation": "The categorical matrix separates missing exports, partial species coverage, complete results, "
-                "and non-applicable model/dataset pairs.",
-                "caveat": "RNoVA retains native target-decoy filtering for internal discovery, but final peptide FDR "
-                "is not evaluated for the shared benchmark; its exclusion is policy, not missing output.",
-                "alt": "Categorical matrix of recall-at-FDR result availability by model and benchmark dataset.",
-                "section": "supplement",
-                "dataset": None,
-                "species": None,
-                "metric": "fdr_recall",
-                "variant": "fdr-result-availability",
-            },
-        )
-    )
     records.extend(_run_panel_tasks(catalog_tasks, workers))
 
     if supplementary_dir is not None:
@@ -1749,7 +1699,7 @@ def load_pooled_regime_evidence(regime_root: Path, dataset: str, regimes: Sequen
         raise FileNotFoundError(
             "missing pooled regime bootstrap bundles: " + ", ".join(str(prefix) for prefix in absent)
         )
-    direct = _exclude_bootstrap_metrics(load_bootstrap_evidence(prefixes), ()).direct
+    direct = load_bootstrap_evidence(prefixes).direct
     loaded = set(direct["species"])
     if loaded != set(regimes):
         raise ValueError(

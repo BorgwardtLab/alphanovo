@@ -46,13 +46,13 @@ def test_flatten_metric_well_formed_dict_does_not_warn():
 
 def test_flatten_metric_parses_serialized_numpy_scalars():
     result = _flatten_metric(
-        "test/mass_recall_at_fdr",
-        "{'recall': np.float64(0.27836730405547383), 'threshold': np.float32(0.98481566)}",
+        "test/mass_precision_recall",
+        "{'pep_recall': np.float64(0.27836730405547383), 'aa_prec': np.float32(0.98481566)}",
     )
 
     assert result == {
-        "test/mass_recall_at_fdr_recall": 0.27836730405547383,
-        "test/mass_recall_at_fdr_threshold": 0.98481566,
+        "test/mass_precision_recall_pep_recall": 0.27836730405547383,
+        "test/mass_precision_recall_aa_prec": 0.98481566,
     }
 
 
@@ -69,13 +69,13 @@ def test_flatten_metric_parses_serialized_numpy_scalars():
         ("np.float32(-inf)", -math.inf),
     ],
 )
-def test_flatten_metric_keeps_recall_with_nonfinite_threshold(threshold, expected):
-    result = _flatten_metric("fdr", "{'recall': 0.5, 'threshold': " + threshold + "}")
-    assert result["fdr_recall"] == 0.5
+def test_flatten_metric_preserves_nonfinite_values(threshold, expected):
+    result = _flatten_metric("metric", "{'recall': 0.5, 'value': " + threshold + "}")
+    assert result["metric_recall"] == 0.5
     if math.isnan(expected):
-        assert math.isnan(result["fdr_threshold"])
+        assert math.isnan(result["metric_value"])
     else:
-        assert result["fdr_threshold"] == expected
+        assert result["metric_value"] == expected
 
 
 def test_flatten_metric_preserves_quoted_nonfinite_keys():
@@ -86,7 +86,7 @@ def test_flatten_metric_preserves_quoted_nonfinite_keys():
 def test_flatten_metric_does_not_evaluate_calls(tmp_path):
     marker = tmp_path / "must_not_exist"
     payload = "{'recall': 1.0, 'threshold': __import__('pathlib').Path(" + repr(str(marker)) + ").touch()}"
-    assert _flatten_metric("fdr", payload) == {}
+    assert _flatten_metric("metric", payload) == {}
     assert not marker.exists()
 
 
@@ -104,22 +104,6 @@ def test_to_long_flattens_dict_and_tensor_cells(tmp_path):
     assert by_metric["test/mass_precision_recall_pep_recall"] == 0.43
     assert by_metric["test/mass_precision_recall_aa_prec"] == 0.61
     assert all(isinstance(v, float) for v in long["value"])
-
-
-def test_to_long_drops_stale_rnova_fdr_but_preserves_other_models(tmp_path):
-    csv = tmp_path / "metrics.csv"
-    pd.DataFrame(
-        [{"species": "Homo", "test/mass_precision_recall_batched": 0.5, "test/mass_recall_at_fdr": 0.4}]
-    ).to_csv(csv, index=False)
-    cell = DatasetCell("cell", "five", None, tmp_path)
-    rnova = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", "rnova", None)
-    casanovo = ModelSpec("Casanovo", "competitor", 1, "mztab", "casanovo", "casanovo", "ckpt")
-
-    rnova_metrics = set(to_long(csv, rnova, cell)["metric"])
-    casanovo_metrics = set(to_long(csv, casanovo, cell)["metric"])
-
-    assert rnova_metrics == {"test/mass_precision_recall_batched"}
-    assert "test/mass_recall_at_fdr" in casanovo_metrics
 
 
 def test_score_species_treats_missing_native_target_as_unavailable(tmp_path, monkeypatch, repaired_reference_pair):
@@ -149,7 +133,6 @@ def test_score_species_treats_missing_native_target_as_unavailable(tmp_path, mon
     available = score_cell.score_species(cell.key, "repaired", str(paths["mgf"]), "run", str(shards))
     metrics = available[model.name]
     assert float(metrics["test/mass_precision_recall_batched"]["pep_recall"]) == pytest.approx(1 / 3)
-    assert "test/mass_recall_at_fdr" not in metrics
     assert len(pd.read_csv(psm)) == 3
 
 

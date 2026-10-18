@@ -15,11 +15,7 @@ from loguru import logger
 
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from experiments.benchmark.staging import temporary_sibling
-from external_model_evals._common import (
-    FDR_METRIC_NAME,
-    published_metric_names,
-    publishes_fdr,
-)
+from external_model_evals._common import PUBLISHED_METRIC_NAMES
 from external_model_evals.eval_rnova_predictions import CONFIDENCE_POLICY as RNOVA_CONFIDENCE_POLICY
 from external_model_evals.reference_evidence import reference_repair_dependencies
 
@@ -32,26 +28,7 @@ HEADLINE_METRICS = {
     "pep_precision": "test/mass_precision_recall_batched_pep_precision",
     "aa_recall": "test/mass_precision_recall_batched_aa_recall",
     "aa_precision": "test/mass_precision_recall_batched_aa_prec",
-    "fdr_recall": "test/mass_recall_at_fdr_recall",
 }
-
-
-def published_headline_metrics(model: ModelSpec) -> dict[str, str]:
-    """Return required flattened headline metrics for one model.
-
-    Parameters
-    ----------
-    model : ModelSpec
-        Registered model and its scoring adapter.
-
-    Returns
-    -------
-    dict[str, str]
-        Concise report names mapped to flattened scorer metric names.
-    """
-    if publishes_fdr(model_name=model.name, score_sub=model.score_sub):
-        return HEADLINE_METRICS
-    return {name: metric for name, metric in HEADLINE_METRICS.items() if name != "fdr_recall"}
 
 
 SEQ_KEY = "library/precursor_df/sequence"
@@ -183,7 +160,7 @@ def metrics_inputs(
     return {
         "schema_version": METRICS_PROVENANCE_SCHEMA_VERSION,
         "scoring_schema_version": SCORING_SCHEMA_VERSION,
-        "scoring_metric_names": sorted(published_metric_names(model_name=model.name, score_sub=model.score_sub)),
+        "scoring_metric_names": sorted(PUBLISHED_METRIC_NAMES),
         "model": _model_provenance(model, cell),
         "model_metadata_role": "current_scoring_configuration_not_inference_attestation",
         "cell": _json_safe(asdict(cell)),
@@ -254,7 +231,9 @@ def metrics_artifact_status(
                 reason = f"invalid provenance sidecar {sidecar}: expected a JSON object"
             elif recorded.get("schema_version") != METRICS_PROVENANCE_SCHEMA_VERSION:
                 reason = f"invalid metrics record schema: {sidecar}"
-            elif not _scoring_model_matches(recorded.get("model"), model, cell):
+            elif recorded.get("scoring_metric_names") != sorted(PUBLISHED_METRIC_NAMES) or not _scoring_model_matches(
+                recorded.get("model"), model, cell
+            ):
                 reason = f"metrics scoring configuration mismatch: {sidecar}"
             elif recorded.get("cell") != _json_safe(asdict(cell)):
                 reason = f"metrics cell configuration mismatch: {sidecar}"
@@ -497,11 +476,6 @@ def to_long(metrics_csv: Path, model: ModelSpec, cell: DatasetCell) -> pd.DataFr
     for record in df.to_dict("records"):
         species = record[species_col]
         for metric in metric_cols:
-            if metric == FDR_METRIC_NAME and not publishes_fdr(
-                model_name=model.name,
-                score_sub=model.score_sub,
-            ):
-                continue
             for flat_name, flat_value in _flatten_metric(metric, record[metric]).items():
                 rows.append(
                     {

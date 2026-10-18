@@ -655,29 +655,6 @@ def test_strict_aggregation_rejects_duplicate_normalized_metric_keys(tmp_path, m
         aggregate_suite.main("test", aggregate_only=True, require_complete=True)
 
 
-def test_rnova_does_not_require_fdr_metric_for_complete_aggregation(tmp_path):
-    model, cell = _strict_aggregation_case(tmp_path)
-    model = ModelSpec(
-        name="RNoVA",
-        kind=model.kind,
-        tier=model.tier,
-        output_format=model.output_format,
-        score_sub=model.score_sub,
-        env=model.env,
-        checkpoint=model.checkpoint,
-    )
-    rows = _complete_metric_rows()
-    for row in rows:
-        row.pop(HEADLINE_METRICS["fdr_recall"])
-    metrics_csv = tmp_path / "metrics.csv"
-    pd.DataFrame(rows).to_csv(metrics_csv, index=False)
-
-    metrics = aggregate_suite.to_long(metrics_csv, model, cell)
-
-    issues = aggregate_suite._metric_artifact_issues(metrics, model, cell)
-    assert issues == []
-
-
 def test_aggregate_only_rejects_filename_only_metrics_without_scoring(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
     _patch_strict_aggregation_inputs(monkeypatch, tmp_path, model, cell)
@@ -745,6 +722,23 @@ def test_aggregate_only_rejects_changed_prediction_interpretation(tmp_path):
         )
         assert metrics is None
         assert any("scoring configuration mismatch" in issue for issue in issues)
+
+
+@pytest.mark.parametrize("metric_names", [None, ["removed_metric"]])
+def test_aggregate_only_rejects_outdated_metric_selection(tmp_path, metric_names):
+    model, cell = _strict_aggregation_case(tmp_path)
+    metrics_csv = _write_attested_metrics(tmp_path, model, cell, _complete_metric_rows())
+    sidecar = score.metrics_provenance_path(metrics_csv)
+    recorded = json.loads(sidecar.read_text())
+    recorded["scoring_metric_names"] = metric_names
+    sidecar.write_text(json.dumps(recorded))
+
+    metrics, issues = aggregate_suite._load_metric_artifact(
+        model, cell, tmp_path, aggregate_only=True, require_complete=False
+    )
+
+    assert metrics is None
+    assert any("scoring configuration mismatch" in issue for issue in issues)
 
 
 def test_score_competitor_keeps_published_pair_when_child_fails(tmp_path, monkeypatch):

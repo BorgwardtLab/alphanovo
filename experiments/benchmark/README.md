@@ -292,8 +292,7 @@ restores each stratum's scoring order. Per-stratum PTM dispatch is rejected.
 
 Keep the native internal target/decoy path-quality filter. Evaluate all raw
 stage-five predictions with the shared accuracy endpoint; final peptide-FDR
-selection is a separate native diagnostic. Do not publish a shared RNoVA
-`fdr_recall` statistic. Missing discovery or partial inference is unavailable,
+selection is a separate native diagnostic. Missing discovery or partial inference is unavailable,
 while a completed base-vocabulary run may have zero recall.
 
 The authors also describe SeqFiller with supplied PTM amino acids and optional
@@ -351,9 +350,7 @@ isomer identity, or experimentally established localization.
 
 Raw accuracy does not use a favorable confidence cutoff. Precision–recall curves
 use native model rankings. Missing confidence is not invented; AUC is undefined
-when no predictions have ranked confidence. Where reported, recall at empirical
-FDR is retrospectively calibrated on the evaluated labels, not a prospective FDR
-guarantee. RNoVA is excluded from that endpoint by policy.
+when no predictions have ranked confidence.
 
 Primary estimates are **spectrum weighted**. Default uncertainty uses 5,000 paired
 bootstrap replicates with seed 42, resampling I/L-normalized peptide-backbone

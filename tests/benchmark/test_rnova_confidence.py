@@ -6,10 +6,8 @@ import pytest
 import torch
 from typer.testing import CliRunner
 
-from alphanovo.utils.metrics import recall_at_fdr
 from experiments.benchmark.bootstrap_metrics import _competitor_loader
-from experiments.benchmark.registry import DatasetCell, ModelSpec
-from experiments.benchmark.score import _flatten_metric, to_long
+from experiments.benchmark.score import _flatten_metric
 from external_model_evals.cli import app
 from external_model_evals.external_model_helpers import prepare_file_pair, psm_rows
 
@@ -84,11 +82,10 @@ def test_partial_or_unknown_alignment_marker_is_rejected(tmp_path, marker):
         _competitor_loader("rnova", None)(str(path))
 
 
-def test_decimal_token_sums_preserve_complete_fdr_ties(native_export):
+def test_decimal_token_sums_preserve_equal_confidence_scores(native_export):
     path = native_export([[0, "AAA", "0.1;0.2;0"], [1, "AA", "0.3;0"]])
     loaded = _competitor_loader("rnova", None)(str(path))
     assert loaded.confidence.tolist() == [0.3, 0.3]
-    assert recall_at_fdr([True, False], loaded.confidence)[0] == 0.0
 
 
 @pytest.mark.parametrize("scores", ["1;2", "1;2;3;4", "", "1;nan;3", "1;+inf;3", "1;bad;3", "1;;3"])
@@ -121,7 +118,6 @@ def test_rnova_retokenization_and_psm_export_preserve_scores_and_numeric_mods(tm
     rows = psm_rows("native", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
     assert [row["is_correct"] for row in rows] == [True, True]
     assert [row["score"] for row in rows] == [-10.0, -math.inf]
-    assert recall_at_fdr([True, True], pair.confidence)[0] == 1.0
     assert pair.confidence.dtype == torch.float64
 
 
@@ -133,7 +129,7 @@ def test_truncated_native_export_cannot_change_the_denominator(tmp_path, native_
         prepare_file_pair(str(path), str(mgf), _competitor_loader("rnova", None))
 
 
-def test_rnova_cli_publishes_raw_accuracy_without_shared_fdr(tmp_path, native_export):
+def test_rnova_cli_publishes_raw_accuracy(tmp_path, native_export):
     native_export([[0, "PEP", "-1;-2;-3"], [1, "AAA", "-2;-3;-4"]])
     mgf = tmp_path / "predictions.mgf"
     mgf.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=PEP\nEND IONS\n" * 2)
@@ -144,21 +140,7 @@ def test_rnova_cli_publishes_raw_accuracy_without_shared_fdr(tmp_path, native_ex
     metrics = pd.read_csv(output).iloc[0]
     flat = {key: value for name, raw in metrics.items() for key, value in _flatten_metric(name, raw).items()}
     assert flat["test/mass_precision_recall_batched_pep_recall"] == pytest.approx(0.5)
-    assert not any(key.startswith("test/mass_recall_at_fdr") for key in flat)
     assert not any("auc" in column for column in metrics.index)
-
-
-def test_stale_native_fdr_does_not_survive_long_table_roundtrip(tmp_path, native_export):
-    native_export([[0, "PEP", "-1;-2;-3"], [1, "PEP", "1;-inf;2"]])
-    (tmp_path / "predictions.mgf").write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=PEP\nEND IONS\n" * 2)
-    output = tmp_path / "metrics" / "results.csv"
-    output.parent.mkdir()
-    result = CliRunner().invoke(app, ["rnova", str(tmp_path), "--mgf-dir", str(tmp_path), "--output", str(output)])
-    assert result.exit_code == 0, result.output
-    model = ModelSpec("RNoVA", "competitor", 3, "csv", "rnova", "rnova", None)
-    cell = DatasetCell("native", "native", None, tmp_path)
-    long = to_long(output, model, cell).set_index("metric")["value"]
-    assert not any(metric.startswith("test/mass_recall_at_fdr") for metric in long.index)
 
 
 def test_native_header_only_export_is_not_a_completed_prediction(native_export):

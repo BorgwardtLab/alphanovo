@@ -10,7 +10,6 @@ from alphanovo.utils.metrics import (
     MassMatchesPrecursor,
     MassPrecisionRecall,
     MassPrecisionRecallBatched,
-    MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -102,5 +101,4 @@ def get_unbatchable_metrics(
     return {
         f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_precision_recall": MassPrecisionRecall(alphabet=alphabet, max_len=max_len),
-        f"{prefix}/mass_recall_at_fdr": MassRecallAtFDR(alphabet=alphabet, max_len=max_len),
     }

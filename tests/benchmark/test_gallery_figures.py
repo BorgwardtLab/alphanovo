@@ -24,7 +24,6 @@ def ci_fixture() -> tuple[pd.DataFrame, pd.DataFrame]:
         "pep_precision": 0.2,
         "aa_recall": 0.25,
         "aa_precision": 0.4,
-        "fdr_recall": 0.15,
     }
 
     direct_rows = []
@@ -128,39 +127,19 @@ def test_non_estimable_interval_retains_point_with_visible_unavailability(ci_fix
 def test_valid_direct_intervals_override_stale_missing_statuses(ci_fixture):
     direct, table = (frame.copy() for frame in ci_fixture)
     stale = table["species"].eq("species_a") & table["model"].eq("RNoVA")
-    table.loc[stale, ["status_pep_recall", "status_fdr_recall"]] = "missing"
-    near_zero = direct["species"].eq("species_a") & direct["model"].eq("RNoVA") & direct["metric"].eq("fdr_recall")
+    table.loc[stale, ["status_pep_recall", "status_aa_recall"]] = "missing"
+    near_zero = direct["species"].eq("species_a") & direct["model"].eq("RNoVA") & direct["metric"].eq("aa_recall")
     direct.loc[near_zero, ["point", "ci_low", "ci_high"]] = [0.0, 0.0, 0.003]
 
     pep_fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "pep_recall")
-    fdr_fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "fdr_recall")
+    aa_fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "aa_recall")
 
     assert [patch.get_height() for patch in pep_fig.axes[0].patches] == pytest.approx([0.4, 0.2])
     assert all(text.get_position()[0] != 2 for text in pep_fig.axes[0].texts)
-    assert all(text.get_position()[0] != 2 for text in fdr_fig.axes[0].texts)
-    assert any(bounds == pytest.approx((0.0, 0.003)) for bounds in _whisker_bounds(fdr_fig.axes[0]))
+    assert all(text.get_position()[0] != 2 for text in aa_fig.axes[0].texts)
+    assert any(bounds == pytest.approx((0.0, 0.003)) for bounds in _whisker_bounds(aa_fig.axes[0]))
     plt.close(pep_fig)
-    plt.close(fdr_fig)
-
-
-def test_rnova_policy_exclusion_overrides_stale_fdr_interval_and_has_distinct_key(ci_fixture):
-    direct, table = (frame.copy() for frame in ci_fixture)
-    rnova = table["species"].eq("species_a") & table["model"].eq("RNoVA")
-    table.loc[rnova, "status_fdr_recall"] = "not_evaluated"
-
-    bars = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "fdr_recall")
-    legend = gallery_figures.plot_bar_legend([], ["missing", "not_evaluated", "not_applicable"])
-
-    marks = {text.get_position()[0]: text.get_text() for text in bars.axes[0].texts}
-    assert marks == {1: "\N{MULTIPLICATION SIGN}", 2: "\N{LOZENGE}"}
-    assert [patch.get_height() for patch in bars.axes[0].patches] == pytest.approx([0.44])
-    assert [text.get_text() for text in legend.legends[0].get_texts()] == [
-        "No result",
-        "Not evaluated by policy",
-        "Not applicable",
-    ]
-    plt.close(bars)
-    plt.close(legend)
+    plt.close(aa_fig)
 
 
 def test_model_bars_fix_axes_order_and_annotate_unavailable(ci_fixture):

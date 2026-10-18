@@ -18,11 +18,11 @@ from alphanovo.utils.data import result_artifacts_complete
 from experiments.benchmark.aggregate import build_master_table, write_master
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
+    HEADLINE_METRICS,
     _prediction_files,
     metrics_artifact_status,
     metrics_inputs,
     publish_metrics_artifact,
-    published_headline_metrics,
     score_competitor,
     to_long,
 )
@@ -350,11 +350,10 @@ def _metric_artifact_issues(metrics: pd.DataFrame, model: ModelSpec, cell: Datas
         for row in finite[["species", "metric"]].itertuples(index=False)
         if pd.notna(row.species) and pd.notna(row.metric)
     }
-    required = published_headline_metrics(model)
     missing_metrics = [
         f"{species}/{metric_name}"
         for species in sorted(expected)
-        for metric_name, metric in required.items()
+        for metric_name, metric in HEADLINE_METRICS.items()
         if (species, metric) not in observed_pairs
     ]
     if missing_metrics:

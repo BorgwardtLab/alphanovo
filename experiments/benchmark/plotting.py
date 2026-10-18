@@ -32,7 +32,7 @@ MODEL_ORDER = (
     "PrimeNovo-PTM",
 )
 MAIN_FIGURE_EXCLUDED_MODEL_KEYS = frozenset({"instanovo", "pihelixnovo", "helixnovo"})
-STATUS_ORDER = ("missing", "not_evaluated", "not_applicable", "partial")
+STATUS_ORDER = ("missing", "not_applicable", "partial")
 
 # Atlas geometry, shared by the curve atlases and the regime bar stacks. The axes box --
 # where the graphing happens -- is the fixed quantity: every cell in every atlas-style
@@ -242,14 +242,12 @@ DISPLAY_LABELS = {
     "pep_precision": "Peptide mass precision",
     "aa_recall": "Residue mass recall",
     "aa_precision": "Residue mass precision",
-    "fdr_recall": "Retrospective mass recall at FDR",
     "PiPrimeNovo": r"$\pi$-PrimeNovo",
     "PiHelixNovo": r"$\pi$-HelixNovo",
     "PiHelixNovo2": r"$\pi$-HelixNovo 2",
     "InstaNovo-P": "InstaNovo-P",
     "PrimeNovo-PTM": r"$\pi$-PrimeNovo-PTM",
     "not_applicable": "Not applicable",
-    "not_evaluated": "Not evaluated by policy",
     "missing": "No result",
     "partial": "Partial coverage",
 }
@@ -359,7 +357,7 @@ def add_shared_model_legend(fig: Figure, models: Iterable[str], *, ncol: int = 4
 
 
 def draw_missing_mark(ax: Axes, x: float, y: float, status: str) -> None:
-    """Draw a neutral glyph for an unavailable or policy-excluded result.
+    """Draw a neutral glyph for an unavailable result.
 
     Parameters
     ----------
@@ -370,8 +368,8 @@ def draw_missing_mark(ax: Axes, x: float, y: float, status: str) -> None:
     y : float
         Glyph y-coordinate.
     status : str
-        ``"missing"`` for the multiplication sign, ``"not_evaluated"`` for
-        the lozenge, or ``"not_applicable"`` for the em dash.
+        ``"missing"`` for the multiplication sign or ``"not_applicable"``
+        for the em dash.
 
     Raises
     ------
@@ -380,7 +378,6 @@ def draw_missing_mark(ax: Axes, x: float, y: float, status: str) -> None:
     """
     glyphs = {
         "missing": "\N{MULTIPLICATION SIGN}",
-        "not_evaluated": "\N{LOZENGE}",
         "not_applicable": "—",
     }
     if status not in glyphs:
@@ -420,7 +417,6 @@ def status_legend_handles(statuses: Iterable[str]) -> list[Line2D]:
         raise ValueError(f"Unknown availability statuses: {sorted(unknown)}")
     marker_by_status = {
         "missing": "x",
-        "not_evaluated": r"$\diamond$",
         "not_applicable": "_",
         "partial": r"$n/N$",
     }
@@ -431,7 +427,7 @@ def status_legend_handles(statuses: Iterable[str]) -> list[Line2D]:
             color=MISSING_GLYPH_COLOR,
             linestyle="none",
             marker=marker_by_status[status],
-            markersize=7 if status == "partial" else (6 if status == "not_evaluated" else 4),
+            markersize=7 if status == "partial" else 4,
             label=DISPLAY_LABELS[status],
         )
         for status in STATUS_ORDER

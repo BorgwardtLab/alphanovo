@@ -94,7 +94,7 @@ def convert_helixnovo2(native_path: Path, output_path: Path) -> int:
             f"{native_path}: {out_of_range} of {len(rows)} scores fall outside [0, 1] "
             f"({100 * out_of_range / len(rows):.1f}%). The field is a mean max-softmax probability "
             f"upstream, so this file is suspect even though it holds predictions: do not publish it "
-            f"on mass_recall_at_fdr or mass_auc without re-running on an sm_89 device."
+            f"on confidence-ranked metrics without re-running on an sm_89 device."
         )
 
     output_path = Path(output_path)

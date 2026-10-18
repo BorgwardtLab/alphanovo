@@ -15,7 +15,6 @@ main categories:
    - MassER: Mass-equivalent amino acid error rate
    - MassAUC: Area under precision-recall curve
    - MassPrecisionRecall: Precision/recall using mass-based matching
-   - MassRecallAtFDR: Recall at specified false discovery rate
    - MassMatchesPrecursor: Precursor mass matching accuracy
 
 Mass-based metrics use the NOVOR matching algorithm (cumulative mass alignment).
@@ -32,7 +31,7 @@ All metrics inherit from AbstractPeptideMetric and follow the torchmetrics API:
     result = metric.compute()
     metric.reset()
 
-Some metrics (MassAUC, MassPrecisionRecall, MassRecallAtFDR) cannot be computed
+Some metrics (MassAUC, MassPrecisionRecall) cannot be computed
 in batches; call compute_unbatched() with the full dataset instead of update()/compute().
 """
 
@@ -56,7 +55,7 @@ from alphanovo.utils.window_scoring import (
 )
 
 # Set of metrics that cannot be processed in batches via the .update() method.
-UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall", "MassRecallAtFDR"]
+UNBATCHABLE_METRICS = ["MassAUC", "MassPrecisionRecall"]
 
 
 def mass_aa_match_count(
@@ -135,137 +134,6 @@ def mass_peptide_match(
         cum_mass_threshold=cum_mass_threshold,
         ind_mass_threshold=ind_mass_threshold,
     )
-
-
-def _numpy_vector(
-    values: list[bool] | list[float] | list[int] | np.ndarray | torch.Tensor,
-    *,
-    dtype: type | None = None,
-) -> np.ndarray:
-    array = values.detach().cpu().numpy() if isinstance(values, torch.Tensor) else np.asarray(values)
-    return array.astype(dtype, copy=False) if dtype is not None else array
-
-
-def _validated_fdr_weights(
-    weights: list[float] | np.ndarray | torch.Tensor | None,
-    length: int,
-) -> np.ndarray:
-    if weights is None:
-        return np.ones(length, dtype=float)
-    weight_array = _numpy_vector(weights, dtype=float)
-    if weight_array.ndim != 1 or len(weight_array) != length:
-        raise ValueError("weights must be one-dimensional and aligned with matches")
-    if not np.all(np.isfinite(weight_array)) or np.any(weight_array < 0):
-        raise ValueError("weights must contain finite, non-negative values")
-    return weight_array
-
-
-def _fdr_ranked_indices(
-    confidence: np.ndarray,
-    order: list[int] | np.ndarray | torch.Tensor | None,
-) -> np.ndarray:
-    if order is None:
-        valid_indices = np.flatnonzero(~np.isnan(confidence))
-        return valid_indices[np.argsort(-confidence[valid_indices], kind="stable")]
-
-    order_array = _numpy_vector(order)
-    if order_array.ndim != 1 or len(order_array) != len(confidence):
-        raise ValueError("order must be one-dimensional and aligned with matches")
-    if len(order_array) and order_array.dtype.kind not in "iu":
-        raise ValueError("order must contain integer indices")
-    order_array = order_array.astype(np.intp, copy=False)
-    if len(order_array) and (
-        np.any(order_array < 0)
-        or np.any(order_array >= len(confidence))
-        or np.any(np.bincount(order_array, minlength=len(confidence)) != 1)
-    ):
-        raise ValueError("order must be a permutation of every row")
-    return order_array[~np.isnan(confidence[order_array])]
-
-
-def recall_at_fdr(  # noqa: PLR0913 - ranking, weighting, and threshold inputs are independent
-    matches: list[bool] | np.ndarray | torch.Tensor,
-    confidence: list[float] | np.ndarray | torch.Tensor,
-    *,
-    fdr: float = 0.05,
-    weights: list[float] | np.ndarray | torch.Tensor | None = None,
-    denominator: float | None = None,
-    order: list[int] | np.ndarray | torch.Tensor | None = None,
-) -> tuple[float, float]:
-    """Find the highest peptide recall within the requested false-discovery rate.
-
-    Predictions with equal confidence are included together. Predictions with
-    ``NaN`` confidence are excluded from ranking but remain in the recall denominator.
-
-    Parameters
-    ----------
-    matches : list[bool], numpy.ndarray, or torch.Tensor
-        Whether each peptide prediction is correct.
-    confidence : list[float], numpy.ndarray, or torch.Tensor
-        Confidence scores, ranked from highest to lowest.
-    fdr : float, default=0.05
-        Maximum false-discovery rate, between zero and one.
-    weights : list[float], numpy.ndarray, or torch.Tensor, optional
-        Non-negative prediction weights, such as bootstrap multiplicities.
-    denominator : float, optional
-        Recall denominator. Defaults to the sum of all prediction weights,
-        including predictions with ``NaN`` confidence.
-    order : list[int], numpy.ndarray, or torch.Tensor, optional
-        Precomputed descending-confidence permutation of all prediction indices.
-
-    Returns
-    -------
-    recall : float
-        Highest recall at a confidence threshold satisfying ``fdr``.
-    threshold : float
-        Lowest accepted confidence, or ``1.0`` when no threshold qualifies.
-
-    Raises
-    ------
-    ValueError
-        If input vectors differ in length or are not one-dimensional, ``order``
-        is not a permutation, or ``fdr``, weights, or the denominator are invalid.
-    """
-    match_array = _numpy_vector(matches)
-    confidence_array = _numpy_vector(confidence, dtype=float)
-    if match_array.ndim != 1 or confidence_array.ndim != 1:
-        raise ValueError("matches and confidence must be one-dimensional")
-    if len(match_array) != len(confidence_array):
-        raise ValueError("matches and confidence must have the same length")
-    if not 0 <= fdr <= 1:
-        raise ValueError(f"fdr must be between 0 and 1, received {fdr}")
-
-    weight_array = _validated_fdr_weights(weights, len(match_array))
-    recall_denominator = float(weight_array.sum()) if denominator is None else float(denominator)
-    if not np.isfinite(recall_denominator) or recall_denominator < 0:
-        raise ValueError("denominator must be finite and non-negative")
-
-    ranked_indices = _fdr_ranked_indices(confidence_array, order)
-    if len(ranked_indices) == 0:
-        return 0.0, 1.0
-
-    ranked_confidence = confidence_array[ranked_indices]
-    ranked_matches = match_array[ranked_indices].astype(bool, copy=False)
-    ranked_weights = weight_array[ranked_indices]
-
-    cumulative_weight = np.cumsum(ranked_weights)
-    cumulative_matches = np.cumsum(ranked_weights * ranked_matches)
-    group_ends = np.concatenate((ranked_confidence[1:] != ranked_confidence[:-1], [True]))
-    precision = np.divide(
-        cumulative_matches,
-        cumulative_weight,
-        out=np.zeros_like(cumulative_matches),
-        where=cumulative_weight > 0,
-    )
-    eligible_group_ends = group_ends & (cumulative_weight > 0) & (precision >= 1 - fdr)
-    eligible_indices = np.flatnonzero(eligible_group_ends)
-    if len(eligible_indices) == 0:
-        return 0.0, 1.0
-    if recall_denominator == 0:
-        raise ValueError("denominator must be positive when a confidence group qualifies")
-
-    selected = eligible_indices[-1]
-    return float(cumulative_matches[selected] / recall_denominator), float(ranked_confidence[selected])
 
 
 class AbstractPeptideMetric(torchmetrics.Metric, ABC):
@@ -1258,150 +1126,13 @@ class MassAUC(MassMetrics):
         super().reset()
 
 
-class MassRecallAtFDR(MassMetrics):
-    """Peptide recall at a target false-discovery rate, ranked by confidence.
-
-    The metric depends only on the *ordering* of the confidence vector, not its
-    absolute scale, so confidence sources from different models (Casanovo score,
-    InstaNovo log-probs, AlphaNovo confidence) are directly comparable.
-
-    Confidence definition (review finding M1). AlphaNovo's confidence is not a
-    single function — it depends on the decoding method, which the benchmark
-    sets explicitly per model row (never via a silent default):
-
-    - ``prediction_method=constrained`` (the headline ``AlphaNovo`` row,
-      beam=10): geometric mean of token probabilities minus a precursor-mass
-      penalty.
-    - ``prediction_method=greedy`` (the ``AlphaNovo-default`` row, beam=1):
-      arithmetic mean of token probabilities.
-
-    These two definitions are not interchangeable, so the constrained and
-    greedy AlphaNovo results are reported as distinct, separately-labelled rows
-    rather than mixed into one leaderboard entry.
-    """
-
-    def __init__(self, alphabet: Alphabet, fdr: float = 0.05, **kwargs) -> None:
-        super().__init__(alphabet, **kwargs)
-        self.fdr = fdr
-
-    @property
-    def conf_required(self) -> bool:
-        return True
-
-    @property
-    def prec_mz_required(self) -> bool:
-        return False
-
-    @property
-    def prec_charge_required(self) -> bool:
-        return False
-
-    @property
-    def is_batchable(self) -> bool:
-        return False
-
-    def find_recall_at_fdr(
-        self,
-        targs: torch.Tensor | list[torch.Tensor],
-        preds: torch.Tensor | list[torch.Tensor],
-        conf: torch.Tensor | np.ndarray | list[float],
-        fdr: float = 0.05,
-    ) -> tuple[float, float]:
-        """Find peptide recall and the confidence threshold at the requested FDR.
-
-        Parameters
-        ----------
-        targs : torch.Tensor
-            Reference token sequences of shape ``(N, L)``, one peptide per batch element.
-        preds : torch.Tensor
-            Predicted token sequences aligned with ``targs``.
-        conf : torch.Tensor, numpy.ndarray, or list[float]
-            Confidence scores. ``NaN`` predictions are excluded from ranking but count
-            in the recall denominator.
-        fdr : float, default=0.05
-            Maximum false-discovery rate. Equal-confidence predictions stay together.
-
-        Returns
-        -------
-        recall : float
-            Highest eligible number of correct predictions divided by all reference peptides.
-        threshold : float
-            Lowest accepted confidence, or ``1.0`` when no threshold qualifies.
-        """
-        matches = self._get_peptide_matches(targs, preds)
-        return recall_at_fdr(matches, conf, fdr=fdr, denominator=len(matches))
-
-    def _get_peptide_matches(
-        self,
-        targets: torch.Tensor,
-        predictions: torch.Tensor,
-    ) -> list[bool]:
-        matches: list[bool] = []
-        for i in range(targets.shape[0]):
-            targ = targets[i]
-            pred = predictions[i]
-
-            masses_targ = self.alphabet.get_residue_masses(targ.tolist())
-            masses_pred = self.alphabet.get_residue_masses(pred.tolist())
-
-            matches.append(
-                mass_peptide_match(
-                    masses_targ,
-                    masses_pred,
-                    cum_mass_threshold=self.cum_mass_threshold,
-                    ind_mass_threshold=self.ind_mass_threshold,
-                )
-            )
-        return matches
-
-    def update(
-        self,
-        preds: torch.Tensor | list[torch.Tensor],
-        targets: torch.Tensor | list[torch.Tensor],
-        prec_mz: torch.Tensor | None = None,
-        prec_charge: torch.Tensor | None = None,
-        conf: torch.Tensor | None = None,
-    ) -> None:
-        raise NotImplementedError("MassRecallAtFDR cannot be computed in batches via the .update() method.")
-
-    def compute(self) -> Any:
-        """Not available: MassRecallAtFDR needs the whole dataset, see ``compute_unbatched``."""
-        raise NotImplementedError("MassRecallAtFDR cannot be computed from batch state; use compute_unbatched().")
-
-    def compute_unbatched(  # noqa: PLR0913 - shared metric inputs plus the optional NOVOR alignment
-        self,
-        preds: torch.Tensor | list[torch.Tensor],
-        targets: torch.Tensor | list[torch.Tensor],
-        prec_mz: torch.Tensor | None,
-        prec_charge: torch.Tensor | None,
-        conf: torch.Tensor | None,
-        *,
-        alignment: MassAlignment | None = None,
-    ) -> dict[str, float]:
-        preds, targets = self.pad_and_stack_sequences(preds, targets)
-        recall, threshold = self.find_recall_at_fdr(targets, preds, conf, fdr=self.fdr)
-        return {"recall": recall, "threshold": threshold}
-
-    def reset(self) -> None:
-        super().reset()
-
-
 class MassPrecisionRecall(MassMetrics):
-    """Peptide/AA precision and recall over every prediction.
-
-    Confidence never filters these counts. A confidence gate would drop a
-    low-scoring prediction from the numerator while leaving it in the
-    denominator, which reads as a modelling result but is a scoring policy: only
-    a model that emits negative confidence pays it, so the same number means
-    different things for different models. Ranking by confidence belongs to the
-    FDR and AUC curves, which sweep a threshold explicitly.
-    """
+    """Peptide/AA precision and recall over every prediction."""
 
     @property
     def conf_required(self) -> bool:
         # These counts ignore confidence entirely, so a competitor loader that
         # yields conf=None still reports the canonical unbatched pep_recall.
-        # Only MassRecallAtFDR and MassAUC need a per-spectrum ranking.
         return False
 
     @property

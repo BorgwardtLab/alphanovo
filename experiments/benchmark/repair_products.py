@@ -57,11 +57,11 @@ _TEMP_ENVIRONMENT_KEYS = {"TMPDIR", "TMP", "TEMP"}
 CLAIMS = {
     "training_independence": "unverified; no AlphaNovo training-lineage evidence",
     "reference_filtering": "reference-only subset; not checkpoint-specific exclusion certification",
-    "calibration": "retrospective descriptive thresholds only; no prospective calibration claim",
+    "calibration": "native confidence rankings; no prospective calibration claim",
     "readiness": "not NBT-ready; biological validation and independent evaluation remain unverified",
     "point_estimand": "spectrum_weighted; equal-stratum macro is a separately labelled summary",
     "uncertainty": "paired reference-backbone cluster bootstrap; NaN/nonestimable retained",
-    "rnova": "raw stage-five decoding; no final peptide FDR; no empirical-FDR metrics",
+    "rnova": "raw stage-five decoding; no final peptide FDR",
     "validation_boundary": "Monodelphis is validation-only and excluded from every benchmark/test result",
     "motifs": "predictor-conditioned plausibility, not correctness; paired populations and exclusions retained",
 }
@@ -1280,8 +1280,6 @@ def _panel_commands(campaign: Path, settings: dict, destination: Path) -> list[l
             root / "bootstrap/results/spectrum",
             "--pooled-regime-root",
             root / "bootstrap/results/regime",
-            "--exclude-bootstrap-metric",
-            "fdr_recall",
             "--workers",
             settings["workers"],
         ),

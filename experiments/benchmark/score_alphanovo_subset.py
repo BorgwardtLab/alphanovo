@@ -85,6 +85,7 @@ def _species_metrics_inputs(
         "prediction": _file_identity(prediction_path),
         "target_hdf": _file_identity(Path(target_hdf)),
         "prediction_alphabet": _prediction_alphabet_record(alphabet),
+        "scoring_metric_names": list(PUBLISHED_METRIC_NAMES),
         "reference_repair_inputs": reference_repair_inputs(reference_repair),
     }
 
@@ -107,8 +108,10 @@ def species_metrics_artifact_status(
         recorded = json.loads(provenance_path.read_text())
         if not isinstance(recorded, dict):
             return False, f"invalid species metrics record object: {provenance_path}"
-        if recorded.get("schema_version") != SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION:
-            return False, f"invalid species metrics record schema: {provenance_path}"
+        if recorded.get("schema_version") != SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION or recorded.get(
+            "scoring_metric_names"
+        ) != list(PUBLISHED_METRIC_NAMES):
+            return False, f"invalid species metrics record schema or metric selection: {provenance_path}"
         if recorded.get("prediction_alphabet") != _prediction_alphabet_record(alphabet):
             return False, f"species metrics alphabet mismatch: {provenance_path}"
     except (ValueError, OSError, UnicodeError) as error:

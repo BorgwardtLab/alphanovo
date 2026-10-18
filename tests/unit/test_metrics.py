@@ -24,7 +24,6 @@ from alphanovo.utils.metrics import (
     MassMatchesPrecursor,
     MassPrecisionRecall,
     MassPrecisionRecallBatched,
-    MassRecallAtFDR,
     PeptideJaccard,
     PeptideJaccardCount,
     PeptideLevenshtein,
@@ -820,18 +819,6 @@ class TestMassPrecisionRecall:
         for key in ("aa_prec", "aa_recall", "pep_recall", "pep_precision"):
             assert key in unbatched
             assert float(unbatched[key]) == pytest.approx(float(batched[key]))
-
-
-class TestMassRecallAtFDR:
-    """Tests for MassRecallAtFDR metric."""
-
-    def test_mass_recall_at_fdr(self, request) -> None:
-        truth, pred, confidences, _, _, _data = prepare_mass_peptides("peptides_with_confidence", request)
-
-        result = compute_mass_metrics(truth, pred, MassRecallAtFDR, confidences=confidences, fdr=0.05)
-
-        assert result["recall"] == pytest.approx(0.4, abs=1e-4)
-        assert result["threshold"] == pytest.approx(0.9, abs=1e-4)
 
 
 class TestMassMatchesPrecursor:

@@ -162,8 +162,6 @@ def _availability(
     intervals: _IntervalLookup,
 ) -> tuple[str, tuple[float, float, float] | None]:
     status = statuses.get((species, model), "missing")
-    if status == "not_evaluated":
-        return status, None
     interval = intervals.get((species, model))
     if interval is not None:
         return "observed", interval
@@ -555,11 +553,9 @@ def plot_five_species_summary(
 ) -> list[Figure]:
     """Plot the per-species benchmark and digest summary for a cross-species cell.
 
-    Columns are species in configured order. The two stacks are exported apart
-    because one figure carrying all seven rows stands 237 mm tall, past the
-    170 mm ceiling: the metric stack holds the five benchmark metrics as model
-    point-and-interval bars, and the digest stack holds the PTM breakdown and
-    the C-terminal residue distribution that fingerprints the protease.
+    Columns are species in configured order. Separate stacks keep the metric
+    point-and-interval bars apart from the PTM breakdown and C-terminal residue
+    distribution that fingerprints the protease.
 
     Parameters
     ----------
@@ -768,9 +764,6 @@ def _regime_intervals(
     fallbacks: dict[str, str] = {}
     for model in models:
         member_states = {_availability(species, model, statuses, intervals)[0] for species in group_species}
-        if member_states == {"not_evaluated"}:
-            fallbacks[model] = "not_evaluated"
-            continue
         interval = source.get((key, model))
         if interval is not None:
             resolved[model] = interval

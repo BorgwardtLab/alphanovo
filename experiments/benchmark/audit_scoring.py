@@ -60,7 +60,7 @@ app = typer.Typer(add_completion=False)
 
 
 def pooled_statistics(groups: list[dict[str, np.ndarray]]) -> dict[str, float]:
-    """Reduce pooled spectrum counts and one global confidence ranking.
+    """Reduce pooled spectrum counts.
 
     Parameters
     ----------
@@ -70,7 +70,7 @@ def pooled_statistics(groups: list[dict[str, np.ndarray]]) -> dict[str, float]:
     Returns
     -------
     dict[str, float]
-        Spectrum-pooled metrics, including globally thresholded FDR recall.
+        Spectrum-pooled peptide and amino-acid precision and recall.
     """
     if not groups or any(group.keys() != groups[0].keys() for group in groups):
         raise ValueError("pooled statistics require matching array fields")
@@ -429,7 +429,7 @@ def aggregate(output_root: Path = DEFAULT_OUTPUT, source_root: Path = WORKSPACE)
         out / "summary.json",
         {
             "macro_aggregation": "equal-weight species mean",
-            "pooled_aggregation": "all spectra; global confidence threshold for recall at 5% empirical FDR",
+            "pooled_aggregation": "all spectra",
             "recall_interval": "paired within-species spectrum bootstrap, 10000 replicates, seed 42; fixed species",
             "species": results,
         },

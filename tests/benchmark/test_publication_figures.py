@@ -372,7 +372,7 @@ def test_species_race_reports_missingness_once_in_header_and_legend_is_observed_
             ("AlphaNovo", 3, "missing"),
             ("Casanovo", 1, "missing"),
             ("ModaNovo", 0, "missing"),
-            ("RNoVA", 0, "not_evaluated"),
+            ("RNoVA", 0, "not_applicable"),
         ):
             observed = species_index < n_observed
             rows.append(
@@ -380,18 +380,18 @@ def test_species_race_reports_missingness_once_in_header_and_legend_is_observed_
                     "model": model,
                     "dataset": "five_deleaked",
                     "species": species,
-                    "fdr_recall": 0.6 + 0.02 * species_index if observed else np.nan,
-                    "status_fdr_recall": "observed" if observed else unavailable_status,
+                    "aa_recall": 0.6 + 0.02 * species_index if observed else np.nan,
+                    "status_aa_recall": "observed" if observed else unavailable_status,
                 }
             )
     table = pd.DataFrame(rows)
 
     assert hasattr(publication_figures, "availability_header")
     assert hasattr(publication_figures, "plot_species_race")
-    header, observed_models = publication_figures.availability_header(table, "fdr_recall", "five_deleaked")
-    fig = publication_figures.plot_species_race(table, "fdr_recall", "five_deleaked")
+    header, observed_models = publication_figures.availability_header(table, "aa_recall", "five_deleaked")
+    fig = publication_figures.plot_species_race(table, "aa_recall", "five_deleaked")
 
-    assert header == ("Partial · Casanovo 1/3 species\nNo result · ModaNovo\nNot evaluated by policy · RNoVA")
+    assert header == ("Partial · Casanovo 1/3 species\nNo result · ModaNovo\nNot applicable · RNoVA")
     assert observed_models == {"AlphaNovo", "Casanovo"}
     assert any(text.get_text() == header for text in fig.texts)
     assert [text.get_text() for text in fig.legends[0].get_texts()] == ["AlphaNovo", "Casanovo"]
@@ -790,32 +790,6 @@ def test_availability_matrix_is_categorical_and_discloses_partial_coverage(real_
     assert any(text.get_text() == "1/3" for text in ax.texts)
     assert any(text.get_text() == "\N{MULTIPLICATION SIGN}" for text in ax.texts)
     assert ax.images[0].get_cmap().name == "benchmark_availability"
-    plt.close(fig)
-
-
-def test_availability_matrix_distinguishes_policy_exclusion_from_missing_and_not_applicable():
-    table = pd.DataFrame(
-        [
-            {
-                "model": "RNoVA",
-                "dataset": "five_deleaked",
-                "species": "species_a",
-                "fdr_recall": np.nan,
-                "status_fdr_recall": "not_evaluated",
-            }
-        ]
-    )
-
-    fig = plot_availability_matrix(table, metric="fdr_recall")
-
-    assert [text.get_text() for text in fig.axes[0].texts] == ["\N{LOZENGE}"]
-    assert [text.get_text() for text in fig.legends[0].get_texts()] == [
-        "observed",
-        "Partial coverage",
-        "No result",
-        "Not evaluated by policy",
-        "Not applicable",
-    ]
     plt.close(fig)
 
 

@@ -134,7 +134,7 @@ def test_registered_group_selects_manifest_caches(tmp_path: Path):
         seed=7,
     )
 
-    assert len(summary) == 10
+    assert len(summary) == 8
     bootstrap_metrics.validate_outputs(output_root / "cell/species/bootstrap")
 
 
@@ -169,77 +169,28 @@ def test_bootstrap_point_metrics_count_negative_confidence_predictions(tmp_path:
     assert summary.loc["pep_precision", "point"] == pytest.approx(2 / 3)
 
 
-@pytest.mark.parametrize(
-    ("matches", "confidence", "weights", "fdr", "expected"),
-    [
-        pytest.param([1, 0, 1, 1], [4.0, 3.0, 2.0, 1.0], [1, 1, 1, 1], 0.25, 0.75, id="recovery"),
-        pytest.param([1, 0], [1.0, 1.0], [1, 1], 0.25, 0.0, id="confidence-tie"),
-        pytest.param([1, 0, 1], [0.9, 0.8, 0.7], [2, 1, 1], 0.25, 0.75, id="weighted-rows"),
-        pytest.param([1, 1], [np.nan, 0.9], [2, 0], 0.05, 0.0, id="empty-valid-ranking"),
-    ],
-)
-def test_bootstrap_fdr_recall_uses_direct_selector(
-    matches: list[int],
-    confidence: list[float],
-    weights: list[int],
-    fdr: float,
-    expected: float,
-):
-    arrays = {
-        "pep_match": np.asarray(matches, dtype=np.int8),
-        "confidence": np.asarray(confidence, dtype=np.float64),
+@pytest.mark.parametrize("entrypoint", ["group", "pooled", "macro"])
+@pytest.mark.parametrize("model", ["A", "RNoVA"])
+def test_bootstrap_outputs_peptide_and_amino_acid_rates(tmp_path: Path, entrypoint: str, model: str):
+    cache = _write_cache(tmp_path / "cache.npz", model, confidence=np.array([np.nan, -0.4, 0.8]))
+    output_prefix = tmp_path / "bootstrap"
+    runners = {
+        "group": lambda: bootstrap_metrics.bootstrap_group([cache], output_prefix, num_replicates=4, seed=12),
+        "pooled": lambda: bootstrap_metrics.bootstrap_pooled_group(
+            [cache], output_prefix, regime="pooled", species_order=["species"], num_replicates=4, seed=12
+        ),
+        "macro": lambda: bootstrap_metrics.bootstrap_macro_group([cache], output_prefix, replicates=4, seed=12),
     }
 
-    recall = bootstrap_metrics._fdr_recall(arrays, np.asarray(weights, dtype=np.int64), fdr=fdr)
+    summary = runners[entrypoint]().set_index("metric")
+    expected = {"pep_recall": 2 / 3, "pep_precision": 2 / 3, "aa_recall": 3 / 5, "aa_precision": 3 / 5}
 
-    assert recall == pytest.approx(expected)
-
-
-def test_bootstrap_fdr_point_and_replicates_match_direct_selector(tmp_path: Path):
-    confidence = np.array([0.9, 0.8, 0.7])
-    cache = _write_cache(tmp_path / "fdr.npz", "A", confidence=confidence)
-    seed = 12
-    num_replicates = 4
-
-    summary = bootstrap_metrics.bootstrap_group(
-        [cache],
-        tmp_path / "fdr_bootstrap",
-        num_replicates=num_replicates,
-        seed=seed,
-    ).set_index("metric")
-    draws = np.concatenate(list(bootstrap_metrics._weight_chunks(3, num_replicates, seed, 32)))
-    matches = np.array([1, 0, 1], dtype=np.int8)
-    expected_point, _ = bootstrap_metrics.recall_at_fdr(matches, confidence, denominator=3)
-    expected_replicates = np.array(
-        [
-            bootstrap_metrics.recall_at_fdr(
-                matches,
-                confidence,
-                weights=weights,
-                denominator=float(weights.sum()),
-            )[0]
-            for weights in draws
-        ]
-    )
-
-    assert summary.loc["fdr_recall", "point"] == pytest.approx(expected_point)
-    with np.load(tmp_path / "fdr_bootstrap.npz") as archive:
-        assert archive["A__fdr_recall"] == pytest.approx(expected_replicates)
-
-
-def test_rnova_bootstrap_omits_shared_fdr_point_and_replicates(tmp_path: Path):
-    cache = _write_cache(tmp_path / "rnova.npz", "RNoVA")
-
-    summary = bootstrap_metrics.bootstrap_group(
-        [cache],
-        tmp_path / "rnova-bootstrap",
-        num_replicates=4,
-        seed=12,
-    )
-
-    assert set(summary["metric"]) == set(bootstrap_metrics.RACE_METRICS) - {"fdr_recall"}
-    with np.load(tmp_path / "rnova-bootstrap.npz") as archive:
-        assert not any(key.endswith("__fdr_recall") for key in archive.files)
+    assert summary["point"].to_dict() == pytest.approx(expected)
+    with np.load(output_prefix.with_suffix(".npz")) as archive:
+        assert set(archive.files) == {f"{model}__{metric}" for metric in expected}
+        assert all(archive[key].shape == (4,) for key in archive.files)
+    provenance = json.loads(output_prefix.with_suffix(".json").read_text())
+    assert set(provenance["metric_order"]) == set(expected)
 
 
 def test_competitor_cache_parses_target_mgf_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
@@ -1046,12 +997,32 @@ def test_pooled_bootstrap_weights_species_by_spectrum_count(tmp_path: Path):
     # Spectrum-pooled 2/8, not the unweighted species mean of (1.0 + 0.0) / 2.
     assert recall["point"] == pytest.approx(0.25)
     assert recall["ci_low"] < recall["point"] < recall["ci_high"]
-    # No model carries confidence, so recall at FDR is absent rather than invented.
-    assert set(summary["metric"]) == set(bootstrap_metrics.RACE_METRICS) - {"fdr_recall"}
+    assert set(summary["metric"]) == set(bootstrap_metrics.RACE_METRICS)
     provenance = json.loads((tmp_path / "pooled.json").read_text())
     assert provenance["pooled"] is True
     assert provenance["species_order"] == ["small", "large"]
     assert provenance["species_n_spectra"] == {"small": 2, "large": 6}
+
+
+def test_pooled_bootstrap_accepts_different_confidence_availability_across_species(tmp_path: Path):
+    caches = [
+        _write_cache(tmp_path / "scored.npz", "A"),
+        _write_species_cache(tmp_path / "unscored.npz", "A", "other", [1, 0]),
+    ]
+
+    summary = bootstrap_metrics.bootstrap_pooled_group(
+        caches,
+        tmp_path / "pooled",
+        regime="regime",
+        species_order=["species", "other"],
+        num_replicates=4,
+        seed=1,
+    ).set_index("metric")
+
+    assert summary["point"].to_dict() == pytest.approx(
+        {"pep_recall": 3 / 5, "pep_precision": 3 / 5, "aa_recall": 4 / 7, "aa_precision": 4 / 7}
+    )
+    assert summary["n_spectra"].eq(5).all()
 
 
 def test_pooled_bootstrap_rejects_non_rectangular_group(tmp_path: Path):

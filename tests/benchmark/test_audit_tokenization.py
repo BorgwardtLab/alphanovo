@@ -60,11 +60,11 @@ def test_comparison_allows_recovered_confidence_but_rejects_loss(arrays):
         _compare_arrays(arrays, changed)
 
 
-def test_confidenceless_predictions_have_no_fdr_estimate(arrays):
+def test_confidenceless_predictions_retain_accuracy_metrics(arrays):
     del arrays["confidence"]
     summary = _statistics(arrays)
     assert summary["confidence_available"] is False
-    assert "fdr_recall" not in summary["metrics"]
+    assert set(summary["metrics"]) == {"pep_recall", "pep_precision", "aa_recall", "aa_precision"}
     assert _compare_arrays(arrays, arrays)["recovered_confidence"] == 0
 
 

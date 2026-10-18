@@ -17,7 +17,6 @@ from experiments.benchmark.report import (
     load_quality,
     load_sequence_coverage,
     merge_expected_results,
-    metric_status,
     reconcile_direct_intervals,
 )
 from experiments.benchmark.spectral_quality import (
@@ -59,24 +58,6 @@ def test_non_applicable_cell_discards_stale_observed_value():
     assert table.loc[0, "status_pep_recall"] == "not_applicable"
 
 
-def test_rnova_fdr_is_not_evaluated_by_policy():
-    assert metric_status("RNoVA", "fdr_recall", np.nan) == "not_evaluated"
-
-
-def test_rnova_stale_observed_fdr_is_rejected_by_policy():
-    assert metric_status("RNoVA", "fdr_recall", 0.4) == "not_evaluated"
-
-
-def test_merge_discards_stale_rnova_fdr_value():
-    grid = _grid().assign(model="RNoVA")
-    real = grid.assign(fdr_recall=0.4)
-
-    table = merge_expected_results(grid, real)
-
-    assert pd.isna(table.loc[0, "fdr_recall"])
-    assert table.loc[0, "status_fdr_recall"] == "not_evaluated"
-
-
 def test_merge_adds_metric_statuses_without_placeholder_columns():
     table = merge_expected_results(_grid(), _grid().assign(pep_recall=0.6))
 
@@ -107,7 +88,7 @@ def test_direct_bootstrap_interval_reconciles_missing_master_metric():
 
     assert reconciled.loc[0, "pep_recall"] == pytest.approx(0.115)
     assert reconciled.loc[0, "status_pep_recall"] == "observed"
-    assert reconciled.loc[0, "status_fdr_recall"] == "missing"
+    assert reconciled.loc[0, "status_pep_precision"] == "missing"
 
 
 def test_direct_bootstrap_interval_preserves_matching_current_master_point():
@@ -164,81 +145,29 @@ def test_direct_bootstrap_interval_rejects_stale_point_against_current_master():
         reconcile_direct_intervals(table, direct)
 
 
-def test_direct_bootstrap_interval_cannot_restore_rnova_fdr():
-    grid = _grid().assign(model="RNoVA")
-    table = merge_expected_results(grid, grid.assign(fdr_recall=0.4))
-    direct = pd.DataFrame(
-        [
-            {
-                "model": "RNoVA",
-                "dataset": "five_deleaked",
-                "species": "a",
-                "metric": "fdr_recall",
-                "point": 0.4,
-                "ci_low": 0.3,
-                "ci_high": 0.5,
-            }
-        ]
-    )
-
-    reconciled = reconcile_direct_intervals(table, direct)
-
-    assert pd.isna(reconciled.loc[0, "fdr_recall"])
-    assert reconciled.loc[0, "status_fdr_recall"] == "not_evaluated"
-
-
 def test_exclude_bootstrap_metrics_removes_direct_and_replicate_evidence():
     direct = pd.DataFrame(
         [
             {"model": "AlphaNovo", "metric": "pep_recall"},
-            {"model": "AlphaNovo", "metric": "fdr_recall"},
+            {"model": "AlphaNovo", "metric": "aa_recall"},
         ]
     )
     evidence = BootstrapEvidence(
         direct=direct,
         replicates={
             ("cell", "species", "AlphaNovo", "pep_recall"): np.array([0.4]),
-            ("cell", "species", "AlphaNovo", "fdr_recall"): np.array([0.2]),
+            ("cell", "species", "AlphaNovo", "aa_recall"): np.array([0.2]),
         },
         provenance=pd.DataFrame([{"dataset": "cell"}]),
     )
 
-    filtered = report._exclude_bootstrap_metrics(evidence, ["fdr_recall"])
+    filtered = report._exclude_bootstrap_metrics(evidence, ["aa_recall"])
 
     assert filtered.direct["metric"].tolist() == ["pep_recall"]
     assert list(filtered.replicates) == [("cell", "species", "AlphaNovo", "pep_recall")]
     pd.testing.assert_frame_equal(filtered.provenance, evidence.provenance)
     with pytest.raises(ValueError, match="unknown excluded bootstrap metrics"):
         report._exclude_bootstrap_metrics(evidence, ["not_a_metric"])
-
-
-def test_bootstrap_evidence_filter_drops_only_rnova_fdr():
-    evidence = BootstrapEvidence(
-        direct=pd.DataFrame(
-            [
-                {"model": "RNoVA", "metric": "pep_recall"},
-                {"model": "RNoVA", "metric": "fdr_recall"},
-                {"model": "Casanovo", "metric": "fdr_recall"},
-            ]
-        ),
-        replicates={
-            ("cell", "species", "RNoVA", "pep_recall"): np.array([0.4]),
-            ("cell", "species", "RNoVA", "fdr_recall"): np.array([0.2]),
-            ("cell", "species", "Casanovo", "fdr_recall"): np.array([0.3]),
-        },
-        provenance=pd.DataFrame(),
-    )
-
-    filtered = report._exclude_bootstrap_metrics(evidence, [])
-
-    assert filtered.direct[["model", "metric"]].to_dict("records") == [
-        {"model": "RNoVA", "metric": "pep_recall"},
-        {"model": "Casanovo", "metric": "fdr_recall"},
-    ]
-    assert list(filtered.replicates) == [
-        ("cell", "species", "RNoVA", "pep_recall"),
-        ("cell", "species", "Casanovo", "fdr_recall"),
-    ]
 
 
 def test_expected_grid_reconstructs_observed_and_missing_species(tmp_path):
@@ -473,9 +402,8 @@ def test_species_race_catalog_contains_every_metric_and_headline_dataset(tmp_pat
                     "species": species,
                 }
                 for metric in METRICS:
-                    unavailable = model == "RNoVA" and metric == "fdr_recall"
-                    row[metric] = np.nan if unavailable else 0.5 + 0.02 * species_index
-                    row[f"status_{metric}"] = "not_evaluated" if unavailable else "observed"
+                    row[metric] = 0.5 + 0.02 * species_index
+                    row[f"status_{metric}"] = "observed"
                 rows.append(row)
 
     table = pd.DataFrame(rows)
@@ -691,7 +619,6 @@ def test_gallery_catalog_covers_every_cell_metric_and_species(monkeypatch, galle
     assert {
         "benchmark-landscape",
         "result-availability",
-        "fdr-result-availability",
     }.issubset({record.slug for record in records})
 
 
