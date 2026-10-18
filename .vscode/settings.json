@@ -1,8 +1,0 @@
-{
-  "files.exclude": {
-    "**/.pytest_cache": true,
-    "**/.ruff_cache": true,
-    "**/.uv-cache": true,
-    "**/.venv": true
-  }
-}
