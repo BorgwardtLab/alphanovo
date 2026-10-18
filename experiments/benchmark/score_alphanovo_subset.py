@@ -1,4 +1,15 @@
-"""Recompute AlphaNovo metrics from subsetted prediction CSVs."""
+"""Score saved AlphaNovo predictions against a benchmark cell's labelled HDFs.
+
+The target HDFs define which spectra belong to the evaluated cohort. For a
+deleaked cohort, upstream preparation removes spectra whose reference peptides
+match the exclusion sequences. ``subset_v2_predictions`` then selects the
+corresponding saved predictions using a manifest of retained spectra.
+
+This scorer accepts those filtered CSVs or fresh predictions for the cohort,
+selects beam rank zero, and aligns predictions to the HDF spectrum order.
+Spectra with unknown acquisition charge remain in the scoring denominator with
+empty predictions.
+"""
 
 import json
 import os
@@ -139,7 +150,8 @@ def _hdf_spec_indices(target_hdf: Path) -> np.ndarray:
         return np.asarray(handle[dataset_path][:], dtype=np.int64)
 
 
-def _aligned_best_frame(prediction_path: Path, target_hdf: Path, authoritative: PreparedGroundTruth) -> pd.DataFrame:
+def _read_best_beam_predictions(prediction_path: Path) -> pd.DataFrame:
+    """Select rank-zero predictions with unique native spectrum indices."""
     frame = pd.read_csv(prediction_path)
     missing = REQUIRED_COLUMNS - set(frame.columns)
     if missing:
@@ -147,22 +159,19 @@ def _aligned_best_frame(prediction_path: Path, target_hdf: Path, authoritative: 
     best = frame.loc[frame["beam_rank"].astype(int).eq(0)].copy()
     if best["spec_idx"].duplicated().any():
         raise ValueError("AlphaNovo prediction must contain one best-beam row per spectrum")
+    return best
 
-    hdf_spec_idx = _hdf_spec_indices(target_hdf)
-    prediction_spec_idx = pd.to_numeric(best["spec_idx"], errors="raise").to_numpy(dtype=np.int64)
-    usable = torch.where(authoritative.charge > 0)[0].numpy()
-    if len(usable) != len(hdf_spec_idx):
-        if not np.array_equal(np.sort(prediction_spec_idx), np.arange(len(usable))):
-            raise ValueError("AlphaNovo prediction must contain one dense best-beam row per usable HDF spectrum")
-        best["_target_row"] = usable[prediction_spec_idx]
-        best = best.set_index("_target_row").reindex(range(len(hdf_spec_idx)))
-        unavailable = authoritative.charge.numpy() == 0
-        best.loc[unavailable, "peptide_prediction"] = "[]"
-        best.loc[unavailable, "score"] = np.nan
-        return best.reset_index()
-    if best.empty or len(prediction_spec_idx) != len(hdf_spec_idx):
+
+def _full_hdf_target_positions(
+    prediction_spec_idx: np.ndarray,
+    hdf_spec_idx: np.ndarray,
+    target_hdf: Path,
+) -> np.ndarray:
+    """Map original spectrum IDs, or legacy all-zero HDF ordinals, to HDF positions."""
+    assert prediction_spec_idx.ndim == 1
+    assert hdf_spec_idx.ndim == 1
+    if len(prediction_spec_idx) == 0 or len(prediction_spec_idx) != len(hdf_spec_idx):
         raise ValueError("AlphaNovo prediction must contain one best-beam prediction per HDF spectrum")
-
     if np.all(hdf_spec_idx == 0):
         expected = np.arange(len(hdf_spec_idx), dtype=np.int64)
         if not np.array_equal(np.sort(prediction_spec_idx), expected):
@@ -170,15 +179,62 @@ def _aligned_best_frame(prediction_path: Path, target_hdf: Path, authoritative: 
                 "AlphaNovo target HDF uses legacy all-zero spec_idx values, "
                 f"but predictions are not indexed as contiguous HDF rows: {target_hdf}"
             )
-        best["_target_row"] = prediction_spec_idx
+        return prediction_spec_idx
+    positions = {int(spec_idx): row for row, spec_idx in enumerate(hdf_spec_idx)}
+    if len(positions) != len(hdf_spec_idx):
+        raise ValueError(f"AlphaNovo target HDF has duplicate spec_idx values: {target_hdf}")
+    if set(map(int, prediction_spec_idx)) != set(positions):
+        raise ValueError("AlphaNovo prediction must contain one best-beam prediction per HDF spectrum")
+    target_positions = np.asarray([positions[int(spec_idx)] for spec_idx in prediction_spec_idx], dtype=np.int64)
+    assert np.array_equal(np.sort(target_positions), np.arange(len(hdf_spec_idx)))
+    return target_positions
+
+
+def _restore_unavailable_spectra(
+    best: pd.DataFrame,
+    prediction_spec_idx: np.ndarray,
+    usable_positions: np.ndarray,
+    reference_charge: np.ndarray,
+    hdf_spectrum_count: int,
+) -> pd.DataFrame:
+    """Map dense usable-spectrum ordinals to full HDF positions and fill charge-zero gaps."""
+    assert prediction_spec_idx.ndim == usable_positions.ndim == reference_charge.ndim == 1
+    assert len(reference_charge) == hdf_spectrum_count
+    assert np.array_equal(usable_positions, np.flatnonzero(reference_charge > 0))
+    if not np.array_equal(np.sort(prediction_spec_idx), np.arange(len(usable_positions))):
+        raise ValueError("AlphaNovo prediction must contain one dense best-beam row per usable HDF spectrum")
+    best["_target_row"] = usable_positions[prediction_spec_idx]
+    best = best.set_index("_target_row").reindex(range(hdf_spectrum_count))
+    unavailable = reference_charge == 0
+    best.loc[unavailable, "peptide_prediction"] = "[]"
+    best.loc[unavailable, "score"] = np.nan
+    restored_indices = best.loc[usable_positions, "spec_idx"].to_numpy(dtype=np.int64)
+    assert np.array_equal(restored_indices, np.arange(len(usable_positions)))
+    assert not best.loc[unavailable, "spec_idx"].notna().any()
+    return best.reset_index()
+
+
+def _aligned_best_frame(prediction_path: Path, target_hdf: Path, authoritative: PreparedGroundTruth) -> pd.DataFrame:
+    """Return best-beam predictions in HDF order, retaining unavailable spectrum opportunities."""
+    assert authoritative.charge.ndim == 1
+    best = _read_best_beam_predictions(prediction_path)
+    hdf_spec_idx = _hdf_spec_indices(target_hdf)
+    assert len(hdf_spec_idx) == len(authoritative.sequence) == len(authoritative.charge)
+    prediction_spec_idx = pd.to_numeric(best["spec_idx"], errors="raise").to_numpy(dtype=np.int64)
+    usable_positions = torch.where(authoritative.charge > 0)[0].numpy()
+    if len(usable_positions) != len(hdf_spec_idx):
+        best = _restore_unavailable_spectra(
+            best,
+            prediction_spec_idx,
+            usable_positions,
+            authoritative.charge.numpy(),
+            len(hdf_spec_idx),
+        )
     else:
-        positions = {int(spec_idx): row for row, spec_idx in enumerate(hdf_spec_idx)}
-        if len(positions) != len(hdf_spec_idx):
-            raise ValueError(f"AlphaNovo target HDF has duplicate spec_idx values: {target_hdf}")
-        if set(map(int, prediction_spec_idx)) != set(positions):
-            raise ValueError("AlphaNovo prediction must contain one best-beam prediction per HDF spectrum")
-        best["_target_row"] = [positions[int(spec_idx)] for spec_idx in prediction_spec_idx]
-    return best.sort_values("_target_row", kind="stable")
+        best["_target_row"] = _full_hdf_target_positions(prediction_spec_idx, hdf_spec_idx, target_hdf)
+        best = best.sort_values("_target_row", kind="stable")
+    assert np.array_equal(best["_target_row"].to_numpy(), np.arange(len(hdf_spec_idx)))
+    return best
 
 
 def _remap_prediction_rows(

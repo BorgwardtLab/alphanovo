@@ -124,7 +124,6 @@ def test_score_prediction_species_uses_persisted_alphabet_contract(tmp_path):
     contract.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": ["A"],
                 "modifications": {"[Custom@Any_N-term]": 42.0},
                 "smiles_equivalences": {},
@@ -173,7 +172,6 @@ def test_alphabet_contract_rejects_inconsistent_tokens(tmp_path):
     contract.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": ["A"],
                 "modifications": {},
                 "smiles_equivalences": {},
@@ -304,18 +302,25 @@ def test_alphanovo_cannot_credit_prediction_of_an_unavailable_reference(alpha_un
     assert np.isnan(pair.confidence[1].item())
 
 
-def test_all_known_alphanovo_inputs_preserve_original_noncontiguous_spectrum_ids(tmp_path):
+@pytest.mark.parametrize(
+    ("reference_indices", "prediction_indices"),
+    [
+        pytest.param([10, 30], [30, 10], id="full-hdf-spectrum-ids"),
+        pytest.param([0, 0], [1, 0], id="legacy-hdf-position-indices"),
+    ],
+)
+def test_alphanovo_reorders_predictions_to_hdf_spectrum_order(tmp_path, reference_indices, prediction_indices):
     alphabet = Alphabet()
     target_hdf = tmp_path / "targets.hdf"
     _write_hdf(target_hdf, ["A", "D"])
     with h5py.File(target_hdf, "r+") as handle:
-        handle["library/precursor_df/spec_idx"][:] = [10, 30]
+        handle["library/precursor_df/spec_idx"][:] = reference_indices
     path = tmp_path / "native.csv"
     pd.DataFrame(
         {
             "peptide_prediction": [alphabet.encode("D", "", ""), alphabet.encode("A", "", "")],
             "score": [0.8, 0.9],
-            "spec_idx": [30, 10],
+            "spec_idx": prediction_indices,
             "beam_rank": [0, 0],
         }
     ).to_csv(path, index=False)
@@ -323,6 +328,52 @@ def test_all_known_alphanovo_inputs_preserve_original_noncontiguous_spectrum_ids
     metrics = score_alphanovo_subset.compute_prediction_metrics(pair)
     assert metrics["test/mass_precision_recall_batched_pep_recall"] == 1.0
     assert pair.confidence.tolist() == [0.9, 0.8]
+
+
+@pytest.mark.parametrize(
+    ("reference_indices", "prediction_indices", "error"),
+    [
+        pytest.param([10, 30], [10], "one best-beam prediction per HDF spectrum", id="missing-spectrum"),
+        pytest.param([10, 30], [10, 20], "one best-beam prediction per HDF spectrum", id="unknown-spectrum"),
+        pytest.param([10, 10], [10, 30], "duplicate spec_idx values", id="duplicate-reference-id"),
+        pytest.param([0, 0], [0, 2], "legacy all-zero spec_idx values", id="gapped-legacy-positions"),
+        pytest.param([10, 30], [10, 10], "one best-beam row per spectrum", id="duplicate-best-beam"),
+        pytest.param([0, 0], [], "one best-beam prediction per HDF spectrum", id="empty-predictions"),
+    ],
+)
+def test_alphanovo_rejects_invalid_spectrum_alignment(tmp_path, reference_indices, prediction_indices, error):
+    alphabet = Alphabet()
+    target_hdf = tmp_path / "targets.hdf"
+    _write_hdf(target_hdf, ["A"] * len(reference_indices))
+    with h5py.File(target_hdf, "r+") as handle:
+        handle["library/precursor_df/spec_idx"][:] = reference_indices
+    path = tmp_path / "native.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction": [alphabet.encode("A", "", "")] * len(prediction_indices),
+            "score": [0.9] * len(prediction_indices),
+            "spec_idx": prediction_indices,
+            "beam_rank": [0] * len(prediction_indices),
+        }
+    ).to_csv(path, index=False)
+
+    with pytest.raises(ValueError, match=error):
+        score_alphanovo_subset.prepare_alphanovo_pair(path, target_hdf, alphabet)
+
+
+@pytest.mark.parametrize("missing_column", ["peptide_prediction", "score", "spec_idx", "beam_rank"])
+def test_alphanovo_rejects_missing_prediction_columns(tmp_path, missing_column):
+    alphabet = Alphabet()
+    path = tmp_path / "native.csv"
+    frame = pd.DataFrame(
+        {"peptide_prediction": [alphabet.encode("A", "", "")], "score": [0.9], "spec_idx": [0], "beam_rank": [0]}
+    )
+    frame.drop(columns=missing_column).to_csv(path, index=False)
+    target_hdf = tmp_path / "targets.hdf"
+    _write_hdf(target_hdf, ["A"])
+
+    with pytest.raises(ValueError, match=f"missing columns: \\['{missing_column}'\\]"):
+        score_alphanovo_subset.prepare_alphanovo_pair(path, target_hdf, alphabet)
 
 
 @pytest.mark.parametrize("native_indices", [[0, 1, 2], [0, 2], [10, 30]])
