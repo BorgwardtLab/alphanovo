@@ -102,9 +102,8 @@ def get_unbatchable_metrics(
         Dictionary mapping metric names to metric objects. Includes all metrics
         that are not batchable.
     """
-    metrics: dict[str, torchmetrics.Metric] = {
+    return {
         f"{prefix}/mass_auc": MassAUC(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_precision_recall": MassPrecisionRecall(alphabet=alphabet, max_len=max_len),
         f"{prefix}/mass_recall_at_fdr": MassRecallAtFDR(alphabet=alphabet, max_len=max_len),
     }
-    return metrics
