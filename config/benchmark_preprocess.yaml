@@ -1,0 +1,4 @@
+defaults:
+  - /hydra/launcher@compute.submitit: submitit_slurm
+  - /compute: benchmark_preprocess
+  - _self_

@@ -1,14 +1,26 @@
-"""Preprocessing helpers for benchmark dataset cells.
+"""Prepare species benchmark reference HDFs from labelled MGF files.
 
-Covers two dataset cells:
-- five_leaked: 74 pre-existing HDF shards named ``<species>_<int>.hdf``; this module groups them by species.
-- nine_species: ships as MGF only; ``mgf_to_hdf`` converts it using the repo's
-  existing ``MGFParser`` from ``alphanovo.utils.converters.mgf_to_speclib``.
+The ``nine-species`` command converts MGFs from Wen and Noble's balanced
+nine-species re-release (2024, doi:10.1038/s41597-024-04068-4), registered in
+``experiments/benchmark/config/datasets.yaml``, into one
+``<species>.hdf`` per MGF. ``MGFParser`` copies precursor m/z, charge, retention
+time, peaks, and peptide reference annotations from the MGF into AlphaNovo's
+``library/precursor_df`` and fragment datasets. Scoring retains these reference
+HDFs; AlphaNovo inference stages separate copies without peptide labels.
+Competitor inference continues to use the source MGFs.
+Conversion does not recover missing acquisition metadata or remove peptide
+leakage. ``deleak_v2`` also reuses the single-file converter for curated MGFs.
+
+For the MetaPTCM ``five_leaked`` cell, ``map_five_leaked_shards`` groups existing
+``<species>_<integer>.hdf`` validation shards. It neither rewrites those HDFs
+nor filters their spectra. Dataset locations and cohort choices remain in the
+benchmark registry.
 """
 
 import re
 from collections import defaultdict
 from pathlib import Path
+from typing import Annotated
 
 import h5py
 import typer
@@ -24,7 +36,7 @@ def _main() -> None:
 
 
 def hdf_rows(path: Path) -> int:
-    """Return the spectrum row count from a spectral-library HDF.
+    """Return the number of spectra in a reference spectral-library HDF.
 
     Parameters
     ----------
@@ -34,7 +46,7 @@ def hdf_rows(path: Path) -> int:
     Returns
     -------
     int
-        Number of precursor rows.
+        Number of spectra represented by the precursor sequence entries.
     """
     with h5py.File(path, "r") as handle:
         return int(handle["library/precursor_df/sequence"].shape[0])
@@ -66,18 +78,12 @@ def map_five_leaked_shards(validation_dir: Path) -> dict[str, list[Path]]:
 
 
 def mgf_to_hdf(mgf_path: Path, hdf_out: Path) -> Path:
-    """Convert a single MGF file to AlphaNovo HDF spectral-library format.
+    """Convert a labelled MGF into an AlphaNovo reference spectral-library HDF.
 
-    Delegates to ``MGFParser.process_single_file`` from
-    ``alphanovo.utils.converters.mgf_to_speclib``, which is the repo's existing
-    MGF→HDF converter. The three candidates listed in the task brief
-    (``preprocess_training_data.py``, ``convert_hdf_arrow.py``,
-    ``filter_validation_data.py``) all operate on HDF input and do not perform
-    MGF→HDF conversion.
-
-    ``MGFParser.process_single_file`` saves the result as
-    ``<output_folder>/<stem>.hdf``. When that path differs from *hdf_out*, the
-    file is renamed to match the requested destination.
+    Uses ``MGFParser.process_single_file`` with its default conversion settings.
+    Precursor values, spectrum peaks, and peptide reference labels come from
+    the MGF. When the converter's ``<stem>.hdf`` differs from ``hdf_out``, the
+    result is renamed to the requested destination.
 
     Parameters
     ----------
@@ -106,20 +112,44 @@ def mgf_to_hdf(mgf_path: Path, hdf_out: Path) -> Path:
 def nine_species_cell(
     mgf_dir: Path = typer.Argument(..., help="Directory of per-species MGF files to convert."),
     hdf_dir: Path = typer.Argument(..., help="Destination directory for the per-species HDF files."),
+    *,
+    skip_existing: Annotated[bool, typer.Option(help="Keep existing HDFs when retrying a conversion batch.")] = False,
 ) -> None:
-    """Convert every ``*.mgf`` in *mgf_dir* to ``<stem>.hdf`` in *hdf_dir*.
+    """Convert each species MGF to its AlphaNovo reference HDF.
 
-    The committed, reproducible entry point for ``nine_species`` HDF
-    generation (review finding M3): it runs the same ``MGFParser`` the other
-    cells use, so AlphaNovo's HDFs for this cell share conversion parameters
-    with the rest of the suite. Fails loudly if the source dir has no MGFs.
+    Input MGFs are the labelled nine-species-v2 balanced release. Outputs use
+    the same species stems and MGFParser settings as the other benchmark cells.
+    Competitors keep using the source MGFs. AlphaNovo inference stages copies
+    without labels, while scoring retains the converted reference HDFs.
+    Conversion errors stop the command and propagate to the submitting Slurm
+    job. New outputs from failed conversions are removed so retries process
+    them again.
+
+    Parameters
+    ----------
+    mgf_dir : Path
+        Source directory of labelled per-species MGF files.
+    hdf_dir : Path
+        Destination for reference HDFs with matching species stems.
+    skip_existing : bool
+        Keep existing HDFs when retrying a conversion batch.
     """
     mgfs = sorted(Path(mgf_dir).glob("*.mgf"))
     if not mgfs:
         raise typer.BadParameter(f"no .mgf files found in {mgf_dir}")
     for mgf_path in mgfs:
         out = Path(hdf_dir) / f"{mgf_path.stem}.hdf"
-        mgf_to_hdf(mgf_path, out)
+        existed = out.exists()
+        if skip_existing and existed:
+            typer.echo(f"skip {mgf_path.name}: {out} already exists")
+            continue
+        try:
+            mgf_to_hdf(mgf_path, out)
+        except Exception as error:
+            typer.echo(f"Failed to convert {mgf_path} to {out}: {error}", err=True)
+            if not existed:
+                out.unlink(missing_ok=True)
+            raise
         typer.echo(f"{mgf_path.name} -> {out}")
 
 
