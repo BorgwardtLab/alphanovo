@@ -63,7 +63,6 @@ def _write_default_alphabet_contract(path: Path) -> Path:
     path.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": AMINO_ACIDS,
                 "modifications": MODIFICATIONS,
                 "smiles_equivalences": SMILES_EQUIVALENCES,
@@ -366,7 +365,6 @@ def test_alphanovo_cache_uses_persisted_alphabet_for_targets(tmp_path: Path):
     contract.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": ["C", "A"],
                 "modifications": {},
                 "smiles_equivalences": {},

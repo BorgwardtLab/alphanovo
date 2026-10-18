@@ -154,7 +154,6 @@ def _native_pair(tmp_path, references, token_rows, *, reverse=False):
     contract.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": amino_acids,
                 "modifications": modifications,
                 "smiles_equivalences": SMILES_EQUIVALENCES,

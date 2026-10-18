@@ -158,7 +158,6 @@ def saved_alphabet(tmp_path):
     path.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": AMINO_ACIDS,
                 "modifications": MODIFICATIONS,
                 "smiles_equivalences": SMILES_EQUIVALENCES,

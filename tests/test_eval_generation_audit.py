@@ -357,7 +357,6 @@ def native_contract(tmp_path):
     contract.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": ["A", "M"],
                 "modifications": {"[Oxidation@M]": MODIFICATIONS["[Oxidation@M]"]},
                 "smiles_equivalences": {},

@@ -118,7 +118,6 @@ def _write_alphabet_contract(path: Path) -> Path:
     path.write_text(
         json.dumps(
             {
-                "schema_version": 1,
                 "amino_acids": ["A"],
                 "modifications": {},
                 "smiles_equivalences": {},
@@ -139,7 +138,7 @@ def test_metrics_provenance_uses_cell_checkpoint_without_serializing_overrides(t
     pred_dir = tmp_path / "predictions"
     pred_dir.mkdir()
     contract = tmp_path / "alphabet.json"
-    contract.write_text('{"schema_version": 1}')
+    contract.write_text("{}")
     model = ModelSpec(
         name="AlphaNovo",
         kind="alphanovo",

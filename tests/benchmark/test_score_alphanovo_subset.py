@@ -99,11 +99,19 @@ def test_score_prediction_species_scores_only_requested_directory(tmp_path):
     provenance_path = species_dir / "species_metrics.csv.provenance.json"
     assert score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)[0]
     recorded = json.loads(provenance_path.read_text())
+    assert "schema_version" not in recorded
+    metric_names = recorded["scoring_metric_names"]
     del recorded["scoring_metric_names"]
     provenance_path.write_text(json.dumps(recorded))
     reusable, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
     assert not reusable
     assert "metric selection" in reason
+    recorded["scoring_metric_names"] = metric_names
+    recorded["prediction_alphabet"] = {}
+    provenance_path.write_text(json.dumps(recorded))
+    reusable, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
+    assert not reusable
+    assert "alphabet mismatch" in reason
 
 
 def test_score_prediction_species_uses_persisted_alphabet_contract(tmp_path):

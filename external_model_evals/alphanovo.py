@@ -18,7 +18,6 @@ from external_model_evals.peptide import (
     prediction_modification_masses,
 )
 
-ALPHABET_CONTRACT_SCHEMA_VERSION = 1
 _FRAMING_TOKENS = frozenset({"<pad>", "<cls>", "<sep>"})
 _UNRESOLVED_TOKENS = frozenset({"<unk>", "<mask>"})
 _TERMINI = frozenset({"Any_N-term", "Protein_N-term", "Any_C-term", "Protein_C-term"})
@@ -30,8 +29,8 @@ def load_alphabet_contract(path: Path) -> Alphabet:
     Parameters
     ----------
     path : pathlib.Path
-        JSON contract containing the schema version, ordered amino acids,
-        modification delta masses, token names, and SMILES equivalences.
+        JSON contract containing ordered amino acids, modification delta masses,
+        token names, and SMILES equivalences.
 
     Returns
     -------
@@ -41,14 +40,12 @@ def load_alphabet_contract(path: Path) -> Alphabet:
     Raises
     ------
     ValueError
-        If the JSON is invalid, the schema is unsupported, required fields are
-        missing, or the declared tokens disagree with the ordered inputs.
+        If the JSON is invalid, required fields are missing, or the declared
+        tokens disagree with the ordered inputs.
     OSError
         If the contract cannot be read.
     """
     payload = json.loads(Path(path).read_text())
-    if payload.get("schema_version") != ALPHABET_CONTRACT_SCHEMA_VERSION:
-        raise ValueError(f"unsupported alphabet contract schema: {payload.get('schema_version')!r}")
     required = {"amino_acids", "modifications", "smiles_equivalences", "tokens"}
     missing = required - set(payload)
     if missing:
