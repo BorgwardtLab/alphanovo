@@ -12,7 +12,6 @@ test
 cache
 multirun/
 .submitit/
-/casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
 /results/
@@ -433,19 +432,6 @@ pyrightconfig.json
 figures/*.pdf
 figures/*.png
 
-# Historical local baseline environments and upstream checkouts.
-.pixi/
-experiments/benchmark/envs/*/.pixi/
-experiments/benchmark/envs/*/STATUS.md
-experiments/benchmark/envs/*/build.log
-experiments/benchmark/envs/*/*/
-experiments/benchmark/envs/rnova/runtime_manifest.json
-
-# stray wheels pulled into the repo root by env setup (gdown et al.)
-/*.whl
-# default sbatch output when a job does not set --output
-/slurm-*.out
-
 # throwaway probes and one-off verification scripts
 /scratch/
 # generated analysis tables written next to the docs that cite them; regenerate
@@ -466,7 +452,5 @@ docs/competitor_benchmark_validation.md
 docs/competitor_documented_performance.md
 # scored run outputs: local artifacts per AGENTS.md
 /results/
-# manuscript source: its own repository, checked out here for figure placement
-/paper/
 ### Logo pipeline intermediate results and environments ###
 experiments/logo/data/
