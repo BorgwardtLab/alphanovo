@@ -289,7 +289,7 @@ def test_independent_stratum_draws_cannot_supply_macro_uncertainty(paired_eviden
         gallery_data.aggregate_dataset_intervals(paired_evidence, {"cell": ["species_a", "species_b"]})
 
 
-def test_unequal_model_cohorts_do_not_publish_comparable_macro_points(paired_evidence):
+def test_unequal_model_cohorts_do_not_report_comparable_macro_points(paired_evidence):
     direct = paired_evidence.direct
     direct = direct[~((direct.model == "PairedModel") & (direct.species == "species_b"))]
     evidence = gallery_data.BootstrapEvidence(direct, paired_evidence.replicates, pd.DataFrame())

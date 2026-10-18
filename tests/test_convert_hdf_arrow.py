@@ -605,7 +605,7 @@ def test_arrow_to_hdf_preserves_per_fragment_columns(tmp_path: Path) -> None:
         np.testing.assert_array_equal(fragment_group["fragment_numbers"][:], [255, 2, 3])
 
 
-def test_arrow_to_hdf_rejects_fragment_value_type_drift_without_publishing(tmp_path: Path) -> None:
+def test_arrow_to_hdf_rejects_fragment_value_type_drift_without_writing(tmp_path: Path) -> None:
     split_dir = tmp_path / "fragment_type_drift"
     split_dir.mkdir()
     common_data = {

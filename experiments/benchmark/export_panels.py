@@ -5,14 +5,14 @@ dir, and the species benchmark's report dir — because each is written by a dif
 fine for the pipelines and hostile to whoever assembles the figures, who otherwise has to remember
 three paths and which of them is current.
 
-This publishes a flat, self-describing snapshot instead. It is deliberately NOT a symlink farm:
+This exports a flat, self-describing snapshot instead. It is deliberately NOT a symlink farm:
 Illustrator follows a copy reliably and a symlink into a pipeline dir silently changes underneath an
-open document. Every publish writes ``MANIFEST.tsv`` recording source panel paths;
-``check`` checks the publication structure, not content authenticity or source freshness.
+open document. Every export writes ``MANIFEST.tsv`` recording source panel paths;
+``check`` checks the export structure, not content authenticity or source freshness.
 
-    uv run python -m experiments.benchmark.publish_panels publish
-    uv run python -m experiments.benchmark.publish_panels publish --group pxd6939
-    uv run python -m experiments.benchmark.publish_panels check
+    uv run python -m experiments.benchmark.export_panels export
+    uv run python -m experiments.benchmark.export_panels export --group pxd6939
+    uv run python -m experiments.benchmark.export_panels check
 """
 
 import shutil
@@ -28,7 +28,7 @@ from experiments.benchmark.staging import bench_root
 HLA_FIGURES = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/figures")
 DEFAULT_DEST = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/composite")
 MANIFEST_NAME = "MANIFEST.tsv"
-#: Extensions published for each panel. SVG is deliberately excluded: PDF already carries editable
+#: Extensions exported for each panel. SVG is deliberately excluded: PDF already carries editable
 #: vector text for Illustrator, and shipping a third format only multiplies the asset count.
 EXTENSIONS = ("pdf", "png")
 
@@ -42,8 +42,8 @@ class PanelSource:
     directory : pathlib.Path
         Directory holding the rendered panels.
     pattern : str
-        Glob applied per extension, with ``{ext}`` substituted. Explicit rather than ``*`` so a
-        publish cannot silently pick up an unrelated panel that happens to land in a shared dir.
+        Glob applied per extension, with ``{ext}`` substituted. Explicit rather than ``*`` so an
+        export cannot silently pick up an unrelated panel that happens to land in a shared dir.
     """
 
     directory: Path
@@ -62,7 +62,7 @@ def _species_report(runtag: str) -> Path:
 
 
 def groups(runtag: str) -> dict[str, list[PanelSource]]:
-    """Publishable panel groups, keyed by the name passed to ``--group``.
+    """Available panel groups, keyed by the name passed to ``--group``.
 
     ``species`` covers the five- and nine-species benchmark cells; its main stacks are the composite
     panels and the per-cell bar legends are the shared keys those panels read against.
@@ -82,11 +82,11 @@ def groups(runtag: str) -> dict[str, list[PanelSource]]:
 
 def _manifest_rows(manifest: Path) -> list[tuple[str, str]]:
     if not manifest.exists():
-        raise FileNotFoundError(f"no manifest at {manifest}; run `publish` first")
+        raise FileNotFoundError(f"no manifest at {manifest}; run `export` first")
     lines = manifest.read_text().splitlines()
     header = "name\tsource"
     if not lines or lines[0] != header:
-        raise ValueError(f"unsupported publication manifest: {manifest}; run `publish` again")
+        raise ValueError(f"unsupported export manifest: {manifest}; run `export` again")
     rows = []
     for line in lines[1:]:
         if line.strip():
@@ -95,7 +95,7 @@ def _manifest_rows(manifest: Path) -> list[tuple[str, str]]:
                 raise ValueError(f"unsafe panel filename in manifest: {name}")
             rows.append((name, source))
     if not rows or len({row[0] for row in rows}) != len(rows):
-        raise ValueError(f"empty or duplicate publication manifest: {manifest}")
+        raise ValueError(f"empty or duplicate export manifest: {manifest}")
     return rows
 
 
@@ -103,9 +103,9 @@ app = typer.Typer(add_completion=False, no_args_is_help=True, help=__doc__)
 
 
 @app.command()
-def publish(
-    dest: Path = typer.Option(DEFAULT_DEST, help="Directory to publish into; created if absent."),
-    group: list[str] = typer.Option(None, help="Groups to publish; repeatable. Default: all."),
+def export(
+    dest: Path = typer.Option(DEFAULT_DEST, help="Directory to export into; created if absent."),
+    group: list[str] = typer.Option(None, help="Groups to export; repeatable. Default: all."),
     runtag: str = typer.Option(DEFAULT_RUNTAG, help="Suite run tag selecting the species report root."),
 ) -> None:
     """Copy every selected panel into one flat directory and write ``MANIFEST.tsv``."""
@@ -140,26 +140,26 @@ def publish(
     manifest = dest / MANIFEST_NAME
     body = "".join("\t".join(row) + "\n" for row in sorted(rows))
     manifest.write_text("name\tsource\n" + body)
-    logger.info(f"published {len(rows)} files from groups {selected} -> {dest}")
+    logger.info(f"exported {len(rows)} files from groups {selected} -> {dest}")
     typer.echo(len(rows))
 
 
-def _validate_published_row(dest: Path, row: tuple[str, str]) -> None:
+def _validate_exported_panel(dest: Path, row: tuple[str, str]) -> None:
     name, _source = row
     if not (dest / name).is_file():
-        raise ValueError("published panel is missing")
+        raise ValueError("exported panel is missing")
 
 
 @app.command()
 def check(
-    dest: Path = typer.Option(DEFAULT_DEST, help="Published directory to verify."),
+    dest: Path = typer.Option(DEFAULT_DEST, help="Exported directory to verify."),
 ) -> None:
-    """Check manifest structure and the presence of every published panel."""
+    """Check manifest structure and the presence of every exported panel."""
     errors = []
     rows = _manifest_rows(dest / MANIFEST_NAME)
     for row in rows:
         try:
-            _validate_published_row(dest, row)
+            _validate_exported_panel(dest, row)
         except (OSError, ValueError, KeyError, TypeError) as error:
             errors.append(f"{row[0]}: {error}")
     for error in errors:

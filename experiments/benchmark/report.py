@@ -1229,15 +1229,15 @@ def _gallery_records(  # noqa: PLR0913 - each catalog input stays explicit
     return _run_panel_tasks(tasks, workers)
 
 
-def _publish_panel_shared(
+def _set_shared_panel_data(
     table: pd.DataFrame,
     bootstrap_evidence: BootstrapEvidence | None,
     pooled_evidence: pd.DataFrame | None,
 ) -> None:
-    """Publish the frames every panel reads, before any pool forks.
+    """Set the frames every panel reads, before any pool forks.
 
     Workers inherit these copy-on-write, so a frame is never pickled once per panel. Absent evidence
-    is left unpublished rather than stored as None: a task that asks for it should fail on the
+    is omitted rather than stored as None: a task that asks for it should fail on the
     missing key, not draw an empty panel.
     """
     _PANEL_SHARED.clear()
@@ -1246,6 +1246,9 @@ def _publish_panel_shared(
         _PANEL_SHARED["direct"] = bootstrap_evidence.direct
     if pooled_evidence is not None:
         _PANEL_SHARED["pooled"] = pooled_evidence
+    assert _PANEL_SHARED["table"] is table, "workers must inherit the original table without copying it"
+    assert ("direct" in _PANEL_SHARED) == (bootstrap_evidence is not None), "stale direct evidence retained"
+    assert ("pooled" in _PANEL_SHARED) == (pooled_evidence is not None), "stale pooled evidence retained"
 
 
 def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catalog owns all variants
@@ -1289,9 +1292,9 @@ def build_figure_catalog(  # noqa: PLR0912, PLR0913, PLR0915 - one ordered catal
     """
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    # Published before any pool forks so workers inherit these copy-on-write instead of unpickling
+    # Set before any pool forks so workers inherit these copy-on-write instead of unpickling
     # one copy per panel. Set here, at the single entry point, rather than by each builder.
-    _publish_panel_shared(table, bootstrap_evidence, pooled_evidence)
+    _set_shared_panel_data(table, bootstrap_evidence, pooled_evidence)
     # Every composite panel is queued here and rendered in one pool at the end, so the few large
     # atlases parallelise against each other instead of running back to back. Measured: they carry
     # 273 s of a 381 s serial render.

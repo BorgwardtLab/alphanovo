@@ -22,7 +22,7 @@ from experiments.benchmark.score import (
     HEADLINE_METRICS,
     metrics_artifact_status,
     metrics_inputs,
-    publish_metrics_artifact,
+    write_metrics_artifact,
 )
 from experiments.benchmark.staging import prediction_dir
 
@@ -600,7 +600,7 @@ def _write_attested_metrics(
     temporary_csv = metric_csv.with_name(f".{metric_csv.name}.test.tmp")
     pd.DataFrame(rows).to_csv(temporary_csv, index=False)
     pred_dir = prediction_dir(tmp_path, model.name, cell.key)
-    publish_metrics_artifact(
+    write_metrics_artifact(
         temporary_csv,
         metric_csv,
         metrics_inputs(
@@ -610,6 +610,18 @@ def _write_attested_metrics(
         ),
     )
     return metric_csv
+
+
+def test_metrics_staging_rejects_destination_alias_without_touching_existing_artifact(tmp_path):
+    metrics_csv = tmp_path / "metrics.csv"
+    original = b"species,precision\nHomo,0.5\n"
+    metrics_csv.write_bytes(original)
+
+    with pytest.raises(AssertionError, match="staging must not alias"):
+        write_metrics_artifact(metrics_csv, metrics_csv, {})
+
+    assert metrics_csv.read_bytes() == original
+    assert not score.metrics_provenance_path(metrics_csv).exists()
 
 
 def test_strict_aggregation_rejects_missing_metric_artifact(tmp_path, monkeypatch):
@@ -741,7 +753,7 @@ def test_aggregate_only_rejects_outdated_metric_selection(tmp_path, metric_names
     assert any("scoring configuration mismatch" in issue for issue in issues)
 
 
-def test_score_competitor_keeps_published_pair_when_child_fails(tmp_path, monkeypatch):
+def test_score_competitor_keeps_existing_pair_when_child_fails(tmp_path, monkeypatch):
     model, cell = _strict_aggregation_case(tmp_path)
     hdf_dir = tmp_path / "hdf"
     hdf_dir.mkdir()

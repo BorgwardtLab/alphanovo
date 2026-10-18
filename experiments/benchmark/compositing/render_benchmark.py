@@ -1,4 +1,4 @@
-"""Render the complete manuscript Figure 2 from benchmark and HLA evidence."""
+"""Render the species/HLA benchmark composite from benchmark and HLA evidence."""
 
 import io
 import json
@@ -106,17 +106,17 @@ SOURCE_ROOT = Path(
     )
 )
 # Curves come from the canonical suite, not from variants/nopenalty_ptm_holdout. That variant existed
-# only to get unpenalized curves while the confidence gate was still applied to the published
+# only to get unpenalized curves while the confidence gate was still applied to the reported
 # metrics; the gate is gone, so the canonical bundle is already unpenalized -- and it is the one
 # holding the joint bidirectional decoder. The variant still holds the superseded checkpoint, so reading
 # curves from it would plot one decoder's curves beside another decoder's bars.
 CURVE_ROOT = SOURCE_ROOT
 PR_BAND_CACHE = SOURCE_ROOT / "bootstrap/cache/pr_bands"
-FIGURE2_OUTPUT_DIR_ENV = "ALPHANOVO_FIGURE2_OUTPUT_DIR"
-DEFAULT_OUTPUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/fig2.pdf")
-OUTPUT = Path(os.environ.get(FIGURE2_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "fig2.pdf"
+BENCHMARK_OUTPUT_DIR_ENV = "ALPHANOVO_BENCHMARK_OUTPUT_DIR"
+DEFAULT_OUTPUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark/benchmark_composite.pdf")
+OUTPUT = Path(os.environ.get(BENCHMARK_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "benchmark_composite.pdf"
 FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
-FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "fig2_data.json"
+FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "benchmark_composite_data.json"
 FIGURE_DATA_CACHE_SCHEMA_VERSION = 8
 DATASET = "five_deleaked"
 NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
@@ -251,7 +251,7 @@ def _bold_manuscript_font() -> Iterator[FontProperties]:
             if weight_axis is None or weight_axis.maxValue < MANUSCRIPT_BOLD_WEIGHT:
                 raise RuntimeError(f"{source} cannot render {MANUSCRIPT_FONT_FAMILY} Bold")
             instantiateVariableFont(font, {"wght": MANUSCRIPT_BOLD_WEIGHT}, inplace=True)
-            temporary_font = temporary_sibling(OUTPUT.with_name("fig2-arimo-bold.ttf"), suffix=".ttf")
+            temporary_font = temporary_sibling(OUTPUT.with_name("benchmark_composite-arimo-bold.ttf"), suffix=".ttf")
             font.save(temporary_font)
             source = temporary_font
         elif font["OS/2"].usWeightClass < MANUSCRIPT_BOLD_WEIGHT:
@@ -822,7 +822,7 @@ def _load_figure_data_cache() -> FigureData:
     if metadata["cache_schema_version"] != FIGURE_DATA_CACHE_SCHEMA_VERSION:
         raise ValueError("schema changed")
     payload_name = str(metadata["payload_file"])
-    if Path(payload_name).name != payload_name or not payload_name.startswith("fig2_data_"):
+    if Path(payload_name).name != payload_name or not payload_name.startswith("benchmark_composite_data_"):
         raise ValueError("invalid payload filename")
     payload = (FIGURE_DATA_CACHE_ROOT / payload_name).read_bytes()
     return _deserialize_figure_data(payload)
@@ -845,7 +845,7 @@ def _write_figure_data_cache(
     source_paths: Sequence[Path],
 ) -> None:
     payload = _serialize_figure_data(data)
-    payload_path = FIGURE_DATA_CACHE_ROOT / f"fig2_data_{uuid4().hex}.zip"
+    payload_path = FIGURE_DATA_CACHE_ROOT / f"benchmark_composite_data_{uuid4().hex}.zip"
     temporary = temporary_sibling(payload_path)
     try:
         temporary.write_bytes(payload)
@@ -860,7 +860,7 @@ def _write_figure_data_cache(
         "payload_file": payload_path.name,
     }
     write_text_atomic(json.dumps(metadata, indent=2, sort_keys=True) + "\n", FIGURE_DATA_CACHE_MANIFEST)
-    for old_payload in FIGURE_DATA_CACHE_ROOT.glob("fig2_data_*.zip"):
+    for old_payload in FIGURE_DATA_CACHE_ROOT.glob("benchmark_composite_data_*.zip"):
         if old_payload != payload_path:
             old_payload.unlink()
 
@@ -888,7 +888,7 @@ def _validate_figure_evidence() -> None:
     for key in ("hla1_pxd6939", "hla2_pxd6939"):
         audit = audit_variant(key, deleaked=True)
         if not audit["ok"]:
-            raise ValueError(f"Figure 2 refuses unverified HLA evidence: {audit}")
+            raise ValueError(f"Species/HLA benchmark composite refuses unverified HLA evidence: {audit}")
 
 
 def _load_figure_data(*, refresh: bool) -> FigureData:
@@ -1982,7 +1982,7 @@ def main(
         help="Rebuild the validated plot-data cache before rendering.",
     ),
 ) -> None:
-    """Render Figure 2 from validated benchmark and native HLA evidence.
+    """Render the species/HLA benchmark composite from validated benchmark and native HLA evidence.
 
     Parameters
     ----------
@@ -2035,7 +2035,7 @@ def main(
             )
         for output in outputs:
             if not output.is_file() or output.stat().st_size == 0:
-                raise ValueError(f"Figure 2 output is missing or empty: {output}")
+                raise ValueError(f"Species/HLA benchmark composite output is missing or empty: {output}")
         plt.close(fig)
     print(f"{OUTPUT.with_suffix('')}.{{pdf,png}}")
     print(f"page={PANEL_WIDTH_PT * 25.4 / 72.0:.3f}x{PAGE_HEIGHT_PT * 25.4 / 72.0:.3f} mm")

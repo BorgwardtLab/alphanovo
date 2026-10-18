@@ -481,11 +481,13 @@ def _require_destination_absent(destination: Path) -> None:
         raise FileExistsError(f"canonical prediction directory appeared during merge: {destination}")
 
 
-def _publish_models(
+def _install_models(
     models: tuple[ModelSpec, ...],
     destinations: list[Path],
     staging_root: Path,
 ) -> None:
+    assert len({model.name for model in models}) == len(models), "staged model directories must be distinct"
+    assert len(models) == len(destinations) == len(set(destinations)), "models need distinct matching destinations"
     created: list[tuple[Path, Path]] = []
     try:
         for model, destination in zip(models, destinations, strict=True):
@@ -498,6 +500,7 @@ def _publish_models(
         for destination, staged in reversed(created):
             destination.replace(staged)
         raise
+    assert all(destination.is_dir() and not staged.exists() for destination, staged in created)
 
 
 def merge_predictions(curated_root: Path, predictions_root: Path, models_path: Path) -> pd.DataFrame:
@@ -544,7 +547,7 @@ def merge_predictions(curated_root: Path, predictions_root: Path, models_path: P
         appeared = [destination for destination in destinations if _path_exists(destination)]
         if appeared:
             raise FileExistsError(f"canonical prediction directories appeared during merge: {appeared}")
-        _publish_models(models, destinations, staging_root)
+        _install_models(models, destinations, staging_root)
     return pd.DataFrame(records, columns=["model", "species", "rows", "output"])
 
 
@@ -556,7 +559,7 @@ def main(
     ),
     models_path: Path = typer.Option(DEFAULT_MODELS_PATH, "--models", help="Benchmark model registry YAML."),
 ) -> None:
-    """Publish complete native predictions for canonical five_deleaked.
+    """Install complete native predictions for canonical five_deleaked.
 
     Parameters
     ----------
@@ -568,7 +571,10 @@ def main(
         Benchmark model registry YAML.
     """
     audit = merge_predictions(curated_root, predictions_root, models_path)
-    typer.echo(f"published {audit['model'].nunique()} models and {int(audit['rows'].sum()):,} prediction rows")
+    typer.echo(
+        f"installed predictions for {audit['model'].nunique()} models; "
+        f"target denominator: {int(audit['rows'].sum()):,} model-spectrum pairs"
+    )
 
 
 if __name__ == "__main__":

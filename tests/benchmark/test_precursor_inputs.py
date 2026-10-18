@@ -224,7 +224,7 @@ def test_invalid_fragment_indices_leave_no_partial_stage(labelled_hdf, tmp_path)
     assert not list(output.parent.iterdir())
 
 
-def test_directory_stage_publishes_matching_filenames_and_refuses_existing_destination(labelled_hdf, tmp_path):
+def test_directory_stage_writes_matching_filenames_and_refuses_existing_destination(labelled_hdf, tmp_path):
     source = tmp_path / "source"
     source.mkdir()
     shutil.copy2(labelled_hdf, source / "human.hdf")

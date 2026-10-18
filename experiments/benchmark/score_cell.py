@@ -12,7 +12,7 @@ metrics row and PSM rows from the same tokens. Species are independent, so they
 run in a process pool. Parse work drops from 24x to 1x per cell and the remaining
 work spreads across cores.
 
-Per-model metrics CSVs and PSM tables are published through the same atomic,
+Per-model metrics CSVs and PSM tables are written through the same atomic,
 provenance-attested writers the per-model path uses, so artifacts are
 byte-comparable with the ones it produced.
 """
@@ -28,15 +28,15 @@ import typer
 from loguru import logger
 
 from experiments.benchmark.bootstrap_metrics import _competitor_loader
-from experiments.benchmark.export_psm import psm_inputs, publish_psm_frame
+from experiments.benchmark.export_psm import psm_inputs, write_psm_frame
 from experiments.benchmark.registry import CFG, DEFAULT_RUNTAG, DatasetCell, ModelSpec, load_datasets, load_models
 from experiments.benchmark.score import (
     _prediction_files,
     metrics_inputs,
-    publish_metrics_artifact,
+    write_metrics_artifact,
 )
 from experiments.benchmark.staging import bench_root, metrics_path, prediction_dir, temporary_sibling
-from external_model_evals._common import PUBLISHED_METRIC_NAMES
+from external_model_evals._common import REPORTED_METRIC_NAMES
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
     calculate_metrics,
@@ -150,7 +150,7 @@ def score_species(
             pair.precursor_mz,
             pair.charge,
             pair.confidence,
-            metric_names=PUBLISHED_METRIC_NAMES,
+            metric_names=REPORTED_METRIC_NAMES,
         )
         # Tensor scalars otherwise require resource-sharing sockets across workers.
         metrics[model.name] = {
@@ -170,7 +170,7 @@ def score_species(
     return metrics
 
 
-def _publish_metrics(
+def _write_metrics(
     model: ModelSpec,
     cell: DatasetCell,
     root: Path,
@@ -178,8 +178,9 @@ def _publish_metrics(
     inputs: dict[str, object],
 ) -> Path:
     """Write one model's per-species metrics CSV with its provenance sidecar."""
-    assert rows, f"{model.name}/{cell.key}: no metrics rows to publish"
+    assert rows, f"{model.name}/{cell.key}: no metrics rows to write"
     frame = pd.DataFrame(rows)
+    assert not frame["species"].duplicated().any(), "each species must contribute one metrics record"
     frame = frame[["species", *[c for c in frame.columns if c != "species"]]]
 
     out_csv = metrics_path(root, f"{model.name}_{cell.key}")
@@ -188,23 +189,23 @@ def _publish_metrics(
     staged.unlink(missing_ok=True)
     try:
         frame.to_csv(staged, index=False)
-        publish_metrics_artifact(staged, out_csv, inputs)
+        write_metrics_artifact(staged, out_csv, inputs)
     finally:
         staged.unlink(missing_ok=True)
     return out_csv
 
 
-def _publish_psm(
+def _write_psm(
     model: ModelSpec,
     cell: DatasetCell,
     root: Path,
     shards: list[Path],
     inputs: dict[str, object],
 ) -> Path | None:
-    """Concatenate a model's per-species PSM shards into its published table."""
-    assert shards, f"{model.name}/{cell.key}: no PSM shards to publish"
+    """Concatenate a model's per-species PSM shards into its output table."""
+    assert shards, f"{model.name}/{cell.key}: no PSM shards to write"
     frame = pd.concat([pd.read_csv(shard) for shard in sorted(shards)], ignore_index=True)
-    return publish_psm_frame(model, cell, root, frame, inputs)
+    return write_psm_frame(model, cell, root, frame, inputs)
 
 
 def _input_snapshots(
@@ -294,13 +295,13 @@ def score_cell(cell_key: str, runtag: str = DEFAULT_RUNTAG, workers: int | None 
             {"species": name, **per_species[name][model.name]} for name in species if model.name in per_species[name]
         ]
         if not rows:
-            logger.warning(f"{model.name}/{cell_key}: no species produced metrics, nothing published")
+            logger.warning(f"{model.name}/{cell_key}: no species produced metrics, no output written")
             continue
         shards = [shard_dir / f"{model.name}.{name}.psm.csv" for name in species if model.name in per_species[name]]
         assert len(shards) == len(rows)
         metric_inputs, psm_input = input_snapshots[model.name]
-        typer.echo(f"{_publish_metrics(model, cell, root, rows, metric_inputs)} ({len(rows)}/{len(species)} species)")
-        typer.echo(f"{_publish_psm(model, cell, root, shards, psm_input)}")
+        typer.echo(f"{_write_metrics(model, cell, root, rows, metric_inputs)} ({len(rows)}/{len(species)} species)")
+        typer.echo(f"{_write_psm(model, cell, root, shards, psm_input)}")
 
     for shard in shard_dir.glob("*.psm.csv"):
         shard.unlink()

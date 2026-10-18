@@ -492,7 +492,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
 ) -> None:
     """Emit lettered PDF/PNG pages stacking every stratum of the cell.
 
-    With ``--metric both`` the two published metrics sit side by side in one figure, sharing the
+    With ``--metric both`` the two reported metrics sit side by side in one figure, sharing the
     stratum rows: column 1 is recall, column 2 precision. That is the layout the metrics deserve --
     the same modifications, the same order, read across instead of across two files.
     """

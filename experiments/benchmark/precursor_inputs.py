@@ -143,9 +143,9 @@ def stage_hdf(source: Path, destination: Path) -> Path:
     Returns
     -------
     Path
-        Published HDF containing only charge-known rows. If any reference charge is
+        Saved HDF containing only charge-known spectra. If any reference charge is
         unknown, native spectrum IDs are dense and the availability receipt maps
-        them to the unchanged full reference rows.
+        them to the unchanged full reference spectra.
     """
     receipt = destination.with_suffix(destination.suffix + ".availability.json")
     if destination.exists() or destination.is_symlink() or receipt.exists() or receipt.is_symlink():

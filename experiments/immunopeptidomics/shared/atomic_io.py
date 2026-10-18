@@ -1,4 +1,4 @@
-"""Atomically publish tables and metadata so concurrent readers never see partial files."""
+"""Atomically write tables and metadata so concurrent readers never see partial files."""
 
 import os
 import stat
@@ -24,7 +24,7 @@ def write_parquet_atomic(frame: pd.DataFrame, out: str | Path) -> None:
     Parameters
     ----------
     frame : pd.DataFrame
-        Table to publish.
+        Table to write.
     out : str | Path
         Final path. Its parent directory is created if missing.
     """
@@ -50,7 +50,7 @@ def write_csv_atomic(frame: pd.DataFrame, out: str | Path, *, sep: str = ",") ->
     Parameters
     ----------
     frame : pd.DataFrame
-        Table to publish.
+        Table to write.
     out : str | Path
         Final path. Its parent directory is created if missing.
     sep : str, default=","
@@ -78,7 +78,7 @@ def write_text_atomic(text: str, out: str | Path) -> None:
     Parameters
     ----------
     text : str
-        Content to publish.
+        Content to write.
     out : str | Path
         Final path. Its parent directory is created if missing.
     """

@@ -48,7 +48,7 @@ def test_rejects_native_output_with_no_predictions_at_all(tmp_path: Path, score:
     """Empty predictions are the sm_90 decode corruption, in range or not.
 
     ``0.0`` reproduces the ``cysteinyl_c`` and ``trimethyl_k`` H100 output, which the
-    old ``[0, 1]`` guard accepted and published as 100% empty CSVs; ``-0.38`` and
+    old ``[0, 1]`` guard accepted and saved as 100% empty CSVs; ``-0.38`` and
     ``3.59`` reproduce ``glc_ta_succinamide_any_n_term`` and ``acetyl_any_n_term``.
     """
     native = tmp_path / "collapsed_denovo.txt"

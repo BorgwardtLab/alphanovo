@@ -1,4 +1,4 @@
-"""Compare frozen scorer versions on saved predictions without publishing results."""
+"""Compare frozen scorer versions on saved predictions without writing results."""
 
 import hashlib
 import json

@@ -25,7 +25,7 @@ app = typer.Typer(add_completion=False, help=__doc__)
 
 
 @dataclass(frozen=True)
-class _PublishPayload:
+class _OutputPayload:
     overall: dict[str, object]
     per_allele: pd.DataFrame
     per_length: pd.DataFrame
@@ -103,7 +103,9 @@ def _write_generation_marker(out_prefix: str | Path, shared_runs: list[str], evi
     write_text_atomic(json.dumps(marker, indent=2, sort_keys=True) + "\n", generation_marker_path(out_prefix))
 
 
-def _publish_outputs(out_prefix: str | Path, payload: _PublishPayload) -> None:
+def _write_outputs(out_prefix: str | Path, payload: _OutputPayload) -> None:
+    assert payload.overall["n_supplied"] == len(payload.scored), "summary and scored spectrum counts differ"
+    assert set(payload.scored["rawbase"]) <= set(payload.shared_runs), "scored spectra include undeclared runs"
     paths = eval_output_paths(out_prefix)
     write_csv_atomic(pd.DataFrame([payload.overall]), paths["overall"], sep=",")
     write_csv_atomic(payload.per_allele, paths["per_allele"], sep=",")
@@ -158,7 +160,7 @@ def evaluate_model(  # noqa: PLR0913 - explicit prediction, cohort, and saved vo
     per_length = (
         m.groupby("len_bin", observed=True).apply(lambda d: pd.Series(summarize(d)), include_groups=False).reset_index()
     )
-    _publish_outputs(out_prefix, _PublishPayload(overall, per_allele, per_length, m, sorted(keep), evidence))
+    _write_outputs(out_prefix, _OutputPayload(overall, per_allele, per_length, m, sorted(keep), evidence))
     print("OVERALL:", overall)
     return m
 
@@ -195,7 +197,7 @@ def main(  # noqa: PLR0913 - CLI exposes distinct prediction, reference, cohort 
     rawbase_file: str | None = typer.Option(None, "--rawbase-file"),
     alphabet_contract: Path | None = typer.Option(None, "--alphabet-contract"),
 ) -> None:
-    """Publish PTM-aware metrics for a supplied frozen cohort."""
+    """Write PTM-aware metrics for a supplied frozen cohort."""
     evaluate_model(pred_dir, gt_parquet, out_prefix, rawbase_file, cohort_path, alphabet_contract)
 
 

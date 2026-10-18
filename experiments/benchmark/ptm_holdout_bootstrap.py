@@ -218,7 +218,7 @@ def _publication_sources(psm_dir: Path, cell: str) -> list[dict[str, str]]:
 def write_bootstrap_cell(  # noqa: PLR0913 - output identity and sampling controls stay explicit
     destination: Path, psm_dir: Path, cell: str, replicates: int, seed: int, *, resampling_unit: str = "backbone"
 ) -> pd.DataFrame:
-    """Atomically publish a parquet plus source and sampling records."""
+    """Atomically write a parquet plus source and sampling records."""
     sources = _publication_sources(psm_dir, cell)
     frame = bootstrap_cell(psm_dir, cell, replicates, seed, resampling_unit=resampling_unit)
     temporary = temporary_sibling(destination)

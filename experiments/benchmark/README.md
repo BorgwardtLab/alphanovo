@@ -479,9 +479,9 @@ export HLA_CAMPAIGN_CONFIG="$PRODUCT_ROOT/config/hla_config.json"
 export HLA_GT_ALLELE_BINDERS="$PRODUCT_ROOT/binding/hla1/binders.parquet"
 export HLA_NMII_CORES="$PRODUCT_ROOT/binding/hla2/cores.parquet"
 export MPLBACKEND=Agg
-export ALPHANOVO_FIGURE2_OUTPUT_DIR=outputs/figure2
+export ALPHANOVO_BENCHMARK_OUTPUT_DIR=outputs/benchmark_composite
 
-uv run --no-sync python -m experiments.benchmark.compositing.render_fig2 --refresh-data
+uv run --no-sync python -m experiments.benchmark.compositing.render_benchmark --refresh-data
 ```
 
 Both cached and refreshed normal renders run the scientific evidence audit.
@@ -506,7 +506,7 @@ uv run --no-sync python -m experiments.benchmark.ptm_holdout_panels \
 
 | Figure family | Producer module under `experiments.benchmark` |
 | --- | --- |
-| Figure 2 species, HLA recovery/lengths, paired motifs | `compositing.render_fig2` |
+| Figure 2 species, HLA recovery/lengths, paired motifs | `compositing.render_benchmark` |
 | PTM single panels | `ptm_holdout_panels` |
 | PTM row and composite layouts | `ptm_holdout_rows`, `ptm_holdout_composite`; select `head_to_head` or `capability` explicitly |
 | Training-support relationships | `ptm_support_performance`; the census comes from `census_ptm_training_support` and requires the separate training corpus |

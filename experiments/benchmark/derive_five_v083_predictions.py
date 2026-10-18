@@ -227,17 +227,18 @@ def _model_audit_failures(model: ModelSpec, audit: pd.DataFrame) -> list[str]:
     return failures
 
 
-def _require_unpublished_destination(matched_root: Path) -> None:
+def _require_destination_absent(matched_root: Path) -> None:
     if matched_root.exists() or matched_root.is_symlink():
         raise FileExistsError(f"refusing to replace existing matched prediction root: {matched_root}")
 
 
-def _publish_staged_predictions(
+def _install_staged_predictions(
     models: tuple[ModelSpec, ...],
     staging_matched_root: Path,
     matched_root: Path,
 ) -> None:
     expected = {model.name for model in models}
+    assert len(expected) == len(models), "each staged model must have a unique destination"
     staged = {path.name for path in staging_matched_root.iterdir() if path.is_dir()}
     if staged != expected:
         raise FileNotFoundError(
@@ -246,6 +247,8 @@ def _publish_staged_predictions(
     if matched_root.exists() or matched_root.is_symlink():
         raise FileExistsError(f"matched prediction root appeared during derivation: {matched_root}")
     staging_matched_root.replace(matched_root)
+    assert not staging_matched_root.exists(), "installed predictions remain in staging"
+    assert matched_root.is_dir(), "matched predictions were not installed"
 
 
 def derive_predictions(
@@ -253,7 +256,7 @@ def derive_predictions(
     predictions_root: Path,
     models_path: Path,
 ) -> pd.DataFrame:
-    """Derive matched competitor predictions and publish one combined audit.
+    """Derive matched competitor predictions and write one combined audit.
 
     Parameters
     ----------
@@ -277,7 +280,7 @@ def derive_predictions(
     models = applicable_competitors(load_models(Path(models_path)))
     predictions_root.mkdir(parents=True, exist_ok=True)
     matched_root = predictions_root / MATCHED_ROOT_NAME
-    _require_unpublished_destination(matched_root)
+    _require_destination_absent(matched_root)
 
     with TemporaryDirectory(prefix=f".{TARGET_CELL}-matched-", dir=predictions_root) as temporary_directory:
         staging_root = Path(temporary_directory)
@@ -302,7 +305,7 @@ def derive_predictions(
         ]
         if failures:
             raise ValueError("prediction coverage audit failed:\n" + "\n".join(failures))
-        _publish_staged_predictions(models, staging_matched_root, matched_root)
+        _install_staged_predictions(models, staging_matched_root, matched_root)
     return combined
 
 

@@ -11,7 +11,7 @@ from typer.testing import CliRunner
 
 from alphanovo.utils.arrow_splits import write_arrow_stream
 from experiments.benchmark import repair_ptm_references
-from experiments.benchmark.repair_ptm_references import app, publish_repair, repair_table_annotations, stage_repair
+from experiments.benchmark.repair_ptm_references import app, apply_repair, repair_table_annotations, stage_repair
 
 
 def _annotation_table(rows: list[tuple[str, str, str, int]]) -> pa.Table:
@@ -271,6 +271,10 @@ def test_stage_repairs_only_derived_annotations_with_source_evidence(tmp_path: P
     assert all(patch["source"]["shard"] == "data-00000-of-00001.arrow" for patch in report["patches"])
     assert {patch["source"]["row"] for patch in report["patches"]} == {0, 1}
     assert report["source_root"] == str(source.resolve())
+    assert set(report["output_files"]) == {*report["outputs"], "reference_repair.json"}
+    assert set(report["output_files"]) == {
+        path.relative_to(output).as_posix() for path in output.rglob("*") if path.is_file()
+    }
 
     with pa.memory_map(str(output / "arrow" / "pyro" / "data-00000-of-00001.arrow"), "rb") as handle:
         repaired_pyro = pa.ipc.open_stream(handle).read_all()
@@ -328,7 +332,7 @@ def test_stage_allows_metadata_declared_unbuilt_arrow_remnants(tmp_path: Path) -
     assert not (staged / "arrow" / "unbuilt_b").exists()
 
 
-def test_publish_rejects_changed_reference_annotations(tmp_path: Path) -> None:
+def test_apply_rejects_changed_reference_annotations(tmp_path: Path) -> None:
     cell, _ = _make_cell(tmp_path)
     backup = _archive_cell(cell, tmp_path / "previous.tar")
     staged = tmp_path / "staged"
@@ -340,12 +344,12 @@ def test_publish_rejects_changed_reference_annotations(tmp_path: Path) -> None:
     _write_arrow(arrow_path, pa.Table.from_pydict(table.to_pydict(), schema=table.schema))
 
     with pytest.raises(ValueError, match="approved corrections"):
-        publish_repair(cell, staged, backup)
+        apply_repair(cell, staged, backup)
 
     assert not (cell / "reference_repair.json").exists()
 
 
-def test_publish_requires_backup_members_to_match_affected_originals(tmp_path: Path) -> None:
+def test_apply_requires_backup_members_to_match_affected_originals(tmp_path: Path) -> None:
     cell, _ = _make_cell(tmp_path)
     staged = tmp_path / "staged"
     stage_repair(cell, staged, expected_pyro=1, expected_internal_m=1)
@@ -357,7 +361,7 @@ def test_publish_requires_backup_members_to_match_affected_originals(tmp_path: P
         archive.add(wrong_backup_root, arcname=cell.name)
 
     with pytest.raises(ValueError, match="backup"):
-        publish_repair(cell, staged, backup)
+        apply_repair(cell, staged, backup)
 
     assert not (cell / "reference_repair.json").exists()
 
@@ -384,7 +388,7 @@ def test_failed_rollback_preserves_transaction_material(tmp_path: Path, monkeypa
     monkeypatch.setattr(repair_ptm_references, "_restore_publication", fail_rollback)
 
     with pytest.raises(OSError, match="rollback failure"):
-        publish_repair(cell, staged, backup)
+        apply_repair(cell, staged, backup)
 
     assert (cell / ".reference-repair-transaction").is_dir()
 
@@ -418,13 +422,13 @@ def test_failed_local_restore_preserves_the_uninstalled_original(
     monkeypatch.setattr(Path, "replace", fail_incoming_and_local_restore)
 
     with pytest.raises(OSError, match="local restore failure"):
-        publish_repair(cell, staged, backup)
+        apply_repair(cell, staged, backup)
 
     assert target.read_bytes() == original
     assert transaction.is_dir()
 
 
-def test_publish_installs_only_attested_references_and_metadata(tmp_path: Path) -> None:
+def test_apply_installs_only_attested_references_and_metadata(tmp_path: Path) -> None:
     cell, _ = _make_cell(tmp_path)
     backup = _archive_cell(cell, tmp_path / "previous.tar")
     staged = tmp_path / "staged"
@@ -434,10 +438,10 @@ def test_publish_installs_only_attested_references_and_metadata(tmp_path: Path) 
     valid_hdf = (cell / "hdf" / "valid_hse.hdf").read_bytes()
     stage_repair(cell, staged, expected_pyro=1, expected_internal_m=1)
 
-    published = publish_repair(cell, staged, backup)
+    installed = apply_repair(cell, staged, backup)
 
-    assert published == cell / "reference_repair.json"
-    assert published.read_bytes() == (staged / "reference_repair.json").read_bytes()
+    assert installed == cell / "reference_repair.json"
+    assert installed.read_bytes() == (staged / "reference_repair.json").read_bytes()
     assert (cell / "manifest.csv").read_bytes() == original_manifest
     assert {path.name: path.read_bytes() for path in (cell / "mgf").glob("*.mgf")} == original_mgf
     assert (cell / "arrow" / "valid_hse" / "data-00000-of-00001.arrow").read_bytes() == valid_arrow
@@ -452,7 +456,7 @@ def test_publish_installs_only_attested_references_and_metadata(tmp_path: Path) 
     }
 
 
-def test_typer_stage_and_publish_commands_run_the_verified_flow(tmp_path: Path) -> None:
+def test_typer_stage_and_apply_commands_run_the_verified_flow(tmp_path: Path) -> None:
     cell, _ = _make_cell(tmp_path)
     backup = _archive_cell(cell, tmp_path / "previous.tar")
     staged = tmp_path / "staged"
@@ -471,6 +475,6 @@ def test_typer_stage_and_publish_commands_run_the_verified_flow(tmp_path: Path) 
         ],
     )
     assert staged_result.exit_code == 0, staged_result.output
-    published_result = runner.invoke(app, ["publish", str(cell), str(staged), str(backup)])
-    assert published_result.exit_code == 0, published_result.output
+    applied_result = runner.invoke(app, ["apply", str(cell), str(staged), str(backup)])
+    assert applied_result.exit_code == 0, applied_result.output
     assert (cell / "reference_repair.json").is_file()

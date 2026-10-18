@@ -390,6 +390,23 @@ def test_figure_catalog_keeps_violin_main_and_mean_supplement_without_fallback(t
     assert any(record.slug == "challenging-generalization-means" for record in records_without_distribution)
 
 
+def test_shared_panel_data_replaces_frames_and_removes_absent_evidence():
+    previous = pd.DataFrame({"pep_recall": [0.5]})
+    direct = pd.DataFrame({"point": [0.5]})
+    pooled = pd.DataFrame({"point": [0.6]})
+    evidence = BootstrapEvidence(direct=direct, replicates={}, provenance=pd.DataFrame())
+
+    report._set_shared_panel_data(previous, evidence, pooled)
+    assert report._PANEL_SHARED["direct"] is direct
+    assert report._PANEL_SHARED["pooled"] is pooled
+
+    current = pd.DataFrame({"pep_recall": [0.7]})
+    report._set_shared_panel_data(current, None, None)
+
+    assert report._PANEL_SHARED["table"] is current
+    assert set(report._PANEL_SHARED) == {"table"}
+
+
 def test_species_race_catalog_contains_every_metric_and_headline_dataset(tmp_path):
     rows = []
     for cell in HEADLINE_CELLS:
@@ -407,7 +424,7 @@ def test_species_race_catalog_contains_every_metric_and_headline_dataset(tmp_pat
                 rows.append(row)
 
     table = pd.DataFrame(rows)
-    report._publish_panel_shared(table, None, None)
+    report._set_shared_panel_data(table, None, None)
     records = build_species_race_records(table, tmp_path)
 
     expected = {

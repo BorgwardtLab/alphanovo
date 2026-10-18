@@ -1090,7 +1090,7 @@ def test_macro_rejects_inconsistent_model_cohorts(tmp_path):
         bootstrap_metrics.bootstrap_macro_group(paths, tmp_path / "macro", replicates=16)
 
 
-def test_degenerate_boundary_cache_does_not_publish_certain_bounds(tmp_path):
+def test_degenerate_boundary_cache_does_not_report_certain_bounds(tmp_path):
     path = _write_species_cache(tmp_path / "boundary.npz", "A", "s", [1] * 7)
     summary = bootstrap_metrics.bootstrap_group([path], tmp_path / "out", num_replicates=64, seed=1)
     assert summary["point"].eq(1).all()

@@ -129,7 +129,7 @@ def test_truncated_native_export_cannot_change_the_denominator(tmp_path, native_
         prepare_file_pair(str(path), str(mgf), _competitor_loader("rnova", None))
 
 
-def test_rnova_cli_publishes_raw_accuracy(tmp_path, native_export):
+def test_rnova_cli_writes_raw_accuracy(tmp_path, native_export):
     native_export([[0, "PEP", "-1;-2;-3"], [1, "AAA", "-2;-3;-4"]])
     mgf = tmp_path / "predictions.mgf"
     mgf.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=PEP\nEND IONS\n" * 2)

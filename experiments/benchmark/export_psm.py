@@ -253,14 +253,14 @@ def _write_psm(frame: pd.DataFrame, path: Path, columns: list[str] | None = None
             temporary.unlink(missing_ok=True)
 
 
-def publish_psm_frame(
+def write_psm_frame(
     model: ModelSpec,
     cell: DatasetCell,
     root: Path,
     frame: pd.DataFrame,
     inputs: dict[str, object],
 ) -> Path | None:
-    """Publish one prepared per-PSM table with its status sidecar.
+    """Write one prepared per-PSM table with its status sidecar.
 
     Shared by the per-model exporter and the one-pass cell scorer so both write
     the same artifact through the same atomic path.
@@ -279,7 +279,7 @@ def publish_psm_frame(
     Returns
     -------
     Path or None
-        The published CSV. A model with no peptide-level confidence still publishes, as a
+        The output CSV. A model with no peptide-level confidence still writes a
         ``correctness_only`` table, because per-spectrum correctness is enough to resample
         even though it is not enough to sweep. None only when the frame carries neither a
         score nor an ``emitted`` mask, which leaves no way to name the precision denominator.
@@ -288,7 +288,7 @@ def publish_psm_frame(
     assert "is_correct" in frame.columns
 
     out_csv = psm_path(root, model.name, cell.key)
-    published = frame.assign(species=frame["species"].map(normalize_species))
+    output_frame = frame.assign(species=frame["species"].map(normalize_species))
     if "score" not in frame.columns:
         if "emitted" not in frame.columns:
             logger.warning(
@@ -301,12 +301,12 @@ def publish_psm_frame(
         # No PR curve: a sweep needs a confidence to rank by, and inventing one from
         # per-token scores would be an aggregation the scorer deliberately refuses. The
         # whiskers need no ranking though -- only which spectra were answered and which of
-        # those were right -- so the table is still worth publishing.
+        # those were right -- so the table is still worth writing.
         logger.warning(
             f"{model.name}: no peptide-level confidence, so no PR curve is possible. "
-            f"Publishing per-spectrum correctness so interval estimation still has a denominator."
+            f"Writing per-spectrum correctness so interval estimation still has a denominator."
         )
-        _write_psm(published, out_csv, PSM_CORRECTNESS_COLS)
+        _write_psm(output_frame, out_csv, PSM_CORRECTNESS_COLS)
         _write_status(
             root,
             model,
@@ -318,7 +318,7 @@ def publish_psm_frame(
         )
         return out_csv
 
-    _write_psm(published, out_csv)
+    _write_psm(output_frame, out_csv)
     _write_status(root, model, cell, "observed", "per-PSM confidence export written", inputs, out_csv)
     return out_csv
 
@@ -462,7 +462,7 @@ def export_competitor(model: ModelSpec, cell: DatasetCell, pred_dir: Path, out_c
             return "unsweepable"
         logger.warning(
             f"{model.name}: no peptide-level confidence, so no PR curve is possible. "
-            f"Publishing per-spectrum correctness so interval estimation still has a denominator."
+            f"Writing per-spectrum correctness so interval estimation still has a denominator."
         )
         _write_psm(frame, out_csv, PSM_CORRECTNESS_COLS)
         return "correctness_only"

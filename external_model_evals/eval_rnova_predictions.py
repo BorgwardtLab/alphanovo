@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 import torch
 
 from alphanovo.utils.logging import configure_logging
-from external_model_evals._common import PUBLISHED_METRIC_NAMES, EvalRunConfig, normalize_log_level
+from external_model_evals._common import REPORTED_METRIC_NAMES, EvalRunConfig, normalize_log_level
 from external_model_evals.external_model_helpers import (
     LoadedPredictions,
     export_prediction_folder,
@@ -110,7 +110,7 @@ def run(config: EvalRunConfig) -> None:
             load_rnova_predictions,
             hdf_dir=config.hdf_dir,
             reference_repair=config.reference_repair,
-            metric_names=PUBLISHED_METRIC_NAMES,
+            metric_names=REPORTED_METRIC_NAMES,
         )
     if config.export_tokenized_only or config.export_tokenized_with_metrics:
         export_prediction_folder(

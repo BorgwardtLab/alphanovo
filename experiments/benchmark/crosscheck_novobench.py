@@ -68,7 +68,7 @@ _SCALAR = re.compile(rf"^(?:[A-Za-z_][\w.]*\()?\s*(?P<value>{_NUMBER})\s*\)?$")
 def load_scope_from_metrics(metrics_dir: Path, dataset: str) -> pd.DataFrame:
     """Read every model's metrics artifact for one cell into the long master-table format.
 
-    The published artifacts are wide -- one row per species, one column per metric, with the
+    The saved artifacts are wide -- one row per species, one column per metric, with the
     precision/recall metrics stored as dicts -- and exist in two schema generations. This flattens
     both into ``["model", "dataset", "species", "metric", "value"]`` so a scope can be compared
     without waiting on a master-table rebuild.

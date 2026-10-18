@@ -26,7 +26,7 @@ uv run python -m experiments.immunopeptidomics.hla_1.make_pxd6939_hla1_motif_mir
 Omit `--deleaked` for the full reference. The holdout is the strict MetaPTCM v0.8.3
 construction-time holdout. `make -C experiments/immunopeptidomics/hla_1 figures` renders both
 standalone producers; `VARIANT=--deleaked` selects the holdout. For the assembled current figure,
-use the parent `render_fig2` workflow.
+use the parent `render_benchmark` workflow.
 
 ## Required NetMHCpan annotation
 

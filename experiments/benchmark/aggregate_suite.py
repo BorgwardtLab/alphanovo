@@ -22,9 +22,9 @@ from experiments.benchmark.score import (
     _prediction_files,
     metrics_artifact_status,
     metrics_inputs,
-    publish_metrics_artifact,
     score_competitor,
     to_long,
+    write_metrics_artifact,
 )
 from experiments.benchmark.score_alphanovo_subset import species_metrics_artifact_status
 from experiments.benchmark.staging import (
@@ -73,11 +73,11 @@ def _alphanovo_cell_csv(pred_dir: Path, cell: DatasetCell, model: ModelSpec) -> 
     try:
         pd.DataFrame(rows).to_csv(temporary_csv, index=False)
         if inputs != metrics_inputs(model, cell, pred_dir):
-            raise RuntimeError(f"scoring inputs changed while producing {out}; refusing to publish stale metrics")
-        publish_metrics_artifact(temporary_csv, out, inputs)
+            raise RuntimeError(f"scoring inputs changed while producing {out}; refusing to write stale metrics")
+        write_metrics_artifact(temporary_csv, out, inputs)
     finally:
         temporary_csv.unlink(missing_ok=True)
-    logger.info("Published AlphaNovo metrics and provenance: {}", out)
+    logger.info("Saved AlphaNovo metrics and provenance: {}", out)
     return out
 
 

@@ -248,8 +248,8 @@ def test_main_writes_observed_status_after_successful_export(monkeypatch, tmp_pa
     assert not list(status_path.parent.glob("*.tmp"))
 
 
-def test_main_publishes_correctness_only_table_when_competitor_has_no_confidence(monkeypatch, tmp_path):
-    """A model with no peptide confidence still publishes the rows an interval needs.
+def test_main_writes_correctness_only_table_when_competitor_has_no_confidence(monkeypatch, tmp_path):
+    """A model with no peptide confidence still writes the rows an interval needs.
 
     It cannot be swept to an FDR threshold, so it carries no PR curve, but ``emitted`` names
     the precision denominator per spectrum. Without this the model is drawn as a bare point
@@ -285,7 +285,7 @@ def test_main_publishes_correctness_only_table_when_competitor_has_no_confidence
 
 
 def test_unsweepable_status_still_forbids_an_artifact(monkeypatch, tmp_path):
-    """``unsweepable`` keeps meaning "nothing was published"; only the new status may publish."""
+    """``unsweepable`` still forbids an output artifact; the correctness-only status allows one."""
     _patch_main_inputs(monkeypatch, tmp_path)
     monkeypatch.setattr(export_psm, "export_competitor", lambda *_args: "unsweepable")
     export_psm.main("Model", "cell")

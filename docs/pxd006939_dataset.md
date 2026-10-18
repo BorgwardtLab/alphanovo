@@ -96,7 +96,7 @@ Active producers:
 - `experiments/immunopeptidomics/hla_1/make_pxd6939_hla1_motif_mirror.py`
 - `experiments/immunopeptidomics/hla_2/make_pxd6939_length_recall.py`
 - `experiments/immunopeptidomics/hla_2/make_pxd6939_hla2_motif_mirror.py`
-- `experiments/benchmark/compositing/render_fig2.py` for the publication composite.
+- `experiments/benchmark/compositing/render_benchmark.py` for the publication composite.
 
 See the [shared workflow instructions](../experiments/immunopeptidomics/shared/README.md) for
 campaign configuration, saved alphabet requirements and complete-input staging.

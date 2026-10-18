@@ -14,7 +14,7 @@ set -uo pipefail
 REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:-$PWD}}"
 [[ -f "$REPO/pyproject.toml" ]] || { echo "REPO_ROOT must name the alphanovo repository root" >&2; exit 1; }
 cd "$REPO"
-# The manifest is an input, not a property of the driver: the published one covers the three species
+# The manifest is an input, not a property of the driver: the existing one covers the three species
 # cells, and a run that also spans ptm_holdout's strata supplies its own rather than overwriting it.
 MAN=${MAN:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/manifests/alphanovo_species.txt}
 line=$(sed -n "$((SLURM_ARRAY_TASK_ID+1))p" "$MAN")

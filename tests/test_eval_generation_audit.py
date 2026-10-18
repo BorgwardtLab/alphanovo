@@ -89,7 +89,7 @@ def _benchmark(
     return bench, gt_path, shared_path
 
 
-def _publish(bench: deleak.Benchmark, gt_path: Path, shared_path: Path) -> None:
+def _write_evaluation_outputs(bench: deleak.Benchmark, gt_path: Path, shared_path: Path) -> None:
     for model, pred_dir in bench.pred_dirs.items():
         eval_model.evaluate_model(
             pred_dir,
@@ -124,7 +124,7 @@ def test_explicit_unavailable_model_is_reported_without_imputing_predictions(tmp
     assert bench.unavailable_models == {"model_b": reason}
     assert bench.gt == original.gt
     assert bench.cohort_path == original.cohort_path
-    _publish(bench, gt, runs)
+    _write_evaluation_outputs(bench, gt, runs)
     report = audit_denominators.audit_variant("fixture", deleaked=False)
     assert report["ok"] is True
     assert report["models_expected"] == 2
@@ -254,7 +254,7 @@ def test_audit_rejects_missing_curve_outputs(
     suffix: str,
 ) -> None:
     bench, gt_path, shared_path = _benchmark(tmp_path, monkeypatch)
-    _publish(bench, gt_path, shared_path)
+    _write_evaluation_outputs(bench, gt_path, shared_path)
     prefix = Path(bench.eval_dir) / "eval_model_a"
     eval_model.eval_output_paths(prefix)[suffix].unlink()
 
@@ -268,7 +268,7 @@ def test_audit_rejects_equal_count_different_run_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bench, gt_path, shared_path = _benchmark(tmp_path, monkeypatch)
-    _publish(bench, gt_path, shared_path)
+    _write_evaluation_outputs(bench, gt_path, shared_path)
     shared_path.write_text("run_b\n")
     for model in bench.pred_dirs:
         prefix = Path(bench.eval_dir) / f"eval_{model}"
@@ -286,7 +286,7 @@ def test_audit_rejects_wrong_denominator(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     bench, gt_path, shared_path = _benchmark(tmp_path, monkeypatch)
-    _publish(bench, gt_path, shared_path)
+    _write_evaluation_outputs(bench, gt_path, shared_path)
     prefix = Path(bench.eval_dir) / "eval_model_a"
     overall_path = eval_model.eval_output_paths(prefix)["overall"]
     overall = pd.read_csv(overall_path)
@@ -303,14 +303,14 @@ def test_missing_input_is_not_an_abstention(tmp_path: Path, monkeypatch: pytest.
         tmp_path, monkeypatch, scans=(1, 2), supplied_scans=(1,), prediction_rows=[[1, "AAAA", 0.9]]
     )
     with pytest.raises(ValueError, match="no input opportunity for 1 labelled spectra"):
-        _publish(bench, gt, runs)
+        _write_evaluation_outputs(bench, gt, runs)
     assert not eval_model.generation_marker_path(Path(bench.eval_dir) / "eval_model_a").exists()
     assert audit_denominators.audit_variant("fixture", deleaked=False)["ok"] is False
 
 
 def test_supplied_spectrum_without_prediction_is_a_recall_miss(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bench, gt, runs = _benchmark(tmp_path, monkeypatch, scans=(1, 2), prediction_rows=[[1, "AAAA", 0.9]])
-    _publish(bench, gt, runs)
+    _write_evaluation_outputs(bench, gt, runs)
     overall = pd.read_csv(Path(bench.eval_dir) / "eval_model_a_overall.csv").iloc[0]
     assert overall["n_labeled"] == 2
     assert overall["n_abstained"] == 1
@@ -324,7 +324,7 @@ def test_equal_runs_and_spectrum_counts_cannot_hide_different_input_ids(
 ) -> None:
     bench, gt, runs = _benchmark(tmp_path, monkeypatch, scans=(1, 2), supplied_scans=(1, 3))
     with pytest.raises(ValueError, match="no input opportunity"):
-        _publish(bench, gt, runs)
+        _write_evaluation_outputs(bench, gt, runs)
 
 
 def test_invalid_emissions_blanks_ties_and_missing_confidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -440,7 +440,7 @@ def test_reference_recall_excludes_unlabelled_prediction_spectra(
         supplied_scans=(1, 2, 3),
         prediction_rows=[[1, "CCCC", 0.9], [2, "AAAA", 0.7], [3, "DDDD", 0.6]],
     )
-    _publish(bench, gt, runs)
+    _write_evaluation_outputs(bench, gt, runs)
     overall = pd.read_csv(Path(bench.eval_dir) / "eval_model_a_overall.csv").iloc[0]
     assert overall["gt_peptides"] == 1
     assert overall["reference_backbone_recall"] == 0.0
@@ -516,7 +516,7 @@ def test_native_campaign_wrapper_produces_scorable_bound_ids(tmp_path, monkeypat
 
 def test_audit_rejects_legacy_backbone_generation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     bench, gt, runs = _benchmark(tmp_path, monkeypatch)
-    _publish(bench, gt, runs)
+    _write_evaluation_outputs(bench, gt, runs)
     prefix = Path(bench.eval_dir) / "eval_model_a"
     marker = _marker(prefix)
     marker["schema_version"] = 2
@@ -534,7 +534,7 @@ def test_wrong_ptm_never_recovers_reference_backbone(tmp_path: Path, monkeypatch
         scans=(1, 2),
         prediction_rows=[[1, "AMMA", 0.9], [2, "AMM[Oxidation]A", 0.8]],
     )
-    _publish(bench, gt, runs)
+    _write_evaluation_outputs(bench, gt, runs)
     overall = pd.read_csv(Path(bench.eval_dir) / "eval_model_a_overall.csv").iloc[0]
     assert overall["peptide_recall"] == 0.0
     assert overall["peptide_precision"] == 0.0
@@ -543,7 +543,7 @@ def test_wrong_ptm_never_recovers_reference_backbone(tmp_path: Path, monkeypatch
     assert overall["gt_peptides"] == 1
 
 
-def test_typer_requires_cohort_and_publishes_ptm_aware_outputs(tmp_path, monkeypatch):
+def test_typer_requires_cohort_and_writes_ptm_aware_outputs(tmp_path, monkeypatch):
     bench, gt, _runs = _benchmark(tmp_path, monkeypatch)
     prefix = tmp_path / "cli_eval"
     args = [bench.pred_dirs["model_a"], str(gt), str(prefix)]

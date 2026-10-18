@@ -26,7 +26,7 @@ Figure 2 dependency chain remain active. Existing shared datasets and published 
    `shared/search_recovery.py` reports unique reference-backbone recovery from matching PSMs;
    it does not perform an augmented search.
 5. `hla_1/` and `hla_2/` produce the current length and motif panels. Figure 2 assembly is
-   `../benchmark/compositing/render_fig2.py`. `render_panels.sbatch` renders the standalone
+   `../benchmark/compositing/render_benchmark.py`. `render_panels.sbatch` renders the standalone
    retained panel families.
 
 The class-I motif population uses NetMHCpan-4.2 reference binder membership. Class-II motifs use

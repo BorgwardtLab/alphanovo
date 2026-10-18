@@ -23,7 +23,7 @@ models:
     #
     # There is no decode direction to choose. The checkpoint carries both decoders
     # (`alphanovo_decoder_directions = ('n_to_c', 'c_to_n')`) and decoding fuses them; the
-    # `decode_direction` hyperparameter only selects which directional loss is published as
+    # `decode_direction` hyperparameter only selects which directional loss is logged as
     # val/valid_greedy_loss, so it is not an inference setting.
     source_root_overrides:
       five_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
@@ -201,7 +201,7 @@ models:
     #
     # The old [0,1] score guard in helixnovo2_to_csv was also the wrong invariant and has been
     # replaced: it passed 18 of the 29 corrupt files, 6 of which had already been converted into
-    # published-shape CSVs holding nothing but empty predictions, which would have scored this
+    # exported CSVs holding nothing but empty predictions, which would have scored this
     # model at ~0 recall against a correct denominator.
     applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/pihelixnovo2/run.sh {mgf} {out} {ckpt}
@@ -245,7 +245,7 @@ models:
     prediction_column: null
     checkpoint: null
     # No generic spectrum-count floor: native sparse campaigns can succeed below 487.
-    # Native discovery still requires adequate filtered n-grams; failures publish no predictions.
+    # Native discovery still requires adequate filtered n-grams; failures write no predictions.
     # Keep the native quality filters and explicit pipeline failures unchanged.
     # Native summed token Q-scores support PR diagnostics.
     applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]

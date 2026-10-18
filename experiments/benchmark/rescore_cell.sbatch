@@ -1,7 +1,7 @@
 #!/bin/bash
 # Rescore every competitor of one cell in a single pass, one array task per cell.
 #
-# `score_cell.score_cell` uses each model's published metric policy and shares one ground-truth
+# `score_cell.score_cell` uses each model's reported metric policy and shares one ground-truth
 # parse per species across competitors. It writes metrics and per-PSM tables together, avoiding
 # the repeated target parsing of per-model submissions through `rescore.sbatch`.
 #SBATCH --job-name=rescore_cell
@@ -19,7 +19,7 @@ set -euo pipefail
 REPO="${REPO_ROOT:-${SLURM_SUBMIT_DIR:?submit from the repository root or set REPO_ROOT}}"
 BENCH="${BENCHMARK_SUITE_ROOT:-/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628}"
 
-# Cells are an input, not a property of the driver: the published set is the three species cells,
+# Cells are an input, not a property of the driver: the existing set is the three species cells,
 # and a run that also spans ptm_holdout passes it in rather than forking this script.
 read -r -a CELLS <<< "${BENCH_CELLS:-five_deleaked five_leaked nine_species}"
 CELL=${CELLS[$SLURM_ARRAY_TASK_ID]}

@@ -265,7 +265,7 @@ def adapt_one(bench_key: str, model: str, rawbase: str) -> int:
     destination = target.prediction_dir(model)
     destination.mkdir(parents=True, exist_ok=True)
     output = destination / f"{rawbase}_predictions.csv"
-    # Publish atomically: a half-written CSV read by a concurrent eval looks like a sparse model.
+    # Write atomically: a half-written CSV read by a concurrent eval looks like a sparse model.
     with tempfile.NamedTemporaryFile("w", dir=destination, prefix=f".{output.name}.", delete=False) as handle:
         frame.to_csv(handle, index=False)
         staged = Path(handle.name)

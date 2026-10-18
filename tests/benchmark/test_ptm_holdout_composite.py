@@ -136,7 +136,7 @@ class TestMeasuredBands:
 
 
 class TestMainFigureModelRoster:
-    """Modification panels use the same competitor roster as main Figure 2."""
+    """Modification panels use the same competitor roster as the species/HLA benchmark composite."""
 
     def test_legacy_model_generations_are_removed(self) -> None:
         frame = pd.DataFrame(

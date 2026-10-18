@@ -1,7 +1,7 @@
 """Supplementary panels for the per-modification holdout: one unlettered panel per file.
 
 Deliverable is standalone PDF + PNG. The cell is deliberately not registered with
-``report.discover_supplementary_records`` or ``publish_panels`` -- see KTD-11 in the plan.
+``report.discover_supplementary_records`` or ``export_panels`` -- see KTD-11 in the plan.
 
 Two panel families, split on a criterion fixed before the numbers were seen:
 
@@ -136,10 +136,10 @@ def decoder_capability(model_key: str, modification: str) -> DecoderCapability:
     return "fixed" if modification in support else "unsupported"
 
 
-#: The two published metrics. Both are score-independent -- the mass precision/recall metrics never
+#: The two reported metrics. Both are score-independent -- the mass precision/recall metrics never
 #: consult confidence at all -- so a model with an unusable score column is still scored correctly
 #: here. FDR and AUC are deliberately absent -- they are the only metrics that would need a
-#: trustworthy per-spectrum confidence, and they are not published.
+#: trustworthy per-spectrum confidence, and they are not reported.
 METRICS: dict[str, tuple[str, str]] = {
     "pep_recall": ("Peptide mass recall", "mass-matched peptides / labelled spectra"),
     "pep_precision": ("Peptide mass precision", "mass-matched peptides / predicted spectra"),
@@ -291,7 +291,7 @@ def _panel_key(model: str) -> str:
 
 
 def filter_main_figure_models(frame: pd.DataFrame) -> pd.DataFrame:
-    """Return rows for the model generations shown in main Figure 2.
+    """Return benchmark metrics for the model generations shown in the species/HLA composite.
 
     Parameters
     ----------

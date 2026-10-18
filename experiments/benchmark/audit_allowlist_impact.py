@@ -7,7 +7,7 @@ the denominator every competitor is scored against.
 
 The allow-list was 18 hand-written entries; it is now derived from the model alphabet. This reports,
 per species, how many ground-truth spectra the old list discarded and the new one retains. A
-non-zero delta means published competitor metrics for that cell move, and the direction is always
+non-zero delta means reported competitor metrics for that cell move, and the direction is always
 "more spectra retained" -- the old list could only ever drop rows the new one keeps.
 
 The legacy list is reproduced verbatim below rather than read from git so the audit is a single

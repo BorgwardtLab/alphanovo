@@ -959,14 +959,17 @@ def test_publication_uses_fresh_figures_from_selected_output_directory(product, 
     output = tmp_path / "publication"
     output.mkdir()
     for suffix in ("pdf", "png"):
-        (output / f"fig2.{suffix}").write_text(f"old {suffix}")
-    monkeypatch.setenv("ALPHANOVO_FIGURE2_OUTPUT_DIR", str(output))
+        (output / f"benchmark_composite.{suffix}").write_text(f"old {suffix}")
+    monkeypatch.setenv("ALPHANOVO_BENCHMARK_OUTPUT_DIR", str(output))
     monkeypatch.setattr(repair_products, "_native_inventory", lambda _settings: [])
     repair_products.worker(root, "inventory")
+    panel = root / "panels" / "recall.pdf"
+    panel.parent.mkdir()
+    panel.write_text("validated recall panel")
     _write(
         root / "publication_gate.json",
         {
-            "panels": [],
+            "panels": [file_identity(panel)],
             "inputs": [],
             "native_selection": settings["native_selection"],
             "native_tasks": [],
@@ -985,25 +988,37 @@ def test_publication_uses_fresh_figures_from_selected_output_directory(product, 
         lambda path, pattern, **kwargs: iter(()) if path == default_output else original_glob(path, pattern, **kwargs),
     )
 
-    def render(_command, _directory):
+    def render(command, _directory):
+        assert command[2:] == ["experiments.benchmark.compositing.render_benchmark", "--refresh-data"]
         for suffix in ("pdf", "png"):
-            (output / f"fig2.{suffix}").write_text(f"fresh {suffix}")
+            (output / f"benchmark_composite.{suffix}").write_text(f"fresh {suffix}")
 
-    publish = repair_products._publish_artifacts
+    export = repair_products._export_artifacts
 
-    def publish_local(campaign, configuration, figures):
+    def export_local(campaign, configuration, figures):
         assert all(path.is_relative_to(tmp_path) for path in figures), "publication selected unrelated shared figures"
-        publish(campaign, configuration, figures)
+        export(campaign, configuration, figures)
 
     monkeypatch.setattr(repair_products, "_execute", render)
-    monkeypatch.setattr(repair_products, "_publish_artifacts", publish_local)
-    repair_products.worker(root, "publish")
+    monkeypatch.setattr(repair_products, "_export_artifacts", export_local)
+    repair_products.worker(root, "export")
 
     producer_map = _read(Path(_read(root / "publication.json")["producer_map"]["path"]))
-    assert {item["path"] for item in producer_map["figure2"]["outputs"]} == {
-        str(output / "fig2.pdf"),
-        str(output / "fig2.png"),
+    artifact = producer_map["artifacts"][0]
+    assert artifact["source"] == file_identity(panel)
+    assert artifact["relative_path"] == "panels/recall.pdf"
+    exported_panel = Path(artifact["destination"]["path"])
+    assert artifact["destination"] == file_identity(exported_panel)
+    assert exported_panel.read_bytes() == panel.read_bytes()
+    assert {item["path"] for item in producer_map["benchmark_composite"]["outputs"]} == {
+        str(output / "benchmark_composite.pdf"),
+        str(output / "benchmark_composite.png"),
     }
+    assert producer_map["benchmark_composite"]["command"][2:] == [
+        "experiments.benchmark.compositing.render_benchmark",
+        "--refresh-data",
+    ]
+    assert producer_map["benchmark_composite"]["environment"] == {"ALPHANOVO_BENCHMARK_OUTPUT_DIR": str(output)}
     for suffix in ("pdf", "png"):
-        assert (output / f"fig2.{suffix}").read_text() == f"fresh {suffix}"
-        assert (root / "prior_figure2" / f"fig2.{suffix}").read_text() == f"old {suffix}"
+        assert (output / f"benchmark_composite.{suffix}").read_text() == f"fresh {suffix}"
+        assert (root / "prior_benchmark_composite" / f"benchmark_composite.{suffix}").read_text() == f"old {suffix}"

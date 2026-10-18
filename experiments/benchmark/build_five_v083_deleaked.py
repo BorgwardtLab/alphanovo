@@ -105,7 +105,7 @@ class SpeciesCellPaths:
 
 @dataclass(frozen=True)
 class _SpeciesScanResult:
-    """In-memory match result used to publish one species transactionally."""
+    """In-memory match result used to write one species transactionally."""
 
     source_rows: int
     target_rows: list[int]

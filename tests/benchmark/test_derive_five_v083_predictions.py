@@ -263,7 +263,7 @@ def test_derivation_accepts_addressable_sparse_predictions(
 
 
 @pytest.mark.parametrize("status", ["partial", "unavailable"])
-def test_derivation_rejects_incomplete_model_without_publishing_any_model(
+def test_derivation_rejects_incomplete_model_without_installing_any_model(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     small_contract: pd.DataFrame,

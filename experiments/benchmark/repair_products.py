@@ -51,8 +51,8 @@ from external_model_evals.reference_evidence import reference_repair_dependencie
 app = typer.Typer(no_args_is_help=True, add_completion=False, help=__doc__)
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = "experiments.benchmark.repair_products"
-PHASES = ("inventory", "score", "bootstrap", "hla", "binding", "motifs", "panels", "gate", "publish")
-PUBLISHABLE_NATIVE_STATUSES = {"available", "capability_unavailable", "native_method_limited"}
+PHASES = ("inventory", "score", "bootstrap", "hla", "binding", "motifs", "panels", "gate", "export")
+ACCEPTED_NATIVE_STATUSES = {"available", "capability_unavailable", "native_method_limited"}
 _TEMP_ENVIRONMENT_KEYS = {"TMPDIR", "TMP", "TEMP"}
 CLAIMS = {
     "training_independence": "unverified; no AlphaNovo training-lineage evidence",
@@ -161,7 +161,7 @@ def _execute(command: list[str], directory: Path, *, record_name: str | None = N
                     "HLA_CAMPAIGN_CONFIG",
                     "HLA_GT_ALLELE_BINDERS",
                     "HLA_NMII_CORES",
-                    "ALPHANOVO_FIGURE2_OUTPUT_DIR",
+                    "ALPHANOVO_BENCHMARK_OUTPUT_DIR",
                     "TMPDIR",
                     "TMP",
                     "TEMP",
@@ -1341,7 +1341,7 @@ def _product_inputs(campaign: Path, settings: dict) -> list[Path]:
 
 def _panels(campaign: Path, settings: dict) -> None:
     product_root = Path(settings["product_root"])
-    # These legacy catalogs choose filenames from data. A nonpublished layout pass
+    # These legacy catalogs choose filenames from data. A temporary layout pass
     # discovers that exact output contract; the final pass regenerates the
     # selected outputs. Never adopt pre-existing panels.
     probe = product_root / "layout-discovery"
@@ -1448,7 +1448,7 @@ def _gate(campaign: Path, settings: dict, rows: list[dict]) -> None:  # noqa: C9
     models, cells, root = _registries(product_root)
     test_rows = [row for row in rows if row["publication_role"] == "test"]
     validation_rows = [row for row in rows if row["publication_role"] == "validation_only"]
-    missing = [row for row in test_rows if row["status"] not in PUBLISHABLE_NATIVE_STATUSES]
+    missing = [row for row in test_rows if row["status"] not in ACCEPTED_NATIVE_STATUSES]
     if missing:
         raise ValueError(
             f"publication blocked: {len(missing)} unavailable native tasks; see inventory.json; no zero imputation"
@@ -1513,17 +1513,21 @@ def _gate(campaign: Path, settings: dict, rows: list[dict]) -> None:  # noqa: C9
     )
 
 
-def _publish_artifacts(campaign: Path, settings: dict, figure2: list[Path]) -> None:
+def _export_artifacts(campaign: Path, settings: dict, benchmark_composite: list[Path]) -> None:
+    assert benchmark_composite, "a repair bundle needs benchmark composite outputs"
+    assert len({path.parent for path in benchmark_composite}) == 1, "benchmark outputs must share one directory"
     product_root = Path(settings["product_root"])
     gate_path = product_root / "publication_gate.json"
     gate = _read(gate_path)
     sources = [Path(item["path"]) for item in gate["panels"]]
     sources.extend(path for path in (product_root / "motifs").rglob("*") if path.is_file())
     sources = sorted(set(sources))
-    for output in [*sources, *figure2]:
+    for output in [*sources, *benchmark_composite]:
         if not output.is_file():
             raise FileNotFoundError(f"publication requires expected output: {output}")
-    destination = figure2[0].parent / "repair_campaigns" / campaign.name / product_root.relative_to(campaign)
+    destination = (
+        benchmark_composite[0].parent / "repair_campaigns" / campaign.name / product_root.relative_to(campaign)
+    )
     if destination.exists() or destination.is_symlink():
         raise ValueError(f"fresh publication directory required: {destination}")
     targets = [destination / path.relative_to(product_root) for path in sources]
@@ -1543,11 +1547,11 @@ def _publish_artifacts(campaign: Path, settings: dict, figure2: list[Path]) -> N
     for source, target in zip(sources, targets, strict=True):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, target)
-        original, published = file_identity(source), file_identity(target)
+        original, destination_identity = file_identity(source), file_identity(target)
         artifacts.append(
             {
                 "source": original,
-                "published": published,
+                "destination": destination_identity,
                 "relative_path": str(target.relative_to(destination)),
             }
         )
@@ -1578,10 +1582,10 @@ def _publish_artifacts(campaign: Path, settings: dict, figure2: list[Path]) -> N
             "regeneration_command": _command(
                 MODULE, "reproduce", "--bundle", producer_map, "--out-dir", "{fresh_output_directory}"
             ),
-            "figure2": {
-                "outputs": [file_identity(path) for path in figure2],
-                "command": _command("experiments.benchmark.compositing.render_fig2", "--refresh-data"),
-                "environment": {"ALPHANOVO_FIGURE2_OUTPUT_DIR": str(figure2[0].parent)},
+            "benchmark_composite": {
+                "outputs": [file_identity(path) for path in benchmark_composite],
+                "command": _command("experiments.benchmark.compositing.render_benchmark", "--refresh-data"),
+                "environment": {"ALPHANOVO_BENCHMARK_OUTPUT_DIR": str(benchmark_composite[0].parent)},
                 "publication": "fixed filenames in the selected output directory; regenerate in place",
             },
         },
@@ -1594,14 +1598,14 @@ def reproduce(
     bundle: Path = typer.Option(..., exists=True),
     out_dir: Path = typer.Option(..., help="Fresh directory for catalog panels, motifs, and their companions."),
 ) -> None:
-    """Regenerate a published panel bundle from its recorded external inputs.
+    """Regenerate an exported panel bundle from its recorded external inputs.
 
     Parameters
     ----------
     bundle : Path
-        Published producer map; run from its recorded frozen source environment.
+        Exported producer map; run from its recorded frozen source environment.
     out_dir : Path
-        New output directory. Figure 2 is excluded because it is published in place.
+        New directory for panels and motifs; the benchmark composite is regenerated in place.
     """
     bundle = bundle.resolve()
     manifest = _read(bundle)
@@ -1692,21 +1696,21 @@ def worker(product_root: Path = typer.Option(...), phase: str = typer.Option(...
         _panels(campaign, settings)
     elif phase == "gate":
         _gate(campaign, settings, rows)
-    elif phase == "publish":
-        if any(row["status"] not in PUBLISHABLE_NATIVE_STATUSES and row["publication_role"] == "test" for row in rows):
+    elif phase == "export":
+        if any(row["status"] not in ACCEPTED_NATIVE_STATUSES and row["publication_role"] == "test" for row in rows):
             raise ValueError("native availability changed since publication gate")
         output = (
             ROOT
             / os.environ.get(
-                "ALPHANOVO_FIGURE2_OUTPUT_DIR",
+                "ALPHANOVO_BENCHMARK_OUTPUT_DIR",
                 "/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchmark",
             )
-            / "fig2.pdf"
+            / "benchmark_composite.pdf"
         ).resolve()
-        archive = product_root / "prior_figure2"
+        archive = product_root / "prior_benchmark_composite"
         archive.mkdir(parents=True, exist_ok=False)
         prior = []
-        for path in sorted(output.parent.glob("fig2*")):
+        for path in sorted(output.parent.glob("benchmark_composite*")):
             if path.is_file():
                 identity = file_identity(path)
                 destination = archive / path.name
@@ -1714,11 +1718,11 @@ def worker(product_root: Path = typer.Option(...), phase: str = typer.Option(...
                 prior.append({"original": identity, "backup": file_identity(destination)})
         _write(archive / "manifest.json", {"files": prior})
         _execute(
-            _command("experiments.benchmark.compositing.render_fig2", "--refresh-data"),
-            product_root / "commands/publish",
+            _command("experiments.benchmark.compositing.render_benchmark", "--refresh-data"),
+            product_root / "commands/export",
         )
-        figure2 = [output, output.with_suffix(".png")]
-        _publish_artifacts(campaign, settings, figure2)
+        benchmark_composite = [output, output.with_suffix(".png")]
+        _export_artifacts(campaign, settings, benchmark_composite)
     else:
         raise typer.BadParameter(f"phase must be one of {PHASES}")
 
@@ -1727,7 +1731,7 @@ def worker(product_root: Path = typer.Option(...), phase: str = typer.Option(...
 def run(
     product_root: Path = typer.Option(...), phase: str = typer.Option(..., help="One explicit phase or all.")
 ) -> None:
-    """Execute generation-specific producers; Figure 2 retains fixed publication names.
+    """Execute generation-specific producers with fixed benchmark composite filenames.
 
     Parameters
     ----------

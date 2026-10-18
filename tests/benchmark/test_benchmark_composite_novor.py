@@ -1,7 +1,7 @@
 import pandas as pd
 import pytest
 
-from experiments.benchmark.compositing import render_fig2
+from experiments.benchmark.compositing import render_benchmark
 
 
 @pytest.fixture
@@ -24,8 +24,8 @@ def scored_psms():
 
 @pytest.mark.parametrize("kind", ["hla1", "hla2"])
 def test_novor_recovery_deduplicates_references_without_dropping_psm_errors(monkeypatch, scored_psms, kind):
-    monkeypatch.setattr(render_fig2.novor, "load_scored_frames", lambda *args: {"model": scored_psms})
-    counts, recovery, metrics = render_fig2._hla_novor_metrics(kind, "unused", ["model"])
+    monkeypatch.setattr(render_benchmark.novor, "load_scored_frames", lambda *args: {"model": scored_psms})
+    counts, recovery, metrics = render_benchmark._hla_novor_metrics(kind, "unused", ["model"])
     row = recovery.loc["model"]
     assert row["gt_peptides"] == (3 if kind == "hla1" else 4)
     assert row["correctly_assigned_unique_peptides"] == (1 if kind == "hla1" else 2)
@@ -44,9 +44,11 @@ def test_novor_recovery_deduplicates_references_without_dropping_psm_errors(monk
 
 def test_novor_comparison_rejects_different_reference_populations(monkeypatch, scored_psms):
     other = scored_psms.iloc[2:].copy()
-    monkeypatch.setattr(render_fig2.novor, "load_scored_frames", lambda *args: {"first": scored_psms, "second": other})
+    monkeypatch.setattr(
+        render_benchmark.novor, "load_scored_frames", lambda *args: {"first": scored_psms, "second": other}
+    )
     with pytest.raises(ValueError, match="denominator"):
-        render_fig2._hla_novor_metrics("hla1", "unused", ["first", "second"])
+        render_benchmark._hla_novor_metrics("hla1", "unused", ["first", "second"])
 
 
 @pytest.mark.parametrize("kind", ["hla1", "hla2"])
@@ -54,7 +56,7 @@ def test_novor_length_precision_retains_no_emission_convention(scored_psms, kind
     missing = scored_psms.assign(
         emitted=False, mass_valid=False, valid=False, novor_match=False, n_match_aa=0, n_pred_aa=0
     )
-    _, recovery, metrics = render_fig2._summarize_hla_novor_metrics(kind, {"model": missing})
+    _, recovery, metrics = render_benchmark._summarize_hla_novor_metrics(kind, {"model": missing})
     populated = metrics["model"].loc[metrics["model"]["n_labeled"].gt(0)]
     assert populated["novor_recall"].tolist() == [0.0] * len(populated)
     assert populated["novor_precision"].tolist() == [1.0] * len(populated)

@@ -1,6 +1,6 @@
 """Stage the five-species cell's source acquisitions into the benchmark suite.
 
-The published cell ships HDF/MGF/Arrow but not the acquisitions they were built from, and the
+The released cell ships HDF/MGF/Arrow but not the acquisitions they were built from, and the
 acquisitions are what carry per-spectrum isolation windows. Anything that needs a window --
 ``precursor_match_mode='window'`` scoring, or a ppm/window ablation -- has to start here.
 

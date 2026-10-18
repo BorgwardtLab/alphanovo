@@ -1,4 +1,4 @@
-"""Stage and publish evidence-backed repairs to derived PTM reference annotations."""
+"""Stage and apply evidence-backed repairs to derived PTM reference annotations."""
 
 import json
 import shutil
@@ -553,7 +553,7 @@ def _write_stage_records(
             "manifest.csv": "manifest.csv",
             "mgf": dict(sorted(artifacts.mgf_paths.items())),
         },
-        "publish_files": sorted([*output_names, "reference_repair.json"]),
+        "output_files": sorted([*output_names, "reference_repair.json"]),
         "patches": _patch_payload(artifacts.pending, source_rows),
     }
     (building / "reference_repair.json").write_text(json.dumps(report, indent=1))
@@ -651,18 +651,18 @@ def _require_repair_semantics(cell_root: Path, staged_root: Path, report: dict[s
 
 
 def _require_staged_outputs(staged_root: Path, report: dict[str, Any]) -> list[str]:
-    publish_files = report.get("publish_files")
-    if not isinstance(publish_files, list) or not all(isinstance(value, str) for value in publish_files):
-        raise ValueError("repair record has an invalid publish file list")
-    expected_files = set(publish_files)
+    output_files = report.get("output_files")
+    if not isinstance(output_files, list) or not all(isinstance(value, str) for value in output_files):
+        raise ValueError("repair record has an invalid output file list")
+    expected_files = set(output_files)
     actual_files = {path.relative_to(staged_root).as_posix() for path in staged_root.rglob("*") if path.is_file()}
     if actual_files != expected_files:
         raise ValueError(f"staged file roster differs from repair record: {sorted(actual_files ^ expected_files)}")
-    for text in publish_files:
+    for text in output_files:
         _safe_relative_path(text)
     if expected_files != {*report["outputs"], "reference_repair.json"}:
-        raise ValueError("publish file list differs from recorded outputs")
-    return publish_files
+        raise ValueError("output file list differs from recorded outputs")
+    return output_files
 
 
 def _require_backup(backup_archive: Path, expected: list[str]) -> None:
@@ -682,8 +682,8 @@ def _require_backup(backup_archive: Path, expected: list[str]) -> None:
                 raise ValueError(f"backup must contain exactly one original {name!r}, found {len(members)}")
 
 
-def _copy_publication_files(staged_root: Path, new_root: Path, publish_files: list[str]) -> None:
-    for text in publish_files:
+def _copy_publication_files(staged_root: Path, new_root: Path, output_files: list[str]) -> None:
+    for text in output_files:
         relative = _safe_relative_path(text)
         copied = new_root / relative
         copied.parent.mkdir(parents=True, exist_ok=True)
@@ -727,7 +727,8 @@ def _restore_publication(cell_root: Path, transaction: Path, installed: list[tup
             rollback.replace(target)
 
 
-def _install_transaction(cell_root: Path, staged_root: Path, publish_files: list[str]) -> None:
+def _install_transaction(cell_root: Path, staged_root: Path, output_files: list[str]) -> None:
+    assert len(output_files) == len(set(output_files)), "a repair may install each output only once"
     transaction = cell_root / ".reference-repair-transaction"
     if transaction.exists():
         raise FileExistsError(f"publication transaction already exists: {transaction}")
@@ -735,8 +736,8 @@ def _install_transaction(cell_root: Path, staged_root: Path, publish_files: list
     rollback_root = transaction / "rollback"
     installed: list[tuple[Path, Path | None]] = []
     try:
-        _copy_publication_files(staged_root, new_root, publish_files)
-        for text in publish_files:
+        _copy_publication_files(staged_root, new_root, output_files)
+        for text in output_files:
             _install_publication_file(cell_root, new_root, rollback_root, text, installed)
     except Exception:
         _restore_publication(cell_root, transaction, installed)
@@ -744,8 +745,8 @@ def _install_transaction(cell_root: Path, staged_root: Path, publish_files: list
     shutil.rmtree(transaction)
 
 
-def publish_repair(cell_root: Path, staged_root: Path, backup_archive: Path) -> Path:
-    """Publish a staged repair after checking reference semantics and backup coverage.
+def apply_repair(cell_root: Path, staged_root: Path, backup_archive: Path) -> Path:
+    """Apply a staged repair after checking reference semantics and backup coverage.
 
     Parameters
     ----------
@@ -777,14 +778,15 @@ def publish_repair(cell_root: Path, staged_root: Path, backup_archive: Path) -> 
     if report.get("schema_version") != 2 or report.get("cell_root") != str(cell_root):
         raise ValueError("repair record does not name this curated cell")
     if (cell_root / "reference_repair.json").exists():
-        raise FileExistsError("reference repair is already published")
+        raise FileExistsError("reference repair is already applied")
 
-    publish_files = _require_staged_outputs(staged_root, report)
+    output_files = _require_staged_outputs(staged_root, report)
     _require_repair_semantics(cell_root, staged_root, report)
-    replaced_inputs = [text for text in publish_files if text != "reference_repair.json"]
+    replaced_inputs = [text for text in output_files if text != "reference_repair.json"]
     _require_backup(backup_archive.resolve(), replaced_inputs)
-    _install_transaction(cell_root, staged_root, publish_files)
+    _install_transaction(cell_root, staged_root, output_files)
 
+    assert all((cell_root / text).is_file() for text in output_files), "repair output installation is incomplete"
     return cell_root / "reference_repair.json"
 
 
@@ -806,14 +808,14 @@ def stage_command(
     )
 
 
-@app.command("publish")
-def publish_command(
+@app.command("apply")
+def apply_command(
     cell_root: Path = typer.Argument(..., exists=True, file_okay=False),
     staged_root: Path = typer.Argument(..., exists=True, file_okay=False),
     backup_archive: Path = typer.Argument(..., exists=True, dir_okay=False),
 ) -> None:
-    """Publish a staged repair after scientific checks and backup coverage checks."""
-    typer.echo(publish_repair(cell_root, staged_root, backup_archive))
+    """Apply a staged repair after scientific checks and backup coverage checks."""
+    typer.echo(apply_repair(cell_root, staged_root, backup_archive))
 
 
 if __name__ == "__main__":

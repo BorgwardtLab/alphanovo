@@ -7,8 +7,8 @@ stratum is one modification and behaves exactly like a species.
 
 Why this is a sibling of ``build_five_v083_deleaked`` rather than a parameterization of it: that
 module pins ``_EXPECTED_TOTAL_SPECTRA`` and ``_EXPECTED_SPECIES_COUNTS`` as literals and
-``_validate_results`` hard-fails on anything else, by design — it attests one published cell. The
-transactional publish, the refuse-to-overwrite rule and the count manifest are worth copying; the
+``_validate_results`` hard-fails on anything else, by design — it attests one completed cell. The
+transactional write, the refuse-to-overwrite rule and the count manifest are worth copying; the
 five-species arithmetic is not.
 
 Three properties the rest of the suite silently depends on:
@@ -32,7 +32,7 @@ Three properties the rest of the suite silently depends on:
   for every model, not just AlphaNovo. Those tokens stay in the MGF, because the PSM is real, but
   they are dropped from the stratum axis and recorded in ``metadata.json``.
 * **Strata overlap.** A PSM carrying three modifications is emitted into three strata. That is what
-  "recall on phosphopeptides" means, and it is why the manifest publishes per-stratum counts rather
+  "recall on phosphopeptides" means, and it is why the manifest records per-stratum counts rather
   than a partition.
 
 Example

@@ -44,7 +44,7 @@ from experiments.immunopeptidomics.shared.deleak import BENCHMARKS
 from external_model_evals.peptide import _canonicalize_reference_row
 
 # Both source directories are inputs. The full reproduction is owned by another group; the strict
-# heldout subset is a published dataset artifact. Derived parquets always land in benchmark output dirs.
+# heldout subset is a released dataset artifact. Derived parquets always land in benchmark output dirs.
 REPRO_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/immunopeptidomics/benchmarking")
 DELEAKED_REPRO_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/hla/PXD006939_deleaked")
 SAMPLES_CSV = REPRO_DIR / "samples.csv"
@@ -305,8 +305,10 @@ def _build_classes(
     return built
 
 
-def _publish_classes(built: dict[str, ClassBuild]) -> None:
+def _write_classes(built: dict[str, ClassBuild]) -> None:
     """Stage every class before atomically replacing each public parquet."""
+    assert set(built) == {"I", "II"}, "both HLA classes must be built before writing either"
+    assert len({out.resolve() for _, out, _, _ in built.values()}) == len(built), "class outputs overlap"
     staged: dict[str, Path] = {}
     try:
         for hla_class, (gt, out, _, expected_count) in built.items():
@@ -321,7 +323,7 @@ def _publish_classes(built: dict[str, ClassBuild]) -> None:
 
 
 def _log_classes(built: dict[str, ClassBuild]) -> None:
-    """Log published class summaries."""
+    """Log saved class summaries."""
     for hla_class, (gt, out, genotype_col, _) in built.items():
         logger.info(
             f"class {hla_class}: runs={gt['rawbase'].nunique()} samples={gt['sample'].nunique()} "
@@ -339,12 +341,12 @@ def _build_outputs(
     *,
     expected_rows: dict[str, int] | None = None,
 ) -> None:
-    """Build, validate, and publish both class parquets from one source directory."""
+    """Build, validate, and write both class parquets from one source directory."""
     _validate_build_paths(source_dir, samples_csv, out_i, out_ii)
     samples = _load_samples(source_dir, samples_csv)
     logger.info(f"{len(samples)} reproduction runs from {source_dir}: {samples['hla_class'].value_counts().to_dict()}")
     built = _build_classes(samples, source_dir, out_i, out_ii, expected_rows)
-    _publish_classes(built)
+    _write_classes(built)
     _log_classes(built)
 
 

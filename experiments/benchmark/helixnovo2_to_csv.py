@@ -93,7 +93,7 @@ def convert_helixnovo2(native_path: Path, output_path: Path) -> int:
         logger.warning(
             f"{native_path}: {out_of_range} of {len(rows)} scores fall outside [0, 1] "
             f"({100 * out_of_range / len(rows):.1f}%). The field is a mean max-softmax probability "
-            f"upstream, so this file is suspect even though it holds predictions: do not publish it "
+            f"upstream, so this file is suspect even though it holds predictions: do not use it "
             f"on confidence-ranked metrics without re-running on an sm_89 device."
         )
 

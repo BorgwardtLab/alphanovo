@@ -153,7 +153,7 @@ def main(
         Processes building per-model curves. Measured: 96% of this command's wall
         time is the per-model bootstrap, which is independent per model, so this
         divides almost all of it. Bootstrap seeds derive from each curve's own
-        ``cell/species/model`` key, so the count cannot change a published number.
+        ``cell/species/model`` key, so the count cannot change a reported number.
     """
     settings = PrCurveSettings(
         n_points=n_points,

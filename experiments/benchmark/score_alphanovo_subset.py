@@ -18,7 +18,7 @@ from alphanovo.utils.data_tensors import coerce_token_sequences
 from experiments.benchmark.score import reference_repair_inputs
 from experiments.benchmark.staging import normalize_species, temporary_sibling
 from external_model_evals import alphanovo
-from external_model_evals._common import PUBLISHED_METRIC_NAMES
+from external_model_evals._common import REPORTED_METRIC_NAMES
 from external_model_evals.external_model_helpers import (
     PreparedFilePair,
     PreparedGroundTruth,
@@ -85,7 +85,7 @@ def _species_metrics_inputs(
         "prediction": _file_identity(prediction_path),
         "target_hdf": _file_identity(Path(target_hdf)),
         "prediction_alphabet": _prediction_alphabet_record(alphabet),
-        "scoring_metric_names": list(PUBLISHED_METRIC_NAMES),
+        "scoring_metric_names": list(REPORTED_METRIC_NAMES),
         "reference_repair_inputs": reference_repair_inputs(reference_repair),
     }
 
@@ -110,7 +110,7 @@ def species_metrics_artifact_status(
             return False, f"invalid species metrics record object: {provenance_path}"
         if recorded.get("schema_version") != SPECIES_METRICS_PROVENANCE_SCHEMA_VERSION or recorded.get(
             "scoring_metric_names"
-        ) != list(PUBLISHED_METRIC_NAMES):
+        ) != list(REPORTED_METRIC_NAMES):
             return False, f"invalid species metrics record schema or metric selection: {provenance_path}"
         if recorded.get("prediction_alphabet") != _prediction_alphabet_record(alphabet):
             return False, f"species metrics alphabet mismatch: {provenance_path}"
@@ -119,7 +119,7 @@ def species_metrics_artifact_status(
     return True, f"recorded species metrics: {provenance_path}"
 
 
-def _publish_species_provenance(
+def _write_species_provenance(
     species_dir: Path,
     inputs: dict[str, object],
 ) -> None:
@@ -256,7 +256,7 @@ def _saved_truth_masses_match(
     ]
     if len(saved_masses) != len(reference_masses):
         return False
-    # Numeric annotation roundoff is distinct from the published peptide-matching tolerance.
+    # Numeric annotation roundoff is distinct from the reported peptide-matching tolerance.
     return bool(np.allclose(saved_masses, reference_masses, rtol=0, atol=SAVED_TRUTH_MASS_ATOL))
 
 
@@ -342,11 +342,11 @@ def prepare_alphanovo_pair(
 
 def compute_prediction_metrics(
     pair: PreparedFilePair,
-    metric_names: Collection[str] = PUBLISHED_METRIC_NAMES,
+    metric_names: Collection[str] = REPORTED_METRIC_NAMES,
 ) -> dict[str, float]:
-    """Compute the published metric set from an HDF-aligned prediction pair.
+    """Compute the benchmark metric set from an HDF-aligned prediction pair.
 
-    ``metric_names`` defaults to :data:`PUBLISHED_METRIC_NAMES`, the metrics the
+    ``metric_names`` defaults to :data:`REPORTED_METRIC_NAMES`, the metrics the
     suite reports. The full set is dominated by ``test/mass_auc``, which
     re-derives every peptide match at twenty curve points and is read by
     nothing.
@@ -382,7 +382,7 @@ def score_prediction_species(
     pair = prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
     metrics = compute_prediction_metrics(pair)
     Results(metrics=metrics, name=species_dir.name).save_metrics(species_dir)
-    _publish_species_provenance(species_dir, inputs)
+    _write_species_provenance(species_dir, inputs)
     return len(pair.targets)
 
 

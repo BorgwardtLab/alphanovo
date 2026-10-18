@@ -15,13 +15,13 @@ from loguru import logger
 
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from experiments.benchmark.staging import temporary_sibling
-from external_model_evals._common import PUBLISHED_METRIC_NAMES
+from external_model_evals._common import REPORTED_METRIC_NAMES
 from external_model_evals.eval_rnova_predictions import CONFIDENCE_POLICY as RNOVA_CONFIDENCE_POLICY
 from external_model_evals.reference_evidence import reference_repair_dependencies
 
 LONG_COLS = ["model", "dataset", "species", "metric", "value"]
 
-# Canonical metrics that every publishable model/species result must provide.
+# Canonical metrics that every complete model/species result must provide.
 # Values are the long-table names; keys are the concise names used in reports.
 HEADLINE_METRICS = {
     "pep_recall": "test/mass_precision_recall_batched_pep_recall",
@@ -160,7 +160,7 @@ def metrics_inputs(
     return {
         "schema_version": METRICS_PROVENANCE_SCHEMA_VERSION,
         "scoring_schema_version": SCORING_SCHEMA_VERSION,
-        "scoring_metric_names": sorted(PUBLISHED_METRIC_NAMES),
+        "scoring_metric_names": sorted(REPORTED_METRIC_NAMES),
         "model": _model_provenance(model, cell),
         "model_metadata_role": "current_scoring_configuration_not_inference_attestation",
         "cell": _json_safe(asdict(cell)),
@@ -231,7 +231,7 @@ def metrics_artifact_status(
                 reason = f"invalid provenance sidecar {sidecar}: expected a JSON object"
             elif recorded.get("schema_version") != METRICS_PROVENANCE_SCHEMA_VERSION:
                 reason = f"invalid metrics record schema: {sidecar}"
-            elif recorded.get("scoring_metric_names") != sorted(PUBLISHED_METRIC_NAMES) or not _scoring_model_matches(
+            elif recorded.get("scoring_metric_names") != sorted(REPORTED_METRIC_NAMES) or not _scoring_model_matches(
                 recorded.get("model"), model, cell
             ):
                 reason = f"metrics scoring configuration mismatch: {sidecar}"
@@ -242,12 +242,12 @@ def metrics_artifact_status(
     return True, f"recorded metrics: {sidecar}"
 
 
-def publish_metrics_artifact(
+def write_metrics_artifact(
     temporary_csv: Path,
     metrics_csv: Path,
     inputs: dict[str, object],
 ) -> None:
-    """Atomically publish one metrics CSV and its provenance sidecar.
+    """Atomically write one metrics CSV and its provenance sidecar.
 
     Parameters
     ----------
@@ -258,6 +258,7 @@ def publish_metrics_artifact(
     inputs : dict[str, object]
         Previously validated scoring provenance.
     """
+    assert temporary_csv.resolve() != metrics_csv.resolve(), "staging must not alias the existing metrics artifact"
     with temporary_csv.open("rb") as handle:
         os.fsync(handle.fileno())
     sidecar = metrics_provenance_path(metrics_csv)
@@ -368,7 +369,7 @@ def score_competitor(
     *,
     force: bool = False,
 ) -> None:
-    """Score competitor predictions and publish metrics with an input record.
+    """Score competitor predictions and write metrics with an input record.
 
     Existing schema-compatible results are reused unless explicitly forced.
     Rebuild after changing inputs; records do not authenticate file contents.
@@ -441,10 +442,10 @@ def score_competitor(
         subprocess.run(cmd, check=True)  # noqa: S603
         if not temporary_csv.is_file():
             raise RuntimeError(f"scorer did not produce metrics CSV: {temporary_csv}")
-        publish_metrics_artifact(temporary_csv, out_csv, inputs)
+        write_metrics_artifact(temporary_csv, out_csv, inputs)
     finally:
         temporary_csv.unlink(missing_ok=True)
-    logger.info("Published {} and {}", out_csv, metrics_provenance_path(out_csv))
+    logger.info("Saved {} and {}", out_csv, metrics_provenance_path(out_csv))
 
 
 def to_long(metrics_csv: Path, model: ModelSpec, cell: DatasetCell) -> pd.DataFrame:
