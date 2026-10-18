@@ -1,10 +1,8 @@
-"""Saved-output contracts, not claims about training or universal PTM coverage.
+"""Saved-output chemistry and denominator contracts across registered models.
 
-The routing matrix uses model-native/staged schemas from models.yaml, the three
-CSV converters, the CTC/ContraNovo environment notes and the RNoVA runner fixture.
-Its oxidation examples are representative, not exhaustive model vocabularies.
-The separate finite-alphabet checks exhaust the local AlphaNovo contract and
-Casanovo sequence.yaml; the specialist check starts with PrimeNovo's native B.
+The routing matrix uses explicit staged output schemas. Finite-alphabet checks
+cover saved AlphaNovo contracts and a frozen Casanovo residue table. Specialist
+cases consume normalized mass shifts independently of native runtimes.
 """
 
 import json
@@ -25,7 +23,6 @@ from experiments.benchmark.refinenovo_to_csv import parse_laud
 from experiments.benchmark.registry import load_models
 from experiments.benchmark.score_alphanovo_subset import prepare_alphanovo_pair
 from experiments.benchmark.score_cell import _loader, _prediction_path
-from experiments.benchmark.specialist_baselines import _normalise_prime_output
 from external_model_evals.alphanovo import load_alphabet_contract
 from external_model_evals.external_model_helpers import (
     calculate_metrics,
@@ -287,8 +284,8 @@ def test_every_native_emittable_id_retains_mass_under_reordered_saved_contract(t
         ) == (2 * len(rows), 2 * len(rows), 2 * len(rows), len(rows), len(rows))
 
 
-def test_casanovo_complete_local_residue_table_through_proforma_column(tmp_path):
-    config = yaml.safe_load((ROOT / "experiments/benchmark/envs/casanovo/sequence.yaml").read_text())
+def test_casanovo_frozen_residue_table_through_proforma_column(tmp_path):
+    config = yaml.safe_load((ROOT / "tests/test_data/benchmark/casanovo_5_2_1_residues.yaml").read_text())
     annotations = {
         "C[Carbamidomethyl]": ("CA", "Carbamidomethyl@C", "1"),
         "M[Oxidation]": ("MA", "Oxidation@M", "1"),
@@ -323,16 +320,14 @@ def test_native_missing_markers_do_not_erase_residue_sequences(tmp_path, model_n
 
 def test_specialist_mass_token_and_open_chemistry_do_not_claim_exact_identity(tmp_path):
     references = [("ASTY", "Phospho@S", "2")] * 4
-    native = tmp_path / "native.tsv"
-    native.write_text(
-        "label\tprediction\tcharge\tscore\n"
-        "Index=0,SourceFile=species\tASBTY\t2\t0.9\n"
-        "Index=1,SourceFile=species\tASTBY\t2\t0.8\n"
-        "Index=2,SourceFile=species\tASTY\t2\t0.7\n"
-        "Index=3,SourceFile=species\tBASTY\t2\t0.6\n"
-    )
     output = tmp_path / "species.tsv"
-    _normalise_prime_output(native, output)
+    output.write_text(
+        "label\tprediction\tcharge\tscore\tprediction_native\n"
+        "Index=0,SourceFile=species\tAS[+79.9663]TY\t2\t0.9\tASBTY\n"
+        "Index=1,SourceFile=species\tAST[+79.9663]Y\t2\t0.8\tASTBY\n"
+        "Index=2,SourceFile=species\tASTY\t2\t0.7\tASTY\n"
+        "Index=3,SourceFile=species\t[+79.9663]ASTY\t2\t0.6\tBASTY\n"
+    )
     model = MODELS["PrimeNovo-PTM"]
     pair = prepare_file_pair(
         str(output), "unused.mgf", _loader(model), prepared=_prepared_references(tmp_path, references)

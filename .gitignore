@@ -436,10 +436,7 @@ figures/*.png
 # generated benchmark report HTML (rebuilt from experiments.benchmark.report)
 docs/benchmark_report.html
 
-# pixi competitor envs (benchmark suite). All environments live in the single
-# workspace experiments/benchmark/envs/pixi.toml; its pixi.lock IS tracked — it is
-# the reproducibility artifact for every competitor stack. Only the built
-# environments and the vendored upstream source trees are ignored.
+# Historical local baseline environments and upstream checkouts.
 .pixi/
 experiments/benchmark/envs/*/.pixi/
 experiments/benchmark/envs/*/STATUS.md

@@ -1,3 +1,4 @@
+# Baseline run_cmd paths resolve from the shared runtime source documented in README.md.
 models:
   AlphaNovo:
     kind: alphanovo

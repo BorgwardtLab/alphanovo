@@ -1,9 +1,0 @@
-# Verified values to reconcile into experiments/benchmark/config/models.yaml (RNoVA).
-# The canonical runner pins discovery on one isolated input, retaining native
-# stage-one path-quality filtering and the evidence-derived candidate vocabulary.
-# It attests the environment-owned runtime before discovery and decoding, then
-# atomically publishes all raw stage-five rows without final peptide FDR filtering.
-run_cmd: "bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}"
-output_format: csv
-score_sub: rnova
-prediction_column: null

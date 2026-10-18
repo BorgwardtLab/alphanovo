@@ -12,7 +12,7 @@ repos:
       args: [--maxkb=600]
       # Lockfiles are the reproducibility artifact and are legitimately large; this
       # hook exists to stop data and binary blobs, not resolved dependency graphs.
-      exclude: ^(uv\.lock|experiments/benchmark/envs/pixi\.lock)$
+      exclude: ^uv\.lock$
     - id: debug-statements
       name: Check for IPython embed
       entry: from IPython import embed; embed()
