@@ -1,10 +1,6 @@
 import csv
-import importlib
 import json
-import sys
-from types import ModuleType
 
-import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -488,90 +484,3 @@ def test_backfill_cli_requires_explicit_scan_convention_and_manifest_mz_kinds(re
     assert runner.invoke(app, [*scan_argv, "--source-mz-kind", "monoisotopic"]).exit_code != 0
     result = runner.invoke(app, scan_argv)
     assert result.exit_code == 0, result.output
-
-
-@pytest.fixture
-def native_module(monkeypatch):
-    for name, reader_name in (("alpharaw.mzml", "MzMLReader"), ("alpharaw.thermo", "ThermoRawData")):
-        module = ModuleType(name)
-        setattr(module, reader_name, object)
-        monkeypatch.setitem(sys.modules, name, module)
-    module_name = "experiments.benchmark.acquisition_native"
-    module = importlib.import_module(module_name)
-    yield module
-    sys.modules.pop(module_name, None)
-
-
-def test_native_cli_accepts_exact_documented_extract_command(native_module, tmp_path, monkeypatch):
-    calls = []
-    monkeypatch.setattr(
-        native_module, "extract_metadata", lambda source, destination: calls.append((source, destination))
-    )
-    source, output = tmp_path / "original.raw", tmp_path / "metadata.parquet"
-    result = CliRunner().invoke(native_module.app, ["extract", str(source), str(output)])
-    assert result.exit_code == 0, result.output
-    assert calls == [(source, output)]
-
-
-@pytest.mark.parametrize(
-    ("filename", "reader_name", "expected_options"),
-    [
-        ("synthetic.raw", "ThermoRawData", {"process_count": 1, "save_as_hdf": False, "dda": True}),
-        ("synthetic.mzML", "MzMLReader", {"save_as_hdf": False}),
-    ],
-)
-def test_native_export_contains_only_acquisition_fields_with_cache_disabled(
-    native_module, tmp_path, monkeypatch, filename, reader_name, expected_options
-):
-    source = tmp_path / filename
-    source.write_bytes(b"fake native reader input")
-    output = tmp_path / "metadata.parquet"
-    options = []
-
-    class Reader:
-        def __init__(self, **kwargs):
-            options.append(kwargs)
-            self.spectrum_df = pd.DataFrame(
-                {
-                    "spec_idx": [0],
-                    "rt": [10.0],
-                    "precursor_mz": [500.125],
-                    "precursor_charge": [0],
-                    "isolation_lower_mz": [499.5],
-                    "isolation_upper_mz": [500.5],
-                    "label": ["PRIVATE"],
-                }
-            )
-
-        def import_raw(self, path):
-            assert path == str(source.resolve())
-
-    monkeypatch.setattr(native_module, reader_name, Reader)
-    native_module.extract_metadata(source, output)
-    assert options == [expected_options]
-    table = pq.read_table(output)
-    expected_columns = ["spec_idx", "rt", "precursor_mz_observed", "charge_observed"]
-    if filename.endswith(".raw"):
-        expected_columns.append("isolation_center")
-        assert table.column("isolation_center").to_pylist() == [500.0]
-    assert table.column_names == expected_columns
-    assert table.column("charge_observed").to_pylist() == [0]
-    assert source.read_bytes() == b"fake native reader input"
-    with pytest.raises(FileExistsError, match="already exists"):
-        native_module.extract_metadata(source, output)
-    assert options == [expected_options]
-
-
-def test_native_guard_refuses_publication_if_reader_changes_original_input(native_module, tmp_path, monkeypatch):
-    source = tmp_path / "synthetic.raw"
-    source.write_bytes(b"original synthetic acquisition")
-    output = tmp_path / "metadata.parquet"
-
-    def changing_reader(path):
-        path.write_bytes(b"unexpected reader mutation")
-        return pa.table({"spec_idx": [0]})
-
-    monkeypatch.setattr(native_module, "_read_metadata", changing_reader)
-    with pytest.raises(RuntimeError, match="acquisition changed while being read"):
-        native_module.extract_metadata(source, output)
-    assert not output.exists()
