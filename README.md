@@ -9,8 +9,8 @@ See the [DDA workflow](docs/dda_search_workflow.md) for configuration and comman
 
 ## Benchmark
 
-See the [benchmark guide](experiments/benchmark/README.md) for the PTM and Figure 2
-comparisons, scoring definitions, evidence limits, reproduction workflow, and shared outputs.
+The [benchmark guide](experiments/benchmark/README.md) describes the PTM, species, and HLA
+comparisons, metric definitions, commands, and output files.
 
 
 ## Development - to get started
@@ -112,7 +112,7 @@ both directions and merges their candidate pools: beam decoding returns the
 (`num_return_sequences` may be at most `2 * n_beams`), and greedy decoding
 returns the single higher-scoring direction's prediction. Ties
 select N-to-C. `model.decode_direction` selects which directional validation loss
-is also published under the existing `val/valid_greedy_loss` name; outputs and
+is also logged under the existing `val/valid_greedy_loss` name; outputs and
 ground truth are always returned in canonical N-to-C order. Set
 `training.gradient_cosine_interval` to a positive step interval
 to log the exact cosine similarity between the two decoder losses' shared-encoder
