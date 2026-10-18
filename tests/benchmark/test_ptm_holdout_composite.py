@@ -15,6 +15,7 @@ from experiments.benchmark import ptm_holdout_composite as composite
 from experiments.benchmark.ptm_holdout_panels import (
     _capability_series,
     _decoder_modification_labels,
+    _interval_bounds,
     coverage_labels,
     decoder_capability,
     filter_main_figure_models,
@@ -104,7 +105,7 @@ class TestModificationAliases:
         full_name = "Pro->(1R,3S,5R)-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P"
         fig = plt.figure()
 
-        composite._draw_alias_key(fig, 300.0, [("M1", full_name)])
+        composite._draw_alias_key(fig, 300.0, [("M1", full_name)], 19.0)
 
         assert f"M1 = {full_name}" in [text.get_text() for text in fig.texts]
         plt.close(fig)
@@ -226,7 +227,6 @@ class TestCoverageLabels:
 
 
 def test_percentile_bounds_are_not_clipped_to_the_point():
-    from experiments.benchmark.ptm_holdout_panels import _interval_bounds
 
     intervals = pd.DataFrame(
         {
@@ -245,7 +245,6 @@ def test_percentile_bounds_are_not_clipped_to_the_point():
 
 
 def test_non_estimable_bounds_are_unavailable_not_point_intervals():
-    from experiments.benchmark.ptm_holdout_panels import _interval_bounds
 
     intervals = pd.DataFrame(
         {
@@ -274,26 +273,44 @@ class TestPageBudget:
                 "modification": ["Oxidation@M", "TMT6plex@K", "Nitro@Y"],
                 "psms_emitted": [5000, 4000, 3000],
                 "short_metric": ["pep_recall"] * 3,
+                "panel_key": ["alphanovo"] * 3,
             }
         )
         letters = [letter for letter, _, _ in composite.row_specs(frame)]
         assert letters == sorted(letters)
         assert letters[0] == "a"
 
+    @pytest.mark.parametrize(
+        ("models", "caption"),
+        [(["alphanovo"], "AlphaNovo (1 mods)"), (["alphanovo", "rnova"], "AlphaNovo vs RNoVA (1 mods)")],
+    )
+    def test_capability_caption_names_only_available_results(self, models: list[str], caption: str) -> None:
+        frame = pd.DataFrame(
+            {
+                "stratum": ["nitro_y"] * len(models),
+                "modification": ["Nitro@Y"] * len(models),
+                "psms_emitted": [3000] * len(models),
+                "short_metric": ["pep_recall"] * len(models),
+                "panel_key": models,
+            }
+        )
+
+        assert composite.row_specs(frame, family="capability")[0][2] == caption
+
     def test_short_rows_share_one_page(self) -> None:
-        assert composite.paginate([40.0, 40.0], 13.0) == [[0, 1]]
+        assert composite.paginate([40.0, 40.0], 13.0, 19.0) == [[0, 1]]
 
     def test_tall_bands_get_another_page_rather_than_a_squashed_axis(self) -> None:
         # The answer to "these names need a 140 pt tick band" is a second sheet, never a shorter
         # name: every page still leaves each row at least MIN_ROW_H_PT of plot height.
         bands = [140.0] * 3
-        pages = composite.paginate(bands, 13.0)
+        pages = composite.paginate(bands, 13.0, 19.0)
         assert [index for page in pages for index in page] == [0, 1, 2]
         assert len(pages) > 1
         for page in pages:
-            assert composite.row_height_pt([bands[index] for index in page], 13.0) >= composite.MIN_ROW_H_PT
+            assert composite.row_height_pt([bands[index] for index in page], 13.0, 19.0) >= composite.MIN_ROW_H_PT
 
     def test_a_row_that_cannot_fit_alone_raises(self) -> None:
         ceiling_pt = composite.MAX_FIGURE_HEIGHT_MM / 25.4 * composite.POINTS_PER_INCH
         with pytest.raises(ValueError, match="row-per-modification"):
-            composite.paginate([ceiling_pt], 13.0)
+            composite.paginate([ceiling_pt], 13.0, 19.0)

@@ -11,6 +11,7 @@ from matplotlib import font_manager
 from alphanovo.utils.figures import fonts
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.baselines import BASELINE_COLORS, CANONICAL_NAMES, baseline_color, baseline_hex
+from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.fonts import MANUSCRIPT_FONT_FAMILY
@@ -43,17 +44,19 @@ def test_every_model_has_a_distinct_colour():
     assert len(set(assigned)) == len(assigned), f"duplicate baseline colours: {sorted(assigned)}"
 
 
-def test_model_name_spellings_resolve_to_one_colour():
-    """Panels now spell every model one way, but the registry stays spelling-insensitive.
-
-    The HLA panels once printed CasaNovo/Modanovo while the species panels printed Casanovo/ModaNovo,
-    so one model reached print in two spellings. The text is unified; normalization is kept because it
-    is what stops a re-divergence from silently costing a model its colour.
-    """
-    for left, right in (("Casanovo", "CasaNovo"), ("ModaNovo", "Modanovo"), ("RNoVA", "RNovA")):
-        assert baseline_color(left) == baseline_color(right), f"{left} and {right} disagree"
-    # InstaNovo+ is a different model from InstaNovo, so normalization must NOT fold them together.
+def test_color_and_marker_registries_use_only_canonical_model_names():
+    assert set(BASELINE_COLORS) == set(CANONICAL_NAMES) == set(MODEL_COLORS) == set(MODEL_MARKERS)
     assert baseline_color("InstaNovo") != baseline_color("InstaNovo+")
+
+
+@pytest.mark.parametrize(
+    "name", ["CasaNovo", "casanovo", "Modanovo", "RNovA", "Alpha Novo", "alpha-novo", "Alpha_Novo"]
+)
+def test_noncanonical_model_names_are_rejected(name):
+    with pytest.raises(KeyError, match="no registered colour"):
+        baseline_color(name)
+    with pytest.raises(KeyError, match="no registered colour"):
+        baseline_hex(name)
 
 
 def test_unregistered_model_raises_instead_of_defaulting():

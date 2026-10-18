@@ -1,17 +1,4 @@
-# THE single per-model colour registry for every figure in this repository.
-#
-# One model, one colour, everywhere: the species benchmark panels, the PXD006939 HLA-I/II panels and
-# the standalone scripts under figures/ all resolve through baselines.py. Nothing else may define a
-# model colour. A per-script list of hex codes is what produced the state this file replaced, where
-# CasaNovo was #EE6677 in the benchmark figures and #66CCEE in the HLA figures, InstaNovo and
-# InstaNovo+ shared one colour in the HLA panels, and three HLA scripts used raw matplotlib tab10.
-#
-# Names are matched case- and separator-insensitively (see baselines._normalize), so "Casanovo",
-# "CasaNovo" and "casanovo" are one model, as are "ModaNovo"/"Modanovo" and "RNoVA"/"RNovA". Only
-# "InstaNovo" and "InstaNovo+" are deliberately distinct.
-#
-# Palette is Paul Tol bright/muted. Every value below is distinct; test_baseline_colors asserts it,
-# because two models sharing a hue is indistinguishable from a plotting bug in a finished panel.
+# Canonical model names and shared colors from the Paul Tol bright/muted palette.
 AlphaNovo: "#4477AA"
 Casanovo: "#EE6677"
 InstaNovo: "#228833"

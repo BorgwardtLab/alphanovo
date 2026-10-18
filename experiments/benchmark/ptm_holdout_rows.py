@@ -38,6 +38,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     load_intervals,
     load_panel_data,
     measure_name_column_pt,
+    measure_panel_legend_height_pt,
     ordered_strata,
     stratum_labels,
     validate_legend_height,
@@ -64,9 +65,6 @@ ROW_PITCH_PT = 7.4
 
 COLUMN_GAP_PT = 16.0
 RIGHT_PT = 8.0
-#: The model and capability key must clear the x label above and page edge below. The reserved
-#: band is large enough for the wrapped key and is checked against the rendered artist below.
-LEGEND_H_PT = 26.0
 BOTTOM_PT = 26.0
 
 
@@ -93,6 +91,10 @@ def rows(
     strata = ordered_strata(frame, family)
     if not strata:
         raise ValueError(f"no strata in family {family!r}")
+    legend_frame = frame[frame.stratum.isin(strata)]
+    legend_height_pt = measure_panel_legend_height_pt(
+        PAGE_W_PT, legend_frame, list(legend_frame.panel_key.unique()), intervals
+    )
 
     # Rows are a fixed pitch, so how many fit a page is arithmetic, not a guess. Chunk to that and
     # emit numbered parts rather than raising: a family that outgrows one page is expected once the
@@ -100,21 +102,22 @@ def rows(
     columns = list(METRICS)
     top_pt = measure_title_band_pt([METRICS[name][0] for name in columns]) + plot_settings.linewidths["large"]
     ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * POINTS_PER_INCH
-    per_page = int((ceiling_pt - top_pt - LEGEND_H_PT - BOTTOM_PT) // ROW_PITCH_PT)
+    per_page = int((ceiling_pt - top_pt - legend_height_pt - BOTTOM_PT) // ROW_PITCH_PT)
+    if per_page < 1:
+        raise ValueError("the measured legend leaves no room for modification panels")
     pages = [strata[index : index + per_page] for index in range(0, len(strata), per_page)]
 
-    name_w_pt = measure_name_column_pt(stratum_labels(frame, strata)) + NAME_GAP_PT
-    axis_w_pt = (PAGE_W_PT - name_w_pt - RIGHT_PT - COLUMN_GAP_PT * (len(columns) - 1)) / len(columns)
-
     for page, page_strata in enumerate(pages, start=1):
+        name_w_pt = measure_name_column_pt(stratum_labels(frame, page_strata)) + NAME_GAP_PT
+        axis_w_pt = (PAGE_W_PT - name_w_pt - RIGHT_PT - COLUMN_GAP_PT * (len(columns) - 1)) / len(columns)
         plot_h_pt = len(page_strata) * ROW_PITCH_PT
-        page_h_pt = top_pt + plot_h_pt + LEGEND_H_PT + BOTTOM_PT
+        page_h_pt = top_pt + plot_h_pt + legend_height_pt + BOTTOM_PT
         fig = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, page_h_pt / POINTS_PER_INCH))
         plotted: set[str] = set()
 
         for column, metric in enumerate(columns):
             x_pt = name_w_pt + column * (axis_w_pt + COLUMN_GAP_PT)
-            ax = add_axes_pt(fig, x_pt, BOTTOM_PT + LEGEND_H_PT, axis_w_pt, plot_h_pt)
+            ax = add_axes_pt(fig, x_pt, BOTTOM_PT + legend_height_pt, axis_w_pt, plot_h_pt)
             plotted.update(draw_metric_horizontal(ax, frame, metric, page_strata, intervals))
             title, xlabel = METRICS[metric]
             part = "" if len(pages) == 1 else f" ({page} of {len(pages)})"
@@ -129,7 +132,7 @@ def rows(
 
         fig.canvas.draw()
         validate_stroke_widths(fig)
-        validate_legend_height(fig, LEGEND_H_PT)
+        validate_legend_height(fig, legend_height_pt)
         validate_text_sizes(list(fig.findobj(Text)))
 
         out_dir.mkdir(parents=True, exist_ok=True)

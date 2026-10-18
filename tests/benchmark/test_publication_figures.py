@@ -7,9 +7,11 @@ import pandas as pd
 import pytest
 from matplotlib.colors import to_rgba
 
+from alphanovo.utils.figures.baselines import CANONICAL_NAMES, baseline_color
+from alphanovo.utils.figures.config import MODEL_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
-from experiments.benchmark import publication_figures
+from experiments.benchmark import publication_figures, report
 from experiments.benchmark.plotting import (
     DISPLAY_LABELS,
     HEADLINE_CELLS,
@@ -128,6 +130,13 @@ def test_model_handles_are_unique_and_alphanovo_first():
     handles = model_legend_handles(["Casanovo", "AlphaNovo", "Casanovo"])
 
     assert [handle.get_label() for handle in handles] == ["AlphaNovo", "Casanovo"]
+    assert [handle.get_marker() for handle in handles] == [MODEL_MARKERS["AlphaNovo"], MODEL_MARKERS["Casanovo"]]
+
+
+@pytest.mark.parametrize("name", ["CasaNovo", "Modanovo", "RNovA", "alphanovo"])
+def test_model_legend_rejects_noncanonical_names(name):
+    with pytest.raises(KeyError, match="no registered colour"):
+        model_legend_handles([name])
 
 
 def test_ordered_models_keeps_config_order_then_unknown_names():
@@ -719,6 +728,25 @@ def test_pr_panel_preserves_internal_nan_break_and_adds_no_prediction_origin():
         plt.close(fig)
 
 
+@pytest.mark.parametrize("plot_panel", [plot_precision_recall_panel, plot_precision_coverage_panel])
+def test_precision_curves_are_continuous_and_shared_legend_retains_model_markers(plot_panel):
+    curve = pd.DataFrame({"recall": [0.1, 0.5], "coverage": [0.2, 0.8], "precision": [1.0, 0.6]})
+    figures = plot_panel({"five_leaked": {name: curve.copy() for name in CANONICAL_NAMES}})
+    try:
+        fig = figures[0]
+        fig.canvas.draw()
+        expected = {baseline_color(name): MODEL_MARKERS[name] for name in CANONICAL_NAMES}
+        assert {
+            to_rgba(line.get_color()): (line.get_linestyle(), line.get_marker()) for line in fig.axes[0].lines
+        } == dict.fromkeys(expected, ("-", "None"))
+        assert {
+            to_rgba(handle.get_color()): handle.get_marker() for handle in fig.legends[0].legend_handles
+        } == expected
+    finally:
+        for fig in figures:
+            plt.close(fig)
+
+
 def test_pr_panel_labels_validated_spectrum_count_and_percentage_axes():
     curve = pd.DataFrame({"recall": [0.5, 0.1], "precision": [0.5, 1.0]})
     curve.attrs["n_total"] = 5_908
@@ -792,10 +820,9 @@ def test_availability_matrix_distinguishes_policy_exclusion_from_missing_and_not
 
 
 def test_report_export_preserves_hierarchy_metadata(monkeypatch, tmp_path):
-    from experiments.benchmark import plotting, report
 
     paths = {suffix: tmp_path / f"figure.{suffix}" for suffix in ("pdf", "png")}
-    monkeypatch.setattr(plotting, "export_figure_bundle", lambda *_args: paths)
+    monkeypatch.setattr(report, "export_figure_bundle", lambda *_args: paths)
     monkeypatch.setattr(report.plt, "close", lambda _figure: None)
 
     record = report._export_record(

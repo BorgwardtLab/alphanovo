@@ -1071,6 +1071,37 @@ def draw_panel_legends(
     return model_height + support_height + gap_pt
 
 
+def measure_panel_legend_height_pt(
+    width_pt: float,
+    frame: pd.DataFrame,
+    keys: list[str],
+    intervals: pd.DataFrame | None = None,
+) -> float:
+    """Measure the model and support legends at the intended figure width.
+
+    Parameters
+    ----------
+    width_pt : float
+        Final figure width in points.
+    frame : pd.DataFrame
+        Plotted model and modification populations.
+    keys : list[str]
+        Model keys included in the figure.
+    intervals : pd.DataFrame or None, optional
+        Interval availability used in the legend labels.
+
+    Returns
+    -------
+    float
+        Required legend height in points.
+    """
+    probe = plt.figure(figsize=(width_pt / POINTS_PER_INCH, 1.0))
+    try:
+        return draw_panel_legends(probe, frame, keys, intervals)
+    finally:
+        plt.close(probe)
+
+
 def validate_legend_height(fig: plt.Figure, reserved_height_pt: float) -> None:
     """Reject legend groups that overflow their reserved band or overlap each other."""
     if not fig.legends or reserved_height_pt <= 0:

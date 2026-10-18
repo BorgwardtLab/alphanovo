@@ -69,7 +69,7 @@ from experiments.benchmark.pr_reporting import (
     load_complete_regime_pr_curves,
     load_mgf_spectrum_counts,
 )
-from experiments.benchmark.registry import CFG, load_datasets, load_models
+from experiments.benchmark.registry import CFG, ModelSpec, load_datasets, load_models
 from experiments.benchmark.report import (
     _exclude_bootstrap_metrics,
     build_table,
@@ -118,7 +118,7 @@ DEFAULT_OUTPUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchm
 OUTPUT = Path(os.environ.get(FIGURE2_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "fig2.pdf"
 FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
 FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "fig2_data.json"
-FIGURE_DATA_CACHE_SCHEMA_VERSION = 7
+FIGURE_DATA_CACHE_SCHEMA_VERSION = 8
 DATASET = "five_deleaked"
 NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
 PANEL_COLUMNS = 6
@@ -340,10 +340,14 @@ def _keep_model(name: str) -> bool:
     return name.casefold() not in MAIN_FIGURE_EXCLUDED_MODEL_KEYS
 
 
-def _filter_model_rows(frame: pd.DataFrame) -> pd.DataFrame:
+def _benchmark_models(models: Mapping[str, ModelSpec]) -> dict[str, ModelSpec]:
+    return {name: model for name, model in models.items() if _keep_model(name) and model.applies_to(DATASET)}
+
+
+def _filter_model_rows(frame: pd.DataFrame, models: Mapping[str, ModelSpec]) -> pd.DataFrame:
     if "model" not in frame:
         raise ValueError("benchmark table has no model column")
-    return frame.loc[~frame["model"].str.casefold().isin(MAIN_FIGURE_EXCLUDED_MODEL_KEYS)]
+    return frame.loc[frame["model"].isin(models)]
 
 
 def _validate_bootstrap_quantiles(
@@ -469,7 +473,7 @@ def _bootstrap_replicate_count(*frames: pd.DataFrame) -> int:
 
 def _load_benchmark_data() -> BenchmarkData:
     datasets = load_datasets(CFG / "datasets.yaml")
-    models = {name: model for name, model in load_models(CFG / "models.yaml").items() if _keep_model(name)}
+    models = _benchmark_models(load_models(CFG / "models.yaml"))
     counts = {DATASET: load_mgf_spectrum_counts(datasets[DATASET].mgf_dir)}
     digest = load_digest_profile(SOURCE_ROOT, DATASET, expected_mgf_dir=datasets[DATASET].mgf_dir)
     if digest is None:
@@ -498,9 +502,9 @@ def _load_benchmark_data() -> BenchmarkData:
         load_bootstrap_evidence((SOURCE_ROOT / "bootstrap/results/regime" / DATASET / POOLED_REGIME / "bootstrap",)),
         EXCLUDED_BOOTSTRAP_METRICS,
     )
-    direct = _filter_model_rows(direct_evidence.direct)
-    pooled = _filter_model_rows(pooled_evidence.direct)
-    table = reconcile_direct_intervals(_filter_model_rows(build_table(SOURCE_ROOT)), direct)
+    direct = _filter_model_rows(direct_evidence.direct, models)
+    pooled = _filter_model_rows(pooled_evidence.direct, models)
+    table = reconcile_direct_intervals(_filter_model_rows(build_table(SOURCE_ROOT), models), direct)
     _validate_bootstrap_quantiles(direct, direct_evidence.replicates, "direct bootstrap")
     _validate_bootstrap_quantiles(pooled, pooled_evidence.replicates, "pooled bootstrap")
     _validate_bootstrap_coverage(direct, pooled, table, columns)

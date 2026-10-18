@@ -43,6 +43,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     draw_panel_legends,
     load_intervals,
     load_panel_data,
+    measure_panel_legend_height_pt,
     measure_text_height_pt,
     measure_tick_band_pt,
     measure_tick_overhang_pt,
@@ -53,6 +54,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     write_panel_evidence,
 )
 from experiments.immunopeptidomics.shared.panel_style import (
+    MODEL_DISPLAY,
     MODEL_ORDER,
     apply_panel_style,
     save_figure_formats,
@@ -76,7 +78,6 @@ TOP_PT = plot_settings.linewidths["large"]
 #: squashed figure.
 MAX_ROW_H_PT = 62.0
 MIN_ROW_H_PT = 34.0
-LEGEND_H_PT = 19.0
 BOTTOM_PT = 16.0
 
 #: Long modification tokens use stable neutral aliases on the axes. The full chemistry stays in the
@@ -145,12 +146,13 @@ def _draw_alias_key(
     fig: plt.Figure,
     page_h_pt: float,
     entries: list[tuple[str, str]],
+    legend_height_pt: float,
 ) -> None:
     """Spell out every axis alias above the model legend."""
     if not entries:
         return
     rows = (len(entries) + ALIAS_KEY_COLUMNS - 1) // ALIAS_KEY_COLUMNS
-    top_pt = BOTTOM_PT + LEGEND_H_PT + _alias_key_height_pt(entries) - ALIAS_KEY_PAD_PT
+    top_pt = BOTTOM_PT + legend_height_pt + _alias_key_height_pt(entries) - ALIAS_KEY_PAD_PT
     fig.text(
         0.04,
         top_pt / page_h_pt,
@@ -182,7 +184,12 @@ def measure_title_band_pt(captions: list[str]) -> float:
     return tallest + mpl.rcParams["axes.titlepad"]
 
 
-def paginate(bands: list[float], title_band_pt: float, alias_band_pt: float = 0.0) -> list[list[int]]:
+def paginate(
+    bands: list[float],
+    title_band_pt: float,
+    legend_height_pt: float,
+    alias_band_pt: float = 0.0,
+) -> list[list[int]]:
     """Group row indices into pages, each filled until the next row would break the ceiling.
 
     Rows are packed greedily rather than spread evenly: a page is a physical sheet, and the answer
@@ -193,19 +200,19 @@ def paginate(bands: list[float], title_band_pt: float, alias_band_pt: float = 0.
     Example
     -------
     >>> from experiments.benchmark.ptm_holdout_composite import paginate
-    >>> paginate([40.0, 40.0], 13.0)
+    >>> paginate([40.0, 40.0], 13.0, 19.0)
     [[0, 1]]
-    >>> paginate([140.0, 140.0, 140.0], 13.0)
+    >>> paginate([140.0, 140.0, 140.0], 13.0, 19.0)
     [[0, 1], [2]]
     """
     pages: list[list[int]] = []
     current: list[int] = []
     for index, band in enumerate(bands):
         next_bands = [bands[position] for position in current] + [band]
-        if current and row_height_pt(next_bands, title_band_pt, alias_band_pt) < MIN_ROW_H_PT:
+        if current and row_height_pt(next_bands, title_band_pt, legend_height_pt, alias_band_pt) < MIN_ROW_H_PT:
             pages.append(current)
             current = []
-        if not current and row_height_pt([band], title_band_pt, alias_band_pt) < MIN_ROW_H_PT:
+        if not current and row_height_pt([band], title_band_pt, legend_height_pt, alias_band_pt) < MIN_ROW_H_PT:
             raise ValueError(
                 f"row {index} needs a {band:.0f} pt tick band and a {title_band_pt:.0f} pt title "
                 f"band, leaving under {MIN_ROW_H_PT:.0f} pt of plot height on a page of its own. "
@@ -217,7 +224,12 @@ def paginate(bands: list[float], title_band_pt: float, alias_band_pt: float = 0.
     return pages
 
 
-def row_height_pt(bands: list[float], title_band_pt: float, alias_band_pt: float = 0.0) -> float:
+def row_height_pt(
+    bands: list[float],
+    title_band_pt: float,
+    legend_height_pt: float,
+    alias_band_pt: float = 0.0,
+) -> float:
     """Return the plot height each row gets when ``bands`` share one page.
 
     Derived, never pinned: the row count and the band heights are both data-dependent, so spending
@@ -225,7 +237,7 @@ def row_height_pt(bands: list[float], title_band_pt: float, alias_band_pt: float
     Capped so a one-row page does not stretch into an absurdly tall axis.
     """
     ceiling_pt = MAX_FIGURE_HEIGHT_MM / 25.4 * POINTS_PER_INCH
-    fixed_pt = TOP_PT + LEGEND_H_PT + BOTTOM_PT + alias_band_pt + sum(bands) + len(bands) * title_band_pt
+    fixed_pt = TOP_PT + legend_height_pt + BOTTOM_PT + alias_band_pt + sum(bands) + len(bands) * title_band_pt
     return min(MAX_ROW_H_PT, (ceiling_pt - fixed_pt) / len(bands))
 
 
@@ -257,10 +269,14 @@ def row_specs(
 
     capability = ordered_strata(frame, "capability") if family in {"all", "capability"} else []
     chunks = [capability[index : index + per_row] for index in range(0, len(capability), per_row)]
+    available = set(frame.loc[frame.stratum.isin(capability), "panel_key"])
+    comparison = " vs ".join(
+        MODEL_DISPLAY[key] for key in MODEL_ORDER if key in available & CAPABILITY_COMPARISON_MODELS
+    )
     for position, chunk in enumerate(chunks):
         letter = chr(ord("a") + len(rows))
         part = f", {position + 1}/{len(chunks)}" if len(chunks) > 1 else ""
-        rows.append((letter, chunk, f"AlphaNovo vs RNoVA{part} ({len(chunk)} mods)"))
+        rows.append((letter, chunk, f"{comparison}{part} ({len(chunk)} mods)"))
     return rows
 
 
@@ -291,6 +307,44 @@ def _boxes_pt(overhang_pt: float, n_columns: int) -> tuple[float, float, float]:
     return left_pt, gap_pt, axis_w_pt
 
 
+def _draw_performance_legend(
+    fig: plt.Figure,
+    frame: pd.DataFrame,
+    keys: list[str],
+    intervals: pd.DataFrame | None,
+    bottom_pt: float,
+) -> float:
+    """Draw the selected capability-model key and return its measured height."""
+    ordered = [key for key in MODEL_ORDER if key in keys]
+    handles = model_dot_handles(ordered)
+    labels = coverage_labels(frame, ordered, frame.stratum.nunique(), intervals)
+    legend = fig.legend(
+        handles,
+        labels,
+        loc="lower center",
+        bbox_to_anchor=(0.5, bottom_pt / (fig.get_figheight() * POINTS_PER_INCH)),
+        frameon=False,
+        ncol=min(len(handles), 6),
+        borderpad=0.0,
+        labelspacing=0.2,
+        handleheight=0.6,
+    )
+    fig.canvas.draw()
+    return legend.get_window_extent().height / fig.dpi * POINTS_PER_INCH
+
+
+def _measure_legend_height_pt(frame: pd.DataFrame, intervals: pd.DataFrame | None, *, performance_only: bool) -> float:
+    """Measure the same legend artists used in the final page."""
+    keys = list(frame.panel_key.unique())
+    if not performance_only:
+        return measure_panel_legend_height_pt(PAGE_W_PT, frame, keys, intervals)
+    probe = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, 1.0))
+    try:
+        return _draw_performance_legend(probe, frame, keys, intervals, 0.0)
+    finally:
+        plt.close(probe)
+
+
 def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases set independent geometry
     frame: pd.DataFrame,
     intervals: pd.DataFrame | None,
@@ -301,6 +355,7 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     alias_entries: list[tuple[str, str]],
     *,
     performance_only: bool,
+    legend_height_pt: float,
 ) -> tuple[plt.Figure, float, set[str]]:
     """Draw one page of lettered rows and return it with its height and the models plotted.
 
@@ -309,9 +364,9 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     Long names pay for their full spelling once in the alias key rather than in every metric column.
     """
     alias_band_pt = _alias_key_height_pt(alias_entries)
-    row_h_pt = row_height_pt(bands, title_band_pt, alias_band_pt)
+    row_h_pt = row_height_pt(bands, title_band_pt, legend_height_pt, alias_band_pt)
     page_h_pt = (
-        TOP_PT + sum(title_band_pt + row_h_pt + band for band in bands) + alias_band_pt + LEGEND_H_PT + BOTTOM_PT
+        TOP_PT + sum(title_band_pt + row_h_pt + band for band in bands) + alias_band_pt + legend_height_pt + BOTTOM_PT
     )
     fig = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, page_h_pt / POINTS_PER_INCH))
     # Columns share the row's strata, so the x axis and its tick band are paid for once per row no
@@ -360,7 +415,7 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
         centre_pt = left_pt + column * (axis_w_pt + gap_pt) - overhang_pt - Y_LABEL_W_PT / 2
         fig.text(
             centre_pt / PAGE_W_PT,
-            (page_h_pt - TOP_PT + BOTTOM_PT + LEGEND_H_PT + alias_band_pt) / (2 * page_h_pt),
+            (page_h_pt - TOP_PT + BOTTOM_PT + legend_height_pt + alias_band_pt) / (2 * page_h_pt),
             column_label,
             rotation=90,
             ha="center",
@@ -368,31 +423,25 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
             fontsize=plot_settings.axes["label_size"],
         )
 
-    _draw_alias_key(fig, page_h_pt, alias_entries)
+    _draw_alias_key(fig, page_h_pt, alias_entries, legend_height_pt)
     page_strata = [stratum for _, strata, _ in page_rows for stratum in strata]
     legend_frame = frame[frame.stratum.isin(page_strata)]
     if performance_only:
-        ordered = [key for key in MODEL_ORDER if key in plotted]
-        handles = model_dot_handles(ordered)
-        labels = coverage_labels(legend_frame, ordered, legend_frame.stratum.nunique(), intervals)
-        fig.legend(
-            handles,
-            labels,
-            loc="lower center",
-            bbox_to_anchor=(0.5, (BOTTOM_PT - 4.0) / page_h_pt),
-            frameon=False,
-            ncol=min(len(handles), 6),
-            borderpad=0.0,
-            labelspacing=0.2,
-            handleheight=0.6,
-        )
+        _draw_performance_legend(fig, legend_frame, list(plotted), intervals, BOTTOM_PT - 4.0)
     else:
         draw_panel_legends(fig, legend_frame, list(plotted), intervals, bottom_pt=BOTTOM_PT - 4.0)
+    endpoint_labels = {
+        "alphanovo": "supported-modification sequencing",
+        "rnova": "discovery + sequencing",
+    }
     fig.text(
         0.5,
         3.0 / page_h_pt,
         (
-            "AlphaNovo: supported-modification sequencing; RNoVA: discovery + sequencing; B=backbones"
+            "; ".join(
+                [f"{MODEL_DISPLAY[key]}: {endpoint_labels[key]}" for key in MODEL_ORDER if key in plotted]
+                + ["B=backbones"]
+            )
             if performance_only
             else "overlapping strata; spectrum-weighted scores; bars=N spectra; B=backbones"
         ),
@@ -459,8 +508,6 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
     if not rows:
         raise ValueError("no strata to composite")
 
-    # The capability-only family compares the two decoders that can represent these modifications:
-    # AlphaNovo through its fixed vocabulary and RNoVA through open discovery.
     plotted_strata = [stratum for _, row_strata, _ in rows for stratum in row_strata]
     aliases = _alias_entries(frame, plotted_strata)
     plot_frame = _aliased_frame(frame)
@@ -468,10 +515,11 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         plot_frame = plot_frame[plot_frame.panel_key.isin(CAPABILITY_COMPARISON_MODELS)].copy()
     bands = [measure_tick_band_pt(stratum_labels(plot_frame, strata)) for _, strata, _ in rows]
     title_band_pt = measure_title_band_pt([caption for _, _, caption in rows])
-    pages = paginate(bands, title_band_pt, _alias_key_height_pt(aliases))
+    legend_frame = plot_frame.loc[plot_frame.stratum.isin(plotted_strata)]
+    legend_height_pt = _measure_legend_height_pt(legend_frame, intervals, performance_only=family == "capability")
+    pages = paginate(bands, title_band_pt, legend_height_pt, _alias_key_height_pt(aliases))
     metric_slug = "recall_precision" if metric == "both" else metric
-    family_slug = "alphanovo_rnova" if family == "capability" else family
-    stem = f"ptm_holdout_v083_composite_{metric_slug}" + ("" if family_slug == "all" else f"_{family_slug}")
+    stem = f"ptm_holdout_v083_composite_{metric_slug}" + ("" if family == "all" else f"_{family}")
 
     for number, indices in enumerate(pages, start=1):
         fig, page_h_pt, _ = _draw_page(
@@ -483,9 +531,10 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
             title_band_pt,
             aliases,
             performance_only=family == "capability",
+            legend_height_pt=legend_height_pt,
         )
         fig.canvas.draw()
-        validate_legend_height(fig, LEGEND_H_PT)
+        validate_legend_height(fig, legend_height_pt)
         validate_stroke_widths(fig)
         validate_text_sizes(list(fig.findobj(Text)), panel_label_gid_prefix=_LABEL_GID)
         _validate_text_layout(fig)

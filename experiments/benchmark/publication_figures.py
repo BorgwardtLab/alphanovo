@@ -888,6 +888,8 @@ def _draw_precision_cell(
             x_values,
             precision,
             color=color,
+            linestyle="-",
+            marker="None",
             linewidth=plot_settings.linewidths["emphasis" if is_alphanovo else "large"],
             zorder=4 if is_alphanovo else 3,
         )

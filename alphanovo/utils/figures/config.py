@@ -86,10 +86,6 @@ MODEL_MARKERS = {
 }
 MODEL_MARKER_COLOR = "#333333"
 
-# Resolved from baselines.yaml, the one registry, so a model reads as the same colour in the HLA
-# panels and in the species benchmark panels. NEVER put a literal hex code here or in a plotting
-# script: this dict previously held its own assignment, which is how CasaNovo ended up #66CCEE here
-# and #EE6677 in the benchmark figures, and how InstaNovo and InstaNovo+ came to share one hue.
 MODEL_COLORS: dict[str, str] = {name: baseline_hex(name) for name in MODEL_MARKERS}
 
 
