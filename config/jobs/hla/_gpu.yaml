@@ -1,0 +1,12 @@
+launcher: slurm_mpib_h100_single
+resources:
+  nodes: 1
+  tasks_per_node: 1
+  gpus_per_node: 1
+  gpus_per_task: 1
+  cpus_per_task: 8
+  mem_gb: 32
+  timeout_min: 180
+  array_parallelism: 4
+environment:
+  TQDM_DISABLE: '1'

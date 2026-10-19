@@ -1,0 +1,11 @@
+launcher: slurm_mpib_cpu
+resources:
+  name: v08_seqs
+  cpus_per_task: 4
+  mem_gb: 96
+  timeout_min: 120
+command:
+  - python
+  - scripts/preprocessing/extract_training_sequences.py
+  - training_dir=/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/training/hf/train
+  - output=/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/training_sequences_metaptcm_v0.8.txt

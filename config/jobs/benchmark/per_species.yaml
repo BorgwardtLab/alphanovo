@@ -1,0 +1,9 @@
+extends: benchmark/base
+launcher: slurm_mpib_h100_single
+resources:
+  cpus_per_task: 10
+  mem_gb: 160
+  timeout_min: 2880
+  array_parallelism: 4
+options:
+  operation: per_species

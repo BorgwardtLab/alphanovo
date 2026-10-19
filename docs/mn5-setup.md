@@ -41,26 +41,37 @@ This pulls a Python 3.12 Singularity container, creates a venv at
 
 ## Running Tests
 
-Use `tests/test.sh` (the single portable entry point). It activates a venv rather than
-entering a container, so on MN5 run it inside the Singularity container with `VENV_DIR`
-pointing at the venv from the previous section. This combination is untested.
+Run the MN5 runtime smoke test through Submitit:
+
+```bash
+uv run python -m alphanovo.cli.submit mn5/pytorch_smoke
+```
+
+It checks CUDA operations and required imports on the host and inside Singularity.
+The general GPU test runner is `tests/run_cluster.py`; it uses its current interpreter.
+Running that suite inside an MN5 container remains untested.
 
 ## Training
 
 ```bash
 # Full training (2 nodes, 8x H100, effective batch size 4096, 30 epochs)
-sbatch experiments/mn5/train_multinode.sh +mn5=multinode
+uv run python -m alphanovo.cli.submit mn5/train
 
 # Smoke test (2 epochs, 20 files)
-sbatch experiments/mn5/train_multinode.sh +mn5=multinode \
+uv run python -m alphanovo.cli.submit mn5/train -- \
     data.limit_loaded_files=20 training.max_epochs=2
 
 # Override any parameter
-sbatch experiments/mn5/train_multinode.sh +mn5=multinode training.max_epochs=50
+uv run python -m alphanovo.cli.submit mn5/train -- training.max_epochs=50
 ```
+
+The launcher in `config/hydra/launcher/slurm_mn5_h100_train.yaml` owns the
+allocation and module setup. Submitit starts each training rank; the Python
+launcher enters Singularity directly. Set `MN5_CONTAINER` or `MN5_VENV` to select
+an existing runtime. Use `--dry-run` to inspect resources and literal arguments.
 
 ### Monitoring
 
-- **Logs:** `logs/mn5/train_multinode_<JOB_ID>.{out,err}`
+- **Logs:** Submitit output below `logs/submitit/`; training logs in `logs/mn5/`
 - **Checkpoints:** `/gpfs/projects/ehpc608/checkpoints/<JOB_ID>/`
 - **W&B:** Set `WANDB_API_KEY` before submitting; defaults to offline mode

@@ -1,0 +1,11 @@
+launcher: slurm_mpib_cpu
+resources:
+  name: capped20_seqs
+  cpus_per_task: 4
+  mem_gb: 96
+  timeout_min: 120
+command:
+  - python
+  - scripts/preprocessing/extract_training_sequences.py
+  - training_dir=/fs/pool/pool-mann-projects/Lebedev/metaptcm_v8_hf_split_v07_capped20_20260217_124707/train
+  - output=/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/training_sequences_capped20.txt

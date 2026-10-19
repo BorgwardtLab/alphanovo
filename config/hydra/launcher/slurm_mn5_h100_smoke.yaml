@@ -1,0 +1,14 @@
+# @package hydra.launcher
+defaults:
+  - slurm_mn5_h100_train
+  - _self_
+
+qos: acc_debug
+name: pytorch_test
+nodes: 1
+tasks_per_node: 1
+gpus_per_node: 1
+timeout_min: 10
+setup:
+  - module load cuda/12.6 cudnn/9.6.0-cuda12 nccl/2.24.3-1 singularity/3.11.5
+  - unset PYTHONHOME PYTHONPATH

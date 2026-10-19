@@ -1,0 +1,15 @@
+launcher: slurm_dais_h200_gpu1
+resources:
+  name: joint-eval
+  cpus_per_task: 12
+  mem_gb: 120
+  timeout_min: 480
+command:
+  - python
+  - scripts/evaluate_per_file.py
+  - --override
+  - model.prediction_method=greedy
+  - --override
+  - model.n_beams=1
+environment:
+  OMP_NUM_THREADS: "1"

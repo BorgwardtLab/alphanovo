@@ -1,0 +1,11 @@
+extends: hla/render
+resources:
+  cpus_per_task: 4
+  mem_gb: 16
+  timeout_min: 30
+command:
+- python
+- -m
+- experiments.immunopeptidomics.shared.jobs
+- render
+- --class-i

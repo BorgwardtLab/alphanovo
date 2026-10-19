@@ -3,15 +3,13 @@ defaults:
   - _self_
 
 compute:
-  submitit:
+  launcher: slurm_mpib_h100_single
+  resources:
     array_parallelism: 3
-    cpus_per_task: 10
     mem_gb: 250
     timeout_min: 11_520
-    partition: "p.hpcl91,p.hpcl94g"
-    job_name: "inference"
-    folder: "logs/inference/submitit"
-    gres: "gpu:h100:1"
+    name: inference
+    submitit_folder: logs/inference/submitit/%j
 
 model:
   checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_800/2025-05-25_16-36-29/checkpoints/last-v1.ckpt

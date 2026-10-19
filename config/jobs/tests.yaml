@@ -1,0 +1,2 @@
+launcher: slurm_mpib_h100_tests
+command: [python, tests/run_cluster.py]

@@ -1,0 +1,8 @@
+# @package hydra.launcher
+defaults:
+  - slurm_raven_a100_gpu
+  - _self_
+
+name: tests
+timeout_min: 60
+nodes: 1

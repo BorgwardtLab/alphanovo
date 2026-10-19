@@ -1,0 +1,12 @@
+extends: hla/_gpu
+factory: experiments.immunopeptidomics.shared.jobs.inference_tasks
+options:
+  raw_list: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench/hlapI_raws.txt
+  hdf_dir: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench/hdf
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/checkpoints/multislope_fragann_comp02_peptdeep_2pp/model-epoch12-step058020-peprecall0.5092.ckpt
+  output: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench/predictions
+  extra:
+  - model.varlen=false
+  - data.dataset_type=in_memory
+  - loaders=h100
+  - compute.n_workers=0

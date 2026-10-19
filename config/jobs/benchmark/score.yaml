@@ -1,0 +1,9 @@
+launcher: slurm_mpib_cpu
+resources:
+  cpus_per_task: 8
+  mem_gb: 192
+command:
+- python
+- -m
+- experiments.benchmark.job_steps
+- score

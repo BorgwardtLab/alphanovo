@@ -1,0 +1,22 @@
+extends: hla/_cpu
+command:
+- python
+- -m
+- experiments.immunopeptidomics.shared.jobs
+- finalize
+- hla2_pxd6939
+- ${oc.env:WORK}
+- ${oc.env:GT}
+- --mgf-dir
+- ${oc.env:MGF_DIR}
+- --include-alphanovo
+- --alphanovo-pred
+- ${oc.env:ALPHANOVO_PRED}
+- --alphabet-contract
+- ${oc.env:ALPHABET_CONTRACT}
+- --model
+- casanovo
+- --model
+- instanovo
+- --model
+- instanovoplus

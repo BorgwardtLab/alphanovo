@@ -1,0 +1,20 @@
+rejection_patterns:
+  - invalid (partition|account|qos|generic resource|gres|feature)
+  - requested node configuration is not available
+  - (access|permission) denied
+  - not (allowed|authorized|permitted).*(partition|account|qos)
+  - (partition|account|qos).*(not allowed|not authorized|not permitted)
+
+queue_patterns:
+  - requested nodes are busy
+  - job (is )?held
+  - (job )?dependency (is )?(not|never) satisfied
+
+rules:
+  - partitions: [p.hpcl94c]
+    accelerator: cpu
+    fallback_partition: p.hpcl93
+  - partitions: [p.hpcl91, p.hpcl94g]
+    accelerator: h100
+    fallback_partition: p.hpcl93
+    fallback_gpu_type: l40s

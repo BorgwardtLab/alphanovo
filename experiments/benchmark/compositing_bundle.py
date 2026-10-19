@@ -219,7 +219,7 @@ uv run python -m experiments.benchmark.figures all \\
   --workers 64
 ```
 
-On SLURM, `sbatch experiments/benchmark/render_figures.sbatch` runs that command with the measured
+On SLURM, `uv run python -m alphanovo.cli.submit benchmark/render` runs that command with the configured
 CPU and memory request, then rebuilds this compositing bundle after every panel is present.
 
 Colours, markers and display names come from

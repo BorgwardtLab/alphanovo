@@ -1,0 +1,13 @@
+extends: hla/inference-i
+resources:
+  cpus_per_task: 10
+  mem_gb: 40
+  timeout_min: 480
+options:
+  raw_list: null
+  hdf_dir: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/PXD006939/hdf
+  checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/logs/n_peaks_exp/n_peaks_475/2025-05-25_16-36-19/checkpoints/last-v1.ckpt
+  output: /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/alphanovo
+  extra:
+  - loaders=l40s
+  - compute.n_workers=0

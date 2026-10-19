@@ -1,8 +1,11 @@
 import json
 import os
 import random
+import subprocess
 import sys
 import uuid
+from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from _pytest.logging import LogCaptureFixture
@@ -30,6 +33,8 @@ from hydra import compose, initialize, initialize_config_dir
 from loguru import logger
 from omegaconf import OmegaConf
 from pyprojroot import here
+from submitit.core import utils as submitit_utils
+from submitit.slurm.slurm import SlurmExecutor
 
 # Register custom resolvers for experiment IDs (same as scripts/train.py)
 # These ensure tests can load configs that use ${wandb_id:} and ${comet_key:}
@@ -117,7 +122,7 @@ def set_random_seeds():
     ensuring consistent behavior across test runs.
 
     For full multi-GPU reproducibility, also set these environment variables
-    before running tests (done in tests/test.sh):
+    before running tests (done in tests/run_cluster.py):
     - CUBLAS_WORKSPACE_CONFIG=:4096:8
     - PYTHONHASHSEED=42
     """
@@ -980,3 +985,34 @@ def repaired_reference_pair(tmp_path):
     manifest = tmp_path / "reference_repair.json"
     manifest.write_text(json.dumps(report))
     return {"mgf": mgf, "hdf": hdf, "manifest": manifest, "producer": producer, "shard": shard, "report": report}
+
+
+@pytest.fixture
+def submitit_scheduler(monkeypatch):
+    """Capture actual Submitit batch scripts without invoking a scheduler."""
+    state = SimpleNamespace(scripts=[], preflights=[], preflight_results=[], error=None, before_submit=None)
+    original_run = subprocess.run
+
+    def submit(command):
+        assert command.command[0] == "sbatch"
+        if state.before_submit is not None:
+            state.before_submit()
+        state.scripts.append(Path(command.command[1]).read_text())
+        if state.error is not None:
+            raise state.error
+        return "Submitted batch job 123"
+
+    def run(command, *args, **kwargs):
+        if command == ["sbatch", "--test-only"]:
+            assert kwargs["timeout"] <= 30
+            state.preflights.append(kwargs["input"])
+            result = state.preflight_results.pop(0) if state.preflight_results else (0, "", "")
+            if isinstance(result, BaseException):
+                raise result
+            return subprocess.CompletedProcess(command, *result)
+        return original_run(command, *args, **kwargs)
+
+    monkeypatch.setattr(SlurmExecutor, "affinity", classmethod(lambda cls: 2))
+    monkeypatch.setattr(submitit_utils.CommandFunction, "__call__", submit)
+    monkeypatch.setattr(subprocess, "run", run)
+    return state

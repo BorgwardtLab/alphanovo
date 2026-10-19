@@ -1,0 +1,13 @@
+launcher: slurm_mpib_h100_single
+resources:
+  cpus_per_task: 10
+  mem_gb: 120
+  timeout_min: 240
+command:
+- python
+- -m
+- experiments.benchmark.submit
+- dispatch
+- AlphaNovo:five_deleaked
+- --runtag
+- '20260628'

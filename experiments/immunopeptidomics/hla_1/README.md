@@ -42,18 +42,29 @@ uv run python -m experiments.immunopeptidomics.hla_1.materialize_hla1_gt_allele_
     --in-dir "$BENCH/gt_allele_binders"
 ```
 
-`hla1_gt_allele_binders.sbatch` supplies the allele array from `alleles_pxd6939_hla1.txt`.
-Run `merge` after all array tasks succeed to produce the aggregate consumed by the panels.
+`hla/alleles-i` derives its array from `alleles_pxd6939_hla1.txt`. Submit the merge with an
+`afterok` dependency on the complete array so it cannot read incomplete allele results:
+
+```bash
+uv run python -m alphanovo.cli.submit hla/alleles-i
+uv run python -m alphanovo.cli.submit hla/merge-i --dependency ALLELE_ARRAY_ID
+```
 
 ## Inference and adaptation support
 
-- `pxd6939_hla1_build_hdfs.sbatch` builds inference HDFs from the PXD006939 mzML inputs through
+- `hla/build-hdfs` builds inference HDFs from the PXD006939 mzML inputs through
   the shared class-II HDF converter.
-- `pxd6939_hla1_alphanovo.sbatch` runs AlphaNovo over the declared raw-file list.
-- `finalize_pxd6939_hla1.sbatch` adapts external model outputs and scores PTM-aware reference recall.
-- `rnova_hla1_step6.sbatch` adapts all raw stage-five RNovA peptides and evaluates them without a
+- `hla/inference-i` runs AlphaNovo over the declared raw-file list, staging each HDF privately.
+- `hla/finalize-i` adapts external model outputs and scores PTM-aware reference recall.
+- `hla/finalize-rnova-i` adapts all raw stage-five RNovA peptides and evaluates them without a
   final peptide-FDR selection.
-- `render_pxd6939_hla1.sbatch` renders the standalone length and motif producers.
+- `hla/render-class-i` renders the standalone length and motif producers.
+
+Invoke these names with `uv run python -m alphanovo.cli.submit WORKFLOW`. Chain `hla/inference-i`
+after `hla/build-hdfs` with `--dependency HDF_JOB_ID`. `hla/inference` retains the historical
+PXD006939 HDF-directory inference workflow; checkpoints and input directories are explicit recipe
+options. Append `-- --cohort /path/to/input_cohort.json` to a finalizer to select a cohort explicitly;
+`COHORT_PATH` also remains supported.
 
 SLURM paths and resource settings are cluster-specific. Campaign manifests and frozen cohorts
 define the input population. Regeneration uses the inputs declared there; archived workflows

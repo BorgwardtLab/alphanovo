@@ -51,7 +51,7 @@ records with each campaign.
 ### Rebuild acquisition inputs
 
 Run from the repository root. Extract each original acquisition in a prepared
-AlphaRaw Pixi environment; submit extraction through `sbatch` with the site's CPU
+AlphaRaw Pixi environment; submit extraction through Submitit with the site's CPU
 partition and a capped array for independent files. Write the new outputs to a
 separate destination on shared storage.
 
@@ -320,7 +320,7 @@ the benchmark dispatcher runs one pooled task. Its equivalent command is:
 )
 ```
 
-Submit native inference through `sbatch`. Both the selected output directory and
+Submit native inference through the shared runtime's Submitit launcher. Both the selected output directory and
 its sibling `.pooled` workspace must be new. The command stages label-free input,
 runs native discovery and sequencing, checks the UniMod/top-ten settings, and
 restores each stratum's scoring order. Per-stratum PTM dispatch is rejected.
@@ -431,8 +431,56 @@ sequence confirmation require experimental evidence.
 Run commands from the repository root. Install the project with `uv sync --extra dev`
 and prepare the required named external environments. Existing configured worktrees
 may use `uv run --no-sync`. Do not install or modify runtimes inside active frozen
-campaigns. Submit cluster work with `sbatch`, capped arrays, private scratch, and
+campaigns. Submit cluster work with Submitit, capped arrays, private scratch, and
 resources sized from measured CPU/GPU use; preserve failed-run logs.
+
+### Named cluster workflows
+
+The former batch-shell entry points use the [shared Submitit runner](../../config/jobs/README.md)
+and hardware presets under `config/hydra/launcher/`. Preview commands and resources
+with `--dry-run`, then remove that option to submit:
+
+```bash
+uv run python -m alphanovo.cli.submit benchmark/extract_massivekb --dry-run
+uv run python -m alphanovo.cli.submit benchmark/rescore --dry-run -- "$RESCORE_MANIFEST"
+uv run python -m alphanovo.cli.submit benchmark/build_ptm --dry-run -- \
+  "$OBSERVED_ARROW" "$NEW_BENCHMARK" --cap 5000
+```
+
+Every workflow name below has the `benchmark/` prefix. Arrays cover the complete
+supplied inventory and use explicit zero-based task mapping, including `rescore`'s
+formerly one-based TSV lookup.
+
+| Workflow | Inputs after `--` |
+| --- | --- |
+| `bootstrap_cache` | Headerless model, benchmark, species TSV |
+| `bootstrap_cache_group` | Group CSV manifest |
+| `bootstrap_group` | Group CSV and model-cache CSV manifests |
+| `export_psm`, `rescore` | Headerless model and benchmark pairs |
+| `per_species` | Headerless `benchmark\|HDF` manifest |
+| `derive_subsets` | One model name per line; derives all registered subsets |
+| `audit_scoring` | Frozen source, baseline audit results, new output root |
+| `audit_tokenization` | Before source, after source, new output root |
+| `rescore_benchmarks`, `allowlist`, `stage_raw` | Optional producer arguments; inventories are recipe options |
+| `run_alphanovo` | Exact `model:benchmark[:species]` dispatcher identifier |
+| `smoke_alphanovo`, `extract_massivekb`, `aggregate` | Optional producer arguments |
+| `score` | Model and benchmark; optional `--force` and `--export` |
+| `build_ptm` | Source Arrow and new output root; optional builder arguments |
+| `census_ptm` | Training directory, manifest, metadata and output paths |
+| `ptm_finalize`, `ptm_render` | Optional `--runtag` and `--workers` |
+| `render`, `scratch_probe` | Optional rendering arguments, or none for scratch |
+| `ablate_precursor` | Set `options.mode` and `options.species` using `--override` |
+
+Change shared paths and task selection through `--override options.KEY=VALUE`.
+CPU/memory/time and concurrency overrides use `resources.KEY=VALUE`. Multi-step
+jobs stop after a failed stage: PTM build verifies before completion, and figure
+bundling runs only after all panel producers succeed. PTM finalization accepts
+`--dependency ID --dependency-type afterany` to report incomplete inference.
+
+Training-exclusion corpora and their split/member selection live in
+`config/training_exclusions.yaml`, linked from the benchmark dataset registry.
+Build them with `python -m experiments.benchmark.build_training_exclusions`;
+strict sequence isolation uses `deleak_v2 build-strict-sequence-isolation`.
 
 The acquisition-input rerun is recorded in the
 [shared campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md).

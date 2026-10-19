@@ -5,23 +5,18 @@ TEST_PATHS := ./tests/ ./alphanovo/
 
 PARALLEL := -n auto --maxprocesses 8 --dist loadfile
 
-CLUSTER_SCRIPT := tests/test.sh
-
-# SLURM presets. Each gres names the card: hpcl91 also exposes MIG slices, so a
-# bare `gpu:N` can allocate partial cards. Multi-GPU goes to hpcl94g, which has
-# the faster host-to-device link and is not shared with a co-tenant lab.
-SBATCH_hyde  := --partition=p.hpcl94g --gres=gpu:h100:2
-SBATCH_dais  := --partition=gpu1 --gres=gpu:h200:2
-SBATCH_raven := --partition=gpu --gres=gpu:a100:4 --cpus-per-task=8 --mem=256G
-SBATCH_viper := --partition=apu --constraint=apu --gres=gpu:2 --cpus-per-task=48 --mem=200G
+LAUNCHER_hyde  := slurm_mpib_h100_tests
+LAUNCHER_dais  := slurm_dais_h200_tests
+LAUNCHER_raven := slurm_raven_a100_tests
 
 SITE ?=
-SBATCH_ARGS ?= $(SBATCH_$(SITE))
+LAUNCHER ?= $(LAUNCHER_$(SITE))
+SUBMIT_ARGS ?=
 
 # Without this, a misspelled site expands to nothing and the job still submits.
 ifneq ($(SITE),)
-ifeq ($(SBATCH_$(SITE)),)
-$(error unknown SITE '$(SITE)'; known sites: hyde dais raven viper)
+ifeq ($(LAUNCHER_$(SITE)),)
+$(error unknown SITE '$(SITE)'; known sites: hyde dais raven)
 endif
 endif
 
@@ -32,17 +27,11 @@ help: ## List available targets
 	@grep -hE '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) \
 		| awk 'BEGIN {FS = ":.*?## "}; {printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
 	@echo ""
-	@echo "  make test-cluster SITE=hyde|dais|raven|viper  per-site partition and gres"
-	@echo "  make test-cluster SBATCH_ARGS=\"...\"          raw sbatch flags instead"
+	@echo "  make test-cluster SITE=hyde|dais|raven      shared hardware launcher"
+	@echo "  make test-cluster LAUNCHER=... SUBMIT_ARGS=\"--dry-run\""
 
 test: ## Quick run on CPU only; GPU and distributed tests skip themselves
 	CUDA_VISIBLE_DEVICES= $(PYTEST) $(PARALLEL) $(TEST_PATHS)
 
-# Fail with a pointer to the local lane rather than running something else.
 test-cluster: ## Submit the GPU and distributed suite to SLURM and print the job id
-	@command -v sbatch >/dev/null 2>&1 || { \
-		echo "sbatch not found: this target needs a SLURM login node."; \
-		echo "Run 'make test' for the CPU-only lane instead."; \
-		exit 1; }
-	@mkdir -p logs/slurm_logs
-	sbatch $(SBATCH_ARGS) $(CLUSTER_SCRIPT)
+	uv run python -m alphanovo.cli.submit tests $(if $(LAUNCHER),--launcher $(LAUNCHER)) $(SUBMIT_ARGS)

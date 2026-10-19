@@ -1,0 +1,12 @@
+launcher: slurm_mpib_cpu
+resources:
+  cpus_per_task: 16
+  mem_gb: 64
+  timeout_min: 360
+command:
+- python
+- -m
+- experiments.benchmark.aggregate_suite
+- --runtag
+- '20260628'
+- --no-aggregate-only

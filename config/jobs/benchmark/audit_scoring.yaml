@@ -1,0 +1,16 @@
+extends: benchmark/base
+resources:
+  cpus_per_task: 1
+  mem_gb: 8
+  timeout_min: 60
+  array_parallelism: 19
+options:
+  operation: audit_scoring
+  benchmarks:
+  - five_deleaked
+  - five_leaked
+  - nine_species
+environment:
+  OMP_NUM_THREADS: '2'
+  MKL_NUM_THREADS: '2'
+  OPENBLAS_NUM_THREADS: '2'

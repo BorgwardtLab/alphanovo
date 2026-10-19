@@ -24,7 +24,35 @@ composite remain active. Shared datasets and reported results remain available.
    `shared/search_recovery.py` reports unique reference-backbone recovery from matching PSMs.
 5. `hla_1/` and `hla_2/` produce length and motif panels. The species/HLA benchmark
    composite producer is `../benchmark/compositing/render_benchmark.py`.
-   `render_panels.sbatch` renders the standalone panel families.
+   The `hla/render` Submitit workflow renders the standalone panel families.
+
+## Scheduled commands
+
+Run named workflows from the selected checkout on the cluster login node:
+
+```bash
+uv run python -m alphanovo.cli.submit hla/eval --dry-run
+uv run python -m alphanovo.cli.submit hla/eval
+uv run python -m alphanovo.cli.submit hla/audit --dependency EVALUATION_ARRAY_ID
+uv run python -m alphanovo.cli.submit hla/render --dependency AUDIT_JOB_ID
+```
+
+Dependencies default to `afterok`; an evaluation or denominator-audit failure blocks its downstream
+render. Use the parent array ID reported by Submitit for array dependencies. `hla/eval` derives every
+task from the campaign registry. Arguments after `--` select explicit matrix indices for partial
+reruns, for example `hla/eval -- 2 14`; they are remapped to a new contiguous array.
+
+The recipes under `config/jobs/hla/` inherit CPU or single-GPU launchers and shared workload defaults.
+`--launcher PRESET` selects another cluster; repeat `--override resources.KEY=VALUE` to change an
+allocation, and `--override options.KEY=VALUE` to change a dynamic inventory. Set
+`HLA_CAMPAIGN_CONFIG` before submission to select the frozen campaign, including its cohort and
+saved native alphabet. The selected checkout is the job working directory; use
+`--override cwd=/shared/source/checkout` to select a different source root.
+
+CPU work uses the Hyde CPU partition. Inference arrays cap concurrency at four single-GPU tasks;
+this cap does not account for other jobs already running under the same account. Original per-task
+CPU, memory and wall-time requests are retained. `hla/render -- --jobs 4` runs its bounded rendering
+workers inside one allocation.
 
 The class-I motif population uses NetMHCpan-4.2 reference binder membership. Class-II motifs use
 NetMHCIIpan-4.3 binding cores. Install both licensed predictors separately. MHCflurry, MHCnuggets,

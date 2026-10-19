@@ -1,0 +1,20 @@
+# @package hydra.launcher
+_target_: hydra_plugins.hydra_submitit_launcher.submitit_launcher.SlurmLauncher
+partition: acc
+account: ehpc608
+qos: acc_ehpc
+nodes: 2
+tasks_per_node: 4
+cpus_per_task: 20
+gpus_per_node: 4
+mem_gb: null
+timeout_min: 4320
+name: alphanovo_mn
+submitit_folder: ${hydra.sweep.dir}/.submitit/%j
+signal_delay_s: 120
+max_num_timeout: 0
+array_parallelism: 1
+setup:
+  - module load singularity/3.11.5
+additional_parameters:
+  no-requeue: true

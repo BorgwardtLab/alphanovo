@@ -11,8 +11,8 @@ from submitit.core.utils import DelayedSubmission, UncompletedJobError
 from alphanovo.utils.submitit import SlurmCommand
 
 
-@pytest.mark.parametrize("array", [False, True])
-def test_literal_command_runs_in_selected_source_with_explicit_task_mapping(tmp_path, monkeypatch, array):
+@pytest.mark.parametrize(("array", "argument"), [(False, ""), (True, "literal argument with spaces and $(text)")])
+def test_literal_command_runs_in_selected_source_with_explicit_task_mapping(tmp_path, monkeypatch, array, argument):
     monkeypatch.setenv("SLURM_JOB_ID", "456")
     monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", "/wrong/environment")
     index = 3 if array else 0
@@ -22,9 +22,9 @@ def test_literal_command_runs_in_selected_source_with_explicit_task_mapping(tmp_
     else:
         monkeypatch.delenv("SLURM_ARRAY_JOB_ID", raising=False)
         monkeypatch.delenv("SLURM_ARRAY_TASK_ID", raising=False)
-    code = "import json,os; from pathlib import Path; Path('result.json').write_text(json.dumps({'cwd':os.getcwd(),'environment':dict(os.environ)}))"
+    code = "import json,os,sys; from pathlib import Path; Path('result.json').write_text(json.dumps({'cwd':os.getcwd(),'environment':dict(os.environ),'argument':sys.argv[1]}))"
 
-    SlurmCommand([sys.executable, "-c", code], tmp_path, index)()
+    SlurmCommand([sys.executable, "-c", code, argument], tmp_path, index)()
 
     result = json.loads((tmp_path / "result.json").read_text())
     assert result["cwd"] == str(tmp_path)
@@ -32,6 +32,7 @@ def test_literal_command_runs_in_selected_source_with_explicit_task_mapping(tmp_
     assert result["environment"]["SLURM_ARRAY_TASK_ID"] == str(index)
     assert result["environment"]["PYTHONPATH"] == str(tmp_path)
     assert "UV_PROJECT_ENVIRONMENT" not in result["environment"]
+    assert result["argument"] == argument
 
 
 def test_wrong_array_index_never_runs_command(tmp_path, monkeypatch):

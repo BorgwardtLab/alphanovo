@@ -1,0 +1,13 @@
+# @package hydra.launcher
+defaults:
+  - slurm_mpib_h100_hpcl94g
+  - _self_
+
+name: tests
+timeout_min: 60
+cpus_per_task: 16
+gpus_per_node: 2
+gpus_per_task: 2
+tasks_per_node: 1
+mem_gb: 48
+nodes: 1

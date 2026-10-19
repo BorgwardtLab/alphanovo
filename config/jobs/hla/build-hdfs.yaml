@@ -1,0 +1,7 @@
+extends: hla/_cpu
+command:
+- python
+- -m
+- experiments.immunopeptidomics.hla_2.build_hdfs
+- /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench/mzml/*.mzML
+- /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_hla1_bench/hdf

@@ -1,0 +1,15 @@
+extends: hla/_cpu
+resources:
+  cpus_per_task: 12
+  timeout_min: 360
+  mem_gb: 48
+command:
+- python
+- -m
+- experiments.immunopeptidomics.shared.jobs
+- finalize
+- hla2_pxd6939
+- /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/external_bench/pxd6939
+- /fs/pool/pool-mann-borgwardt/alphanovo/immunopeptidomics/pxd6939_bench/pxd6939_gt.parquet
+- --model
+- rnova

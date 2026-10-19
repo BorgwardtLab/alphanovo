@@ -1,0 +1,13 @@
+extends: benchmark/base
+resources:
+  cpus_per_task: 2
+  mem_gb: 8
+  array_parallelism: 5
+options:
+  operation: stage_raw
+  items:
+  - Chromera_Velia
+  - Monodelphis_domestica
+  - N_crassa
+  - Oryzias_latipes
+  - Phaeodactylum_tricornutum

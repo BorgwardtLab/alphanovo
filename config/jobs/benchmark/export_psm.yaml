@@ -1,0 +1,6 @@
+extends: benchmark/base
+resources:
+  cpus_per_task: 4
+  mem_gb: 64
+options:
+  operation: export_psm

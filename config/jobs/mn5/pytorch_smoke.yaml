@@ -1,0 +1,2 @@
+launcher: slurm_mn5_h100_smoke
+command: [python, containers/test_pytorch_mn5.py]

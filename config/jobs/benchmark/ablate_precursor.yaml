@@ -1,0 +1,25 @@
+launcher: slurm_mpib_h100_single
+resources:
+  cpus_per_task: 10
+  mem_gb: 160
+  timeout_min: 120
+  additional_parameters:
+    nice: 0
+options:
+  suite: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628
+  source: ${options.suite}/src/alphanovo_jbd_3b9fc6a4f
+  checkpoint: /fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt
+  dataset: ${options.suite}/curated/five_v083_deleaked_observed
+  mode: ???
+  species: ???
+command:
+- python
+- -m
+- experiments.benchmark.job_steps
+- ablate
+- ${options.mode}
+- ${options.species}
+- ${options.suite}
+- ${options.source}
+- ${options.checkpoint}
+- ${options.dataset}
