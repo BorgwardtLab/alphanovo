@@ -11,6 +11,7 @@ from experiments.dark_immunopeptidome.tables import (
     category_counts,
     mark_phase1_orfs,
     population_tables,
+    response_screen,
     screen_overlap,
 )
 
@@ -101,3 +102,46 @@ def test_annotate_variants_moves_explained_novel_peptides(matrix):
     result = annotate_variants(matrix, detected)
     assert result.loc[result["peptide"].eq(novel), "category"].item() == mpnst_dia.VARIANT
     assert result.loc[result["peptide"].eq(annotated), "category"].item() == "5' uORF"
+
+
+@pytest.fixture
+def binding_screen():
+    screen = pd.DataFrame(
+        {
+            "peptide": ["AILPEPTIDE", "ALLPEPTIDE", "VVVVVVVVV"],
+            "rank": [2, 1, 3],
+            "weighted_log2fc": [0.4, 2.0, -0.2],
+            "is_binder": [True, True, False],
+        }
+    )
+    predictions = pd.DataFrame(
+        {"peptide": ["VVVVVVVVV", "ALLPEPTIDE", "AILPEPTIDE"], "rank_el_percent": [0.1, 0.5, 0.2]}
+    ).assign(allele="HLA-A02:01")
+    return screen, predictions
+
+
+def test_response_screen_preserves_exact_spelling_response_and_rank(binding_screen):
+    screen, predictions = binding_screen
+    selected = response_screen(screen, predictions)
+    pd.testing.assert_frame_equal(
+        selected[screen.columns].reset_index(drop=True),
+        screen.iloc[[0, 2]].assign(rank=[1, 2]).reset_index(drop=True),
+    )
+    assert selected.rank_el_percent.tolist() == [0.2, 0.1]
+
+
+@pytest.mark.parametrize(
+    ("column", "value"),
+    [("peptide", "MISSING"), ("allele", "HLA-A02:05"), ("rank_el_percent", np.nan), ("rank_el_percent", 101)],
+)
+def test_response_screen_rejects_mismatched_or_invalid_predictions(binding_screen, column, value):
+    screen, predictions = binding_screen
+    predictions.loc[0, column] = value
+    with pytest.raises(ValueError):
+        response_screen(screen, predictions)
+
+
+def test_response_screen_rejects_duplicate_predictions(binding_screen):
+    screen, predictions = binding_screen
+    with pytest.raises(ValueError):
+        response_screen(screen, pd.concat([predictions, predictions.iloc[[0]]]))

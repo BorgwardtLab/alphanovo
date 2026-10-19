@@ -47,3 +47,9 @@ the whole-branch line target as a goal, preserving readable reproducible behavio
 Use `alphanovo.utils.figures` for common styling. Preserve the identical Figure 6
 appearance while centralizing its current settings; differences from other
 figures remain unresolved until a separate visual change is requested.
+
+Use the recorded NetMHCpan HLA-A02:01 EL rank <0.5% subset for the response and
+replicate plots, with the experimental response cutoff unchanged. Match predictions
+to exact assay spellings; retain the complete screen for the positive nonamer logo.
+Keep the thin connectors without arrowheads. Panel h has the same 29 mm plot width
+as panel i; omit the printed "EL rank <0.5%" label.

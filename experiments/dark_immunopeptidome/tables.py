@@ -145,8 +145,25 @@ def reidentified_screen(overlap: pd.DataFrame) -> pd.DataFrame:
     return screen.sort_values("rank", ignore_index=True)
 
 
+def response_screen(screen: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
+    """Select HLA-A02:01 EL ranks below 0.5% using the exact assay sequences."""
+    if set(predictions.peptide) != set(screen.peptide):
+        raise ValueError("Predictions must cover the complete screen with exact assay peptide spellings")
+    if not predictions.allele.eq("HLA-A02:01").all():
+        raise ValueError("Screen predictions must use HLA-A02:01")
+    if not predictions.rank_el_percent.between(0, 100).all():
+        raise ValueError("EL percentile ranks must be finite values between 0 and 100")
+    joined = screen.merge(predictions, on="peptide", validate="one_to_one")
+    selected = joined.loc[joined.rank_el_percent.lt(0.5)].sort_values("rank").copy()
+    selected["rank"] = np.arange(1, len(selected) + 1)
+    return selected
+
+
 @app.command()
-def main(output_dir: Path = Path("results/fig6_mpnst_tables")) -> None:
+def main(
+    binding_predictions: Path = typer.Option(..., exists=True, dir_okay=False),
+    output_dir: Path = Path("results/fig6_mpnst_tables"),
+) -> None:
     """Rebuild MS/screen tables and the header-to-gene map from recorded upstream inputs."""
     output_dir = rna._local_output(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -170,6 +187,7 @@ def main(output_dir: Path = Path("results/fig6_mpnst_tables")) -> None:
     matrix = annotate_phase1(matrix, hits)
     matrix = annotate_variants(matrix, pd.read_csv(data.INPUTS_DIR / "detected_matches.csv"))
     overlap = screen_overlap(screen, matrix)
+    reidentified = reidentified_screen(overlap)
     outputs = {
         "mpnst_detections": matrix,
         "cell_line_counts": counts,
@@ -180,12 +198,14 @@ def main(output_dir: Path = Path("results/fig6_mpnst_tables")) -> None:
         "phase1_orf_recovery": recovery.reset_index(),
         "screen": screen,
         "screen_overlap": overlap,
-        "screen_reidentified": reidentified_screen(overlap),
+        "screen_reidentified": reidentified,
+        "response_screen": response_screen(reidentified, pd.read_csv(binding_predictions)),
     }
     for name, frame in outputs.items():
         frame.to_csv(output_dir / f"{name}.csv", index=False)
     rna.extract_orf_gene_map(output_dir / "orf_gene_map.tsv", matrix, output_dir)
     inputs = [
+        binding_predictions,
         data.SOURCE_DATA_PATH,
         *(
             data.INPUTS_DIR / name

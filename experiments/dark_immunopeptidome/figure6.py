@@ -48,7 +48,7 @@ PLOT_BOXES = {
     "schematic": (0.2577932636287974, 0.5398512863412429, 0.7370833333333332, 0.1667544983539445),
     "sorting": (0.8458035632542656, 0.5617848412790054, 0.1200866104868914, 0.12721461863902228),
     "pooled": (0.0369391975308642, 0.32214430803287253, 0.17222222222222222, 0.12947699436408933),
-    "ranked": (0.26573079099398556, 0.32214430803287253, 0.2, 0.12947699436408933),
+    "ranked": (0.26573079099398556, 0.32214430803287253, 0.1611111111111111, 0.12947699436408933),
     "replicates": (0.5197769250553973, 0.32214430803287253, 0.1611111111111111, 0.12947699436408933),
     "pulsing": (0.0369391975308642, 0.06267757732852781, 0.19444444444444445, 0.15890358399229149),
     "motif": (0.7319305555555555, 0.32214430803287253, 0.15249999999999997, 0.12947699436408933),
@@ -290,9 +290,9 @@ def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame) -> pd.DataFrame:
     _rings(ax, named["rank"], named.weighted_log2fc)
     for i, (row, label) in enumerate(zip(named.itertuples(), labels, strict=True)):
         ax.annotate(
-            f"{row.peptide}  {label}",
+            f"{row.peptide}\n{label}",
             (row.rank, row.weighted_log2fc),
-            xytext=(0.20, 0.78 - i * 0.11),
+            xytext=(0.58, 0.60 - i * 0.24),
             textcoords="axes fraction",
             va="center",
             arrowprops={
@@ -311,12 +311,12 @@ def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame) -> pd.DataFrame:
         xlim=(-len(screen) * 0.02, len(screen) * 1.02),
         ylim=_limits(screen.weighted_log2fc.to_numpy()),
         xticks=[1, len(screen)],
-        yticks=[-2, 0, 2, 4],
+        yticks=[0, 2, 4],
         xlabel="peptide rank",
         ylabel="weighted log₂FC",
     )
     ax.text(
-        0.97,
+        1.02,
         0.95,
         f"{int(binder.sum())}/{len(screen)} binders",
         transform=ax.transAxes,
@@ -351,17 +351,15 @@ def _draw_replicate_screen(ax: Axes, screen: pd.DataFrame, named: pd.DataFrame) 
             va="center",
             zorder=6,
             arrowprops={
-                "arrowstyle": "-|>",
-                "mutation_scale": SMALL,
-                "connectionstyle": "arc3,rad=0",
+                "arrowstyle": "-",
                 "color": INK,
-                "lw": LW["medium"],
+                "lw": LW["small"],
                 "shrinkA": 1,
-                "shrinkB": 1,
+                "shrinkB": 2,
                 "relpos": (1, 0.5) if above else (0, 0.5),
             },
         )
-    ax.set_title("screen replicates")
+    ax.set_title(f"screen replicates (n = {len(screen)})")
 
 
 def _draw_motifs(ax: Axes, info: pd.DataFrame, positive_count: int) -> None:
@@ -484,8 +482,9 @@ def render(  # noqa: PLR0913
     _draw_contour(axes["sorting"], cytometry)
     _flow(axes["pooled"], "f", cytometry)
     axes["pooled"].set_title("pooled library")
-    named = _draw_ranked_screen(axes["ranked"], screen)
-    _draw_replicate_screen(axes["replicates"], screen, named)
+    selected = tables["response_screen"]
+    named = _draw_ranked_screen(axes["ranked"], selected)
+    _draw_replicate_screen(axes["replicates"], selected, named)
     _flow(axes["pulsing"], "i", cytometry)
     axes["pulsing"].set_title(f"{EXAMPLE_PEPTIDE} pulsing")
     _draw_motifs(axes["motif"], motif, positive_nonamers)

@@ -9,6 +9,7 @@ italic fonts. Dependencies are pinned by `uv.lock`.
 
 ```bash
 uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.dark_immunopeptidome.tables \
+  --binding-predictions /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/episcan_binding/20261008_20261008T153936Z/binding_predictions.csv \
   --output-dir results/fig6_mpnst_tables
 ```
 
@@ -17,9 +18,9 @@ interferon response and EpiScan overlap calculations. It produces
 `mpnst_detections.csv`, `cell_line_counts.csv`, `orf_categories.csv`,
 `c_terminal_response.csv`, `c_terminal_class_response.csv`,
 `phase1_orf_hits.csv`, `phase1_orf_recovery.csv`, `screen.csv`,
-`screen_overlap.csv` and `screen_reidentified.csv`. It also extracts the
-original reference-header associations into `orf_gene_map.tsv` for RNA source
-mapping. `tables.json` records the command, revision and input/code hashes.
+`screen_overlap.csv`, `screen_reidentified.csv` and `response_screen.csv`.
+Reference-header associations in `orf_gene_map.tsv` support RNA source mapping.
+`tables.json` records the command, revision and input/code hashes.
 
 Inputs are the recorded DIA-NN report, searched FASTA and extension manifest,
 per-well predictions, source matches, contaminant references, phase-1 ORF
@@ -29,6 +30,15 @@ The calculation reuses `alphanovo.utils.peptides.normalize_peptide_sequence`
 and `alphanovo.utils.mass_equivalent`. It retains canonical precedence,
 I/L equivalence, the existing substitution-depth limit, and the original assay
 threshold. It does not rerun inference or DIA searches.
+
+`--binding-predictions` supplies recorded NetMHCpan 4.2 HLA-A02:01 predictions
+with `peptide`, `allele`, `score_el` and `rank_el_percent` columns. Its original
+command and model records are beside the CSV in `raw/command.json` and
+`receipt.json`. Predictions join by exact assay spelling, preserving I and L,
+and must cover the complete reidentified screen once. `response_screen.csv`
+selects EL ranks below 0.5% and re-ranks the experimental responses; it retains
+the experimental binder cutoff of mean weighted log2 fold change >0.3.
+The input CSV is included in the existing provenance hashes.
 
 ## Render
 
@@ -50,10 +60,13 @@ genome/transcriptome assignments without changing detection membership.
 `evidence` directory under `data.INPUTS_DIR`.
 The mirror, fragment mass errors and chromatograms all use this extraction.
 Plot, legend and fragment-label positions use the approved measured layout.
+The response and replicate plots use `response_screen.csv`, with thin label
+connectors without arrowheads. The response plot matches the replicate plot's
+29 mm width. The threshold is documented above rather than printed in the artwork.
+The positive nonamer logo still uses the complete `screen_reidentified.csv`.
 Calculations and axis scales use the supplied data; canvas overflow fails.
 Typography, colours, axes and default legend spacing come from the shared
-`alphanovo/utils/figures/` toolkit. The current appearance is preserved; this
-change does not reconcile the different styling in other figure workflows.
+`alphanovo/utils/figures/` toolkit.
 
 Outputs include `figure_6.pdf`, `figure_6.svg`, `figure_6.png`, the scientific
 tables, compensated event Parquet files under `flow/`, logo weights/frequencies/
@@ -93,11 +106,10 @@ uv run --locked --extra dev --extra dark-immunopeptidome python -m pytest \
   --basetemp=results/fig6_update/pytest_tmp
 ```
 
-These tests cover population and source rules, event verification and
-compensation, complete event accounting, coordinate registration, logo
-weighting, gene averaging, ambiguous mappings, overlapping groups and RNA
-exclusions. For a rendering change, compare regenerated tables and the emitted
-figure with the previous render, requiring identical pixels and retained values,
-editable PDF/SVG text and unchanged dimensions. View the final artwork at native
-resolution. The workflow is specific to this figure; changing its content may
-require measuring a new layout.
+These tests cover population and source rules, exact prediction joins and
+selection, event verification and compensation, complete event accounting,
+coordinate registration, logo weighting, gene averaging, ambiguous mappings,
+overlapping groups and RNA exclusions. For code-only changes, require identical
+pixels and retained values. For requested content or layout changes, compare
+unaffected outputs with the previous render. Preserve editable PDF/SVG text,
+measure the emitted dimensions and view the final artwork at native resolution.
