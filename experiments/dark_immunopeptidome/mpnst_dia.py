@@ -205,6 +205,15 @@ def _other_category(identifiers: list[str], headers: dict[str, str]) -> str:
     return next((category for category in categories if category != OTHER_REFERENCE), OTHER_REFERENCE)
 
 
+def read_report(path: Path) -> pd.DataFrame:
+    """Read DIA rows passing the PEP and length gates, with shared peptide normalization."""
+    report = pd.read_parquet(path, columns=["Run", "Protein.Ids", "Stripped.Sequence", "PEP"])
+    report = report.loc[report.PEP.lt(MAX_PEP) & report["Stripped.Sequence"].str.len().ge(MIN_LENGTH)].copy()
+    report["well"] = report.Run.str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
+    report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
+    return report
+
+
 def detection_matrix(
     report_path: Path = REPORT_PATH,
     manifest_path: Path = MANIFEST_PATH,
@@ -213,13 +222,10 @@ def detection_matrix(
     source_matches_path: Path = SOURCE_MATCHES_PATH,
 ) -> pd.DataFrame:
     """Peptide-by-well detection matrix with disjoint canonical and noncanonical populations."""
-    report = pd.read_parquet(report_path, columns=["Run", "Protein.Ids", "Stripped.Sequence", "PEP"])
-    report = report[(report["PEP"] < MAX_PEP) & (report["Stripped.Sequence"].str.len() >= MIN_LENGTH)].copy()
-    report["well"] = report["Run"].str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
+    report = read_report(report_path)
     unknown = set(report["well"]) - set(WELLS)
     if unknown:
         raise ValueError(f"runs outside the MPNST wells: {sorted(unknown)}")
-    report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
 
     contaminants = contaminant_accessions()
     report["identifiers"] = report["Protein.Ids"].str.split(";")

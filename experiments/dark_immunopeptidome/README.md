@@ -44,9 +44,10 @@ uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.d
   --output-dir results/fig6_mpnst
 ```
 
-The renderer adds the recorded exact genome/transcriptome source assignments
-without changing detection membership. `--evidence-dir` selects the recorded
-DIA extraction; its default is the `evidence` directory under `data.INPUTS_DIR`.
+The renderer reads CSVs from `--ms-results` and adds recorded exact
+genome/transcriptome assignments without changing detection membership.
+`--evidence-dir` selects the recorded DIA extraction; its default is the
+`evidence` directory under `data.INPUTS_DIR`.
 The mirror, fragment mass errors and chromatograms all use this extraction.
 Plot, legend and fragment-label positions use the approved measured layout.
 Calculations and axis scales use the supplied data; canvas overflow fails.
@@ -75,8 +76,9 @@ These are fixed artwork inputs; measured contours are recalculated from events.
   and counted including events outside the display. All replicates are retained.
 - Logos merge I/L before greedy Hobohm1 weighting, use the pooled assay
   background and calculate signed KL heights without pseudocounts.
-- RNA averages every sample including zeros, retains all supported gene
-  assignments and overlapping groups, and plots distinct genes with mean CPM > 0.
+- RNA joins accessions to all eligible header gene links, averages every sample
+  including zeros, retains overlapping groups, and plots distinct genes with
+  mean CPM > 0.
   Exclusion reasons distinguish missing assignments, unresolved genes, missing
   RNA and zero expression. Source records can be recovered from the hashed
   inputs; they are not copied into every RNA association.

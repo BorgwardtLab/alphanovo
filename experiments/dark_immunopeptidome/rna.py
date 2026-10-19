@@ -10,7 +10,6 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data, mpnst_dia
 
 GROUP_ORDER = ("All expressed", "Canonical", "Noncanonical")
@@ -79,22 +78,12 @@ def _local_output(path: Path) -> Path:
 def accepted_report(matrix: pd.DataFrame, report_path: Path) -> pd.DataFrame:
     """Read candidate protein IDs only from recorded accepted DIA rows in the frozen populations."""
     assert not matrix.peptide.duplicated().any()
-    report = pd.read_parquet(report_path, columns=["Run", "Protein.Ids", "Stripped.Sequence", "PEP"])
-    report = report.loc[
-        report.PEP.lt(mpnst_dia.MAX_PEP) & report["Stripped.Sequence"].str.len().ge(mpnst_dia.MIN_LENGTH)
-    ].copy()
-    report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
-    report["well"] = report.Run.str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
+    report = mpnst_dia.read_report(report_path)
     report = report.merge(matrix, on="peptide", how="inner", validate="many_to_one")
     assert report.well.isin(mpnst_dia.WELLS).all()
     accepted = np.array([bool(row[row["well"]]) for row in report.to_dict("records")])
     report = report.loc[accepted & report.population.isin(GROUP_ORDER[1:])]
-    keys = ["peptide", "population", "Stripped.Sequence", "Protein.Ids"]
-    return (
-        report.groupby(keys, sort=False, dropna=False)
-        .well.agg(lambda wells: ";".join(sorted(set(wells))))
-        .reset_index()
-    )
+    return report[["peptide", "population", "Protein.Ids"]].drop_duplicates(ignore_index=True)
 
 
 def _header_tokens(header: str) -> tuple[str, ...]:
@@ -103,18 +92,19 @@ def _header_tokens(header: str) -> tuple[str, ...]:
     return tuple(dict.fromkeys([*identifiers, *symbols]))
 
 
-def _source_ids(report: pd.DataFrame, manifest: dict, hits: pd.DataFrame) -> set[str]:
-    ids = {identifier for row in report["Protein.Ids"] for identifier in row.split(";")}
-    for identifier in tuple(ids):
+def _manifest_accessions(report: pd.DataFrame, manifest: dict) -> dict[str, list[str]]:
+    accessions = {}
+    for identifier in report["Protein.Ids"].str.split(";").explode().unique():
         match = _ALPHANOVO_ID.search(identifier)
         if match is None:
             continue
         entry = manifest[match.group()]
-        if entry["class"] == "noncanonical":
-            ids.update(entry["noncanonical_proteins"])
-            if entry["matched_protein"] is not None:
-                ids.add(entry["matched_protein"])
-    return ids | set(hits.orf)
+        assert entry["class"] in {"noncanonical", "novel"}
+        sources = set(entry["noncanonical_proteins"]) if entry["class"] == "noncanonical" else set()
+        if entry["class"] == "noncanonical" and entry["matched_protein"] is not None:
+            sources.add(entry["matched_protein"])
+        accessions[identifier] = sorted(sources)
+    return accessions
 
 
 def _header_rows(path: Path, ids: set[str]) -> list[dict]:
@@ -159,7 +149,9 @@ def extract_orf_gene_map(
     report = accepted_report(matrix, sources.report)
     manifest = json.loads(sources.manifest.read_text())
     hits = pd.read_csv(ms_results / "phase1_orf_hits.csv", keep_default_na=False)
-    ids = _source_ids(report, manifest, hits)
+    expanded = _manifest_accessions(report, manifest)
+    ids = set(report["Protein.Ids"].str.split(";").explode()) | set(hits.orf)
+    ids.update(accession for sources in expanded.values() for accession in sources)
     rows = _header_rows(sources.reference_fasta, ids) + _header_rows(sources.phase1_fasta, ids)
     columns = ["accession", "gene_token", "canonical_cds", "source_reference"]
     table = pd.DataFrame(rows, columns=columns).drop_duplicates(ignore_index=True)
@@ -169,66 +161,45 @@ def extract_orf_gene_map(
     return table
 
 
-def _map_records(path: Path) -> dict[str, list[dict]]:
-    table = pd.read_csv(path, sep="\t", keep_default_na=False)
-    return {accession: group.to_dict("records") for accession, group in table.groupby("accession", sort=False)}
-
-
-def _candidate_rows(base: dict, accession: str, records: dict[str, list[dict]], *, require_cds: bool) -> list[dict]:
-    sources = [record for record in records.get(accession, []) if not require_cds or record["canonical_cds"]]
-    if not sources:
-        sources = [{"gene_token": "", "canonical_cds": require_cds}]
-    return [
-        {
-            **base,
-            "source_accession": accession,
-            "gene_token": record["gene_token"],
-            "source_cds": record["canonical_cds"],
-        }
-        for record in sources
-    ]
-
-
-def _manifest_candidates(base: dict, entry: dict, records: dict[str, list[dict]]) -> list[dict]:
-    assert entry["class"] in {"noncanonical", "novel"}
-    if entry["class"] == "novel":
-        return []
-    base = {**base, "source": "extension manifest"}
-    accessions = set(entry["noncanonical_proteins"])
-    if entry["matched_protein"] is not None:
-        accessions.add(entry["matched_protein"])
+def _report_candidates(report: pd.DataFrame, manifest: dict, records: pd.DataFrame) -> pd.DataFrame:
+    expanded = _manifest_accessions(report, manifest)
+    mapped = set(records.accession)
+    cds = set(records.loc[records.canonical_cds, "accession"])
     rows = []
-    for accession in sorted(accessions):
-        rows.extend(_candidate_rows(base, accession, records, require_cds=False))
-    return rows
-
-
-def _report_candidates(report: pd.DataFrame, manifest: dict, records: dict[str, list[dict]]) -> list[dict]:
-    rows = []
-    for row in report.to_dict("records"):
-        for identifier in row["Protein.Ids"].split(";"):
-            base = {
-                "peptide": row["peptide"],
-                "population": row["population"],
-                "accession": identifier,
-                "source": "DIA reference",
-            }
-            match = _ALPHANOVO_ID.search(identifier)
-            canonical = row["population"] == "Canonical"
+    for peptide, population, identifiers in report[["peptide", "population", "Protein.Ids"]].itertuples(
+        index=False, name=None
+    ):
+        for identifier in identifiers.split(";"):
+            canonical = population == mpnst_dia.CANONICAL
             if canonical:
-                if (
-                    any(record["canonical_cds"] for record in records.get(identifier, []))
-                    or mpnst_dia.identifier_kind(identifier, set()) == "canonical"
-                ):
-                    rows.extend(_candidate_rows(base, identifier, records, require_cds=True))
-            elif match is not None:
-                rows.extend(_manifest_candidates(base, manifest[match.group()], records))
-            elif identifier in records:
-                rows.extend(_candidate_rows(base, identifier, records, require_cds=False))
-    return rows
+                if identifier not in cds and mpnst_dia.identifier_kind(identifier, set()) != "canonical":
+                    continue
+                accessions = [identifier]
+            elif identifier in expanded:
+                accessions = expanded[identifier]
+            elif identifier in mapped:
+                accessions = [identifier]
+            else:
+                continue
+            source = "extension manifest" if not canonical and identifier in expanded else "DIA reference"
+            rows.extend((peptide, population, source, identifier, accession) for accession in accessions)
+    sources = pd.DataFrame(rows, columns=_CANDIDATE_COLUMNS[:5])
+    headers = records[["accession", "gene_token", "canonical_cds"]].rename(
+        columns={"accession": "source_accession", "canonical_cds": "source_cds"}
+    )
+    eligible = pd.concat(
+        [
+            headers.assign(population=mpnst_dia.NONCANONICAL),
+            headers.loc[headers.source_cds].assign(population=mpnst_dia.CANONICAL),
+        ]
+    )
+    candidates = sources.merge(eligible, on=["source_accession", "population"], how="left", sort=False)
+    candidates["gene_token"] = candidates.gene_token.fillna("")
+    candidates["source_cds"] = candidates.source_cds.eq(other=True) | candidates.population.eq(mpnst_dia.CANONICAL)
+    return candidates.loc[:, _CANDIDATE_COLUMNS]
 
 
-def _recorded_hit_candidates(matrix: pd.DataFrame, hits: pd.DataFrame, variants: pd.DataFrame) -> list[dict]:
+def _recorded_hit_candidates(matrix: pd.DataFrame, hits: pd.DataFrame, variants: pd.DataFrame) -> pd.DataFrame:
     population = matrix.set_index("peptide").population
     rows = []
     for source, table, accession in (
@@ -249,7 +220,7 @@ def _recorded_hit_candidates(matrix: pd.DataFrame, hits: pd.DataFrame, variants:
             for row in selected.to_dict("records")
             for gene_token in tuple(dict.fromkeys([row["gene"], *_ENSEMBL_ID.findall(row[accession])]))
         )
-    return rows
+    return pd.DataFrame(rows, columns=_CANDIDATE_COLUMNS)
 
 
 def prepare_rna(  # noqa: PLR0913
@@ -268,12 +239,17 @@ def prepare_rna(  # noqa: PLR0913
     reference = read_gene_reference(gene_reference)
     report = accepted_report(matrix, sources.report)
     manifest = json.loads(sources.manifest.read_text())
-    records = _map_records(orf_gene_map)
+    records = pd.read_csv(orf_gene_map, sep="\t", keep_default_na=False)
     phase1_path = ms_results / "phase1_orf_hits.csv"
     hits = pd.read_csv(phase1_path, keep_default_na=False)
     variants = pd.read_csv(sources.variant_hits, keep_default_na=False)
-    rows = _report_candidates(report, manifest, records) + _recorded_hit_candidates(matrix, hits, variants)
-    candidates = pd.DataFrame(rows, columns=_CANDIDATE_COLUMNS).drop_duplicates(ignore_index=True)
+    candidates = pd.concat(
+        [
+            _report_candidates(report, manifest, records),
+            _recorded_hit_candidates(matrix, hits, variants),
+        ],
+        ignore_index=True,
+    ).drop_duplicates(ignore_index=True)
     comparison = compare_genes(cpm, samples, reference, matrix, candidates)
     paths = (
         *cpm_paths,
@@ -283,7 +259,7 @@ def prepare_rna(  # noqa: PLR0913
         sources.manifest,
         phase1_path,
         sources.variant_hits,
-        *map(Path, sorted({record["source_reference"] for group in records.values() for record in group})),
+        *map(Path, sorted(records.source_reference.unique())),
     )
     comparison = replace(comparison, input_paths=paths)
     _write_comparison(comparison, output_dir)

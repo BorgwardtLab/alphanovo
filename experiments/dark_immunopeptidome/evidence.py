@@ -10,7 +10,7 @@ from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation
 
 from alphanovo.utils.figures.colors import BLUE, MUTED, ORANGE, xic_colors
 from alphanovo.utils.figures.defaults import plot_settings
-from experiments.dark_immunopeptidome import figure6
+from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
 
 LW = plot_settings.linewidths
 SMALL = plot_settings.font_sizes["medium"]
@@ -100,7 +100,7 @@ def mpnst_mirror(ax: plt.Axes, table: pd.DataFrame) -> None:
     for column, sign in (("intensity", 1), ("predicted_intensity", -1)):
         for series, group in table.groupby("series"):
             ax.vlines(group.mz, 0, sign * group[column], colors=SERIES_COLORS[series], linewidth=LW["large"])
-    _sequence_coverage(ax, figure6.EXAMPLE_PEPTIDE, table)
+    _sequence_coverage(ax, EXAMPLE_PEPTIDE, table)
     ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
     ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"])
     ax.set_ylabel("intensity (a.u.)")

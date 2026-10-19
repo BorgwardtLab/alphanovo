@@ -139,38 +139,64 @@ def test_accepted_sources_respect_wells_pep_and_il(tmp_path):
     )
     report = pd.DataFrame(
         {
-            "Run": ["HumanP1_1_C11", "HumanP1_1_C12", "HumanP1_2_C11"],
-            "Protein.Ids": ["P12345", "P99999", "P54321"],
-            "Stripped.Sequence": ["AILPEPTIDE"] * 3,
-            "PEP": [0.001, 0.001, 0.1],
+            "Run": ["HumanP1_1_C11", "HumanP1_1_C12", *["HumanP1_2_C11"] * 4],
+            "Protein.Ids": ["P12345", "P99999", "HIGH_PEP", "BOUNDARY_PEP", "SHORT", "P12345"],
+            "Stripped.Sequence": [*["AILPEPTIDE"] * 4, "AILPEPTI", "ALLPEPTIDE"],
+            "PEP": [0.001, 0.001, 0.1, 0.01, 0.001, 0.001],
         }
     )
     path = tmp_path / "report.parquet"
     report.to_parquet(path, index=False)
+    assert rna.mpnst_dia.read_report(path)["Protein.Ids"].tolist() == ["P12345", "P99999", "P12345"]
     assert rna.accepted_report(matrix, path)["Protein.Ids"].tolist() == ["P12345"]
 
 
 def test_manifest_and_cds_sources_preserve_all_genes_and_population(cpm, reference):
     report = pd.DataFrame(
-        {
-            "peptide": ["QUERY", "NONCAN"],
-            "population": "Noncanonical",
-            "Protein.Ids": ["alphanovo_nc_1", "ENSP0001"],
-            "Stripped.Sequence": ["QUERY", "NONCAN"],
-        }
+        [
+            ("QUERY", "Noncanonical", "alphanovo_nc_1"),
+            ("NONCAN", "Noncanonical", "ENSP0001"),
+            ("CANON", "Canonical", "P12345"),
+            ("UNMAPPED", "Canonical", "P99999"),
+            ("NOVEL", "Noncanonical", "alphanovo_novel_1"),
+            ("UNSUPPORTED", "Noncanonical", "unknown_source"),
+        ],
+        columns=["peptide", "population", "Protein.Ids"],
     )
     manifest = {
-        "alphanovo_nc_1": {"class": "noncanonical", "matched_protein": "a", "noncanonical_proteins": ["a", "b"]}
+        "alphanovo_nc_1": {
+            "class": "noncanonical",
+            "matched_protein": "a",
+            "noncanonical_proteins": ["a", "b", "missing"],
+        },
+        "alphanovo_novel_1": {"class": "novel"},
     }
-    records = {
-        key: [{"gene_token": token, "canonical_cds": cds}]
-        for key, token, cds in [("a", "ENSG0001", False), ("b", "ENSG0002", False), ("ENSP0001", "ENSG0001", True)]
+    records = pd.DataFrame(
+        [
+            ("a", "ENSG0001", False),
+            ("b", "ENSG0002", False),
+            ("ENSP0001", "ENSG0001", True),
+            ("P12345", "ENSG0002", False),
+            ("P12345", "ENSG0001", True),
+            ("P99999", "ENSG0002", False),
+        ],
+        columns=["accession", "gene_token", "canonical_cds"],
+    )
+    candidates = rna._report_candidates(report, manifest, records)
+    tokens = candidates.groupby("peptide").gene_token.agg(list).to_dict()
+    assert tokens == {
+        "QUERY": ["ENSG0001", "ENSG0002", ""],
+        "NONCAN": ["ENSG0001"],
+        "CANON": ["ENSG0001"],
+        "UNMAPPED": [""],
     }
-    candidates = pd.DataFrame(rna._report_candidates(report, manifest, records))
-    assert candidates.loc[candidates.peptide.eq("QUERY"), "gene_token"].tolist() == ["ENSG0001", "ENSG0002"]
     result = rna.compare_genes(*cpm, reference, report[["peptide", "population"]], candidates)
     values = result.values  # noqa: PD011
     assert values.loc[values.group.eq("Noncanonical"), "gene_id"].tolist() == ["ENSG0001", "ENSG0002"]
+    assert values.loc[values.group.eq("Canonical"), "gene_id"].tolist() == ["ENSG0001"]
+    reasons = result.peptide_audit.set_index("peptide").reason
+    assert reasons["UNMAPPED"] == "unresolved_gene"
+    assert reasons["NOVEL"] == reasons["UNSUPPORTED"] == "no_supported_assignment"
     assert candidates.loc[candidates.peptide.eq("NONCAN"), "source_cds"].all()
 
 
@@ -187,4 +213,4 @@ def test_recorded_snv_retains_transcript_when_gene_is_empty(accepted):
             "source": ["nuORFdb"],
         }
     )
-    assert {row["gene_token"] for row in rna._recorded_hit_candidates(accepted, hits, variants)} == {"", "ENST0001.2"}
+    assert set(rna._recorded_hit_candidates(accepted, hits, variants).gene_token) == {"", "ENST0001.2"}

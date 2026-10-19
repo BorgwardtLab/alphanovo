@@ -15,6 +15,7 @@ ARTIFACTS_DIR = FIGURE_DATA_DIR / "outputs"
 AMINO_ACIDS = tuple("ACDEFGHIKLMNPQRSTVWY")
 
 BINDER_LOG2FC_THRESHOLD = 0.3
+EXAMPLE_PEPTIDE = "ILWPVEITL"
 
 RESIDUE_CLASSES = ("acidic", "polar uncharged", "special", "nonpolar", "hydrophobic", "basic")
 
@@ -59,7 +60,6 @@ def library_screen(source_data: Path = SOURCE_DATA_PATH) -> pd.DataFrame:
     return screen.sort_values("rank", ignore_index=True)
 
 
-def binder_motifs(screen: pd.DataFrame, lengths: tuple[int, ...] = (9, 10, 11)) -> dict[int, list[str]]:
-    """Group binding peptides by length for the motif logos."""
-    binders = screen[screen["is_binder"]]
-    return {length: binders.loc[binders["length"] == length, "peptide"].tolist() for length in lengths}
+def binder_nonamers(screen: pd.DataFrame) -> list[str]:
+    """Return the binding nonamers used by the displayed motif."""
+    return screen.loc[screen.is_binder & screen.length.eq(9), "peptide"].tolist()

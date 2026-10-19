@@ -4,7 +4,6 @@ import json
 import re
 import shutil
 import sys
-from functools import partial
 from io import BytesIO
 from pathlib import Path
 
@@ -22,7 +21,7 @@ from pypdf import PdfReader, PdfWriter, Transformation
 from alphanovo.utils.figures.figure import apply_panel_style
 from experiments.dark_immunopeptidome import data, figure6, flow, flow_display, logo, rna
 from experiments.dark_immunopeptidome import tables as table_source
-from experiments.dark_immunopeptidome.evidence import draw_evidence, load_evidence
+from experiments.dark_immunopeptidome.evidence import load_evidence
 from experiments.dark_immunopeptidome.shared.provenance import record_build
 
 ASSETS = Path(__file__).parent / "assets"
@@ -81,19 +80,7 @@ def compose(output_dir: Path, schematic_svg: Path, legends: list[dict], layout: 
 
 def frozen_ms_tables(ms_results: Path, genome_targets: Path) -> dict[str, pd.DataFrame]:
     """Read accepted results and change source attribution without rerunning MS searches."""
-    names = (
-        "mpnst_detections",
-        "cell_line_counts",
-        "orf_categories",
-        "c_terminal_response",
-        "c_terminal_class_response",
-        "phase1_orf_hits",
-        "phase1_orf_recovery",
-        "screen",
-        "screen_overlap",
-        "screen_reidentified",
-    )
-    tables = {name: pd.read_csv(ms_results / f"{name}.csv", keep_default_na=False) for name in names}
+    tables = {path.stem: pd.read_csv(path, keep_default_na=False) for path in sorted(ms_results.glob("*.csv"))}
     matrix = table_source.annotate_genome(tables["mpnst_detections"], pd.read_csv(genome_targets))
     tables["mpnst_detections"] = matrix
     tables["orf_categories"] = table_source.category_counts(matrix)
@@ -121,7 +108,7 @@ def _load_cytometry(flow_root: Path, flow_samples: Path, sorting_display: Path, 
     return cytometry
 
 
-def _prepare_logo(screen: pd.DataFrame, library_fasta: Path, output_dir: Path) -> None:
+def _prepare_logo(screen: pd.DataFrame, library_fasta: Path, output_dir: Path) -> pd.DataFrame:
     encoded = {"".join(block.splitlines()[1:]) for block in library_fasta.read_text().split(">") if block.strip()}
     if not set(screen.peptide).issubset(encoded):
         raise ValueError("Tested sequences differ from the assay-encoded library")
@@ -129,11 +116,11 @@ def _prepare_logo(screen: pd.DataFrame, library_fasta: Path, output_dir: Path) -
     logo_dir = output_dir / "logos"
     logo_dir.mkdir(exist_ok=True)
     background.rename("frequency").to_csv(logo_dir / "pooled_background.csv", index_label="amino_acid")
-    for length, peptides in data.binder_motifs(screen, lengths=(9,)).items():
-        weights, frequencies, heights = logo.logo_values(peptides, background)
-        weights.to_csv(logo_dir / f"{length}mer_weights.csv", index=False)
-        frequencies.to_csv(logo_dir / f"{length}mer_frequencies.csv")
-        heights.to_csv(logo_dir / f"{length}mer_heights.csv")
+    weights, frequencies, heights = logo.logo_values(data.binder_nonamers(screen), background)
+    weights.to_csv(logo_dir / "9mer_weights.csv", index=False)
+    frequencies.to_csv(logo_dir / "9mer_frequencies.csv")
+    heights.to_csv(logo_dir / "9mer_heights.csv")
+    return heights
 
 
 def _validate_output(output_dir: Path, source_dirs: list[Path]) -> None:
@@ -183,13 +170,10 @@ def main(  # noqa: PLR0913
     cytometry = _load_cytometry(flow_root, flow_samples, sorting_display, output_dir)
     screen = tables["screen_reidentified"]
     library_fasta = flow_root / "Logo/Figure 6j/libHL003_mpnst.fa"
-    _prepare_logo(screen, library_fasta, output_dir)
+    motif = _prepare_logo(screen, library_fasta, output_dir)
     evidence = load_evidence(evidence_dir)
     legends = figure6.legend_layers(tables["c_terminal_class_response"].set_index("class"))
-    motifs = {9: pd.read_csv(output_dir / "logos/9mer_heights.csv", index_col=0, float_precision="round_trip")}
-    layout = figure6.render(
-        output_dir, tables, cytometry, comparison.values, partial(draw_evidence, evidence=evidence), motifs
-    )
+    layout = figure6.render(output_dir, tables, cytometry, comparison.values, evidence, motif)
     compose(output_dir, schematic, legends, layout)
     gating_source = ASSETS / "gating.pdf"
     gating_dir = output_dir / "gating"

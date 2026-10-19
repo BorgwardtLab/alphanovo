@@ -4,7 +4,6 @@ The measured layout preserves the manuscript's panel positions and typography.
 """
 
 import json
-from collections.abc import Callable
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -21,6 +20,8 @@ from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, RESIDUE
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import legend_layer
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs
+from experiments.dark_immunopeptidome.data import EXAMPLE_PEPTIDE
+from experiments.dark_immunopeptidome.evidence import draw_evidence
 from experiments.dark_immunopeptidome.logo import draw_logo
 from experiments.dark_immunopeptidome.tables import MAPPED
 
@@ -28,7 +29,6 @@ IFNG = "IFNγ"  # noqa: RUF001
 
 
 MM = 25.4
-EXAMPLE_PEPTIDE = "ILWPVEITL"
 FLOW_LABELS = {"control": "control", "library": "+ library", "ILWPVEITL": EXAMPLE_PEPTIDE}
 
 SMALL = plot_settings.font_sizes["medium"]
@@ -461,14 +461,15 @@ def render(  # noqa: PLR0913
     tables: dict,
     cytometry: dict,
     rna_values: pd.DataFrame,
-    evidence: Callable[[dict[str, Axes]], None],
-    motifs: dict[int, pd.DataFrame],
+    evidence: dict,
+    motif: pd.DataFrame,
 ) -> dict:
     """Draw the approved arrangement and reject content extending beyond its canvas."""
     stem = "figure_6"
     matrix = tables["mpnst_detections"]
     totals = {name: int(matrix.population.eq(name).sum()) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
     screen = tables["screen_reidentified"]
+    positive_nonamers = len(data.binder_nonamers(screen))
     fig = plt.figure(figsize=FIGURE_INCHES, dpi=plot_settings.resolution["dpi"])
     axes = {name: fig.add_axes(box) for name, box in PLOT_BOXES.items() if name not in LEGEND_GEOMETRY}
     for ax in axes.values():
@@ -487,8 +488,8 @@ def render(  # noqa: PLR0913
     _draw_replicate_screen(axes["replicates"], screen, named)
     _flow(axes["pulsing"], "i", cytometry)
     axes["pulsing"].set_title(f"{EXAMPLE_PEPTIDE} pulsing")
-    _draw_motifs(axes["motif"], motifs[9], len(data.binder_motifs(screen, lengths=(9,))[9]))
-    evidence(axes)
+    _draw_motifs(axes["motif"], motif, positive_nonamers)
+    draw_evidence(axes, evidence)
     for name in ("sources", "recovery"):
         _fit_bar_labels(axes[name])
     for letter, x, y in PANEL_LETTERS:
@@ -525,10 +526,10 @@ def render(  # noqa: PLR0913
     fig.savefig(output_dir / f"{stem}_plots.svg", bbox_inches=None, metadata={"Date": None})
     plt.close(fig)
     logger.info(
-        "{}: {} screened peptides, {} binders, logos {}",
+        "{}: {} screened peptides, {} binders, {} positive nonamers",
         stem,
         len(screen),
         int(screen.is_binder.sum()),
-        {k: len(v) for k, v in data.binder_motifs(screen, lengths=(9,)).items()},
+        positive_nonamers,
     )
     return layout
