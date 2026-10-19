@@ -201,7 +201,23 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
 
 @pytest.mark.parametrize(
     ("sequence", "expected"),
-    [("+42.011PEP[+79.966]TIDE", "PEPTLDE"), ("PEPTLDE", "PEPTLDE"), ("PEP/TIDE", None)],
+    [
+        ("+42.011PEP[+79.966]TIDE", "PEPTLDE"),
+        ("PEPTLDE", "PEPTLDE"),
+        ("[MassShift:-17.027000]-DILK", "DLLK"),
+        ("[+42.011]-PEPTIDE", "PEPTLDE"),
+        ("PEPTIDE-[MassShift:+17.000]", "PEPTLDE"),
+        ("[MassShift:-17.027]-DIC[+57.021]-[MassShift:+1.234]", "DLC"),
+        ("PEP/TIDE", None),
+        ("PEP-TIDE", None),
+        ("-PEPTIDE", None),
+        ("PEPTIDE-", None),
+        ("[MassShift:-17.027]--PEPTIDE", None),
+        ("PEP[+57.021]-TIDE", None),
+        ("PEPTIDE--[+1.0]", None),
+        ("-[MassShift:+1.0]", None),
+        ("[MassShift:+1.0]-[MassShift:+2.0]", None),
+    ],
 )
 def test_bare_sequence_normalizes_residues_and_rejects_unsupported_syntax(sequence, expected):
     if expected is None:
@@ -209,6 +225,27 @@ def test_bare_sequence_normalizes_residues_and_rejects_unsupported_syntax(sequen
             bare_sequence(sequence)
     else:
         assert bare_sequence(sequence) == expected
+
+
+def test_parse_mgf_block_accepts_declared_terminal_mass_shift_without_inventing_chemistry():
+    sequence = "[MassShift:-17.027000]-DIC[+57.021]"
+    block = f"""BEGIN IONS
+TITLE=Index=27
+SCANS=27
+SEQ={sequence}
+PEPMASS=500.25
+CHARGE=2+
+RTINSECONDS=12.5
+100.0 10.0
+END IONS
+""".splitlines(keepends=True)
+
+    fields = _parse_mgf_block(block, 27)
+
+    assert fields["accepted"]
+    assert fields["sequence"] == sequence
+    assert fields["parsed_sequence"] == "DIC"
+    assert fields["bare_sequence"] == "DLC"
 
 
 @pytest.mark.parametrize("sequence", ["-145.085QTSEFLPSLF", "-147.053ETSEFLPSLF"])

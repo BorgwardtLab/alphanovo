@@ -25,6 +25,8 @@ from experiments.benchmark.registry import CFG, load_models
 from experiments.benchmark.subset_v2_predictions import subset_prediction_cell
 
 _MODIFICATION = re.compile(r"\[[^]]*\]|\([^)]*\)|[+-]?\d+(?:\.\d+)?")
+_N_TERMINAL_SEPARATOR = re.compile(r"^((?:\[[^][]+\])+)-(?=[A-Za-z])")
+_C_TERMINAL_SEPARATOR = re.compile(r"-((?:\[[^][]+\])+)$")
 TRAINING_EXCLUSIONS_CONFIG = CFG / yaml.safe_load((CFG / "datasets.yaml").read_text())["training_exclusions"]
 _EXCLUSION_CONFIG = yaml.safe_load(TRAINING_EXCLUSIONS_CONFIG.read_text())
 CAPPED20_EXCLUSION_FILE = Path(_EXCLUSION_CONFIG["canonical_caches"]["capped20"])
@@ -56,7 +58,8 @@ def bare_sequence(sequence: str) -> str:
     ----------
     sequence : str
         Peptide sequence, optionally containing numeric mass shifts or bracketed
-        modification annotations.
+        modification annotations, including bracketed terminal tags separated
+        from the peptide by a hyphen.
 
     Returns
     -------
@@ -69,8 +72,10 @@ def bare_sequence(sequence: str) -> str:
         If characters remain outside the residue alphabet after recognized
         numeric, bracketed, and parenthesized modifications are removed.
     """
-    unmodified = _MODIFICATION.sub("", sequence)
-    if re.fullmatch(r"[A-Za-z]*", unmodified) is None:
+    normalized = _N_TERMINAL_SEPARATOR.sub(r"\1", sequence)
+    normalized = _C_TERMINAL_SEPARATOR.sub(r"\1", normalized)
+    unmodified = _MODIFICATION.sub("", normalized)
+    if re.fullmatch(r"[A-Za-z]*", unmodified) is None or (normalized != sequence and not unmodified):
         raise ValueError(f"unsupported peptide syntax: {sequence!r}")
     return unmodified.upper().replace("I", "L")
 

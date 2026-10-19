@@ -194,6 +194,32 @@ Campaign-specific registries take precedence through `BENCHMARK_CONFIG_ROOT`.
 | HLA panels | PXD006939 HLA-I and HLA-II, using declared run lists and the existing reference holdout. HLA-I length panels use reference lengths 8–11 aa. Run lists must not be inferred from successful predictions. |
 | PTM benchmark | `ptm_holdout`: 75 materialized modification strata, each with at least 3 PSMs and at most 5,000. The primary display uses the 58 strata with at least 200 PSMs; all 75 remain eligible for inference and appear in the complete inventory. |
 | Additional registered comparisons | `five_leaked` and the re-released `nine_species` benchmark ([Wen & Noble, 2024](https://doi.org/10.1038/s41597-024-04068-4)), each with its own population. |
+Fresh acquisition-backed inputs are required at the configured
+`nine_species_observed` paths. The historical balanced MGF release has 779,879
+spectra; its legacy converted HDFs contain 769,849 spectra according to the
+[existing allowlist audit](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/audit/allowlist/nine_species.json).
+Those HDFs also lack independently verified precursor/charge and window fields.
+Recover the original acquisition/scan mapping from the per-run source files,
+join extracted RAW/mzML metadata, and rebuild the complete reference population.
+Neither MGF conversion nor a decoding override can supply missing windows.
+Given a complete acquisition-only native HDF and its aligned labelled source
+MGF, prepare fresh scoring references for each species:
+
+```bash
+uv run python -m experiments.benchmark.prepare_nine_species_references \
+  Mus-musculus "$NINE_SPECIES_NATIVE_HDF" "$NINE_SPECIES_SOURCE_REFERENCE_MGF" \
+  outputs/nine_species_references
+```
+
+The command writes `hdf/`, `mgf/`, `audit/` and `receipts/` beneath the output root.
+It preserves strict-accepted source annotations. Rejected numeric annotations
+are represented as explicit literal mass shifts only when their backbone and
+annotated masses survive a strict-parser round trip. Original labels remain in
+the spectrum audit. Only reference chemistry and residue counts change in the
+HDF; every acquisition field, fragment peak and attribute is verified unchanged.
+All non-`SEQ` MGF content is retained. These references require the complete
+source population, including spectra omitted by the historical conversion.
+
 Point the campaign registries at these fresh reference directories, then check
 the prepared references before inference or subset preparation:
 
