@@ -164,22 +164,10 @@ def test_pr_comparison_pairs_the_deleaked_cell_with_its_leaked_source():
     )
 
 
-def test_shared_legend_belongs_to_the_figure():
+def test_status_legend_is_separate_from_model_identity():
     fig, axm = create_figure(figsize=("0.5", "0.5"))
     ax = axm.next()
-
-    legend = add_shared_model_legend(fig, ["Casanovo", "AlphaNovo"])
-
-    assert fig.legends == [legend]
-    assert ax.get_legend() is None
-    assert [text.get_text() for text in legend.get_texts()] == ["AlphaNovo", "Casanovo"]
-    plt.close(fig)
-
-
-def test_status_legend_is_separate_from_model_identity():
-    fig, _ = create_figure(figsize=("0.5", "0.5"))
-
-    model_legend = add_shared_model_legend(fig, ["AlphaNovo"])
+    model_legend = add_shared_model_legend(fig, ["Casanovo", "AlphaNovo"])
     status_legend = add_status_legend(
         fig,
         ["missing", "not_applicable", "partial"],
@@ -187,6 +175,8 @@ def test_status_legend_is_separate_from_model_identity():
     )
 
     assert fig.legends == [model_legend, status_legend]
+    assert ax.get_legend() is None
+    assert [text.get_text() for text in model_legend.get_texts()] == ["AlphaNovo", "Casanovo"]
     assert [text.get_text() for text in status_legend.get_texts()] == [
         "No result",
         "Not applicable",
@@ -207,18 +197,7 @@ def test_missing_marks_use_only_status_glyphs():
     plt.close(fig)
 
 
-def test_export_bundle_writes_editable_and_preview_formats(tmp_path: Path):
-    fig, _ = create_figure(figsize=("0.5", "0.5"))
-
-    paths = export_figure_bundle(fig, "example", tmp_path)
-
-    assert set(paths) == {"pdf", "png"}
-    assert all(path.exists() and path.stat().st_size for path in paths.values())
-    plt.close(fig)
-
-
 def test_species_race_uses_expected_species_rows_and_only_finite_marks(real_only_table: pd.DataFrame):
-    assert hasattr(publication_figures, "plot_species_race")
     intervals = pd.DataFrame(
         [
             {
@@ -386,8 +365,6 @@ def test_species_race_reports_missingness_once_in_header_and_legend_is_observed_
             )
     table = pd.DataFrame(rows)
 
-    assert hasattr(publication_figures, "availability_header")
-    assert hasattr(publication_figures, "plot_species_race")
     header, observed_models = publication_figures.availability_header(table, "aa_recall", "five_deleaked")
     fig = publication_figures.plot_species_race(table, "aa_recall", "five_deleaked")
 
@@ -557,15 +534,6 @@ def test_singleton_precision_stack_uses_a_compact_complete_canvas(pr_frames):
     plt.close(fig)
 
 
-def test_every_precision_stack_fits_natures_height_ceiling(pr_frames):
-    figures = [*plot_precision_recall_panel(pr_frames), *plot_precision_coverage_panel(pr_frames)]
-
-    assert figures
-    assert all(fig.get_size_inches()[1] * 25.4 <= plot_settings.max_figure_height_mm for fig in figures)
-    for fig in figures:
-        plt.close(fig)
-
-
 def test_precision_coverage_panel_uses_full_spectrum_axis():
     frame = pd.DataFrame(
         {
@@ -733,6 +701,7 @@ def test_precision_curves_are_continuous_and_shared_legend_retains_model_markers
     curve = pd.DataFrame({"recall": [0.1, 0.5], "coverage": [0.2, 0.8], "precision": [1.0, 0.6]})
     figures = plot_panel({"five_leaked": {name: curve.copy() for name in CANONICAL_NAMES}})
     try:
+        assert all(fig.get_size_inches()[1] * 25.4 <= plot_settings.max_figure_height_mm for fig in figures)
         fig = figures[0]
         fig.canvas.draw()
         expected = {baseline_color(name): MODEL_MARKERS[name] for name in CANONICAL_NAMES}
@@ -768,7 +737,9 @@ def test_export_freezes_layout_with_legends_and_tick_labels_inside_canvas(
 ):
     fig = plot_challenging_generalization(real_only_table, coverage)
 
-    export_figure_bundle(fig, "challenge", tmp_path)
+    paths = export_figure_bundle(fig, "challenge", tmp_path)
+    assert set(paths) == {"pdf", "png"}
+    assert all(path.exists() and path.stat().st_size for path in paths.values())
     fig.canvas.draw()
     canvas = fig.bbox
     artists = [*fig.legends, *fig.axes[0].get_yticklabels()]

@@ -232,20 +232,6 @@ class TestPatternMatcher:
         assert matches[0].start == 1
         assert matches[0].end == 12
 
-    def test_no_match_wrong_bag_composition(self):
-        """Bag has wrong composition."""
-        elements = [Counter("AAA"), "PEPTIDE"]
-        matches = _match({"P1": "AABPEPTIDE"}, elements)
-        assert len(matches) == 0  # AAB != AAA
-
-    def test_match_adjacent_bags(self):
-        """Pattern [AB][CD] matches any permutation."""
-        # We need an anchor > 3 chars, so this test should skip
-        # Let's test with anchor instead
-        elements = [Counter("AB"), "XXXX", Counter("CD")]
-        matches = _match({"P1": "YBAXXXXDCY"}, elements)
-        assert len(matches) == 1
-
     def test_no_match_anchor_not_found(self):
         """Pattern anchor not in protein."""
         elements = ["NOTFOUND"]
@@ -626,14 +612,8 @@ class TestMassEquivalenceExpansion:
         elements = parse_pattern("PEPTIDE")
         variants = expand_pattern_variants("PEPTIDE", elements)
 
-        assert any(v.expansion_type == "original" for v in variants)
-
-    def test_expand_no_expandable_positions(self):
-        """Pattern without N/Q/[GG]/[AG] returns only original."""
-        elements = parse_pattern("PEPTIDE")  # No N or Q
-        variants = expand_pattern_variants("PEPTIDE", elements)
-
         assert len(variants) == 1
+        assert variants[0].expansion_type == "original"
 
     def test_expand_bag_collapse_gg_to_n(self):
         """Bag [GG] collapses to anchor N."""

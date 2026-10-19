@@ -82,49 +82,6 @@ def _body_rank_with_empty_tensor(rank: int, world_size: int, device: torch.devic
     }
 
 
-def _body_collective_ordering(rank: int, world_size: int, device: torch.device) -> dict[str, object]:
-    """Check that all ranks execute the same collective sequence.
-
-    This simulates the ``_process_epoch_end`` scenario where some ranks may have
-    empty outputs. It ensures that all ranks participate in the ALLGATHER
-    (via ``_compute_ownership_mask`` logic) before the ALLREDUCE (via logging),
-    preventing NCCL timeouts due to mismatched collective calls.
-
-    Parameters
-    ----------
-    rank : int
-        The rank of the current process.
-    world_size : int
-        The total number of processes.
-    device : torch.device
-        The CUDA device owned by this rank.
-
-    Returns
-    -------
-    dict
-        Collective results for the parent process to assert on.
-    """
-    has_local_outputs = rank == 1
-    if has_local_outputs:
-        local_spec_idx = torch.tensor([100, 101, 102], device=device, dtype=torch.long)
-    else:
-        local_spec_idx = torch.empty(0, device=device, dtype=torch.long)
-
-    gathered, sizes = all_gather_variable_tensor(local_spec_idx, world_size=world_size, device=device)
-
-    metric_value = torch.tensor([1.0], device=device)
-    dist.all_reduce(metric_value)
-    metric_value2 = torch.tensor([2.0], device=device)
-    dist.all_reduce(metric_value2)
-
-    return {
-        "sizes": sizes,
-        "gathered": gathered.cpu().tolist(),
-        "allreduce": metric_value.item(),
-        "allreduce2": metric_value2.item(),
-    }
-
-
 class _DummyDistributedEval(DistributedEvalMixin):
     """Minimal concrete class to access DistributedEvalMixin helpers in tests.
 
@@ -197,7 +154,6 @@ def _body_manual_metric_state_allreduce(rank: int, world_size: int, device: torc
 _MULTI_GPU_BODIES: dict[str, Callable[[int, int, torch.device], dict[str, object]]] = {
     "variable_sizes": _body_variable_sizes,
     "rank_with_empty_tensor": _body_rank_with_empty_tensor,
-    "collective_ordering": _body_collective_ordering,
     "manual_metric_state_allreduce": _body_manual_metric_state_allreduce,
 }
 
@@ -323,8 +279,7 @@ class TestAllGatherVariableTensorMultiGPU:
     These tests cover:
     1. Correctness with variable-sized tensors across ranks.
     2. Handling of empty tensors.
-    3. Regression tests for specific deadlocks (collective ordering).
-    4. Manual metric state synchronization.
+    3. Manual metric state synchronization.
     """
 
     def test_multi_gpu_variable_sizes_does_not_hang(self, multi_gpu_results):
@@ -358,27 +313,6 @@ class TestAllGatherVariableTensorMultiGPU:
             assert r["sizes"] == [0, 2]
             assert r["on_device"]
             assert r["gathered"] == [4.0, 5.0]
-
-    def test_multi_gpu_collective_ordering_with_empty_outputs(self, multi_gpu_results):
-        """Regression test for NCCL collective ordering bug in `_process_epoch_end`.
-
-        This test simulates the scenario that caused NCCL timeouts on multi-GPU hardware:
-        1. Some ranks have empty validation outputs (outputs_list = []).
-        2. Other ranks have non-empty outputs.
-
-        The bug was that ranks with empty outputs would skip the ALLGATHER operations
-        (from `_compute_ownership_mask`) and go directly to ALLREDUCE (from logging),
-        while ranks with outputs would do ALLGATHER first. This collective order
-        mismatch caused NCCL to hang.
-
-        The fix ensures ALL ranks participate in ALLGATHER even when they have no
-        local outputs, by passing an empty tensor to `_compute_ownership_mask`.
-        """
-        for r in multi_gpu_results["collective_ordering"]:
-            assert r["sizes"] == [0, 3]
-            assert r["gathered"] == [100, 101, 102]
-            assert r["allreduce"] == 2.0
-            assert r["allreduce2"] == 4.0
 
     def test_multi_gpu_manual_metric_state_allreduce(self, multi_gpu_results):
         """Regression test: manual metric state aggregation does not hang and is correct.

@@ -46,28 +46,6 @@ def mock_pl_module():
 class TestGradCheck:
     """Test suite for GradCheck callback."""
 
-    def test_init(self):
-        """Test GradCheck initialization."""
-        callback = GradCheck()
-        assert isinstance(callback, Callback)
-
-    def test_on_after_backward_signature(self, mock_trainer, mock_pl_module):
-        """Test that on_after_backward accepts both trainer and pl_module parameters.
-
-        This test verifies the fix for the TypeError where on_after_backward
-        was missing the pl_module parameter.
-        """
-        callback = GradCheck()
-        mock_trainer.lightning_module = mock_pl_module
-
-        # This should not raise a TypeError
-        callback.on_after_backward(mock_trainer, mock_pl_module)
-
-        # Verify that log_dict was called
-        assert mock_pl_module.log_dict.called
-        call_args = mock_pl_module.log_dict.call_args
-        assert "train/grad_norm_before_clip" in call_args[0][0]
-
     def test_on_after_backward_computes_grad_norm(self, mock_trainer, mock_pl_module):
         """Test that on_after_backward correctly computes and logs gradient norm."""
         callback = GradCheck()

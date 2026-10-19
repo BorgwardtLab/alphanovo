@@ -602,12 +602,16 @@ def test_gallery_catalog_covers_every_cell_metric_and_species(monkeypatch, galle
     )
 
     expected_keys = set()
+    expected_filenames = set()
     for cell, species_names in gallery_inputs.dataset_species.items():
         expected_keys.add(("bar-legend", cell, None, None))
+        expected_filenames.add(f"{cell}_bars_legend")
         for metric in report.METRICS:
             expected_keys.add(("race", cell, None, metric))
+            expected_filenames.add(f"{cell}_race_{metric}")
             for species in species_names:
                 expected_keys.add(("model-bars", cell, species, metric))
+                expected_filenames.add(f"{cell}_bars_{species}_{metric}")
 
     gallery_keys = {
         (record.variant, record.dataset, record.species, record.metric)
@@ -617,6 +621,13 @@ def test_gallery_catalog_covers_every_cell_metric_and_species(monkeypatch, galle
     assert gallery_keys == expected_keys
     assert all(record.variant != "legacy" for record in records)
     gallery_records = [record for record in records if record.variant in GALLERY_VARIANTS]
+    assert {record.filename for record in gallery_records} == expected_filenames
+    for record in gallery_records:
+        assert record.dataset in record.filename
+        if record.species is not None:
+            assert record.species in record.filename
+        if record.metric is not None:
+            assert record.metric in record.filename
     assert [record.dataset for record in gallery_records] == sorted(
         (record.dataset for record in gallery_records),
         key=lambda dataset: tuple(gallery_inputs.dataset_species).index(dataset),
@@ -637,39 +648,6 @@ def test_gallery_catalog_covers_every_cell_metric_and_species(monkeypatch, galle
         "benchmark-landscape",
         "result-availability",
     }.issubset({record.slug for record in records})
-
-
-def test_gallery_catalog_filenames_encode_hierarchy(monkeypatch, gallery_inputs, tmp_path):
-
-    _stub_catalog_exports(monkeypatch, tmp_path)
-
-    records = report.build_figure_catalog(
-        gallery_inputs.table,
-        gallery_inputs.root,
-        tmp_path,
-        bootstrap_evidence=gallery_inputs.evidence,
-        aggregate_intervals=gallery_inputs.aggregates,
-        dataset_species=gallery_inputs.dataset_species,
-    )
-
-    gallery_records = [record for record in records if record.variant in GALLERY_VARIANTS]
-    # Names lead with the dataset, then what the panel shows, so a directory listing groups by cell
-    # and sorts into legend / bars / race rather than interleaving every cell under one `gallery_`.
-    expected_filenames = set()
-    for dataset, species_names in gallery_inputs.dataset_species.items():
-        expected_filenames.add(f"{dataset}_bars_legend")
-        for metric in METRICS:
-            expected_filenames.add(f"{dataset}_race_{metric}")
-            for species in species_names:
-                expected_filenames.add(f"{dataset}_bars_{species}_{metric}")
-
-    assert {record.filename for record in gallery_records} == expected_filenames
-    for record in gallery_records:
-        assert record.dataset in record.filename
-        if record.species is not None:
-            assert record.species in record.filename
-        if record.metric is not None:
-            assert record.metric in record.filename
 
 
 def test_discover_bootstrap_prefixes_requires_exact_configured_coverage(tmp_path):

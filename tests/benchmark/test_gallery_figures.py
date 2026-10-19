@@ -97,6 +97,7 @@ def test_model_bars_use_points_and_percentile_whiskers(ci_fixture):
     fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "pep_recall")
 
     assert len(fig.axes) == 1
+    assert fig.legends == []
     heights = [patch.get_height() for patch in fig.axes[0].patches]
     assert heights == pytest.approx([0.4, 0.2])
     assert not any(np.isclose(height, 0.0) for height in heights)
@@ -153,14 +154,6 @@ def test_model_bars_fix_axes_order_and_annotate_unavailable(ci_fixture):
     assert [text.get_text() for text in not_applicable_fig.axes[0].texts] == ["—"]
     plt.close(missing_fig)
     plt.close(not_applicable_fig)
-
-
-def test_model_bars_carry_no_legend_so_the_key_stays_detachable(ci_fixture):
-    direct, table = ci_fixture
-    fig = gallery_figures.plot_model_bars(direct, table, "cell", "species_a", "pep_recall")
-
-    assert fig.legends == []
-    plt.close(fig)
 
 
 def test_model_bar_labels_are_anchored_at_forty_five_degrees_without_touching(ci_fixture):

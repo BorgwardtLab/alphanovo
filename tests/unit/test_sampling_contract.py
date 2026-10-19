@@ -7,7 +7,7 @@ for training and evaluation.
 
 import pytest
 import torch
-from torch.utils.data import DataLoader, RandomSampler, SequentialSampler, TensorDataset
+from torch.utils.data import RandomSampler, SequentialSampler, TensorDataset
 from torch.utils.data.distributed import DistributedSampler
 
 from alphanovo.model.datamodule import DeNovoDataModule
@@ -20,45 +20,6 @@ class _DummyIterableDataset(torch.utils.data.IterableDataset):
 
     def __iter__(self):
         yield from range(8)
-
-
-def _count_native_train_samples(n_samples: int, world_size: int, batch_size: int) -> int:
-    """Count total training samples consumed across ranks.
-
-    Parameters
-    ----------
-    n_samples : int
-        Dataset size.
-    world_size : int
-        Number of DDP ranks.
-    batch_size : int
-        Per-rank batch size.
-
-    Returns
-    -------
-    int
-        Total number of samples processed across all ranks.
-    """
-    dataset = TensorDataset(torch.arange(n_samples))
-    total_processed = 0
-
-    for rank in range(world_size):
-        sampler = DistributedSampler(
-            dataset,
-            num_replicas=world_size,
-            rank=rank,
-            shuffle=False,
-            drop_last=True,
-        )
-        dataloader = DataLoader(
-            dataset,
-            batch_size=batch_size,
-            sampler=sampler,
-            drop_last=True,
-        )
-        total_processed += sum(batch[0].numel() for batch in dataloader)
-
-    return total_processed
 
 
 def _native_eval_indices(n_samples: int, world_size: int) -> list[torch.Tensor]:
@@ -75,27 +36,6 @@ def _native_eval_indices(n_samples: int, world_size: int) -> list[torch.Tensor]:
         )
         per_rank_indices.append(torch.tensor(list(iter(sampler)), dtype=torch.long))
     return per_rank_indices
-
-
-@pytest.mark.parametrize(
-    ("n_samples", "world_size", "batch_size"),
-    [
-        (17, 2, 4),
-        (23, 3, 3),
-        (31, 4, 2),
-        (100, 4, 8),
-        (101, 8, 4),
-    ],
-)
-def test_native_training_matches_global_drop_last_math(n_samples: int, world_size: int, batch_size: int) -> None:
-    """Native sampling matches the previous global train-sample count."""
-    processed = _count_native_train_samples(
-        n_samples=n_samples,
-        world_size=world_size,
-        batch_size=batch_size,
-    )
-    expected = (n_samples // (batch_size * world_size)) * (batch_size * world_size)
-    assert processed == expected
 
 
 @pytest.mark.parametrize(

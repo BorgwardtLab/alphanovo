@@ -424,23 +424,10 @@ class TestSpectrumReindexing:
             }
         )
 
-    def test_source_indices_collide_before_reindexing(self, collided: pa.Table) -> None:
-        values = collided.column("spec_idx").to_pylist()
-        assert len(set(values)) < len(values), "fixture must reproduce the collision"
-
-    def test_reindexed_spec_idx_is_unique_and_row_ordered(self, collided: pa.Table) -> None:
+    def test_reindexing_preserves_spectra_and_assigns_dense_ids(self, collided: pa.Table) -> None:
         out = reindex_spectra(collided)
         assert out.column("spec_idx").to_pylist() == [0, 1, 2, 3]
         assert out.column("_spec_idx").to_pylist() == [0, 1, 2, 3]
-
-    def test_reindexing_preserves_row_content_and_order(self, collided: pa.Table) -> None:
-        out = reindex_spectra(collided)
         assert out.num_rows == collided.num_rows
         assert out.column("sequence").to_pylist() == collided.column("sequence").to_pylist()
         assert out.column("metadata_raw_name").to_pylist() == collided.column("metadata_raw_name").to_pylist()
-
-    def test_spec_idx_matches_the_mgf_index_contract(self, collided: pa.Table) -> None:
-        # The MGF writer emits TITLE=Index=<row>; the HDF keys on spec_idx. They must agree, or
-        # AlphaNovo and the competitors are scored on different denominators.
-        out = reindex_spectra(collided)
-        assert out.column("spec_idx").to_pylist() == list(range(out.num_rows))

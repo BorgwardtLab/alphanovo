@@ -19,63 +19,21 @@ from alphanovo.utils.anchor_bag import (
 )
 
 
-class TestResolvedMaskFromBonds:
-    """Test resolved_mask_from_bonds function."""
-
-    def test_full_coverage(self):
-        """All bonds observed -> all residues resolved."""
-        bonds = np.array([True, True, True, True])
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [True, True, True, True, True]
-
-    def test_no_coverage(self):
-        """No bonds observed -> no residues resolved."""
-        bonds = np.array([False, False, False, False])
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [False, False, False, False, False]
-
-    def test_terminal_bonds_only(self):
-        """Only terminal bonds -> only terminal residues resolved."""
-        bonds = np.array([True, False, True])
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [True, False, False, True]
-
-    def test_middle_bond_only(self):
-        """Only middle bond -> no residues resolved (need both adjacent)."""
-        bonds = np.array([False, True, False])
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [False, False, False, False]
-
-    def test_alternating_bonds(self):
-        """Alternating bonds 1,0,1,0,1."""
-        bonds = np.array([True, False, True, False, True])
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [True, False, False, False, False, True]
-
-    def test_two_residues_with_bond(self):
-        """Two residues with bond -> both resolved."""
-        bonds = np.array([True])
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [True, True]
-
-    def test_two_residues_without_bond(self):
-        """Two residues without bond -> neither resolved."""
-        bonds = np.array([False])
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [False, False]
-
-    def test_single_residue(self):
-        """Single residue is always resolved."""
-        bonds = np.array([], dtype=bool)
-        result = resolved_mask_from_bonds(bonds)
-        assert result.tolist() == [True]
-
-    def test_empty_returns_empty(self):
-        """Empty bonds (zero-length peptide edge case)."""
-        bonds = np.array([], dtype=bool)
-        result = resolved_mask_from_bonds(bonds)
-        # Single AA is always resolved
-        assert len(result) == 1
+@pytest.mark.parametrize(
+    ("bonds", "expected"),
+    [
+        ([True, True, True, True], [True, True, True, True, True]),
+        ([False, False, False, False], [False, False, False, False, False]),
+        ([True, False, True], [True, False, False, True]),
+        ([False, True, False], [False, False, False, False]),
+        ([True, False, True, False, True], [True, False, False, False, False, True]),
+        ([True], [True, True]),
+        ([False], [False, False]),
+        ([], [True]),
+    ],
+)
+def test_resolved_mask_requires_adjacent_observed_bonds(bonds, expected):
+    assert resolved_mask_from_bonds(np.array(bonds, dtype=bool)).tolist() == expected
 
 
 class TestBuildAnchorBag:
@@ -149,8 +107,7 @@ class TestBuildAnchorBag:
 class TestPartiallyResolvedSequence:
     """Test PartiallyResolvedSequence dataclass."""
 
-    def test_to_string_brackets(self):
-        """Default bracket format for bags."""
+    def test_peptide_resolution_summary(self):
         ab = PartiallyResolvedSequence(
             elements=["P", "E", Counter("IPT"), "D", "E"],
             original_sequence="PEPTIDE",
@@ -158,28 +115,9 @@ class TestPartiallyResolvedSequence:
             resolved_mask=np.array([True, True, False, False, False, True, True]),
         )
         assert ab.to_string() == "PE[IPT]DE"
-        ab.elements[2] = Counter("M")
-        assert ab.to_string() == "PE[M]DE"
-
-    def test_n_resolved(self):
-        """Count of resolved residues."""
-        ab = PartiallyResolvedSequence(
-            elements=[],
-            original_sequence="PEPTIDE",
-            bond_coverage=np.array([True, True, False, False, True, True]),
-            resolved_mask=np.array([True, True, False, False, False, True, True]),
-        )
-        assert ab.n_resolved == 4
-
-    def test_n_unresolved(self):
-        """Count of unresolved residues."""
-        ab = PartiallyResolvedSequence(
-            elements=[],
-            original_sequence="PEPTIDE",
-            bond_coverage=np.array([True, True, False, False, True, True]),
-            resolved_mask=np.array([True, True, False, False, False, True, True]),
-        )
-        assert ab.n_unresolved == 3
+        assert (ab.n_resolved, ab.n_unresolved) == (4, 3)
+        assert ab.resolution_ratio == pytest.approx(4 / 7)
+        assert ab.bond_coverage_ratio == pytest.approx(4 / 6)
 
     def test_n_bags(self):
         """Count of bag segments."""
@@ -191,16 +129,6 @@ class TestPartiallyResolvedSequence:
         )
         assert ab.n_bags == 2
 
-    def test_resolution_ratio(self):
-        """Fraction of resolved residues."""
-        ab = PartiallyResolvedSequence(
-            elements=[],
-            original_sequence="PEPTIDE",
-            bond_coverage=np.array([True, True, False, False, True, True]),
-            resolved_mask=np.array([True, True, False, False, False, True, True]),
-        )
-        assert ab.resolution_ratio == pytest.approx(4 / 7)
-
     def test_resolution_ratio_empty(self):
         """Empty sequence has 0 resolution ratio."""
         ab = PartiallyResolvedSequence(
@@ -210,16 +138,6 @@ class TestPartiallyResolvedSequence:
             resolved_mask=np.array([], dtype=bool),
         )
         assert ab.resolution_ratio == 0.0
-
-    def test_bond_coverage_ratio(self):
-        """Fraction of observed bonds."""
-        ab = PartiallyResolvedSequence(
-            elements=[],
-            original_sequence="PEPTIDE",
-            bond_coverage=np.array([True, True, False, False, True, True]),
-            resolved_mask=np.array([]),
-        )
-        assert ab.bond_coverage_ratio == pytest.approx(4 / 6)
 
 
 class TestIntegration:

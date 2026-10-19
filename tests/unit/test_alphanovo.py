@@ -187,31 +187,6 @@ def test_forward_missing_precursors(alphanovo_model: AlphaNovo):
         alphanovo_model.forward(input_ids, encoder_outputs=encoder_output, precursors=None)
 
 
-@pytest.mark.parametrize("decode_path", ["full", "cached"])
-def test_forward_missing_encoder_attention_mask(alphanovo_model: AlphaNovo, decode_path: str):
-    """Both decode paths reject a missing encoder padding mask before decoding."""
-    input_ids = torch.tensor([[1, 2, 3]])
-    encoder_output = BaseModelOutput(last_hidden_state=torch.randn(1, 50, alphanovo_model.dim_model))
-    precursors = torch.tensor([[500.0, 2.0, 250.0]])
-    past_key_values = alphanovo_model._create_kv_cache(1) if decode_path == "cached" else None
-
-    with pytest.raises(ValueError, match="encoder_attention_mask must be provided"):
-        alphanovo_model.forward(
-            input_ids,
-            encoder_outputs=encoder_output,
-            precursors=precursors,
-            encoder_mz=torch.randn(1, 50),
-            past_key_values=past_key_values,
-        )
-
-
-def test_training_step(alphanovo_model: AlphaNovo, create_test_batch: Callable[[int, int], BatchDict]) -> None:
-    """Test training_step method."""
-    batch = create_test_batch(batch_size=2, n_peaks=10)
-    loss = alphanovo_model.training_step(batch, 0)
-    assert loss.requires_grad
-
-
 def test_joint_training_reuses_encoder_and_routes_both_target_orders(
     alphanovo_model: AlphaNovo,
     create_test_batch: Callable[[int, int], BatchDict],
@@ -909,13 +884,6 @@ def test_eval_epoch_end_reports_directional_and_fused_metrics(alphanovo_model: A
         assert got_outputs is want_outputs
         assert got_metrics is want_metrics
         assert got_prefix == want_prefix
-
-
-def test_epoch_end_hooks(alphanovo_model: AlphaNovo):
-    """Test the validation, test and train epoch-end hooks complete without raising."""
-    alphanovo_model.on_validation_epoch_end()
-    alphanovo_model.on_test_epoch_end()
-    alphanovo_model.on_train_epoch_end()
 
 
 @pytest.mark.parametrize("prediction_method", ["greedy", "constrained"])

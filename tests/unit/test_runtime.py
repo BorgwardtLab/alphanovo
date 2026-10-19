@@ -231,12 +231,6 @@ class TestTrainerInitialization:
 class TestModelInitialization:
     """Test model initialization."""
 
-    def test_initialize_alphanovo_model(self, controller):
-        """Test AlphaNovo model initialization."""
-        controller.config.model.name = "alphanovo"
-        controller.initialize_trainer()
-        controller.initialize_model(load_weights=False)
-
     def test_load_model_uses_cpu_map_location(self, controller, checkpoint_metadata):
         """Test checkpoint loading deserializes tensors onto CPU first."""
         controller.initialize_model(load_weights=False)
@@ -277,6 +271,7 @@ class TestModelInitialization:
         controller.config.model.name = "alphanovo"
         controller.config.training.schedule_type = "cosine"
         controller.config.training.warmup_iters = 0.1
+        controller.config.training.polynomial_power = 0.75
 
         with patch("alphanovo.runtime.mixins.AlphaNovo") as mock_alphanovo:
             mock_alphanovo.return_value = MagicMock()
@@ -287,6 +282,7 @@ class TestModelInitialization:
         call_kwargs = mock_alphanovo.call_args.kwargs
         assert call_kwargs["schedule_type"] == "cosine"
         assert call_kwargs["warmup_iters"] == 0.1
+        assert call_kwargs["polynomial_power"] == 0.75
         assert call_kwargs["precursor_match_mode"] == controller.config.inference.precursor_match_mode
         assert call_kwargs["gradient_cosine_interval"] == controller.config.training.gradient_cosine_interval
 

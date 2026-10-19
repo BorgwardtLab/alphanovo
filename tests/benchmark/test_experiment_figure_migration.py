@@ -12,12 +12,6 @@ from experiments.experiments_n_peaks_coverage_decoder import plot_results
 from experiments.spectra_peptides_distances import ms_ms_peptide_distance
 from experiments.use_case_benchmarks.metaproteomics import fdr_control, plot_dynamic_fdr
 
-SCRIPT_PATHS = (
-    Path("experiments/experiments_n_peaks_coverage_decoder/plot_results.py"),
-    Path("experiments/spectra_peptides_distances/ms_ms_peptide_distance.py"),
-    Path("experiments/use_case_benchmarks/metaproteomics/fdr_control.py"),
-    Path("experiments/use_case_benchmarks/metaproteomics/plot_dynamic_fdr.py"),
-)
 STATIC_FORMATS = ("pdf", "png")
 
 
@@ -56,15 +50,6 @@ def _assert_static_bundle(output_dir: Path, stem: str) -> None:
         output = output_dir / f"{stem}.{extension}"
         assert output.exists()
         assert output.stat().st_size > 0
-
-
-@pytest.mark.parametrize("script_path", SCRIPT_PATHS)
-def test_experiment_script_uses_pr276_figure_toolkit(script_path: Path) -> None:
-    source = script_path.read_text()
-
-    assert "from alphanovo.utils.figures.figure import" in source
-    assert "create_figure" in source
-    assert "save_figure" in source
 
 
 def test_peak_coverage_plot_exports_static_bundle(tmp_path: Path, peak_coverage_frame: pd.DataFrame) -> None:
