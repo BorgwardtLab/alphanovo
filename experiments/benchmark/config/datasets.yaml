@@ -1,4 +1,5 @@
 root: /fs/pool/pool-mann-borgwardt/alphanovo
+training_exclusions: training_exclusions.yaml
 cells:
   # Headline models share measured precursor m/z and charge; AlphaNovo uses instrument isolation windows.
   # Rebuild these cells from source Arrow before running; historical theoretical-mass

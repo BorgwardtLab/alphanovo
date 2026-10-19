@@ -1,17 +1,15 @@
-"""Acquire competitor training-peptide corpora as bare-peptide exclusion lists.
+"""Acquire model-training peptide corpora for strict sequence isolation.
 
-The maximal de-leaking union removes any benchmark spectrum whose bare peptide
-appears in *any* model's training set. Several baselines train on corpora beyond
-the MassIVE-KB dump already captured by ``deleak_v2`` (InstaNovo: ProteomeTools +
-CompOmics PRIDE + phospho; ModaNovo: PROSPECT MULTI-PTM synthetic; Casanovo v5:
-MassIVE-KB v2.0.15 multi-enzyme). This module downloads only the peptide-label
-columns of those public corpora (train + validation splits — the corpus's own
-peptide-disjoint test split was never trained on), normalizes them to the same
-bare-peptide form ``deleak_v2`` uses, and writes one de-duplicated text cache per
-source plus a path-and-count provenance manifest.
+``config/datasets.yaml`` links the training-exclusion YAML. Each source records
+its format, training/validation split selection, peptide column, affected models
+and provenance. Parquet inputs project only the peptide column; annotated MGF
+inputs extract ``SEQ=`` labels. Bare sequences use the same I/L normalization as
+``deleak_v2``; each cache has a path-and-count provenance manifest.
 
-Spectra are never downloaded: parquet column projection over
-:class:`huggingface_hub.HfFileSystem` transfers only the peptide column.
+Run ``uv run python -m experiments.benchmark.build_training_exclusions build``
+to build the configured default sources. Select a source with ``--only NAME``
+or another configuration with ``--config PATH``. Build the curated benchmark with
+``experiments.benchmark.deleak_v2 build-strict-sequence-isolation``.
 """
 
 import io
@@ -26,6 +24,7 @@ import h5py
 import pandas as pd
 import pyarrow.parquet as pq
 import typer
+import yaml
 from huggingface_hub import HfFileSystem
 from loguru import logger
 from pyarrow import csv as pacsv
@@ -33,10 +32,6 @@ from pyarrow import csv as pacsv
 from experiments.benchmark import deleak_v2
 from experiments.benchmark.deleak_v2 import bare_sequence
 from experiments.benchmark.registry import CFG, load_datasets
-
-DEFAULT_OUT_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/maximal")
-
-_BATCH_ROWS = 262_144
 
 
 def _bare(value: object) -> str:
@@ -50,82 +45,17 @@ def _bare(value: object) -> str:
     return bare_sequence(str(value).replace("-", ""))
 
 
-# HuggingFace parquet corpora. Each exposes a bare-peptide column; we read only
-# that column from the train/validation split files.
-HF_PARQUET_SOURCES: dict[str, dict] = {
-    "instanovo_proteometools": {
-        "repo": "InstaDeepAI/ms_proteometools",
-        "globs": ("data/train-*.parquet", "data/validation-*.parquet"),
-        "column": "sequence",
-        "models": ("InstaNovo", "InstaNovo+", "ModaNovo"),
-        "note": "ProteomeTools AC-PT (PXD004732/010595/021013); InstaNovo base + ModaNovo synthetic base.",
-    },
-    "instanovo_compomics_pride": {
-        "repo": "InstaDeepAI/CompOmics_PRIDE",
-        "globs": ("data/train/*.parquet", "data/validation/*.parquet"),
-        "column": "sequence",
-        "models": ("InstaNovo", "InstaNovo+"),
-        "note": "18-project CompOmics PRIDE corpus mixed into InstaNovo Extended-MassIVE-KB.",
-    },
-    "instanovo_phospho": {
-        "repo": "InstaDeepAI/InstaNovo-P",
-        "globs": ("dataset-phospho-train-*.parquet", "dataset-phospho-valid-*.parquet"),
-        "column": "sequence",
-        "models": ("InstaNovo", "InstaNovo+"),
-        "note": "InstaNovo phospho fine-tuning corpus.",
-    },
-}
-
-# ModaNovo development CSV: one file, split-labelled; keep train/val peptides.
-MODANOVO_CSV = {
-    "repo": "gagneurlab/Modanovo-development-dataset",
-    "file": "Modanovo_developmet_psms.csv",
-    "column": "peptide_proforma",
-    "split_column": "split",
-    "keep_splits": ("train", "val"),
-    "models": ("ModaNovo",),
-    "note": "ModaNovo dev PSMs (MassIVE-KB subset + PROSPECT MULTI-PTM synthetic).",
-}
-
-# Casanovo v5 multi-enzyme (MassIVE-KB v2.0.15) non-tryptic split, streamed from
-# the Zenodo archive one member at a time (train + val; the test split is held out).
-CASANOVO_MULTIENZYME = {
-    "url": "https://zenodo.org/records/12587317/files/mgf_data.zip",
-    "members": (
-        "mgf_data/multi_enzyme_simple/multi-enzyme-simple.train.mgf",
-        "mgf_data/multi_enzyme_simple/multi-enzyme-simple.val.mgf",
-    ),
-    "models": ("Casanovo",),
-    "note": "Casanovo v5 non-tryptic multi-enzyme peptides (MassIVE-KB v2.0.15).",
-}
-
-# AdaNovo and the released ContraNovo checkpoint were trained leave-one-species-out
-# on the original nine-species benchmark, but their released artifacts do not
-# carry enough per-fold provenance to narrow the training species safely. The
-# conservative exclusion is therefore the union of all nine species.
-NINE_SPECIES_V1 = {
-    "directory": Path("/fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_mgf"),
-    "files": (
-        "Apis-mellifera.mgf",
-        "Bacillus-subtilis.mgf",
-        "Candidatus-endoloripes.mgf",
-        "H.-sapiens.mgf",
-        "Methanosarcina-mazei.mgf",
-        "Mus-musculus.mgf",
-        "Saccharomyces-cerevisiae.mgf",
-        "Solanum-lycopersicum.mgf",
-        "Vigna-mungo.mgf",
-    ),
-    "models": ("AdaNovo", "ContraNovo"),
-    "note": "Conservative union of the nine-species-v1 corpus used for leave-one-out training.",
-}
-
-app = typer.Typer(add_completion=False, help="Build maximal per-model training-peptide exclusion caches.")
+app = typer.Typer(add_completion=False, help="Build model-training exclusions for strict sequence isolation.")
 
 
-@app.callback()
-def _main() -> None:
-    """Build maximal per-model training-peptide exclusion caches."""
+def _load_config(path: Path) -> dict:
+    config = yaml.safe_load(path.read_text())
+    assert isinstance(config, dict), "training-exclusion configuration must be a mapping"
+    assert config["parquet_batch_rows"] > 0, "Parquet batches must contain peptide labels"
+    sources = config["sources"]
+    assert sources, "training-exclusion sources must be configured"
+    assert set(config["build_sources"]).issubset(sources), "default sources must be configured"
+    return config
 
 
 def _normalize_into(values: Iterator[object], target: set[str]) -> tuple[int, int]:
@@ -134,7 +64,7 @@ def _normalize_into(values: Iterator[object], target: set[str]) -> tuple[int, in
     Returns
     -------
     tuple[int, int]
-        ``(rows_read, rows_rejected)`` where rejected rows failed bare-sequence
+        Counts of peptide labels read and rejected; rejected labels failed bare-sequence
         normalization (non-residue characters after modification removal).
     """
     read = 0
@@ -153,14 +83,14 @@ def _normalize_into(values: Iterator[object], target: set[str]) -> tuple[int, in
     return read, rejected
 
 
-def _iter_parquet_column(fs: HfFileSystem, path: str, column: str) -> Iterator[object]:
+def _iter_parquet_column(fs: HfFileSystem, path: str, column: str, batch_rows: int) -> Iterator[object]:
     with fs.open(path) as handle:
         parquet = pq.ParquetFile(handle)
-        for batch in parquet.iter_batches(batch_size=_BATCH_ROWS, columns=[column]):
+        for batch in parquet.iter_batches(batch_size=batch_rows, columns=[column]):
             yield from batch.column(0).to_pylist()
 
 
-def _collect_hf_parquet(spec: dict) -> tuple[set[str], dict]:
+def _collect_hf_parquet(spec: dict, batch_rows: int) -> tuple[set[str], dict]:
     fs = HfFileSystem()
     repo = spec["repo"]
     column = spec["column"]
@@ -173,10 +103,12 @@ def _collect_hf_parquet(spec: dict) -> tuple[set[str], dict]:
     total_read = 0
     total_rejected = 0
     for path in files:
-        read, rejected = _normalize_into(_iter_parquet_column(fs, path, column), peptides)
+        read, rejected = _normalize_into(_iter_parquet_column(fs, path, column, batch_rows), peptides)
         total_read += read
         total_rejected += rejected
-        logger.info(f"{repo}: {Path(path).name} rows={read} rejected={rejected} unique_so_far={len(peptides)}")
+        logger.info(
+            f"{repo}: {Path(path).name} peptide_labels={read} rejected={rejected} unique_so_far={len(peptides)}"
+        )
     return peptides, {
         "repo": repo,
         "files": [p.split(f"{repo}/", 1)[-1] for p in files],
@@ -214,7 +146,9 @@ def _collect_modanovo_csv(spec: dict) -> tuple[set[str], dict]:
             read, rejected = _normalize_into(selected, peptides)
             kept_rows += read
             total_rejected += rejected
-    logger.info(f"{spec['repo']}: rows={total_read} kept={kept_rows} rejected={total_rejected} unique={len(peptides)}")
+    logger.info(
+        f"{spec['repo']}: peptide_spectrum_matches={total_read} kept={kept_rows} rejected={total_rejected} unique={len(peptides)}"
+    )
     return peptides, {
         "repo": spec["repo"],
         "files": [spec["file"]],
@@ -269,7 +203,7 @@ def _collect_mgf_corpus(spec: dict, source_dir: Path | None = None) -> tuple[set
         _, file_read, file_rejected = peptides_from_mgf(path, peptides)
         read += file_read
         rejected += file_rejected
-        logger.info(f"nine-species v1: {filename} seq_read={read} unique_so_far={len(peptides)}")
+        logger.info(f"{directory}: {filename} seq_read={read} unique_so_far={len(peptides)}")
     return peptides, {
         "directory": str(directory),
         "files": list(spec["files"]),
@@ -289,7 +223,7 @@ def _record(name: str, spec: dict, peptides: set[str], provenance: dict, out_pat
     if not peptides:
         raise ValueError(
             f"exclusion source {name!r} yielded no peptides: the upstream corpus layout changed and a "
-            "maximal de-leak built from this cache would silently retain every spectrum it must exclude"
+            "strict sequence isolation built from this cache would silently retain every spectrum it must exclude"
         )
     _write_cache(peptides, out_path)
     entry = {
@@ -345,46 +279,70 @@ def _collect_casanovo_multienzyme(spec: dict, zip_path: Path | None = None) -> t
 
 @app.command("build")
 def build(
-    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, "--out-dir", help="Destination for per-source caches."),
-    only: list[str] = typer.Option(None, "--only", help="Restrict to named sources (repeatable)."),
+    config_path: Path = typer.Option(deleak_v2.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
+    out_dir: Path | None = typer.Option(None, "--out-dir", help="Override the configured cache directory."),
+    only: list[str] | None = typer.Option(None, "--only", help="Restrict to named sources (repeatable)."),
 ) -> None:
-    """Download and normalize the HuggingFace training-peptide corpora."""
-    out_dir = Path(out_dir)
+    """Download and normalize the configured training-peptide corpora.
+
+    Parameters
+    ----------
+    config_path : Path
+        Source corpora, split selection, batch size and output configuration.
+    out_dir : Path or None
+        Cache destination override; otherwise use the configured directory.
+    only : list[str] or None
+        Exact sources to collect; otherwise use the configured default sources.
+    """
+    config = _load_config(config_path)
+    out_dir = Path(config["output_dir"]) if out_dir is None else out_dir
+    sources = config["sources"]
+    selected = config["build_sources"] if only is None else only
+    unknown = set(selected).difference(sources)
+    if unknown:
+        raise typer.BadParameter(f"unknown training-exclusion sources: {sorted(unknown)}")
+    assert selected, "select at least one training-exclusion source"
+    assert len(selected) == len(set(selected)), "select unique training-exclusion sources"
     manifest: list[dict] = []
-    selected = set(only) if only else None
-    for name, spec in HF_PARQUET_SOURCES.items():
-        if selected is not None and name not in selected:
-            continue
-        peptides, provenance = _collect_hf_parquet(spec)
+    for name in selected:
+        spec = sources[name]
+        match spec["format"]:
+            case "hf_parquet":
+                peptides, provenance = _collect_hf_parquet(spec, config["parquet_batch_rows"])
+            case "hf_csv":
+                peptides, provenance = _collect_modanovo_csv(spec)
+            case "mgf":
+                peptides, provenance = _collect_mgf_corpus(spec)
+            case "mgf_zip":
+                peptides, provenance = _collect_casanovo_multienzyme(spec)
+            case format_name:
+                raise ValueError(f"unknown training-exclusion source format: {format_name!r}")
         manifest.append(_record(name, spec, peptides, provenance, out_dir / f"{name}.txt"))
-    if selected is None or "modanovo" in selected:
-        peptides, provenance = _collect_modanovo_csv(MODANOVO_CSV)
-        manifest.append(_record("modanovo", MODANOVO_CSV, peptides, provenance, out_dir / "modanovo.txt"))
-    if selected is None or "nine_species_v1" in selected:
-        peptides, provenance = _collect_mgf_corpus(NINE_SPECIES_V1)
-        manifest.append(
-            _record(
-                "nine_species_v1",
-                NINE_SPECIES_V1,
-                peptides,
-                provenance,
-                out_dir / "nine_species_v1.txt",
-            )
-        )
     _merge_manifest(out_dir / "manifest.json", manifest)
 
 
 @app.command("casanovo-multienzyme")
 def casanovo_multienzyme(
-    out_dir: Path = typer.Option(DEFAULT_OUT_DIR, "--out-dir", help="Destination for the cache."),
-    zip_path: Path = typer.Option(None, "--zip", help="Local mgf_data.zip (avoids Zenodo range throttling)."),
+    config_path: Path = typer.Option(deleak_v2.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
+    out_dir: Path | None = typer.Option(None, "--out-dir", help="Override the configured cache directory."),
+    zip_path: Path | None = typer.Option(None, "--zip", help="Local mgf_data.zip (avoids Zenodo range throttling)."),
 ) -> None:
-    """Extract Casanovo's multi-enzyme (MassIVE-KB v2.0.15) training peptides."""
-    out_dir = Path(out_dir)
-    peptides, provenance = _collect_casanovo_multienzyme(CASANOVO_MULTIENZYME, zip_path=zip_path)
-    entry = _record(
-        "casanovo_multienzyme", CASANOVO_MULTIENZYME, peptides, provenance, out_dir / "casanovo_multienzyme.txt"
-    )
+    """Extract the configured Casanovo multi-enzyme training peptides.
+
+    Parameters
+    ----------
+    config_path : Path
+        Source archive and output configuration.
+    out_dir : Path or None
+        Cache destination override; otherwise use the configured directory.
+    zip_path : Path or None
+        Local copy of the configured archive; otherwise stream its URL.
+    """
+    config = _load_config(config_path)
+    out_dir = Path(config["output_dir"]) if out_dir is None else out_dir
+    spec = config["sources"]["casanovo_multienzyme"]
+    peptides, provenance = _collect_casanovo_multienzyme(spec, zip_path=zip_path)
+    entry = _record("casanovo_multienzyme", spec, peptides, provenance, out_dir / "casanovo_multienzyme.txt")
     _merge_manifest(out_dir / "manifest.json", [entry])
 
 
@@ -403,16 +361,37 @@ def _species_bare_sequences(hdf_path: Path) -> list[str]:
 
 @app.command("audit")
 def audit(
+    config_path: Path = typer.Option(deleak_v2.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
     datasets_yaml: Path = typer.Option(CFG / "datasets.yaml", "--datasets", help="Dataset registry."),
-    cells: list[str] = typer.Option(
-        ["nine_species", "five_leaked", "nine_species"], "--cell", help="Cells to audit (repeatable)."
-    ),
-    out_csv: Path = typer.Option(DEFAULT_OUT_DIR / "maximal_overlap_audit.csv", "--out", help="Audit CSV path."),
+    cells: list[str] | None = typer.Option(None, "--cell", help="Benchmarks to audit (repeatable)."),
+    out_csv: Path | None = typer.Option(None, "--out", help="Override the configured audit destination."),
 ) -> None:
-    """Quantify per-species retained peptides/spectra under the maximal union vs the current de-leak."""
-    current = deleak_v2.load_exclusion_union([deleak_v2.CAPPED20_EXCLUSION_FILE, deleak_v2.MASSIVEKB_EXCLUSION_FILE])
-    maximal = deleak_v2.load_maximal_exclusion_union(list(deleak_v2.maximal_exclusion_sources()))
-    logger.info(f"current union={len(current)} maximal union={len(maximal)} peptides")
+    """Compare retained peptides and spectra with strict sequence isolation.
+
+    Parameters
+    ----------
+    config_path : Path
+        Training-source, benchmark selection and output configuration.
+    datasets_yaml : Path
+        Benchmark dataset registry.
+    cells : list[str] or None
+        Exact benchmark keys to audit; otherwise use the configured benchmarks.
+    out_csv : Path or None
+        Audit destination override; otherwise use the configured cache directory.
+    """
+    config = _load_config(config_path)
+    cells = config["audit_cells"] if cells is None else cells
+    assert cells, "audit at least one benchmark"
+    assert len(cells) == len(set(cells)), "audit unique benchmark keys"
+    if out_csv is None:
+        out_csv = Path(config["output_dir"]) / "strict_sequence_overlap_audit.csv"
+    canonical = [Path(config["canonical_caches"][name]) for name in ("capped20", "massivekb")]
+    current = deleak_v2.load_exclusion_union(canonical, config_path=config_path)
+    strict_sequence = deleak_v2.load_strict_sequence_exclusion_union(
+        deleak_v2.strict_sequence_exclusion_sources(config_path=config_path),
+        config_path=config_path,
+    )
+    logger.info(f"current union={len(current)} strict sequence isolation union={len(strict_sequence)} peptides")
     registry = load_datasets(datasets_yaml)
     rows: list[dict] = []
     for cell_key in cells:
@@ -428,15 +407,15 @@ def audit(
                     "leaked_peptides": len(uniq),
                     "current_retained_spectra": sum(s not in current for s in seqs),
                     "current_retained_peptides": len(uniq - current),
-                    "maximal_retained_spectra": sum(s not in maximal for s in seqs),
-                    "maximal_retained_peptides": len(uniq - maximal),
+                    "strict_sequence_retained_spectra": sum(s not in strict_sequence for s in seqs),
+                    "strict_sequence_retained_peptides": len(uniq - strict_sequence),
                 }
             )
             logger.info(f"{cell_key}/{hdf_path.stem}: {rows[-1]}")
     frame = pd.DataFrame(rows)
     out_csv.parent.mkdir(parents=True, exist_ok=True)
     frame.to_csv(out_csv, index=False)
-    logger.info(f"wrote {len(frame)} rows to {out_csv}")
+    logger.info(f"wrote {len(frame)} species audit entries to {out_csv}")
 
 
 if __name__ == "__main__":

@@ -15,6 +15,7 @@ from pathlib import Path
 import h5py
 import pandas as pd
 import typer
+import yaml
 from pyteomics import mgf
 
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
@@ -24,13 +25,13 @@ from experiments.benchmark.registry import CFG, load_models
 from experiments.benchmark.subset_v2_predictions import subset_prediction_cell
 
 _MODIFICATION = re.compile(r"\[[^]]*\]|\([^)]*\)|[+-]?\d+(?:\.\d+)?")
-CAPPED20_EXCLUSION_FILE = Path("/fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/training_sequences_capped20.txt")
-MASSIVEKB_EXCLUSION_FILE = Path(
-    "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/training_sequences_massive.txt"
-)
-_PROHIBITED_MASSIVE_SUFFIX = "massive/wout/training_sequences_massive_wout.txt"
-MAXIMAL_EXCLUSION_DIR = Path("/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/maximal")
-MAXIMAL_MANIFEST_FILE = MAXIMAL_EXCLUSION_DIR / "manifest.json"
+TRAINING_EXCLUSIONS_CONFIG = CFG / yaml.safe_load((CFG / "datasets.yaml").read_text())["training_exclusions"]
+_EXCLUSION_CONFIG = yaml.safe_load(TRAINING_EXCLUSIONS_CONFIG.read_text())
+CAPPED20_EXCLUSION_FILE = Path(_EXCLUSION_CONFIG["canonical_caches"]["capped20"])
+MASSIVEKB_EXCLUSION_FILE = Path(_EXCLUSION_CONFIG["canonical_caches"]["massivekb"])
+_PROHIBITED_MASSIVEKB_CACHE_SUFFIX = "massive/wout/training_sequences_massive_wout.txt"
+STRICT_SEQUENCE_EXCLUSION_DIR = Path(_EXCLUSION_CONFIG["output_dir"])
+STRICT_SEQUENCE_MANIFEST_FILE = STRICT_SEQUENCE_EXCLUSION_DIR / "manifest.json"
 MANIFEST_COLUMNS = [
     "species",
     "mgf_row",
@@ -46,11 +47,6 @@ MANIFEST_COLUMNS = [
     "retained",
 ]
 app = typer.Typer(add_completion=False, help="Build the de-leaked nine-species-v2 benchmark cell.")
-
-
-@app.callback()
-def _main() -> None:
-    """Build the de-leaked nine-species-v2 benchmark cell."""
 
 
 def bare_sequence(sequence: str) -> str:
@@ -90,7 +86,7 @@ def _load_exclusion_union(
 ) -> set[str]:
     supplied = [_canonical_path(path) for path in exclusion_files]
     expected = [_canonical_path(path) for path in expected_sources]
-    if any(path.as_posix().endswith(_PROHIBITED_MASSIVE_SUFFIX) for path in supplied):
+    if any(path.as_posix().endswith(_PROHIBITED_MASSIVEKB_CACHE_SUFFIX) for path in supplied):
         raise ValueError("prohibited MassiveKB substitute: massive/wout/training_sequences_massive_wout.txt")
     if len(supplied) != len(set(supplied)) or set(supplied) != set(expected):
         raise ValueError(f"exclusion files must be exactly the canonical sources: {expected}")
@@ -105,13 +101,23 @@ def _load_exclusion_union(
     return exclusions
 
 
-def load_exclusion_union(exclusion_files: Sequence[Path]) -> set[str]:
+def _configured_exclusion_paths(config_path: Path | None) -> tuple[list[Path], Path]:
+    if config_path is None:
+        return [CAPPED20_EXCLUSION_FILE, MASSIVEKB_EXCLUSION_FILE], STRICT_SEQUENCE_MANIFEST_FILE
+    config = yaml.safe_load(config_path.read_text())
+    canonical = [Path(config["canonical_caches"][name]) for name in ("capped20", "massivekb")]
+    return canonical, Path(config["output_dir"]) / "manifest.json"
+
+
+def load_exclusion_union(exclusion_files: Sequence[Path], *, config_path: Path | None = None) -> set[str]:
     """Load and normalize every required peptide-exclusion source.
 
     Parameters
     ----------
     exclusion_files : Sequence[Path]
         Exactly the canonical capped20 and MassiveKB text files.
+    config_path : Path or None
+        Dataset training-exclusion configuration; otherwise use the registry configuration.
 
     Returns
     -------
@@ -126,17 +132,22 @@ def load_exclusion_union(exclusion_files: Sequence[Path]) -> set[str]:
     PermissionError
         If any required source cannot be read.
     """
+    canonical, _manifest = _configured_exclusion_paths(config_path)
     return _load_exclusion_union(
         exclusion_files,
-        expected_sources=(CAPPED20_EXCLUSION_FILE, MASSIVEKB_EXCLUSION_FILE),
+        expected_sources=canonical,
     )
 
 
-def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> list[Path]:
-    """Return the maximal-de-leak sources relevant to selected models.
+def strict_sequence_exclusion_sources(
+    model_names: Collection[str] | None = None,
+    *,
+    config_path: Path | None = None,
+) -> list[Path]:
+    """Return the strict sequence isolation sources relevant to selected models.
 
     The union always includes the canonical capped20 and MassiveKB caches.
-    Per-model caches from :data:`MAXIMAL_MANIFEST_FILE` are included when at
+    Per-model caches from :data:`STRICT_SEQUENCE_MANIFEST_FILE` are included when at
     least one model named by that cache is selected. Omitting ``model_names``
     includes every cache.
 
@@ -144,6 +155,8 @@ def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> lis
     ----------
     model_names : Collection[str], optional
         Models intended to be evaluated on the curated cell.
+    config_path : Path or None
+        Dataset training-exclusion configuration; otherwise use the registry configuration.
 
     Returns
     -------
@@ -153,19 +166,18 @@ def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> lis
     Raises
     ------
     FileNotFoundError
-        If the maximal manifest has not been built.
+        If the strict sequence isolation manifest has not been built.
     """
-    if not MAXIMAL_MANIFEST_FILE.exists():
+    canonical, manifest_file = _configured_exclusion_paths(config_path)
+    if not manifest_file.exists():
         raise FileNotFoundError(
-            f"maximal exclusion manifest missing: {MAXIMAL_MANIFEST_FILE}; "
-            "run `python -m experiments.benchmark.build_maximal_exclusions build` first"
+            f"strict sequence isolation manifest missing: {manifest_file}; "
+            "run `python -m experiments.benchmark.build_training_exclusions build` first"
         )
-    sources = [
-        _canonical_path(CAPPED20_EXCLUSION_FILE),
-        _canonical_path(MASSIVEKB_EXCLUSION_FILE),
-    ]
+    sources = [_canonical_path(path) for path in canonical]
     selected = None if model_names is None else set(model_names)
-    manifest = json.loads(MAXIMAL_MANIFEST_FILE.read_text())
+    manifest = json.loads(manifest_file.read_text())
+    assert isinstance(manifest, list), "training-exclusion manifest must list source records"
     for entry in manifest:
         if selected is not None and selected.isdisjoint(entry["models"]):
             continue
@@ -175,10 +187,11 @@ def maximal_exclusion_sources(model_names: Collection[str] | None = None) -> lis
     return sources
 
 
-def load_maximal_exclusion_union(
+def load_strict_sequence_exclusion_union(
     exclusion_files: Sequence[Path],
     *,
     model_names: Collection[str] | None = None,
+    config_path: Path | None = None,
 ) -> set[str]:
     """Load the union of relevant enumerable model-training corpora.
 
@@ -186,9 +199,11 @@ def load_maximal_exclusion_union(
     ----------
     exclusion_files : Sequence[Path]
         Exactly the sources returned by
-        :func:`maximal_exclusion_sources` for ``model_names``.
+        :func:`strict_sequence_exclusion_sources` for ``model_names``.
     model_names : Collection[str], optional
         Models intended to be evaluated on the curated cell.
+    config_path : Path or None
+        Dataset training-exclusion configuration; otherwise use the registry configuration.
 
     Returns
     -------
@@ -203,7 +218,7 @@ def load_maximal_exclusion_union(
     PermissionError
         If any required source cannot be read.
     """
-    expected = maximal_exclusion_sources(model_names)
+    expected = strict_sequence_exclusion_sources(model_names, config_path=config_path)
     return _load_exclusion_union(
         exclusion_files,
         expected_sources=tuple(expected),
@@ -802,7 +817,7 @@ def materialize_curated_cell(
         species for species in species_names if not manifest.loc[manifest["species"] == species, "retained"].any()
     ]
     if empty_species:
-        raise ValueError(f"maximal de-leak leaves no retained spectra for: {', '.join(empty_species)}")
+        raise ValueError(f"strict sequence isolation leaves no retained spectra for: {', '.join(empty_species)}")
     source_metadata = _require_manifest_provenance(manifest, source_mgf_dir, species_names, exclusion_files)
     _reject_source_output_overlap(source_metadata, source_mgf_dir, out_mgf_dir, out_hdf_dir)
     _reject_source_artifact_aliases(source_metadata, out_mgf_dir, out_hdf_dir, species_names)
@@ -861,13 +876,15 @@ def build(
     hdf_dir: Path = typer.Argument(..., help="Directory of source per-species HDF files."),
     out_mgf_dir: Path = typer.Option(..., "--out-mgf-dir", help="Destination curated MGF directory."),
     out_hdf_dir: Path = typer.Option(..., "--out-hdf-dir", help="Destination curated HDF directory."),
+    config_path: Path | None = typer.Option(None, "--config", help="Dataset training-exclusion YAML."),
 ) -> None:
     """Build the curated cell using the canonical capped20 and MassiveKB exclusions."""
-    exclusion_files = [CAPPED20_EXCLUSION_FILE, MASSIVEKB_EXCLUSION_FILE]
+    exclusion_files, _manifest = _configured_exclusion_paths(config_path)
     manifest, _metadata = build_keep_manifest(
         mgf_dir,
         hdf_dir,
         exclusion_files,
+        exclusion_loader=partial(load_exclusion_union, config_path=config_path),
     )
     summary = materialize_curated_cell(
         manifest,
@@ -882,27 +899,32 @@ def build(
     )
 
 
-@app.command("build-maximal")
-def build_maximal(
+@app.command("build-strict-sequence-isolation")
+def build_strict_sequence_isolation(  # noqa: PLR0913 - Typer exposes the required paths and source selection.
     mgf_dir: Path = typer.Argument(..., help="Directory of source per-species MGF files."),
     hdf_dir: Path = typer.Argument(..., help="Directory of source per-species HDF files."),
     out_mgf_dir: Path = typer.Option(..., "--out-mgf-dir", help="Destination curated MGF directory."),
     out_hdf_dir: Path = typer.Option(..., "--out-hdf-dir", help="Destination curated HDF directory."),
     model: list[str] = typer.Option(None, "--model", help="Models intended for this cell (repeatable)."),
+    config_path: Path | None = typer.Option(None, "--config", help="Dataset training-exclusion YAML."),
 ) -> None:
-    """Build a maximally de-leaked cell for the selected model field."""
+    """Build a cell with strict sequence isolation for the selected model field."""
     if model:
         registered = load_models(CFG / "models.yaml")
         unknown = sorted(set(model).difference(registered))
         if unknown:
             raise typer.BadParameter(f"unknown model(s): {unknown}")
     model_names = model or None
-    exclusion_files = list(maximal_exclusion_sources(model_names))
+    exclusion_files = strict_sequence_exclusion_sources(model_names, config_path=config_path)
     manifest, _metadata = build_keep_manifest(
         mgf_dir,
         hdf_dir,
         exclusion_files,
-        exclusion_loader=partial(load_maximal_exclusion_union, model_names=model_names),
+        exclusion_loader=partial(
+            load_strict_sequence_exclusion_union,
+            model_names=model_names,
+            config_path=config_path,
+        ),
     )
     summary = materialize_curated_cell(
         manifest,

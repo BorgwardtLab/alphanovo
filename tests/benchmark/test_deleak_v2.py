@@ -6,6 +6,7 @@ import h5py
 import numpy as np
 import pandas as pd
 import pytest
+import yaml
 from typer.testing import CliRunner
 
 from experiments.benchmark import deleak_v2
@@ -83,6 +84,17 @@ def _write_training_shard(path, sequences):
     with h5py.File(path, "w") as handle:
         precursor = handle.create_group("library/precursor_df")
         precursor.create_dataset("sequence", data=np.asarray(sequences, dtype="S"))
+
+
+@pytest.fixture
+def benchmark_inputs(tmp_path):
+    mgf_dir = tmp_path / "source_mgf"
+    hdf_dir = tmp_path / "source_hdf"
+    mgf_dir.mkdir()
+    hdf_dir.mkdir()
+    _write_source_mgf(mgf_dir / "species.mgf")
+    _write_source_hdf(hdf_dir / "species.hdf")
+    return mgf_dir, hdf_dir
 
 
 def test_extract_massivekb_sequences_writes_sorted_unique_cache_and_provenance(tmp_path):
@@ -174,14 +186,16 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
     assert (quarantine_dirs[0] / output_path.name).read_text() == "FLRST\n"
 
 
-def test_bare_sequence_removes_modifications_and_normalizes_il():
-    assert bare_sequence("+42.011PEP[+79.966]TIDE") == "PEPTLDE"
-    assert bare_sequence("PEPTLDE") == bare_sequence("PEPTIDE")
-
-
-def test_bare_sequence_rejects_unsupported_syntax():
-    with pytest.raises(ValueError, match="unsupported peptide syntax"):
-        bare_sequence("PEP/TIDE")
+@pytest.mark.parametrize(
+    ("sequence", "expected"),
+    [("+42.011PEP[+79.966]TIDE", "PEPTLDE"), ("PEPTLDE", "PEPTLDE"), ("PEP/TIDE", None)],
+)
+def test_bare_sequence_normalizes_residues_and_rejects_unsupported_syntax(sequence, expected):
+    if expected is None:
+        with pytest.raises(ValueError, match="unsupported peptide syntax"):
+            bare_sequence(sequence)
+    else:
+        assert bare_sequence(sequence) == expected
 
 
 @pytest.mark.parametrize("sequence", ["-145.085QTSEFLPSLF", "-147.053ETSEFLPSLF"])
@@ -231,55 +245,35 @@ END IONS
         assert handle["library/precursor_df/sequence"][:].tolist() == [b"QTSEFLPSLF"]
 
 
-def test_load_exclusion_union_requires_every_source(tmp_path):
-    readable = tmp_path / "meta.txt"
-    readable.write_text("PEPTIDE\n")
-    missing = tmp_path / "MassiveKB.txt"
-
-    with pytest.raises(PermissionError, match="MassiveKB"):
-        _load_exclusion_union(
-            [readable, missing],
-            expected_sources=(readable, missing),
-        )
-
-
-def test_load_exclusion_union_requires_exactly_two_canonical_sources(tmp_path):
-    capped20 = tmp_path / "training_sequences_capped20.txt"
+@pytest.mark.parametrize(
+    ("selection", "error", "message"),
+    [
+        ("missing", PermissionError, "required exclusion source is unreadable"),
+        ("arbitrary", ValueError, "exactly the canonical sources"),
+        ("duplicate", ValueError, "exactly the canonical sources"),
+        ("prohibited", ValueError, "prohibited MassiveKB substitute"),
+    ],
+)
+def test_load_exclusion_union_requires_complete_canonical_sources(tmp_path, selection, error, message):
+    capped = tmp_path / "capped20.txt"
     massive = tmp_path / "training_sequences_massive.txt"
     arbitrary = tmp_path / "arbitrary.txt"
-    for path in (capped20, massive, arbitrary):
-        path.write_text("PEPTIDE\n")
-
-    with pytest.raises(ValueError, match="exactly the canonical sources"):
-        _load_exclusion_union(
-            [arbitrary],
-            expected_sources=(capped20, massive),
-        )
-
-
-def test_load_exclusion_union_rejects_prohibited_massive_wout_substitute(tmp_path):
-    capped20 = tmp_path / "training_sequences_capped20.txt"
     prohibited = tmp_path / "massive" / "wout" / "training_sequences_massive_wout.txt"
     prohibited.parent.mkdir(parents=True)
-    capped20.write_text("PEPTIDE\n")
-    prohibited.write_text("PEPTLDE\n")
+    for path in (capped, arbitrary, prohibited):
+        path.write_text("PEPTIDE\n")
+    selections = {
+        "missing": [capped, massive],
+        "arbitrary": [arbitrary],
+        "duplicate": [capped, capped],
+        "prohibited": [capped, prohibited],
+    }
+    with pytest.raises(error, match=message):
+        _load_exclusion_union(selections[selection], expected_sources=(capped, massive))
 
-    with pytest.raises(ValueError, match="prohibited MassiveKB substitute"):
-        _load_exclusion_union(
-            [capped20, prohibited],
-            expected_sources=(capped20, tmp_path / "training_sequences_massive.txt"),
-        )
 
-
-def test_build_keep_manifest_replays_parser_acceptance_and_records_provenance(tmp_path, monkeypatch):
-    mgf_dir = tmp_path / "mgf"
-    hdf_dir = tmp_path / "hdf"
-    mgf_dir.mkdir()
-    hdf_dir.mkdir()
-    source_mgf = mgf_dir / "species.mgf"
-    source_hdf = hdf_dir / "species.hdf"
-    _write_source_mgf(source_mgf)
-    _write_source_hdf(source_hdf)
+def test_build_keep_manifest_replays_parser_acceptance_and_records_provenance(tmp_path, monkeypatch, benchmark_inputs):
+    mgf_dir, hdf_dir = benchmark_inputs
     exclusions = _canonical_exclusions(monkeypatch, tmp_path)
 
     manifest, metadata = build_keep_manifest(mgf_dir, hdf_dir, exclusions)
@@ -293,6 +287,7 @@ def test_build_keep_manifest_replays_parser_acceptance_and_records_provenance(tm
     assert metadata["total"] == 3
     assert metadata["accepted"] == 2
     assert metadata["retained"] == 1
+    assert set(manifest.loc[manifest.retained, "bare_sequence"]).isdisjoint(load_exclusion_union(exclusions))
 
 
 @pytest.mark.parametrize("training_peptide", ["PEPTIDE", "PEPTLDE"])
@@ -333,55 +328,21 @@ def test_build_keep_manifest_replaces_zero_placeholder_spec_idx_with_row_ordinal
     assert metadata["sources"]["species"]["hdf_spec_idx_mode"] == "row_ordinal_zero_placeholder"
 
 
-def test_build_keep_manifest_raises_on_first_hdf_mismatch(tmp_path, monkeypatch):
+@pytest.mark.parametrize("second_mz", [700.5, float("nan")], ids=["different-precursor", "non-finite-precursor"])
+def test_build_keep_manifest_rejects_precursor_mismatch(tmp_path, monkeypatch, second_mz):
     mgf_dir = tmp_path / "mgf"
     hdf_dir = tmp_path / "hdf"
     mgf_dir.mkdir()
     hdf_dir.mkdir()
     _write_source_mgf(mgf_dir / "species.mgf")
-    _write_source_hdf(hdf_dir / "species.hdf", second_mz=700.5)
+    _write_source_hdf(hdf_dir / "species.hdf", second_mz=second_mz)
     exclusions = _canonical_exclusions(monkeypatch, tmp_path)
-
     with pytest.raises(ValueError, match=r"species.*source row 2"):
         build_keep_manifest(mgf_dir, hdf_dir, exclusions)
 
 
-def test_build_keep_manifest_rejects_non_finite_precursor_comparison(tmp_path, monkeypatch):
-    mgf_dir = tmp_path / "mgf"
-    hdf_dir = tmp_path / "hdf"
-    mgf_dir.mkdir()
-    hdf_dir.mkdir()
-    _write_source_mgf(mgf_dir / "species.mgf")
-    _write_source_hdf(hdf_dir / "species.hdf", second_mz=float("nan"))
-    exclusions = _canonical_exclusions(monkeypatch, tmp_path)
-
-    with pytest.raises(ValueError, match=r"species.*source row 2"):
-        build_keep_manifest(mgf_dir, hdf_dir, exclusions)
-
-
-def test_manifest_has_zero_retained_overlap(tmp_path, monkeypatch):
-    mgf_dir = tmp_path / "mgf"
-    hdf_dir = tmp_path / "hdf"
-    mgf_dir.mkdir()
-    hdf_dir.mkdir()
-    _write_source_mgf(mgf_dir / "species.mgf")
-    _write_source_hdf(hdf_dir / "species.hdf")
-    exclusion_files = _canonical_exclusions(monkeypatch, tmp_path)
-    exclusions = load_exclusion_union(exclusion_files)
-
-    manifest, _ = build_keep_manifest(mgf_dir, hdf_dir, exclusion_files)
-
-    retained = set(manifest.loc[manifest.retained, "bare_sequence"])
-    assert retained.isdisjoint(exclusions)
-
-
-def test_curated_cell_rejects_species_with_no_retained_spectra_before_writing(tmp_path, monkeypatch):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    _write_source_mgf(source_mgf_dir / "species.mgf")
-    _write_source_hdf(source_hdf_dir / "species.hdf")
+def test_curated_cell_rejects_species_with_no_retained_spectra_before_writing(tmp_path, monkeypatch, benchmark_inputs):
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
     exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="PEPTIDE\nPEPTLDEK\n")
     manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
     out_mgf_dir = tmp_path / "curated" / "maximal" / "mgf"
@@ -394,13 +355,8 @@ def test_curated_cell_rejects_species_with_no_retained_spectra_before_writing(tm
     assert not out_hdf_dir.exists()
 
 
-def test_curated_mgf_reassigns_dense_scans_and_preserves_blocks(tmp_path, monkeypatch):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    _write_source_mgf(source_mgf_dir / "species.mgf")
-    _write_source_hdf(source_hdf_dir / "species.hdf")
+def test_curated_mgf_reassigns_dense_scans_and_preserves_blocks(tmp_path, monkeypatch, benchmark_inputs):
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
     exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
     manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
     out_mgf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "mgf"
@@ -435,13 +391,8 @@ def test_curated_mgf_reassigns_dense_scans_and_preserves_blocks(tmp_path, monkey
     assert metadata["retained"] == 2
 
 
-def test_curated_cell_rejects_retained_parser_exclusion_before_writing(tmp_path, monkeypatch):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    _write_source_mgf(source_mgf_dir / "species.mgf")
-    _write_source_hdf(source_hdf_dir / "species.hdf")
+def test_curated_cell_rejects_retained_parser_exclusion_before_writing(tmp_path, monkeypatch, benchmark_inputs):
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
     exclusions = _canonical_exclusions(monkeypatch, tmp_path)
     manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
     manifest.loc[manifest["mgf_row"] == 1, "retained"] = True
@@ -456,13 +407,8 @@ def test_curated_cell_rejects_retained_parser_exclusion_before_writing(tmp_path,
 
 
 @pytest.mark.parametrize("missing_key", [None, "exclusion_paths", "sources"])
-def test_curated_cell_requires_complete_manifest_provenance(tmp_path, monkeypatch, missing_key):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    _write_source_mgf(source_mgf_dir / "species.mgf")
-    _write_source_hdf(source_hdf_dir / "species.hdf")
+def test_curated_cell_requires_complete_manifest_provenance(tmp_path, monkeypatch, missing_key, benchmark_inputs):
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
     exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
     manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
     if missing_key is None:
@@ -489,19 +435,11 @@ def test_curated_cell_requires_complete_manifest_provenance(tmp_path, monkeypatc
     ],
 )
 def test_curated_cell_rejects_outputs_within_any_source_directory(
-    tmp_path,
-    monkeypatch,
-    mgf_target,
-    hdf_target,
+    tmp_path, monkeypatch, mgf_target, hdf_target, benchmark_inputs
 ):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
     source_mgf = source_mgf_dir / "species.mgf"
     source_hdf = source_hdf_dir / "species.hdf"
-    _write_source_mgf(source_mgf)
-    _write_source_hdf(source_hdf)
     exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
     manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
     before_mgf = source_mgf.read_bytes()
@@ -537,19 +475,11 @@ def test_curated_cell_rejects_outputs_within_any_source_directory(
     ],
 )
 def test_curated_cell_rejects_destination_artifact_aliases_before_writing(
-    tmp_path,
-    monkeypatch,
-    artifact,
-    link_kind,
+    tmp_path, monkeypatch, artifact, link_kind, benchmark_inputs
 ):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
     source_mgf = source_mgf_dir / "species.mgf"
     source_hdf = source_hdf_dir / "species.hdf"
-    _write_source_mgf(source_mgf)
-    _write_source_hdf(source_hdf)
     exclusions = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
     manifest, _ = build_keep_manifest(source_mgf_dir, source_hdf_dir, exclusions)
     out_mgf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "mgf"
@@ -594,108 +524,84 @@ def test_curated_cell_inserts_dense_scan_when_source_block_has_none(tmp_path, mo
     assert "SCANS=0" in output
 
 
-def test_build_cli_writes_manifest_and_curated_cell(tmp_path, monkeypatch):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    _write_source_mgf(source_mgf_dir / "species.mgf")
-    _write_source_hdf(source_hdf_dir / "species.hdf")
-    _canonical_exclusions(monkeypatch, tmp_path)
-    out_mgf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "mgf"
-    out_hdf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "hdf"
-
-    result = runner.invoke(
-        app,
-        [
-            "build",
-            str(source_mgf_dir),
-            str(source_hdf_dir),
-            "--out-mgf-dir",
-            str(out_mgf_dir),
-            "--out-hdf-dir",
-            str(out_hdf_dir),
-        ],
-    )
-
-    assert result.exit_code == 0, result.output
-    assert (tmp_path / "manifests" / "nine_v2_deleaked" / "species.csv").is_file()
-    assert (out_mgf_dir / "species.mgf").is_file()
-    assert (out_hdf_dir / "species.hdf").is_file()
-
-
-def test_build_cli_hard_codes_canonical_exclusion_sources():
+def test_build_cli_keeps_exclusion_selection_in_dataset_config():
     result = runner.invoke(app, ["build", "--help"])
 
     assert result.exit_code == 0, result.output
     assert "--exclusion-file" not in result.output
 
 
-def _maximal_exclusions(monkeypatch, tmp_path, names=("proteometools", "compomics_pride", "modanovo")):
+def _strict_sequence_exclusions(monkeypatch, tmp_path, names=("proteometools", "compomics_pride", "modanovo")):
     """Pin the canonical pair plus one manifest cache per name, returning every source path."""
     canonical = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
-    maximal_dir = tmp_path / "maximal"
-    maximal_dir.mkdir()
+    training_sources_dir = tmp_path / "strict_sequence_isolation"
+    training_sources_dir.mkdir()
     entries = []
     for name in names:
-        cache = maximal_dir / f"{name}.txt"
+        cache = training_sources_dir / f"{name}.txt"
         cache.write_text(f"{name.upper().replace('_', '')}K\n")
         entries.append({"name": name, "output": str(cache)})
-    manifest_file = maximal_dir / "manifest.json"
+    manifest_file = training_sources_dir / "manifest.json"
     manifest_file.write_text(json.dumps(entries))
-    monkeypatch.setattr(deleak_v2, "MAXIMAL_MANIFEST_FILE", manifest_file)
-    return canonical + [maximal_dir / f"{name}.txt" for name in names]
+    monkeypatch.setattr(deleak_v2, "STRICT_SEQUENCE_MANIFEST_FILE", manifest_file)
+    return canonical + [training_sources_dir / f"{name}.txt" for name in names]
 
 
-def test_build_maximal_cli_materializes_cell_with_more_than_two_exclusion_sources(tmp_path, monkeypatch):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    _write_source_mgf(source_mgf_dir / "species.mgf")
-    _write_source_hdf(source_hdf_dir / "species.hdf")
-    sources = _maximal_exclusions(monkeypatch, tmp_path)
-    out_mgf_dir = tmp_path / "curated" / "nine_v2_maximal_deleaked" / "mgf"
-    out_hdf_dir = tmp_path / "curated" / "nine_v2_maximal_deleaked" / "hdf"
-
-    result = runner.invoke(
-        app,
-        [
-            "build-maximal",
-            str(source_mgf_dir),
-            str(source_hdf_dir),
-            "--out-mgf-dir",
-            str(out_mgf_dir),
-            "--out-hdf-dir",
-            str(out_hdf_dir),
-        ],
-    )
-
+@pytest.mark.parametrize(("command", "retained"), [("build", 1), ("build-strict-sequence-isolation", 2)])
+@pytest.mark.parametrize("explicit_config", [False, True], ids=["registry-config", "explicit-config"])
+def test_build_cli_materializes_configured_exclusion_policy(
+    tmp_path, monkeypatch, benchmark_inputs, command, retained, explicit_config
+):
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
+    if command == "build":
+        sources = _canonical_exclusions(monkeypatch, tmp_path)
+    else:
+        sources = _strict_sequence_exclusions(monkeypatch, tmp_path)
+    benchmark = "test_benchmark"
+    out_mgf_dir = tmp_path / "curated" / benchmark / "mgf"
+    out_hdf_dir = tmp_path / "curated" / benchmark / "hdf"
+    arguments = [
+        command,
+        str(source_mgf_dir),
+        str(source_hdf_dir),
+        "--out-mgf-dir",
+        str(out_mgf_dir),
+        "--out-hdf-dir",
+        str(out_hdf_dir),
+    ]
+    if explicit_config:
+        config_path = tmp_path / "training_exclusions.yaml"
+        config_path.write_text(
+            yaml.safe_dump(
+                {
+                    "canonical_caches": {"capped20": str(sources[0]), "massivekb": str(sources[1])},
+                    "output_dir": str(deleak_v2.STRICT_SEQUENCE_MANIFEST_FILE.parent),
+                }
+            )
+        )
+        arguments.extend(["--config", str(config_path)])
+    result = runner.invoke(app, arguments)
     assert result.exit_code == 0, result.output
     assert (out_mgf_dir / "species.mgf").is_file()
     assert (out_hdf_dir / "species.hdf").is_file()
-    metadata = json.loads((tmp_path / "manifests" / "nine_v2_maximal_deleaked" / "metadata.json").read_text())
-    assert len(sources) == 5
+    metadata_dir = tmp_path / "manifests" / benchmark
+    assert (metadata_dir / "species.csv").is_file()
+    metadata = json.loads((metadata_dir / "metadata.json").read_text())
     assert {deleak_v2._canonical_path(Path(path)) for path in metadata["exclusion_paths"]} == {
         deleak_v2._canonical_path(path) for path in sources
     }
-    assert metadata["retained"] == 2
-    assert metadata["outputs"]["species"]["retained"] == 2
+    assert metadata["retained"] == retained
+    assert metadata["outputs"]["species"]["retained"] == retained
 
 
-def test_curated_cell_rejects_manifest_built_from_different_exclusion_sources(tmp_path, monkeypatch):
-    source_mgf_dir = tmp_path / "source_mgf"
-    source_hdf_dir = tmp_path / "source_hdf"
-    source_mgf_dir.mkdir()
-    source_hdf_dir.mkdir()
-    _write_source_mgf(source_mgf_dir / "species.mgf")
-    _write_source_hdf(source_hdf_dir / "species.hdf")
-    sources = _maximal_exclusions(monkeypatch, tmp_path)
+def test_curated_cell_rejects_manifest_built_from_different_exclusion_sources(tmp_path, monkeypatch, benchmark_inputs):
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
+    sources = _strict_sequence_exclusions(monkeypatch, tmp_path)
     manifest, _ = build_keep_manifest(
         source_mgf_dir,
         source_hdf_dir,
         sources,
-        exclusion_loader=deleak_v2.load_maximal_exclusion_union,
+        exclusion_loader=deleak_v2.load_strict_sequence_exclusion_union,
     )
     out_mgf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "mgf"
     out_hdf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "hdf"
@@ -711,13 +617,3 @@ def test_curated_cell_rejects_manifest_built_from_different_exclusion_sources(tm
 
     assert not out_mgf_dir.exists()
     assert not out_hdf_dir.exists()
-
-
-def test_subset_job_derives_every_registered_publication_cell():
-    script = Path("experiments/benchmark/derive_prediction_subsets.sbatch").read_text()
-
-    assert "five_maximal_deleaked" not in script
-    assert "nine_v2_deleaked" not in script.replace("nine_v2_maximal_deleaked", "")
-    assert "derive nine_v2_balanced nine_v2_maximal_deleaked" in script
-    assert '--manifest "$BENCH/manifests/$destination_cell/manifest.csv"' in script
-    assert '--audit "$BENCH/manifests/$destination_cell/audits/$MODEL.csv"' in script

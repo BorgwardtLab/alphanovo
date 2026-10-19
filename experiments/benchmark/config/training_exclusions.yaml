@@ -1,0 +1,87 @@
+output_dir: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/maximal
+parquet_batch_rows: 262144
+canonical_caches:
+  capped20: /fs/pool/pool-mann-borgwardt/alphanovo/metaptcm/v0.8/training_sequences_capped20.txt
+  massivekb: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/exclusions/training_sequences_massive.txt
+audit_cells:
+- nine_species
+- five_leaked
+sources:
+  instanovo_proteometools:
+    format: hf_parquet
+    repo: InstaDeepAI/ms_proteometools
+    globs:
+    - data/train-*.parquet
+    - data/validation-*.parquet
+    column: sequence
+    models:
+    - InstaNovo
+    - InstaNovo+
+    - ModaNovo
+    note: ProteomeTools AC-PT (PXD004732/010595/021013); InstaNovo base + ModaNovo synthetic base.
+  instanovo_compomics_pride:
+    format: hf_parquet
+    repo: InstaDeepAI/CompOmics_PRIDE
+    globs:
+    - data/train/*.parquet
+    - data/validation/*.parquet
+    column: sequence
+    models:
+    - InstaNovo
+    - InstaNovo+
+    note: 18-project CompOmics PRIDE corpus mixed into InstaNovo Extended-MassIVE-KB.
+  instanovo_phospho:
+    format: hf_parquet
+    repo: InstaDeepAI/InstaNovo-P
+    globs:
+    - dataset-phospho-train-*.parquet
+    - dataset-phospho-valid-*.parquet
+    column: sequence
+    models:
+    - InstaNovo
+    - InstaNovo+
+    note: InstaNovo phospho fine-tuning corpus.
+  modanovo:
+    format: hf_csv
+    repo: gagneurlab/Modanovo-development-dataset
+    file: Modanovo_developmet_psms.csv
+    column: peptide_proforma
+    split_column: split
+    keep_splits:
+    - train
+    - val
+    models:
+    - ModaNovo
+    note: ModaNovo dev PSMs (MassIVE-KB subset + PROSPECT MULTI-PTM synthetic).
+  nine_species_v1:
+    format: mgf
+    directory: /fs/pool/pool-mann-borgwardt/alphanovo/casanovo/ninespecies/ninespecies_mgf
+    files:
+    - Apis-mellifera.mgf
+    - Bacillus-subtilis.mgf
+    - Candidatus-endoloripes.mgf
+    - H.-sapiens.mgf
+    - Methanosarcina-mazei.mgf
+    - Mus-musculus.mgf
+    - Saccharomyces-cerevisiae.mgf
+    - Solanum-lycopersicum.mgf
+    - Vigna-mungo.mgf
+    models:
+    - AdaNovo
+    - ContraNovo
+    note: Conservative union of the nine-species-v1 corpus used for leave-one-out training.
+  casanovo_multienzyme:
+    format: mgf_zip
+    url: https://zenodo.org/records/12587317/files/mgf_data.zip
+    members:
+    - mgf_data/multi_enzyme_simple/multi-enzyme-simple.train.mgf
+    - mgf_data/multi_enzyme_simple/multi-enzyme-simple.val.mgf
+    models:
+    - Casanovo
+    note: Casanovo v5 non-tryptic multi-enzyme peptides (MassIVE-KB v2.0.15).
+build_sources:
+- instanovo_proteometools
+- instanovo_compomics_pride
+- instanovo_phospho
+- modanovo
+- nine_species_v1
