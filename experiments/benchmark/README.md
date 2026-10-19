@@ -202,6 +202,12 @@ uv run python -m experiments.benchmark.precursor_inputs validate-reference \
   "$NINE_SPECIES_OBSERVED_HDF" --precursor-match-mode window
 ```
 
+HDF subsetting preserves acquisition windows, observed precursor/charge, reference
+chemistry and fragment peaks. Unknown-charge spectra remain in both reference
+denominators; only native inference excludes them and scoring restores blank
+predictions. Derived native prediction IDs follow this availability map for every
+model.
+
 
 For an incomplete HLA model cohort, declare the model and its failure reason in
 `unavailable_models` in the campaign configuration. Every registered model must

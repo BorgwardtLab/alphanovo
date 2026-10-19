@@ -13,6 +13,7 @@ spectra its titles name.
 import json
 import math
 import textwrap
+from functools import partial
 
 import h5py
 import numpy as np
@@ -524,6 +525,124 @@ def unknown_charge_reference(tmp_path):
     path = tmp_path / "reference.mgf"
     path.write_text(_THREE_TITLED_MGF.replace("PEPMASS=400.2\nCHARGE=2+", "PEPMASS=400.2\nCHARGE=0"))
     return path
+
+
+@pytest.fixture(
+    params=[
+        pytest.param(
+            (
+                ".mztab",
+                "PSH\tsequence\tPSM_ID\taccession\tunique\tdatabase\tdatabase_version\tsearch_engine\t"
+                "search_engine_score[1]\tspectra_ref",
+                _load_casanovo_predictions_helper,
+            ),
+            id="mztab",
+        ),
+        pytest.param(
+            (
+                ".mztab",
+                "PSH\tsequence\tPSM_ID\taccession\tunique\tdatabase\tdatabase_version\tsearch_engine\t"
+                "search_engine_score[1]\tspectra_ref\tcharge\texp_mass_to_charge\topt_title",
+                _load_casanovo_predictions_helper,
+            ),
+            id="named-mztab",
+        ),
+        pytest.param(
+            (
+                ".csv",
+                "predictions,score",
+                partial(_load_instanovo_predictions_helper, instanovo_column="predictions"),
+            ),
+            id="csv-with-scores",
+        ),
+        pytest.param(
+            (
+                ".csv",
+                "predictions",
+                partial(_load_instanovo_predictions_helper, instanovo_column="predictions"),
+            ),
+            id="csv-without-scores",
+        ),
+        pytest.param(
+            (
+                ".tsv",
+                "label\tprediction\tcharge\tscore",
+                _load_piprimenovo_predictions_helper,
+            ),
+            id="tsv",
+        ),
+    ]
+)
+def empty_native_export(tmp_path, request):
+    extension, header, loader = request.param
+    pred_dir = tmp_path / "predictions"
+    pred_dir.mkdir()
+    pred_path = pred_dir / f"species{extension}"
+    pred_path.write_text(f"{header}\n")
+    mgf_dir = tmp_path / "mgf"
+    mgf_dir.mkdir()
+    mgf_path = mgf_dir / "species.mgf"
+    mgf_path.write_text(
+        "BEGIN IONS\nTITLE=Index=0\nPEPMASS=500.25\nCHARGE=0\nSEQ=PEPTIDE\n110 10\nEND IONS\n"
+        "BEGIN IONS\nTITLE=Index=1\nPEPMASS=400.2\nCHARGE=0\nSEQ=PEPTIDER\n110 10\nEND IONS\n"
+    )
+    return pred_path, mgf_path, loader
+
+
+def test_header_only_native_export_keeps_all_unknown_charge_references_as_misses(empty_native_export, tmp_path):
+    pred_path, mgf_path, loader = empty_native_export
+    pair = prepare_file_pair(str(pred_path), str(mgf_path), loader)
+    metrics = process_file_pair(
+        str(pred_path),
+        str(mgf_path),
+        loader,
+        metric_names=("test/mass_precision_recall_batched",),
+    )
+    output = tmp_path / "psms.csv"
+    external_helpers.export_prediction_folder(
+        str(pred_path.parent), str(mgf_path.parent), str(output), pred_path.suffix, loader
+    )
+    psms = pd.read_csv(output)
+
+    assert pair.predictions.shape[0] == pair.targets.shape[0] == 2
+    assert pair.charge.tolist() == [0, 0]
+    assert pair.confidence is not None
+    assert pair.confidence.isnan().all()
+    recall = metrics["test/mass_precision_recall_batched"]
+    assert recall["pep_recall"].item() == 0
+    assert recall["aa_recall"].item() == 0
+    assert psms["spectrum_id"].tolist() == ["species:0", "species:1"]
+    assert psms["backbone_id"].tolist() == ["PEPTLDE", "PEPTLDER"]
+    assert psms["pred_masses"].tolist() == ["[]", "[]"]
+    assert not psms["emitted"].any()
+    assert not psms["is_correct"].any()
+    assert psms["score"].isna().all()
+
+
+@pytest.mark.parametrize("n_known", [1, 2])
+def test_header_only_native_export_rejects_missing_known_charge_predictions(empty_native_export, tmp_path, n_known):
+    pred_path, mgf_path, loader = empty_native_export
+    mgf_path.write_text(mgf_path.read_text().replace("CHARGE=0", "CHARGE=2+", n_known))
+    error = rf"0 predictions but .* has {n_known} spectra"
+
+    with pytest.raises(ValueError, match=error):
+        process_file_pair(str(pred_path), str(mgf_path), loader)
+    output = tmp_path / "psms.csv"
+    with pytest.raises(ValueError, match=error):
+        external_helpers.export_prediction_folder(
+            str(pred_path.parent), str(mgf_path.parent), str(output), pred_path.suffix, loader
+        )
+    assert not output.exists()
+
+
+@pytest.mark.parametrize("invalid_header", ["", "PSH\tPSM_ID\tspectra_ref\n"])
+def test_malformed_empty_native_export_still_fails_for_unknown_charge_references(empty_native_export, invalid_header):
+    pred_path, mgf_path, loader = empty_native_export
+    pred_path.write_text(invalid_header)
+    expected_error = KeyError if pred_path.suffix == ".csv" and invalid_header else ValueError
+
+    with pytest.raises(expected_error):
+        prepare_file_pair(str(pred_path), str(mgf_path), loader)
 
 
 @pytest.mark.parametrize("addressing", ["index", "flat", "named"])

@@ -142,6 +142,29 @@ def _dense_maps(frame: pd.DataFrame) -> tuple[pd.DataFrame, dict[int, int]]:
     return retained, {int(row): dense for dense, row in enumerate(retained["mgf_row"])}
 
 
+def _competitor_native_manifest(manifest: pd.DataFrame) -> pd.DataFrame:
+    """Match ``stage_mgf`` availability, source identities and target title semantics."""
+    if "charge" not in manifest:
+        raise ValueError("competitor manifest is missing acquisition charge")
+    charges = pd.to_numeric(manifest["charge"], errors="coerce")
+    if not (charges.notna() & charges.ge(0) & charges.mod(1).eq(0)).all():
+        raise ValueError("competitor manifest requires explicit nonnegative integral acquisition charges")
+    if not charges.eq(0).any():
+        return manifest
+    native = manifest.loc[charges.gt(0)].copy()
+    native["_reference_title"] = native["title"]
+    native["mgf_row"] = range(len(native))
+    native["scan"] = range(len(native))
+    native["title"] = [f"Index={index}" for index in range(len(native))]
+    native["_target_native_title"] = native["_reference_title"]
+    if (charges.eq(0) & manifest["retained"].astype(bool)).any():
+        retained = native["retained"].astype(bool)
+        native.loc[retained, "_target_native_title"] = [f"Index={index}" for index in range(int(retained.sum()))]
+    assert native["title"].is_unique
+    assert native["scan"].is_unique
+    return native
+
+
 def _require_unique(values: pd.Series, label: str) -> None:
     duplicates = values[values.duplicated(keep=False)]
     if not duplicates.empty:
@@ -158,28 +181,65 @@ def _rewrite_title(value: str, dense: int) -> str:
     return value
 
 
+def _alphanovo_native_spectra(manifest: pd.DataFrame) -> pd.DataFrame:
+    """Match the conditional native indexing used by ``precursor_inputs.stage_hdf``."""
+    if "charge" not in manifest:
+        raise ValueError("AlphaNovo manifest is missing acquisition charge")
+    hdf = manifest.loc[manifest["hdf_row"].notna()].sort_values("hdf_row", kind="stable").copy()
+    hdf_rows = pd.to_numeric(hdf["hdf_row"], errors="raise")
+    if hdf_rows.tolist() != list(range(len(hdf))):
+        raise ValueError("AlphaNovo manifest HDF rows must be dense zero-based spectrum positions")
+    hdf_spec_idx = hdf["hdf_spec_idx"].astype(int)
+    _require_unique(hdf_spec_idx, "manifest hdf_spec_idx")
+    charges = pd.to_numeric(hdf["charge"], errors="coerce")
+    if not (charges.notna() & charges.ge(0) & charges.mod(1).eq(0)).all():
+        raise ValueError("AlphaNovo manifest requires explicit nonnegative integral acquisition charges")
+    available = charges.gt(0)
+    native = hdf.loc[available].copy()
+    native["_native_spec_idx"] = range(len(native)) if charges.eq(0).any() else hdf_spec_idx
+    assert native["_native_spec_idx"].is_unique
+    return native
+
+
 def subset_alphanovo(source_path: Path, output_path: Path, manifest: pd.DataFrame) -> _AdapterResult:
-    """Subset AlphaNovo beams by validated HDF spectrum index and rewrite it densely."""
+    """Subset AlphaNovo beams with native acquisition-charge availability mapping.
+
+    Parameters
+    ----------
+    source_path : Path
+        Native prediction CSV. When the source HDF has unknown acquisition
+        charges, spectrum indices address only its charge-known spectra densely.
+    output_path : Path
+        Destination for retained beams with dense charge-known spectrum indices.
+    manifest : pandas.DataFrame
+        Full source spectrum manifest, including HDF positions and acquisition
+        charges. Unknown-charge spectra remain in the reference denominator.
+
+    Returns
+    -------
+    _AdapterResult
+        Prediction coverage and the written CSV path.
+    """
     frame = pd.read_csv(source_path)
     required = {"spec_idx", "beam_rank"}
     if not required.issubset(frame.columns):
         raise ValueError(f"AlphaNovo prediction is missing columns: {sorted(required - set(frame.columns))}")
     composite = frame[["spec_idx", "beam_rank"]].apply(tuple, axis=1)
     _require_unique(composite, "AlphaNovo (spec_idx, beam_rank)")
-    hdf_spec_idx = manifest.loc[manifest["hdf_row"].notna(), "hdf_spec_idx"].astype(int)
-    _require_unique(hdf_spec_idx, "manifest hdf_spec_idx")
-    unknown = set(frame["spec_idx"].astype(int)) - set(hdf_spec_idx)
+    native = _alphanovo_native_spectra(manifest)
+    unknown = set(frame["spec_idx"].astype(int)) - set(native["_native_spec_idx"])
     if unknown:
-        raise ValueError(f"AlphaNovo spec_idx values are absent from manifest HDF indices: {sorted(unknown)[:5]}")
-    retained, dense_by_mgf = _dense_maps(manifest)
+        raise ValueError(
+            f"AlphaNovo spec_idx values are absent from manifest native HDF indices: {sorted(unknown)[:5]}"
+        )
+    retained = native.loc[native["retained"].astype(bool)].sort_values("mgf_row", kind="stable")
     retained_hdf_to_dense = {
-        int(row.hdf_spec_idx): dense_by_mgf[int(row.mgf_row)]
-        for row in retained.itertuples()
-        if pd.notna(row.hdf_spec_idx)
+        int(source_index): dense for dense, source_index in enumerate(retained["_native_spec_idx"])
     }
     selected = frame.loc[frame["spec_idx"].astype(int).isin(retained_hdf_to_dense)].copy()
     selected["spec_idx"] = selected["spec_idx"].astype(int).map(retained_hdf_to_dense)
     selected = selected.sort_values(["spec_idx", "beam_rank"], kind="stable")
+    assert set(selected["spec_idx"]).issubset(range(len(retained)))
     output_path.parent.mkdir(parents=True, exist_ok=True)
     selected.to_csv(output_path, index=False)
     return _AdapterResult(frame["spec_idx"].nunique(), selected["spec_idx"].nunique(), output_path)
@@ -283,12 +343,15 @@ def subset_modanovo(source_path: Path, output_path: Path, manifest: pd.DataFrame
 
     retained, dense_by_mgf = _dense_maps(manifest)
     retained_rows = set(retained["mgf_row"].astype(int))
+    title_field = "_target_native_title" if "_target_native_title" in manifest else "title"
+    target_titles = manifest.set_index("mgf_row")[title_field]
     selected: list[list[str]] = []
     for mgf_row, row in zip(source_rows, rows, strict=True):
         if mgf_row not in retained_rows:
             continue
         rewritten = list(row)
         rewritten[index_column] = str(dense_by_mgf[mgf_row])
+        rewritten[title_column] = str(target_titles.loc[mgf_row])
         selected.append(rewritten)
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -575,7 +638,9 @@ def subset_prediction_cell(
     destination_dir : Path
         Directory for derived de-leaked predictions.
     manifest : pandas.DataFrame
-        Source-row manifest returned by ``build_keep_manifest``.
+        Full source spectrum manifest returned by ``build_keep_manifest``, with
+        explicit acquisition charges. Charge-zero spectra remain in the audit
+        denominator; competitor adapters receive only the staged charge-known view.
 
     Returns
     -------
@@ -588,12 +653,17 @@ def subset_prediction_cell(
     destination_dir = Path(destination_dir)
     _reject_directory_overlap(source_dir, destination_dir)
     manifests = _manifest_by_species(manifest)
+    native_manifests = {
+        key: frame if model.name == "AlphaNovo" else _competitor_native_manifest(frame)
+        for key, (_species, frame) in manifests.items()
+    }
     if model.name == "RNoVA":
         _reject_rnova_backup_path(source_dir)
     sources = _index_sources(model.name, source_dir)
     _require_clean_destination(source_dir, destination_dir)
     rows: list[dict] = []
     for key, (species, species_manifest) in manifests.items():
+        native_manifest = native_manifests[key]
         retained_rows = int(species_manifest["retained"].astype(bool).sum())
         source_path = sources.get(key)
         if source_path is None:
@@ -613,7 +683,7 @@ def subset_prediction_cell(
         output_path = _output_path(model.name, destination_dir, species, source_path)
         if model.name == "RNoVA":
             source_rows = len(pd.read_csv(source_path, keep_default_na=False))
-            if source_rows != len(species_manifest):
+            if source_rows != len(native_manifest):
                 rows.append(
                     _audit_row(
                         model.name,
@@ -627,7 +697,8 @@ def subset_prediction_cell(
                     )
                 )
                 continue
-        result = ADAPTERS[model.name](source_path, output_path, species_manifest)
+        result = ADAPTERS[model.name](source_path, output_path, native_manifest)
+        assert result.written_rows <= retained_rows
         rows.append(
             _audit_row(
                 model.name,
