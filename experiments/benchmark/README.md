@@ -264,6 +264,36 @@ denominators; only native inference excludes them and scoring restores blank
 predictions. Derived native prediction IDs follow this availability map for every
 model.
 
+Run native inference only on `nine_species`, then use `benchmark/derive_subsets`
+with one applicable model name per line. Rescore the derived predictions and
+rebuild their PSM exports and registered bootstrap products; source metrics and
+intervals do not describe the filtered spectrum population. Render precision–recall,
+precision–coverage, peptide mass recall and peptide mass precision with:
+
+```bash
+uv run python -m experiments.benchmark.nine_species_composite --runtag "$RUNTAG"
+```
+
+The generic CLI reads the selected `BENCHMARK_CONFIG_ROOT` and
+`BENCHMARK_SUITE_ROOT`. It requires paired backbone-bootstrap bundles under
+`bootstrap/results/backbone/<benchmark>/<species>/bootstrap`, with 5,000
+replicates, seed 42, spectrum-weighted direct points and 95% percentile intervals.
+Curve bands use the separate species-stratified spectrum bootstrap with 5,000
+replicates, seed 42 and up to 400 tied confidence thresholds. Missing predictions
+remain misses in the full reference spectrum denominator; precision uses its
+declared prediction denominator.
+
+Each condition receives one complete, unlettered composite with all nine species:
+recall and precision bars on the left, precision–coverage and precision–recall
+curves on the right, and one integrated model legend. The PNGs are
+`nine_species_composite_leaked.png` and `nine_species_composite_deleaked.png`,
+with editable PDF/SVG companions.
+The renderer reconciles every model/species/metric spectrum count and bootstrap
+interval against the prepared evidence. Campaign producers can call
+`render_composites(catalog, evidence, counts, models, output_dir)` with validated
+peptide-only `BootstrapEvidence`; amino-acid statistics are not required.
+The canonical [preparation and render workflow](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261019_nine_v2_20261019T095044Z/publication/nine_species_composite/README.md)
+records the acquisition-backed inputs, scored PSMs, uncertainty and final figures.
 
 For an incomplete HLA model cohort, declare the model and its failure reason in
 `unavailable_models` in the campaign configuration. Every registered model must

@@ -30,7 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 FIGURE_MODULES = (
     "report.py",
     "figures.py",
-    "nine_species_panels.py",
+    "nine_species_composite.py",
     "publication_figures.py",
     "gallery_figures.py",
     "gallery_data.py",
