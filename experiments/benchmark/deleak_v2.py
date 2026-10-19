@@ -20,7 +20,7 @@ from pyteomics import mgf
 
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import ModificationParser
-from experiments.benchmark.preprocess import mgf_to_hdf
+from experiments.benchmark.reference_subsets import subset_reference_hdf
 from experiments.benchmark.registry import CFG, load_models
 from experiments.benchmark.subset_v2_predictions import subset_prediction_cell
 
@@ -702,13 +702,14 @@ def _reject_source_artifact_aliases(
         for destination in (out_mgf_dir / f"{species}.mgf", out_hdf_dir / f"{species}.hdf")
     }
     for destination in destinations:
-        if not destination.exists():
+        if not destination.exists() and not destination.is_symlink():
             continue
         for source in source_artifacts:
-            if os.path.samefile(destination, source):
+            if destination.exists() and os.path.samefile(destination, source):
                 raise ValueError(
                     f"destination artifact aliases source artifact: destination={destination}, source={source}"
                 )
+        raise FileExistsError(f"use a fresh derived reference destination: {destination}")
 
 
 def _validate_source_scans(manifest: pd.DataFrame, source_mgf_dir: Path, species_names: list[str]) -> None:
@@ -761,7 +762,9 @@ def _materialize_species(
         )
 
     output_hdf = out_hdf_dir / f"{species}.hdf"
-    mgf_to_hdf(output_mgf, output_hdf)
+    source_hdf = Path(manifest.attrs["metadata"]["sources"][species]["hdf_path"])
+    retained_hdf_rows = species_manifest.loc[species_manifest["retained"], "hdf_row"].astype(int).tolist()
+    subset_reference_hdf(source_hdf, output_hdf, retained_hdf_rows)
     with h5py.File(output_hdf, "r") as handle:
         hdf_rows = len(handle["library/precursor_df"]["sequence"])
     if hdf_rows != written:
@@ -781,7 +784,7 @@ def materialize_curated_cell(
     *,
     exclusion_files: Sequence[Path],
 ) -> dict:
-    """Write retained MGF blocks and their converted HDF files.
+    """Subset aligned references while preserving their acquisition metadata.
 
     Parameters
     ----------
@@ -792,7 +795,7 @@ def materialize_curated_cell(
     out_mgf_dir : Path
         Destination for curated per-species MGF files.
     out_hdf_dir : Path
-        Destination for HDF files converted from the curated MGFs.
+        Destination for selected source HDF spectra, including all acquisition fields.
     exclusion_files : Sequence[Path]
         Exactly the exclusion sources the manifest was built from; the
         manifest's recorded ``exclusion_paths`` must name this same set.

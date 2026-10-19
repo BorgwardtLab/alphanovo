@@ -9,7 +9,8 @@ time, peaks, and peptide reference annotations from the MGF into AlphaNovo's
 HDFs; AlphaNovo inference stages separate copies without peptide labels.
 Competitor inference continues to use the source MGFs.
 Conversion does not recover missing acquisition metadata or remove peptide
-leakage. ``deleak_v2`` also reuses the single-file converter for curated MGFs.
+leakage. Window-mode benchmarks need separately acquired metadata; de-leaking
+subsets those prepared HDFs directly to retain their instrument windows.
 
 For the MetaPTCM ``five_leaked`` cell, ``map_five_leaked_shards`` groups existing
 ``<species>_<integer>.hdf`` validation shards. It neither rewrites those HDFs

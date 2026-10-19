@@ -74,10 +74,23 @@ def _write_source_hdf(path, *, second_mz=700.25, spec_idx=None):
         precursor = handle.create_group("library/precursor_df")
         precursor.create_dataset("sequence", data=np.asarray([b"PEPTIDE", b"PEPTLDEK"]))
         precursor.create_dataset("charge", data=np.asarray([2, 3]))
+        precursor.create_dataset("charge_observed", data=np.asarray([2, 3]))
         precursor.create_dataset("precursor_mz", data=np.asarray([500.25, second_mz]))
+        precursor.create_dataset("precursor_mz_observed", data=np.asarray([500.25, second_mz]))
         precursor.create_dataset("rt", data=np.asarray([12.5, 16.5]))
-        if spec_idx is not None:
-            precursor.create_dataset("spec_idx", data=np.asarray(spec_idx))
+        precursor.create_dataset("rt_norm", data=np.asarray([0.5, 1.0]))
+        precursor.create_dataset("spec_idx", data=np.asarray([0, 1] if spec_idx is None else spec_idx))
+        precursor.create_dataset("flat_frag_start_idx", data=np.asarray([0, 1]))
+        precursor.create_dataset("flat_frag_stop_idx", data=np.asarray([1, 2]))
+        precursor.create_dataset("mods", data=np.asarray([b"", b""]))
+        precursor.create_dataset("mod_sites", data=np.asarray([b"", b""]))
+        precursor.create_dataset("nAA", data=np.asarray([7, 8]))
+        precursor.create_dataset("isolation_window_target_mz", data=np.asarray([500.0, 700.0]))
+        precursor.create_dataset("isolation_window_lower_offset", data=np.asarray([0.5, 1.0]))
+        precursor.create_dataset("isolation_window_upper_offset", data=np.asarray([0.75, 1.0]))
+        fragments = handle.create_group("library/fragment_df")
+        fragments.create_dataset("mz", data=np.asarray([100.0, 200.0]))
+        fragments.create_dataset("intensity", data=np.asarray([10.0, 20.0]))
 
 
 def _write_training_shard(path, sequences):
