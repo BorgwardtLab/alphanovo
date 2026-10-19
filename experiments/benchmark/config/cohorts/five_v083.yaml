@@ -1,0 +1,25 @@
+limits:
+  source_spectra: 500000
+  target_spectra: 200000
+  peaks_per_spectrum: 100000
+species:
+  Chromera_Velia:
+    spectra: 11920
+    matched_spectra: 11684
+    arrow_only_spectra: 236
+  Monodelphis_domestica:
+    spectra: 9109
+    matched_spectra: 8934
+    arrow_only_spectra: 175
+  N_crassa:
+    spectra: 15507
+    matched_spectra: 15507
+    arrow_only_spectra: 0
+  Oryzias_latipes:
+    spectra: 26786
+    matched_spectra: 26574
+    arrow_only_spectra: 212
+  Phaeodactylum_tricornutum:
+    spectra: 19671
+    matched_spectra: 19671
+    arrow_only_spectra: 0

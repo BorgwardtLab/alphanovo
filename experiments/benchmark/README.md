@@ -135,9 +135,25 @@ Resources come from `config/compute/benchmark_preprocess.yaml`. Remove
 `--dry-run` to submit. A failed conversion stops the job and removes its new
 incomplete HDF; submitting again skips the HDFs already written successfully.
 
-Rebuild the species cohort with `build_five_v083_deleaked` and the PTM cohort with
-`build_ptm_holdout_cell build`, preserving the declared sampling settings and
-full stratum inventory. An existing cohort can be refreshed into a new destination
+Rebuild the species cohort from its authoritative Arrow split with:
+
+```bash
+uv run python -m experiments.benchmark.build_species_benchmark \
+  "$SOURCE_ARROW_ROOT" "$HISTORICAL_MGF_DIR" "$OUTPUT_ROOT" \
+  --cohort-config experiments/benchmark/config/cohorts/five_v083.yaml
+```
+
+The cohort profile declares species, expected spectrum counts and processing
+bounds. The builder preserves historical MGF order for matched spectra, appends
+every Arrow-only spectrum, and writes aligned MGF, Arrow and HDF inputs. Its
+manifests map historical spectra to the output cohort; separate Arrow-only MGFs
+support missing-spectrum inference. All output spectra and reference annotations
+come from Arrow, with acquisition-observed precursor m/z and charge. This step
+does not exclude training peptides; the source Arrow split defines the cohort.
+Historical predictions cannot be reused when the model inputs have changed.
+
+Rebuild the PTM cohort with `build_ptm_holdout_cell build`, preserving the declared
+sampling settings and full stratum inventory. An existing cohort can be refreshed into a new destination
 in its original spectrum order. Retain its original source scans and reference
 chemistry. MGF retention times convert the Arrow/HDF minute values to seconds. Use
 the registry's fresh `*_observed` roots or a separate campaign registry. Rebuild
@@ -427,7 +443,7 @@ declared cohorts.
 
 | Stage | Entry points and required inputs |
 | --- | --- |
-| Prepare inputs | [build_five_v083_deleaked.py](build_five_v083_deleaked.py), [build_ptm_holdout_cell.py](build_ptm_holdout_cell.py), and [HLA reference preparation](../immunopeptidomics/shared/PXD006939/README.md). Preserve original spectrum identities, chemistry, cohorts, and test exclusions. |
+| Prepare inputs | [build_species_benchmark.py](build_species_benchmark.py), [cohort profiles](config/cohorts/), [build_ptm_holdout_cell.py](build_ptm_holdout_cell.py), and [HLA reference preparation](../immunopeptidomics/shared/PXD006939/README.md). Preserve original spectrum identities, chemistry, cohorts, and test exclusions. |
 | Freeze, stage, infer | [shared repair_campaign.py](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/source/experiments/benchmark/repair_campaign.py): `freeze-source`, `stage`, `plan`, `submit`, `status`. Supply declared HLA run lists/references, prepared runtimes, and one session ledger; plan and validate smoke tasks before full runs. |
 | Select native outputs | [repair_products.py](repair_products.py): `declare-native`. Select replacements before execution and preserve previous predictions. Missing selected outputs stop processing. |
 | Score and build products | `repair_products plan` and `run`, using an explicit native selection, HLA reference subsets, and a fresh product root. Supply a PTM cell root when PTM is selected. Only selected cells enter scoring and panels. Record native-method limitations; infrastructure failures and partial outputs block publication. |

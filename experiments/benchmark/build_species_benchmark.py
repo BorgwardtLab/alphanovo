@@ -1,4 +1,19 @@
-"""Build an exact MGF/Arrow/HDF benchmark cell from the v0.8.3 five-species split."""
+"""Build aligned benchmark inputs from authoritative per-species Arrow splits.
+
+The Arrow input already defines the cohort and its reference annotations; this
+builder does not filter training peptides. It matches spectra to historical MGFs
+to preserve their order and record source-to-output identities, then appends every
+Arrow spectrum absent from those MGFs. These mappings support audits and alignment
+of saved predictions. Predictions require fresh inference when model inputs change.
+
+MGF spectra are written from Arrow peaks and annotations, using acquisition-observed
+precursor m/z and charge. Reordered Arrow inputs are converted to HDF with the
+existing ``arrow_to_hdf`` converter. All three formats retain the same spectra.
+Separate missing-spectrum MGFs support inference on the Arrow-only acquisitions.
+
+Species, expected spectrum counts and processing bounds belong in the explicit
+``--cohort-config`` YAML profile; the builder is independent of dataset releases.
+"""
 
 import hashlib
 import json
@@ -13,6 +28,7 @@ import numpy as np
 import pandas as pd
 import pyarrow as pa
 import typer
+import yaml
 from pyarrow import ipc
 from pyteomics import mgf
 
@@ -22,20 +38,6 @@ from experiments.benchmark.deleak_v2 import bare_sequence
 from experiments.benchmark.preprocess import hdf_rows
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf
 
-_MAX_SOURCE_SPECTRA = 500_000
-_MAX_TARGET_SPECTRA = 200_000
-_MAX_PEAKS_PER_SPECTRUM = 100_000
-_EXPECTED_TOTAL_SPECTRA = 82_993
-_EXPECTED_TOTAL_MATCHED = 82_370
-_EXPECTED_TOTAL_MISSING = 623
-_EXPECTED_SPECIES_COUNTS = {
-    "Chromera_Velia": (11_920, 11_684, 236),
-    "Monodelphis_domestica": (9_109, 8_934, 175),
-    "N_crassa": (15_507, 15_507, 0),
-    "Oryzias_latipes": (26_786, 26_574, 212),
-    "Phaeodactylum_tricornutum": (19_671, 19_671, 0),
-}
-_EXPECTED_SPECIES = tuple(_EXPECTED_SPECIES_COUNTS)
 _REQUIRED_ARROW_COLUMNS = frozenset(
     {
         "spec_idx",
@@ -75,6 +77,53 @@ app = typer.Typer(add_completion=False)
 
 
 @dataclass(frozen=True)
+class SpeciesBenchmarkConfig:
+    """Processing bounds and expected spectrum populations for a cohort."""
+
+    max_source_spectra: int
+    max_target_spectra: int
+    max_peaks_per_spectrum: int
+    species_counts: dict[str, tuple[int, int, int]]
+
+
+def load_cohort_config(path: Path) -> SpeciesBenchmarkConfig:
+    """Read cohort bounds and per-species counts from a YAML profile.
+
+    Parameters
+    ----------
+    path : Path
+        Profile declaring ``limits`` and ``species``. Each species specifies
+        ``spectra``, ``matched_spectra`` and ``arrow_only_spectra``.
+
+    Returns
+    -------
+    SpeciesBenchmarkConfig
+        Validated bounds and expected counts in the declared species order.
+    """
+    profile = yaml.safe_load(path.read_text())
+    limits = profile["limits"]
+    bounds = tuple(limits[key] for key in ("source_spectra", "target_spectra", "peaks_per_spectrum"))
+    if any(type(value) is not int or value <= 0 for value in bounds):
+        raise ValueError("cohort limits must be positive integers")
+    species_counts = {}
+    for species, counts in profile["species"].items():
+        if not isinstance(species, str) or not species or Path(species).name != species or species in {".", ".."}:
+            raise ValueError(f"invalid cohort species filename: {species!r}")
+        expected = tuple(counts[key] for key in ("spectra", "matched_spectra", "arrow_only_spectra"))
+        if any(type(value) is not int or value < 0 for value in expected):
+            raise ValueError(f"{species}: expected spectrum counts must be nonnegative integers")
+        total, matched, arrow_only = expected
+        if total < 1 or matched + arrow_only != total:
+            raise ValueError(f"{species}: matched and Arrow-only spectra must sum to the positive total")
+        if total > bounds[1] or matched > bounds[0]:
+            raise ValueError(f"{species}: expected spectrum counts exceed cohort limits")
+        species_counts[species] = expected
+    if not species_counts:
+        raise ValueError("cohort must declare at least one species")
+    return SpeciesBenchmarkConfig(*bounds, species_counts)
+
+
+@dataclass(frozen=True)
 class SpeciesBuildResult:
     """Cardinality and artifact paths for one curated species."""
 
@@ -91,7 +140,7 @@ class SpeciesBuildResult:
 
 
 @dataclass(frozen=True)
-class SpeciesCellPaths:
+class SpeciesBenchmarkPaths:
     """Source and destination paths for one species build."""
 
     source_mgf: Path
@@ -114,7 +163,8 @@ class _SpeciesScanResult:
     source_matched_rows: int
 
 
-def _read_arrow_table(path: Path) -> pa.Table:
+def _read_arrow_table(path: Path, max_spectra: int) -> pa.Table:
+    assert max_spectra > 0, "Arrow spectrum limit must be positive"
     if not path.is_file():
         raise FileNotFoundError(f"Arrow shard does not exist: {path}")
     with path.open("rb") as handle:
@@ -122,8 +172,8 @@ def _read_arrow_table(path: Path) -> pa.Table:
     missing = sorted(_REQUIRED_ARROW_COLUMNS - set(table.column_names))
     if missing:
         raise ValueError(f"Arrow shard is missing required columns: {missing}")
-    if table.num_rows < 1 or table.num_rows > _MAX_TARGET_SPECTRA:
-        raise ValueError(f"Arrow row count outside supported range 1..{_MAX_TARGET_SPECTRA}: {table.num_rows}")
+    if table.num_rows < 1 or table.num_rows > max_spectra:
+        raise ValueError(f"Arrow spectrum count outside supported range 1..{max_spectra}: {table.num_rows}")
     return table
 
 
@@ -132,16 +182,18 @@ def _spectrum_fingerprint(
     precursor_mz: float,
     mzs: list[float] | np.ndarray,
     intensities: list[float] | np.ndarray,
+    max_peaks: int,
 ) -> bytes:
     """Match historical MGF rows using their saved precursor hypothesis and peaks."""
+    assert max_peaks > 0, "spectrum peak limit must be positive"
     mz_array = np.asarray(mzs, dtype="<f4")
     intensity_array = np.asarray(intensities, dtype="<f4")
     if mz_array.ndim != 1 or intensity_array.ndim != 1:
         raise ValueError("spectrum peak arrays must be one-dimensional")
     if len(mz_array) != len(intensity_array):
         raise ValueError("spectrum m/z and intensity arrays have different lengths")
-    if len(mz_array) < 1 or len(mz_array) > _MAX_PEAKS_PER_SPECTRUM:
-        raise ValueError(f"spectrum peak count outside supported range 1..{_MAX_PEAKS_PER_SPECTRUM}: {len(mz_array)}")
+    if len(mz_array) < 1 or len(mz_array) > max_peaks:
+        raise ValueError(f"spectrum peak count outside supported range 1..{max_peaks}: {len(mz_array)}")
     digest = hashlib.blake2b(digest_size=20)
     digest.update(struct.pack("<qdI", int(charge), float(precursor_mz), len(mz_array)))
     digest.update(mz_array.tobytes())
@@ -149,7 +201,8 @@ def _spectrum_fingerprint(
     return digest.digest()
 
 
-def _arrow_targets(table: pa.Table) -> tuple[dict[bytes, list[int]], list[dict]]:
+def _arrow_targets(table: pa.Table, config: SpeciesBenchmarkConfig) -> tuple[dict[bytes, list[int]], list[dict]]:
+    assert 0 < table.num_rows <= config.max_target_spectra, "target cohort exceeds configured bounds"
     columns = table.select(
         [
             "spec_idx",
@@ -174,7 +227,9 @@ def _arrow_targets(table: pa.Table) -> tuple[dict[bytes, list[int]], list[dict]]
         if observed_mz is None or not np.isfinite(observed_mz) or observed_mz <= 0:
             raise ValueError(f"Arrow row {row_index}: precursor_mz_observed must be finite and positive")
         # Only historical row matching uses the search-derived precursor; inference uses the observed value.
-        fingerprint = _spectrum_fingerprint(row["charge"], row["precursor_mz"], row["mzs"], row["intensities"])
+        fingerprint = _spectrum_fingerprint(
+            row["charge"], row["precursor_mz"], row["mzs"], row["intensities"], config.max_peaks_per_spectrum
+        )
         targets.setdefault(fingerprint, []).append(row_index)
     if sum(len(rows) for rows in targets.values()) != table.num_rows:
         raise AssertionError("target fingerprint cardinality changed unexpectedly")
@@ -234,10 +289,11 @@ def _format_arrow_sequence(row: dict) -> str:
     return format_sequence_with_mods(sequence, modifications, modification_sites)
 
 
-def _write_mgf_spectrum(handle: TextIO, row: dict, species: str, output_row: int) -> None:
+def _write_mgf_spectrum(handle: TextIO, row: dict, species: str, output_row: int, max_peaks: int) -> None:
+    assert output_row >= 0, "output spectrum indices must be nonnegative"
     mzs = np.asarray(row["mzs"], dtype="<f4")
     intensities = np.asarray(row["intensities"], dtype="<f4")
-    _spectrum_fingerprint(row["charge_observed"], row["precursor_mz_observed"], mzs, intensities)
+    _spectrum_fingerprint(row["charge_observed"], row["precursor_mz_observed"], mzs, intensities, max_peaks)
     handle.write("BEGIN IONS\n")
     handle.write(f"TITLE=Index={output_row},SourceFile={species}\n")
     handle.write(f"SCANS={output_row}\n")
@@ -342,11 +398,13 @@ def _next_target_row(
 
 def _scan_source_mgf(
     species: str,
-    paths: SpeciesCellPaths,
-    targets: dict[bytes, list[int]],
-    target_records: list[dict],
+    paths: SpeciesBenchmarkPaths,
+    arrow_targets: tuple[dict[bytes, list[int]], list[dict]],
     temporary_mgfs: tuple[Path, Path],
+    config: SpeciesBenchmarkConfig,
 ) -> _SpeciesScanResult:
+    targets, target_records = arrow_targets
+    assert len(target_records) <= config.max_target_spectra, "target cohort exceeds configured bounds"
     matched_target_rows: set[int] = set()
     target_offsets: dict[bytes, int] = {}
     retained_target_rows: list[int] = []
@@ -354,10 +412,10 @@ def _scan_source_mgf(
     missing_manifest_rows: list[dict] = []
     with temporary_mgfs[0].open("w") as output_handle, temporary_mgfs[1].open("w") as missing_handle:
         for source_row, spectrum in enumerate(mgf.read(str(paths.source_mgf), use_index=False)):
-            if source_row >= _MAX_SOURCE_SPECTRA:
-                raise ValueError(f"source MGF exceeds {_MAX_SOURCE_SPECTRA} spectra: {paths.source_mgf}")
+            if source_row >= config.max_source_spectra:
+                raise ValueError(f"source MGF exceeds {config.max_source_spectra} spectra: {paths.source_mgf}")
             _sequence, charge, precursor_mz, mzs, intensities = _source_values(spectrum)
-            fingerprint = _spectrum_fingerprint(charge, precursor_mz, mzs, intensities)
+            fingerprint = _spectrum_fingerprint(charge, precursor_mz, mzs, intensities, config.max_peaks_per_spectrum)
             target_row = _next_target_row(fingerprint, targets, target_offsets, source_row)
             target_match = None
             if target_row is not None:
@@ -366,17 +424,17 @@ def _scan_source_mgf(
                 target_mgf_row = len(retained_target_rows) - 1
                 target = target_records[target_row]
                 target_match = (target_row, target_mgf_row, target)
-                _write_mgf_spectrum(output_handle, target, species, target_mgf_row)
+                _write_mgf_spectrum(output_handle, target, species, target_mgf_row, config.max_peaks_per_spectrum)
             manifest_rows.append(_manifest_row(species, (source_row, spectrum), target_match))
         source_rows = len(manifest_rows)
-        # v0.8.3 contains acquisitions absent from the v0.7 MGF; append exact Arrow truth rather than guess a match.
+        # The authoritative cohort can contain acquisitions absent from the historical MGF.
         for target_row, target in enumerate(target_records):
             if target_row not in matched_target_rows:
                 target_mgf_row = len(retained_target_rows)
                 retained_target_rows.append(target_row)
-                _write_mgf_spectrum(output_handle, target, species, target_mgf_row)
+                _write_mgf_spectrum(output_handle, target, species, target_mgf_row, config.max_peaks_per_spectrum)
                 missing_mgf_row = len(missing_manifest_rows)
-                _write_mgf_spectrum(missing_handle, target, species, missing_mgf_row)
+                _write_mgf_spectrum(missing_handle, target, species, missing_mgf_row, config.max_peaks_per_spectrum)
                 manifest_row = _manifest_row(species, None, (target_row, target_mgf_row, target))
                 missing_manifest_row = {
                     **manifest_row,
@@ -402,10 +460,28 @@ def _scan_source_mgf(
     )
 
 
-def build_species_cell(species: str, paths: SpeciesCellPaths) -> SpeciesBuildResult:
-    """Match source acquisitions and materialize outputs from authoritative Arrow rows."""
-    table = _read_arrow_table(paths.source_arrow)
-    targets, target_records = _arrow_targets(table)
+def build_species_benchmark(
+    species: str, paths: SpeciesBenchmarkPaths, config: SpeciesBenchmarkConfig
+) -> SpeciesBuildResult:
+    """Match historical spectra and write the authoritative species cohort.
+
+    Parameters
+    ----------
+    species : str
+        Species name used in output titles and the identity manifest.
+    paths : SpeciesBenchmarkPaths
+        Input Arrow/MGF files and destinations for the aligned outputs.
+    config : SpeciesBenchmarkConfig
+        Cohort profile containing processing bounds and expected populations.
+
+    Returns
+    -------
+    SpeciesBuildResult
+        Spectrum counts and written artifact paths.
+    """
+    assert species in config.species_counts, "species must be declared in the cohort profile"
+    table = _read_arrow_table(paths.source_arrow, config.max_target_spectra)
+    targets = _arrow_targets(table, config)
     final_paths = (
         paths.output_mgf,
         paths.output_arrow,
@@ -424,8 +500,8 @@ def build_species_cell(species: str, paths: SpeciesCellPaths) -> SpeciesBuildRes
             species,
             paths,
             targets,
-            target_records,
             (temporary_paths[0], temporary_paths[3]),
+            config,
         )
         _write_arrow(temporary_paths[1], table, scan.target_rows)
         _write_manifest(temporary_paths[2], scan.manifest_rows)
@@ -437,6 +513,7 @@ def build_species_cell(species: str, paths: SpeciesCellPaths) -> SpeciesBuildRes
             path.unlink(missing_ok=True)
         raise
     arrow_only_rows = len(scan.missing_manifest_rows)
+    assert scan.source_matched_rows + arrow_only_rows == len(scan.target_rows), "output cohort lost spectra"
     return SpeciesBuildResult(
         species=species,
         source_rows=scan.source_rows,
@@ -458,12 +535,14 @@ def _single_arrow_shard(species_dir: Path) -> Path:
     return shards[0]
 
 
-def _validate_results(results: list[SpeciesBuildResult]) -> None:
+def _validate_results(results: list[SpeciesBuildResult], config: SpeciesBenchmarkConfig) -> None:
+    assert config.species_counts, "cohort profile must declare species"
     species = tuple(result.species for result in results)
-    if species != _EXPECTED_SPECIES:
-        raise ValueError(f"curated species order must be {_EXPECTED_SPECIES}, found {species}")
+    expected_species = tuple(config.species_counts)
+    if species != expected_species:
+        raise ValueError(f"curated species order must be {expected_species}, found {species}")
     for result in results:
-        expected = _EXPECTED_SPECIES_COUNTS[result.species]
+        expected = config.species_counts[result.species]
         observed = (result.retained_rows, result.source_matched_rows, result.arrow_only_rows)
         if observed != expected:
             raise ValueError(
@@ -472,14 +551,7 @@ def _validate_results(results: list[SpeciesBuildResult]) -> None:
     total_retained = sum(result.retained_rows for result in results)
     total_matched = sum(result.source_matched_rows for result in results)
     total_missing = sum(result.arrow_only_rows for result in results)
-    expected_totals = (_EXPECTED_TOTAL_SPECTRA, _EXPECTED_TOTAL_MATCHED, _EXPECTED_TOTAL_MISSING)
-    observed_totals = (total_retained, total_matched, total_missing)
-    if observed_totals != expected_totals:
-        raise ValueError(
-            f"total cardinalities (full, matched, missing) must be {expected_totals}, found {observed_totals}"
-        )
-    if total_matched + total_missing != total_retained:
-        raise ValueError(f"matched {total_matched} plus missing {total_missing} does not equal full {total_retained}")
+    assert total_matched + total_missing == total_retained, "matched and Arrow-only counts do not cover the cohort"
 
 
 def _materialize_hdfs(output_root: Path, results: list[SpeciesBuildResult]) -> None:
@@ -493,7 +565,10 @@ def _materialize_hdfs(output_root: Path, results: list[SpeciesBuildResult]) -> N
 
 
 def _write_dataset_metadata(source_root: Path, output_root: Path, results: list[SpeciesBuildResult]) -> None:
+    assert results, "cohort metadata requires at least one species"
+    assert len({result.species for result in results}) == len(results), "cohort species must be unique"
     source_info = json.loads((source_root / "dataset_info.json").read_text())
+    source_info["splits"] = {result.species: source_info["splits"][result.species] for result in results}
     for result in results:
         split = source_info["splits"][result.species]
         split["num_examples"] = result.retained_rows
@@ -501,10 +576,12 @@ def _write_dataset_metadata(source_root: Path, output_root: Path, results: list[
     (output_root / "dataset_info.json").write_text(json.dumps(source_info, indent=2) + "\n")
     source_dict = source_root / "dataset_dict.json"
     if source_dict.is_file():
-        (output_root / "dataset_dict.json").write_bytes(source_dict.read_bytes())
+        dataset_dict = json.loads(source_dict.read_text())
+        dataset_dict["splits"] = [result.species for result in results]
+        (output_root / "dataset_dict.json").write_text(json.dumps(dataset_dict, indent=2) + "\n")
 
 
-def _write_cell_metadata(
+def _write_benchmark_metadata(
     source_arrow_root: Path, source_mgf_dir: Path, output_root: Path, results: list[SpeciesBuildResult]
 ) -> None:
     records = []
@@ -536,17 +613,31 @@ def build(
     source_arrow_root: Path = typer.Argument(..., exists=True, file_okay=False),
     source_mgf_dir: Path = typer.Argument(..., exists=True, file_okay=False),
     output_root: Path = typer.Argument(...),
+    cohort_config: Path = typer.Option(..., "--cohort-config", exists=True, dir_okay=False),
 ) -> None:
-    """Build aligned Arrow, HDF, full MGF, missing MGF, and manifests for all five species."""
+    """Build aligned model inputs and historical spectrum mappings for a cohort.
+
+    Parameters
+    ----------
+    source_arrow_root : Path
+        Authoritative Arrow dataset with one shard per species directory.
+    source_mgf_dir : Path
+        Historical labelled MGFs used to establish matching and spectrum order.
+    output_root : Path
+        Fresh destination for aligned inputs, manifests and Arrow-only MGFs.
+    cohort_config : Path
+        YAML profile declaring species, expected spectrum counts and bounds.
+    """
     if output_root.exists():
         raise FileExistsError(f"refusing to overwrite output root: {output_root}")
+    config = load_cohort_config(cohort_config)
     output_root.mkdir(parents=True)
     results: list[SpeciesBuildResult] = []
     try:
-        for species in _EXPECTED_SPECIES:
-            result = build_species_cell(
+        for species in config.species_counts:
+            result = build_species_benchmark(
                 species,
-                SpeciesCellPaths(
+                SpeciesBenchmarkPaths(
                     source_mgf=source_mgf_dir / f"{species}.mgf",
                     source_arrow=_single_arrow_shard(source_arrow_root / species),
                     output_mgf=output_root / "mgf" / f"{species}.mgf",
@@ -555,20 +646,22 @@ def build(
                     missing_mgf=output_root / "missing_mgf" / f"{species}.mgf",
                     missing_manifest_path=output_root / "missing_manifests" / f"{species}.csv",
                 ),
+                config,
             )
             results.append(result)
-        _validate_results(results)
+        _validate_results(results, config)
         _materialize_hdfs(output_root, results)
         _write_dataset_metadata(source_arrow_root, output_root / "arrow", results)
         manifests = [pd.read_csv(result.manifest_path) for result in results]
         pd.concat(manifests, ignore_index=True).to_csv(output_root / "manifest.csv", index=False)
-        _write_cell_metadata(source_arrow_root, source_mgf_dir, output_root, results)
+        _write_benchmark_metadata(source_arrow_root, source_mgf_dir, output_root, results)
     except BaseException as original_error:
         try:
             shutil.rmtree(output_root)
         except OSError as cleanup_error:
             original_error.add_note(f"failed to remove fresh output root {output_root}: {cleanup_error}")
         raise
+    assert tuple(result.species for result in results) == tuple(config.species_counts), "cohort species changed"
     typer.echo(f"built {sum(result.retained_rows for result in results):,} spectra in {output_root}")
 
 

@@ -1,15 +1,13 @@
-"""Build a per-modification benchmark cell from the v0.8.3 PTM holdout Arrow subset.
+"""Build a per-modification benchmark from the v0.8.3 PTM holdout Arrow subset.
 
 The benchmark suite fans out over a "species" axis: one HDF for AlphaNovo, one MGF for every
 competitor, one metrics row and one PSM shard per name. This builder reuses that axis for
 modifications, so a per-PTM arm needs no new scoring, bootstrap or PR-curve plumbing — each
 stratum is one modification and behaves exactly like a species.
 
-Why this is a sibling of ``build_five_v083_deleaked`` rather than a parameterization of it: that
-module pins ``_EXPECTED_TOTAL_SPECTRA`` and ``_EXPECTED_SPECIES_COUNTS`` as literals and
-``_validate_results`` hard-fails on anything else, by design — it attests one completed cell. The
-transactional write, the refuse-to-overwrite rule and the count manifest are worth copying; the
-five-species arithmetic is not.
+The species builder, ``build_species_benchmark``, matches authoritative Arrow spectra
+to historical MGFs and preserves their ordering. This PTM builder instead groups
+references by modification and can retain a spectrum in multiple strata.
 
 Three properties the rest of the suite silently depends on:
 
