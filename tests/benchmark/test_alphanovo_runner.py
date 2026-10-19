@@ -137,6 +137,9 @@ def _acquisition_hdf(path: Path) -> Path:
             "precursor_mz_observed": [500.2],
             "charge": [2],
             "charge_observed": [2],
+            "isolation_window_target_mz": [500.2],
+            "isolation_window_lower_offset": [0.5],
+            "isolation_window_upper_offset": [0.75],
             "rt": [10.0],
             "rt_norm": [1.0],
             "spec_idx": [17],
@@ -334,7 +337,7 @@ def _make_aligned_cell(tmp_path: Path, hdf_stems: list[str], mgf_stems: list[str
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()
     for stem in hdf_stems:
-        (hdf_dir / f"{stem}.hdf").touch()
+        _acquisition_hdf(hdf_dir / f"{stem}.hdf")
     for stem in mgf_stems:
         (mgf_dir / f"{stem}.mgf").write_text("BEGIN IONS\nEND IONS\n")
     return DatasetCell("c", "nine", hdf_dir, mgf_dir)
@@ -458,6 +461,32 @@ def test_existing_alphanovo_predictions_cannot_satisfy_new_completion(tmp_path, 
 
     assert not executed.exists()
     assert prediction.read_text() == "prediction\nOLD\n"
+
+
+def test_window_inference_refuses_missing_metadata_before_running_native_code(tmp_path, monkeypatch):
+    cell = _make_aligned_cell(tmp_path, hdf_stems=["human"], mgf_stems=["human"])
+    cell = DatasetCell(cell.key, cell.species_set, cell.hdf_dir, cell.mgf_dir, precursor_match_mode="window")
+    with h5py.File(cell.hdf_dir / "human.hdf", "r+") as handle:
+        del handle["library/precursor_df/isolation_window_target_mz"]
+    monkeypatch.setattr(
+        "experiments.benchmark.models.alphanovo_runner.subprocess.run",
+        lambda *args, **kwargs: pytest.fail("native inference ran before acquisition metadata validation"),
+    )
+
+    with pytest.raises(ValueError, match="missing acquisition isolation-window fields"):
+        run_alphanovo_cell(
+            cell,
+            "/model.ckpt",
+            tmp_path / "output",
+            submit=True,
+            n_beams=10,
+            prediction_method="constrained",
+            num_return_sequences=1,
+            batch_size=32,
+            source_root=None,
+            source_revision=None,
+            multi_objective=False,
+        )
 
 
 def test_direct_alphanovo_shell_refuses_historical_output_before_staging(tmp_path):

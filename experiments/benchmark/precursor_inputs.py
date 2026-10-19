@@ -66,6 +66,49 @@ def validate_hdf(path: Path) -> None:
     _precursor_availability(path, minimum_charge=1)
 
 
+def validate_reference_hdf(path: Path, *, precursor_match_mode: str) -> dict[str, int]:
+    """Validate acquisition inputs before selecting charge-known native spectra.
+
+    Parameters
+    ----------
+    path : Path
+        Full reference HDF, including spectra with unknown acquisition charge.
+    precursor_match_mode : str
+        Explicit decoding condition: ``window`` or ``ppm``.
+
+    Returns
+    -------
+    dict[str, int]
+        Counts of reference, native and common-unavailable spectra.
+    """
+    if precursor_match_mode not in {"ppm", "window"}:
+        raise ValueError(f"unknown precursor match mode: {precursor_match_mode!r}")
+    available = _precursor_availability(path, minimum_charge=0)
+    assert available.ndim == 1
+    if not len(available):
+        raise ValueError(f"{path}: reference contains no spectra")
+    if precursor_match_mode == "window":
+        with h5py.File(path, "r") as handle:
+            group = handle["library/precursor_df"]
+            missing = set(ISOLATION_WINDOW_COLUMNS) - set(group)
+            if missing:
+                raise ValueError(f"{path}: missing acquisition isolation-window fields {sorted(missing)}")
+            if any(group[name].shape != available.shape for name in ISOLATION_WINDOW_COLUMNS):
+                raise ValueError(f"{path}: isolation-window columns have inconsistent shapes")
+            target, lower, upper = (group[name][:][available] for name in ISOLATION_WINDOW_COLUMNS)
+        valid = np.isfinite(target) & np.isfinite(lower) & np.isfinite(upper)
+        valid &= (target > 0) & (lower >= 0) & (upper >= 0) & (target - lower > 0)
+        if not np.all(valid):
+            raise ValueError(f"{path}: known-charge spectra lack valid acquisition isolation windows")
+    result = {
+        "reference_spectra": len(available),
+        "native_spectra": int(available.sum()),
+        "unavailable_spectra": int((~available).sum()),
+    }
+    assert result["reference_spectra"] == result["native_spectra"] + result["unavailable_spectra"]
+    return result
+
+
 def _copy_column(source: h5py.Group, destination: h5py.Group, name: str) -> None:
     """Copy one physical dataset without inherited annotations or source links."""
     source.copy(source[name], destination, name=name, without_attrs=True, expand_soft=True, expand_external=True)
@@ -189,6 +232,25 @@ def validate(path: Path) -> None:
     """Validate one HDF or all HDF files in a benchmark input directory."""
     for source in _input_paths(path):
         validate_hdf(source)
+
+
+@app.command("validate-reference")
+def validate_reference(
+    path: Path,
+    precursor_match_mode: str = typer.Option(..., help="Declared window or ppm decoding condition."),
+) -> None:
+    """Check full references before submitting inference.
+
+    Parameters
+    ----------
+    path : Path
+        Reference HDF or directory containing per-species reference HDFs.
+    precursor_match_mode : str
+        Explicit window or ppm decoding condition; no automatic fallback.
+    """
+    for source in _input_paths(path):
+        counts = validate_reference_hdf(source, precursor_match_mode=precursor_match_mode)
+        typer.echo(f"{source.name}: {counts}")
 
 
 @app.command()

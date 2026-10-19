@@ -15,7 +15,7 @@ from typer.testing import CliRunner
 from alphanovo.dataset.collate import Collator
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.model.alphanovo import AlphaNovo
-from experiments.benchmark.precursor_inputs import app, stage_hdf, validate_hdf
+from experiments.benchmark.precursor_inputs import app, stage_hdf, validate_hdf, validate_reference_hdf
 
 
 @pytest.fixture
@@ -57,6 +57,65 @@ def test_all_unavailable_source_does_not_run_native_inference(acquisition_hdf: P
     with pytest.raises(ValueError, match="no known acquisition charge"):
         stage_hdf(acquisition_hdf, destination)
     assert not destination.exists()
+
+
+@pytest.fixture
+def window_reference(tmp_path: Path) -> Path:
+    path = tmp_path / "window_reference.hdf"
+    with h5py.File(path, "w") as handle:
+        precursor = handle.create_group("library/precursor_df")
+        for name, values in {
+            "precursor_mz_observed": [500.2, 600.3, 700.4],
+            "charge_observed": [2, 0, 3],
+            "charge": [2, 0, 3],
+            "isolation_window_target_mz": [500.0, np.nan, 700.0],
+            "isolation_window_lower_offset": [0.5, np.nan, 0.5],
+            "isolation_window_upper_offset": [0.75, np.nan, 0.75],
+        }.items():
+            precursor[name] = values
+    return path
+
+
+def test_window_reference_validation_preserves_unknown_charge_denominator(window_reference):
+    counts = validate_reference_hdf(window_reference, precursor_match_mode="window")
+
+    assert counts == {"reference_spectra": 3, "native_spectra": 2, "unavailable_spectra": 1}
+
+
+@pytest.mark.parametrize(
+    "field", ["isolation_window_target_mz", "isolation_window_lower_offset", "isolation_window_upper_offset"]
+)
+def test_window_reference_requires_every_acquisition_window_field(window_reference, field):
+    with h5py.File(window_reference, "r+") as handle:
+        del handle[f"library/precursor_df/{field}"]
+
+    with pytest.raises(ValueError, match="missing acquisition isolation-window fields"):
+        validate_reference_hdf(window_reference, precursor_match_mode="window")
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("isolation_window_target_mz", np.nan),
+        ("isolation_window_lower_offset", -1),
+        ("isolation_window_upper_offset", np.inf),
+        ("isolation_window_lower_offset", 501),
+    ],
+)
+def test_window_reference_rejects_invalid_windows_for_known_charge(window_reference, field, value):
+    with h5py.File(window_reference, "r+") as handle:
+        handle[f"library/precursor_df/{field}"][0] = value
+
+    with pytest.raises(ValueError, match="known-charge spectra lack valid acquisition isolation windows"):
+        validate_reference_hdf(window_reference, precursor_match_mode="window")
+
+
+def test_reference_validation_uses_the_explicit_decoding_condition(acquisition_hdf):
+    counts = validate_reference_hdf(acquisition_hdf, precursor_match_mode="ppm")
+    assert counts["native_spectra"] == 1
+
+    with pytest.raises(ValueError, match="missing acquisition isolation-window fields"):
+        validate_reference_hdf(acquisition_hdf, precursor_match_mode="window")
 
 
 @pytest.mark.parametrize("charge", [0, -1, 2.5, np.nan, np.inf])

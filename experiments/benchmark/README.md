@@ -194,6 +194,14 @@ Campaign-specific registries take precedence through `BENCHMARK_CONFIG_ROOT`.
 | HLA panels | PXD006939 HLA-I and HLA-II, using declared run lists and the existing reference holdout. HLA-I length panels use reference lengths 8–11 aa. Run lists must not be inferred from successful predictions. |
 | PTM benchmark | `ptm_holdout`: 75 materialized modification strata, each with at least 3 PSMs and at most 5,000. The primary display uses the 58 strata with at least 200 PSMs; all 75 remain eligible for inference and appear in the complete inventory. |
 | Additional registered comparisons | `five_leaked` and the re-released `nine_species` benchmark ([Wen & Noble, 2024](https://doi.org/10.1038/s41597-024-04068-4)), each with its own population. |
+Point the campaign registries at these fresh reference directories, then check
+the prepared references before inference or subset preparation:
+
+```bash
+uv run python -m experiments.benchmark.precursor_inputs validate-reference \
+  "$NINE_SPECIES_OBSERVED_HDF" --precursor-match-mode window
+```
+
 
 For an incomplete HLA model cohort, declare the model and its failure reason in
 `unavailable_models` in the campaign configuration. Every registered model must

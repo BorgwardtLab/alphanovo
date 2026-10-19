@@ -6,6 +6,7 @@ from pathlib import Path
 
 from loguru import logger
 
+from experiments.benchmark.precursor_inputs import validate_reference_hdf
 from experiments.benchmark.registry import DatasetCell
 from experiments.benchmark.validate_cells import assert_aligned
 
@@ -283,10 +284,14 @@ def run_alphanovo_species(  # noqa: PLR0913 # decoding config is explicit, not b
 def _run_native(cell: DatasetCell, out_dir: Path, command: list[str]) -> None:
     hdf_root = Path(cell.hdf_dir)
     hdfs = [hdf_root] if hdf_root.is_file() else sorted(hdf_root.glob("*.hdf"))
+    if not hdfs:
+        raise FileNotFoundError(f"prepare acquisition-backed inference references in {hdf_root} first")
     outputs = [out_dir / path.stem / f"{path.stem}_predictions.csv" for path in hdfs]
     for output in outputs:
         if output.exists() or output.is_symlink():
             raise FileExistsError(f"use a fresh AlphaNovo prediction path; existing output: {output}")
+    for hdf in hdfs:
+        validate_reference_hdf(hdf, precursor_match_mode=cell.precursor_match_mode)
     subprocess.run(command, check=True)  # noqa: S603
     for output in outputs:
         if not output.is_file() or output.stat().st_size == 0:
