@@ -667,3 +667,208 @@ def test_curated_cell_rejects_manifest_built_from_different_exclusion_sources(tm
 
     assert not out_mgf_dir.exists()
     assert not out_hdf_dir.exists()
+
+
+@pytest.fixture
+def registered_benchmark(tmp_path, monkeypatch, benchmark_inputs):
+    mgf_dir, hdf_dir = benchmark_inputs
+    source_mgf = mgf_dir / "species.mgf"
+    source_blocks = list(deleak_v2._iter_mgf_blocks(source_mgf))
+    source_mgf.write_text("".join(line for block in (source_blocks[0], source_blocks[2]) for line in block))
+    canonical = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
+    caches = tmp_path / "training_sources"
+    caches.mkdir()
+    entries = []
+    for name, peptide in (("ModelA", "PEPTIDE"), ("ModelB", "PEPTLDEK")):
+        output = caches / f"{name}.txt"
+        output.write_text(peptide + "\n")
+        entries.append({"name": name, "models": [name], "output": str(output)})
+    (caches / "manifest.json").write_text(json.dumps(entries))
+    exclusion_config = tmp_path / "training_exclusions.yaml"
+    exclusion_config.write_text(
+        yaml.safe_dump(
+            {
+                "output_dir": str(caches),
+                "canonical_caches": dict(zip(("capped20", "massivekb"), map(str, canonical), strict=True)),
+                "sources": {name: {"models": [name]} for name in ("ModelA", "ModelB")},
+            }
+        )
+    )
+    datasets = tmp_path / "datasets.yaml"
+    datasets.write_text(
+        yaml.safe_dump(
+            {
+                "root": str(tmp_path),
+                "training_exclusions": exclusion_config.name,
+                "cells": {
+                    "nine_species": {
+                        "species_set": "nine",
+                        "precursor_match_mode": "window",
+                        "mgf_dir": str(mgf_dir),
+                        "hdf_dir": str(hdf_dir),
+                    },
+                    "nine_species_deleaked": {
+                        "species_set": "nine",
+                        "execution": "derived",
+                        "source_cell": "nine_species",
+                        "precursor_match_mode": "window",
+                        "mgf_dir": "curated/nine_species_deleaked/mgf",
+                        "hdf_dir": "curated/nine_species_deleaked/hdf",
+                    },
+                },
+            }
+        )
+    )
+    models = tmp_path / "models.yaml"
+    models.write_text(
+        yaml.safe_dump(
+            {
+                "models": {
+                    name: {
+                        "kind": "competitor",
+                        "tier": 1,
+                        "output_format": "csv",
+                        "score_sub": "instanovo",
+                        "env": "rival",
+                        "checkpoint": None,
+                        "applicable_cells": ["nine_species", "nine_species_deleaked"] if name == "ModelA" else [],
+                    }
+                    for name in ("ModelA", "ModelB")
+                }
+            }
+        )
+    )
+    return datasets, models, caches
+
+
+def _build_registered_arguments(registered_benchmark):
+    datasets, models, _caches = registered_benchmark
+    return ["build-registered", "nine_species_deleaked", "--datasets", str(datasets), "--models", str(models)]
+
+
+def test_registered_benchmark_excludes_only_the_declared_models_training_peptides(
+    tmp_path, registered_benchmark, benchmark_inputs
+):
+    source_mgf_dir, source_hdf_dir = benchmark_inputs
+    original_mgf = (source_mgf_dir / "species.mgf").read_bytes()
+    original_hdf = (source_hdf_dir / "species.hdf").read_bytes()
+
+    result = runner.invoke(app, _build_registered_arguments(registered_benchmark))
+
+    assert result.exit_code == 0, result.exception
+    output = (tmp_path / "curated/nine_species_deleaked/mgf/species.mgf").read_text()
+    assert "SEQ=PEPTIDE\n" not in output
+    assert "SEQ=PEPTLDEK\n" in output
+    assert "SCANS=0\n" in output
+    assert (source_mgf_dir / "species.mgf").read_bytes() == original_mgf
+    assert (source_hdf_dir / "species.hdf").read_bytes() == original_hdf
+    with h5py.File(tmp_path / "curated/nine_species_deleaked/hdf/species.hdf", "r") as handle:
+        assert handle["library/precursor_df/isolation_window_target_mz"][:].tolist() == [700.0]
+        assert handle["library/precursor_df/charge_observed"][:].tolist() == [3]
+        assert handle["library/fragment_df/mz"][:].tolist() == [200.0]
+    metadata = json.loads((tmp_path / "manifests/nine_species_deleaked/metadata.json").read_text())
+    assert metadata["retained"] == 1
+    assert metadata["exclusion_models"] == ["ModelA"]
+    assert Path(metadata["exclusion_paths"][-1]).name == "ModelA.txt"
+    assert "ModelB.txt" not in {Path(path).name for path in metadata["exclusion_paths"]}
+
+
+@pytest.mark.parametrize("rejection", ["empty_peaks", "unknown_charge"])
+def test_registered_benchmark_rejects_reference_losses_unrelated_to_training_overlap(
+    tmp_path, registered_benchmark, benchmark_inputs, rejection
+):
+    source_mgf_dir, _source_hdf_dir = benchmark_inputs
+    source_mgf = source_mgf_dir / "species.mgf"
+    _write_source_mgf(source_mgf)
+    if rejection == "unknown_charge":
+        source_mgf.write_text(
+            source_mgf.read_text().replace(
+                "CHARGE=2+\nRTINSECONDS=14.0\nEND IONS", "RTINSECONDS=14.0\n150.0 15.0\nEND IONS"
+            )
+        )
+
+    result = runner.invoke(app, _build_registered_arguments(registered_benchmark))
+
+    assert result.exit_code != 0
+    assert "cannot discard parser-rejected reference spectra" in str(result.exception)
+    assert not (tmp_path / "curated").exists()
+
+
+@pytest.mark.parametrize(
+    ("defect", "message"),
+    [("missing_record", "missing=['ModelA']"), ("missing_cache", "unreadable"), ("models", "assignments changed")],
+)
+def test_registered_benchmark_requires_complete_selected_training_corpora(
+    tmp_path, registered_benchmark, defect, message
+):
+    _datasets, _models, caches = registered_benchmark
+    manifest = caches / "manifest.json"
+    entries = json.loads(manifest.read_text())
+    if defect == "missing_record":
+        entries = entries[1:]
+    elif defect == "missing_cache":
+        (caches / "ModelA.txt").unlink()
+    else:
+        entries[0]["models"].append("OtherModel")
+    manifest.write_text(json.dumps(entries))
+
+    result = runner.invoke(app, _build_registered_arguments(registered_benchmark))
+
+    assert result.exit_code != 0
+    assert message in str(result.exception)
+    assert not (tmp_path / "curated").exists()
+
+
+@pytest.mark.parametrize("benchmark", ["nine_species", "nine_species_deleaked"])
+def test_registered_benchmark_requires_matching_decoding_conditions(tmp_path, registered_benchmark, benchmark):
+    datasets, _models, _caches = registered_benchmark
+    config = yaml.safe_load(datasets.read_text())
+    config["cells"][benchmark]["precursor_match_mode"] = "ppm"
+    datasets.write_text(yaml.safe_dump(config))
+
+    result = runner.invoke(app, _build_registered_arguments(registered_benchmark))
+
+    assert result.exit_code != 0
+    assert "source and derived precursor decoding conditions must agree" in str(result.exception)
+    assert not (tmp_path / "curated").exists()
+
+
+@pytest.mark.parametrize("field", ["precursor_mz_observed", "charge_observed", "isolation_window_target_mz"])
+def test_registered_benchmark_requires_prepared_acquisition_inputs(
+    tmp_path, registered_benchmark, benchmark_inputs, field
+):
+    _source_mgf, source_hdf = benchmark_inputs
+    with h5py.File(source_hdf / "species.hdf", "r+") as handle:
+        del handle[f"library/precursor_df/{field}"]
+
+    result = runner.invoke(app, _build_registered_arguments(registered_benchmark))
+
+    assert result.exit_code != 0
+    assert "missing acquisition" in str(result.exception)
+    assert not (tmp_path / "curated").exists()
+
+
+def test_registered_subset_retains_unknown_charge_reference_spectra(tmp_path, registered_benchmark, benchmark_inputs):
+    mgf_dir, hdf_dir = benchmark_inputs
+    source_mgf = mgf_dir / "species.mgf"
+    source_mgf.write_text(source_mgf.read_text().replace("CHARGE=3+", "CHARGE=0+"))
+    with h5py.File(hdf_dir / "species.hdf", "r+") as handle:
+        precursor = handle["library/precursor_df"]
+        precursor["charge"][1] = 0
+        precursor["charge_observed"][1] = 0
+        for name in (
+            "isolation_window_target_mz",
+            "isolation_window_lower_offset",
+            "isolation_window_upper_offset",
+        ):
+            precursor[name][1] = np.nan
+
+    result = runner.invoke(app, _build_registered_arguments(registered_benchmark))
+
+    assert result.exit_code == 0, result.exception
+    with h5py.File(tmp_path / "curated/nine_species_deleaked/hdf/species.hdf", "r") as handle:
+        assert handle["library/precursor_df/charge"][:].tolist() == [0]
+        assert handle["library/precursor_df/sequence"][:].tolist() == [b"PEPTLDEK"]
+        assert np.isnan(handle["library/precursor_df/isolation_window_target_mz"][0])
+    manifest = pd.read_csv(tmp_path / "manifests/nine_species_deleaked/manifest.csv")
+    assert manifest.loc[manifest["retained"], "charge"].tolist() == [0]

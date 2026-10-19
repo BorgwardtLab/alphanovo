@@ -26,6 +26,7 @@ The registry is
 | `five_deleaked` | Publication benchmark with four species. Monodelphis is reserved for validation. The dataset configuration defines the shared reference spectra. |
 | `five_leaked` | Less-filtered comparison population, also excluding Monodelphis from reported test results. Its reference-overlap filtering differs from `five_deleaked`. |
 | `nine_species` | Re-released, species-split version of the nine-species benchmark. |
+| `nine_species_deleaked` | Strict model-aware sequence-isolated subset of `nine_species`; native predictions are derived from the same source runs. Both variants require acquisition-backed window inputs and the four-species Figure 2 model profile. |
 | `ptm_holdout` | Per-modification strata that can overlap when a PSM has several modifications. |
 | PXD006939 HLA-I/HLA-II | Configured run cohorts with complete or source-managed held-out references, including spectra for which a model emits no prediction. |
 

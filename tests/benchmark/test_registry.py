@@ -13,6 +13,7 @@ def test_benchmark_cells_present():
         "five_deleaked",
         "five_leaked",
         "nine_species",
+        "nine_species_deleaked",
         "ptm_holdout",
     }
     # All cells are preprocessed: every cell resolves to a concrete HDF dir for AlphaNovo.
@@ -22,6 +23,9 @@ def test_benchmark_cells_present():
     assert cells["five_deleaked"].mgf_dir.parent.name == "five_v083_deleaked_observed"
     assert cells["nine_species"].species_set == "nine"
     assert not cells["nine_species"].is_deleaked
+    assert cells["nine_species_deleaked"].is_deleaked
+    assert cells["nine_species_deleaked"].source_cell == "nine_species"
+    assert cells["nine_species_deleaked"].precursor_match_mode == cells["nine_species"].precursor_match_mode
     assert cells["five_deleaked"].is_deleaked
     assert cells["five_deleaked"].precursor_match_mode == "window"
     assert cells["ptm_holdout"].precursor_match_mode == "window"
@@ -56,14 +60,12 @@ def test_model_cell_references_are_registered() -> None:
 def test_models_present_with_alphanovo_first():
     models = load_models(CFG / "models.yaml")
     alphanovo = models["AlphaNovo"]
-    # One checkpoint for every cell. The per-cell override maps still exist for the runtime paths,
-    # but they now agree across cells, so a species number and an HLA number share a decoder.
     joint = "Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt"
     assert alphanovo.checkpoint.endswith(joint)
     # The pinned checkout lives beside the suite's run inputs, not in the repo's worktrees/: merging
     # PR #292 deleted the branch and took its worktree with it, and the commit outlives both.
     joint_source = "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f"
-    for cell in ("five_deleaked", "five_leaked", "nine_species"):
+    for cell in ("five_deleaked", "five_leaked", "ptm_holdout"):
         assert alphanovo.checkpoint_for(cell) == alphanovo.checkpoint, cell
         assert alphanovo.source_root_for(cell) == joint_source, cell
         assert alphanovo.source_revision_for(cell) == "3b9fc6a4f74029ac7d977501adab72b60872c66a", cell
@@ -75,12 +77,54 @@ def test_models_present_with_alphanovo_first():
     assert models["RNoVA"].output_format == "csv"
     assert all(isinstance(m, ModelSpec) for m in models.values())
     assert models["AdaNovo"].applies_to("five_deleaked")
-    assert not models["AdaNovo"].applies_to("nine_species")
+    assert models["AdaNovo"].applies_to("nine_species")
     assert models["ContraNovo"].applies_to("five_leaked")
-    assert not models["ContraNovo"].applies_to("nine_species")
+    assert models["ContraNovo"].applies_to("nine_species")
     assert models["ModaNovo"].n_beams == 1
     assert models["ModaNovo"].prediction_method == "greedy"
     assert models["ContraNovo"].applies_to("five_deleaked")
+
+
+@pytest.mark.parametrize("benchmark", ["nine_species", "nine_species_deleaked"])
+def test_nine_species_alphanovo_uses_executed_figure2_artifacts(benchmark):
+    model = load_models(CFG / "models.yaml")["AlphaNovo"]
+    campaign = "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition"
+
+    assert model.checkpoint_for(benchmark) == f"{campaign}/models/alphanovo/joint_bidirectional_epoch08.ckpt"
+    assert model.source_root_for(benchmark) == f"{campaign}/src/alphanovo_jbd_3b9fc6a4f"
+    assert model.source_revision_for(benchmark) == "3b9fc6a4f74029ac7d977501adab72b60872c66a"
+    assert model.alphabet_contract_for(benchmark) == f"{campaign}/models/alphanovo/alphabet.json"
+    assert model.uses_multi_objective_for(benchmark)
+    assert {name for name, _path in model.checkpoint_overrides} == {"nine_species", "nine_species_deleaked"}
+
+
+def test_nine_species_variants_share_the_comparison_models():
+    models = load_models(CFG / "models.yaml")
+    source = {name for name, model in models.items() if model.applies_to("nine_species")}
+    derived = {name for name, model in models.items() if model.applies_to("nine_species_deleaked")}
+
+    assert (
+        source
+        == derived
+        == {
+            "AlphaNovo",
+            "AdaNovo",
+            "Casanovo",
+            "ContraNovo",
+            "InstaNovo+",
+            "ModaNovo",
+            "PiHelixNovo2",
+            "PiPrimeNovo",
+            "RefineNovo",
+        }
+    )
+    assert {"InstaNovo", "PiHelixNovo", "RNoVA", "InstaNovo-P", "PrimeNovo-PTM"}.isdisjoint(derived)
+    assert all(
+        model.applies_to(benchmark)
+        for model in models.values()
+        if model.name not in {"InstaNovo-P", "PrimeNovo-PTM"}
+        for benchmark in ("five_deleaked", "five_leaked")
+    )
 
 
 def test_alphanovo_decoding_config():

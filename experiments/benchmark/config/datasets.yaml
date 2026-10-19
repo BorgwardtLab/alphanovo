@@ -19,14 +19,23 @@ cells:
     mgf_dir: metaptcm/v0.7/validation_mgf_unfiltered
   # The re-released nine-species benchmark (Wen & Noble, Scientific Data 11:1207,
   # 2024; doi:10.1038/s41597-024-04068-4), which corrects the 2017 original by
-  # splitting at the species level with peptide-level overlaps removed. It is the
-  # only nine-species benchmark this suite reports.
+  # splitting at the species level with peptide-level overlaps removed. Its full
+  # balanced release is the leaked control for the model-aware subset below.
   nine_species:
     species_set: nine
     variant: balanced
     execution: direct
-    hdf_dir: benchmark_suite/suite_20260628/hdf/nine_species
-    mgf_dir: benchmarks/nine_species_v2/nine-species-balanced/nine-species-balanced
+    precursor_match_mode: window
+    hdf_dir: benchmark_suite/suite_20260628/curated/nine_species_observed/hdf
+    mgf_dir: benchmark_suite/suite_20260628/curated/nine_species_observed/mgf
+  nine_species_deleaked:
+    species_set: nine
+    variant: strict_sequence_isolation
+    execution: derived
+    source_cell: nine_species
+    precursor_match_mode: window
+    hdf_dir: benchmark_suite/suite_20260628/curated/nine_species_deleaked/hdf
+    mgf_dir: benchmark_suite/suite_20260628/curated/nine_species_deleaked/mgf
   # Modification strata retain their full reference populations. Report display floors
   # separately; source annotation changes require rebuilt references and inference inputs.
   ptm_holdout:

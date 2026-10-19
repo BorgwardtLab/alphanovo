@@ -66,7 +66,7 @@ def test_species_hdf_paths_requires_hdf_dir():
 
 @pytest.mark.parametrize(
     ("cell_key", "expected_mode"),
-    [("five_deleaked", "window"), ("ptm_holdout", "window"), ("nine_species", "ppm")],
+    [("five_deleaked", "window"), ("ptm_holdout", "window"), ("nine_species", "window")],
 )
 def test_run_alphanovo_cell_command_uses_canonical_runner(tmp_path, cell_key, expected_mode):
     cell = load_datasets(Path("experiments/benchmark/config/datasets.yaml"))[cell_key]

@@ -9,6 +9,9 @@ models:
     # The joint bidirectional decoder is the standard model. One checkpoint for every cell, so an
     # HLA number and a species number describe one decoder.
     checkpoint: /fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt
+    checkpoint_overrides:
+      nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
+      nine_species_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
     #
     # The 135-wide decoders, the auxiliary fragment-annotation and composition heads, and the joint
     # decoding protocol itself only exist in the training checkout; reconstructing them elsewhere is
@@ -28,19 +31,22 @@ models:
     source_root_overrides:
       five_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
       five_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
-      nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
+      nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/src/alphanovo_jbd_3b9fc6a4f
+      nine_species_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/src/alphanovo_jbd_3b9fc6a4f
       ptm_holdout: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f
     source_revision_overrides:
       five_deleaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
       five_leaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
       nine_species: 3b9fc6a4f74029ac7d977501adab72b60872c66a
+      nine_species_deleaked: 3b9fc6a4f74029ac7d977501adab72b60872c66a
       ptm_holdout: 3b9fc6a4f74029ac7d977501adab72b60872c66a
     alphabet_contract_overrides:
       five_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
       five_leaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
-      nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
+      nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/alphabet.json
+      nine_species_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/alphabet.json
       ptm_holdout: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/curated/five_v083_deleaked/alphabet.json
-    multi_objective_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
+    multi_objective_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
     n_beams: 10
     prediction_method: constrained
     num_return_sequences: 1
@@ -64,6 +70,7 @@ models:
     env: instanovo
     prediction_column: predictions
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/instanovo/instanovo-v1.2.0.ckpt
+    applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/instanovo/run.sh {mgf} {out} {ckpt}
   InstaNovo+:
     kind: competitor
@@ -121,7 +128,8 @@ models:
     env: adanovo
     prediction_column: null
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/adanovo/ckpt_1.ckpt
-    applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
+    n_beams: 5
+    applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/adanovo/run.sh {mgf} {out} {ckpt}
   PiHelixNovo:
     kind: competitor
@@ -131,6 +139,7 @@ models:
     env: helixnovo
     prediction_column: prediction
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/helixnovo/pi-helixnovo_massivekb.sanitized.ckpt
+    applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
     # pi-HelixNovo APPENDS to its native output, so a stale file from an interrupted run
     # is concatenated with the fresh pass and helixnovo_to_csv copies both. It writes a
     # RANK-SUFFIXED shard `<stem>_0_denovo.txt` while running and merges to
@@ -139,7 +148,7 @@ models:
     # reached 847,302 rows for 545,222 spectra (545,222 + a 302,080-row leftover).
     # The glob must therefore clear every `<stem>*_denovo.txt`.
     #
-    # NOT excluded from any cell: no `applicable_cells`, no `min_spectra`. The ptm_holdout arm that
+    # The ptm_holdout arm that
     # covered only 13 of 58 strata was a SLURM PLACEMENT bug, not a model or data limit. All 45
     # missing strata ran on sm_90 Hopper cards (hpcl9102/9103/9104 in job 5752902, hpcl9401), where
     # this env's torch 1.13.1+cu117 has no cubin and no PTX, so masked indexing silently returns
@@ -203,7 +212,7 @@ models:
     # replaced: it passed 18 of the 29 corrupt files, 6 of which had already been converted into
     # exported CSVs holding nothing but empty predictions, which would have scored this
     # model at ~0 recall against a correct denominator.
-    applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
+    applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/pihelixnovo2/run.sh {mgf} {out} {ckpt}
   RefineNovo:
     kind: competitor
@@ -222,7 +231,8 @@ models:
     env: contranovo
     prediction_column: prediction
     checkpoint: ContraNovo.ckpt
-    applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
+    n_beams: 5
+    applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/contranovo/run.sh {mgf} {out} {ckpt}
   ModaNovo:
     kind: competitor
@@ -234,7 +244,7 @@ models:
     checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/models/modanovo/modanovo_model.ckpt
     n_beams: 1
     prediction_method: greedy
-    applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
+    applicable_cells: [five_deleaked, five_leaked, nine_species, nine_species_deleaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/modanovo/run.sh {mgf} {out} {ckpt}
   RNoVA:
     kind: competitor
@@ -248,5 +258,5 @@ models:
     # Native discovery still requires adequate filtered n-grams; failures write no predictions.
     # Keep the native quality filters and explicit pipeline failures unchanged.
     # Native summed token Q-scores support PR diagnostics.
-    applicable_cells: [five_deleaked, five_leaked, nine_species, ptm_holdout]
+    applicable_cells: [five_deleaked, five_leaked, ptm_holdout]
     run_cmd: bash experiments/benchmark/model_runners/rnova/run.sh {mgf} {out}

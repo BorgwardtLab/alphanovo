@@ -99,10 +99,8 @@ def test_registry_uses_shared_acquisition_inputs_and_selected_checkpoint():
 
     base = models["AlphaNovo"]
     selected = "/fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt"
-    # The joint bidirectional decoder is the standard model on every cell, so the per-cell override
-    # does not differ from the base checkpoint.
     assert base.checkpoint == selected
-    for cell in ("five_deleaked", "five_leaked", "nine_species"):
+    for cell in ("five_deleaked", "five_leaked"):
         assert base.checkpoint_for(cell) == selected, cell
     assert not {"AlphaNovo_mleb_05332", "AlphaNovo_mleb_05376", "AlphaNovo_mleb_05396"} & set(models)
     assert derive.EXPECTED_DERIVED_MODELS == (

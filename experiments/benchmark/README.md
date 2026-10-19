@@ -194,6 +194,17 @@ Campaign-specific registries take precedence through `BENCHMARK_CONFIG_ROOT`.
 | HLA panels | PXD006939 HLA-I and HLA-II, using declared run lists and the existing reference holdout. HLA-I length panels use reference lengths 8–11 aa. Run lists must not be inferred from successful predictions. |
 | PTM benchmark | `ptm_holdout`: 75 materialized modification strata, each with at least 3 PSMs and at most 5,000. The primary display uses the 58 strata with at least 200 PSMs; all 75 remain eligible for inference and appear in the complete inventory. |
 | Additional registered comparisons | `five_leaked` and the re-released `nine_species` benchmark ([Wen & Noble, 2024](https://doi.org/10.1038/s41597-024-04068-4)), each with its own population. |
+| Nine Species v2 leakage comparison | `nine_species` is the complete balanced release and leaked control. `nine_species_deleaked` is its strict, model-aware sequence-isolated subset, with predictions derived from the same native runs. |
+
+Both Nine Species v2 variants use the four-species Figure 2 protocol: the same
+AlphaNovo joint bidirectional checkpoint/source/alphabet, constrained beam 10,
+top 1, batch 32, and acquisition isolation-window decoding. The model field is
+AlphaNovo, AdaNovo, Casanovo, ContraNovo, InstaNovo+, ModaNovo, PiHelixNovo2,
+PiPrimeNovo and RefineNovo. Campaign registries bind the executed four-species
+checkpoints, auxiliary weights and scientific settings. Campaign registry
+generation, scheduling, transfers and hardware tuning live in the benchmarking
+archive on the pool, outside this repository.
+
 Fresh acquisition-backed inputs are required at the configured
 `nine_species_observed` paths. The historical balanced MGF release has 779,879
 spectra; its legacy converted HDFs contain 769,849 spectra according to the
@@ -228,6 +239,25 @@ uv run python -m experiments.benchmark.precursor_inputs validate-reference \
   "$NINE_SPECIES_OBSERVED_HDF" --precursor-match-mode window
 ```
 
+The de-leaked subset excludes the union of canonical AlphaNovo capped20,
+MassIVE-KB, and every configured training/validation corpus associated with these
+models, including the nine-species-v1 corpus for AdaNovo/ContraNovo. Exclusion
+uses unmodified peptide sequences with I/L treated as equivalent. Isolation is
+established for those enumerable corpora; unavailable checkpoint lineage remains
+an evidence gap. Build the configured caches with `build_training_exclusions build`
+in a scheduled job, then build the registered subset:
+
+```bash
+uv run python -m experiments.benchmark.deleak_v2 build-registered nine_species_deleaked
+```
+
+The `build-registered` command takes paths and model applicability from the
+registries. It refuses incomplete training-source
+manifests or parser-rejected references that would shrink the source population
+beyond the training exclusions. Alternate campaign registries
+use `BENCHMARK_CONFIG_ROOT` or worker arguments `--datasets` and `--models`.
+It writes aligned MGF/HDF references and the source-spectrum mapping at
+`$SUITE/manifests/nine_species_deleaked/manifest.csv`. Source references stay intact.
 HDF subsetting preserves acquisition windows, observed precursor/charge, reference
 chemistry and fragment peaks. Unknown-charge spectra remain in both reference
 denominators; only native inference excludes them and scoring restores blank

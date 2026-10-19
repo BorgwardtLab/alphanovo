@@ -5,9 +5,10 @@ from unittest import mock
 
 import pytest
 import typer
+from omegaconf import OmegaConf
 from typer.testing import CliRunner
 
-from experiments.benchmark import submit
+from experiments.benchmark import job_steps, jobs, submit
 from experiments.benchmark.registry import DEFAULT_RUNTAG, DatasetCell, ModelSpec
 from experiments.benchmark.submit import (
     DATASETS_YAML,
@@ -57,6 +58,41 @@ def test_matrix_omits_unregistered_cells():
             model_filter=["AlphaNovo"],
             cell_filter=["nine_species", "nine_v2_maximal_deleaked"],
         )
+
+
+def test_nine_species_subsets_reuse_source_inference():
+    jobs = _build_matrix(
+        MODELS_YAML,
+        DATASETS_YAML,
+        tier=None,
+        model_filter=["AlphaNovo"],
+        cell_filter=["nine_species", "nine_species_deleaked"],
+    )
+
+    assert jobs == ["AlphaNovo:nine_species"]
+
+
+@pytest.mark.parametrize(("model", "expected_count"), [("AlphaNovo", 1), ("AdaNovo", 1), ("RNoVA", 0)])
+def test_derived_workflow_runs_only_applicable_prediction_subsets(tmp_path, monkeypatch, model, expected_count):
+    calls = []
+    monkeypatch.setattr(job_steps, "_run", lambda *args: calls.append(args))
+    command = jobs._record_command(
+        "derive_subsets", [model], OmegaConf.create({"suite": str(tmp_path)}), ["python", "-m"]
+    )
+
+    result = runner.invoke(job_steps.app, command[3:])
+
+    assert result.exit_code == 0, result.exception
+    assert len(calls) == expected_count
+    if expected_count:
+        assert calls[0][:5] == (
+            "experiments.benchmark.deleak_v2",
+            "subset-predictions",
+            model,
+            str(tmp_path / "predictions" / model / "nine_species"),
+            str(tmp_path / "predictions" / model / "nine_species_deleaked"),
+        )
+        assert calls[0][6] == str(tmp_path / "manifests/nine_species_deleaked/manifest.csv")
 
 
 def test_dry_run_reports_exact_argv_and_resource_defaults(tmp_path, monkeypatch):

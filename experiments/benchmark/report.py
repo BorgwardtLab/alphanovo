@@ -1632,6 +1632,7 @@ def _display_name(value: str) -> str:
         "five_deleaked": "Four test species · deleaked",
         "five_leaked": "Four test species · leaked control",
         "nine_species": "Nine species · leaked control",
+        "nine_species_deleaked": "Nine species · strict sequence isolation",
     }
     return labels.get(value, value.replace("_", " ").title())
 

@@ -85,11 +85,19 @@ def species(benchmark: str, name: str, runtag: str = DEFAULT_RUNTAG) -> None:
 
 
 @app.command()
-def derive_subsets(model: str, suite: Path) -> None:
+def derive_subsets(
+    model: str, suite: Path = typer.Option(..., help="Benchmark suite containing native predictions.")
+) -> None:
     """Derive every registered prediction subset for one model."""
     datasets = load_datasets(CFG / "datasets.yaml")
-    selected = [dataset for dataset in datasets.values() if not dataset.allows_direct_inference]
-    assert selected
+    registered_model = load_models(CFG / "models.yaml")[model]
+    selected = [
+        dataset
+        for dataset in datasets.values()
+        if not dataset.allows_direct_inference and registered_model.applies_to(dataset.key)
+    ]
+    if not selected:
+        logger.info("No derived benchmarks apply to {}", model)
     for dataset in selected:
         assert dataset.source_cell is not None
         _run(

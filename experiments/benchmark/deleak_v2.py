@@ -20,8 +20,9 @@ from pyteomics import mgf
 
 from alphanovo.utils.converters.mgf_to_speclib import MGFParser
 from alphanovo.utils.converters.modification_parser import ModificationParser
+from experiments.benchmark.precursor_inputs import validate_reference_hdf
 from experiments.benchmark.reference_subsets import subset_reference_hdf
-from experiments.benchmark.registry import CFG, load_models
+from experiments.benchmark.registry import CFG, load_datasets, load_models
 from experiments.benchmark.subset_v2_predictions import subset_prediction_cell
 
 _MODIFICATION = re.compile(r"\[[^]]*\]|\([^)]*\)|[+-]?\d+(?:\.\d+)?")
@@ -228,6 +229,31 @@ def load_strict_sequence_exclusion_union(
         exclusion_files,
         expected_sources=tuple(expected),
     )
+
+
+def _registered_exclusion_sources(config_path: Path, model_names: Collection[str]) -> list[Path]:
+    assert model_names, "strict sequence isolation requires a declared model field"
+    config = yaml.safe_load(config_path.read_text())
+    selected = set(model_names)
+    expected = {name: spec for name, spec in config["sources"].items() if not selected.isdisjoint(spec["models"])}
+    sources = strict_sequence_exclusion_sources(model_names, config_path=config_path)
+    manifest = json.loads((Path(config["output_dir"]) / "manifest.json").read_text())
+    entries = [entry for entry in manifest if not selected.isdisjoint(entry["models"])]
+    recorded = {entry["name"]: entry for entry in entries}
+    if len(recorded) != len(entries):
+        raise ValueError("training-exclusion manifest contains duplicate source names")
+    if recorded.keys() != expected.keys():
+        raise ValueError(
+            "strict sequence isolation requires every configured training corpus for the selected models: "
+            f"missing={sorted(expected.keys() - recorded.keys())}, "
+            f"unexpected={sorted(recorded.keys() - expected.keys())}; "
+            "run `python -m experiments.benchmark.build_training_exclusions build` with this configuration"
+        )
+    for name, entry in recorded.items():
+        if set(entry["models"]) != set(expected[name]["models"]):
+            raise ValueError(f"training-exclusion model assignments changed for {name!r}; rebuild its cache")
+    assert len(sources) >= 2, "the canonical AlphaNovo and MassIVE-KB exclusions are required"
+    return sources
 
 
 def _generation_marker_path(output_path: Path) -> Path:
@@ -947,11 +973,69 @@ def build_strict_sequence_isolation(  # noqa: PLR0913 - Typer exposes the requir
     )
 
 
+@app.command("build-registered")
+def build_registered(
+    benchmark: str = typer.Argument(..., help="Registered derived benchmark to prepare."),
+    datasets_path: Path = typer.Option(CFG / "datasets.yaml", "--datasets", help="Benchmark dataset registry."),
+    models_path: Path = typer.Option(CFG / "models.yaml", "--models", help="Benchmark model registry."),
+) -> None:
+    """Prepare a registered subset using its applicable models' training corpora.
+
+    Parameters
+    ----------
+    benchmark : str
+        Derived benchmark whose source references remain unchanged.
+    datasets_path : Path
+        Dataset registry and link to the training-exclusion configuration.
+    models_path : Path
+        Model registry defining the complete comparison field.
+    """
+    datasets = load_datasets(datasets_path)
+    target = datasets[benchmark]
+    if target.allows_direct_inference or target.source_cell is None:
+        raise ValueError(f"{benchmark}: strict sequence isolation requires a derived benchmark")
+    source = datasets[target.source_cell]
+    if source.hdf_dir is None or target.hdf_dir is None:
+        raise ValueError(f"{benchmark}: source and derived HDF references are required")
+    if source.precursor_match_mode != target.precursor_match_mode:
+        raise ValueError(f"{benchmark}: source and derived precursor decoding conditions must agree")
+    source_hdfs = sorted(source.hdf_dir.glob("*.hdf"))
+    if not source_hdfs:
+        raise FileNotFoundError(f"{benchmark}: prepare acquisition-backed source HDFs in {source.hdf_dir} first")
+    for source_hdf in source_hdfs:
+        validate_reference_hdf(source_hdf, precursor_match_mode=source.precursor_match_mode)
+    models = load_models(models_path)
+    selected = [name for name, model in models.items() if model.applies_to(benchmark)]
+    if not selected or any(not models[name].applies_to(source.key) for name in selected):
+        raise ValueError(f"{benchmark}: every selected model must support the source benchmark {source.key}")
+    config_path = datasets_path.parent / yaml.safe_load(datasets_path.read_text())["training_exclusions"]
+    exclusion_files = _registered_exclusion_sources(config_path, selected)
+    manifest, metadata = build_keep_manifest(
+        source.mgf_dir,
+        source.hdf_dir,
+        exclusion_files,
+        exclusion_loader=partial(load_strict_sequence_exclusion_union, model_names=selected, config_path=config_path),
+    )
+    if metadata["accepted"] != metadata["total"]:
+        raise ValueError(
+            f"{benchmark}: strict sequence isolation cannot discard parser-rejected reference spectra; "
+            f"accepted {metadata['accepted']} of {metadata['total']} source spectra. "
+            "Prepare aligned references preserving the full source population before applying training exclusions."
+        )
+    assert not manifest.empty
+    metadata["exclusion_models"] = selected
+    summary = materialize_curated_cell(
+        manifest, source.mgf_dir, target.mgf_dir, target.hdf_dir, exclusion_files=exclusion_files
+    )
+    assert summary["retained"] <= summary["accepted"] <= summary["total"]
+    typer.echo(f"{benchmark}: retained {summary['retained']} of {summary['total']} spectra; models={selected}")
+
+
 @app.command("subset-predictions")
 def subset_predictions(  # noqa: PLR0913 # Typer exposes each required path explicitly.
     model_name: str = typer.Argument(..., help="Registered benchmark model name."),
-    source_dir: Path = typer.Argument(..., help="Existing nine_v2_balanced prediction directory."),
-    destination_dir: Path = typer.Argument(..., help="Derived nine_v2_deleaked prediction directory."),
+    source_dir: Path = typer.Argument(..., help="Existing source benchmark prediction directory."),
+    destination_dir: Path = typer.Argument(..., help="Derived benchmark prediction directory."),
     manifest_path: Path = typer.Option(..., "--manifest", help="Combined source-row manifest CSV."),
     audit_path: Path = typer.Option(..., "--audit", help="Destination coverage-audit CSV."),
     models_path: Path = typer.Option(
@@ -968,7 +1052,7 @@ def subset_predictions(  # noqa: PLR0913 # Typer exposes each required path expl
     audit = subset_prediction_cell(models[model_name], source_dir, destination_dir, manifest)
     audit_path.parent.mkdir(parents=True, exist_ok=True)
     audit.to_csv(audit_path, index=False)
-    typer.echo(f"wrote {len(audit)} audit rows to {audit_path}")
+    typer.echo(f"wrote coverage audits for {len(audit)} species to {audit_path}")
 
 
 if __name__ == "__main__":
