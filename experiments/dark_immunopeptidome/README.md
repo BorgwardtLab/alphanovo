@@ -19,7 +19,7 @@ interferon response and EpiScan overlap calculations. It produces
 `phase1_orf_hits.csv`, `phase1_orf_recovery.csv`, `screen.csv`,
 `screen_overlap.csv` and `screen_reidentified.csv`. It also extracts the
 original reference-header associations into `orf_gene_map.tsv` for RNA source
-mapping. `tables.json` records input/code hashes and table sizes.
+mapping. `tables.json` records the command, revision and input/code hashes.
 
 Inputs are the recorded DIA-NN report, searched FASTA and extension manifest,
 per-well predictions, source matches, contaminant references, phase-1 ORF
@@ -48,49 +48,38 @@ The renderer adds the recorded exact genome/transcriptome source assignments
 without changing detection membership. `--evidence-dir` selects the recorded
 DIA extraction; its default is the `evidence` directory under `data.INPUTS_DIR`.
 The mirror, fragment mass errors and chromatograms all use this extraction.
-The figure layout, labels, measured legend space and editable text are preserved.
+Plot, legend and fragment-label positions use the approved measured layout.
+Calculations and axis scales use the supplied data; canvas overflow fails.
+Typography, colours, axes and default legend spacing come from the shared
+`alphanovo/utils/figures/` toolkit. The current appearance is preserved; this
+change does not reconcile the different styling in other figure workflows.
 
 Outputs include `figure_6.pdf`, `figure_6.svg`, `figure_6.png`, the scientific
 tables, compensated event Parquet files under `flow/`, logo weights/frequencies/
-heights under `logos/`, RNA values and source associations under `rna/`,
-standalone keys under `legends/`, and the unlettered DIA export under `evidence/`.
+heights under `logos/`, RNA values, source associations and exclusion reasons
+under `rna/`, and the supplementary gating artwork under `gating/`.
+All DIA plots remain in the assembled figure. Legends are composed in memory;
+standalone legend and DIA exports are omitted.
 `build.json` records the command, input/code hashes and resolved font hashes.
 Outputs default to ignored local directories; input storage is protected.
 
-## Fixed artwork
+## Fixed inputs and calculations
 
-`assets/fig6_schematic.svg` is the prepared editable workflow;
-`assets/gating.pdf` preserves the supplementary gating artwork with editable
-labels. `assets/sorting_display.json` records the original axis ticks and gate
-vertices. `assets/provenance.json` identifies their original sources, hashes and
-producing revision. `--schematic` and `--sorting-display` can select replacements.
-Artwork is consumed directly, without reconstructing its labels and geometry at
-render time. The renderer checks the schematic dimensions and text bounds.
-The measured contour is still recalculated from the supplied events and
-registered to the recorded display coordinates.
+`assets/` holds the editable workflow, supplementary gating artwork, sorting
+axis ticks and rectangular gate bounds, with source hashes in `provenance.json`.
+These are fixed artwork inputs; measured contours are recalculated from events.
 
-## Calculations retained for the figure
-
-- `flow.py` verifies CSV events against the raw FCS and workspace, checks the
-  spillover matrix, compensates once and retains every biological replicate.
-  Histograms use the recorded transforms, retain raw counts and account for
-  underflow, overflow and nonfinite events. Display smoothing and probability
-  contours use the existing settings. `flow_display.py` changes display
-  coordinates without changing density, contour levels or event membership.
-- `logo.py` uses the shared I/L normalization, spelling the merged residue as L
-  for the existing logo. Original assay sequences remain in the exports.
-  Pooled background frequencies, greedy Hobohm1 weights, zero pseudocounts and
-  signed KL heights are unchanged. Glyph outlines encode heights; labels remain
-  editable text.
-- `rna.py` averages the supplied gene CPM over all twelve samples, including
-  zeros, and plots distinct genes with mean CPM > 0. GENCODE v42 GTF identifiers
-  resolve all recorded candidate genes; ambiguous assignments and overlapping
-  groups are retained. The RNA tables record source associations and explain
-  exclusions caused by missing mappings, missing RNA or zero expression.
-  Gene expression is not used as evidence of a particular transcript isoform.
-
-Separate binding analyses, screening/presentation audits, transcript/sample
-RNA diagnostics and manuscript/LaTeX automation are outside this workflow.
+- Shared peptide normalization and FASTA search preserve I/L equivalence,
+  substitution depth, canonical precedence and deterministic ORF selection.
+- Flow events are verified against FCS/workspace records, compensated once,
+  and counted including events outside the display. All replicates are retained.
+- Logos merge I/L before greedy Hobohm1 weighting, use the pooled assay
+  background and calculate signed KL heights without pseudocounts.
+- RNA averages every sample including zeros, retains all supported gene
+  assignments and overlapping groups, and plots distinct genes with mean CPM > 0.
+  Exclusion reasons distinguish missing assignments, unresolved genes, missing
+  RNA and zero expression. Source records can be recovered from the hashed
+  inputs; they are not copied into every RNA association.
 
 ## Validation
 
@@ -103,7 +92,10 @@ uv run --locked --extra dev --extra dark-immunopeptidome python -m pytest \
 ```
 
 These tests cover population and source rules, event verification and
-compensation, transforms, complete event accounting, replicate displays, logo
+compensation, complete event accounting, coordinate registration, logo
 weighting, gene averaging, ambiguous mappings, overlapping groups and RNA
 exclusions. For a rendering change, compare regenerated tables and the emitted
-figure with the previous render, and view the final artwork at native resolution.
+figure with the previous render, requiring identical pixels and retained values,
+editable PDF/SVG text and unchanged dimensions. View the final artwork at native
+resolution. The workflow is specific to this figure; changing its content may
+require measuring a new layout.

@@ -110,20 +110,7 @@ def contaminant_accessions() -> set[str]:
 
 
 def identifier_kind(identifier: str, contaminants: set[str]) -> str:
-    """Classify one ``Protein.Ids`` identifier.
-
-    Parameters
-    ----------
-    identifier : str
-        One semicolon-separated element of ``Protein.Ids``.
-    contaminants : set of str
-        Output of :func:`contaminant_accessions`.
-
-    Returns
-    -------
-    str
-        ``"alphanovo"``, ``"contaminant"``, ``"canonical"`` or ``"other"``.
-    """
+    """Classify one ``Protein.Ids`` identifier."""
     if _ALPHANOVO.search(identifier):
         return "alphanovo"
     if identifier in contaminants or identifier.startswith(("cRAP", "Cont_")):
@@ -137,23 +124,7 @@ def identifier_kind(identifier: str, contaminants: set[str]) -> str:
 
 
 def reference_category(header: str) -> str:
-    """ORF category of a reference FASTA header.
-
-    Parameters
-    ----------
-    header : str
-        Full header line without the leading ``>``.
-
-    Returns
-    -------
-    str
-        One of :data:`CATEGORY_ORDER` except ``Novel``.
-
-    Raises
-    ------
-    ValueError
-        If a nuORFdb or smORF annotation is outside the categories the panel defines.
-    """
+    """ORF category of a reference FASTA header."""
     if "nuORFdb_human" in header:
         match = _NUORFDB.search(header)
         if match is None:
@@ -173,17 +144,7 @@ def reference_category(header: str) -> str:
 
 
 def read_headers(path: Path) -> dict[str, str]:
-    """Map the first token of every FASTA header to the full header.
-
-    Parameters
-    ----------
-    path : pathlib.Path
-        FASTA file.
-
-    Returns
-    -------
-    dict of str to str
-    """
+    """Map the first token of every FASTA header to the full header."""
     headers = {}
     with path.open() as handle:
         for line in handle:
@@ -194,26 +155,7 @@ def read_headers(path: Path) -> dict[str, str]:
 
 
 def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_score: float) -> set[str]:
-    """I/L-normalised top-beam predictions at or above the score gate.
-
-    Parameters
-    ----------
-    prediction_dir : pathlib.Path
-        Directory of per-well ``*_<well>_predictions.csv`` files.
-    wells : tuple of str
-        Wells to read.
-    min_score : float
-        Lowest score kept.
-
-    Returns
-    -------
-    set of str
-
-    Raises
-    ------
-    FileNotFoundError
-        If a well has no prediction file.
-    """
+    """I/L-normalised top-beam predictions at or above the score gate."""
     peptides: set[str] = set()
     for well in wells:
         matches = list(prediction_dir.glob(f"*_{well}_predictions.csv"))
@@ -232,22 +174,7 @@ def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_scor
 
 
 def predicted_up_to_mass_equivalence(peptides: set[str], predicted: set[str], max_substitutions: int) -> set[str]:
-    """Peptides that the prediction set reaches exactly or by mass-equivalent substitution.
-
-    Parameters
-    ----------
-    peptides : set of str
-        I/L-normalised peptides to test.
-    predicted : set of str
-        I/L-normalised predictions.
-    max_substitutions : int
-        Deepest substitution round tried.
-
-    Returns
-    -------
-    set of str
-        The subset of ``peptides`` reached.
-    """
+    """Peptides that the prediction set reaches exactly or by mass-equivalent substitution."""
     swaps = build_swap_table()
     reached = {peptide for peptide in peptides if peptide in predicted}
     for peptide in peptides - reached:
@@ -285,30 +212,7 @@ def detection_matrix(
     prediction_dir: Path = PREDICTION_DIR,
     source_matches_path: Path = SOURCE_MATCHES_PATH,
 ) -> pd.DataFrame:
-    """Peptide-by-well detection matrix with disjoint canonical and noncanonical populations.
-
-    Parameters
-    ----------
-    report_path : pathlib.Path
-        DIA-NN report of the MPNST search.
-    manifest_path : pathlib.Path
-        extend_fasta manifest of the appended entries.
-    fasta_path : pathlib.Path
-        Searched FASTA, for the reference annotations.
-    prediction_dir : pathlib.Path
-        AlphaNovo predictions of the MPNST DDA wells.
-    source_matches_path : pathlib.Path
-        Plate-wide source-screen table; a noncanonical peptide with a listed sequence becomes
-        a ``Source match`` and leaves both populations.
-
-    Returns
-    -------
-    pandas.DataFrame
-        One row per I/L-normalised peptide: ``peptide``, ``population`` (``Canonical``,
-        ``Noncanonical`` or ``Source match``), ``origin`` (``canonical``, ``alphanovo`` for an appended entry or
-        ``folded`` for a reference-only peptide AlphaNovo predicted), ``category`` (blank for
-        canonical) and one boolean column per well in :data:`WELLS`.
-    """
+    """Peptide-by-well detection matrix with disjoint canonical and noncanonical populations."""
     report = pd.read_parquet(report_path, columns=["Run", "Protein.Ids", "Stripped.Sequence", "PEP"])
     report = report[(report["PEP"] < MAX_PEP) & (report["Stripped.Sequence"].str.len() >= MIN_LENGTH)].copy()
     report["well"] = report["Run"].str.extract(r"HumanP1_\d_([A-H]\d+)")[0]

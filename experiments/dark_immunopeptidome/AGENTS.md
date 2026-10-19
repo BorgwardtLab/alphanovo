@@ -35,3 +35,15 @@ normalization. Keep separate binding analyses, presentation/screening audits,
 RNA transcript/sample diagnostics and manuscript/LaTeX automation out of the
 figure workflow. Store fixed editable artwork with provenance instead of
 reconstructing it during every render.
+
+Use the fixed measured layout for this figure. Keep the assembled PDF/SVG/PNG,
+all scientific table calculations, RNA exclusion reasons and supplementary gating.
+DIA evidence remains in the assembled figure; standalone DIA and legend exports
+are unnecessary. Keep compact numerical tests for scientific behavior and compare
+complete renders for appearance. Record input/code/font hashes and source links
+without repeating full source records or prose descriptions of constants. Treat
+the whole-branch line target as a goal, preserving readable reproducible behavior.
+
+Use `alphanovo.utils.figures` for common styling. Preserve the identical Figure 6
+appearance while centralizing its current settings; differences from other
+figures remain unresolved until a separate visual change is requested.

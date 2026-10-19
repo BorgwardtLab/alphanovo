@@ -1,4 +1,4 @@
-"""Frozen screen measurements and residue colours for Figure 6."""
+"""Frozen screen measurements and residue classes for Figure 6."""
 
 from pathlib import Path
 
@@ -18,15 +18,6 @@ BINDER_LOG2FC_THRESHOLD = 0.3
 
 RESIDUE_CLASSES = ("acidic", "polar uncharged", "special", "nonpolar", "hydrophobic", "basic")
 
-RESIDUE_CLASS_HEX = {
-    "acidic": "#e94745",
-    "polar uncharged": "#6bbe51",
-    "special": "#8c2d91",
-    "nonpolar": "#a9aeac",
-    "hydrophobic": "#4e554e",
-    "basic": "#4276b6",
-}
-
 RESIDUE_CLASS_BY_RESIDUE = {
     **dict.fromkeys("DE", "acidic"),
     **dict.fromkeys("NQST", "polar uncharged"),
@@ -41,18 +32,7 @@ def library_screen(source_data: Path = SOURCE_DATA_PATH) -> pd.DataFrame:
     """Read the screen, retaining MPNST-sourced peptides without a canonical explanation.
 
     Exclude contaminants and canonical matches within two mass-equivalent
-    substitutions, then rank the retained peptides by their mean response.
-
-    Parameters
-    ----------
-    source_data : pathlib.Path
-        Original EpiScan workbook.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Screen values with a rank and binder flag for each retained peptide.
-    """
+    substitutions, then rank the retained peptides by their mean response."""
     hits = pd.read_csv(INPUTS_DIR / "contaminant_hits.tsv", sep="\t")
     contaminants = set(hits.loc[hits["explained"], "Peptide"])
     provenance = pd.read_csv(INPUTS_DIR / "hl2ad_peptide_provenance.tsv", sep="\t")

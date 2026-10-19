@@ -20,40 +20,12 @@ NS = {
 
 
 def compensate(events: np.ndarray, spillover: np.ndarray) -> np.ndarray:
-    """Undo spillover once, with events in the matrix's channel order.
-
-    Parameters
-    ----------
-    events : numpy.ndarray
-        Raw event-by-channel intensities.
-    spillover : numpy.ndarray
-        Acquisition spillover matrix, with source channels in rows.
-
-    Returns
-    -------
-    numpy.ndarray
-        Compensated intensities; negative values are retained.
-    """
+    """Undo spillover once, with events in the matrix's channel order."""
     return np.linalg.solve(spillover.T, events.T).T
 
 
 def workspace_sample(workspace: Path, sample_id: str, population: str) -> dict:
-    """Read the selected population count, transformations and acquisition compensation.
-
-    Parameters
-    ----------
-    workspace : pathlib.Path
-        Original FlowJo workspace.
-    sample_id : str
-        Workspace sample identifier.
-    population : str
-        Exact name of the exported population.
-
-    Returns
-    -------
-    dict
-        Recorded settings, including channel names and ancestry counts.
-    """
+    """Read the selected population count, transformations and acquisition compensation."""
     root = etree.parse(str(workspace), etree.XMLParser(resolve_entities=False))
     samples = [s for s in root.findall("./SampleList/Sample") if s.find("DataSet").get("sampleID") == sample_id]
     if len(samples) != 1:
@@ -95,20 +67,7 @@ def workspace_sample(workspace: Path, sample_id: str, population: str) -> dict:
 
 
 def biexponential(values: np.ndarray, spec: dict) -> np.ndarray:
-    """Apply the FlowJo lookup-table biexponential transform in display coordinates.
-
-    Parameters
-    ----------
-    values : numpy.ndarray
-        Compensated fluorescence values.
-    spec : dict
-        Workspace biexponential attributes.
-
-    Returns
-    -------
-    numpy.ndarray
-        Display coordinates, with the full lookup range normalized to one.
-    """
+    """Apply the FlowJo lookup-table biexponential transform in display coordinates."""
     transform = transforms.WSPBiexTransform(
         negative=spec["neg"], width=spec["width"], positive=spec["pos"], max_value=spec["maxRange"]
     )
@@ -116,23 +75,7 @@ def biexponential(values: np.ndarray, spec: dict) -> np.ndarray:
 
 
 def histogram(values: np.ndarray, spec: dict, bins: int) -> tuple[pd.DataFrame, dict]:
-    """Bin the recorded logarithmic display and account for every exported event.
-
-    Parameters
-    ----------
-    values : numpy.ndarray
-        Compensated intensities, including negative values.
-    spec : dict
-        FlowJo logarithmic offset and decades.
-    bins : int
-        Uniform bins in transformed coordinates.
-
-    Returns
-    -------
-    tuple of pandas.DataFrame and dict
-        Raw bin counts, peak-normalized heights and event accounting. Underflow
-        and overflow are counted separately, never clipped into the edge bins.
-    """
+    """Bin the recorded logarithmic display and account for every exported event."""
     low = spec["offset"]
     high = low * 10 ** spec["decades"]
     finite = np.isfinite(values)
@@ -157,24 +100,7 @@ def histogram(values: np.ndarray, spec: dict, bins: int) -> tuple[pd.DataFrame, 
 
 
 def smooth_histogram(bins: pd.DataFrame, decades: float, sigma_decades: float) -> pd.DataFrame:
-    """Smooth in log intensity while preserving raw bins and their event accounting.
-
-    Parameters
-    ----------
-    bins : pandas.DataFrame
-        Equal-width transformed bins returned by :func:`histogram`.
-    decades : float
-        Number of log10 intensity decades in the display.
-    sigma_decades : float
-        Gaussian standard deviation in log10 intensity units.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Original bins plus smoothed counts and independently peak-normalized
-        heights. Reflection at display boundaries preserves the in-range total;
-        out-of-range events never contribute to the displayed density.
-    """
+    """Smooth in log intensity while preserving raw bins and their event accounting."""
     if decades <= 0 or sigma_decades <= 0:
         raise ValueError("Display decades and smoothing bandwidth must be positive")
     smoothed = gaussian_filter1d(
@@ -184,23 +110,7 @@ def smooth_histogram(bins: pd.DataFrame, decades: float, sigma_decades: float) -
 
 
 def verify_raw_export(exported: pd.DataFrame, raw: np.ndarray, channels: dict) -> tuple[np.ndarray, dict]:
-    """Match exported events to raw FCS events using their scatter measurements.
-
-    Parameters
-    ----------
-    exported : pandas.DataFrame
-        Untransformed gated CSV values.
-    raw : numpy.ndarray
-        FCS events in acquisition channel order.
-    channels : dict
-        FlowIO channel metadata.
-
-    Returns
-    -------
-    tuple of numpy.ndarray and dict
-        Raw event indices in CSV order and fluorescence residuals. All exported
-        events must match within the decimal precision of FlowJo CSV exports.
-    """
+    """Match exported events to raw FCS events using their scatter measurements."""
     normalized = {re.sub(r"\W", "", c).lower(): c for c in exported.columns}
     columns = {
         i - 1: normalized[re.sub(r"\W", "", c["pns"] or c["pnn"]).lower()]
@@ -229,22 +139,7 @@ def verify_raw_export(exported: pd.DataFrame, raw: np.ndarray, channels: dict) -
 
 
 def load_events(input_dir: Path, config_path: Path, output_dir: Path) -> tuple[dict, pd.DataFrame, list[dict]]:  # noqa: PLR0915
-    """Validate, compensate and transform every explicitly mapped CSV population.
-
-    Parameters
-    ----------
-    input_dir : pathlib.Path
-        Original Dropbox directory.
-    config_path : pathlib.Path
-        Sample mapping and display settings.
-    output_dir : pathlib.Path
-        Destination for derived events, histograms and processing records.
-
-    Returns
-    -------
-    tuple of dict, pandas.DataFrame and list of dict
-        Events by sample identifier, histogram rows and processing records.
-    """
+    """Validate, compensate and transform every explicitly mapped CSV population."""
     config = json.loads(config_path.read_text())
     output_dir.mkdir(parents=True, exist_ok=True)
     events_by_id, curves, records = {}, [], []
@@ -324,20 +219,7 @@ def load_events(input_dir: Path, config_path: Path, output_dir: Path) -> tuple[d
 
 
 def contour_density(events: pd.DataFrame, config: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
-    """Calculate equal-probability contours and identify exterior events.
-
-    Parameters
-    ----------
-    events : pandas.DataFrame
-        Transformed events with an explicit logarithmic-display mask.
-    config : dict
-        Bin count, Gaussian bandwidth and enclosed probability fractions.
-
-    Returns
-    -------
-    tuple of numpy.ndarray
-        Bin centres, smoothed density, increasing contour levels and outlier coordinates.
-    """
+    """Calculate equal-probability contours and identify exterior events."""
     shown = events[events.in_apc_display & events.gfp_display.between(0, 1)]
     bins = config["contour_bins"]
     density, edges, _ = np.histogram2d(shown.gfp_display, shown.apc_display, bins=bins, range=((0, 1), (0, 1)))

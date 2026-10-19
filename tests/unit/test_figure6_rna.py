@@ -1,4 +1,4 @@
-"""Gene-level RNA averaging and frozen peptide-source coverage for Figure 6."""
+"""Numerical RNA selection, averaging and exclusion rules."""
 
 import numpy as np
 import pandas as pd
@@ -9,134 +9,81 @@ from experiments.dark_immunopeptidome import rna
 
 @pytest.fixture
 def reference(tmp_path):
-    table = pd.DataFrame(
-        {
-            "gene_id": ["ENSG0001.2", "ENSG0002.3", "ENSG0003.1", "ENSG0004.1", "ENSG0005.1"],
-            "gene_name": ["AMBIG", "AMBIG", "ZERO", "ABSENT", "OTHER"],
-            "transcript_id": ["ENST0001.2", "ENST0002.3", "ENST0003.1", "ENST0004.1", "ENST0005.1"],
-            "gene_type": ["protein_coding"] * 5,
-        }
-    )
-    path = tmp_path / "gencode.v42.gtf"
-    rows = []
-    for row in table.to_dict("records"):
-        attributes = " ".join(f'{key} "{value}";' for key, value in row.items())
-        rows.extend(f"chr1\tGENCODE\t{feature}\t1\t9\t.\t+\t.\t{attributes}\n" for feature in ("gene", "transcript"))
-    path.write_text("".join(rows))
+    records = [
+        ("gene", f'gene_id "ENSG000{i}.2"; gene_name "{name}"; gene_type "protein_coding";')
+        for i, name in enumerate(("AMBIG", "AMBIG", "ZERO", "ABSENT", "OTHER"), 1)
+    ]
+    records += [
+        ("transcript", 'gene_id "ENSG0001.2"; transcript_id "ENST0001.3";'),
+        ("CDS", 'gene_id "ENSG0001.2"; protein_id "ENSP0001.4";'),
+    ]
+    path = tmp_path / "genes.gtf"
+    path.write_text("".join(f"chr1\tGENCODE\t{feature}\t1\t9\t.\t+\t.\t{attrs}\n" for feature, attrs in records))
     return rna.read_gene_reference(path)
 
 
 @pytest.fixture
 def cpm():
     samples = tuple(f"sample_{i}" for i in range(12))
-    table = pd.DataFrame({"gene_id": ["ENSG0001.2", "ENSG0002.3", "ENSG0003.1", "ENSG0005.1"]})
-    for i, sample in enumerate(samples):
-        table[sample] = [12 if i == 0 else 0, i + 1, 0, 100]
-    return table, samples
+    table = pd.DataFrame({sample: [12 if i == 0 else 0, i + 1, 0, 100] for i, sample in enumerate(samples)})
+    return table.assign(gene_id=["ENSG0001.2", "ENSG0002.2", "ENSG0003.2", "ENSG0005.2"]), samples
 
 
 @pytest.fixture
 def accepted():
     return pd.DataFrame(
         {
-            "peptide": ["CANON", "NCOVERLAP", "NCZERO", "NCABSENT", "NCMISSING", "NCUNKNOWN"],
+            "peptide": ["CANON", "OVERLAP", "ZERO", "ABSENT", "MISSING", "UNKNOWN"],
             "population": ["Canonical", *("Noncanonical",) * 5],
         }
     )
 
 
 @pytest.fixture
-def candidates():
-    rows = [
-        ("CANON", "Canonical", "AMBIG", "exact", "0", "CANON"),
-        ("NCOVERLAP", "Noncanonical", "ENST0001.99", "mass_equiv", "2", "MATCHED"),
-        ("NCOVERLAP", "Noncanonical", "ENSG0001.2", "anchor_bag", "", "MATCHED"),
-        ("NCZERO", "Noncanonical", "ZERO", "exact", "0", "NCZERO"),
-        ("NCABSENT", "Noncanonical", "ABSENT", "exact", "0", "NCABSENT"),
-        ("NCUNKNOWN", "Noncanonical", "UNRECORDED", "exact", "0", "NCUNKNOWN"),
-    ]
-    records = []
-    for peptide, population, gene, relation, substitutions, spelling in rows:
-        records.append(
-            {
-                "peptide": peptide,
-                "population": population,
-                "source": "frozen_assignment",
-                "accession": "source",
-                "source_accession": "source",
-                "reported_spelling": peptide,
-                "matched_spelling": spelling,
-                "relation": relation,
-                "substitutions": substitutions,
-                "gene_token": gene,
-                "source_record": "record",
-                "bag_pattern": "[AB]" if relation == "anchor_bag" else "",
-                "emitted_spelling": "",
-                "predicted_spelling": "",
-                "accepted_wells": "",
-                "support_reason": "",
-                "source_cds": population == "Canonical",
-            }
-        )
-    return pd.DataFrame(records)
+def candidates(accepted):
+    tokens = {
+        "CANON": ["AMBIG"],
+        "OVERLAP": ["ENST0001.99", "ENSG0001.2"],
+        "ZERO": ["ZERO"],
+        "ABSENT": ["ABSENT"],
+        "UNKNOWN": ["UNRECORDED"],
+    }
+    rows = [(p, pop, token) for p, pop in accepted.itertuples(index=False, name=None) for token in tokens.get(p, [])]
+    return pd.DataFrame(rows, columns=["peptide", "population", "gene_token"]).assign(
+        source="DIA reference", accession="source", source_accession="source", source_cds=True
+    )
 
 
-def test_gene_mean_uses_all_samples_and_preserves_cpm(cpm, reference):
+def test_means_groups_and_exclusions(cpm, reference, accepted, candidates):
     table, samples = cpm
-    result = rna.gene_means(table, samples, reference).set_index("gene_id")
-    assert result.loc["ENSG0001", "mean_cpm"] == 1
-    assert result.loc["ENSG0002", "mean_cpm"] == 6.5
-    assert not result.loc["ENSG0003", "expressed"]
-    assert result.sample_count.eq(12).all()
-    pd.testing.assert_frame_equal(result.loc[:, samples].reset_index(drop=True), table.loc[:, samples])
-
-
-def test_identifier_versions_and_ambiguity_are_preserved(reference):
-    assert reference.resolve("ENST0001.99") == {"ENSG0001"}
-    assert reference.resolve("AMBIG") == {"ENSG0001", "ENSG0002"}
-    assert reference.resolve("missing") == frozenset()
-    assert rna.stable_identifier("ENSG0001.2_PAR_Y") == "ENSG0001_PAR_Y"
-    assert rna.stable_identifier("AC009237.14") == "AC009237.14"
-
-
-def test_groups_deduplicate_genes_and_allow_overlap(cpm, reference, accepted, candidates):
-    table, samples = cpm
-    comparison = rna.compare_genes(table, samples, reference, accepted, candidates)
-    values = comparison.values  # noqa: PD011
-    canonical = values.loc[values.group.eq("Canonical")]
-    noncanonical = values.loc[values.group.eq("Noncanonical")]
-    assert set(canonical.gene_id) == {"ENSG0001", "ENSG0002"}
-    assert noncanonical.gene_id.tolist() == ["ENSG0001"]
-    assert comparison.summary["overlap_genes"] == 1
+    result = rna.compare_genes(table, samples, reference, accepted, candidates)
+    means = result.gene_means.set_index("gene_id")
+    assert means.mean_cpm.tolist() == [1, 6.5, 0, 100]
+    pd.testing.assert_frame_equal(means.loc[:, samples].reset_index(drop=True), table.loc[:, samples])
+    values = result.values  # noqa: PD011
+    assert values.loc[values.group.eq("Canonical"), "gene_id"].tolist() == ["ENSG0001", "ENSG0002"]
+    assert values.loc[values.group.eq("Noncanonical"), "gene_id"].tolist() == ["ENSG0001"]
     assert not values.duplicated(["group", "gene_id"]).any()
-    relations = comparison.associations.loc[comparison.associations.peptide.eq("NCOVERLAP")]
-    assert relations.relation.tolist() == ["mass_equiv", "anchor_bag"]
-    assert relations.substitutions.tolist() == ["2", ""]
-    assert relations.matched_spelling.tolist() == ["MATCHED", "MATCHED"]
-
-
-def test_audit_explains_missing_assignments_rna_and_zero_filtering(cpm, reference, accepted, candidates):
-    table, samples = cpm
-    comparison = rna.compare_genes(table, samples, reference, accepted, candidates)
-    audit = comparison.peptide_audit.set_index("peptide")
-    assert audit.loc["NCMISSING", "reason"] == "no_supported_assignment"
-    assert audit.loc["NCUNKNOWN", "reason"] == "unresolved_gene"
-    assert audit.loc["NCABSENT", "reason"] == "missing_rna"
-    assert audit.loc["NCZERO", "reason"] == "zero_expression"
-    assert audit.loc["NCZERO", "zero_expression_genes"] == 1
-    assert audit.loc["NCOVERLAP", "included"]
-    groups = comparison.group_audit.set_index("group")
-    assert groups.loc["All expressed", "excluded_zero_genes"] == 1
-    assert groups.loc["Noncanonical", "excluded_zero_genes"] == 1
-    assert groups.loc["Noncanonical", "missing_rna_genes"] == 1
-    coverage = {row["population"]: row for row in comparison.summary["coverage"]}
-    assert coverage["Noncanonical"]["accepted_peptides"] == 5
-    assert coverage["Noncanonical"]["gene_mapped_peptides"] == 3
-    assert coverage["Noncanonical"]["unmapped_peptides"] == 2
+    assert result.peptide_audit.reason.tolist() == [
+        "included",
+        "included",
+        "zero_expression",
+        "missing_rna",
+        "no_supported_assignment",
+        "unresolved_gene",
+    ]
+    groups = result.group_audit.set_index("group")
+    assert groups.loc["Noncanonical", ["excluded_zero_genes", "missing_rna_genes", "plotted_genes"]].tolist() == [
+        1,
+        1,
+        1,
+    ]
+    empty = rna.compare_genes(table, samples, reference, accepted, candidates.iloc[:0])
+    assert empty.peptide_audit.reason.eq("no_supported_assignment").all()
 
 
 @pytest.mark.parametrize("value", [np.nan, np.inf, -1])
-def test_invalid_cpm_never_changes_the_averaging_denominator(cpm, reference, value):
+def test_invalid_cpm_cannot_change_the_denominator(cpm, reference, value):
     table, samples = cpm
     table[samples[0]] = table[samples[0]].astype(float)
     table.loc[0, samples[0]] = value
@@ -144,120 +91,52 @@ def test_invalid_cpm_never_changes_the_averaging_denominator(cpm, reference, val
         rna.gene_means(table, samples, reference)
 
 
-def test_duplicate_gene_ids_are_not_aggregated(cpm, reference):
+def test_duplicate_genes_cannot_be_counted_twice(cpm, reference):
     table, samples = cpm
-    duplicate = table.iloc[[0]].copy()
-    duplicate["gene_id"] = "ENSG0001.7"
+    duplicate = table.iloc[[0]].assign(gene_id="ENSG0001.7")
     with pytest.raises(ValueError, match="duplicate stable gene IDs"):
-        rna.gene_means(pd.concat([table, duplicate], ignore_index=True), samples, reference)
+        rna.gene_means(pd.concat([table, duplicate]), samples, reference)
 
 
-def test_supplied_samples_align_by_gene_without_imputation(tmp_path, cpm):
+def test_samples_align_without_imputation(tmp_path, cpm):
     table, samples = cpm
     for sample in samples:
-        supplied = table.loc[:, ["gene_id", sample]].rename(columns={sample: "CPM"})
-        supplied.iloc[::-1].to_csv(tmp_path / f"{sample}.genes.CPM.tsv", sep="\t", index=False)
-    combined, returned_samples, paths = rna.read_cpm(tmp_path)
-    assert len(paths) == 12
-    assert set(returned_samples) == set(samples)
+        table.loc[::-1, ["gene_id", sample]].rename(columns={sample: "CPM"}).to_csv(
+            tmp_path / f"{sample}.genes.CPM.tsv", sep="\t", index=False
+        )
+    combined, _, paths = rna.read_cpm(tmp_path)
     pd.testing.assert_frame_equal(
         combined.set_index("gene_id").sort_index().loc[:, samples], table.set_index("gene_id")
     )
-    supplied = pd.read_csv(paths[0], sep="\t").iloc[:-1]
-    supplied.to_csv(paths[0], sep="\t", index=False)
+    pd.read_csv(paths[0], sep="\t").iloc[:-1].to_csv(paths[0], sep="\t", index=False)
     with pytest.raises(AssertionError, match="gene population differs"):
         rna.read_cpm(tmp_path)
 
 
-def test_no_source_assignments_remain_visible(cpm, reference, accepted, candidates):
-    table, samples = cpm
-    comparison = rna.compare_genes(table, samples, reference, accepted, candidates.iloc[:0])
-    assert comparison.peptide_audit.unmapped.all()
-    assert comparison.peptide_audit.reason.eq("no_supported_assignment").all()
-    values = comparison.values  # noqa: PD011
-    assert set(values.group) == {"All expressed"}
-
-
-def test_wrong_sample_count_fails(cpm, reference):
-    table, samples = cpm
-    with pytest.raises(AssertionError, match="Expected 12 samples"):
-        rna.gene_means(table, samples[:3], reference)
-
-
-def test_gtf_gene_transcript_and_protein_aliases_are_all_resolved(tmp_path):
-    path = tmp_path / "gencode.v42.gtf"
-    rows = [
-        ("gene", 'gene_id "ENSG0001.2"; gene_name "AMBIG"; gene_type "protein_coding";'),
-        ("transcript", 'gene_id "ENSG0001.2"; gene_name "AMBIG"; transcript_id "ENST0001.3";'),
-        ("CDS", 'gene_id "ENSG0001.2"; gene_name "AMBIG"; transcript_id "ENST0001.3"; protein_id "ENSP0001.4";'),
-        ("gene", 'gene_id "ENSG0002.1"; gene_name "AMBIG"; gene_type "protein_coding";'),
-    ]
-    path.write_text("".join(f"chr1\tGENCODE\t{feature}\t1\t9\t.\t+\t.\t{attrs}\n" for feature, attrs in rows))
-    reference = rna.read_gene_reference(path)
-    assert reference.resolve("ENSP0001.99") == {"ENSG0001"}
-    assert reference.resolve("ENST0001") == {"ENSG0001"}
+def test_all_identifier_aliases_and_header_candidates_survive(tmp_path, reference):
+    assert reference.resolve("ENSP0001.99") == reference.resolve("ENST0001") == {"ENSG0001"}
     assert reference.resolve("AMBIG") == {"ENSG0001", "ENSG0002"}
-
-
-def test_header_gene_candidates_do_not_collapse_to_first_identifier(tmp_path):
+    assert rna.stable_identifier("ENSG0001.2_PAR_Y") == "ENSG0001_PAR_Y"
+    assert rna.stable_identifier("AC009237.14") == "AC009237.14"
     path = tmp_path / "source.fasta"
-    header = "sp|P12345|record ENSG0001.2 ENST0002.3 GN=AMBIG TA=ENST0003.4,ENST0004.5"
-    path.write_text(f">{header}\nPEPTIDE\n")
-    records = rna._header_rows(path, {"P12345"})
-    assert {record["gene_token"] for record in records} == {
+    path.write_text(">sp|P12345|record ENSG0001.2 ENST0002.3 GN=AMBIG TA=ENST0003.4,ENST0004.5\nPEPTIDE\n")
+    assert {row["gene_token"] for row in rna._header_rows(path, {"P12345"})} == {
         "ENSG0001.2",
         "ENST0002.3",
         "AMBIG",
         "ENST0003.4",
         "ENST0004.5",
     }
-    assert all(record["source_header"] == header for record in records)
-    assert all(record["source_sha256"] == rna._digest(path) for record in records)
-    assert all(record["canonical_cds"] for record in records)
 
 
-def test_manifest_emitted_sequence_is_not_claimed_as_recovered_source_spelling():
-    report = pd.DataFrame(
+def test_accepted_sources_respect_wells_pep_and_il(tmp_path):
+    matrix = pd.DataFrame(
         {
-            "peptide": ["QUERY", "MISSING", "CDSONLY"],
-            "population": ["Noncanonical", "Canonical", "Noncanonical"],
-            "Protein.Ids": ["a|alphanovo_nc_1|alphanovo_nc_1", "P12345", "ENSP0001"],
-            "Stripped.Sequence": ["QUERY", "MISSING", "CDSONLY"],
-            "well": ["C11"] * 3,
+            "peptide": ["AIIPEPTIDE"],
+            "population": ["Canonical"],
+            **{well: [well == "C11"] for well in rna.mpnst_dia.WELLS},
         }
     )
-    manifest = {
-        "alphanovo_nc_1": {
-            "class": "noncanonical",
-            "sequence": "EMITTED",
-            "predicted_sequence": "PREDICTED",
-            "matched_protein": "source_a",
-            "noncanonical_proteins": ["source_a", "source_b"],
-            "noncanonical_layer": "anchor_bag",
-            "bag_pattern": "[AB]",
-        }
-    }
-    records = {
-        "source_a": [{"gene_token": "GENEA", "source_header": "source_a GN=GENEA", "canonical_cds": False}],
-        "source_b": [{"gene_token": "GENEB", "source_header": "source_b GN=GENEB", "canonical_cds": False}],
-        "ENSP0001": [{"gene_token": "GENEC", "source_header": "ENSP0001 GN=GENEC", "canonical_cds": True}],
-    }
-    candidates = pd.DataFrame(rna._report_candidates(report, manifest, records))
-    extension = candidates.loc[candidates.source.eq("extension manifest")]
-    assert set(extension.gene_token) == {"GENEA", "GENEB"}
-    assert extension.matched_spelling.eq("").all()
-    assert extension.substitutions.eq("").all()
-    assert extension.emitted_spelling.eq("EMITTED").all()
-    assert extension.predicted_spelling.eq("PREDICTED").all()
-    assert extension.relation.eq("anchor_bag").all()
-    assert candidates.loc[candidates.peptide.eq("MISSING"), "support_reason"].tolist() == ["missing_source_header"]
-    assert candidates.loc[candidates.peptide.eq("CDSONLY"), "source_cds"].all()
-
-
-def test_accepted_report_relations_respect_frozen_wells_and_recorded_acceptance(tmp_path):
-    matrix = pd.DataFrame({"peptide": ["AIIPEPTIDE"], "population": ["Canonical"]})
-    for well in rna.mpnst_dia.WELLS:
-        matrix[well] = well == "C11"
     report = pd.DataFrame(
         {
             "Run": ["HumanP1_1_C11", "HumanP1_1_C12", "HumanP1_2_C11"],
@@ -268,17 +147,38 @@ def test_accepted_report_relations_respect_frozen_wells_and_recorded_acceptance(
     )
     path = tmp_path / "report.parquet"
     report.to_parquet(path, index=False)
-    selected = rna.accepted_report(matrix, path)
-    assert selected["Protein.Ids"].tolist() == ["P12345"]
-    assert selected["Stripped.Sequence"].tolist() == ["AILPEPTIDE"]
-    assert selected.well.tolist() == ["C11"]
+    assert rna.accepted_report(matrix, path)["Protein.Ids"].tolist() == ["P12345"]
 
 
-def test_recorded_snv_model_keeps_explicit_transcript_when_gene_column_is_empty(accepted, candidates):
+def test_manifest_and_cds_sources_preserve_all_genes_and_population(cpm, reference):
+    report = pd.DataFrame(
+        {
+            "peptide": ["QUERY", "NONCAN"],
+            "population": "Noncanonical",
+            "Protein.Ids": ["alphanovo_nc_1", "ENSP0001"],
+            "Stripped.Sequence": ["QUERY", "NONCAN"],
+        }
+    )
+    manifest = {
+        "alphanovo_nc_1": {"class": "noncanonical", "matched_protein": "a", "noncanonical_proteins": ["a", "b"]}
+    }
+    records = {
+        key: [{"gene_token": token, "canonical_cds": cds}]
+        for key, token, cds in [("a", "ENSG0001", False), ("b", "ENSG0002", False), ("ENSP0001", "ENSG0001", True)]
+    }
+    candidates = pd.DataFrame(rna._report_candidates(report, manifest, records))
+    assert candidates.loc[candidates.peptide.eq("QUERY"), "gene_token"].tolist() == ["ENSG0001", "ENSG0002"]
+    result = rna.compare_genes(*cpm, reference, report[["peptide", "population"]], candidates)
+    values = result.values  # noqa: PD011
+    assert values.loc[values.group.eq("Noncanonical"), "gene_id"].tolist() == ["ENSG0001", "ENSG0002"]
+    assert candidates.loc[candidates.peptide.eq("NONCAN"), "source_cds"].all()
+
+
+def test_recorded_snv_retains_transcript_when_gene_is_empty(accepted):
     hits = pd.DataFrame(columns=["peptide", "gene", "orf_spelling", "substitutions", "orf"])
     variants = pd.DataFrame(
         {
-            "peptide": ["NCOVERLAP"],
+            "peptide": ["OVERLAP"],
             "gene": [""],
             "model": ["ENST0001.2_1_chr1:1-9:+"],
             "matched_spelling": ["MATCHED"],
@@ -287,29 +187,4 @@ def test_recorded_snv_model_keeps_explicit_transcript_when_gene_column_is_empty(
             "source": ["nuORFdb"],
         }
     )
-    rows = rna._recorded_hit_candidates(accepted, hits, variants)
-    assert {row["gene_token"] for row in rows} == {"", "ENST0001.2"}
-    assert all(row["matched_spelling"] == "MATCHED" for row in rows)
-    assert all(row["substitutions"] == "1" for row in rows)
-
-
-def test_frozen_noncanonical_cds_candidate_preserves_source_genes(cpm, reference):
-    table, samples = cpm
-    matrix = pd.DataFrame({"peptide": ["NONCAN"], "population": ["Noncanonical"]})
-    report = matrix.assign(**{"Stripped.Sequence": "NONCAN", "Protein.Ids": "ENSP0001", "well": "C11"})
-    records = {
-        "ENSP0001": [
-            {
-                "gene_token": "ENSG0001.2",
-                "source_header": "ENSP0001 ENSG0001.2 ENST0001.2 GN=AMBIG",
-                "canonical_cds": True,
-            }
-        ]
-    }
-    candidates = pd.DataFrame(rna._report_candidates(report, {}, records))
-    comparison = rna.compare_genes(table, samples, reference, matrix, candidates)
-    values = comparison.values  # noqa: PD011
-    assert values.loc[values.group.eq("Noncanonical"), "gene_id"].tolist() == ["ENSG0001"]
-    assert comparison.peptide_audit.included.all()
-    assert comparison.associations.source_cds.all()
-    assert matrix.population.eq("Noncanonical").all()
+    assert {row["gene_token"] for row in rna._recorded_hit_candidates(accepted, hits, variants)} == {"", "ENST0001.2"}

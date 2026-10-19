@@ -1,12 +1,12 @@
 """Match peptides to GENCODE phase-1 Ribo-seq ORFs and summarize recovery by evidence tier."""
 
-import bisect
 import re
-from collections.abc import Iterator
 from pathlib import Path
 
 import pandas as pd
 
+from alphanovo.utils.fasta_mapping import peptide_search
+from alphanovo.utils.io import read_fasta
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
@@ -24,21 +24,6 @@ TIER_LABELS = {
     "none": "no prior\npeptide evidence",
 }
 _CANONICAL = re.compile(r"^(sp|tr)\|[A-Z0-9-]+\||^NP_")
-
-
-def read_fasta(path: Path) -> Iterator[tuple[str, str]]:
-    """Yield ``(header, sequence)`` pairs."""
-    header, chunks = None, []
-    with path.open() as handle:
-        for line in handle:
-            if line.startswith(">"):
-                if header is not None:
-                    yield header, "".join(chunks)
-                header, chunks = line[1:].strip(), []
-            else:
-                chunks.append(line.strip())
-    if header is not None:
-        yield header, "".join(chunks)
 
 
 def orf_table(path: Path = ORF_FASTA) -> pd.DataFrame:
@@ -65,35 +50,7 @@ def orf_table(path: Path = ORF_FASTA) -> pd.DataFrame:
     return table
 
 
-class SubstringIndex:
-    """Exact substring membership over many sequences: a k-mer prefilter, then verification."""
-
-    def __init__(self, sequences: list[str], k: int = 8):
-        self.k = k
-        self.text = "\n".join(sequences)
-        self.starts = []
-        position = 0
-        for seq in sequences:
-            self.starts.append(position)
-            position += len(seq) + 1
-        self.kmers = {seq[i : i + k] for seq in sequences for i in range(len(seq) - k + 1)}
-
-    def __contains__(self, peptide: str) -> bool:
-        if len(peptide) < self.k:
-            return peptide in self.text
-        return peptide[: self.k] in self.kmers and peptide in self.text
-
-    def containing(self, peptide: str) -> list[int]:
-        """Indices of the sequences that contain ``peptide``."""
-        found = set()
-        i = self.text.find(peptide)
-        while i != -1:
-            found.add(bisect.bisect_right(self.starts, i) - 1)
-            i = self.text.find(peptide, i + 1)
-        return sorted(found)
-
-
-def canonical_index(reference_fasta: Path = mpnst_dia.EXTENDED_FASTA_PATH) -> SubstringIndex:
+def canonical_sequences(reference_fasta: Path = mpnst_dia.EXTENDED_FASTA_PATH) -> dict[str, str]:
     """Canonical proteins (sp|, tr|, NP_) and contaminants of the searched reference."""
     contaminants = mpnst_dia.contaminant_accessions()
     sequences = [
@@ -104,49 +61,43 @@ def canonical_index(reference_fasta: Path = mpnst_dia.EXTENDED_FASTA_PATH) -> Su
         or "cRAP" in header.split()[0]
         or "Cont_" in header.split()[0]
     ]
-    return SubstringIndex(sequences)
+    return {str(i): sequence for i, sequence in enumerate(sequences)}
 
 
 def match_peptides(
-    peptides: set[str], orfs: pd.DataFrame, canonical: SubstringIndex, max_substitutions: int = MAX_SUBSTITUTIONS
+    peptides: set[str], orfs: pd.DataFrame, canonical: dict[str, str], max_substitutions: int = MAX_SUBSTITUTIONS
 ) -> pd.DataFrame:
-    """Match I/L-normalized peptides to ORFs within the mass-equivalent substitution depth.
-
-    Exclude exact canonical matches and ORF matches with a canonical explanation
-    at the same substitution depth.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Columns ``peptide``, ``orf_spelling`` (the substring found in the ORF),
-        ``substitutions`` and the ORF columns of ``orfs``.
-    """
+    """Match the earliest ORF spelling, rejecting exact and same-depth canonical explanations."""
     swaps = build_swap_table()
-    index = SubstringIndex(orfs["sequence"].tolist())
-    rows = []
-    for peptide in sorted(peptides):
-        if peptide in canonical:
-            continue
-        spelling = peptide if peptide in index else None
-        depth = 0
-        seen, frontier = {peptide}, {peptide}
-        while spelling is None and depth < max_substitutions:
-            depth += 1
-            frontier = set().union(*(generate_variants(v, swaps) for v in frontier)) - seen
-            seen |= frontier
-            in_orf = sorted(v for v in frontier if v in index)
-            if in_orf:
-                if any(v in canonical for v in frontier):
-                    break
-                spelling = in_orf[0]
-        if spelling is None:
-            continue
-        rows.extend(
-            {"peptide": peptide, "orf_spelling": spelling, "substitutions": depth, **orfs.iloc[j].to_dict()}
-            for j in index.containing(spelling)
-        )
-    columns = ["peptide", "orf_spelling", "substitutions", *orfs.columns]
-    return pd.DataFrame(rows, columns=columns)
+    sequences = {str(i): sequence for i, sequence in enumerate(orfs.sequence)}
+    frontiers = {peptide: {peptide} for peptide in sorted(peptides)}
+    seen = {peptide: {peptide} for peptide in frontiers}
+    matches = {}
+    for depth in range(max_substitutions + 1):
+        if not frontiers:
+            break
+        queries = set().union(*frontiers.values())
+        _, canonical_hits, _ = peptide_search(queries, canonical)
+        _, orf_hits, _ = peptide_search(queries, sequences)
+        remaining = {}
+        for peptide, variants in frontiers.items():
+            found = sorted(variants & orf_hits.keys())
+            canonical_match = bool(variants & canonical_hits.keys())
+            if found or (depth == 0 and canonical_match):
+                if found and not canonical_match:
+                    spelling = found[0]
+                    matches[peptide] = [
+                        {"peptide": peptide, "orf_spelling": spelling, "substitutions": depth, **orfs.iloc[i].to_dict()}
+                        for i in sorted(int(index) for index in orf_hits[spelling])
+                    ]
+            elif depth < max_substitutions:
+                next_variants = set().union(*(generate_variants(v, swaps) for v in variants)) - seen[peptide]
+                seen[peptide] |= next_variants
+                if next_variants:
+                    remaining[peptide] = next_variants
+        frontiers = remaining
+    rows = [row for peptide in sorted(matches) for row in matches[peptide]]
+    return pd.DataFrame(rows, columns=["peptide", "orf_spelling", "substitutions", *orfs.columns])
 
 
 def recovery_by_tier(hits: pd.DataFrame, orfs: pd.DataFrame) -> pd.DataFrame:

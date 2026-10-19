@@ -13,81 +13,72 @@ import pandas as pd
 from loguru import logger
 from matplotlib.axes import Axes
 from matplotlib.collections import PathCollection
-from matplotlib.figure import Figure
 from matplotlib.lines import Line2D
 from matplotlib.ticker import FuncFormatter, LogLocator, MaxNLocator
 from matplotlib.transforms import Bbox
 
+from alphanovo.utils.figures.colors import BLUE, INK, LIGHT_GREY, MUTED, RESIDUE_CLASS_HEX
 from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.figures.figure import legend_layer
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs
 from experiments.dark_immunopeptidome.logo import draw_logo
-from experiments.dark_immunopeptidome.shared.panel_style import (
-    AXIS_LABEL_SIZE,
-    BLUE,
-    INK,
-    MUTED,
-    PANEL_LABEL_SIZE,
-    SAMPLE_ID_SIZE,
-    TEXT_SIZE,
-    TICK_SIZE,
-    TITLE_SIZE,
-)
 from experiments.dark_immunopeptidome.tables import MAPPED
 
 IFNG = "IFNγ"  # noqa: RUF001
-RESIDUE_CLASS_COLORS = data.RESIDUE_CLASS_HEX
 
 
 MM = 25.4
-SIZE = (180, 164)
-SCHEMATIC_BOX = (1, 77, plot_settings.preset_sizes["0.725"], plot_settings.preset_sizes["0.725"] * 126 / 590)
 EXAMPLE_PEPTIDE = "ILWPVEITL"
 FLOW_LABELS = {"control": "control", "library": "+ library", "ILWPVEITL": EXAMPLE_PEPTIDE}
 
-SMALL = TEXT_SIZE
+SMALL = plot_settings.font_sizes["medium"]
 LW = plot_settings.linewidths
-TITLES = {
-    "a": "noncanonical sources",
-    "b": "phase-1 ORF recovery",
-    "c": "MPNST HLA-I peptides",
-    "d": f"C-terminal response to {IFNG}",
-    "e": "RNA expression",
-    "g": "pooled library",
-    "h": "EpiScan response",
-    "i": "screen replicates",
-    "k": f"{EXAMPLE_PEPTIDE} pulsing",
+
+
+# Positions measured from the approved render; data and axis scales are still calculated.
+PLOT_BOXES = {
+    "canonical": (0.4981913040123459, 0.8885458108968634, 0.21201741512345673, 0.07121234690024913),
+    "noncanonical": (0.4981913040123459, 0.812625209656102, 0.21201741512345673, 0.05826464746384019),
+    "sources": (0.13009212962962965, 0.812625209656102, 0.08979519290123456, 0.14713294814101063),
+    "cterm": (0.764994212962963, 0.812625209656102, 0.1333333333333333, 0.14713294814101063),
+    "detection_sizes": (0.7611053240740742, 0.7382138655011602, 0.14111111111111108, 0.03189057606640355),
+    "cterm_residue_classes": (0.9080666666666667, 0.8443353026394524, 0.08748888888888884, 0.08371276217430934),
+    "recovery": (0.33092127314814823, 0.812625209656102, 0.08333333333333337, 0.14713294814101063),
+    "rna": (0.05122669753086417, 0.5617848412790054, 0.17791666666666667, 0.12721461863902228),
+    "schematic": (0.2577932636287974, 0.5398512863412429, 0.7370833333333332, 0.1667544983539445),
+    "sorting": (0.8458035632542656, 0.5617848412790054, 0.1200866104868914, 0.12721461863902228),
+    "pooled": (0.0369391975308642, 0.32214430803287253, 0.17222222222222222, 0.12947699436408933),
+    "ranked": (0.26573079099398556, 0.32214430803287253, 0.2, 0.12947699436408933),
+    "replicates": (0.5197769250553973, 0.32214430803287253, 0.1611111111111111, 0.12947699436408933),
+    "pulsing": (0.0369391975308642, 0.06267757732852781, 0.19444444444444445, 0.15890358399229149),
+    "motif": (0.7319305555555555, 0.32214430803287253, 0.15249999999999997, 0.12947699436408933),
+    "residue_classes": (0.8873703703703704, 0.33605719960908653, 0.10818518518518527, 0.10165121121166143),
+    "mirror": (0.37110648148148156, 0.10387480280801079, 0.3355000000000001, 0.1177063585128085),
+    "ppm": (0.37110648148148156, 0.06267757732852781, 0.3355000000000001, 0.035311907553842545),
+    "xic": (0.7843842592592594, 0.06267757732852781, 0.15249999999999997, 0.15890358399229149),
 }
+PANEL_LETTERS = (
+    ("k", 0.0044444444444444444, 0.25701509113298676),
+    ("l", 0.3219723765432099, 0.25701509113298676),
+    ("g", 0.0044444444444444444, 0.4870552322091294),
+    ("h", 0.2264156675371954, 0.4870552322091294),
+    ("i", 0.4804618015986072, 0.4870552322091294),
+    ("j", 0.6896168209876544, 0.4870552322091294),
+    ("e", 0.0044444444444444444, 0.7124911026208278),
+    ("f", 0.2577932636287974, 0.7124911026208278),
+    ("a", 0.0044444444444444444, 0.9813396186304361),
+    ("b", 0.22547991512345678, 0.9813396186304361),
+    ("c", 0.41984719907407425, 0.9813396186304361),
+    ("d", 0.7158013117283951, 0.9813396186304361),
+)
+FIGURE_INCHES = (7.086614173228347, 6.689541540081429)
 
 
-def _axes(fig: Figure, box: tuple[float, float, float, float], *, boxed: bool = False) -> Axes:
-    """Place open plot axes in millimetres, with optional boxes for flow cytometry."""
-    x, y, w, h = box
-    ax = fig.add_axes((x / SIZE[0], y / SIZE[1], w / SIZE[0], h / SIZE[1]))
-    if not boxed:
-        ax.spines[["top", "right"]].set_visible(False)
-    for spine in ax.spines.values():
-        spine.set_linewidth(LW["medium"])
-    ax.tick_params(labelsize=TICK_SIZE, width=LW["medium"], length=2, pad=2.5)
-    ax.xaxis.label.set_size(AXIS_LABEL_SIZE)
-    ax.yaxis.label.set_size(AXIS_LABEL_SIZE)
-    ax.xaxis.label.set_linespacing(1.3)
-    ax.yaxis.label.set_linespacing(1.3)
-    ax.xaxis.labelpad = 2
-    ax.yaxis.labelpad = 2
-    ax.grid(visible=False)
-    return ax
-
-
-def _title(ax: Axes, text: str) -> None:
-    ax.set_title(text, fontsize=TITLE_SIZE, color=INK, pad=3)
-
-
-def condition_handles(treatment: str) -> list[Line2D]:
-    """Return the control and treatment keys shared by overlays and standalone exports."""
-    return [
-        Line2D([], [], color=color, lw=LW["large"], alpha=1, label=FLOW_LABELS[condition])
-        for condition, color in (("control", MUTED), (treatment, BLUE))
-    ]
+LEGEND_GEOMETRY = {
+    "detection_sizes": ((1.0000333333333333, 0.21336666666666668), (0.023268868075140354, 0.9781127948758007)),
+    "cterm_residue_classes": ((0.6200333333333333, 0.5600333333333333), (0.0557765711520886, 0.9838799277820768)),
+    "residue_classes": ((0.7666999999999999, 0.6800333333333333), (0.04057794588641074, 0.9931326895740406)),
+}
 
 
 def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
@@ -101,14 +92,13 @@ def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
     for record in records:
         curve = curves[curves.sample_id.eq(record["sample_id"])]
         color = MUTED if record["condition"] == "control" else BLUE
-        label = FLOW_LABELS[record["condition"]]
+        label = FLOW_LABELS[record["condition"]] if record["replicate"] == 1 else "_nolegend_"
         centres = (curve.left + curve.right) / 2
         ax.fill_between(centres, curve.smoothed_height, color=color, alpha=0.12, linewidth=0)
         ax.plot(
             centres,
             curve.smoothed_height,
             color=color,
-            linewidth=LW["large"],
             alpha=opacities[record["replicate"]],
             label=label,
         )
@@ -128,25 +118,18 @@ def _flow(ax: Axes, panel: str, cytometry: dict) -> None:
         ylabel="relative cell count",
     )
     ax.legend(
-        handles=condition_handles("library" if panel == "f" else EXAMPLE_PEPTIDE),
         loc="upper left",
-        frameon=False,
-        fontsize=SMALL,
         handlelength=1,
-        handletextpad=0.4,
         labelspacing=0.3,
-        borderpad=0,
         borderaxespad=0.4,
     )
 
 
-def _draw_contour(fig: Figure, cytometry: dict) -> Axes:
+def _draw_contour(ax: Axes, cytometry: dict) -> None:
     """Place the recorded contour display inside the compact workflow."""
     display = cytometry["sorting_display"]
-    x, y, width, _ = SCHEMATIC_BOX
-    scale = width / 178
-    height = 29 * scale
-    ax = _axes(fig, (x + 142 * scale, y + 5 * scale, height, height), boxed=True)
+    height = ax.get_position().height * ax.figure.get_figheight() * MM
+    ax.spines[["top", "right"]].set_visible(True)
     ax.set_box_aspect(1)
     outliers = display["outliers"]
     ax.scatter(outliers[:, 0], outliers[:, 1], s=0.12, color=MUTED, linewidths=0)
@@ -160,11 +143,12 @@ def _draw_contour(fig: Figure, cytometry: dict) -> Axes:
     ax.tick_params(labelsize=compact_size)
     ax.xaxis.label.set_size(compact_size)
     ax.yaxis.label.set_size(compact_size)
-    _title(ax, "GFP⁺ cells")
+    ax.set_title("GFP⁺ cells")
     label_ceiling = 1.0
     label_gap = compact_size * MM / 72 * 1.35 / height
     for gate in display["gates"]:
-        vertices = np.asarray(gate["vertices"])
+        left, bottom, right, top = gate["bounds"]
+        vertices = np.array([(left, top), (right, top), (right, bottom), (left, bottom), (left, top)])
         ax.plot(vertices[:, 0], vertices[:, 1], color=INK, linewidth=LW["medium"])
         centre = (vertices[:, 1].min() + vertices[:, 1].max()) / 2
         label_y = min(centre, label_ceiling)
@@ -180,7 +164,6 @@ def _draw_contour(fig: Figure, cytometry: dict) -> Axes:
             arrowprops={"arrowstyle": "-", "color": INK, "lw": LW["small"], "shrinkA": 1, "shrinkB": 0},
         )
         label_ceiling = label_y - label_gap
-    return ax
 
 
 def _rings(ax: Axes, x: pd.Series, y: pd.Series) -> PathCollection:
@@ -196,14 +179,9 @@ def _limits(values: np.ndarray) -> tuple[float, float]:
     return low - padding, high + padding
 
 
-def _draw_counts(fig: Figure, counts: pd.DataFrame, totals: dict[str, int]) -> list[Axes]:
+def _draw_counts(upper: Axes, lower: Axes, counts: pd.DataFrame, totals: dict[str, int]) -> None:
     """Canonical and noncanonical counts on their own scales, sharing the cell-line axis."""
-    x, y, w, h = 11, 129, 44, 25
-    gap = 3
-    upper_h = (h - gap) * 0.55
-    lower_h = h - gap - upper_h
-    upper = _axes(fig, (x, y + lower_h + gap, w, upper_h))
-    lower = _axes(fig, (x, y, w, lower_h))
+    fig = upper.figure
     locations = np.array([0, 0.38, 1, 1.38, 2, 2.38, 3, 3.38])
     panels = (
         (upper, mpnst_dia.CANONICAL, MUTED, INK, 20_000),
@@ -213,7 +191,7 @@ def _draw_counts(fig: Figure, counts: pd.DataFrame, totals: dict[str, int]) -> l
         values = counts[population].to_numpy()
         ax.bar(locations, values, width=0.34, color=bar_color)
         for pos, value in zip(locations, values, strict=True):
-            ax.text(pos, value, f"{value:,}", rotation=90, ha="center", va="bottom", fontsize=SMALL, color=text_color)
+            ax.text(pos, value, f"{value:,}", rotation=90, ha="center", va="bottom", color=text_color)
         ax.set(xlim=(-0.4, 3.78), ylim=(0, ceiling), yticks=[0, ceiling / 2, ceiling])
         ax.yaxis.set_major_formatter(FuncFormatter(lambda v, _: f"{v:,.0f}"))
         ax.set_ylabel(f"{population.lower()}\n(n={totals[population]:,})")
@@ -231,18 +209,17 @@ def _draw_counts(fig: Figure, counts: pd.DataFrame, totals: dict[str, int]) -> l
             bounds = bar.get_window_extent(renderer)
             label.set_y(ax.transData.inverted().transform((bounds.x0, bounds.y1 + clearance))[1])
     upper.set_xticks([])
-    lower.set_xticks([0.19, 1.19, 2.19, 3.19], list(mpnst_dia.CELL_LINE_WELLS), fontsize=SAMPLE_ID_SIZE)
+    lower.set_xticks([0.19, 1.19, 2.19, 3.19], list(mpnst_dia.CELL_LINE_WELLS))
     lower.tick_params(axis="x", pad=10.5)
-    sign_y = -0.02 - TEXT_SIZE * 0.75 / 72 * fig.dpi / lower.bbox.height
+    sign_y = -0.02 - SMALL * 0.75 / 72 * fig.dpi / lower.bbox.height
     for pos, condition in zip(locations, counts.condition, strict=True):
-        lower.text(pos, sign_y, condition, transform=lower.get_xaxis_transform(), ha="center", va="top", fontsize=SMALL)
-    lower.text(-0.32, sign_y, IFNG, transform=lower.get_xaxis_transform(), ha="right", va="top", fontsize=TEXT_SIZE)
-    _title(upper, TITLES["c"])
+        lower.text(pos, sign_y, condition, transform=lower.get_xaxis_transform(), ha="center", va="top")
+    lower.text(-0.32, sign_y, IFNG, transform=lower.get_xaxis_transform(), ha="right", va="top")
+    upper.set_title("MPNST HLA-I peptides")
     fig.canvas.draw()
     label_x = min(ax.yaxis.label.get_position()[0] for ax in (upper, lower))
     for ax in (upper, lower):
         ax.yaxis.labelpad += (ax.yaxis.label.get_position()[0] - label_x) * 72 / fig.dpi
-    return [upper, lower]
 
 
 def _display_category(category: str) -> str:
@@ -258,33 +235,21 @@ def _display_category(category: str) -> str:
 
 def _horizontal_counts(ax: Axes, values: pd.Series, labels: list[str]) -> None:
     y = np.arange(len(values), dtype=float)[::-1]
-    ax.barh(y, values, height=0.65, color=BLUE)
+    bars = ax.barh(y, values, height=0.65, color=BLUE)
     ax.set_yticks(y, labels)
     ax.xaxis.set_major_locator(MaxNLocator(3, integer=True))
-    for pos, value in zip(y, values, strict=True):
-        ax.annotate(
-            str(value),
-            (value, pos),
-            xytext=(SMALL / 3, 0),
-            textcoords="offset points",
-            va="center",
-            fontsize=SMALL,
-            color=INK,
-        )
+    ax.bar_label(bars, fmt="%d", padding=SMALL / 3)
 
 
-def _draw_classes(fig: Figure, classes: pd.DataFrame) -> Axes:
-    ax = _axes(fig, (64, 129, 22, 25))
+def _draw_classes(ax: Axes, classes: pd.DataFrame) -> None:
     _horizontal_counts(ax, classes["count"], [_display_category(category) for category in classes.category])
     ax.set(xlim=(0, classes["count"].max() * 1.25), xlabel="peptides")
-    _title(ax, TITLES["a"])
+    ax.set_title("noncanonical sources")
     ax.title.set(x=1, horizontalalignment="right")
-    return ax
 
 
-def _draw_cterm(fig: Figure, classes: pd.DataFrame) -> Axes:
+def _draw_cterm(ax: Axes, classes: pd.DataFrame) -> None:
     """One bubble per C-terminal residue class, canonical against noncanonical interferon shift."""
-    ax = _axes(fig, (100, 129, 24, 25))
     scale = 0.03
     values = classes[[mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL]].to_numpy()
     low, high = values.min() - 0.2, values.max() + 0.35
@@ -295,7 +260,7 @@ def _draw_cterm(fig: Figure, classes: pd.DataFrame) -> Axes:
         classes[mpnst_dia.CANONICAL],
         classes[mpnst_dia.NONCANONICAL],
         s=2 + scale * classes["detections"],
-        c=[RESIDUE_CLASS_COLORS[name] for name in classes.index],
+        c=[RESIDUE_CLASS_HEX[name] for name in classes.index],
         edgecolors=INK,
         linewidths=LW["small"],
         zorder=3,
@@ -303,23 +268,19 @@ def _draw_cterm(fig: Figure, classes: pd.DataFrame) -> Axes:
     ax.set(xlim=(low, high), ylim=(low, high), xlabel="canonical log₂FC", ylabel="noncanonical log₂FC")
     ax.xaxis.set_major_locator(MaxNLocator(4))
     ax.yaxis.set_major_locator(MaxNLocator(4))
-    _title(ax, TITLES["d"])
-    return ax
+    ax.set_title(f"C-terminal response to {IFNG}")
 
 
-def _draw_recovery(fig: Figure, recovery: pd.DataFrame) -> Axes:
+def _draw_recovery(ax: Axes, recovery: pd.DataFrame) -> None:
     """Count ORFs of each evidence tier with an MPNST noncanonical peptide."""
-    ax = _axes(fig, (155, 129, 20, 25))
     _horizontal_counts(ax, recovery["orfs"], [phase1_orfs.TIER_LABELS[tier] for tier in recovery.index])
     ax.tick_params(axis="y", length=0)
     ax.set(xlim=(0, recovery["orfs"].max() * 1.6), xlabel="ORFs with\npeptide")
-    _title(ax, TITLES["b"])
+    ax.set_title("phase-1 ORF recovery")
     ax.title.set(x=1, horizontalalignment="right")
-    return ax
 
 
-def _draw_ranked_screen(fig: Figure, screen: pd.DataFrame) -> tuple[Axes, pd.DataFrame]:
-    ax = _axes(fig, (53, 40, 36, 22))
+def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame) -> pd.DataFrame:
     binder = screen.is_binder
     for mask, color in ((~binder, MUTED), (binder, BLUE)):
         ax.scatter(screen.loc[mask, "rank"], screen.loc[mask, "weighted_log2fc"], s=3, c=[color], linewidths=0)
@@ -333,8 +294,6 @@ def _draw_ranked_screen(fig: Figure, screen: pd.DataFrame) -> tuple[Axes, pd.Dat
             (row.rank, row.weighted_log2fc),
             xytext=(0.20, 0.78 - i * 0.11),
             textcoords="axes fraction",
-            fontsize=SMALL,
-            color=INK,
             va="center",
             arrowprops={
                 "arrowstyle": "-",
@@ -361,17 +320,15 @@ def _draw_ranked_screen(fig: Figure, screen: pd.DataFrame) -> tuple[Axes, pd.Dat
         0.95,
         f"{int(binder.sum())}/{len(screen)} binders",
         transform=ax.transAxes,
-        fontsize=SMALL,
         ha="right",
         va="top",
         color=BLUE,
     )
-    _title(ax, TITLES["h"])
-    return ax, named
+    ax.set_title("EpiScan response")
+    return named
 
 
-def _draw_replicate_screen(fig: Figure, screen: pd.DataFrame, named: pd.DataFrame) -> Axes:
-    ax = _axes(fig, (103, 40, 29, 22))
+def _draw_replicate_screen(ax: Axes, screen: pd.DataFrame, named: pd.DataFrame) -> None:
     binder = screen.is_binder
     for mask, color in ((~binder, MUTED), (binder, BLUE)):
         ax.scatter(screen.loc[mask, "replicate_1"], screen.loc[mask, "replicate_2"], s=3, c=[color], linewidths=0)
@@ -390,8 +347,6 @@ def _draw_replicate_screen(fig: Figure, screen: pd.DataFrame, named: pd.DataFram
             (row.replicate_1, row.replicate_2),
             xytext=positions[row.peptide],
             textcoords="axes fraction",
-            fontsize=SMALL,
-            color=INK,
             ha="left" if above else "right",
             va="center",
             zorder=6,
@@ -406,52 +361,26 @@ def _draw_replicate_screen(fig: Figure, screen: pd.DataFrame, named: pd.DataFram
                 "relpos": (1, 0.5) if above else (0, 0.5),
             },
         )
-    _title(ax, TITLES["i"])
-    return ax
+    ax.set_title("screen replicates")
 
 
-def _draw_screen(fig: Figure, screen: pd.DataFrame, cytometry: dict) -> tuple[list[Axes], Axes]:
-    ax = _axes(fig, (7, 40, 31, 22))
-    _flow(ax, "f", cytometry)
-    _title(ax, TITLES["g"])
-    ranked, named = _draw_ranked_screen(fig, screen)
-    replicate = _draw_replicate_screen(fig, screen, named)
-    screen_axes = [ax, ranked, replicate]
-    ax = _axes(fig, (7, 6, 35, 27))
-    _flow(ax, "i", cytometry)
-    _title(ax, TITLES["k"])
-    return screen_axes, ax
-
-
-def _draw_motifs(fig: Figure, matrices: dict[int, pd.DataFrame], positive_count: int) -> list[Axes]:
+def _draw_motifs(ax: Axes, info: pd.DataFrame, positive_count: int) -> None:
     """Render the positive nonamer logo at its authored width."""
-    info = matrices[9]
     ceiling = info.clip(lower=0).sum(axis=1).max() * 1.05
     floor = info.clip(upper=0).sum(axis=1).min() * 1.12
-    ax = _axes(fig, (143, 40, plot_settings.preset_sizes["0.15"], 22))
     draw_logo(ax, info)
     ax.axhline(0, color=INK, linewidth=LW["small"])
     ax.set(ylim=(floor, ceiling), xticks=range(1, 10, 2), xlabel="position", ylabel="bits")
     ax.yaxis.set_major_locator(MaxNLocator(3))
-    _title(ax, f"HLA-A*02:01\n{positive_count} positive 9-mers")
-    return [ax]
+    ax.set_title(f"HLA-A*02:01\n{positive_count} positive 9-mers")
 
 
-def draw_rna(fig: Figure, values: pd.DataFrame) -> Axes:
-    """Draw gene-level mean CPM distributions.
-
-    Parameters
-    ----------
-    fig : matplotlib.figure.Figure
-        Composite canvas.
-    values : pandas.DataFrame
-        Expressed gene values with group and mean_cpm columns.
-    """
+def draw_rna(ax: Axes, values: pd.DataFrame) -> None:
+    """Draw gene-level mean CPM distributions."""
     groups = ("All expressed", "Canonical", "Noncanonical")
     samples = [values.loc[values.group.eq(group), "mean_cpm"].to_numpy() for group in groups]
     if any(not len(sample) or np.any(sample <= 0) for sample in samples):
         raise ValueError("RNA boxplots require expressed genes in every group")
-    ax = _axes(fig, (42, 6, plot_settings.preset_sizes["0.175"], 22))
     boxes = ax.boxplot(
         samples,
         widths=0.55,
@@ -464,7 +393,7 @@ def draw_rna(fig: Figure, values: pd.DataFrame) -> Axes:
         capprops={"linewidth": LW["medium"]},
         flierprops={"marker": ".", "markersize": 1, "markeredgewidth": 0, "markerfacecolor": MUTED, "alpha": 0.4},
     )
-    for box, color in zip(boxes["boxes"], ("#E8EAED", MUTED, BLUE), strict=True):
+    for box, color in zip(boxes["boxes"], (LIGHT_GREY, MUTED, BLUE), strict=True):
         box.set_facecolor(color)
     for outliers in boxes["fliers"]:
         outliers.set_rasterized(True)
@@ -483,47 +412,7 @@ def draw_rna(fig: Figure, values: pd.DataFrame) -> Axes:
             for label, sample in zip(("all\nexpressed", "canonical", "noncanonical"), samples, strict=True)
         ],
     )
-    _title(ax, TITLES["e"])
-    return ax
-
-
-def _arrange_rows(fig: Figure, rows: list[tuple[list[Axes], list[tuple[str, float]]]]) -> None:
-    """Pack measured plot extents and letter bands without scaling text or artwork."""
-    label = plot_settings.panel_label
-    probe = fig.text(0, 0, "a", weight=label["weight"], fontsize=PANEL_LABEL_SIZE)
-    fig.canvas.draw()
-    renderer = fig.canvas.get_renderer()
-    letter_height = probe.get_window_extent(renderer).height / fig.dpi * MM
-    probe.remove()
-    positions = []
-    letters = []
-    bottom = 0.8
-    for row_axes, labels in reversed(rows):
-        extent = Bbox.union([ax.get_tightbbox(renderer) for ax in row_axes])
-        shift = bottom - extent.y0 / fig.dpi * MM
-        content_height = extent.height / fig.dpi * MM
-        for ax in row_axes:
-            x, y, w, h = ax.get_position().bounds
-            positions.append((ax, (x * SIZE[0], y * SIZE[1] + shift, w * SIZE[0], h * SIZE[1])))
-        label_y = bottom + content_height + 1
-        letters.extend((letter, x, label_y) for letter, x in labels)
-        bottom = label_y + letter_height + 2
-    height = bottom - 2 + 0.8
-    if height > plot_settings.max_figure_height_mm:
-        raise ValueError(f"Measured figure height exceeds artwork limit: {height:.2f} mm")
-    fig.set_size_inches(SIZE[0] / MM, height / MM)
-    for ax, (x, y, w, h) in positions:
-        ax.set_position((x / SIZE[0], y / height, w / SIZE[0], h / height))
-    for letter, x, y in letters:
-        fig.text(
-            x / SIZE[0],
-            y / height,
-            letter,
-            weight=label["weight"],
-            va="bottom",
-            fontsize=PANEL_LABEL_SIZE,
-            color=INK,
-        )
+    ax.set_title("RNA expression")
 
 
 def _fit_bar_labels(ax: Axes) -> None:
@@ -538,163 +427,93 @@ def _fit_bar_labels(ax: Axes) -> None:
     ax.set_xlim(0, right)
 
 
-def _pack_groups(
-    fig: Figure,
-    groups: list[list[Axes]],
-    letters: str,
-    *,
-    shrink: tuple[int, ...] = (),
-    bar_axes: tuple[Axes, ...] = (),
-) -> list[tuple[str, float]]:
-    """Pack measured text extents, preserving the authored logo width."""
-    assert len(groups) == len(letters)
-    assert all(groups)
-    gap_mm = 1
-    margin_mm = 0.8
-    available_mm = SIZE[0] - 2 * margin_mm - gap_mm * (len(groups) - 1)
-    for _ in range(10):
-        for ax in bar_axes:
-            _fit_bar_labels(ax)
-        fig.canvas.draw()
-        renderer = fig.canvas.get_renderer()
-        bounds = [Bbox.union([ax.get_tightbbox(renderer) for ax in group]) for group in groups]
-        excess_mm = sum(box.width for box in bounds) / fig.dpi * MM - available_mm
-        if excess_mm <= 0.01:
-            break
-        if not shrink:
-            raise ValueError(f"Panels {letters} exceed available width by {excess_mm:.2f} mm")
-        adjustable = [
-            index for index in shrink if any(ax.get_position().width * SIZE[0] > 15.01 for ax in groups[index])
-        ]
-        if not adjustable:
-            raise ValueError(f"Panels {letters} cannot fit their labels at the minimum axes width")
-        reduction = (excess_mm / len(adjustable) + 0.01) / SIZE[0]
-        for index in adjustable:
-            group = groups[index]
-            for ax in group:
-                x, y, width, height = ax.get_position().bounds
-                ax.set_position((x, y, max(width - reduction, 15 / SIZE[0]), height))
-    else:
-        raise ValueError(f"Panels {letters} do not fit the available figure width")
-    gap_mm += max(0, available_mm - sum(box.width for box in bounds) / fig.dpi * MM) / (len(groups) - 1)
-    left_mm = margin_mm
-    top_letters = []
-    for letter, group, box in zip(letters, groups, bounds, strict=True):
-        offset = (left_mm - box.x0 / fig.dpi * MM) / SIZE[0]
-        for ax in group:
-            x, y, width, height = ax.get_position().bounds
-            ax.set_position((x + offset, y, width, height))
-        top_letters.append((letter, left_mm))
-        left_mm += box.width / fig.dpi * MM + gap_mm
-    return top_letters
-
-
-def _legend_slot(fig: Figure, anchor: Axes, key: dict, *, below: bool) -> Axes:
-    fig.canvas.draw()
-    bounds = anchor.get_tightbbox(fig.canvas.get_renderer())
-    width, height = key["size_mm"]
-    assert width > 0
-    assert height > 0
-    gap = TEXT_SIZE * MM / 72 / 4
-    if below:
-        left = anchor.bbox.x0 / fig.dpi * MM + (anchor.bbox.width / fig.dpi * MM - width) / 2
-        bottom = bounds.y0 / fig.dpi * MM - gap - height
-    else:
-        left = bounds.x1 / fig.dpi * MM + gap
-        bottom = anchor.bbox.y0 / fig.dpi * MM + (anchor.bbox.height / fig.dpi * MM - height) / 2
-    ax = _axes(fig, (left, bottom, width, height))
-    ax.set_axis_off()
-    return ax
-
-
-def _draw_rows(  # noqa: PLR0913
-    fig: Figure,
-    counts: pd.DataFrame,
-    classes: pd.DataFrame,
-    totals: dict[str, int],
-    response: pd.DataFrame,
-    recovery: pd.DataFrame,
-    screen: pd.DataFrame,
-    motifs: dict[int, pd.DataFrame],
-    cytometry: dict,
-    evidence: Callable[[Figure], list[Axes]],
-    rna: Callable[[Figure], Axes],
-    legends: list[dict],
-) -> tuple[list, Axes, dict[str, Axes]]:
-    keys = {key["name"]: key for key in legends}
-    count_axes = _draw_counts(fig, counts, totals)
-    category_axes = _draw_classes(fig, classes)
-    composition_axes = _draw_cterm(fig, response)
-    bubble_key = _legend_slot(fig, composition_axes, keys["detection_sizes"], below=True)
-    cterm_key = _legend_slot(fig, composition_axes, keys["cterm_residue_classes"], below=False)
-    recovery_axes = _draw_recovery(fig, recovery)
-    groups = [[category_axes], [recovery_axes], count_axes, [composition_axes, bubble_key, cterm_key]]
-    top_letters = _pack_groups(fig, groups, "abcd", shrink=(0, 1, 2), bar_axes=(category_axes, recovery_axes))
-    context = [*count_axes, category_axes, composition_axes, bubble_key, cterm_key, recovery_axes]
-    rna_axes = [rna(fig)]
-    schematic = _axes(fig, SCHEMATIC_BOX)
-    schematic.set_axis_off()
-    contour_axes = _draw_contour(fig, cytometry)
-    for ax in rna_axes:
-        left, _, width, _ = ax.get_position().bounds
-        _, bottom, _, height = contour_axes.get_position().bounds
-        ax.set_position((left, bottom, width, height))
-    workflow_letters = _pack_groups(fig, [rna_axes, [schematic, contour_axes]], "ef")
-    experiments, pulsing_axes = _draw_screen(fig, screen, cytometry)
-    motif_axes = _draw_motifs(fig, motifs, len(data.binder_motifs(screen, lengths=(9,))[9]))
-    residue_key = _legend_slot(fig, motif_axes[0], keys["residue_classes"], below=False)
-    motif_axes.append(residue_key)
-    experiment_letters = _pack_groups(fig, [[ax] for ax in experiments] + [motif_axes], "ghij", shrink=(0, 2))
-    evidence_axes = evidence(fig)
-    last_letters = _pack_groups(fig, [[pulsing_axes], evidence_axes], "kl")
-    rows = [
-        (context, top_letters),
-        ([*rna_axes, schematic, contour_axes], workflow_letters),
-        (experiments + motif_axes, experiment_letters),
-        ([pulsing_axes, *evidence_axes], last_letters),
+def legend_layers(response: pd.DataFrame) -> list[dict]:
+    """Supply residue classes and detection sizes to the shared legend renderer."""
+    classes = [
+        Line2D([], [], marker="s", ls="none", ms=3, color=RESIDUE_CLASS_HEX[name], label=name)
+        for name in response.index
     ]
-    return (
-        rows,
-        schematic,
+    bubbles = [
+        Line2D([], [], marker="o", ls="none", color=INK, ms=np.sqrt(2 + 0.03 * n), label=f"{n:,}")
+        for n in (50, 250, 1000)
+    ]
+    return [
         {
-            "detection_sizes": bubble_key,
-            "cterm_residue_classes": cterm_key,
-            "residue_classes": residue_key,
-        },
-    )
+            "name": name,
+            **legend_layer(
+                bubbles if name == "detection_sizes" else classes,
+                size,
+                anchor,
+                ncols=3 if name == "detection_sizes" else 1,
+                title="peptide detections" if name == "detection_sizes" else None,
+                fontsize=plot_settings.font_sizes["small"]
+                if name == "cterm_residue_classes"
+                else plot_settings.legend["font_size"],
+                handlelength=0.7 if name == "cterm_residue_classes" else 1.2,
+            ),
+        }
+        for name, (size, anchor) in LEGEND_GEOMETRY.items()
+    ]
 
 
-def _render_sheet(  # noqa: PLR0913
+def render(  # noqa: PLR0913
     output_dir: Path,
-    stem: str,
-    counts: pd.DataFrame,
-    classes: pd.DataFrame,
-    totals: dict[str, int],
-    response: pd.DataFrame,
-    recovery: pd.DataFrame,
-    screen: pd.DataFrame,
-    motifs: dict[int, pd.DataFrame],
+    tables: dict,
     cytometry: dict,
-    evidence: Callable[[Figure], list[Axes]],
-    rna: Callable[[Figure], Axes],
-    legends: list[dict],
-) -> None:
-    """Draw panels in narrative order and reserve measured local legend space."""
-    fig = plt.figure(figsize=(SIZE[0] / MM, SIZE[1] / MM), dpi=300)
-    rows, schematic, slots = _draw_rows(
-        fig, counts, classes, totals, response, recovery, screen, motifs, cytometry, evidence, rna, legends
-    )
-    _arrange_rows(fig, rows)
-    bounds = schematic.get_position().bounds
+    rna_values: pd.DataFrame,
+    evidence: Callable[[dict[str, Axes]], None],
+    motifs: dict[int, pd.DataFrame],
+) -> dict:
+    """Draw the approved arrangement and reject content extending beyond its canvas."""
+    stem = "figure_6"
+    matrix = tables["mpnst_detections"]
+    totals = {name: int(matrix.population.eq(name).sum()) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
+    screen = tables["screen_reidentified"]
+    fig = plt.figure(figsize=FIGURE_INCHES, dpi=plot_settings.resolution["dpi"])
+    axes = {name: fig.add_axes(box) for name, box in PLOT_BOXES.items() if name not in LEGEND_GEOMETRY}
+    for ax in axes.values():
+        ax.xaxis.label.set_linespacing(1.3)
+        ax.yaxis.label.set_linespacing(1.3)
+    axes["schematic"].set_axis_off()
+    _draw_counts(axes["canonical"], axes["noncanonical"], tables["cell_line_counts"], totals)
+    _draw_classes(axes["sources"], tables["orf_categories"])
+    _draw_cterm(axes["cterm"], tables["c_terminal_class_response"].set_index("class"))
+    _draw_recovery(axes["recovery"], tables["phase1_orf_recovery"].set_index("tier"))
+    draw_rna(axes["rna"], rna_values)
+    _draw_contour(axes["sorting"], cytometry)
+    _flow(axes["pooled"], "f", cytometry)
+    axes["pooled"].set_title("pooled library")
+    named = _draw_ranked_screen(axes["ranked"], screen)
+    _draw_replicate_screen(axes["replicates"], screen, named)
+    _flow(axes["pulsing"], "i", cytometry)
+    axes["pulsing"].set_title(f"{EXAMPLE_PEPTIDE} pulsing")
+    _draw_motifs(axes["motif"], motifs[9], len(data.binder_motifs(screen, lengths=(9,))[9]))
+    evidence(axes)
+    for name in ("sources", "recovery"):
+        _fit_bar_labels(axes[name])
+    for letter, x, y in PANEL_LETTERS:
+        fig.text(
+            x,
+            y,
+            letter,
+            weight=plot_settings.panel_label["weight"],
+            va="bottom",
+            fontsize=plot_settings.font_sizes["large"],
+        )
+    bounds = axes["schematic"].get_position().bounds
     width_mm, height_mm = fig.get_size_inches() * MM
     layout = {
         "size_mm": [width_mm, height_mm],
         "schematic_box_mm": [bounds[0] * width_mm, bounds[1] * height_mm, bounds[2] * width_mm, bounds[3] * height_mm],
         "legend_boxes_mm": {
-            name: (np.array(ax.get_position().bounds) * [width_mm, height_mm, width_mm, height_mm]).tolist()
-            for name, ax in slots.items()
+            name: (
+                np.array(Bbox.from_bounds(*PLOT_BOXES[name]).bounds) * [width_mm, height_mm, width_mm, height_mm]
+            ).tolist()
+            for name in LEGEND_GEOMETRY
         },
     }
+    if height_mm > plot_settings.max_figure_height_mm:
+        raise ValueError("Figure exceeds the artwork height limit")
     (output_dir / f"{stem}_layout.json").write_text(json.dumps(layout, indent=2) + "\n")
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
@@ -712,3 +531,4 @@ def _render_sheet(  # noqa: PLR0913
         int(screen.is_binder.sum()),
         {k: len(v) for k, v in data.binder_motifs(screen, lengths=(9,)).items()},
     )
+    return layout

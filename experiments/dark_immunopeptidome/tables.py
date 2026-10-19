@@ -1,6 +1,5 @@
 """Recreate Figure 6 tables from the recorded search results and screen measurements."""
 
-import json
 import sys
 from pathlib import Path
 
@@ -11,27 +10,15 @@ from loguru import logger
 
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data, mpnst_dia, phase1_orfs, rna
+from experiments.dark_immunopeptidome.shared.provenance import record_build
 
 MAPPED = "Genome/transcriptome-mapped"
 app = typer.Typer(add_completion=False)
 
 
 def population_tables(matrix: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Derive counts and C-terminal responses for the two disjoint peptide populations.
-
-    Parameters
-    ----------
-    matrix : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.mpnst_dia.detection_matrix`.
-
-    Returns
-    -------
-    tuple of pandas.DataFrame
-        Counts per cell line and treatment, and C-terminal residue responses.
-    """
+    """Derive counts and C-terminal responses for the two disjoint peptide populations."""
     populations = {name: matrix["population"].eq(name) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
-    untreated_wells = [wells[0] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
-    treated_wells = [wells[1] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
     counts = []
     for line, wells in mpnst_dia.CELL_LINE_WELLS.items():
         for condition, well in zip(("-", "+"), wells, strict=True):
@@ -42,86 +29,51 @@ def population_tables(matrix: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame]
                     **{name: int((matrix[well] & mask).sum()) for name, mask in populations.items()},
                 }
             )
-    responses = {}
-    for name, mask in populations.items():
-        frame = matrix.loc[mask]
+    return pd.DataFrame(counts), _response(matrix, by_class=False)
+
+
+def _response(matrix: pd.DataFrame, *, by_class: bool) -> pd.DataFrame:
+    untreated = [wells[0] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
+    treated = [wells[1] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
+    name = "class" if by_class else "residue"
+    columns = {}
+    for population in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL):
+        frame = matrix.loc[matrix.population.eq(population)]
+        residues = frame.peptide.str[-1]
+        groups = residues.map(data.RESIDUE_CLASS_BY_RESIDUE) if by_class else residues
         totals = (
             pd.DataFrame(
-                {
-                    "residue": frame["peptide"].str[-1],
-                    "untreated": frame[untreated_wells].sum(axis=1),
-                    "treated": frame[treated_wells].sum(axis=1),
-                }
+                {name: groups, "untreated": frame[untreated].sum(axis=1), "treated": frame[treated].sum(axis=1)}
             )
-            .groupby("residue")[["untreated", "treated"]]
+            .groupby(name)[["untreated", "treated"]]
             .sum()
         )
+        if by_class:
+            totals = totals.reindex(data.RESIDUE_CLASSES)
         fractions = totals / totals.sum()
         ratio = fractions.treated / fractions.untreated
-        responses[name] = np.log2(ratio.where(np.isfinite(ratio) & ratio.gt(0)))
-        if name == mpnst_dia.NONCANONICAL:
+        if not by_class:
+            ratio = ratio.where(np.isfinite(ratio) & ratio.gt(0))
+        columns[population] = np.log2(ratio)
+        if population == mpnst_dia.NONCANONICAL:
             sizes = totals.sum(axis=1)
-    response = pd.DataFrame(responses).join(sizes.rename("detections")).dropna().reset_index()
-    return pd.DataFrame(counts), response
+    result = pd.DataFrame(columns).join(sizes.rename("detections"))
+    if by_class:
+        result["detections"] = result.detections.astype(int)
+        return result
+    return result.dropna().reset_index()
 
 
 def class_response(matrix: pd.DataFrame) -> pd.DataFrame:
-    """Log2 change of the C-terminal residue-class fractions under interferon, per population.
-
-    Parameters
-    ----------
-    matrix : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.mpnst_dia.detection_matrix`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Indexed by residue class in ``data.RESIDUE_CLASSES`` order, with one log2 fold-change
-        column per population and ``detections``, the noncanonical detections in the class.
-    """
-    untreated = [wells[0] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
-    treated = [wells[1] for wells in mpnst_dia.CELL_LINE_WELLS.values()]
-    columns = {}
-    for population in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL):
-        frame = matrix[matrix["population"].eq(population)]
-        totals = (
-            pd.DataFrame(
-                {
-                    "class": frame["peptide"].str[-1].map(data.RESIDUE_CLASS_BY_RESIDUE),
-                    "untreated": frame[untreated].sum(axis=1),
-                    "treated": frame[treated].sum(axis=1),
-                }
-            )
-            .groupby("class")[["untreated", "treated"]]
-            .sum()
-            .reindex(data.RESIDUE_CLASSES)
-        )
-        fractions = totals / totals.sum()
-        columns[population] = np.log2(fractions["treated"] / fractions["untreated"])
-        if population == mpnst_dia.NONCANONICAL:
-            columns["detections"] = totals.sum(axis=1).astype(int)
-    return pd.DataFrame(columns)
+    """Calculate C-terminal class responses using each population's own denominator."""
+    return _response(matrix, by_class=True)
 
 
 def annotate_phase1(matrix: pd.DataFrame, hits: pd.DataFrame) -> pd.DataFrame:
     """Move novel peptides that recover a GENCODE phase-1 ORF into that ORF's category.
 
     The phase-1 catalogue is a screened reference of panel b, so a peptide it explains is not
-    novel; peptides the searched reference already annotated keep their category.
-
-    Parameters
-    ----------
-    matrix : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.mpnst_dia.detection_matrix`.
-    hits : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.phase1_orfs.match_peptides` with the
-        ``biotype`` column of the catalogue.
-
-    Returns
-    -------
-    pandas.DataFrame
-        ``matrix`` with the reassigned ``category`` column.
-    """
+    novel; peptides the searched reference already annotated keep their category."""
     biotype = hits.drop_duplicates("peptide").set_index("peptide")["biotype"]
     category = biotype.map(mpnst_dia.PHASE1_CATEGORIES)
     if category.isna().any():
@@ -132,41 +84,14 @@ def annotate_phase1(matrix: pd.DataFrame, hits: pd.DataFrame) -> pd.DataFrame:
 
 
 def annotate_variants(matrix: pd.DataFrame, detected: pd.DataFrame) -> pd.DataFrame:
-    """Move novel peptides that a cell line's own genomic variant explains into the variant category.
-
-    Parameters
-    ----------
-    matrix : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.mpnst_dia.detection_matrix`.
-    detected : pandas.DataFrame
-        Shared ``inputs/detected_matches.csv``: peptide/line pairs with a detection
-        and a matching single genomic variant in that cell line.
-
-    Returns
-    -------
-    pandas.DataFrame
-        ``matrix`` with the reassigned ``category`` column.
-    """
+    """Move novel peptides that a cell line's own genomic variant explains into the variant category."""
     novel = matrix["population"].eq(mpnst_dia.NONCANONICAL) & matrix["category"].eq(mpnst_dia.NOVEL)
     explained = novel & matrix["peptide"].isin(set(detected["peptide"]))
     return matrix.assign(category=matrix["category"].where(~explained, mpnst_dia.VARIANT))
 
 
 def annotate_genome(matrix: pd.DataFrame, targets: pd.DataFrame) -> pd.DataFrame:
-    """Separate exact I/L genomic or transcriptomic matches without filtering detections.
-
-    Parameters
-    ----------
-    matrix : pandas.DataFrame
-        Frozen annotated DIA detections.
-    targets : pandas.DataFrame
-        Previously computed genome/transcriptome scan with union_min_depth.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Identical detections, with exact genomic matches assigned their own category.
-    """
+    """Separate exact I/L genomic or transcriptomic matches without filtering detections."""
     unknown = matrix.population.eq(mpnst_dia.NONCANONICAL) & matrix.category.eq(mpnst_dia.NOVEL)
     if set(matrix.loc[unknown, "peptide"]) != set(targets.peptide):
         raise ValueError("Genome scan population differs from the source-unassigned DIA population")
@@ -175,18 +100,7 @@ def annotate_genome(matrix: pd.DataFrame, targets: pd.DataFrame) -> pd.DataFrame
 
 
 def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
-    """Noncanonical peptides per ORF category, in panel order, empty categories dropped.
-
-    Parameters
-    ----------
-    matrix : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.mpnst_dia.detection_matrix`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Columns ``category`` and ``count``.
-    """
+    """Noncanonical peptides per ORF category, in panel order, empty categories dropped."""
     noncanonical = matrix.loc[matrix["population"].eq(mpnst_dia.NONCANONICAL), "category"]
     order = (*mpnst_dia.CATEGORY_ORDER[:-1], MAPPED, mpnst_dia.NOVEL)
     unknown = set(noncanonical) - set(order)
@@ -198,21 +112,7 @@ def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
 
 
 def screen_overlap(screen: pd.DataFrame, matrix: pd.DataFrame) -> pd.DataFrame:
-    """Which screened peptides the re-searched noncanonical population reaches.
-
-    Parameters
-    ----------
-    screen : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.data.library_screen`.
-    matrix : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.mpnst_dia.detection_matrix`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        The screen with ``normalized`` and the booleans ``in_noncanonical`` (exact or
-        mass-equivalent within the production substitution depth) and ``in_canonical``.
-    """
+    """Which screened peptides the re-searched noncanonical population reaches."""
     normalized = screen["peptide"].map(normalize_peptide_sequence)
     populations = {
         name: set(matrix.loc[matrix["population"].eq(name), "peptide"])
@@ -230,22 +130,7 @@ def screen_overlap(screen: pd.DataFrame, matrix: pd.DataFrame) -> pd.DataFrame:
 
 
 def mark_phase1_orfs(screen: pd.DataFrame, hits: pd.DataFrame) -> pd.DataFrame:
-    """Flag screened peptides that recover a GENCODE phase-1 ORF and name the binding peptideins.
-
-    Parameters
-    ----------
-    screen : pandas.DataFrame
-        EpiScan table with ``peptide`` and ``is_binder``.
-    hits : pandas.DataFrame
-        Output of :func:`experiments.dark_immunopeptidome.phase1_orfs.match_peptides` on the
-        noncanonical population, I/L-normalised peptides with the ORF columns.
-
-    Returns
-    -------
-    pandas.DataFrame
-        ``screen`` with ``phase1_orf`` (the peptide recovers a phase-1 ORF) and ``peptidein``
-        (gene of the peptidein ORF for binders, otherwise empty).
-    """
+    """Flag screened peptides that recover a GENCODE phase-1 ORF and name the binding peptideins."""
     normalized = screen["peptide"].map(normalize_peptide_sequence)
     peptideins = hits[hits["annotation_decision"].eq("peptidein")]
     genes = peptideins.groupby("peptide")["gene"].agg(lambda g: "/".join(sorted(set(g))))
@@ -254,19 +139,7 @@ def mark_phase1_orfs(screen: pd.DataFrame, hits: pd.DataFrame) -> pd.DataFrame:
 
 
 def reidentified_screen(overlap: pd.DataFrame) -> pd.DataFrame:
-    """Restrict the screen to peptides the re-searched noncanonical population reaches, re-ranked.
-
-    Parameters
-    ----------
-    overlap : pandas.DataFrame
-        Output of :func:`screen_overlap`.
-
-    Returns
-    -------
-    pandas.DataFrame
-        The screen rows with ``in_noncanonical`` true, ranked over themselves by weighted
-        fold change; ``is_binder`` keeps the screen-wide cutoff.
-    """
+    """Restrict the screen to peptides the re-searched noncanonical population reaches, re-ranked."""
     screen = overlap[overlap["in_noncanonical"]].copy()
     screen["rank"] = screen["weighted_log2fc"].rank(ascending=False, method="first").astype(int)
     return screen.sort_values("rank", ignore_index=True)
@@ -290,7 +163,7 @@ def main(output_dir: Path = Path("results/fig6_mpnst_tables")) -> None:
     hits = phase1_orfs.match_peptides(
         set(matrix.loc[matrix.population.eq(mpnst_dia.NONCANONICAL), "peptide"]),
         orfs,
-        phase1_orfs.canonical_index(),
+        phase1_orfs.canonical_sequences(),
     )
     recovery = phase1_orfs.recovery_by_tier(hits, orfs)
     screen = mark_phase1_orfs(screen, hits)
@@ -331,14 +204,7 @@ def main(output_dir: Path = Path("results/fig6_mpnst_tables")) -> None:
         phase1_orfs.ORF_FASTA,
         *(path for well in mpnst_dia.WELLS for path in mpnst_dia.PREDICTION_DIR.glob(f"*_{well}_predictions.csv")),
     ]
-    code = [Path(__file__), *(Path(module.__file__) for module in (data, mpnst_dia, phase1_orfs, rna))]
-    record = {
-        "command": sys.argv,
-        "inputs": {str(path.resolve()): rna._digest(path) for path in sorted(set(inputs))},
-        "code": {str(path.resolve()): rna._digest(path) for path in code},
-        "rows": {name: len(frame) for name, frame in outputs.items()},
-    }
-    (output_dir / "tables.json").write_text(json.dumps(record, indent=2) + "\n")
+    record_build(output_dir / "tables.json", inputs)
     logger.info("Saved tables and ORF-to-gene map in {}", output_dir)
 
 

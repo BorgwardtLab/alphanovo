@@ -12,30 +12,20 @@ from matplotlib.patches import PathPatch
 from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
 
+from alphanovo.utils.figures.colors import RESIDUE_CLASS_HEX
 from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data
 from experiments.dark_immunopeptidome.data import AMINO_ACIDS
 
 AA_COLORS = {
-    residue: data.RESIDUE_CLASS_HEX[residue_class] for residue, residue_class in data.RESIDUE_CLASS_BY_RESIDUE.items()
+    residue: RESIDUE_CLASS_HEX[residue_class] for residue, residue_class in data.RESIDUE_CLASS_BY_RESIDUE.items()
 }
 GLYPH_WIDTH = 0.88
 _GLYPH_FONT = FontProperties(family="sans-serif", weight="bold")
 
 
 def pooled_background(peptides: list[str]) -> pd.Series:
-    """Pool residues across the complete tested population after merging I into L.
-
-    Parameters
-    ----------
-    peptides : list of str
-        Assay-encoded sequences; I is merged into L before counting.
-
-    Returns
-    -------
-    pandas.Series
-        Global amino-acid probabilities in the shared residue order.
-    """
+    """Pool residues across the complete tested population after merging I into L."""
     if not peptides or any(not p or set(p) - set(AMINO_ACIDS) for p in peptides):
         raise ValueError("Background requires nonempty standard-amino-acid sequences")
     counts = (
@@ -47,20 +37,7 @@ def pooled_background(peptides: list[str]) -> pd.Series:
 
 
 def hobohm1_weights(peptides: list[str], threshold: float = 0.63) -> pd.DataFrame:
-    """Cluster ungapped peptides greedily in input order and weight each cluster equally.
-
-    Parameters
-    ----------
-    peptides : list of str
-        Equal-length assay sequences in deterministic order, normalized I-to-L before clustering.
-    threshold : float
-        Strict sequence-identity threshold for joining a representative's cluster.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Original order, assay sequence, I/L-normalized sequence, cluster and reciprocal-cluster-size weight.
-    """
+    """Cluster ungapped peptides greedily in input order and weight each cluster equally."""
     if not peptides or len({len(p) for p in peptides}) != 1:
         raise ValueError("Peptides must be a nonempty list sharing one length")
     if any(not p or set(p) - set(AMINO_ACIDS) for p in peptides):
@@ -90,21 +67,10 @@ def hobohm1_weights(peptides: list[str], threshold: float = 0.63) -> pd.DataFram
 
 
 def logo_values(peptides: list[str], background: pd.Series) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
-    """Calculate weighted frequencies and signed KL letter heights without pseudocounts.
+    """Calculate signed KL heights without pseudocounts.
 
-    Parameters
-    ----------
-    peptides : list of str
-        Ordered positive assay sequences of one length; I is merged into L before weighting and counting.
-    background : pandas.Series
-        Pooled residue probabilities from all tested sequences.
-
-    Returns
-    -------
-    tuple of pandas.DataFrame
-        Sequence weights, position-specific frequencies and signed letter heights.
-        At each position D=sum(p*log2(p/q)); a letter has height D*p*sign(p-q).
-        Unobserved residues have zero height.
+    At each position D = sum(p * log2(p/q)); each height is D * p * sign(p-q).
+    Unobserved residues contribute zero.
     """
     weights = hobohm1_weights(peptides)
     letters = np.array([list(p) for p in weights.peptide])
@@ -134,15 +100,7 @@ def _draw_glyph(ax: plt.Axes, letter: str, rect: tuple[float, float, float, floa
 
 
 def draw_logo(ax: plt.Axes, info: pd.DataFrame) -> None:
-    """Stack all nonzero enriched and depleted letters on their respective sides of zero.
-
-    Parameters
-    ----------
-    ax : matplotlib.axes.Axes
-        Destination axes.
-    info : pandas.DataFrame
-        Signed heights returned by :func:`logo_values`.
-    """
+    """Stack all nonzero enriched and depleted letters on their respective sides of zero."""
     for position, row in info.iterrows():
         for sign in (1, -1):
             cumulative = 0.0

@@ -2,159 +2,68 @@
 <svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="Layer_1" viewBox="0 0 588.09 134" width="132.67499999999998mm" height="28.333983050847458mm" preserveAspectRatio="xMidYMid meet">
   <defs>
     <style>
-      .cls-1, .cls-2, .cls-3, .cls-4, .cls-5, .cls-6, .cls-7, .cls-8 {
+      .cls-1 {
         fill: none;
       }
-
-      .cls-9 {
-        fill: #ee6445;
-      }
-
-      .cls-10, .cls-11 {
+      .cls-10 {
         fill: #5cb7aa;
       }
-
-      .cls-12, .cls-13, .cls-14, .cls-15, .cls-16 {
-        fill: #1E2530;
-      }
-
-      .cls-13 {
-
-      }
-
-      .cls-13, .cls-17, .cls-3, .cls-18, .cls-4, .cls-5, .cls-19, .cls-6, .cls-7, .cls-8, .cls-20, .cls-11, .cls-14, .cls-15, .cls-16 {
-        stroke-miterlimit: 10;
-      }
-
-      .cls-13, .cls-17, .cls-14 {
-
-      }
-
-      .cls-13, .cls-18, .cls-6, .cls-7, .cls-8, .cls-20, .cls-11, .cls-14, .cls-15, .cls-16 {
+      .cls-11 {
+        fill: #5cb7aa;
         stroke: #1E2530;
-      }
-
-      .cls-13, .cls-16 {
-        stroke-width: 0.4170982785705479px;
-      }
-
-      .cls-17 {
-
-        stroke-width: 0.4170982785705479px;
-      }
-
-      .cls-17, .cls-2, .cls-3, .cls-4, .cls-5, .cls-19 {
-        stroke: #1E2530;
-      }
-
-      .cls-17, .cls-18, .cls-21 {
-        fill: #1E2530;
-      }
-
-      .cls-2 {
-        stroke-linejoin: bevel;
-      }
-
-      .cls-2, .cls-3, .cls-4 {
-        stroke-width: 0.4170982785705479px;
-      }
-
-      .cls-18, .cls-6, .cls-8, .cls-20, .cls-11 {
-        stroke-width: 0.4170982785705479px;
-      }
-
-      .cls-18, .cls-8, .cls-20, .cls-11 {
         stroke-linecap: square;
-      }
-
-      .cls-4, .cls-5 {
-        stroke-linecap: round;
-      }
-
-      .cls-22 {
-        clip-path: url(#clippath-1);
-      }
-
-      .cls-23 {
-        clip-path: url(#clippath-3);
-      }
-
-      .cls-24 {
-        clip-path: url(#clippath-4);
-      }
-
-      .cls-25 {
-        clip-path: url(#clippath-2);
-      }
-
-      .cls-26 {
-        clip-path: url(#clippath-7);
-      }
-
-      .cls-27 {
-        clip-path: url(#clippath-6);
-      }
-
-      .cls-28 {
-        clip-path: url(#clippath-5);
-      }
-
-      .cls-5 {
+        stroke-miterlimit: 10;
         stroke-width: 0.4170982785705479px;
       }
-
+      .cls-12 {
+        fill: #1E2530;
+      }
+      .cls-13, .cls-14 {
+        fill: #1E2530;
+        stroke: #1E2530;
+        stroke-miterlimit: 10;
+        stroke-width: 0.4170982785705479px;
+      }
+      .cls-18 {
+        fill: #1E2530;
+        stroke: #1E2530;
+        stroke-linecap: square;
+        stroke-miterlimit: 10;
+        stroke-width: 0.4170982785705479px;
+      }
+      .cls-19 {
+        fill: #E8EAED;
+        stroke: #1E2530;
+        stroke-miterlimit: 10;
+        stroke-width: 0.4170982785705479px;
+      }
+      .cls-20 {
+        fill: #fff;
+        stroke: #1E2530;
+        stroke-linecap: square;
+        stroke-miterlimit: 10;
+        stroke-width: 0.4170982785705479px;
+      }
       .cls-29 {
         fill: #8A93A1;
       }
-
-      .cls-19 {
-        fill: #E8EAED;
+      .cls-6, .cls-7 {
+        fill: none;
+        stroke: #1E2530;
+        stroke-miterlimit: 10;
         stroke-width: 0.4170982785705479px;
       }
-
-      .cls-7 {
+      .cls-8 {
+        fill: none;
+        stroke: #1E2530;
+        stroke-linecap: square;
+        stroke-miterlimit: 10;
         stroke-width: 0.4170982785705479px;
       }
-
-      .cls-20 {
-        fill: #fff;
+      .cls-9 {
+        fill: #ee6445;
       }
-
-      .cls-30 {
-        letter-spacing: -.02em;
-      }
-
-      .cls-31 {
-        letter-spacing: -.02em;
-      }
-
-      .cls-32 {
-        letter-spacing: -.06em;
-      }
-
-      .cls-33 {
-        letter-spacing: -.06em;
-      }
-
-      .cls-14 {
-
-        stroke-width: 0.4170982785705479px;
-      }
-
-      .cls-21 {
-        opacity: 0;
-      }
-
-      .cls-15 {
-        stroke-width: 0.4170982785705479px;
-      }
-
-      .cls-34 {
-        clip-path: url(#clippath);
-      }
-
-.cls-2, .cls-4, .cls-5 { stroke-width: 0.4170982785705479px; }
-</style>
+    </style>
     <clipPath id="clippath">
       <rect class="cls-1" x="478.05" y="7.88" width="82.91" height="82.91"/>
     </clipPath>

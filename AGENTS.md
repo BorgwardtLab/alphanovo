@@ -227,13 +227,15 @@ https://www.nature.com/nature/for-authors/final-submission
   than placing it inside a data panel, so it can be moved, resized and re-ordered independently. One shared
   legend per figure family, not one per panel.
   Place each legend next to a panel that uses its encoding, rather than inside an unrelated schematic.
-- **One style for a figure family.** Call `shared/panel_style.apply_panel_style()` (Arimo, the
+- **One style for a figure family.** Call `alphanovo.utils.figures.figure.apply_panel_style()` (Arimo, the
   Arial-metric sans) and take model colours, markers and display names from `panel_style`
   (`model_color`, `model_marker`, `MODEL_DISPLAY`, `MODEL_ORDER`). Never hard-code a per-script colour
   list and never patch font rcParams locally after applying a style — a model keeps one colour and one
   glyph across every panel it appears in. Arimo must be installed system-wide (not
   vendored); `alphanovo/utils/figures/fonts.py` asserts it resolves and raises rather
   than falling back.
+- Keep reusable colours, axis formatting and legend defaults in `alphanovo/utils/figures/`.
+  Experiment modules supply data, labels and layout; reuse the shared styling helpers.
 - **Keep vector text editable.** `pdf.fonttype: 42`, `ps.fonttype: 42` and `svg.fonttype: "none"` so
   labels stay selectable text in Illustrator. Do not flatten text to paths (`svg.fonttype: "path"`)
   unless a specific figure needs font-independent embedding, and say why in a comment when it does.

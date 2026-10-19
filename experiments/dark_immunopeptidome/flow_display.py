@@ -26,24 +26,7 @@ def _display_coordinates(values: np.ndarray, transform: transforms.WSPBiexTransf
 
 
 def calibrated_contour(contour: tuple, workspace_record: dict, artwork_path: Path) -> dict:
-    """Re-register an existing contour calculation on calibrated biexponential display axes.
-
-    Parameters
-    ----------
-    contour : tuple
-        Existing bin centres, density, contour levels and outliers from ``flow.contour_density``.
-    workspace_record : dict
-        Recorded workspace transformations for the same exported population.
-    artwork_path : pathlib.Path
-        Prepared JSON containing the original display ticks and vector gates.
-
-    Returns
-    -------
-    dict
-        Calibrated grid vectors, original density and levels, transformed outliers, axis ticks,
-        closed gate vertices and display provenance. Compensation, event membership, density
-        values, enclosed probability levels and histogram calculations remain unchanged.
-    """
+    """Re-register an existing contour calculation on calibrated biexponential display axes."""
     centres, density, levels, outliers = contour
     assert density.shape == (len(centres), len(centres))
     assert outliers.ndim == 2
@@ -81,12 +64,4 @@ def calibrated_contour(contour: tuple, workspace_record: dict, artwork_path: Pat
             f"10{str(power).translate(str.maketrans('0123456789', '⁰¹²³⁴⁵⁶⁷⁸⁹'))}" for power in ARTWORK_POWERS
         ],
         "gates": artwork["gates"],
-        "calibration": {
-            **artwork,
-            "base_biexponential": {key: gfp_spec[key] for key in ("neg", "width", "pos", "maxRange")},
-            "calibration_method": "Monotone cubic registration of the workspace GFP biexponential lookup table to original labelled ticks, separately on both axes",
-            "anchor_intensities": np.power(10.0, ARTWORK_POWERS).tolist(),
-            "source_apc_logarithmic_display": apc_spec,
-            "scope": "Display coordinates only; compensated events, probability contours and histogram processing are unchanged",
-        },
     }

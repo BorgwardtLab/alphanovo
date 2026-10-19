@@ -22,7 +22,7 @@ def catalogue(tmp_path):
 
 @pytest.fixture
 def canonical():
-    return phase1_orfs.SubstringIndex([normalize_peptide_sequence("MSNAGGQFSTVR")])
+    return {"canonical": normalize_peptide_sequence("MSNAGGQFSTVR")}
 
 
 def test_orf_table_normalises_and_reads_tiers(catalogue):
@@ -55,16 +55,9 @@ def test_recovery_by_tier_counts_orfs_and_peptides(catalogue, canonical):
     assert recovery.loc["none", ["catalogue", "orfs", "peptides"]].tolist() == [2, 0, 0]
 
 
-def test_orf_table_rejects_unknown_tier(tmp_path):
-    fasta = tmp_path / "orfs.faa"
-    fasta.write_text(">c1:G:T orf_biotype=uORF peptide_support=mystery\nMKK\n")
-    with pytest.raises(ValueError, match="mystery"):
-        phase1_orfs.orf_table(fasta)
-
-
-def test_substring_index_finds_all_containing_sequences():
-    index = phase1_orfs.SubstringIndex(["AAAPEPTIDEAAA", "PEPTIDE", "NOTHING"], k=4)
-    assert "PEPTIDE" in index
-    assert "PEP" in index
-    assert "PEPTIDES" not in index
-    assert index.containing("PEPTIDE") == [0, 1]
+def test_two_substitutions_and_same_depth_canonical_precedence(catalogue):
+    orfs = catalogue.iloc[[0]].assign(sequence="AGGGGKII")
+    hits = phase1_orfs.match_peptides({"ANNKII"}, orfs, {})
+    assert hits[["orf_spelling", "substitutions"]].values.tolist() == [["AGGGGKII", 2]]
+    assert phase1_orfs.match_peptides({"ANNKII"}, orfs, {"canonical": "AGGGGKII"}).empty
+    assert phase1_orfs.match_peptides({"ANNKII"}, orfs, {}, max_substitutions=1).empty

@@ -2,7 +2,7 @@
   "producer_revision": "a87bbd209bfd6844314d3139a46a40f22a5196ed",
   "assets": {
     "fig6_schematic.svg": {
-      "sha256": "21f9251d7fe1fefe56e9dbe269866c623f5b963960b8a955ee38be8b8f9586b8",
+      "sha256": "27752cbf9ec96e47af5f9763c27cf912de9674f4f782e861d0986ceef38871ac",
       "source": "/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/inputs/fig6_schematic.svg",
       "source_sha256": "b999756dd372c2a9aebce51d1f5f2c3a4577dc76015c036b59268fcc523a3629"
     },
@@ -12,7 +12,7 @@
       "source_sha256": "c055dc3c25231789032d1ed8bdf60eeaedf4619e0b12e12cbfa22c962430e04f"
     },
     "sorting_display.json": {
-      "sha256": "2969e2630cf7cb52629cda433ce394da9926bdaa5d79b7322324ead3b60243ba",
+      "sha256": "8f91c445fbb25dd324d72be1e571649b4df04da75b4fc7ac538f00a9c317b2e9",
       "source": "/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/provenance/fig6.pdf",
       "source_sha256": "fd429df2306e2002658f290a4ef0b39bc6542fe7623919c68d9b7635e0824ad9"
     }

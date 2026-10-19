@@ -7,6 +7,8 @@ must be installed system-wide. PDF embeds it; editable SVG text requires it on
 the viewing machine.
 """
 
+from pathlib import Path
+
 from matplotlib import font_manager
 
 from alphanovo.utils.figures.defaults import plot_settings
@@ -43,6 +45,9 @@ MANUSCRIPT_RCPARAMS = {
 
 def assert_manuscript_font() -> None:
     """Reject matplotlib's silent font fallback when Arimo is unavailable."""
+    for font_path in font_manager.findSystemFonts():
+        if Path(font_path).stem.startswith(MANUSCRIPT_FONT_FAMILY):
+            font_manager.fontManager.addfont(font_path)
     installed = {font.name for font in font_manager.fontManager.ttflist}
     assert MANUSCRIPT_FONT_FAMILY in installed, (
         f"{MANUSCRIPT_FONT_FAMILY} is not installed. Install it system-wide: {MANUSCRIPT_FONT_URL}"
