@@ -12,6 +12,7 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome.data import INPUTS_DIR
 
 CONTAMINANT_DIR = INPUTS_DIR / "contaminants"
@@ -88,11 +89,6 @@ _KIND_PRIORITY = ("canonical", "contaminant", "alphanovo", "other")
 _UNIPROT = re.compile(r"^([OPQ][0-9][A-Z0-9]{3}[0-9]|[A-NR-Z][0-9]([A-Z][A-Z0-9]{2}[0-9]){1,2})(-\d+)?$")
 _ALPHANOVO = re.compile(r"alphanovo_\w+")
 _NUORFDB = re.compile(r"GN=\S*\s+(.*?)\|nuORFdb_human")
-
-
-def normalize_il(peptide: str) -> str:
-    """Collapse leucine onto the mass-equivalent isoleucine."""
-    return peptide.replace("L", "I")
 
 
 def contaminant_accessions() -> set[str]:
@@ -231,7 +227,7 @@ def confident_predictions(prediction_dir: Path, wells: tuple[str, ...], min_scor
         kept = frame.loc[
             (frame["beam_rank"] == 0) & (frame["score"] >= min_score), "peptide_prediction_detokenized_unmodified"
         ]
-        peptides.update(kept.map(normalize_il))
+        peptides.update(kept.map(normalize_peptide_sequence))
     return peptides
 
 
@@ -268,7 +264,7 @@ def _alphanovo_category(identifiers: list[str], sequence: str, manifest: dict, h
     """Category of the appended entry a row maps to; the entry spelling the row's sequence wins."""
     accessions = [_ALPHANOVO.search(identifier).group(0) for identifier in identifiers]
     entries = [manifest[accession] for accession in accessions]
-    same = [entry for entry in entries if normalize_il(entry["sequence"]) == sequence]
+    same = [entry for entry in entries if normalize_peptide_sequence(entry["sequence"]) == sequence]
     # DIA-NN can identify a subsequence of an appended entry.
     entry = (same or entries)[0]
     if entry["class"] == "novel":
@@ -319,7 +315,7 @@ def detection_matrix(
     unknown = set(report["well"]) - set(WELLS)
     if unknown:
         raise ValueError(f"runs outside the MPNST wells: {sorted(unknown)}")
-    report["peptide"] = report["Stripped.Sequence"].map(normalize_il)
+    report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
 
     contaminants = contaminant_accessions()
     report["identifiers"] = report["Protein.Ids"].str.split(";")
@@ -362,6 +358,6 @@ def detection_matrix(
             )
     matrix = pd.DataFrame(rows)
     sources = pd.read_csv(source_matches_path)
-    listed = matrix["peptide"].isin(set(sources["sequence"].map(normalize_il)))
+    listed = matrix["peptide"].isin(set(sources["sequence"].map(normalize_peptide_sequence)))
     matrix.loc[listed & matrix["population"].eq(NONCANONICAL), "population"] = SOURCE_MATCH
     return matrix

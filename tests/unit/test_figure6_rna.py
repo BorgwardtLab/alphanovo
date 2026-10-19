@@ -17,8 +17,12 @@ def reference(tmp_path):
             "gene_type": ["protein_coding"] * 5,
         }
     )
-    path = tmp_path / "gencode.v42.genes.tsv"
-    table.to_csv(path, sep="\t", index=False)
+    path = tmp_path / "gencode.v42.gtf"
+    rows = []
+    for row in table.to_dict("records"):
+        attributes = " ".join(f'{key} "{value}";' for key, value in row.items())
+        rows.extend(f"chr1\tGENCODE\t{feature}\t1\t9\t.\t+\t.\t{attributes}\n" for feature in ("gene", "transcript"))
+    path.write_text("".join(rows))
     return rna.read_gene_reference(path)
 
 
@@ -70,9 +74,7 @@ def candidates():
                 "emitted_spelling": "",
                 "predicted_spelling": "",
                 "accepted_wells": "",
-                "supported": True,
                 "support_reason": "",
-                "source_transcript_ids": gene if gene.startswith("ENST") else "",
                 "source_cds": population == "Canonical",
             }
         )
@@ -86,8 +88,6 @@ def test_gene_mean_uses_all_samples_and_preserves_cpm(cpm, reference):
     assert result.loc["ENSG0002", "mean_cpm"] == 6.5
     assert not result.loc["ENSG0003", "expressed"]
     assert result.sample_count.eq(12).all()
-    assert result.loc["ENSG0001", "positive_sample_count"] == 1
-    assert result.loc["ENSG0002", "positive_sample_count"] == 12
     pd.testing.assert_frame_equal(result.loc[:, samples].reset_index(drop=True), table.loc[:, samples])
 
 
@@ -251,7 +251,6 @@ def test_manifest_emitted_sequence_is_not_claimed_as_recovered_source_spelling()
     assert extension.predicted_spelling.eq("PREDICTED").all()
     assert extension.relation.eq("anchor_bag").all()
     assert candidates.loc[candidates.peptide.eq("MISSING"), "support_reason"].tolist() == ["missing_source_header"]
-    assert candidates.loc[candidates.peptide.eq("CDSONLY"), "supported"].all()
     assert candidates.loc[candidates.peptide.eq("CDSONLY"), "source_cds"].all()
 
 
@@ -275,41 +274,6 @@ def test_accepted_report_relations_respect_frozen_wells_and_recorded_acceptance(
     assert selected.well.tolist() == ["C11"]
 
 
-def test_transcript_diagnostic_never_uses_gene_cpm_as_specific_isoform_evidence(cpm, reference, accepted, candidates):
-    table, samples = cpm
-    comparison = rna.compare_genes(table, samples, reference, accepted, candidates)
-    audit = comparison.transcript_diagnostic.set_index("peptide")
-    assert audit.loc["NCOVERLAP", "source_transcript_ids"] == "ENST0001.99"
-    assert audit.loc["NCOVERLAP", "status"] == "transcript_assigned_expression_unavailable"
-    assert audit.loc["NCZERO", "status"] == "no_specific_transcript_assignment"
-    assert audit.transcript_RNA_detected.eq("unknown").all()
-    assert not audit.gene_RNA_used_as_isoform_evidence.any()
-
-
-def test_any_explicitly_unsupported_candidate_does_not_enter_group(cpm, reference, accepted, candidates):
-    table, samples = cpm
-    candidates.loc[candidates.peptide.eq("NCOVERLAP"), "supported"] = False
-    comparison = rna.compare_genes(table, samples, reference, accepted, candidates)
-    values = comparison.values  # noqa: PD011
-    assert not values.group.eq("Noncanonical").any()
-    assert comparison.peptide_audit.set_index("peptide").loc["NCOVERLAP", "reason"] == "no_supported_assignment"
-
-
-def test_gene_diagnostic_counts_observed_samples_and_keeps_unknowns(cpm, reference, accepted, candidates):
-    table, samples = cpm
-    comparison = rna.compare_genes(table, samples, reference, accepted, candidates)
-    audit = comparison.gene_diagnostic.set_index("peptide")
-    assert audit.loc["NCOVERLAP", "RNA_status"] == "source_gene_RNA_detected"
-    assert audit.loc["NCOVERLAP", "positive_RNA_sample_count"] == 1
-    assert audit.loc["NCZERO", "RNA_status"] == "source_gene_RNA_not_detected"
-    assert audit.loc["NCZERO", "positive_RNA_sample_count"] == 0
-    assert audit.loc["NCMISSING", "RNA_status"] == "no_supported_source_assignment"
-    assert pd.isna(audit.loc["NCMISSING", "positive_RNA_sample_count"])
-    assert audit.loc["NCABSENT", "RNA_status"] == "source_gene_missing_RNA_measurement"
-    pairs = comparison.source_gene_values.set_index(["peptide", "gene_id"])
-    assert pairs.loc[("NCOVERLAP", "ENSG0001"), "positive_sample_count"] == 1
-
-
 def test_recorded_snv_model_keeps_explicit_transcript_when_gene_column_is_empty(accepted, candidates):
     hits = pd.DataFrame(columns=["peptide", "gene", "orf_spelling", "substitutions", "orf"])
     variants = pd.DataFrame(
@@ -325,7 +289,6 @@ def test_recorded_snv_model_keeps_explicit_transcript_when_gene_column_is_empty(
     )
     rows = rna._recorded_hit_candidates(accepted, hits, variants)
     assert {row["gene_token"] for row in rows} == {"", "ENST0001.2"}
-    assert all(row["source_transcript_ids"] == "ENST0001.2" for row in rows)
     assert all(row["matched_spelling"] == "MATCHED" for row in rows)
     assert all(row["substitutions"] == "1" for row in rows)
 

@@ -2,6 +2,7 @@
 
 import pytest
 
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import phase1_orfs
 
 
@@ -21,7 +22,7 @@ def catalogue(tmp_path):
 
 @pytest.fixture
 def canonical():
-    return phase1_orfs.SubstringIndex([phase1_orfs.mpnst_dia.normalize_il("MSNAGGQFSTVR")])
+    return phase1_orfs.SubstringIndex([normalize_peptide_sequence("MSNAGGQFSTVR")])
 
 
 def test_orf_table_normalises_and_reads_tiers(catalogue):

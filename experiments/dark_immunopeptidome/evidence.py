@@ -8,6 +8,7 @@ import numpy as np
 import pandas as pd
 from matplotlib.colors import to_hex, to_rgb
 from matplotlib.figure import Figure
+from matplotlib.lines import Line2D
 from matplotlib.text import Text
 from matplotlib.transforms import Affine2D, Bbox, ScaledTranslation
 
@@ -170,6 +171,15 @@ def evidence_ppm(ax: plt.Axes, fragments: pd.DataFrame, xlim: tuple[float, float
     ax.set_ylabel("ppm", fontsize=AXIS_LABEL_SIZE)
 
 
+def fragment_handles(fragments: pd.DataFrame, alpha: float = 1.0) -> list[Line2D]:
+    """Return fragment keys in m/z order for both evidence and standalone exports."""
+    ordered = fragments.sort_values("library_mz")
+    return [
+        Line2D([], [], color=color, lw=LW["large"], alpha=alpha, label=_ion_label(*_parse_fragment_label(ion)))
+        for ion, color in zip(ordered.fragment, fragment_ramp(len(ordered)), strict=True)
+    ]
+
+
 def evidence_xic(ax: plt.Axes, xic: pd.DataFrame, fragments: pd.DataFrame) -> None:
     """Plot fragment elution profiles in m/z order."""
     mz = dict(zip(fragments.fragment, fragments.library_mz, strict=True))
@@ -186,6 +196,7 @@ def evidence_xic(ax: plt.Axes, xic: pd.DataFrame, fragments: pd.DataFrame) -> No
     ax.set_xlabel("RT (min)", fontsize=AXIS_LABEL_SIZE)
     ax.set_ylabel("intensity (10⁴)", fontsize=AXIS_LABEL_SIZE)
     ax.legend(
+        handles=fragment_handles(fragments, alpha=0.9),
         loc="center left",
         bbox_to_anchor=(1.02, 0.5),
         ncols=2,
@@ -229,39 +240,51 @@ def prepare_mirror(fragments: pd.DataFrame) -> pd.DataFrame:
     return table
 
 
-def draw_evidence(fig: Figure, evidence_dir: Path) -> None:
-    """Draw mirrored DIA intensities, fragment mass errors and elution profiles."""
+def load_evidence(evidence_dir: Path) -> dict:
+    """Read the recorded DIA extraction once for composite, panel and legend exports."""
     fragments = pd.read_csv(evidence_dir / "ilwp_dia_fragments.csv")
     receipt = json.loads((evidence_dir / "ilwp_dia_receipt.json").read_text())
     selected = pd.read_parquet(evidence_dir / "selected_report.parquet").iloc[0]
-    xic_table = pd.read_csv(evidence_dir / "ilwp_dia_xic.csv").loc[:, ["rt_min", *fragments.fragment]]
+    return {
+        "fragments": fragments,
+        "mirror": prepare_mirror(fragments),
+        "xic": pd.read_csv(evidence_dir / "ilwp_dia_xic.csv").loc[:, ["rt_min", *fragments.fragment]],
+        "pep": selected.PEP,
+        "correlation": receipt["mirror_pearson"],
+    }
+
+
+def draw_evidence(fig: Figure, evidence: dict) -> list[plt.Axes]:
+    """Draw mirrored DIA intensities, fragment mass errors and elution profiles."""
+    fragments = evidence["fragments"]
     spectrum_width = figure6.plot_settings.preset_sizes["0.33"]
     elution_width = figure6.plot_settings.preset_sizes["0.15"]
     mirror = figure6._axes(fig, (8, 13, spectrum_width, 20), boxed=False)
-    mpnst_mirror(mirror, prepare_mirror(fragments))
-    figure6._title(mirror, f"ABL1 intORF DIA evidence\nPEP {selected.PEP:.0e}; r = {receipt['mirror_pearson']:.2f}")
+    mpnst_mirror(mirror, evidence["mirror"])
+    figure6._title(mirror, f"ABL1 intORF DIA evidence\nPEP {evidence['pep']:.0e}; r = {evidence['correlation']:.2f}")
     mirror.tick_params(labelbottom=False)
     ppm = figure6._axes(fig, (8, 6, spectrum_width, 6), boxed=False)
     evidence_ppm(ppm, fragments, mirror.get_xlim())
     xic = figure6._axes(fig, (8 + spectrum_width + 14, 6, elution_width, 27), boxed=False)
-    evidence_xic(xic, xic_table, fragments)
+    evidence_xic(xic, evidence["xic"], fragments)
     figure6._title(xic, "fragment elution")
     xic.tick_params(axis="x", labelrotation=45)
+    return [mirror, ppm, xic]
 
 
-def export_evidence(output_dir: Path, evidence_dir: Path) -> None:
+def export_evidence(output_dir: Path, evidence: dict) -> None:
     """Export an unlettered DIA panel at its measured extent without scaling text.
 
     Parameters
     ----------
     output_dir : pathlib.Path
         Local artifact directory for PDF, editable SVG and PNG output.
-    evidence_dir : pathlib.Path
-        Directory containing the recorded DIA fragment extraction.
+    evidence : dict
+        Recorded DIA extraction returned by ``load_evidence``.
     """
     output_dir.mkdir(parents=True, exist_ok=True)
     fig = plt.figure(figsize=(figure6.SIZE[0] / figure6.MM, figure6.SIZE[1] / figure6.MM), dpi=300)
-    draw_evidence(fig, evidence_dir)
+    draw_evidence(fig, evidence)
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     bounds = Bbox.union([ax.get_tightbbox(renderer) for ax in fig.axes])

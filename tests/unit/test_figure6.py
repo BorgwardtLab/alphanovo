@@ -10,6 +10,8 @@ from experiments.dark_immunopeptidome.figure6 import (
     EXAMPLE_PEPTIDE,
     _draw_screen,
     _flow,
+)
+from experiments.dark_immunopeptidome.tables import (
     annotate_phase1,
     annotate_variants,
     category_counts,

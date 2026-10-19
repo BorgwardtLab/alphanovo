@@ -17,16 +17,16 @@ import typer
 from loguru import logger
 from lxml import etree
 from matplotlib import font_manager
-from matplotlib.textpath import TextToPath
 from pypdf import PdfReader, PdfWriter, Transformation
 
-from alphanovo.utils.figures.defaults import plot_settings
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data, figure6, flow, flow_display, logo, mpnst_dia, rna
-from experiments.dark_immunopeptidome.evidence import draw_evidence, export_evidence
-from experiments.dark_immunopeptidome.gating import prepare_gating
+from experiments.dark_immunopeptidome import tables as table_source
+from experiments.dark_immunopeptidome.evidence import draw_evidence, export_evidence, load_evidence
 from experiments.dark_immunopeptidome.legends import export_legends
-from experiments.dark_immunopeptidome.shared.panel_style import ORANGE, TEXT_SIZE, apply_panel_style
+from experiments.dark_immunopeptidome.shared.panel_style import apply_panel_style
 
+ASSETS = Path(__file__).parent / "assets"
 STEM = "figure_6"
 PT_PER_MM = 72 / 25.4
 SVG = "http://www.w3.org/2000/svg"
@@ -37,139 +37,6 @@ def digest(path: Path) -> str:
     """Return a file's SHA-256 for the build record."""
     with path.open("rb") as handle:
         return hashlib.file_digest(handle, "sha256").hexdigest()
-
-
-def _schematic_text_width(text: str, size: float) -> float:
-    assert text
-    assert size > 0
-    prop = font_manager.FontProperties(family="Arimo", size=size)
-    return TextToPath().get_text_width_height_descent(text, prop, ismath=False)[0]
-
-
-def _schematic_construct_cell(
-    construct: etree._Element, name: str, bounds: tuple[float, float], size: float, style: str
-) -> float:
-    assert name in ("pUBC", "SP", "PEPTIDE", "IRES", "GFP", "P2A", "PuroR")
-    left, width = bounds
-    assert width > 0
-    middle, height, tip = 32.99, size * 1.3, size * 0.5
-    top, bottom = middle - height / 2, middle + height / 2
-    if name in ("GFP", "PuroR"):
-        points = (
-            (left, top),
-            (left + width - tip, top),
-            (left + width, middle),
-            (left + width - tip, bottom),
-            (left, bottom),
-        )
-        etree.SubElement(
-            construct,
-            f"{{{SVG}}}polygon",
-            {
-                "class": "cls-11" if name == "GFP" else "cls-20",
-                "points": " ".join(f"{x},{y}" for x, y in points),
-            },
-        )
-    else:
-        rectangle = etree.SubElement(
-            construct,
-            f"{{{SVG}}}rect",
-            {
-                "class": "cls-20",
-                "x": str(left),
-                "y": str(top),
-                "width": str(width),
-                "height": str(height),
-            },
-        )
-        if name == "PEPTIDE":
-            rectangle.set("style", f"fill:{ORANGE}")
-    center = left + (width - (tip if name in ("GFP", "PuroR") else 0)) / 2
-    node = etree.SubElement(
-        construct,
-        f"{{{SVG}}}text",
-        {
-            "x": str(center),
-            "y": str(middle + size * 0.32),
-            "text-anchor": "middle",
-            "style": style,
-        },
-    )
-    node.text = name
-    return center
-
-
-def _reflow_schematic_construct(svg: etree._ElementTree, size: float) -> None:
-    labels = {node.text: node for node in svg.findall(".//s:text", {"s": SVG})}
-    construct = labels["pUBC"].getparent()
-    promoter = construct.find("s:g", {"s": SVG})
-    assert promoter is not None
-    assert construct is labels["PEPTIDE"].getparent()
-    style = labels["pUBC"].attrib["style"]
-    padding, tip, stop_width = size * 0.18, size * 0.5, 4.38
-    names = ("pUBC", "SP", "PEPTIDE", "IRES", "GFP", "P2A", "PuroR")
-    widths = {name: _schematic_text_width(name, size) + 2 * padding for name in names}
-    widths.update({name: widths[name] + tip for name in ("GFP", "PuroR")})
-    left, right, middle, height = 90.0, 315.07, 32.99, size * 1.3
-    required = sum(widths.values()) + stop_width + padding
-    if left + required > right:
-        raise ValueError("Workflow construct cannot hold its labels at the requested physical width")
-    top = middle - height / 2
-    for node in tuple(construct):
-        construct.remove(node)
-    etree.SubElement(
-        construct,
-        f"{{{SVG}}}line",
-        {
-            "class": "cls-6",
-            "x1": "85.81",
-            "x2": str(right),
-            "y1": str(middle),
-            "y2": str(middle),
-        },
-    )
-    for name in names:
-        width = widths[name]
-        center = _schematic_construct_cell(construct, name, (left, width), size, style)
-        left += width
-        if name == "pUBC":
-            promoter.set("transform", f"translate({center - 107.24} {top - 28.15})")
-            construct.append(promoter)
-            left += padding
-        elif name == "PEPTIDE":
-            etree.SubElement(
-                construct,
-                f"{{{SVG}}}rect",
-                {
-                    "class": "cls-18",
-                    "x": str(left),
-                    "y": str(top),
-                    "width": str(stop_width),
-                    "height": str(height),
-                },
-            )
-            labels["STOP"].set("transform", f"translate({left + stop_width / 2} {top - size * 0.25})")
-            construct.append(labels["STOP"])
-            left += stop_width
-    assert left <= right
-
-
-def _reflow_schematic_captions(svg: etree._ElementTree, size: float, view_box: list[float]) -> None:
-    labels = {node.text: node for node in svg.findall(".//s:text", {"s": SVG})}
-    donor = labels["HLA-A*02:01⁺"].getparent()
-    lines = donor.findall("s:text", {"s": SVG})
-    assert len(lines) == 4
-    assert labels["EpiScan 293T"].getparent() is donor
-    padding, spacing = size * 0.25, size * 1.3
-    center = max(50, max(_schematic_text_width(node.text, size) for node in lines) / 2 + padding)
-    # The knockout caption may extend beneath the construct, where there is no drawing.
-    baseline = min(92.04, view_box[3] - padding - size * 0.25 - spacing * (len(lines) - 1))
-    for index, node in enumerate(lines):
-        node.set("x", str(center))
-        node.set("y", str(baseline + spacing * index))
-    labels["selection"].set("y", str(float(labels["Puromycin"].attrib["y"]) + spacing))
-    library = labels["Noncanonical immunopeptidome library"]
-    labels["(n=1,704 peptides, 3 barcodes/peptide)"].set("y", str(float(library.attrib["y"]) + spacing))
 
 
 def _validate_schematic_text(svg: etree._ElementTree, schematic_pdf: Path) -> None:
@@ -187,59 +54,6 @@ def _validate_schematic_text(svg: etree._ElementTree, schematic_pdf: Path) -> No
                 for span in line["spans"]:
                     if not page.rect.contains(pymupdf.Rect(span["bbox"])):
                         raise ValueError(f"Workflow text overflows its canvas: {span['text']}")
-
-
-def _scale_schematic_strokes(svg: etree._ElementTree, scale: float) -> None:
-    assert scale > 0
-    styles = svg.findall(".//s:style", {"s": SVG})
-    assert styles
-    minimum = plot_settings.linewidths["small"] / scale
-    for style in styles:
-        style.text = re.sub(
-            r"stroke-width:\s*([\d.]+)px",
-            lambda match: f"stroke-width: {max(float(match[1]), minimum)}px",
-            style.text,
-        )
-
-
-def _prepare_schematic(output_dir: Path, schematic_svg: Path, size_mm: tuple[float, float]) -> etree._ElementTree:
-    svg = etree.parse(str(schematic_svg), etree.XMLParser(resolve_entities=False))
-    groups = [g for g in svg.findall("./s:g/s:g", {"s": SVG}) if g.find(".//s:image", {"s": SVG}) is not None]
-    if len(groups) != 1:
-        raise ValueError("Expected one embedded experimental plot in the supplied schematic")
-    groups[0].getparent().remove(groups[0])
-    root = svg.getroot()
-    view_box = [float(value) for value in root.attrib["viewBox"].split()]
-    assert len(view_box) == 4
-    scale = min(size_mm[0] * PT_PER_MM / view_box[2], size_mm[1] * PT_PER_MM / view_box[3])
-    assert scale > 0
-    new_size = TEXT_SIZE / scale
-    for node in svg.findall(".//s:text", {"s": SVG}):
-        style = node.attrib["style"]
-        old_size = float(re.search(r"font-size:([\d.]+)px", style)[1])
-        transform = node.get("transform")
-        if transform and node.get("text-anchor") != "middle":
-            coordinates = re.fullmatch(r"translate\(([\d.]+) ([\d.]+)\)", transform)
-            if coordinates is None:
-                raise ValueError(f"Unsupported workflow text transform: {transform}")
-            x, y = (float(value) for value in coordinates.groups())
-            old_width = _schematic_text_width("".join(node.itertext()), old_size)
-            node.set("transform", f"translate({x + old_width / 2} {y})")
-            node.set("text-anchor", "middle")
-        if node.text == "Dark immunopeptidome library":
-            node.text = "Noncanonical immunopeptidome library"
-        node.set("style", re.sub(r"font-size:[\d.]+px", f"font-size:{new_size}px", style))
-    _reflow_schematic_construct(svg, new_size)
-    _reflow_schematic_captions(svg, new_size, view_box)
-    _scale_schematic_strokes(svg, scale)
-    root.set("width", f"{size_mm[0]}mm")
-    root.set("height", f"{size_mm[1]}mm")
-    edited_svg = output_dir / "figure_6_schematic.svg"
-    svg.write(str(edited_svg), xml_declaration=True, encoding="utf-8")
-    schematic_pdf = output_dir / "figure_6_schematic.pdf"
-    cairosvg.svg2pdf(url=str(edited_svg), write_to=str(schematic_pdf))
-    _validate_schematic_text(svg, schematic_pdf)
-    return svg
 
 
 def _legend_placements(legends: list[dict], boxes: dict[str, list[float]]) -> list[dict]:
@@ -297,7 +111,15 @@ def compose(output_dir: Path, schematic_svg: Path, legends: list[dict]) -> None:
     """
     layout_path = output_dir / f"{STEM}_layout.json"
     layout = json.loads(layout_path.read_text())
-    svg = _prepare_schematic(output_dir, schematic_svg, tuple(layout["schematic_box_mm"][2:]))
+    svg = etree.parse(str(schematic_svg), etree.XMLParser(resolve_entities=False))
+    root = svg.getroot()
+    size_mm = [float(root.attrib[key].removesuffix("mm")) for key in ("width", "height")]
+    if not np.allclose(size_mm, layout["schematic_box_mm"][2:]):
+        raise ValueError("Prepared schematic dimensions differ from the figure layout")
+    shutil.copyfile(schematic_svg, output_dir / "figure_6_schematic.svg")
+    schematic_pdf = output_dir / "figure_6_schematic.pdf"
+    cairosvg.svg2pdf(url=str(schematic_svg), write_to=str(schematic_pdf))
+    _validate_schematic_text(svg, schematic_pdf)
     layout["legends"] = _legend_placements(legends, layout["legend_boxes_mm"])
     layout_path.write_text(json.dumps(layout, indent=2) + "\n")
     page = PdfReader(output_dir / f"{STEM}_plots.pdf").pages[0]
@@ -345,20 +167,20 @@ def frozen_ms_tables(ms_results: Path, genome_targets: Path) -> dict[str, pd.Dat
     )
     tables = {name: pd.read_csv(ms_results / f"{name}.csv", keep_default_na=False) for name in names}
     screen = tables["screen_reidentified"]
-    overlap = figure6.reidentified_screen(tables["screen_overlap"])
+    overlap = table_source.reidentified_screen(tables["screen_overlap"])
     pd.testing.assert_frame_equal(screen, overlap, check_dtype=False)
     if not np.array_equal(screen.is_binder, screen.weighted_log2fc > data.BINDER_LOG2FC_THRESHOLD):
         raise ValueError("Screen positive flags differ from the established assay criterion")
-    matrix = figure6.annotate_genome(tables["mpnst_detections"], pd.read_csv(genome_targets))
-    counts, response = figure6.population_tables(matrix)
+    matrix = table_source.annotate_genome(tables["mpnst_detections"], pd.read_csv(genome_targets))
+    counts, response = table_source.population_tables(matrix)
     pd.testing.assert_frame_equal(counts, tables["cell_line_counts"], check_dtype=False)
     pd.testing.assert_frame_equal(response, tables["c_terminal_response"], check_dtype=False)
     tables["mpnst_detections"] = matrix
-    tables["orf_categories"] = figure6.category_counts(matrix)
+    tables["orf_categories"] = table_source.category_counts(matrix)
     return tables
 
 
-def _load_cytometry(flow_root: Path, flow_samples: Path, sorting_artwork: Path, output_dir: Path) -> dict:
+def _load_cytometry(flow_root: Path, flow_samples: Path, sorting_display: Path, output_dir: Path) -> dict:
     events, histograms, records = flow.load_events(flow_root, flow_samples, output_dir / "flow")
     cytometry = {
         "events": events,
@@ -370,7 +192,7 @@ def _load_cytometry(flow_root: Path, flow_samples: Path, sorting_artwork: Path, 
     centres, density, levels, outliers = flow.contour_density(events[contour_record["sample_id"]], cytometry["config"])
     cytometry["contour"] = centres, density, levels, outliers
     cytometry["sorting_display"] = flow_display.calibrated_contour(
-        cytometry["contour"], contour_record, sorting_artwork
+        cytometry["contour"], contour_record, sorting_display
     )
     np.savez_compressed(output_dir / "flow/contour_density.npz", centres=centres, density=density, levels=levels)
     pd.DataFrame(outliers, columns=["gfp_display", "apc_display"]).to_csv(
@@ -402,7 +224,10 @@ def _prepare_logo(screen: pd.DataFrame, library_fasta: Path, output_dir: Path) -
         "".join(f">tested_{i + 1}\n{p}\n" for i, p in enumerate(screen.peptide))
     )
     (logo_dir / "tested.fa").write_text(
-        "".join(f">tested_{i + 1}\n{p.replace('I', 'L')}\n" for i, p in enumerate(screen.peptide))
+        "".join(
+            f">tested_{i + 1}\n{normalize_peptide_sequence(p).replace('I', 'L')}\n"
+            for i, p in enumerate(screen.peptide)
+        )
     )
     for length, peptides in data.binder_motifs(screen, lengths=(9,)).items():
         weights, frequencies, heights = logo.logo_values(peptides, background)
@@ -492,9 +317,10 @@ def _draw_sheet(
     output_dir: Path, tables: dict, cytometry: dict, comparison: rna.RNAComparison, evidence_dir: Path
 ) -> list[dict]:
     matrix = tables["mpnst_detections"]
-    export_evidence(output_dir / "evidence", evidence_dir)
+    evidence = load_evidence(evidence_dir)
+    export_evidence(output_dir / "evidence", evidence)
     response = tables["c_terminal_class_response"].set_index("class")
-    legends = export_legends(output_dir / "legends", response, pd.read_csv(evidence_dir / "ilwp_dia_fragments.csv"))
+    legends = export_legends(output_dir / "legends", response, evidence["fragments"])
     totals = {name: int(matrix.population.eq(name).sum()) for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)}
     motifs = {9: pd.read_csv(output_dir / "logos/9mer_heights.csv", index_col=0, float_precision="round_trip")}
     figure6._render_sheet(
@@ -508,7 +334,7 @@ def _draw_sheet(
         tables["screen_reidentified"],
         motifs,
         cytometry,
-        partial(draw_evidence, evidence_dir=evidence_dir),
+        partial(draw_evidence, evidence=evidence),
         partial(figure6.draw_rna, values=comparison.values),
         legends,
     )
@@ -523,9 +349,9 @@ def main(  # noqa: PLR0913
     rna_dir: Path = typer.Option(..., exists=True, file_okay=False),
     gene_reference: Path = typer.Option(..., exists=True, dir_okay=False),
     orf_gene_map: Path = typer.Option(..., exists=True, dir_okay=False),
-    sorting_artwork: Path = data.FIGURE_DATA_DIR / "provenance/fig6.pdf",
-    ms_results: Path = data.ARTIFACTS_DIR,
-    schematic: Path = data.INPUTS_DIR / "fig6_schematic.svg",
+    sorting_display: Path = ASSETS / "sorting_display.json",
+    ms_results: Path = Path("results/fig6_mpnst_tables"),
+    schematic: Path = ASSETS / "fig6_schematic.svg",
     evidence_dir: Path = data.INPUTS_DIR / "evidence",
     output_dir: Path = Path("results/fig6_mpnst"),
 ) -> None:
@@ -552,22 +378,28 @@ def main(  # noqa: PLR0913
         ms_results=ms_results,
         output_dir=output_dir / "rna",
     )
-    cytometry = _load_cytometry(flow_root, flow_samples, sorting_artwork, output_dir)
+    cytometry = _load_cytometry(flow_root, flow_samples, sorting_display, output_dir)
     screen = tables["screen_reidentified"]
     library_fasta = flow_root / "Logo/Figure 6j/libHL003_mpnst.fa"
     _prepare_logo(screen, library_fasta, output_dir)
     legends = _draw_sheet(output_dir, tables, cytometry, comparison, evidence_dir)
     compose(output_dir, schematic, legends)
-    gating_source = flow_root / "FACS/Supplementary Figure S3/Supplementary Figure S3.ai"
-    prepare_gating(gating_source, output_dir / "gating")
+    gating_source = ASSETS / "gating.pdf"
+    gating_dir = output_dir / "gating"
+    gating_dir.mkdir(exist_ok=True)
+    shutil.copyfile(gating_source, gating_dir / "gating.pdf")
+    with pymupdf.open(gating_source) as document:
+        document[0].get_pixmap(dpi=300).save(gating_dir / "gating.png")
     inputs = [
         flow_samples,
         genome_targets,
         schematic,
         gating_source,
-        sorting_artwork,
+        ASSETS / "provenance.json",
+        sorting_display,
         library_fasta,
         *ms_results.glob("*.csv"),
+        *ms_results.glob("*.json"),
         *evidence_dir.iterdir(),
         *comparison.input_paths,
     ]

@@ -1,69 +1,36 @@
 # Figure 6: noncanonical peptides in MPNST cell lines
 
-The renderer preserves the accepted mass-spectrometry measurements and uses a
-four-row a–l arrangement in narrative order. Panels a–d show sources, ORF
-counts by prior peptide evidence, peptide counts and interferon response. Panel e
-compares source-gene RNA to the left of the compact workflow f. Panels g–j show the pooled library,
-screen response, screen replicates and the positive 9-mer logo. Panel k shows
-peptide pulsing beside l, which shows the recorded DIA extraction. The fixed canvas
-is 180 mm wide and at most 170 mm high. Axis labels are 7 pt; panel c's cell-line
-sample IDs use 6 pt. Titles, ticks, general annotations and workflow text are 6 pt;
-compact sorting labels and ticks use the 5 pt floor. Fragment labels and the
-peptide sequence are 7 pt; composite letters are bold 7 pt. Fragment numbers
-use full-height digits, and displaced ion labels have gray dashed leaders to
-their peaks, visually distinct from the measured sticks. Cleavage marks around
-the peptide sequence use physical offsets from the rendered residue positions.
-Mirror peaks and fragment-elution curves use the same shared stroke width as Figure 4.
-Panel b shows absolute ORF counts without catalogue denominators; “no prior” /
-“peptide evidence” appears on two lines and refers to the GENCODE annotation. Plot
-edges align within rows, and the two panel-c y-labels share the same horizontal
-position. Panel e's
-title identifies RNA expression; peptide-to-gene mapping coverage remains in
-the RNA audits rather than the title.
-The fragment-ion key sits beside the elution curves in panel l and is also
-exported as an independent artifact; it is not repeated in the workflow.
-Condition keys identify control and treatment within panels g and k, with
-separate standalone keys for pooled-library and peptide-pulsing conditions.
-The bubble-size key sits beneath d, with a compact class-colour key beside d
-and a second class-colour key beside j. All reserve their measured dimensions
-in the layout and use the same palette. The compact workflow
-resizes construct cells to their rendered labels and keeps complete cell
-descriptions within its canvas. Input cytometry records retain their original
-e/f/i identifiers; displayed lettering follows the new narrative order.
-The workflow uses the `0.725` width preset, with RNA centred vertically beside
-it to reduce the gap between panels while preserving readable typography.
-The flow-cytometry plot in f uses a square axes box; its recorded density,
-outliers and gate coordinates are unchanged.
-Panel i retains every observed point and tightens the negative axis margins;
-two peptide annotations approach from above the main cluster and the third
-from below-right, with arrowheads touching the highlighted circles.
-The shared residue key identifies colours without attaching detection counts
-to the motif. Exact class detection counts remain in the plotting tables.
+The workflow has two commands: regenerate the scientific tables from recorded
+search outputs, then render the figure from those tables, flow events and RNA.
+Run both from the repository root with system-installed Arimo regular, bold and
+italic fonts. Dependencies are pinned by `uv.lock`.
 
-## Build
-
-From this checkout, with installed Arimo regular and bold faces, first extract
-the existing reference-header associations into an explicit local map. This
-reads accepted source IDs and their original headers, without searching
-sequences or reconstructing unavailable gene assignments:
+## Regenerate the tables
 
 ```bash
-uv run --locked --extra dev --extra dark-immunopeptidome python - <<'PY'
-from pathlib import Path
-
-import pandas as pd
-
-from experiments.dark_immunopeptidome import data, rna
-
-rna.extract_orf_gene_map(
-    Path("results/fig6_mpnst/inputs/orf_gene_map.tsv"),
-    pd.read_csv(data.ARTIFACTS_DIR / "mpnst_detections.csv", keep_default_na=False),
-    data.ARTIFACTS_DIR,
-)
-PY
+uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.dark_immunopeptidome.tables \
+  --output-dir results/fig6_mpnst_tables
 ```
 
-Render with the supplied per-sample CPM and GENCODE v42 reference:
+`tables.py` retains the peptide population, source assignment, ORF recovery,
+interferon response and EpiScan overlap calculations. It produces
+`mpnst_detections.csv`, `cell_line_counts.csv`, `orf_categories.csv`,
+`c_terminal_response.csv`, `c_terminal_class_response.csv`,
+`phase1_orf_hits.csv`, `phase1_orf_recovery.csv`, `screen.csv`,
+`screen_overlap.csv` and `screen_reidentified.csv`. It also extracts the
+original reference-header associations into `orf_gene_map.tsv` for RNA source
+mapping. `tables.json` records input/code hashes and table sizes.
+
+Inputs are the recorded DIA-NN report, searched FASTA and extension manifest,
+per-well predictions, source matches, contaminant references, phase-1 ORF
+catalogue, recorded SNV matches and screen workbook. Their locations remain in
+`data.py`, `mpnst_dia.py` and `phase1_orfs.py`; they are read without modification.
+The calculation reuses `alphanovo.utils.peptides.normalize_peptide_sequence`
+and `alphanovo.utils.mass_equivalent`. It retains canonical precedence,
+I/L equivalence, the existing substitution-depth limit, and the original assay
+threshold. It does not rerun inference or DIA searches.
+
+## Render
 
 ```bash
 uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.dark_immunopeptidome.render \
@@ -72,136 +39,58 @@ uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.d
   --genome-targets /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20260923/inputs/genome/target_summary.csv \
   --rna-dir /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/RSEM \
   --gene-reference /fs/pool/pool-mann-projects/Lebedev/dark/pxg/ref/gencode.v42.primary_assembly.annotation.gtf.gz \
-  --orf-gene-map results/fig6_mpnst/inputs/orf_gene_map.tsv \
-  --ms-results /fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs \
+  --orf-gene-map results/fig6_mpnst_tables/orf_gene_map.tsv \
+  --ms-results results/fig6_mpnst_tables \
   --output-dir results/fig6_mpnst
 ```
 
-`--schematic`, `--evidence-dir` and `--sorting-artwork` select the original
-workflow, recorded DIA extraction and vector artwork supplying sorting gates.
-Outputs are local and ignored: PDF, editable SVG, 300-dpi PNG, independent
-unlettered keys, typography-corrected supplementary gating artwork, plotting
-tables, compensated event Parquet files, RNA values/associations/coverage audits
-and `build.json` with input/code and resolved regular/bold/italic font hashes.
-The unlettered DIA panel is also exported to `evidence/panel_l.pdf`, `.svg` and
-`.png` for separate inspection.
-Input storage is protected against output writes. No search or
-sequence-acceptance step is rerun.
+The renderer adds the recorded exact genome/transcriptome source assignments
+without changing detection membership. `--evidence-dir` selects the recorded
+DIA extraction; its default is the `evidence` directory under `data.INPUTS_DIR`.
+The mirror, fragment mass errors and chromatograms all use this extraction.
+The figure layout, labels, measured legend space and editable text are preserved.
 
-## Shared figure
+Outputs include `figure_6.pdf`, `figure_6.svg`, `figure_6.png`, the scientific
+tables, compensated event Parquet files under `flow/`, logo weights/frequencies/
+heights under `logos/`, RNA values and source associations under `rna/`,
+standalone keys under `legends/`, and the unlettered DIA export under `evidence/`.
+`build.json` records the command, input/code hashes and resolved font hashes.
+Outputs default to ignored local directories; input storage is protected.
 
-The current shared publication PDF is
-`/fs/pool/pool-mann-borgwardt/alphanovo/mpnst/figures/figure6/figure_6.pdf`.
-The same directory holds the editable SVG, 300-dpi PNG, standalone panels and
-keys, plotting tables, RNA audits and cytometry display records. `build.json`
-records the producer command and input/code hashes; `provenance/` holds the
-explicit ORF-to-gene map and publication metadata identifying the producing
-Git revision. Render locally, inspect the artwork, then copy the accepted
-outputs to this directory and update the manuscript's
-`figures/fig6/fig6.pdf`, caption and panel references together.
+## Fixed artwork
 
-## Scientific inputs and calculations
+`assets/fig6_schematic.svg` is the prepared editable workflow;
+`assets/gating.pdf` preserves the supplementary gating artwork with editable
+labels. `assets/sorting_display.json` records the original axis ticks and gate
+vertices. `assets/provenance.json` identifies their original sources, hashes and
+producing revision. `--schematic` and `--sorting-display` can select replacements.
+Artwork is consumed directly, without reconstructing its labels and geometry at
+render time. The renderer checks the schematic dimensions and text bounds.
+The measured contour is still recalculated from the supplied events and
+registered to the recorded display coordinates.
 
-- `render.frozen_ms_tables` reads the original PR #287 results, verifies the
-  unchanged screen membership/threshold and per-condition measurements, and
-  assigns exact I/L genome/transcriptome matches their own source category.
-- `flow.py` checks every CSV against its workspace population count, identifies
-  the same events in raw FCS by scatter coordinates, verifies raw fluorescence
-  at CSV precision, checks the FCS and workspace spillover matrices, and applies
-  compensation exactly once. Exported populations are never gated again.
-- Histograms use the recorded APC logarithmic transforms and 256 bins. Display
-  smoothing uses a Gaussian standard deviation of 0.05 log10 intensity units,
-  reflected display boundaries and truncation at four standard deviations.
-  Every biological replicate is drawn with its condition colour and solid
-  outline, with replicate opacity 1.0/0.72/0.46 and fill opacity 0.12. Artwork
-  legends identify conditions only; replicate definitions and gated-cell counts
-  are in the manuscript caption and supplementary population table.
-  Each smoothed curve is normalized to its own maximum. Raw counts and
-  unsmoothed peak-normalized values are retained beside the smoothed values. Underflow, overflow and nonfinite counts are
-  separate; values are not clamped into displayed edge bins.
-- Contours are calculated using the recorded workspace GFP biexponential and
-  APC logarithmic transforms, a 256-square grid, one-bin Gaussian bandwidth and
-  10–90% integrated-density levels; exterior events are shown.
-  `flow_display.py` registers these coordinates to the original artwork's
-  labelled ticks using a calibrated biexponential display, preserving density
-  values, outliers, contour levels and histogram processing. The original four
-  vector gates are annotated top-to-bottom as 0.5%, 2%, 10% and 20%, with external
-  leaders. `flow/display_calibration.json` records the display calibration and
-  artwork-derived geometry, without claiming recovered numerical sorter
-  thresholds. Contours and outliers use the same shared gray.
-- `logo.py` merges I into L before background counting, Hobohm1 clustering
-  and position-frequency calculation. Original assay sequences remain in
-  `tested_assay_encoded.fa` and the weights tables. One pooled
-  residue background covers all tested peptides, regardless of response or
-  length. Positive sequences are processed in stable screen-rank order.
-  Hobohm1 joins unassigned sequences to the first representative with identity
-  strictly greater than 0.63; each sequence has weight 1/cluster size. There are
-  no pseudocounts. At position i, D=sum(p log2(p/q)); signed heights are
-  D*p*sign(log2(p/q)), with zero height for unobserved residues. Weights,
-  frequencies, heights and FASTA/PSSM files are saved.
-- This is a repository implementation of the published
-  [Seq2Logo method](https://doi.org/10.1093/nar/gks469), not execution of the
-  proprietary Seq2Logo 2.2 distribution. Its official download requires an
-  academic request and an emailed download link.
-- `gating.py` retains the collaborator's original gates, event images, histograms
-  and sorting annotations. It replaces selectable labels and their duplicated
-  Illustrator glyph outlines with editable Arimo text, preserving scientific
-  paint operations. Logo glyph shapes are paths because their heights encode
-  data; labels and other text stay editable.
+## Calculations retained for the figure
 
-## Provenance
+- `flow.py` verifies CSV events against the raw FCS and workspace, checks the
+  spillover matrix, compensates once and retains every biological replicate.
+  Histograms use the recorded transforms, retain raw counts and account for
+  underflow, overflow and nonfinite events. Display smoothing and probability
+  contours use the existing settings. `flow_display.py` changes display
+  coordinates without changing density, contour levels or event membership.
+- `logo.py` uses the shared I/L normalization, spelling the merged residue as L
+  for the existing logo. Original assay sequences remain in the exports.
+  Pooled background frequencies, greedy Hobohm1 weights, zero pseudocounts and
+  signed KL heights are unchanged. Glyph outlines encode heights; labels remain
+  editable text.
+- `rna.py` averages the supplied gene CPM over all twelve samples, including
+  zeros, and plots distinct genes with mean CPM > 0. GENCODE v42 GTF identifiers
+  resolve all recorded candidate genes; ambiguous assignments and overlapping
+  groups are retained. The RNA tables record source associations and explain
+  exclusions caused by missing mappings, missing RNA or zero expression.
+  Gene expression is not used as evidence of a particular transcript isoform.
 
-The preceding package at
-`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/` is unchanged. Its `inputs/`,
-`outputs/` and `provenance/` document the existing MS population, source screening,
-ORF recovery, selected DIA extraction and original schematic. Large search inputs
-remain in place and are referenced by the original upstream manifest.
-
-The update at
-`/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/updates/20260923/` contains the
-original Dropbox archive/files, hashes, explicit replicate mapping, small genome
-mapping results, local-correction provenance, code snapshot/patch and all derived
-values. It records Overleaf commit `611b2b9a101b640e167cfa5ccfd01640f33ab90e`.
-The local revision adds RNA and renumbers DIA evidence to l. Manuscript changes
-are prepared as a patch and compiled locally before any confirmed external
-write. Include the artwork at `width=180mm`, centered inside `breakablefigure`,
-so the caption can continue onto the next page without reducing typography.
-
-## RNA comparison and diagnostics
-
-`rna.py` reads the twelve supplied gene CPM tables unchanged, aligns unique
-gene identifiers and calculates one arithmetic mean per gene over all twelve
-samples, including zeros. Every group applies mean CPM > 0. The groups are all
-expressed genes, canonical CDS peptide-producing genes and source-assigned
-noncanonical peptide-producing genes. Genes are deduplicated within groups,
-every supported ambiguous candidate is retained, and groups may overlap. Gene
-sets use the union of peptide detections across both IFNγ conditions; RNA
-treatment status is undocumented.
-
-Associations use accepted DIA report rows, original reference headers, the
-extension manifest, frozen phase-1 ORF hits and recorded detected SNVs. GENCODE
-v42 resolves gene, transcript and protein identifiers. Group membership follows
-the frozen accepted peptide populations, including recorded CDS candidates
-attached to accepted noncanonical peptides; source types remain visible in the
-association audit. Matching relations, recorded spellings and provenance are
-retained. Unavailable matched spellings or depths remain empty. Missing mappings
-are reported, not reconstructed.
-
-`rna/rna_gene_means.csv` preserves individual CPM values and their mean;
-`rna/rna_values.csv` contains the plotting groups. Association, peptide and group
-audits report coverage, unresolved identifiers, missing RNA and zero-expression
-exclusions. The panel and caption disclose measured noncanonical coverage; the
-preliminary planning count is not an acceptance target. Historical significance
-stars are not copied and no new significance test is applied.
-
-The supplementary source-gene diagnostic covers every accepted noncanonical
-peptide and distinguishes detected source-gene RNA, supported genes with zero
-CPM in all supplied samples, and unresolved sources. It also reports positive
-sample counts. The supplied files do not establish specific transcript/isoform
-expression, which requires transcript-level RNA results and explicit
-ORF-to-transcript assignments. An unresolved source or zero CPM does not prove
-peptide splicing: the process may join fragments of expressed donor proteins
-without a transcript encoding the final peptide contiguously.
+Separate binding analyses, screening/presentation audits, transcript/sample
+RNA diagnostics and manuscript/LaTeX automation are outside this workflow.
 
 ## Validation
 
@@ -213,10 +102,8 @@ uv run --locked --extra dev --extra dark-immunopeptidome python -m pytest \
   --basetemp=results/fig6_update/pytest_tmp
 ```
 
-Scientific checks cover event matching, compensation, transforms, complete event
-accounting, small FCS inputs, all-replicate displays, pooled background frequencies, greedy
-Hobohm1 clustering, signed KL heights, calibrated gate registration, gene
-averaging, ambiguous identifiers, overlapping groups, missing assignments,
-zero filtering and unchanged source/matching behavior.
-The build and manuscript validation records in the update package check actual
-counts, hashes, figure bounds/fonts, compiled references and reconstruction.
+These tests cover population and source rules, event verification and
+compensation, transforms, complete event accounting, replicate displays, logo
+weighting, gene averaging, ambiguous mappings, overlapping groups and RNA
+exclusions. For a rendering change, compare regenerated tables and the emitted
+figure with the previous render, and view the final artwork at native resolution.

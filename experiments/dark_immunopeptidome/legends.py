@@ -11,8 +11,8 @@ from matplotlib.transforms import Bbox
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.dark_immunopeptidome import data, figure6
-from experiments.dark_immunopeptidome.evidence import _ion_label, _parse_fragment_label, fragment_ramp
-from experiments.dark_immunopeptidome.shared.panel_style import BLUE, INK, MUTED
+from experiments.dark_immunopeptidome.evidence import fragment_handles
+from experiments.dark_immunopeptidome.shared.panel_style import INK
 
 MM = 25.4
 BUBBLE_SCALE = 0.03
@@ -122,21 +122,13 @@ def export_legends(output_dir: Path, response: pd.DataFrame, fragments: pd.DataF
         for n in (50, 250, 1000)
     ]
     conditions = {
-        name: [
-            Line2D([], [], color=color, lw=plot_settings.linewidths["large"], label=figure6.FLOW_LABELS[condition])
-            for condition, color in (("control", MUTED), (treatment, BLUE))
-        ]
+        name: figure6.condition_handles(treatment)
         for name, treatment in (("pooled_conditions", "library"), ("pulsed_conditions", "ILWPVEITL"))
     }
-    ordered = fragments.sort_values("library_mz")
-    ions = [
-        Line2D([], [], color=color, lw=plot_settings.linewidths["large"], label=_ion_label(*_parse_fragment_label(ion)))
-        for ion, color in zip(ordered.fragment, fragment_ramp(len(ordered)), strict=True)
-    ]
     return [
         _save_legend(output_dir, "residue_classes", classes, 1),
         _save_legend(output_dir, "cterm_residue_classes", classes, 1, font_size=plot_settings.font_sizes["small"]),
         _save_legend(output_dir, "detection_sizes", bubbles, 3, title="peptide detections"),
         *[_save_legend(output_dir, name, handles, 1) for name, handles in conditions.items()],
-        _save_legend(output_dir, "dia_fragments", ions, 2),
+        _save_legend(output_dir, "dia_fragments", fragment_handles(fragments), 2),
     ]

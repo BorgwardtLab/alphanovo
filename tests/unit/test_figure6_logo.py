@@ -6,8 +6,8 @@ import pytest
 
 from experiments.dark_immunopeptidome import logo
 from experiments.dark_immunopeptidome.data import AMINO_ACIDS
-from experiments.dark_immunopeptidome.figure6 import MAPPED, annotate_genome
 from experiments.dark_immunopeptidome.mpnst_dia import NONCANONICAL, NOVEL, VARIANT
+from experiments.dark_immunopeptidome.tables import MAPPED, annotate_genome
 
 
 def test_pooled_background_merges_il_before_counting():

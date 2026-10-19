@@ -8,6 +8,7 @@ from pathlib import Path
 import pandas as pd
 
 from alphanovo.utils.mass_equivalent import build_swap_table, generate_variants
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import mpnst_dia
 from experiments.dark_immunopeptidome.data import INPUTS_DIR
 
@@ -54,7 +55,7 @@ def orf_table(path: Path = ORF_FASTA) -> pd.DataFrame:
                 "biotype": attrs["orf_biotype"],
                 "peptide_support": attrs["peptide_support"],
                 "annotation_decision": attrs.get("annotation_decision", ""),
-                "sequence": mpnst_dia.normalize_il(seq.rstrip("*")),
+                "sequence": normalize_peptide_sequence(seq.rstrip("*")),
             }
         )
     table = pd.DataFrame(rows)
@@ -96,7 +97,7 @@ def canonical_index(reference_fasta: Path = mpnst_dia.EXTENDED_FASTA_PATH) -> Su
     """Canonical proteins (sp|, tr|, NP_) and contaminants of the searched reference."""
     contaminants = mpnst_dia.contaminant_accessions()
     sequences = [
-        mpnst_dia.normalize_il(seq)
+        normalize_peptide_sequence(seq)
         for header, seq in read_fasta(reference_fasta)
         if _CANONICAL.match(header.split()[0])
         or header.split()[0] in contaminants

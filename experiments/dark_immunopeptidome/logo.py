@@ -12,6 +12,7 @@ from matplotlib.patches import PathPatch
 from matplotlib.text import TextPath
 from matplotlib.transforms import Affine2D
 
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data
 from experiments.dark_immunopeptidome.data import AMINO_ACIDS
 
@@ -37,7 +38,11 @@ def pooled_background(peptides: list[str]) -> pd.Series:
     """
     if not peptides or any(not p or set(p) - set(AMINO_ACIDS) for p in peptides):
         raise ValueError("Background requires nonempty standard-amino-acid sequences")
-    counts = pd.Series(list("".join(peptides).replace("I", "L"))).value_counts().reindex(AMINO_ACIDS, fill_value=0)
+    counts = (
+        pd.Series(list(normalize_peptide_sequence("".join(peptides)).replace("I", "L")))
+        .value_counts()
+        .reindex(AMINO_ACIDS, fill_value=0)
+    )
     return counts / counts.sum()
 
 
@@ -60,7 +65,8 @@ def hobohm1_weights(peptides: list[str], threshold: float = 0.63) -> pd.DataFram
         raise ValueError("Peptides must be a nonempty list sharing one length")
     if any(not p or set(p) - set(AMINO_ACIDS) for p in peptides):
         raise ValueError("Only ungapped standard-amino-acid sequences are supported")
-    normalized = [p.replace("I", "L") for p in peptides]
+    # Use the shared equivalence rule; L is the residue label in the existing logo.
+    normalized = [normalize_peptide_sequence(p).replace("I", "L") for p in peptides]
     letters = np.array([list(p) for p in normalized])
     clusters = np.full(len(peptides), -1)
     cluster = 0

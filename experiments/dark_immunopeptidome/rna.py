@@ -5,12 +5,13 @@ import hashlib
 import json
 import re
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.dark_immunopeptidome import data, mpnst_dia
 
 GROUP_ORDER = ("All expressed", "Canonical", "Noncanonical")
@@ -38,9 +39,7 @@ _CANDIDATE_COLUMNS = (
     "emitted_spelling",
     "predicted_spelling",
     "accepted_wells",
-    "supported",
     "support_reason",
-    "source_transcript_ids",
     "source_cds",
 )
 
@@ -86,9 +85,6 @@ class RNAComparison:
         source candidates, accepted-peptide coverage and group exclusions.
     summary : dict
         Descriptive summaries and the rules used to select and average genes.
-    transcript_diagnostic, gene_diagnostic, source_gene_values : pandas.DataFrame
-        Explicit source isoform assignments, gene RNA support for every
-        noncanonical peptide, and sample CPM for each distinct peptide-gene pair.
     input_paths : tuple of pathlib.Path
         Source files actually read, suitable for renderer hashing.
     """
@@ -99,9 +95,6 @@ class RNAComparison:
     peptide_audit: pd.DataFrame
     group_audit: pd.DataFrame
     summary: dict
-    transcript_diagnostic: pd.DataFrame
-    gene_diagnostic: pd.DataFrame
-    source_gene_values: pd.DataFrame
     input_paths: tuple[Path, ...] = ()
 
 
@@ -154,7 +147,7 @@ def accepted_report(matrix: pd.DataFrame, report_path: Path) -> pd.DataFrame:
     report = report.loc[
         report.PEP.lt(mpnst_dia.MAX_PEP) & report["Stripped.Sequence"].str.len().ge(mpnst_dia.MIN_LENGTH)
     ].copy()
-    report["peptide"] = report["Stripped.Sequence"].map(mpnst_dia.normalize_il)
+    report["peptide"] = report["Stripped.Sequence"].map(normalize_peptide_sequence)
     report["well"] = report.Run.str.extract(r"HumanP1_\d_([A-H]\d+)")[0]
     report = report.merge(matrix, on="peptide", how="inner", validate="many_to_one")
     assert report.well.isin(mpnst_dia.WELLS).all()
@@ -294,11 +287,6 @@ def _candidate_rows(base: dict, accession: str, records: dict[str, list[dict]], 
                 "gene_token": record["gene_token"],
                 "source_record": record["source_header"],
                 "source_cds": record["canonical_cds"],
-                "source_transcript_ids": ";".join(
-                    dict.fromkeys(
-                        token for token in _ENSEMBL_ID.findall(record["source_header"]) if token.startswith("ENST")
-                    )
-                ),
             }
         )
     if not rows:
@@ -309,7 +297,6 @@ def _candidate_rows(base: dict, accession: str, records: dict[str, list[dict]], 
                 "gene_token": "",
                 "source_record": "",
                 "support_reason": "missing_source_header",
-                "source_transcript_ids": "",
                 "source_cds": require_cds,
             }
         )
@@ -358,12 +345,8 @@ def _report_candidates(report: pd.DataFrame, manifest: dict, records: dict[str, 
                 "emitted_spelling": "",
                 "predicted_spelling": "",
                 "accepted_wells": row["well"],
-                "supported": True,
                 "support_reason": "",
                 "source_cds": False,
-                "source_transcript_ids": ";".join(
-                    token for token in _ENSEMBL_ID.findall(identifier) if token.startswith("ENST")
-                ),
             }
             match = _ALPHANOVO_ID.search(identifier)
             canonical = row["population"] == "Canonical"
@@ -410,12 +393,8 @@ def _recorded_hit_candidates(matrix: pd.DataFrame, hits: pd.DataFrame, variants:
                 "emitted_spelling": "",
                 "predicted_spelling": "",
                 "accepted_wells": "",
-                "supported": True,
                 "support_reason": "",
                 "source_cds": source == "recorded SNV" and row["source"] == "gencode_canonical",
-                "source_transcript_ids": ";".join(
-                    token for token in _ENSEMBL_ID.findall(row[accession]) if token.startswith("ENST")
-                ),
             }
             for row in selected.to_dict("records")
             for gene_token in tuple(dict.fromkeys([row["gene"], *_ENSEMBL_ID.findall(row[accession])]))
@@ -476,18 +455,7 @@ def prepare_rna(  # noqa: PLR0913
         sources.variant_hits,
         *map(Path, sorted({record["source_reference"] for group in records.values() for record in group})),
     )
-    comparison = RNAComparison(
-        comparison.values,
-        comparison.gene_means,
-        comparison.associations,
-        comparison.peptide_audit,
-        comparison.group_audit,
-        comparison.summary,
-        comparison.transcript_diagnostic,
-        comparison.gene_diagnostic,
-        comparison.source_gene_values,
-        paths,
-    )
+    comparison = replace(comparison, input_paths=paths)
     _write_comparison(comparison, output_dir)
     return comparison
 
@@ -502,9 +470,6 @@ def _write_comparison(comparison: RNAComparison, output_dir: Path) -> None:
         "associations": comparison.associations,
         "peptide_audit": comparison.peptide_audit,
         "group_audit": comparison.group_audit,
-        "noncanonical_transcript_diagnostic": comparison.transcript_diagnostic,
-        "noncanonical_gene_diagnostic": comparison.gene_diagnostic,
-        "noncanonical_source_gene_values": comparison.source_gene_values,
     }
     for name, table in exports.items():
         table.to_csv(output_dir / f"rna_{name}.csv", index=False)
@@ -546,13 +511,12 @@ def _gtf_reference(path: Path) -> tuple[list[dict], dict[str, set[str]]]:
 
 
 def read_gene_reference(path: Path) -> GeneReference:
-    """Read GENCODE GTF, STAR ``geneInfo.tab``, or an explicit gene identifier table.
+    """Read gene, transcript and protein aliases from the GENCODE GTF.
 
     Parameters
     ----------
     path : pathlib.Path
-        GENCODE v42 reference. Tables use ``gene_id``, ``gene_name`` and optional
-        ``gene_type``, ``transcript_id`` and ``protein_id`` columns.
+        GENCODE v42 GTF, optionally gzip-compressed.
 
     Returns
     -------
@@ -560,22 +524,7 @@ def read_gene_reference(path: Path) -> GeneReference:
         Stable gene IDs and all recorded aliases, including ambiguous symbols.
     """
     assert path.is_file()
-    if ".gtf" in path.suffixes:
-        rows, aliases = _gtf_reference(path)
-    else:
-        if path.name == "geneInfo.tab":
-            table = pd.read_csv(path, sep="\t", skiprows=1, names=["gene_id", "gene_name", "gene_type"])
-        else:
-            table = pd.read_csv(path, sep="," if path.suffix == ".csv" else "\t", keep_default_na=False)
-        assert {"gene_id", "gene_name"}.issubset(table.columns)
-        rows, aliases = [], defaultdict(set)
-        for entry in table.to_dict("records"):
-            gene = stable_identifier(str(entry["gene_id"]))
-            rows.append({"gene_id": gene, "gene_name": entry["gene_name"], "gene_type": entry.get("gene_type", "")})
-            for key in ("gene_id", "gene_name", "transcript_id", "protein_id"):
-                if entry.get(key):
-                    aliases[str(entry[key])].add(gene)
-                    aliases[stable_identifier(str(entry[key]))].add(gene)
+    rows, aliases = _gtf_reference(path)
     genes = pd.DataFrame(rows).drop_duplicates()
     assert not genes.gene_id.duplicated().any(), "GENCODE gene IDs have conflicting reference annotations"
     assert set(genes.gene_id) == set().union(*aliases.values())
@@ -612,7 +561,6 @@ def gene_means(cpm: pd.DataFrame, samples: tuple[str, ...], reference: GeneRefer
         raise ValueError("Supplied CPM must be nonnegative and finite in every sample")
     table["mean_cpm"] = values.mean(axis=1, skipna=False)
     table["sample_count"] = len(samples)
-    table["positive_sample_count"] = values.gt(0).sum(axis=1)
     table["expressed"] = table.mean_cpm.gt(0)
     names = reference.genes.set_index("gene_id").gene_name
     table["gene_name"] = table.gene_id.map(names).fillna("")
@@ -682,8 +630,6 @@ def _peptide_audit(matrix: pd.DataFrame, associations: pd.DataFrame) -> pd.DataF
     audit = matrix.loc[matrix.population.isin(GROUP_ORDER[1:]), ["peptide", "population"]].copy()
     counts = {
         "source_candidates": associations.groupby("peptide", sort=False).size(),
-        "supported_candidates": associations.loc[associations.supported].groupby("peptide", sort=False).size(),
-        "unsupported_candidates": associations.loc[~associations.supported].groupby("peptide", sort=False).size(),
     }
     conditions = {
         "resolved_genes": associations.resolved,
@@ -693,13 +639,13 @@ def _peptide_audit(matrix: pd.DataFrame, associations: pd.DataFrame) -> pd.DataF
         "missing_rna_genes": associations.resolved & ~associations.has_rna,
     }
     for name, mask in conditions.items():
-        counts[name] = associations.loc[mask & associations.supported].groupby("peptide", sort=False).gene_id.nunique()
+        counts[name] = associations.loc[mask].groupby("peptide", sort=False).gene_id.nunique()
     for name, count in counts.items():
         audit[name] = audit.peptide.map(count).fillna(0).astype(int)
     audit["unmapped"] = audit.resolved_genes.eq(0)
     audit["included"] = audit.expressed_genes.gt(0)
     audit["reason"] = np.select(
-        [audit.included, audit.supported_candidates.eq(0), audit.unmapped, audit.rna_genes.eq(0)],
+        [audit.included, audit.source_candidates.eq(0), audit.unmapped, audit.rna_genes.eq(0)],
         ["included", "no_supported_assignment", "unresolved_gene", "missing_rna"],
         default="zero_expression",
     )
@@ -714,11 +660,7 @@ def _group_values(means: pd.DataFrame, associations: pd.DataFrame) -> tuple[pd.D
         genes = (
             set(means.gene_id)
             if group == GROUP_ORDER[0]
-            else set(
-                associations.loc[
-                    associations.population.eq(group) & associations.resolved & associations.supported, "gene_id"
-                ]
-            )
+            else set(associations.loc[associations.population.eq(group) & associations.resolved, "gene_id"])
         )
         subset = means.loc[means.gene_id.isin(genes)]
         plotted = subset.loc[subset.expressed, ["gene_id", "gene_name", "mean_cpm", "sample_count"]]
@@ -739,124 +681,6 @@ def _group_values(means: pd.DataFrame, associations: pd.DataFrame) -> tuple[pd.D
     return pd.concat(values, ignore_index=True), pd.DataFrame(audit)
 
 
-def transcript_diagnostic(matrix: pd.DataFrame, associations: pd.DataFrame) -> pd.DataFrame:
-    """Audit explicit source isoform assignments when only gene-level RNA is supplied.
-
-    Parameters
-    ----------
-    matrix : pandas.DataFrame
-        Frozen accepted peptide populations.
-    associations : pandas.DataFrame
-        Recorded source candidates, retaining original headers and explicit
-        source transcript IDs. Gene symbols never generate transcript IDs.
-
-    Returns
-    -------
-    pandas.DataFrame
-        Every noncanonical peptide with all supported source transcripts and
-        ORF/protein IDs, plus a measurement-availability status. Neither
-        transcript detection nor transcript absence is inferred from gene CPM.
-    """
-    assert not matrix.peptide.duplicated().any()
-    assert "source_transcript_ids" in associations.columns
-    selected = associations.loc[associations.population.eq("Noncanonical") & associations.supported]
-    groups = dict(iter(selected.groupby("peptide", sort=False)))
-    rows = []
-    for peptide in matrix.loc[matrix.population.eq("Noncanonical"), "peptide"]:
-        group = groups.get(peptide)
-        transcripts, source_ids = set(), set()
-        if group is not None:
-            transcripts = {token for tokens in group.source_transcript_ids for token in tokens.split(";") if token}
-            source_ids = set(group.source_accession)
-        rows.append(
-            {
-                "peptide": peptide,
-                "source_transcript_ids": ";".join(sorted(transcripts)),
-                "source_transcript_count": len(transcripts),
-                "source_orf_protein_ids": ";".join(sorted(source_ids)),
-                "status": "transcript_assigned_expression_unavailable"
-                if transcripts
-                else "no_specific_transcript_assignment",
-                "transcript_expression_measured": False,
-                "transcript_RNA_detected": "unknown",
-                "gene_RNA_used_as_isoform_evidence": False,
-            }
-        )
-    return pd.DataFrame(rows)
-
-
-def gene_diagnostic(
-    means: pd.DataFrame,
-    associations: pd.DataFrame,
-    peptide_audit: pd.DataFrame,
-    samples: tuple[str, ...],
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Report source-gene RNA detection and sample support for every noncanonical peptide.
-
-    Parameters
-    ----------
-    means, associations, peptide_audit : pandas.DataFrame
-        Supplied CPM plus means, supported sources and accepted-peptide coverage.
-    samples : tuple of str
-        Every supplied RNA sample column.
-
-    Returns
-    -------
-    tuple of pandas.DataFrame
-        Per-peptide source-gene RNA states, and distinct peptide-gene values
-        including unchanged sample CPM and positive-sample counts. Missing assignments remain unknown.
-    """
-    assert len(samples) == SAMPLE_COUNT
-    assert not means.gene_id.duplicated().any()
-    pairs = associations.loc[
-        associations.population.eq("Noncanonical") & associations.supported & associations.resolved,
-        ["peptide", "gene_id", "gene_name"],
-    ].drop_duplicates()
-    source_values = pairs.merge(
-        means.loc[:, ["gene_id", "mean_cpm", "positive_sample_count", *samples]],
-        on="gene_id",
-        how="left",
-        validate="many_to_one",
-    )
-    groups = dict(iter(source_values.groupby("peptide", sort=False)))
-    rows = []
-    for entry in peptide_audit.loc[peptide_audit.population.eq("Noncanonical")].to_dict("records"):
-        group = groups.get(entry["peptide"])
-        genes, sample_counts = [], {}
-        positive = pd.Series(data=False, index=samples)
-        if group is not None:
-            group = group.sort_values("gene_id")
-            genes = group.gene_id.tolist()
-            sample_counts = {
-                row["gene_id"]: int(row["positive_sample_count"]) if pd.notna(row["positive_sample_count"]) else None
-                for row in group.to_dict("records")
-            }
-            positive = group.loc[:, samples].gt(0).any(axis=0)
-        rows.append(
-            {
-                **entry,
-                "source_gene_ids": ";".join(genes),
-                "gene_positive_sample_counts": json.dumps(sample_counts, sort_keys=True),
-                "positive_RNA_sample_count": int(positive.sum()) if entry["rna_genes"] else None,
-                **{
-                    f"RNA_positive_{sample}": bool(positive[sample]) if entry["rna_genes"] else None
-                    for sample in samples
-                },
-                "RNA_status": "source_gene_RNA_detected"
-                if entry["included"]
-                else "source_gene_RNA_not_detected"
-                if entry["reason"] == "zero_expression"
-                else "source_gene_missing_RNA_measurement"
-                if entry["reason"] == "missing_rna"
-                else "no_supported_source_assignment"
-                if entry["reason"] == "no_supported_assignment"
-                else "source_gene_unresolved",
-                "specific_isoform_detection": "not measured",
-            }
-        )
-    return pd.DataFrame(rows), source_values
-
-
 def _coverage(peptide_audit: pd.DataFrame) -> list[dict]:
     assert {"population", "unmapped", "included"}.issubset(peptide_audit.columns)
     assert peptide_audit.population.isin(GROUP_ORDER[1:]).all()
@@ -874,26 +698,6 @@ def _coverage(peptide_audit: pd.DataFrame) -> list[dict]:
             }
         )
     return rows
-
-
-def _diagnostic_summaries(transcripts: pd.DataFrame, genes: pd.DataFrame) -> dict:
-    assert not transcripts.peptide.duplicated().any()
-    assert set(transcripts.peptide) == set(genes.peptide)
-    return {
-        "specific_transcript_diagnostic": {
-            "accepted_noncanonical_peptides": len(transcripts),
-            "status_counts": transcripts.status.value_counts(sort=False).to_dict(),
-            "transcript_expression_available": False,
-            "interpretation": "gene-level CPM cannot establish detection or absence of a specific source isoform",
-            "required_inputs": "transcript-ID expression tables for the same RNA samples, such as the original RSEM *.isoforms.results or supplied transcript CPM",
-        },
-        "source_gene_RNA_diagnostic": {
-            "accepted_noncanonical_peptides": len(genes),
-            "status_counts": genes.RNA_status.value_counts(sort=False).to_dict(),
-            "detection_rule": "source gene CPM > 0 in any supplied sample; equivalent to mean CPM > 0 for nonnegative CPM",
-            "interpretation": "gene-level RNA support; no specific isoform or splicing mechanism is established",
-        },
-    }
 
 
 def compare_genes(
@@ -928,8 +732,6 @@ def compare_genes(
     associations = _resolve_associations(candidates, reference, means)
     values, group_audit = _group_values(means, associations)
     peptide_audit = _peptide_audit(matrix, associations)
-    diagnostic = transcript_diagnostic(matrix, associations)
-    gene_audit, source_values = gene_diagnostic(means, associations, peptide_audit, samples)
     summary = {
         "sample_columns": list(samples),
         "sample_count": len(samples),
@@ -957,8 +759,5 @@ def compare_genes(
             & set(values.loc[values.group.eq("Noncanonical"), "gene_id"])
         ),
         "rna_genes_absent_from_reference": int((~means.in_gene_reference).sum()),
-        **_diagnostic_summaries(diagnostic, gene_audit),
     }
-    return RNAComparison(
-        values, means, associations, peptide_audit, group_audit, summary, diagnostic, gene_audit, source_values
-    )
+    return RNAComparison(values, means, associations, peptide_audit, group_audit, summary)

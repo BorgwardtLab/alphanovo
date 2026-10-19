@@ -28,3 +28,10 @@ pseudocolour plots, numerical cell counts or percentages with statistics, Method
 details and supplementary gating. Distinguish these requirements from axis-border
 styling; the checklist does not prescribe boxed axes. Describe one-dimensional
 fluorescence distributions explicitly rather than claiming they are contour plots.
+
+Keep this experiment focused on reproducible Figure 6 outputs. Retain the code
+that regenerates its scientific tables; use the existing repository peptide
+normalization. Keep separate binding analyses, presentation/screening audits,
+RNA transcript/sample diagnostics and manuscript/LaTeX automation out of the
+figure workflow. Store fixed editable artwork with provenance instead of
+reconstructing it during every render.
