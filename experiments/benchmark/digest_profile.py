@@ -96,17 +96,14 @@ def _sample_peptides(path: Path, sample: int, seed: int, max_read: int) -> list[
     if capped:
         logger.warning(f"{path.stem}: capped at {max_read} spectra read (leading-prefix sample)")
     peptides = []
-    skipped = 0
     for seq in reservoir:
         residues = parse_residues(seq)
         if residues is None:
-            skipped += 1
-            continue
+            raise ValueError(f"Unparseable reference peptide in digest profile: {path}: {seq!r}")
         peptides.append(residues)
-    if skipped:
-        logger.warning(f"{path.stem}: skipped {skipped} unparseable peptides")
     if not peptides:
         raise ValueError(f"no parseable annotated peptides in {path}")
+    assert len(peptides) == len(reservoir), "digest profiles must retain every sampled reference peptide"
     return peptides
 
 

@@ -36,6 +36,11 @@ import typer
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 from loguru import logger
 
+from alphanovo.utils.converters.modification_parser import (
+    ModificationConfig,
+    ModificationParser,
+    _literal_mass_shift,
+)
 from alphanovo.utils.mass_equivalent import AA_MASS
 
 # One residue = a base amino acid letter optionally followed by a signed mass
@@ -43,12 +48,14 @@ from alphanovo.utils.mass_equivalent import AA_MASS
 # format the nine-species MassIVE MGFs use in their ``SEQ=`` field.
 _RESIDUE = re.compile(r"([A-Z])([+-]\d+\.?\d*)?")
 _N_TERM_DELTA = re.compile(r"^([+-]\d+\.?\d*)")
+_NAMED_DELTAS = {mod.name: mod.mass_shift for mod in ModificationConfig.ALLOWED_MODIFICATIONS}
 
 
 # Monoisotopic mass of a phosphorylation (HPO3). Present inline as ``S+79.966``.
 PHOSPHO_DELTA = 79.96633
 PHOSPHO_TOL = 0.05
-SEQUENCE_COVERAGE_SCHEMA_VERSION = 1
+QUALITY_METADATA_SCHEMA_VERSION = 2
+SEQUENCE_COVERAGE_SCHEMA_VERSION = 2
 SEQUENCE_COVERAGE_COLUMNS = (
     "species",
     "spectrum_index",
@@ -130,7 +137,7 @@ def build_quality_metadata(  # noqa: PLR0913
             }
         )
     return {
-        "schema_version": 1,
+        "schema_version": QUALITY_METADATA_SCHEMA_VERSION,
         "cell": cell,
         "mgf_dir": str(mgf_dir.resolve()),
         "parameters": {
@@ -225,7 +232,7 @@ def validate_quality_metadata(
     parameters = metadata.get("parameters")
     if not isinstance(parameters, dict):
         raise TypeError(f"{metadata_path}: missing analysis parameters")
-    if metadata.get("schema_version") != 1:
+    if metadata.get("schema_version") != QUALITY_METADATA_SCHEMA_VERSION:
         raise ValueError(f"{metadata_path}: unsupported quality schema")
     tolerance = float(parameters["tol"])
     valid_tolerance = tolerance > 0 if fragment_matching else tolerance == 0
@@ -251,11 +258,37 @@ class QualityStats:
     frac_phospho: float
 
 
-def parse_residues(peptide: str) -> list[tuple[str, float]] | None:
-    """Split an inline-modified peptide into ``(base_residue, mass_delta)`` pairs.
+def _tagged_residues(peptide: str) -> list[tuple[str, float]] | None:
+    try:
+        sequence, modifications, sites, n_residues = ModificationParser.parse_modifications(peptide)
+    except ValueError:
+        return None
+    if not sequence or any(residue not in AA_MASS for residue in sequence):
+        return None
+    assert n_residues == len(sequence)
+    deltas = [0.0] * len(sequence)
+    for name, site in zip(modifications, sites, strict=True):
+        delta = _literal_mass_shift(name)
+        if delta is None:
+            delta = _NAMED_DELTAS[name]
+        index = 0 if site == 0 else (-1 if site == -1 else site - 1)
+        deltas[index] += delta
+    return list(zip(sequence, deltas, strict=True))
 
-    Returns ``None`` if any base residue is not one of the twenty standard amino
-    acids, so unparseable annotations are skipped rather than mis-scored.
+
+def parse_residues(peptide: str) -> list[tuple[str, float]] | None:
+    """Split numeric or named annotations into residue-local mass deltas.
+
+    Parameters
+    ----------
+    peptide : str
+        Peptide with inline numeric shifts or bracketed modification names.
+
+    Returns
+    -------
+    list[tuple[str, float]] or None
+        One base residue and delta per amino acid. Terminal shifts fold into
+        the first or last residue. Invalid annotations return ``None``.
 
     Example
     -------
@@ -263,6 +296,8 @@ def parse_residues(peptide: str) -> list[tuple[str, float]] | None:
     >>> parse_residues("S+79.966R")
     [('S', 79.966), ('R', 0.0)]
     """
+    if "[" in peptide:
+        return _tagged_residues(peptide)
     n_term_match = _N_TERM_DELTA.match(peptide)
     n_term_delta = float(n_term_match.group(1)) if n_term_match else 0.0
     sequence = peptide[n_term_match.end() :] if n_term_match else peptide

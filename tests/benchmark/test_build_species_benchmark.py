@@ -166,9 +166,9 @@ def test_build_species_benchmark_uses_source_order_and_arrow_annotations(tmp_pat
     assert "PEPMASS=500.25\n" in output_text
     assert "PEPMASS=700.25\n" in output_text
     assert "PEPMASS=500.0\n" not in output_text
-    assert "SEQ=PEM+15.995PTIDE" in output_text
+    assert "SEQ=PEM[Oxidation@M]PTIDE" in output_text
     assert "OUTDATED" not in output_text
-    assert output_text.index("SEQ=PEM+15.995PTIDE") < output_text.index("SEQ=ANOTHER")
+    assert output_text.index("SEQ=PEM[Oxidation@M]PTIDE") < output_text.index("SEQ=ANOTHER")
     assert paths.missing_mgf.read_text() == ""
     missing_manifest = pd.read_csv(paths.missing_manifest_path)
     assert missing_manifest.empty
@@ -266,12 +266,12 @@ def test_build_species_benchmark_appends_arrow_only_spectra(tmp_path: Path, coho
     assert missing_manifest["target_mgf_row"].tolist() == [1, 2]
     assert missing_manifest["target_arrow_row"].tolist() == [0, 2]
     assert missing_manifest["sequence"].tolist() == ["MISSING", "SECOND"]
-    assert full_text.index("SEQ=MATCHED") < full_text.index("SEQ=M+15.995ISSING") < full_text.index("SEQ=SECOND")
+    assert full_text.index("SEQ=MATCHED") < full_text.index("SEQ=M[Oxidation@M]ISSING") < full_text.index("SEQ=SECOND")
     assert "TITLE=Index=0,SourceFile=Test_species" in missing_text
     assert "TITLE=Index=1,SourceFile=Test_species" in missing_text
-    assert "SEQ=M+15.995ISSING" in missing_text
+    assert "SEQ=M[Oxidation@M]ISSING" in missing_text
     assert "120.0 12.0" in missing_text
-    assert missing_text.index("SEQ=M+15.995ISSING") < missing_text.index("SEQ=SECOND")
+    assert missing_text.index("SEQ=M[Oxidation@M]ISSING") < missing_text.index("SEQ=SECOND")
     assert "SEQ=MATCHED" not in missing_text
 
 

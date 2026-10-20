@@ -38,6 +38,27 @@ def test_analyse_digest_profile_counts_ptm_and_cterm(tmp_path: Path):
     assert all(r["species"] == "Test_species" for r in rows)
 
 
+def test_digest_profile_keeps_named_modified_references_in_the_sample(tmp_path):
+    mgf = tmp_path / "named.mgf"
+    _write_mgf(mgf, ["PEPK", "S[Phospho@S]PEPR", "M[Oxidation@M]PEPK", "Q[Gln->pyro-Glu@Q^Any_N-term]PEPR"])
+
+    profile = analyse_digest_profile(mgf, sample=10, seed=0, max_read=100)
+
+    assert {record["n_peptides"] for record in profile} == {4}
+    ptms = {record["label"]: record["fraction"] for record in profile if record["kind"] == "ptm"}
+    assert ptms == {"Unmodified": 0.25, "Phospho": 0.25, "Oxidation": 0.25, "Pyro-Glu (Q)": 0.25}
+    termini = {record["label"]: record["count"] for record in profile if record["kind"] == "cterm"}
+    assert termini == {"K": 2, "R": 2}
+
+
+def test_digest_profile_fails_instead_of_dropping_an_invalid_reference(tmp_path):
+    mgf = tmp_path / "invalid.mgf"
+    _write_mgf(mgf, ["PEPK", "M[Unknown@M]PEPR"])
+
+    with pytest.raises(ValueError, match="Unparseable reference peptide in digest profile"):
+        analyse_digest_profile(mgf, sample=10, seed=0, max_read=100)
+
+
 def test_digest_profile_accepts_no_fragment_matching_without_weakening_spectral_validation(tmp_path: Path):
     mgf_dir = tmp_path / "mgf"
     mgf_dir.mkdir()

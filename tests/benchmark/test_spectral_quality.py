@@ -1,13 +1,18 @@
 """Tests for the spectral-quality / digest analysis."""
 
+import json
+
 import numpy as np
 import pytest
 from alphabase.constants.atom import MASS_H2O, MASS_PROTON
 
+from alphanovo.constants import MODIFICATIONS
+from alphanovo.utils.converters.speclib_to_mgf import format_sequence_with_mods
 from alphanovo.utils.mass_equivalent import AA_MASS
 from experiments.benchmark.spectral_quality import (
     analyse_sequence_coverage,
     analyse_species,
+    build_quality_metadata,
     is_phospho,
     is_tryptic,
     materialize_sequence_coverage,
@@ -15,6 +20,7 @@ from experiments.benchmark.spectral_quality import (
     sequence_coverage_metadata_path,
     spectrum_quality,
     theoretical_by_ions,
+    validate_quality_metadata,
     validate_sequence_coverage_artifact,
 )
 
@@ -31,6 +37,39 @@ def test_parse_residues_attaches_n_terminal_mass_delta_to_first_residue():
 
     assert residues[0] == ("P", pytest.approx(42.011))
     assert [residue for residue, _ in residues] == list("PEPTIDER")
+
+
+@pytest.mark.parametrize(
+    ("sequence", "annotation", "site"),
+    [
+        ("ASPEPTIDER", "Phospho@S", 2),
+        ("QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", 1),
+        ("EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", 1),
+        ("AKPEPTIDE", "Crotonaldehyde@K", 2),
+        ("PPEPTIDE", "Pro->(1R,3S,5R)-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P", 1),
+        ("PEPTIDE", "Acetyl@Any_N-term", 0),
+        ("PEPTIM", "Met->Hse@M^Any_C-term", -1),
+    ],
+)
+def test_reference_export_preserves_digest_residues_and_exact_modification_deltas(sequence, annotation, site):
+    label = format_sequence_with_mods(sequence, annotation, str(site))
+
+    residues = parse_residues(label)
+
+    assert residues is not None
+    assert "".join(residue for residue, _ in residues) == sequence
+    expected = [0.0] * len(sequence)
+    expected[0 if site == 0 else (-1 if site == -1 else site - 1)] = MODIFICATIONS[f"[{annotation}]"]
+    assert [delta for _, delta in residues] == expected
+
+
+def test_reference_literal_shifts_fold_both_termini_without_extra_residues():
+    label = format_sequence_with_mods(
+        "AMM", "MassShift:+3.5@Any_N-term;MassShift:-29.992806@M;MassShift:-1.25@Any_C-term", "0;2;-1"
+    )
+
+    assert parse_residues(label) == [("A", 3.5), ("M", -29.992806), ("M", -1.25)]
+    assert parse_residues("M+123.456PEPTIDE")[0] == ("M", 123.456)
 
 
 def test_parse_residues_rejects_nonstandard_residue():
@@ -62,6 +101,44 @@ def test_spectrum_quality_full_coverage_on_synthetic_spectrum():
     assert coverage == pytest.approx(1.0)
     # Every peak but the lone noise peak is annotated.
     assert annotated == pytest.approx((mz.size - 1) / mz.size, abs=0.01)
+
+
+def test_named_and_numeric_references_have_equal_spectral_quality_and_coverage(tmp_path):
+    delta = MODIFICATIONS["[Phospho@S]"]
+    sequence = "SPEPTIDER"
+    masses = [AA_MASS[residue] for residue in sequence]
+    masses[0] += delta
+    ions = theoretical_by_ions(masses, max_charge=2)
+    peaks = "\n".join(f"{mass:.9f} 10.0" for mass in ions)
+    qualities, coverages = [], []
+    for stem, label in [("named", "S[Phospho@S]PEPTIDER"), ("numeric", f"S+{delta}PEPTIDER")]:
+        path = tmp_path / f"{stem}.mgf"
+        path.write_text(f"BEGIN IONS\nCHARGE=2+\nSEQ={label}\n{peaks}\nEND IONS\n")
+        qualities.append(analyse_species(path, sample=10, tol=0.01, seed=0, max_read=100))
+        frame, counts = analyse_sequence_coverage(path, tol=0.01)
+        assert counts == {"species": stem, "total": 1, "scorable": 1, "skipped": 0}
+        coverages.append(frame.drop(columns="species"))
+
+    for quality in qualities:
+        assert quality.n_spectra == 1
+        assert quality.frac_phospho == 1.0
+        assert quality.frac_tryptic == 1.0
+        assert quality.cleavage_coverage == pytest.approx(1.0)
+        assert quality.annotated_intensity == pytest.approx(1.0)
+    assert coverages[0].equals(coverages[1])
+
+
+def test_quality_rejects_metadata_from_the_numeric_only_parser(tmp_path):
+    mgf = tmp_path / "named.mgf"
+    mgf.write_text("BEGIN IONS\nCHARGE=2+\nSEQ=S[Phospho@S]PEPR\n100.0 1.0\nEND IONS\n")
+    metadata = build_quality_metadata(tmp_path, cell="five_deleaked", sample=10, tol=0.0, seed=0, max_read=100)
+    assert metadata["schema_version"] == 2
+    metadata["schema_version"] = 1
+    path = tmp_path / "quality.metadata.json"
+    path.write_text(json.dumps(metadata))
+
+    with pytest.raises(ValueError, match="unsupported quality schema"):
+        validate_quality_metadata(path, tmp_path, "five_deleaked", fragment_matching=False)
 
 
 def test_spectrum_quality_zero_when_no_fragments_match():
@@ -157,7 +234,7 @@ def test_sequence_coverage_artifact_records_and_validates_scientific_counts(tmp_
     assert metadata["cell"] == "five_deleaked"
     assert metadata["mgf_dir"] == str(mgf_dir.resolve())
     assert metadata["tolerance_da"] == 0.05
-    assert metadata["sequence_coverage_schema_version"] == 1
+    assert metadata["sequence_coverage_schema_version"] == 2
     assert metadata["counts"] == {"total": 1, "scorable": 1, "skipped": 0}
     assert metadata["files"][0]["counts"] == {"total": 1, "scorable": 1, "skipped": 0}
     assert sequence_coverage_metadata_path(artifact).exists()

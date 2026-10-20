@@ -19,6 +19,7 @@ from experiments.benchmark.build_ptm_holdout_cell import (
     MODIFICATION_TOKENS,
     SLUG_PATTERN,
     UNMEASURABLE_TOKENS,
+    _materialize,
     _write_mgf,
     allocate_cap,
     app,
@@ -31,6 +32,7 @@ from experiments.benchmark.build_ptm_holdout_cell import (
 )
 from experiments.benchmark.scoring_validation import annotation_masses
 from experiments.benchmark.staging import normalize_species
+from external_model_evals.external_model_helpers import prepare_ground_truth
 
 
 @pytest.fixture(scope="module")
@@ -128,7 +130,7 @@ def test_ptm_reference_retains_unknown_acquisition_charge(tmp_path: Path, infere
     content = output.read_text()
     assert content.count("BEGIN IONS") == 1
     assert "CHARGE=0+\n" in content
-    assert "SEQ=PEM+15.995PTIDE" in content
+    assert "SEQ=PEM[Oxidation@M]PTIDE" in content
 
 
 @pytest.mark.parametrize("observed_mz", [None, float("nan"), float("inf"), 0.0, -1.0])
@@ -186,6 +188,47 @@ def test_default_build_preserves_small_strata_and_uses_acquisition_charge(tmp_pa
     with h5py.File(output / "hdf" / "oxidation_m.hdf", "r") as handle:
         assert handle["library/precursor_df/charge"][:].tolist() == [2, 2, 2]
         assert handle["library/precursor_df/charge_observed"][:].tolist() == [2, 2, 2]
+
+
+@pytest.mark.parametrize(
+    ("sequence", "modification", "site"),
+    [
+        ("AKPEPTIDE", "Crotonaldehyde@K", "2"),
+        ("EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "1"),
+        ("QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "1"),
+        ("PPEPTIDE", "Pro->(1R,3S,5R)-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P", "1"),
+        ("PPEPTIDE", "Pro->(1S,3S,5S)-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P", "1"),
+    ],
+)
+def test_materialized_ptm_references_align_without_relabelling(
+    tmp_path, inference_spectrum, sequence, modification, site
+):
+    source = inference_spectrum.to_pylist()[0]
+    table = pa.Table.from_pylist(
+        [
+            {
+                **source,
+                "sequence": sequence,
+                "mods": modification,
+                "mod_sites": site,
+                "metadata_project_name": "project",
+            }
+        ]
+    )
+    strata, display, references = plan_strata(table)
+
+    manifest, totals = _materialize(references, strata, display, tmp_path, cap=1, min_psms=1, seed=42)
+
+    assert len(manifest) == 1
+    record = manifest[0]
+    assert totals == {record["stratum"]: 1}
+    prepared = prepare_ground_truth(str(tmp_path / record["mgf_path"]), target_hdf=tmp_path / record["hdf_path"])
+    assert prepared.sequence == [sequence]
+    assert prepared.mods == [modification]
+    assert prepared.mod_sites == [site]
+    assert prepared.retained_source_rows.tolist() == [0]
+    assert prepared.charge.tolist() == [source["charge_observed"]]
+    assert prepared.precursor_mz.tolist() == pytest.approx([source["precursor_mz_observed"]])
 
 
 class TestStratumSlug:
@@ -301,9 +344,9 @@ class TestIsobaricEquivalence:
         _write_mgf(planned, mgf_path, slug)
         spectra = mgf_path.read_text().split("END IONS")
         assert "PEPMASS=456.22\n" in spectra[0]
-        assert "SEQ=E-18.011PEPTIDE\n" in spectra[0]
+        assert "SEQ=E[Glu->pyro-Glu@E^Any_N-term]PEPTIDE\n" in spectra[0]
         assert "PEPMASS=304.49\n" in spectra[1]
-        assert "SEQ=Q-17.027PEPTIDE\n" in spectra[1]
+        assert "SEQ=Q[Gln->pyro-Glu@Q^Any_N-term]PEPTIDE\n" in spectra[1]
 
     def test_a_deamidation_only_psm_reaches_no_stratum(self, holdout_table: pa.Table) -> None:
         strata, _, _ = plan_strata(holdout_table)

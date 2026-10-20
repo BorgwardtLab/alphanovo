@@ -323,8 +323,8 @@ def test_unparseable_mgf_cannot_certify_same_count_hdf_identity(tmp_path):
 @pytest.mark.parametrize(
     ("sequence", "modification", "malformed", "regenerated"),
     [
-        ("QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "-145.085QPEPTIDE", "Q-17.027PEPTIDE"),
-        ("EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "-147.053EPEPTIDE", "E-18.011PEPTIDE"),
+        ("QPEPTIDE", "Gln->pyro-Glu@Q^Any_N-term", "-145.085QPEPTIDE", "Q[Gln->pyro-Glu@Q^Any_N-term]PEPTIDE"),
+        ("EPEPTIDE", "Glu->pyro-Glu@E^Any_N-term", "-147.053EPEPTIDE", "E[Glu->pyro-Glu@E^Any_N-term]PEPTIDE"),
     ],
 )
 def test_malformed_pyroglu_reference_requires_regeneration_from_hdf(

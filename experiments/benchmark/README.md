@@ -43,6 +43,16 @@ so reference tokenization and length/coverage filters cannot change inference
 opportunities. Native reference metrics are disabled; scoring uses the original
 labelled HDF. Reference parsing failures stop scoring and conversion.
 
+Reference `SEQ` annotations retain complete named modifications, including their
+residue or terminal sites. This preserves distinct isobaric labels and Q/E
+pyro-Glu residues when the common reader aligns the MGF to its labelled HDF.
+Regenerate earlier numeric-only reference MGFs from their authoritative HDFs.
+Digest and spectral-quality profiling accept the same named annotations, folding
+terminal shifts into the end residues. Digest profiling fails on an invalid
+reference rather than reducing the sampled peptide population. Regenerate
+digest/quality and sequence-coverage metadata at schema 2; older generations can
+have omitted named modified peptides.
+
 The `*_observed` registry paths identify inputs that require preparation.
 Replacing earlier theoretical-mass/search-charge inputs requires new inference,
 scoring, caches, bootstraps, cores, motifs, and figures. Retain acquisition source
