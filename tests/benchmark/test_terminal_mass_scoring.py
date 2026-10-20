@@ -43,6 +43,7 @@ def test_terminal_mass_equivalence_is_shared_by_metrics_exports_and_bootstrap(
     peptide_pair, target, prediction, residues
 ):
     alphabet, targets, predictions = peptide_pair(target, prediction)
+    backbone_ids = (parse_prediction(target)[0].replace("I", "L"),)
     confidence = torch.tensor([0.9])
     metric = MassPrecisionRecallBatched(alphabet)
     assert metric.aa_pep_matching(predictions, targets, None, None) == (residues, residues, residues, 1, 1)
@@ -51,7 +52,7 @@ def test_terminal_mass_equivalence_is_shared_by_metrics_exports_and_bootstrap(
         alphabet.get_residue_masses(predictions[0].tolist()),
     )
 
-    row = psm_rows("terminal", predictions, targets, confidence, alphabet)[0]
+    row = psm_rows("terminal", predictions, targets, confidence, alphabet, backbone_ids)[0]
     assert row["is_correct"]
     assert row["emitted"]
     assert len(json.loads(row["target_masses"])) == residues
@@ -59,7 +60,7 @@ def test_terminal_mass_equivalence_is_shared_by_metrics_exports_and_bootstrap(
     assert row["mgf_sequences"] == targets[0].tolist()
     assert row["pred_sequences"] == predictions[0].tolist()
 
-    arrays = _cache_arrays(predictions, targets.tolist(), confidence, alphabet)
+    arrays = _cache_arrays(predictions, targets.tolist(), confidence, alphabet, backbone_ids)
     assert arrays["pep_match"].tolist() == [1]
     assert arrays["aa_matches"].tolist() == [residues]
     assert arrays["aa_target"].tolist() == [residues]
@@ -73,7 +74,7 @@ def test_terminal_mass_correction_does_not_hide_missing_or_mislocalized_mass(pep
         alphabet.get_residue_masses(targets[0].tolist()),
         alphabet.get_residue_masses(predictions[0].tolist()),
     )
-    assert not psm_rows("terminal", predictions, targets, None, alphabet)[0]["is_correct"]
+    assert not psm_rows("terminal", predictions, targets, None, alphabet, ("APEPTLDE",))[0]["is_correct"]
 
 
 @pytest.mark.parametrize("placement", ["internal", "wrong_end", "without_residue", "unresolved"])

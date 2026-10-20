@@ -178,7 +178,7 @@ def _native_pair(tmp_path, references, token_rows, *, reverse=False):
 
 
 def _outcomes(pair):
-    return psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    return psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids)
 
 
 def test_matrix_covers_the_registered_models():

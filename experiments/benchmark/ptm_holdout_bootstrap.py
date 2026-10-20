@@ -24,7 +24,7 @@ from experiments.benchmark.registry import CFG, load_datasets, load_models
 from experiments.benchmark.staging import bench_root, prediction_dir, temporary_sibling
 
 app = typer.Typer(add_completion=False, help=__doc__)
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 METRICS = ("pep_recall", "pep_precision")
 type _GroupArrays = tuple[np.ndarray, np.ndarray, np.ndarray]
 type _Groups = dict[tuple[str, str], _GroupArrays]

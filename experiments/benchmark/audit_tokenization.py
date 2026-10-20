@@ -85,7 +85,7 @@ def _target_identity(prepared: PreparedGroundTruth) -> str:
     return hashlib.sha256(json.dumps(payload, sort_keys=True, allow_nan=False).encode()).hexdigest()
 
 
-def _pair_arrays(pair: Any) -> tuple[dict[str, np.ndarray], str]:
+def _pair_arrays(pair: Any, backbone_ids: tuple[str, ...]) -> tuple[dict[str, np.ndarray], str]:
     if isinstance(pair, tuple):
         predictions, targets, _mz, _charge, confidence = pair
         alphabet = Alphabet()
@@ -93,7 +93,7 @@ def _pair_arrays(pair: Any) -> tuple[dict[str, np.ndarray], str]:
         predictions, targets, confidence = pair.predictions, pair.targets, pair.confidence
         alphabet = pair.alphabet
     target_rows = _token_rows(alphabet, targets)
-    return _cache_arrays(predictions, target_rows, confidence, alphabet), _row_hash(alphabet, target_rows)
+    return _cache_arrays(predictions, target_rows, confidence, alphabet, backbone_ids), _row_hash(alphabet, target_rows)
 
 
 def _statistics(arrays: dict[str, np.ndarray]) -> dict[str, object]:
@@ -124,6 +124,7 @@ def _score_predictions(  # noqa: PLR0913
     models = load_models(CFG / "models.yaml")
     root = bench_root("20260628")
     results = {}
+    backbone_ids = tuple(sequence.replace("I", "L") for sequence in prepared.sequence)
     missing = []
     selected = _competitor_models(models, cell.key)
     if include_legacy_alphanovo:
@@ -147,12 +148,12 @@ def _score_predictions(  # noqa: PLR0913
             alphabet = load_alphabet_contract(contract)
             predictions, targets, confidence = _alphanovo_inputs(prediction, _target_hdf(cell, species))
             target_rows = _token_rows(alphabet, targets)
-            arrays = _cache_arrays(predictions, target_rows, confidence, alphabet)
+            arrays = _cache_arrays(predictions, target_rows, confidence, alphabet, backbone_ids)
             target_hash = _row_hash(alphabet, target_rows)
             contract_identity = {"alphabet_contract": str(contract)}
         else:
             pair = prepare_file_pair(str(prediction), str(mgf), _loader(model), prepared=prepared)
-            arrays, target_hash = _pair_arrays(pair)
+            arrays, target_hash = _pair_arrays(pair, backbone_ids)
         if len(arrays["pep_match"]) != len(prepared.sequence):
             raise ValueError(f"{model.name}: scoring changed the HDF denominator")
         with (out / f"{model.name}.npz").open("xb") as handle:

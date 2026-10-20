@@ -159,7 +159,7 @@ def score_species(
             else float(value)
             for name, value in results.items()
         }
-        rows = psm_rows(species_name, pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+        rows = psm_rows(species_name, pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids)
         pd.DataFrame(rows).to_csv(Path(shard_dir) / f"{model.name}.{species_name}.psm.csv", index=False)
         logger.info(f"{cell_key}/{species_name}/{model.name}: scored in {time.perf_counter() - model_started:.1f}s")
 

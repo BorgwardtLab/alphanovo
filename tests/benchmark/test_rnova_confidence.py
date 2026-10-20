@@ -115,7 +115,7 @@ def test_rnova_retokenization_and_psm_export_preserve_scores_and_numeric_mods(tm
         "BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=PEP\nEND IONS\n"
     )
     pair = prepare_file_pair(str(path), str(mgf), _competitor_loader("rnova", None))
-    rows = psm_rows("native", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = psm_rows("native", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids)
     assert [row["is_correct"] for row in rows] == [True, True]
     assert [row["score"] for row in rows] == [-10.0, -math.inf]
     assert pair.confidence.dtype == torch.float64

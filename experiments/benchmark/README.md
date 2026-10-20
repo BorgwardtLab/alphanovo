@@ -494,7 +494,9 @@ model rankings. AUC is undefined when no predictions have ranked confidence.
 
 Primary estimates are **spectrum weighted**. Default uncertainty uses 5,000 paired
 bootstrap replicates with seed 42, resampling I/L-normalized peptide-backbone
-clusters. Shared backbones receive the same weights across overlapping strata.
+clusters. Identities come from original aligned reference sequences before mass or
+SMILES token aliases: deamidated N/Q stay N/Q, distinct from D/E; I/L collapse to L.
+Shared backbones receive the same weights across overlapping strata.
 Report spectra and distinct backbones together. Fewer than 32 backbones triggers
 a low-effective-sample warning while retaining the stratum for inference.
 Spectrum resampling and equal-backbone weighting are separately named sensitivities.
@@ -521,6 +523,14 @@ checks. Original or explicitly repaired HDF annotations define scoring truth.
 Changes to inputs, parsing, scoring, or producer semantics require rescoring and
 rebuilding of bootstrap and plot caches. Same-path changes are not automatically
 detected.
+
+Source-backbone identities require bootstrap-cache schema 10, bootstrap-output
+schema 5, PSM-provenance schema 4, and PTM-bootstrap schema 4. Older products must
+be rebuilt from saved native predictions and original aligned reference annotations;
+target token IDs cannot recover source N/Q after deamidation aliases. Re-export
+PSMs, rebuild every model cache and paired/macro/pooled bootstrap, then refresh
+composite data with `--refresh-data`. Rescore AlphaNovo amino-acid metrics to
+retain each unknown or masked residue in the predicted-residue denominator.
 
 ## What the results support
 

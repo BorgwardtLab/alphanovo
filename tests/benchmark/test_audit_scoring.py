@@ -4,6 +4,7 @@ import torch
 
 from experiments.benchmark.audit_scoring import (
     _mass_rows,
+    _native_prediction_mass_rows,
     paired_recall_interval,
     pooled_statistics,
 )
@@ -13,6 +14,17 @@ from experiments.benchmark.scoring_validation import (
     validate_mass_rows,
 )
 from external_model_evals.peptide import evaluation_alphabet
+
+
+def test_native_mass_audit_retains_mask_residues_and_stops_at_eos():
+    alphabet = evaluation_alphabet([])
+    aa = alphabet.tok_to_idx["A"]
+    masses = _native_prediction_mass_rows(
+        alphabet, [[alphabet.cls_idx, alphabet.mask_idx, alphabet.unk_idx, aa, alphabet.eos_idx, aa]]
+    )[0]
+    assert len(masses) == 3
+    assert np.isnan(masses[:2]).all()
+    assert masses[2] == alphabet.idx_to_mass[aa]
 
 
 def _arrays(matches, emitted):

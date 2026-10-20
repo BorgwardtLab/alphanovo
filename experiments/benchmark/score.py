@@ -33,7 +33,7 @@ HEADLINE_METRICS = {
 
 SEQ_KEY = "library/precursor_df/sequence"
 METRICS_PROVENANCE_SCHEMA_VERSION = 5
-SCORING_SCHEMA_VERSION = "benchmark-metrics-v5"
+SCORING_SCHEMA_VERSION = "benchmark-metrics-v6"
 
 
 def metrics_provenance_path(metrics_csv: Path) -> Path:

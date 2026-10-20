@@ -26,7 +26,7 @@ from torch.nn.utils.rnn import pad_sequence
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.data import Results
 from alphanovo.utils.data_tensors import coerce_token_sequences
-from experiments.benchmark.score import reference_repair_inputs
+from experiments.benchmark.score import SCORING_SCHEMA_VERSION, reference_repair_inputs
 from experiments.benchmark.staging import normalize_species, temporary_sibling
 from external_model_evals import alphanovo
 from external_model_evals._common import REPORTED_METRIC_NAMES
@@ -36,6 +36,7 @@ from external_model_evals.external_model_helpers import (
     calculate_metrics,
     encode_reference_annotations,
     prepare_hdf_ground_truth,
+    source_backbone_id,
 )
 
 REQUIRED_COLUMNS = {
@@ -95,11 +96,12 @@ def _species_metrics_inputs(
         "target_hdf": _file_identity(Path(target_hdf)),
         "prediction_alphabet": _prediction_alphabet_record(alphabet),
         "scoring_metric_names": list(REPORTED_METRIC_NAMES),
+        "scoring_schema_version": SCORING_SCHEMA_VERSION,
         "reference_repair_inputs": reference_repair_inputs(reference_repair),
     }
 
 
-def species_metrics_artifact_status(
+def species_metrics_artifact_status(  # noqa: PLR0911 - report each independent stale artifact contract
     species_dir: Path,
     target_hdf: Path,
     alphabet: Alphabet,
@@ -117,6 +119,8 @@ def species_metrics_artifact_status(
         recorded = json.loads(provenance_path.read_text())
         if not isinstance(recorded, dict):
             return False, f"invalid species metrics record object: {provenance_path}"
+        if recorded.get("scoring_schema_version") != SCORING_SCHEMA_VERSION:
+            return False, f"invalid species metrics scoring schema: {provenance_path}"
         if recorded.get("scoring_metric_names") != list(REPORTED_METRIC_NAMES):
             return False, f"invalid species metrics record metric selection: {provenance_path}"
         if recorded.get("prediction_alphabet") != _prediction_alphabet_record(alphabet):
@@ -245,6 +249,9 @@ def _remap_prediction_rows(
     for row in rows:
         token_ids: list[int] = []
         for residue, annotation in row:
+            if residue == "?":
+                token_ids.append(evaluation_alphabet.unk_idx)
+                continue
             token = residue if annotation is None else f"[{annotation}]"
             if token not in evaluation_alphabet.tok_to_idx:
                 raise ValueError(f"AlphaNovo prediction token is absent from the evaluation alphabet: {token}")
@@ -380,6 +387,7 @@ def prepare_alphanovo_pair(
     prediction_mods = [
         ";".join(annotation for _residue, annotation in row if annotation is not None) for row in prediction_rows
     ]
+    backbone_ids = tuple(source_backbone_id(sequence) for sequence in prepared.sequence)
     targets, alphabet = encode_reference_annotations(prepared, prediction_mods)
     predictions = _remap_prediction_rows(prediction_rows, alphabet)
     confidence = torch.as_tensor(pd.to_numeric(best["score"], errors="raise").to_numpy())
@@ -392,6 +400,7 @@ def prepare_alphanovo_pair(
         charge=prepared.charge,
         confidence=confidence,
         alphabet=alphabet,
+        backbone_ids=backbone_ids,
     )
 
 

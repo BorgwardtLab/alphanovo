@@ -15,6 +15,7 @@ import typer
 from loguru import logger
 
 from alphanovo.tokenizers import Alphabet
+from alphanovo.utils.data_tensors import coerce_token_sequences
 from experiments.benchmark.artifacts import source_identity
 from experiments.benchmark.audit_tokenization import (
     _compare_arrays,
@@ -158,6 +159,18 @@ def _mass_rows(alphabet: Alphabet, tokens: object) -> list[list[float]]:
     return [alphabet.get_residue_masses(row) for row in _token_rows(alphabet, tokens)]
 
 
+def _native_prediction_mass_rows(alphabet: Alphabet, sequences: object) -> list[list[float]]:
+    masses = []
+    for row in coerce_token_sequences(sequences):
+        emitted = []
+        for token in map(int, row.tolist()):
+            if token == alphabet.eos_idx:
+                break
+            emitted.append(alphabet.unk_idx if token == alphabet.mask_idx else token)
+        masses.append(alphabet.get_residue_masses(emitted))
+    return masses
+
+
 def _write_changes(
     path: Path,
     prepared: PreparedGroundTruth,
@@ -288,7 +301,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
         validated = validate_mass_rows(expected_masses, observed_masses)
         target_rows = _token_rows(pair.alphabet, pair.targets)
         target_hashes.add(_row_hash(pair.alphabet, target_rows))
-        new = _cache_arrays(pair.predictions, target_rows, pair.confidence, pair.alphabet)
+        new = _cache_arrays(pair.predictions, target_rows, pair.confidence, pair.alphabet, pair.backbone_ids)
         pred_masses = _mass_rows(pair.alphabet, pair.predictions)
         independent_correct = np.fromiter(
             (
@@ -302,7 +315,7 @@ def evaluate_species(  # noqa: C901, PLR0912, PLR0915 - One audit preserves the 
             raise ValueError(f"{model.name}: annotated-mass correctness disagrees with cached metrics")
         if legacy_predictions is not None:
             assert legacy_alphabet is not None
-            native_rows = _mass_rows(legacy_alphabet, legacy_predictions)
+            native_rows = _native_prediction_mass_rows(legacy_alphabet, legacy_predictions)
             for index, (expected, masses) in enumerate(zip(native_rows, pred_masses, strict=True)):
                 if len(expected) != len(masses) or not np.allclose(
                     expected, masses, atol=0.001, rtol=0, equal_nan=True

@@ -7,7 +7,7 @@ import pandas as pd
 import pytest
 
 from alphanovo.constants import AMINO_ACIDS, MODIFICATIONS, SMILES_EQUIVALENCES
-from experiments.benchmark import bootstrap_metrics, gallery_data
+from experiments.benchmark import bootstrap_metrics, gallery_data, ptm_holdout_bootstrap
 from experiments.benchmark.registry import DatasetCell, ModelSpec
 from external_model_evals import external_model_helpers
 
@@ -38,7 +38,7 @@ def _write_cache(
         json.dumps(
             {
                 "cache_schema_version": bootstrap_metrics.CACHE_SCHEMA_VERSION,
-                "backbone_identity": "aligned_reference_unmodified_I_to_L",
+                "backbone_identity": "source_reference_sequence_unmodified_I_to_L",
                 "model_kind": "competitor",
                 "model": model,
                 "dataset": "cell",
@@ -831,7 +831,7 @@ def test_unknown_predictions_remain_emitted_and_cannot_match_a_shortened_peptide
     alphabet = bootstrap_metrics.Alphabet()
     alanine = alphabet.tok_to_idx["A"]
     arrays = bootstrap_metrics._cache_arrays(
-        [[alphabet.mask_idx, alphabet.unk_idx, alanine]], [[alanine]], None, alphabet
+        [[alphabet.mask_idx, alphabet.unk_idx, alanine]], [[alanine]], None, alphabet, ("A",)
     )
     assert arrays["pred_nonempty"].tolist() == [1]
     assert arrays["pep_match"].tolist() == [0]
@@ -953,7 +953,7 @@ def _write_species_cache(path: Path, model: str, species: str, pep_match: list[i
         json.dumps(
             {
                 "cache_schema_version": bootstrap_metrics.CACHE_SCHEMA_VERSION,
-                "backbone_identity": "aligned_reference_unmodified_I_to_L",
+                "backbone_identity": "source_reference_sequence_unmodified_I_to_L",
                 "model_kind": "competitor",
                 "model": model,
                 "dataset": "cell",
@@ -1137,7 +1137,9 @@ def test_zero_width_percentiles_do_not_claim_certainty_from_rare_tail_draws():
 def test_il_equivalent_reference_rows_are_one_independent_backbone():
     alphabet = bootstrap_metrics.Alphabet()
     isoleucine, leucine, alanine = (alphabet.tok_to_idx[letter] for letter in "ILA")
-    arrays = bootstrap_metrics._cache_arrays([[isoleucine], [alanine]], [[isoleucine], [leucine]], None, alphabet)
+    arrays = bootstrap_metrics._cache_arrays(
+        [[isoleucine], [alanine]], [[isoleucine], [leucine]], None, alphabet, ("L", "L")
+    )
     summary, _, _ = bootstrap_metrics._bootstrap_replicates(
         {"A": (arrays, {})},
         dataset="cell",
@@ -1153,3 +1155,106 @@ def test_il_equivalent_reference_rows_are_one_independent_backbone():
     assert recall["interval_status"] == "insufficient_units"
     assert np.isnan(recall["ci_low"])
     assert np.isnan(recall["ci_high"])
+
+
+@pytest.fixture
+def source_backbone_references(tmp_path):
+    sequences = ["NAA", "NAA", "DAA", "QAA", "QAA", "EAA", "IAA", "LAA"]
+    mods = ["Deamidated@N", "", "", "Deamidated@Q", "", "", "", ""]
+    sites = ["1" if annotation else "" for annotation in mods]
+    hdf = tmp_path / "references.hdf"
+    _write_target_hdf(
+        hdf, [(sequence, 500.0, 2) for sequence in sequences], list(range(len(sequences))), mods=mods, mod_sites=sites
+    )
+    prepared = external_model_helpers.prepare_hdf_ground_truth(hdf)
+    loaded = bootstrap_metrics.LoadedPredictions(
+        sequences=["NAA", "AAA", "DAA", "QAA", "AAA", "EAA", "IAA", "AAA"],
+        mods=mods,
+        mod_sites=sites,
+        confidence=bootstrap_metrics.torch.full((len(sequences),), 0.9),
+        index_addressed=True,
+    )
+    return hdf, prepared, loaded
+
+
+@pytest.mark.parametrize("model_kind", ["alphanovo", "competitor"])
+def test_original_source_backbones_survive_psm_cache_and_paired_statistics(
+    tmp_path, monkeypatch, source_backbone_references, model_kind
+):
+    hdf, prepared, loaded = source_backbone_references
+    prediction = tmp_path / "predictions.csv"
+    mgf = tmp_path / "references.mgf"
+    mgf.write_text("unused: prepared HDF annotations supply the aligned source references\n")
+    contract = _write_default_alphabet_contract(tmp_path / "alphabet.json")
+    alphabet = bootstrap_metrics.Alphabet()
+    token_rows = [
+        alphabet.encode(*values) for values in zip(loaded.sequences, loaded.mods, loaded.mod_sites, strict=True)
+    ]
+    pd.DataFrame(
+        {"peptide_prediction": token_rows, "spec_idx": range(len(token_rows)), "beam_rank": 0, "score": 0.9}
+    ).to_csv(prediction, index=False)
+    monkeypatch.setattr(bootstrap_metrics, "_competitor_loader", lambda *_args: lambda _path: loaded)
+    if model_kind == "alphanovo":
+        pair = bootstrap_metrics.prepare_alphanovo_pair(prediction, hdf, alphabet, prepared)
+    else:
+        pair = external_model_helpers.prepare_file_pair(
+            str(prediction), str(mgf), lambda _path: loaded, prepared=prepared
+        )
+    expected = ("NAA", "NAA", "DAA", "QAA", "QAA", "EAA", "LAA", "LAA")
+    assert pair.backbone_ids == expected
+    target_rows = bootstrap_metrics._token_rows(pair.alphabet, pair.targets)
+    assert target_rows[0] == target_rows[2]
+    assert target_rows[3] == target_rows[5]
+    assert pair.alphabet.get_residue_masses(target_rows[6]) == pair.alphabet.get_residue_masses(target_rows[7])
+    exported = pd.DataFrame(
+        external_model_helpers.psm_rows(
+            "s", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+        )
+    )
+    assert exported["backbone_id"].tolist() == list(expected)
+    psm_dir = tmp_path / "psm"
+    psm_dir.mkdir()
+    paths = []
+    for model in ("A", "B"):
+        exported.to_csv(psm_dir / f"{model}_ptm.csv", index=False)
+        cache = tmp_path / f"{model}.npz"
+        bootstrap_metrics.build_cache(
+            prediction,
+            mgf,
+            cache,
+            model=model,
+            dataset="ptm",
+            species="s",
+            model_kind=model_kind,
+            score_sub="instanovo" if model_kind == "competitor" else None,
+            alphabet_contract=contract if model_kind == "alphanovo" else None,
+            target_hdf=hdf,
+            prepared=prepared,
+        )
+        arrays, metadata = bootstrap_metrics._load_cache(cache)
+        assert arrays["backbone_id"].tolist() == list(expected)
+        assert arrays["pep_match"].tolist() == [1, 0, 1, 1, 0, 1, 1, 0]
+        assert metadata["backbone_identity"] == "source_reference_sequence_unmodified_I_to_L"
+        paths.append(cache)
+    summary = bootstrap_metrics.bootstrap_group(paths, tmp_path / "paired", num_replicates=64, seed=11)
+    recall = summary.query("metric == 'pep_recall'")
+    assert recall["n_backbones"].eq(5).all()
+    np.testing.assert_allclose(recall["point"], 5 / 8)
+    np.testing.assert_allclose(recall["point_backbone_balanced"], 0.7)
+    with np.load(tmp_path / "paired.npz") as replicates:
+        np.testing.assert_array_equal(replicates["A__pep_recall"], replicates["B__pep_recall"])
+    groups, _ = ptm_holdout_bootstrap._load_groups(psm_dir, "ptm")
+    psm_summary = ptm_holdout_bootstrap._bootstrap_groups(groups, 64, np.random.default_rng(11), "backbone")
+    assert psm_summary["n_backbones"].eq(5).all()
+    np.testing.assert_allclose(psm_summary["pep_recall"], 5 / 8)
+    np.testing.assert_allclose(psm_summary["pep_recall_backbone_balanced"], 0.7)
+
+
+def test_token_derived_cache_generation_is_rejected(tmp_path):
+    path = _write_cache(tmp_path / "old.npz", "A")
+    metadata = json.loads(path.with_suffix(".json").read_text())
+    metadata["cache_schema_version"] = 9
+    metadata["backbone_identity"] = "aligned_reference_unmodified_I_to_L"
+    path.with_suffix(".json").write_text(json.dumps(metadata))
+    with pytest.raises(ValueError, match="cache schema version 9"):
+        bootstrap_metrics._load_cache(path)

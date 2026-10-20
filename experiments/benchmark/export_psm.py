@@ -45,7 +45,7 @@ PSM_CORRECTNESS_COLS = ["species", "is_correct", "emitted", "backbone_id", "spec
 #: ``unsweepable`` has no artifact at all and predates the correctness export.
 PSM_STATUSES = frozenset({"observed", "correctness_only", "unsweepable"})
 PSM_STATUSES_WITH_ARTIFACT = frozenset({"observed", "correctness_only"})
-PSM_PROVENANCE_SCHEMA_VERSION = 3
+PSM_PROVENANCE_SCHEMA_VERSION = 4
 
 _EXT = {"mztab": ".mztab", "csv": ".csv", "tsv": ".tsv"}
 
@@ -378,6 +378,7 @@ def export_alphanovo(
                     pair.targets,
                     pair.confidence,
                     pair.alphabet,
+                    pair.backbone_ids,
                 )
             )[[*PSM_COLS]]
         )

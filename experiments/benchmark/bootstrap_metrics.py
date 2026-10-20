@@ -38,13 +38,13 @@ from external_model_evals.external_model_helpers import (
     prepare_file_pair,
     prepare_ground_truth,
     prepare_hdf_ground_truth,
-    target_backbone_id,
+    source_backbone_id,
 )
 
 RACE_METRICS = ("pep_recall", "pep_precision", "aa_recall", "aa_precision")
 _REQUIRED_ARRAYS = {"pep_match", "pred_nonempty", "aa_matches", "aa_predicted", "aa_target", "backbone_id"}
-CACHE_SCHEMA_VERSION = 9
-OUTPUT_SCHEMA_VERSION = 4
+CACHE_SCHEMA_VERSION = 10
+OUTPUT_SCHEMA_VERSION = 5
 
 
 def _token_rows(alphabet: Alphabet, sequences: object) -> list[list[int]]:
@@ -133,10 +133,14 @@ def _cache_arrays(
     target_rows: list[list[int]],
     confidence: torch.Tensor | None,
     alphabet: Alphabet,
+    backbone_ids: Sequence[str],
 ) -> dict[str, np.ndarray]:
     pred_rows = _token_rows(alphabet, predictions)
     if len(pred_rows) != len(target_rows):
         raise ValueError("predictions and targets must have the same row count")
+
+    if len(backbone_ids) != len(target_rows) or any(source_backbone_id(value) != value for value in backbone_ids):
+        raise ValueError("Cache backbone identities must be aligned I/L-normalized source reference sequences")
 
     matcher = MassPrecisionRecallBatched(alphabet=alphabet)
     pred_masses = [alphabet.get_residue_masses(row) for row in pred_rows]
@@ -154,7 +158,7 @@ def _cache_arrays(
         "aa_matches": aa_matches,
         "aa_predicted": aa_predicted,
         "aa_target": aa_target,
-        "backbone_id": np.asarray([target_backbone_id(row, alphabet) for row in target_rows]),
+        "backbone_id": np.asarray(backbone_ids),
     }
     if confidence is not None:
         values = confidence.detach().cpu().numpy().astype(np.float64, copy=True)
@@ -256,7 +260,7 @@ def _load_cache(path: Path) -> tuple[dict[str, np.ndarray], dict[str, object]]: 
         raise ValueError(f"cache metadata is missing: {sorted(required_metadata.difference(metadata))}")
     if metadata["cache_schema_version"] != CACHE_SCHEMA_VERSION:
         raise ValueError(f"cache schema version {metadata['cache_schema_version']} != required {CACHE_SCHEMA_VERSION}")
-    if metadata["backbone_identity"] != "aligned_reference_unmodified_I_to_L":
+    if metadata["backbone_identity"] != "source_reference_sequence_unmodified_I_to_L":
         raise ValueError("cache backbone identity contract is invalid")
     model_kind = metadata["model_kind"]
     if model_kind not in {"alphanovo", "competitor"}:
@@ -351,7 +355,7 @@ def build_cache(  # noqa: PLR0913
 
     target_row_sha256 = _row_hash(alphabet, expected_rows)
 
-    arrays = _cache_arrays(predictions, target_rows, confidence, alphabet)
+    arrays = _cache_arrays(predictions, target_rows, confidence, alphabet, pair.backbone_ids)
     metadata = {
         "cache_schema_version": CACHE_SCHEMA_VERSION,
         "model_kind": kind,
@@ -367,7 +371,7 @@ def build_cache(  # noqa: PLR0913
         "target_hdf_path": str(target_hdf.resolve()) if target_hdf is not None else None,
         "reference_repair_path": str(reference_repair.resolve()) if reference_repair is not None else None,
         "reference_repair_inputs": repair_inputs,
-        "backbone_identity": "aligned_reference_unmodified_I_to_L",
+        "backbone_identity": "source_reference_sequence_unmodified_I_to_L",
     }
     _write_cache(output_path, arrays, metadata)
     _load_cache(output_path)

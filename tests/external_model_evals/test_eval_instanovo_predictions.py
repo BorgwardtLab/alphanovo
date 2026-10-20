@@ -132,7 +132,7 @@ def test_instanovo_named_and_numeric_ptms_keep_their_masses(
         return _load_instanovo_predictions_helper(value, "predictions")
 
     pair = prepare_file_pair(str(path), str(mgf), loader)
-    row = psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)[0]
+    row = psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids)[0]
     assert row["emitted"]
     assert not row["is_correct"]
     assert row["score"] == pytest.approx(0.9)

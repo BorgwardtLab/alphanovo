@@ -662,7 +662,9 @@ def test_common_unavailable_charge_expands_native_predictions_to_full_denominato
         )
     prepared = external_helpers.prepare_ground_truth(str(unknown_charge_reference))
     pair = prepare_file_pair("native.csv", str(unknown_charge_reference), lambda _path: loaded, prepared=prepared)
-    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
     metrics = external_helpers.calculate_metrics(
         pair.predictions,
         pair.targets,
@@ -689,7 +691,9 @@ def test_native_prediction_cannot_get_credit_on_an_unavailable_reference(unknown
         ["PEPTIDE", "PEPTIDER"], ["", ""], ["", ""], torch.tensor([0.9, 1.0]), index_addressed=True
     )
     pair = prepare_file_pair("native.csv", str(unknown_charge_reference), lambda _path: loaded)
-    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
     assert [row["is_correct"] for row in rows] == [True, False, False]
     assert rows[1]["emitted"] is False
     assert math.isnan(rows[1]["score"])
@@ -716,7 +720,9 @@ def test_marked_full_reference_export_preserves_unavailable_rows_without_expandi
         }
     ).to_csv(path, index=False)
     pair = prepare_file_pair(str(path), str(unknown_charge_reference), load_rnova_predictions)
-    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
     assert [row["is_correct"] for row in rows] == [True, False, True]
     assert [row["emitted"] for row in rows] == [True, False, True]
     assert math.isnan(rows[1]["score"])
@@ -754,7 +760,9 @@ def test_full_mgf_native_opportunities_align_before_hdf_reference_subset(unknown
         ["PEPTIDE", "ILPAIR"], ["", ""], ["", ""], torch.tensor([0.9, 0.8]), index_addressed=True
     )
     pair = prepare_file_pair("native.csv", str(unknown_charge_reference), lambda _path: loaded, target_hdf=hdf)
-    rows = external_helpers.psm_rows("cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "cell", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
     assert [row["is_correct"] for row in rows] == [True, False]
     assert pair.charge.tolist() == [2, 0]
     assert math.isnan(rows[1]["score"])
@@ -824,7 +832,7 @@ def test_psm_rows_rejects_empty_reference_backbone():
     empty = torch.tensor([[alphabet.cls_idx, alphabet.eos_idx]])
 
     with pytest.raises(ValueError):
-        external_helpers.psm_rows("species", empty, empty, None, alphabet)
+        external_helpers.psm_rows("species", empty, empty, None, alphabet, ("",))
 
 
 def test_prepare_file_pair_aligns_reversed_complete_title_export(tmp_path):
@@ -1035,7 +1043,9 @@ def test_prediction_pyroglu_matches_residue_bound_ground_truth(tmp_path, predict
     mgf = tmp_path / "targets.mgf"
     mgf.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=Q-17.027PEPTIDE\nEND IONS\n")
     pair = prepare_file_pair(str(path), str(mgf), loader)
-    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "species", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
     assert rows[0]["is_correct"]
     assert json.loads(rows[0]["pred_masses"]) == pytest.approx(json.loads(rows[0]["target_masses"]), abs=0.001)
     metrics = external_helpers.calculate_metrics(
@@ -1064,7 +1074,9 @@ def test_prediction_unknown_masses_remain_emitted_errors(
     mgf = tmp_path / "targets.mgf"
     mgf.write_text(f"BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ={target}\nEND IONS\n")
     pair = prepare_file_pair(str(path), str(mgf), loader)
-    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "species", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
     row = rows[0]
     pred_masses = json.loads(row["pred_masses"])
     target_masses = json.loads(row["target_masses"])
@@ -1097,7 +1109,9 @@ def test_malformed_prediction_keeps_confidence_and_precision_denominator(tmp_pat
     mgf = tmp_path / "targets.mgf"
     mgf.write_text("BEGIN IONS\nPEPMASS=500\nCHARGE=2+\nSEQ=PEPTIDE\nEND IONS\n")
     pair = prepare_file_pair(str(path), str(mgf), loader)
-    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "species", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
     assert rows[0]["emitted"]
     assert not rows[0]["is_correct"]
     assert rows[0]["score"] == pytest.approx(0.9)
@@ -1242,7 +1256,9 @@ def test_hdf_carbamyl_targets_and_predictions_use_one_mass_alphabet(tmp_path):
         _load_casanovo_predictions_helper,
         target_hdf=hdf_path,
     )
-    rows = external_helpers.psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet)
+    rows = external_helpers.psm_rows(
+        "species", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids
+    )
 
     assert [row["is_correct"] for row in rows] == [True, False, False]
     assert [row["emitted"] for row in rows] == [True, True, False]
@@ -1311,7 +1327,9 @@ def test_stacked_reference_modifications_match_one_prediction_site(modifications
     pair = prepare_file_pair("pred.csv", "unused.mgf", loader, prepared=prepared)
 
     assert failed == [False]
-    row = external_helpers.psm_rows("species", pair.predictions, pair.targets, None, pair.alphabet)[0]
+    row = external_helpers.psm_rows("species", pair.predictions, pair.targets, None, pair.alphabet, pair.backbone_ids)[
+        0
+    ]
     target_masses = json.loads(row["target_masses"])
     prediction_masses = json.loads(row["pred_masses"])
     assert prediction_masses == pytest.approx(target_masses, rel=0, abs=1e-9)
@@ -1457,16 +1475,15 @@ def test_reference_glygly_alias_matches_gg_prediction():
     assert target == prediction
 
 
-def test_backbone_cluster_identity_ignores_ptms_and_il_spelling():
-    alphabet = external_helpers.evaluation_alphabet(["MassShift:+12.345000@K"])
-    modified = alphabet.encode("QIK", "Gln->pyro-Glu@Q^Any_N-term;MassShift:+12.345000@K", "1;3")
-    plain = alphabet.encode("QLK", "", "")
-    acetylated = alphabet.encode("QLK", "Acetyl@Any_N-term", "0")
-    assert external_helpers.target_backbone_id(modified, alphabet) == "QLK"
-    assert external_helpers.target_backbone_id(plain, alphabet) == "QLK"
-    assert external_helpers.target_backbone_id(acetylated, alphabet) == "QLK"
-    with pytest.raises(ValueError):
-        external_helpers.target_backbone_id([alphabet.unk_idx, *plain], alphabet)
+@pytest.mark.parametrize(("sequence", "expected"), [("QIK", "QLK"), ("QLK", "QLK"), ("NAA", "NAA"), ("DAA", "DAA")])
+def test_backbone_cluster_identity_uses_source_residues(sequence, expected):
+    assert external_helpers.source_backbone_id(sequence) == expected
+
+
+@pytest.mark.parametrize("sequence", ["", "?AA", "N[Deamidated]AA", [1, 2]])
+def test_backbone_cluster_identity_rejects_non_source_sequences(sequence):
+    with pytest.raises(ValueError, match="Source reference"):
+        external_helpers.source_backbone_id(sequence)
 
 
 def test_explicit_repair_keeps_all_source_rows_and_full_precision_chemistry(repaired_reference_pair, tmp_path):

@@ -15,6 +15,7 @@ from experiments.benchmark.score_alphanovo_subset import (
     score_prediction_species,
 )
 from external_model_evals.alphanovo import load_alphabet_contract
+from external_model_evals.external_model_helpers import psm_rows
 
 
 def _write_hdf(
@@ -572,6 +573,71 @@ def test_prepare_alphanovo_pair_retains_unresolved_emissions_as_nonmatches(tmp_p
     )
 
     assert (predicted, target, emitted, correct) == (3, 2, 1, 0)
+
+
+@pytest.mark.parametrize(
+    "tokens",
+    [["<unk>", "A"], ["<mask>", "<unk>", "A"], ["<unk>", "<unk>"]],
+)
+def test_leading_unresolved_residues_remain_in_mixed_cohort_precision(tmp_path, tokens):
+    alphabet = Alphabet()
+    prediction_path = tmp_path / "predictions.csv"
+    pd.DataFrame(
+        {
+            "peptide_prediction": [alphabet.encode("A", "", ""), [alphabet.tok_to_idx[token] for token in tokens]],
+            "score": [0.9, 0.8],
+            "spec_idx": [0, 1],
+            "beam_rank": [0, 0],
+        }
+    ).to_csv(prediction_path, index=False)
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["A", "A"])
+
+    pair = score_alphanovo_subset.prepare_alphanovo_pair(prediction_path, target_hdf, alphabet)
+    masses = pair.alphabet.get_residue_masses(pair.predictions[1].tolist())
+    unknown_count = sum(token in {"<unk>", "<mask>"} for token in tokens)
+    assert len(masses) == len(tokens)
+    assert np.isnan(masses).sum() == unknown_count
+    assert (pair.predictions[1] == pair.alphabet.unk_idx).sum().item() == unknown_count
+    counts = MassPrecisionRecallBatched(pair.alphabet).aa_pep_matching(pair.predictions, pair.targets, None, None)
+    assert counts == (2, 1 + len(tokens), 1, 2, 1)
+    metrics = score_alphanovo_subset.compute_prediction_metrics(pair, {"test/mass_precision_recall_batched"})
+    assert metrics["test/mass_precision_recall_batched_aa_prec"] == pytest.approx(1 / (1 + len(tokens)))
+    assert metrics["test/mass_precision_recall_batched_pep_precision"] == 0.5
+    rows = psm_rows("species", pair.predictions, pair.targets, pair.confidence, pair.alphabet, pair.backbone_ids)
+    assert rows[0]["is_correct"]
+    assert not rows[1]["is_correct"]
+    assert json.loads(rows[1]["pred_masses"]).count(None) == unknown_count
+
+
+def test_actual_terminal_annotation_remains_terminal_when_remapping():
+    alphabet = Alphabet()
+    terminal = "Acetyl@Any_N-term"
+    prediction = score_alphanovo_subset._remap_prediction_rows([[("", terminal), ("A", None)]], alphabet)
+    assert prediction.tolist() == [[alphabet.tok_to_idx[f"[{terminal}]"], alphabet.tok_to_idx["A"]]]
+    assert alphabet.unk_idx not in prediction
+    assert alphabet.get_residue_masses(prediction[0].tolist()) == pytest.approx(
+        [alphabet.idx_to_mass[alphabet.tok_to_idx["A"]] + alphabet.idx_to_mass[alphabet.tok_to_idx[f"[{terminal}]"]]]
+    )
+
+
+def test_old_alphanovo_species_metrics_require_rescoring(tmp_path):
+    alphabet = Alphabet()
+    species_dir = tmp_path / "species"
+    species_dir.mkdir()
+    target_hdf = tmp_path / "species.hdf"
+    _write_hdf(target_hdf, ["A"])
+    pd.DataFrame(
+        {"peptide_prediction": [alphabet.encode("A", "", "")], "score": [0.9], "spec_idx": [0], "beam_rank": [0]}
+    ).to_csv(species_dir / "species_predictions.csv", index=False)
+    score_prediction_species(species_dir, target_hdf, alphabet)
+    provenance = species_dir / "species_metrics.csv.provenance.json"
+    payload = json.loads(provenance.read_text())
+    payload.pop("scoring_schema_version")
+    provenance.write_text(json.dumps(payload))
+    valid, reason = score_alphanovo_subset.species_metrics_artifact_status(species_dir, target_hdf, alphabet)
+    assert not valid
+    assert "scoring schema" in reason
 
 
 @pytest.mark.parametrize("trailing_tokens", [[], ["Y", "<unk>", "<mask>"]])

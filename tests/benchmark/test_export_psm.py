@@ -57,6 +57,19 @@ def _tokens(alphabet: Alphabet, sequence: str, mods: str = "", mod_sites: str = 
     return alphabet.encode(sequence, mods, mod_sites)
 
 
+def test_token_derived_psm_generation_requires_reexport(tmp_path, observed_psm):
+    model, cell = _model(), _cell(tmp_path)
+    export_psm.write_psm_frame(model, cell, tmp_path, observed_psm, {})
+    path = export_psm.psm_status_path(tmp_path, model.name, cell.key)
+    status = json.loads(path.read_text())
+    status["schema_version"] = 3
+    path.write_text(json.dumps(status))
+
+    valid, reason = export_psm.psm_artifact_status(tmp_path, model, cell, tmp_path / "predictions")
+    assert not valid
+    assert "invalid provenance schema" in reason
+
+
 def _write_hdf(
     path: Path,
     sequences: list[str],
