@@ -1,11 +1,14 @@
 """Disjoint populations in the Figure 6 analysis."""
 
+import json
+
 import numpy as np
 import pandas as pd
 import pytest
 
 from experiments.dark_immunopeptidome import mpnst_dia
 from experiments.dark_immunopeptidome.tables import (
+    annotate_genome,
     annotate_phase1,
     annotate_variants,
     category_counts,
@@ -64,7 +67,7 @@ def test_category_counts_follow_panel_order(matrix):
 def test_screen_overlap_reaches_il_and_two_substitutions(matrix):
     matrix = pd.concat([matrix, matrix.iloc[[2]].assign(peptide="AGGGG")], ignore_index=True)
     screen = pd.DataFrame({"peptide": ["DARKL", "CANA", "ANN", "OTHER"], "is_binder": [True, False, True, False]})
-    overlap = screen_overlap(screen, matrix)
+    overlap = screen_overlap(screen, matrix, set())
     assert overlap.in_noncanonical.tolist() == [True, False, True, False]
     assert overlap.in_canonical.tolist() == [False, True, False, False]
 
@@ -145,3 +148,112 @@ def test_response_screen_rejects_duplicate_predictions(binding_screen):
     screen, predictions = binding_screen
     with pytest.raises(ValueError):
         response_screen(screen, pd.concat([predictions, predictions.iloc[[0]]]))
+
+
+@pytest.fixture
+def source_group(tmp_path):
+    manifest = {
+        "groups": {
+            "group1": {
+                "sequence": "KLAELPQGA",
+                "per_track": {
+                    "humanp1": {"members": [{"sequence": "KIAEIPQGA", "predicted_sequence": "KAIEIPQGA"}]},
+                    "humanp2": {"members": [{"sequence": "KIEAIPQGA", "predicted_sequence": "KIEAIPQGA"}]},
+                },
+            }
+        }
+    }
+    manifest_path = tmp_path / "merged_manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    sources_path = tmp_path / "source_matches.csv"
+    pd.DataFrame({"accession": ["group1"], "sequence": ["KIAEIPQGA"]}).to_csv(sources_path, index=False)
+    return sources_path, manifest_path
+
+
+def test_source_exclusions_cover_all_plates_and_predicted_members(source_group):
+    excluded = mpnst_dia.source_matched_sequences(*source_group)
+    assert excluded == {"KIAEIPQGA", "KAIEIPQGA", "KIEAIPQGA"}
+
+
+def test_source_exclusions_reject_wrong_group_representative(source_group):
+    sources_path, manifest_path = source_group
+    pd.DataFrame({"accession": ["group1"], "sequence": ["AAWERGDIDA"]}).to_csv(sources_path, index=False)
+    with pytest.raises(ValueError, match="representative differs"):
+        mpnst_dia.source_matched_sequences(sources_path, manifest_path)
+
+
+def test_detections_apply_group_exclusions_before_population_counts(source_group, tmp_path, monkeypatch):
+    excluded = mpnst_dia.source_matched_sequences(*source_group) | {"VVVVVVVVV"}
+    report = pd.DataFrame(
+        {
+            "Run": ["HumanP1_1_C11"] * 4,
+            "Protein.Ids": ["alphanovo_1", "alphanovo_2", "alphanovo_3", "P12345"],
+            "Stripped.Sequence": ["KLAELPQGA", "KAIELPQGA", "ILWPVEITL", "VVVVVVVVV"],
+            "PEP": [0.001] * 4,
+        }
+    )
+    report_path = tmp_path / "report.parquet"
+    report.to_parquet(report_path)
+    manifest = {
+        f"alphanovo_{i}": {"class": "novel", "sequence": sequence}
+        for i, sequence in enumerate(["KLAELPQGA", "KAIELPQGA", "ILWPVEITL"], start=1)
+    }
+    manifest_path = tmp_path / "extended.extend_manifest.json"
+    manifest_path.write_text(json.dumps(manifest))
+    fasta_path = tmp_path / "extended.fasta"
+    fasta_path.write_text(">P12345\nVVVVVVVVV\n")
+    monkeypatch.setattr(mpnst_dia, "contaminant_accessions", set)
+    monkeypatch.setattr(mpnst_dia, "confident_predictions", lambda *args: set())
+    matrix = mpnst_dia.detection_matrix(
+        source_exclusions=excluded,
+        report_path=report_path,
+        manifest_path=manifest_path,
+        fasta_path=fasta_path,
+        prediction_dir=tmp_path,
+    )
+    populations = matrix.set_index("peptide").population
+    assert populations["KIAEIPQGA"] == mpnst_dia.SOURCE_MATCH
+    assert populations["KAIEIPQGA"] == mpnst_dia.SOURCE_MATCH
+    assert populations["IIWPVEITI"] == mpnst_dia.NONCANONICAL
+    assert populations["VVVVVVVVV"] == mpnst_dia.CANONICAL
+    counts, _ = population_tables(matrix)
+    assert counts.loc[counts.line.eq("ST88-14") & counts.condition.eq("-"), "Noncanonical"].item() == 1
+
+
+def test_screen_source_match_cannot_return_through_unexcluded_mass_equivalent():
+    screen = pd.DataFrame({"peptide": ["KLAELPQGA", "ILWPVEITL"], "is_binder": [True, True]})
+    matrix = pd.DataFrame({"peptide": ["KAIEIPQGA", "IIWPVEITI"], "population": mpnst_dia.NONCANONICAL})
+    overlap = screen_overlap(screen, matrix, {"KIAEIPQGA"})
+    assert overlap.source_match.tolist() == [True, False]
+    assert overlap.in_noncanonical.tolist() == [False, True]
+    assert overlap.is_binder.tolist() == [True, True]
+
+
+def test_screen_overlap_excludes_recorded_members_even_with_old_matrix():
+    screen = pd.DataFrame({"peptide": ["KAIELPQGA"], "is_binder": [True]})
+    matrix = pd.DataFrame({"peptide": ["KAIEIPQGA"], "population": mpnst_dia.NONCANONICAL})
+    overlap = screen_overlap(screen, matrix, {"KAIEIPQGA"})
+    assert not overlap.in_noncanonical.item()
+
+
+def test_response_screen_accepts_predictions_for_pre_exclusion_population(binding_screen):
+    screen, predictions = binding_screen
+    selected = response_screen(screen.iloc[[2]], predictions)
+    assert selected.peptide.tolist() == ["VVVVVVVVV"]
+    assert selected.rank_el_percent.tolist() == [0.1]
+
+
+def test_genome_targets_allow_only_documented_source_exclusions():
+    matrix = pd.DataFrame(
+        {
+            "peptide": ["AAA", "CCC"],
+            "population": [mpnst_dia.NONCANONICAL, mpnst_dia.SOURCE_MATCH],
+            "category": [mpnst_dia.NOVEL, mpnst_dia.NOVEL],
+        }
+    )
+    targets = pd.DataFrame({"peptide": ["AAA", "CCC"], "union_min_depth": [0, 0]})
+    result = annotate_genome(matrix, targets)
+    assert result.loc[1, "population"] == mpnst_dia.SOURCE_MATCH
+    assert result.loc[1, "category"] == mpnst_dia.NOVEL
+    with pytest.raises(ValueError, match="population differs"):
+        annotate_genome(matrix, targets.assign(peptide=["AAA", "DDD"]))

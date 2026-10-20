@@ -93,7 +93,10 @@ def annotate_variants(matrix: pd.DataFrame, detected: pd.DataFrame) -> pd.DataFr
 def annotate_genome(matrix: pd.DataFrame, targets: pd.DataFrame) -> pd.DataFrame:
     """Separate exact I/L genomic or transcriptomic matches without filtering detections."""
     unknown = matrix.population.eq(mpnst_dia.NONCANONICAL) & matrix.category.eq(mpnst_dia.NOVEL)
-    if set(matrix.loc[unknown, "peptide"]) != set(targets.peptide):
+    required = set(matrix.loc[unknown, "peptide"])
+    excluded = set(matrix.loc[matrix.population.eq(mpnst_dia.SOURCE_MATCH), "peptide"])
+    provided = set(targets.peptide)
+    if not required <= provided or provided - required - excluded:
         raise ValueError("Genome scan population differs from the source-unassigned DIA population")
     exact = set(targets.loc[targets.union_min_depth.eq(0), "peptide"])
     return matrix.assign(category=matrix.category.where(~(unknown & matrix.peptide.isin(exact)), MAPPED))
@@ -111,20 +114,23 @@ def category_counts(matrix: pd.DataFrame) -> pd.DataFrame:
     return pd.DataFrame({"category": counts.index, "count": counts.to_numpy()})
 
 
-def screen_overlap(screen: pd.DataFrame, matrix: pd.DataFrame) -> pd.DataFrame:
+def screen_overlap(screen: pd.DataFrame, matrix: pd.DataFrame, source_exclusions: set[str]) -> pd.DataFrame:
     """Which screened peptides the re-searched noncanonical population reaches."""
     normalized = screen["peptide"].map(normalize_peptide_sequence)
     populations = {
         name: set(matrix.loc[matrix["population"].eq(name), "peptide"])
         for name in (mpnst_dia.CANONICAL, mpnst_dia.NONCANONICAL)
     }
+    populations[mpnst_dia.NONCANONICAL] -= source_exclusions
+    source_match = normalized.isin(source_exclusions)
     reached = {
         name: mpnst_dia.predicted_up_to_mass_equivalence(set(normalized), peptides, mpnst_dia.MAX_SUBSTITUTIONS)
         for name, peptides in populations.items()
     }
     return screen.assign(
         normalized=normalized,
-        in_noncanonical=normalized.isin(reached[mpnst_dia.NONCANONICAL]),
+        source_match=source_match,
+        in_noncanonical=normalized.isin(reached[mpnst_dia.NONCANONICAL]) & ~source_match,
         in_canonical=normalized.isin(reached[mpnst_dia.CANONICAL]),
     )
 
@@ -147,8 +153,8 @@ def reidentified_screen(overlap: pd.DataFrame) -> pd.DataFrame:
 
 def response_screen(screen: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataFrame:
     """Select HLA-A02:01 EL ranks below 0.5% using the exact assay sequences."""
-    if set(predictions.peptide) != set(screen.peptide):
-        raise ValueError("Predictions must cover the complete screen with exact assay peptide spellings")
+    if set(screen.peptide) - set(predictions.peptide):
+        raise ValueError("Predictions must cover every retained peptide with its exact assay spelling")
     if not predictions.allele.eq("HLA-A02:01").all():
         raise ValueError("Screen predictions must use HLA-A02:01")
     if not predictions.rank_el_percent.between(0, 100).all():
@@ -163,6 +169,8 @@ def response_screen(screen: pd.DataFrame, predictions: pd.DataFrame) -> pd.DataF
 def main(
     binding_predictions: Path = typer.Option(..., exists=True, dir_okay=False),
     output_dir: Path = Path("results/fig6_mpnst_tables"),
+    source_matches: Path = typer.Option(..., exists=True, dir_okay=False),
+    source_manifest: Path = typer.Option(mpnst_dia.SOURCE_MANIFEST_PATH, exists=True, dir_okay=False),
 ) -> None:
     """Rebuild MS/screen tables and the header-to-gene map from recorded upstream inputs."""
     output_dir = rna._local_output(output_dir)
@@ -171,8 +179,9 @@ def main(
     logger.add(sys.stdout)
     logger.add(output_dir / "tables.log")
     logger.info("Reading screen measurements and recorded DIA results")
+    source_exclusions = mpnst_dia.source_matched_sequences(source_matches, source_manifest)
     screen = data.library_screen()
-    matrix = mpnst_dia.detection_matrix()
+    matrix = mpnst_dia.detection_matrix(source_exclusions=source_exclusions)
     counts, response = population_tables(matrix)
     class_shift = class_response(matrix)
     orfs = phase1_orfs.orf_table()
@@ -186,7 +195,7 @@ def main(
     screen = mark_phase1_orfs(screen, hits)
     matrix = annotate_phase1(matrix, hits)
     matrix = annotate_variants(matrix, pd.read_csv(data.INPUTS_DIR / "detected_matches.csv"))
-    overlap = screen_overlap(screen, matrix)
+    overlap = screen_overlap(screen, matrix, source_exclusions)
     reidentified = reidentified_screen(overlap)
     outputs = {
         "mpnst_detections": matrix,
@@ -220,7 +229,8 @@ def main(
         mpnst_dia.REPORT_PATH,
         mpnst_dia.MANIFEST_PATH,
         mpnst_dia.EXTENDED_FASTA_PATH,
-        mpnst_dia.SOURCE_MATCHES_PATH,
+        source_matches,
+        source_manifest,
         phase1_orfs.ORF_FASTA,
         *(path for well in mpnst_dia.WELLS for path in mpnst_dia.PREDICTION_DIR.glob(f"*_{well}_predictions.csv")),
     ]

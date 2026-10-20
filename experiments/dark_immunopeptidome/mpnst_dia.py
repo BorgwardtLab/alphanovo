@@ -26,9 +26,9 @@ PREDICTION_DIR = Path(
     "/fs/pool/pool-mann-projects/Lebedev/dark/HumanP1/DDA/raw/joint_bidir_eval/inf_unconstrained_window_beam10"
 )
 # Post-search source screen of the plate-wide library (bacterial, bovine and construct
-# matches of the DIA-confirmed novel groups); matched here by I/L-normalised sequence.
-SOURCE_MATCHES_PATH = Path(
-    "/fs/pool/pool-mann-projects/Lebedev/dark/shared/beam10_window_bags_merged/source_matches.csv"
+# matches of the DIA-confirmed novel groups); exclusions cover every recorded group member.
+SOURCE_MANIFEST_PATH = Path(
+    "/fs/pool/pool-mann-projects/Lebedev/dark/shared/beam10_window_bags_merged/merged_manifest.json"
 )
 
 # Plate-1 wells of the four MPNST lines, untreated then IFN-gamma treated.
@@ -214,12 +214,43 @@ def read_report(path: Path) -> pd.DataFrame:
     return report
 
 
+def source_matched_sequences(source_matches_path: Path, source_manifest_path: Path) -> set[str]:
+    """Expand excluded source groups to their recorded I/L-equivalent sequences.
+
+    Parameters
+    ----------
+    source_matches_path : Path
+        Source evidence keyed by merged group accession.
+    source_manifest_path : Path
+        The corresponding merged manifest, including all plate members.
+
+    Returns
+    -------
+    set of str
+        Normalized representatives, member sequences and predicted sequences.
+    """
+    sources = pd.read_csv(source_matches_path)
+    groups = json.loads(source_manifest_path.read_text())["groups"]
+    sequences = set()
+    for row in sources.itertuples(index=False):
+        group = groups[row.accession]
+        if normalize_peptide_sequence(group["sequence"]) != normalize_peptide_sequence(row.sequence):
+            raise ValueError(f"Source representative differs from merged group {row.accession}")
+        sequences.add(normalize_peptide_sequence(group["sequence"]))
+        for track in group["per_track"].values():
+            for member in track["members"]:
+                sequences.add(normalize_peptide_sequence(member["sequence"]))
+                sequences.add(normalize_peptide_sequence(member["predicted_sequence"]))
+    return sequences
+
+
 def detection_matrix(
+    *,
+    source_exclusions: set[str],
     report_path: Path = REPORT_PATH,
     manifest_path: Path = MANIFEST_PATH,
     fasta_path: Path = EXTENDED_FASTA_PATH,
     prediction_dir: Path = PREDICTION_DIR,
-    source_matches_path: Path = SOURCE_MATCHES_PATH,
 ) -> pd.DataFrame:
     """Peptide-by-well detection matrix with disjoint canonical and noncanonical populations."""
     report = read_report(report_path)
@@ -267,7 +298,6 @@ def detection_matrix(
                 }
             )
     matrix = pd.DataFrame(rows)
-    sources = pd.read_csv(source_matches_path)
-    listed = matrix["peptide"].isin(set(sources["sequence"].map(normalize_peptide_sequence)))
+    listed = matrix["peptide"].isin(source_exclusions)
     matrix.loc[listed & matrix["population"].eq(NONCANONICAL), "population"] = SOURCE_MATCH
     return matrix

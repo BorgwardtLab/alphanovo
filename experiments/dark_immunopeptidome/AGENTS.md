@@ -53,3 +53,12 @@ replicate plots, with the experimental response cutoff unchanged. Match predicti
 to exact assay spellings; retain the complete screen for the positive nonamer logo.
 Keep the thin connectors without arrowheads. Panel h has the same 29 mm plot width
 as panel i; omit the printed "EL rank <0.5%" label.
+
+Apply source exclusions before noncanonical population counts, ORF annotation,
+EpiScan overlap and binder selection. Expand each excluded merged group to all
+recorded member and predicted sequences; checking only its representative is
+insufficient. Preserve I/L equivalence and canonical precedence. Retain accepted
+MS detections and assay measurements with their source flags, and exclude these
+source matches from novel-hit claims. A remaining peptide is not automatically
+attributed to human translation. Evaluate bacterial exclusion genera across all
+retained qualifying subjects, not only the selected best subject.

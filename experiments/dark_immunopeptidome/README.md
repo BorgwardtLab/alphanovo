@@ -10,6 +10,7 @@ italic fonts. Dependencies are pinned by `uv.lock`.
 ```bash
 uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.dark_immunopeptidome.tables \
   --binding-predictions /fs/pool/pool-mann-borgwardt/alphanovo/mpnst/episcan_binding/20261008_20261008T153936Z/binding_predictions.csv \
+  --source-matches results/beam10_window_bags_source_matches/source_matches.csv \
   --output-dir results/fig6_mpnst_tables
 ```
 
@@ -31,11 +32,44 @@ and `alphanovo.utils.mass_equivalent`. It retains canonical precedence,
 I/L equivalence, the existing substitution-depth limit, and the original assay
 threshold. It does not rerun inference or DIA searches.
 
+Generate the source table from all retained UHGP subjects before rebuilding the
+MPNST tables:
+
+```bash
+uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.dark_immunopeptidome.source_screen \
+  --analysis /fs/gpfs41/lv07/fileset03/home/b_mann/lebedev/alphanovo/analysis_results/beam10_window_bags_novel_blast \
+  --output-dir results/beam10_window_bags_source_matches
+```
+
+`--analysis` supplies `per_peptide.tsv` and `reference_gap_per_group.tsv` from the
+existing searches. `--package`, `--blast-root` and `--uhgp-metadata` select the
+original delivery, retained hit tables/query map and taxonomy, respectively.
+The command retains every qualifying subject in the five screened genera,
+records reversed-control hits separately, reports missing taxonomy and preserves
+bovine/construct evidence. It exports the complete annotated delivery,
+`candidate_shortlist.csv` and `source_matches.csv`; input hashes and coverage
+counts are recorded alongside them. Original evidence tables are read-only.
+
+`--source-matches` is required so the old selected-hit annotation is not silently
+reused. `--source-manifest` defaults to
+`/fs/pool/pool-mann-projects/Lebedev/dark/shared/beam10_window_bags_merged/merged_manifest.json`.
+Source accessions expand to their representative and every member's recorded
+sequence and predicted sequence, with I/L normalization. This happens after
+reading accepted DIA detections and before population counts, ORF annotation and
+assay selection. Matches remain visible as `Source match` in the detection matrix;
+canonical assignments retain precedence. The complete assay overlap records a
+`source_match` flag and prevents an excluded assay sequence from re-entering
+through another mass-equivalent DIA sequence. Measured assay values are retained.
+The downstream reidentified screen, strong-binder subset and motif inputs follow
+these exclusions. The original bacterial screen covers mass-equivalent queries
+through depth 1; the MPNST/assay overlap still uses the existing depth-2 rule.
+
 `--binding-predictions` supplies recorded NetMHCpan 4.2 HLA-A02:01 predictions
 with `peptide`, `allele`, `score_el` and `rank_el_percent` columns. Its original
 command and model records are beside the CSV in `raw/command.json` and
 `receipt.json`. Predictions join by exact assay spelling, preserving I and L,
-and must cover the complete reidentified screen once. `response_screen.csv`
+and must cover every retained reidentified peptide once. Predictions generated
+before source exclusion can include additional peptides. `response_screen.csv`
 selects EL ranks below 0.5% and re-ranks the experimental responses; it retains
 the experimental binder cutoff of mean weighted log2 fold change >0.3.
 The input CSV is included in the existing provenance hashes.
@@ -56,6 +90,8 @@ uv run --locked --extra dev --extra dark-immunopeptidome python -m experiments.d
 
 The renderer reads CSVs from `--ms-results` and adds recorded exact
 genome/transcriptome assignments without changing detection membership.
+The genome scan must cover every retained source-unassigned peptide; extra rows
+are allowed only for peptides now explicitly assigned to `Source match`.
 `--evidence-dir` selects the recorded DIA extraction; its default is the
 `evidence` directory under `data.INPUTS_DIR`.
 The mirror, fragment mass errors and chromatograms all use this extraction.
@@ -100,13 +136,14 @@ These are fixed artwork inputs; measured contours are recalculated from events.
 
 ```bash
 uv run --locked --extra dev --extra dark-immunopeptidome python -m pytest \
-  tests/unit/test_figure6.py tests/unit/test_figure6_flow.py \
+  tests/unit/test_bacterial_source_annotation.py tests/unit/test_figure6.py tests/unit/test_figure6_flow.py \
   tests/unit/test_figure6_logo.py tests/unit/test_phase1_orfs.py \
   tests/unit/test_figure6_rna.py \
   --basetemp=results/fig6_update/pytest_tmp
 ```
 
-These tests cover population and source rules, exact prediction joins and
+These tests cover all-member source exclusion, canonical precedence, prevention
+of assay re-entry through mass equivalence, exact prediction joins and
 selection, event verification and compensation, complete event accounting,
 coordinate registration, logo weighting, gene averaging, ambiguous mappings,
 overlapping groups and RNA exclusions. For code-only changes, require identical
