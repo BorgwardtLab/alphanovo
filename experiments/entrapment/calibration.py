@@ -8,26 +8,30 @@ colours, dash patterns, annotation placement and axis furniture stay identical.
 
 import matplotlib.pyplot as plt
 import pandas as pd
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
 
+from alphanovo.utils.figures.colors import BLUE, INK, MUTED, ORANGE, TEAL
 from alphanovo.utils.figures.defaults import plot_settings
 
-INK = "#1E2530"
-MUTED = "#8A93A1"
 ESTIMATOR_STYLE = {
-    "lower_bound": ("#EE6445", ":", "lower bound"),
-    "combined": ("#3682BA", "-", "combined"),
-    "paired": ("#5CB7AA", "--", "paired"),
+    "lower_bound": (ORANGE, ":", "lower bound"),
+    "combined": (BLUE, "-", "combined"),
+    "paired": (TEAL, "--", "paired"),
 }
 CALIBRATION_AXIS_MAX = 2.0
 WORKING_LEVEL = 0.01
-# Figure 3 draws its calibration tiles with matplotlib's default face and axis furniture;
-# only the PDF text embedding is set so labels stay editable.
-FIGURE3_RCPARAMS = {"pdf.fonttype": 42, "ps.fonttype": 42, "svg.fonttype": "none", "font.family": "DejaVu Sans"}
+TILE_GAP_PT = 12.0
+CALIBRATION_TILES = (
+    ("foreign", ("lower_bound", "combined"), "none"),
+    ("shuffled", ("lower_bound", "combined", "paired"), "none"),
+    ("foreign", ("lower_bound", "combined"), "accept_list"),
+    ("shuffled", ("lower_bound", "combined", "paired"), "accept_list"),
+)
 
 
 def square_percent_axes(ax: plt.Axes) -> None:
     """Square the tile and label both axes in percent from 0 to the calibration maximum."""
-    small = plot_settings.font_sizes["small"]
     ticks = [0, CALIBRATION_AXIS_MAX / 2, CALIBRATION_AXIS_MAX]
     ax.set_box_aspect(1)
     ax.set_xlim(0, CALIBRATION_AXIS_MAX)
@@ -36,9 +40,8 @@ def square_percent_axes(ax: plt.Axes) -> None:
     ax.set_yticks(ticks)
     ax.xaxis.set_major_formatter(lambda value, _: f"{value:g}%")
     ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    ax.set_xlabel("FDR threshold", fontsize=small)
-    ax.set_ylabel("estimated FDP", fontsize=small)
-    ax.tick_params(labelsize=small)
+    ax.set_xlabel("FDR threshold")
+    ax.set_ylabel("estimated FDP")
 
 
 def calibration_tile(  # noqa: PLR0913
@@ -116,3 +119,25 @@ def calibration_tile(  # noqa: PLR0913
             color=color,
         )
     square_percent_axes(ax)
+
+
+def tile_title(arm: str, evidence_filter: str, per_peptide_filter: str, *, wrap: bool = False) -> str:
+    """Title of one tile: the entrapment construction, then the per-peptide filter when it applies."""
+    title = f"{arm.capitalize()} entrapment"
+    if evidence_filter == "accept_list":
+        title += "\nper-peptide filter" + ("\n" if wrap else " ") + f"({per_peptide_filter})"
+    return title
+
+
+def estimator_legend(fig: plt.Figure, center: tuple[float, float]) -> Legend:
+    """One-row figure legend of every estimator in :data:`ESTIMATOR_STYLE`, centred at ``center``."""
+    handles = [
+        Line2D([], [], color=color, linestyle=linestyle, linewidth=plot_settings.linewidths["large"], label=label)
+        for color, linestyle, label in ESTIMATOR_STYLE.values()
+    ]
+    return fig.legend(
+        handles=handles,
+        ncol=len(handles),
+        loc="center",
+        bbox_to_anchor=center,
+    )

@@ -13,6 +13,12 @@ multirun/
 casanovo/
 tests/test_data/alphanovo_checkpoint.ckpt
 worktrees/
+/results/fig6_mpnst/
+/results/fig6_mpnst_tables/
+/results/fig6_update/
+/results/style_review/
+/results/trustability/
+/results/entrapment_dda/
 
 ### Hydra ###
 .hydra/

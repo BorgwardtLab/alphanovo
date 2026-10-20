@@ -7,6 +7,7 @@ import pandas as pd
 import typer
 from loguru import logger
 
+from alphanovo.utils.peptides import normalize_peptide_sequence
 from experiments.trustability.mpnst_inputs import (
     ACCEPTANCE_RULE,
     DEFAULT_DETECTIONS,
@@ -38,11 +39,22 @@ def retention_time_table(frame: pd.DataFrame, speclib: Path) -> pd.DataFrame:
 
 
 def cv_table(frame: pd.DataFrame) -> pd.DataFrame:
-    """Coefficient of variation of precursor quantity across injections of one well."""
-    quantified = frame[frame["Precursor.Normalised"] > 0]
-    grouped = quantified.groupby(["well", "line", "side", "peptide", "Precursor.Charge"])["Precursor.Normalised"]
-    table = grouped.agg(n_injections="size", mean_quantity="mean", sd_quantity="std").reset_index()
-    table = table[table.n_injections >= MIN_REPLICATES_FOR_CV]
+    """Coefficient of variation of precursor quantity across injections of one well.
+
+    A precursor is an I/L-equivalent modified sequence at one charge. A run that reports
+    several I/L spellings of it contributes its lowest-PEP row, and the precursor needs at
+    least three distinct runs of the cell line and IFNg condition.
+    """
+    quantified = frame[frame["Precursor.Normalised"] > 0].copy()
+    quantified["precursor"] = quantified["Modified.Sequence"].map(normalize_peptide_sequence)
+    quantified = quantified.sort_values("PEP", kind="stable").drop_duplicates(["Run", "precursor", "Precursor.Charge"])
+    grouped = quantified.groupby(["well", "line", "side", "precursor", "Precursor.Charge"])
+    table = grouped.agg(
+        n_injections=("Run", "nunique"),
+        mean_quantity=("Precursor.Normalised", "mean"),
+        sd_quantity=("Precursor.Normalised", "std"),
+    ).reset_index()
+    table = table[table.n_injections >= MIN_REPLICATES_FOR_CV].copy()
     table["cv_pct"] = 100 * table.sd_quantity / table.mean_quantity
     return table.rename(columns={"Precursor.Charge": "charge"})
 

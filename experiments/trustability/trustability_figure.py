@@ -1,53 +1,240 @@
-"""Render manuscript Figure 3 from shared entrapment and MPNST panel tables."""
+"""Render the manuscript entrapment and MPNST evidence with shared drawing and styling."""
 
 import json
-from io import BytesIO
+from itertools import chain
 from pathlib import Path
-
-import matplotlib as mpl
-
-mpl.use("Agg")
 
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
-import pymupdf
 import typer
-from matplotlib.colors import hsv_to_rgb, rgb_to_hsv, to_hex, to_rgb
-from matplotlib.lines import Line2D
-from matplotlib.patches import FancyBboxPatch
+from matplotlib.patches import FancyBboxPatch, Rectangle
 from scipy.stats import gaussian_kde
 
+from alphanovo.utils.figures import layout, spectra
+from alphanovo.utils.figures.colors import BLUE, INK, MUTED, RED
 from alphanovo.utils.figures.defaults import plot_settings
-from alphanovo.utils.figures.fonts import MANUSCRIPT_RCPARAMS, assert_manuscript_font
-from experiments.entrapment.calibration import ESTIMATOR_STYLE, calibration_tile
+from alphanovo.utils.figures.figure import apply_panel_style
+from experiments.entrapment.calibration import (
+    CALIBRATION_TILES,
+    TILE_GAP_PT,
+    calibration_tile,
+    estimator_legend,
+    tile_title,
+)
 
 MPNST_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/dark/fig6_mpnst/outputs")
 ENTRAPMENT_DIR = Path("/fs/pool/pool-mann-projects/Lebedev/entrapment")
-DPI = 600
-PAGE_W_MM, PAGE_H_MM = 183.0, 170.0
-TILE_W_MM, TILE_H_MM = 109.0, 20.0
-ASPECT = TILE_W_MM / TILE_H_MM
+PAGE_W_PT = plot_settings.preset_sizes["double"] / 25.4 * 72
+PAGE_H_PT = plot_settings.max_figure_height_mm / 25.4 * 72
+DPI = plot_settings.resolution["dpi"]
+MEDIUM = plot_settings.font_sizes["medium"]
+LARGE = plot_settings.font_sizes["large"]
+WIDTHS = plot_settings.linewidths
+ENTRAPMENT_COLOR = RED
+PER_PEPTIDE_FILTER = "PEP ≤ 0.01"
 
-INK = "#1E2530"
+# Page layout in points. Panel f is the widest content of the left column, so it sets the
+# column width; the right column takes the rest of the page.
+LEFT_COLUMN_PT = 280.0
+COLUMN_GAP_PT = 14.0
+ROW1_PT = 80.0
+MIRROR_PT = 62.0
+PPM_PT = 20.0
+MIRROR_PPM_GAP_PT = 3.0
+F_GAP_PT = 6.0
+XIC_PT = 52.0
+AXES_NAMES = ("a", "g", "b", "c", "h", "d", "e", "i", "mirror", "ppm", "xic", "j")
+# Rows of letters, each level with the first title line of the named axes.
+LETTER_ROWS = (("ag", "g"), ("bch", "b"), ("dei", "d"), ("fj", "mirror"))
 
-MUTED = "#8A93A1"
-
-BLUE = "#3682BA"
-
-TEAL = "#5CB7AA"
-
-RED = "#9E0142"
-
-ORANGE = "#EE6445"
+# Panel a is drawn in points: candidate and entrapment peptides are squares at one pitch.
+SQUARE_PT = 2.6
+SQUARE_PITCH_PT = 6.0
+BOX_PITCH_PT = 5.0
+BLOCK_SQUARES = 6
+N_ACCEPTED = 11
+N_RANKED = 16
+# Positions of entrapment peptides in the score ranking; the first N_ACCEPTED pass the threshold.
+RANKED_ENTRAPMENT = frozenset({6, 11, 13, 14, 15})
+REJECTED_ALPHA = 0.3
+ROW_OFFSET_PT = 6.5
+BOX_W_PT, BOX_H_PT = 36.0, 22.0
+BOX_ROUNDING_PT = 2.0
+BOX_ROW_OFFSET_PT = 4.5
+BOX_FILL = "#F2F2F2"
+LABEL_GAP_PT = 2.0
+ARROW_GAP_PT = 2.0
+MIN_ARROW_PT = 9.0
+CUT_HALF_PT = 5.0
+SCORE_OFFSET_PT = 6.0
+BRACKET_W_PT = 1.5
+BRACKET_HALF_PT = 2.0
+BRACKET_CLEARANCE_PT = 1.5
 
 CV_AXIS_MAX = 100.0
 
-SMALL = plot_settings.font_sizes["small"]
 
-LW = plot_settings.linewidths
+def _square(ax: plt.Axes, x: float, y: float, color: str, alpha: float = 1.0) -> None:
+    ax.add_patch(
+        Rectangle(
+            (x - SQUARE_PT / 2, y - SQUARE_PT / 2), SQUARE_PT, SQUARE_PT, facecolor=color, edgecolor="none", alpha=alpha
+        )
+    )
 
-SERIES_COLORS = {"b": BLUE, "y": ORANGE}
+
+def _arrow(  # noqa: PLR0913
+    ax: plt.Axes, x0: float, x1: float, y: float, color: str = INK, width: float = WIDTHS["medium"]
+) -> None:
+    ax.annotate(
+        "",
+        (x1, y),
+        (x0, y),
+        arrowprops={
+            "arrowstyle": "-|>",
+            "color": color,
+            "linewidth": width,
+            "mutation_scale": 4,
+            "shrinkA": 0,
+            "shrinkB": 0,
+        },
+    )
+
+
+def panel_a_entrapment(ax: plt.Axes, width: float, height: float) -> None:
+    """Candidates and entrapment peptides are searched together; accepted entrapment hits estimate the FDP.
+
+    The axes spans the cell in points with y running down, so squares, gaps and text share
+    one scale. The drawing is centred on the cell height; the three arrows share the width
+    the other elements leave.
+    """
+    ax.set_axis_off()
+    ax.set_xlim(0, width)
+    ax.set_ylim(height, 0)
+    centre = height / 2
+    candidate_label, entrapment_label = "Candidate peptides", "Entrapment peptides\nabsent by construction"
+    block_x = max(layout.text_width(line, MEDIUM) for line in (candidate_label, *entrapment_label.split("\n"))) / 2
+    block_right = block_x + (BLOCK_SQUARES - 1) / 2 * SQUARE_PITCH_PT + SQUARE_PT / 2
+    column_x = (
+        width - layout.text_width("Estimated FDP", MEDIUM) - 2 * BRACKET_CLEARANCE_PT - BRACKET_W_PT - SQUARE_PT / 2
+    )
+    fixed = BOX_W_PT + (N_RANKED - 1) * SQUARE_PITCH_PT + 1.5 * SQUARE_PT + 6 * ARROW_GAP_PT
+    arrow = (column_x - block_right - fixed) / 3
+    if arrow < MIN_ARROW_PT:
+        raise ValueError(f"panel a needs {3 * (MIN_ARROW_PT - arrow):.1f} pt more width")
+
+    block = block_x + SQUARE_PITCH_PT * (np.arange(BLOCK_SQUARES) - (BLOCK_SQUARES - 1) / 2)
+    for x in block:
+        _square(ax, x, centre - ROW_OFFSET_PT, BLUE)
+        _square(ax, x, centre + ROW_OFFSET_PT, ENTRAPMENT_COLOR)
+    ax.text(block_x, centre, "+", fontsize=LARGE, ha="center", va="center_baseline")
+    ax.text(
+        block_x,
+        centre - ROW_OFFSET_PT - SQUARE_PT / 2 - LABEL_GAP_PT,
+        candidate_label,
+        color=BLUE,
+        ha="center",
+        va="bottom",
+    )
+    ax.text(
+        block_x,
+        centre + ROW_OFFSET_PT + SQUARE_PT / 2 + LABEL_GAP_PT,
+        entrapment_label,
+        color=ENTRAPMENT_COLOR,
+        ha="center",
+        va="top",
+        multialignment="center",
+    )
+
+    box_left = block_right + 2 * ARROW_GAP_PT + arrow
+    _arrow(ax, block_right + ARROW_GAP_PT, box_left - ARROW_GAP_PT, centre)
+    ax.add_patch(
+        FancyBboxPatch(
+            (box_left, centre - BOX_H_PT / 2),
+            BOX_W_PT,
+            BOX_H_PT,
+            boxstyle=f"round,pad=0,rounding_size={BOX_ROUNDING_PT}",
+            facecolor=BOX_FILL,
+            edgecolor=INK,
+            linewidth=WIDTHS["small"],
+        )
+    )
+    box_centre = box_left + BOX_W_PT / 2
+    ax.text(box_centre, centre - BOX_H_PT / 2 - LABEL_GAP_PT, "Search engine", ha="center", va="bottom")
+    for x in box_centre + BOX_PITCH_PT * (np.arange(BLOCK_SQUARES) - (BLOCK_SQUARES - 1) / 2):
+        _square(ax, x, centre - BOX_ROW_OFFSET_PT, MUTED)
+        _square(ax, x, centre + BOX_ROW_OFFSET_PT, MUTED)
+
+    first = box_left + BOX_W_PT + 2 * ARROW_GAP_PT + arrow + SQUARE_PT / 2
+    _arrow(ax, box_left + BOX_W_PT + ARROW_GAP_PT, first - SQUARE_PT / 2 - ARROW_GAP_PT, centre)
+    ranked = first + SQUARE_PITCH_PT * np.arange(N_RANKED)
+    for index, x in enumerate(ranked):
+        color = ENTRAPMENT_COLOR if index in RANKED_ENTRAPMENT else BLUE
+        _square(ax, x, centre, color, 1.0 if index < N_ACCEPTED else REJECTED_ALPHA)
+    cut = (ranked[N_ACCEPTED - 1] + ranked[N_ACCEPTED]) / 2
+    ax.plot(
+        [cut, cut],
+        [centre - CUT_HALF_PT, centre + CUT_HALF_PT],
+        color=INK,
+        linewidth=WIDTHS["small"],
+        linestyle="--",
+    )
+    ax.text(cut, centre - CUT_HALF_PT - LABEL_GAP_PT / 2, "FDR threshold", ha="center", va="bottom")
+    score_y = centre + SCORE_OFFSET_PT
+    _arrow(ax, ranked[0] - SQUARE_PT / 2, ranked[-1] + SQUARE_PT / 2, score_y, MUTED, WIDTHS["small"])
+    ax.text(ranked.mean(), score_y + LABEL_GAP_PT / 2, "Search engine score", color=MUTED, ha="center", va="top")
+
+    _arrow(ax, ranked[-1] + SQUARE_PT / 2 + ARROW_GAP_PT, column_x - SQUARE_PT / 2 - ARROW_GAP_PT, centre)
+    column = centre + SQUARE_PITCH_PT * (np.arange(N_ACCEPTED) - (N_ACCEPTED - 1) / 2)
+    for index, y in enumerate(column):
+        _square(ax, column_x, y, ENTRAPMENT_COLOR if index == 0 else BLUE)
+    top = column[0]
+    ax.text(
+        column_x - SQUARE_PT / 2 - LABEL_GAP_PT,
+        top,
+        "Known false",
+        color=ENTRAPMENT_COLOR,
+        ha="right",
+        va="center_baseline",
+    )
+    bracket = column_x + SQUARE_PT / 2 + BRACKET_CLEARANCE_PT
+    ax.plot(
+        [bracket, bracket + BRACKET_W_PT, bracket + BRACKET_W_PT, bracket],
+        [top - BRACKET_HALF_PT, top - BRACKET_HALF_PT, top + BRACKET_HALF_PT, top + BRACKET_HALF_PT],
+        color=INK,
+        linewidth=WIDTHS["small"],
+    )
+    ax.text(bracket + BRACKET_W_PT + BRACKET_CLEARANCE_PT, top, "Estimated FDP", ha="left", va="center_baseline")
+
+
+def panel_g_sequence_coverage(ax: plt.Axes, data_dir: Path) -> None:
+    """Sequence coverage of every accepted precursor, from the DIA raw slices.
+
+    The metric is alphabase's ``sequence_coverage``: the share of the nAA - 1 cleavage
+    positions carrying any observed fragment ion. It takes discrete values per peptide length,
+    so the distribution is drawn as a histogram in 10% bins, each side normalised to its own
+    precursor count.
+    """
+    table = pd.read_csv(data_dir / "panel_g_sequence_coverage.csv.gz")
+    edges = np.linspace(0, 1, 11)
+    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "noncanonical")):
+        values = table.loc[table.side == side, "coverage"].to_numpy()
+        ax.hist(
+            values,
+            bins=edges,
+            weights=np.full(len(values), 1 / len(values)),
+            histtype="step",
+            color=color,
+            linewidth=WIDTHS["large"],
+            label=f"{label} median {np.median(values):.0%} (n={len(values):,})",
+        )
+    ax.set_xlabel("sequence coverage")
+    ax.set_ylabel("fraction of\nprecursors")
+    ax.set_xlim(0, 1)
+    ax.xaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
+    ax.yaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
+    ax.legend(loc="upper left", bbox_to_anchor=(0.02, 0.98))
+    ax.set_title("sequence coverage, MPNST HLA-I")
 
 
 def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
@@ -59,11 +246,11 @@ def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
 
     One point per peptide and charge, the median over the runs it was accepted in, which is
     what ``panel_hj_rt_cv.py`` writes. The canonical side is a count density because at this
-    size its points would bury the novel ones.
+    size its points would bury the noncanonical ones.
     """
     peptides = pd.read_csv(data_dir / "panel_h_rt.csv.gz").dropna(subset=["library_rt"])
     canonical = peptides[peptides.side == "canonical"]
-    novel = peptides[peptides.side == "appended"]
+    noncanonical = peptides[peptides.side == "appended"]
 
     ax.hexbin(
         canonical.library_rt,
@@ -75,208 +262,20 @@ def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
         linewidths=0,
         rasterized=True,
     )
-    ax.plot(novel.library_rt, novel.rt, ".", color=BLUE, markersize=0.7, alpha=0.35, rasterized=True)
-    ax.set_xlabel("predicted RT (library units)", fontsize=SMALL)
-    ax.set_ylabel("observed RT (min)", fontsize=SMALL)
-    for offset, (subset, color, label) in enumerate(((canonical, INK, "canonical"), (novel, BLUE, "additional"))):
+    ax.plot(noncanonical.library_rt, noncanonical.rt, ".", color=BLUE, markersize=0.7, alpha=0.35, rasterized=True)
+    ax.set_xlabel("predicted RT (library units)")
+    ax.set_ylabel("observed RT (min)")
+    for offset, (subset, color, label) in enumerate(
+        ((canonical, INK, "canonical"), (noncanonical, BLUE, "noncanonical"))
+    ):
         ax.annotate(
             f"{label} r={subset.rt.corr(subset.library_rt):.3f} (n={len(subset):,})",
             (0.97, 0.03 + 0.085 * (1 - offset)),
             xycoords="axes fraction",
-            fontsize=SMALL,
             color=color,
             ha="right",
         )
-    ax.tick_params(labelsize=SMALL)
-
-
-def _despine(ax: plt.Axes) -> None:
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-
-
-def fragment_ramp(n: int) -> list[str]:
-    """One colour per fragment in m/z order, blue through green and yellow to orange.
-
-    The hue runs the same way as the fragment legend of alphaDIA figure 3f, anchored on this
-    figure's blue and orange instead of that paper's endpoints.
-    """
-    h0, s0, v0 = rgb_to_hsv(to_rgb(BLUE))
-    h1, s1, v1 = rgb_to_hsv(to_rgb(ORANGE))
-    colors = []
-    for t in np.linspace(0, 1, n):
-        hue = h0 + t * (h1 - h0)
-        dip = np.sin(np.pi * t)
-        colors.append(
-            to_hex(hsv_to_rgb((hue, (s0 + t * (s1 - s0)) * (1 - 0.1 * dip), (v0 + t * (v1 - v0)) * (1 - 0.18 * dip))))
-        )
-    return colors
-
-
-def _ion_label(series: str, number: int, charge: int) -> str:
-    charge_mark = "^{2{+}}" if charge == 2 else ""
-    return f"${series}_{{{number}}}{charge_mark}$"
-
-
-def _sequence_coverage(ax: plt.Axes, sequence: str, measured: pd.DataFrame) -> None:
-    """The peptide sequence with fragment-coverage brackets, alphaDIA figure 1f style.
-
-    A b_i bracket opens above the backbone gap after residue i, a y_j bracket below the gap
-    before the last j residues, each in its series colour.
-    """
-    # A long sequence shifts left so its coverage brackets clear the top-right corner label.
-    step = min(0.036, 0.58 / max(len(sequence), 1))
-    center = 0.5 if len(sequence) <= 14 else 0.40
-    xs = [center + (i - (len(sequence) - 1) / 2) * step for i in range(len(sequence))]
-    for x, letter in zip(xs, sequence, strict=True):
-        ax.text(x, 0.87, letter, transform=ax.transAxes, fontsize=SMALL, ha="center", va="center", color=INK)
-    covered = {(row.series, int(row.number)) for row in measured.itertuples()}
-    for series, sign, base in (("b", 1, 0.915), ("y", -1, 0.825)):
-        for gap in range(1, len(sequence)):
-            number = gap if series == "b" else len(sequence) - gap
-            if (series, number) not in covered:
-                continue
-            x = (xs[gap - 1] + xs[gap]) / 2
-            arm = -0.012 if series == "b" else 0.012
-            ax.plot(
-                [x, x],
-                [base, base + sign * 0.028],
-                transform=ax.transAxes,
-                color=SERIES_COLORS[series],
-                linewidth=LW["small"],
-                clip_on=False,
-            )
-            ax.plot(
-                [x, x + arm],
-                [base + sign * 0.028] * 2,
-                transform=ax.transAxes,
-                color=SERIES_COLORS[series],
-                linewidth=LW["small"],
-                clip_on=False,
-            )
-
-
-def panel_f_mirror(ax: plt.Axes, data_dir: Path) -> None:
-    """DIA XIC-integrated fragment intensities against AlphaPeptDeep predictions."""
-    measured = pd.read_csv(data_dir / "panel_f_dia_fragments.csv").rename(
-        columns={"library_mz": "mz", "observed_intensity": "intensity"}
-    )
-    measured[["series", "number", "charge"]] = pd.DataFrame(
-        [_parse_fragment_label(label) for label in measured.fragment], index=measured.index
-    )
-    receipt = json.loads((data_dir / "panel_f_dia_evidence_receipt.json").read_text())
-
-    ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
-    for column, sign in (("intensity", 1), ("predicted_intensity", -1)):
-        for series, group in measured.groupby("series"):
-            ax.vlines(group.mz, 0, sign * group[column], colors=SERIES_COLORS[series], linewidth=LW["medium"])
-    placed: list[tuple[float, float]] = []
-    label_width, label_height = 46.0, 0.15
-    for peak in measured.sort_values("mz").itertuples():
-        if peak.charge != 1:
-            continue
-        y = peak.intensity + 0.03
-        while any(abs(x0 - peak.mz) < label_width and abs(y0 - y) < label_height for x0, y0 in placed):
-            y += label_height
-        placed.append((peak.mz, y))
-        ax.annotate(
-            _ion_label(peak.series, int(peak.number), int(peak.charge)),
-            (peak.mz, y),
-            fontsize=SMALL,
-            color=INK,
-            ha="center",
-            va="bottom",
-        )
-    _sequence_coverage(ax, receipt["sequence"], measured)
-    ax.set_ylim(-1.4, 2.0)
-    ax.set_xlim(0, 1.08 * measured.mz.max())
-    ax.set_yticks([1.0, 0.5, 0, -0.5, -1.0])
-    ax.set_yticklabels(["1.0", "0.5", "0", "\u22120.5", "\u22121.0"], fontsize=SMALL)
-    ax.set_xlabel("$m/z$", fontsize=SMALL)
-    ax.set_ylabel("Intensity (a.u.)", fontsize=SMALL)
-    ax.annotate("Observed DIA", (0.98, 0.97), xycoords="axes fraction", fontsize=SMALL, ha="right", va="top", color=INK)
-    ax.annotate(
-        "AlphaPeptDeep predicted",
-        (0.98, 0.03),
-        xycoords="axes fraction",
-        fontsize=SMALL,
-        ha="right",
-        va="bottom",
-        color=INK,
-    )
-    ax.annotate(
-        f"novel peptide\nPEP {receipt['pep']:.0e}\nr = {receipt['mirror_pearson']:.2f}",
-        (0.02, 0.97),
-        xycoords="axes fraction",
-        fontsize=SMALL,
-        va="top",
-        color=MUTED,
-    )
-    _despine(ax)
-    ax.tick_params(labelsize=SMALL)
-
-
-def _parse_fragment_label(label: str) -> tuple[str, int, int]:
-    """Split the toolkit's ``b2(+1)`` label into series, number and fragment charge."""
-    series = label[0]
-    number, charge = label[1:-1].split("(+")
-    return series, int(number), int(charge)
-
-
-def panel_f_ppm(ax: plt.Axes, data_dir: Path, xlim: tuple[float, float]) -> None:
-    """Per-fragment mass error at the XIC apex, alphaDIA figure 3g bottom strip."""
-    fragments = pd.read_csv(data_dir / "panel_f_dia_fragments.csv")
-    for label, mz, ppm in zip(fragments.fragment, fragments.library_mz, fragments.apex_ppm, strict=True):
-        series, _, _ = _parse_fragment_label(label)
-        ax.plot([mz], [ppm], "o", color=SERIES_COLORS[series], markersize=2.0)
-    ax.axhline(0, color=MUTED, linewidth=LW["small"], linestyle="--")
-    ax.set_xlim(*xlim)
-    ax.set_ylim(-10, 10)
-    ax.set_yticks([-5, 0, 5])
-    ax.set_yticklabels(["\u22125", "0", "5"], fontsize=SMALL)
-    ax.set_xlabel("$m/z$", fontsize=SMALL)
-    ax.set_ylabel("ppm", fontsize=SMALL)
-    ax.tick_params(labelsize=SMALL)
-    _despine(ax)
-
-
-def panel_f_xic(ax: plt.Axes, data_dir: Path, *, legend: bool = False) -> None:
-    """Fragment elution profiles from the DIA raw, alphaDIA figure 3f: one colour per fragment, ramped in m/z order.
-
-    The legend hangs off the right edge of the axes and lists the fragments in the same m/z
-    order as the ramp, one entry per trace.
-    """
-    xic = pd.read_csv(data_dir / "panel_f_dia_xic.csv")
-    fragments = pd.read_csv(data_dir / "panel_f_dia_fragments.csv")
-    mz = dict(zip(fragments.fragment, fragments.library_mz, strict=True))
-    ordered = sorted(xic.columns[1:], key=mz.__getitem__)
-    handles = []
-    for column, color in zip(ordered, fragment_ramp(len(ordered)), strict=True):
-        (line,) = ax.plot(
-            xic.rt_min,
-            xic[column] / 1e4,
-            color=color,
-            linewidth=LW["small"],
-            alpha=0.9,
-            label=_ion_label(*_parse_fragment_label(column)),
-        )
-        handles.append(line)
-    ax.set_xlabel("RT (min)", fontsize=SMALL)
-    ax.set_ylabel("intensity ($10^4$)", fontsize=SMALL)
-    ax.tick_params(labelsize=SMALL)
-    _despine(ax)
-    if legend:
-        ax.legend(
-            handles=handles,
-            loc="center left",
-            bbox_to_anchor=(1.04, 0.5),
-            frameon=False,
-            fontsize=SMALL,
-            handlelength=1.4,
-            labelspacing=0.3,
-            borderpad=0,
-            borderaxespad=0,
-        )
+    ax.set_title("retention time, MPNST HLA-I")
 
 
 def panel_i_fragment_agreement(ax: plt.Axes, data_dir: Path) -> None:
@@ -289,22 +288,22 @@ def panel_i_fragment_agreement(ax: plt.Axes, data_dir: Path) -> None:
     """
     table = pd.read_csv(data_dir / "panel_i_fragment_agreement.csv.gz")
     grid = np.linspace(0, 1, 200)
-    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "additional")):
+    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "noncanonical")):
         values = table.loc[table.side == side, "pearson"].dropna().to_numpy()
         kde = gaussian_kde(np.concatenate([values, 2 - values]))
         ax.plot(
             grid,
             2 * kde(grid),
             color=color,
-            linewidth=LW["large"],
+            linewidth=WIDTHS["large"],
             label=f"{label} median r={np.median(values):.2f} (n={len(values):,})",
         )
-    ax.set_xlabel("Pearson r, DIA-observed vs predicted fragments", fontsize=SMALL)
-    ax.set_ylabel("density", fontsize=SMALL)
+    ax.set_xlabel("Pearson r, DIA-observed vs predicted fragments")
+    ax.set_ylabel("density")
     ax.set_xlim(0, 1)
     ax.set_ylim(bottom=0)
-    ax.legend(frameon=False, fontsize=SMALL, loc="upper left", handlelength=1.0, labelspacing=0.4)
-    ax.tick_params(labelsize=SMALL)
+    ax.legend(loc="upper left", bbox_to_anchor=(0.02, 0.98))
+    ax.set_title("fragment intensity agreement, MPNST HLA-I")
 
 
 def panel_j_cv(ax: plt.Axes, data_dir: Path) -> None:
@@ -326,335 +325,170 @@ def panel_j_cv(ax: plt.Axes, data_dir: Path) -> None:
         showfliers=False,
         whis=(5, 95),
         patch_artist=True,
-        boxprops={"facecolor": "white", "linewidth": LW["small"], "edgecolor": INK},
-        whiskerprops={"linewidth": LW["small"], "color": INK},
+        boxprops={"facecolor": "white", "linewidth": WIDTHS["small"], "edgecolor": INK},
+        whiskerprops={"linewidth": WIDTHS["small"], "color": INK},
         capprops={"linewidth": 0},
-        medianprops={"linewidth": LW["small"], "color": INK},
+        medianprops={"linewidth": WIDTHS["small"], "color": INK},
     )
     ax.set_xticks([1, 2])
     ax.set_xticklabels(
         [
             f"{label}\nmedian {np.median(values):.0f}%, n = {len(values):,}"
-            for label, values in zip(("canonical", "additional"), groups, strict=True)
+            for label, values in zip(("canonical", "noncanonical"), groups, strict=True)
         ],
-        fontsize=SMALL,
     )
-    ax.set_ylabel("CV (%)", fontsize=SMALL)
+    ax.set_ylabel("CV (%)")
     ax.set_ylim(0, CV_AXIS_MAX)
     ax.yaxis.set_major_formatter(lambda value, _: f"{value:g}%")
-    _despine(ax)
-    ax.tick_params(labelsize=SMALL)
+    ax.set_title("quantification CV, repeat injections")
 
 
-def panel_g_sequence_coverage(ax: plt.Axes, data_dir: Path) -> None:
-    """Sequence coverage of every accepted precursor, from the DIA raw slices.
-
-    The metric is alphabase's ``sequence_coverage``: the share of the nAA - 1 cleavage
-    positions carrying any observed fragment ion. It takes discrete values per peptide length,
-    so the distribution is drawn as a histogram in 10% bins, each side normalised to its own
-    precursor count.
-    """
-    table = pd.read_csv(data_dir / "panel_g_sequence_coverage.csv.gz")
-    edges = np.linspace(0, 1, 11)
-    for side, color, label in (("canonical", MUTED, "canonical"), ("appended", BLUE, "additional")):
-        values = table.loc[table.side == side, "coverage"].to_numpy()
-        ax.hist(
-            values,
-            bins=edges,
-            weights=np.full(len(values), 1 / len(values)),
-            histtype="step",
-            color=color,
-            linewidth=LW["large"],
-            label=f"{label} median {np.median(values):.0%} (n={len(values):,})",
-        )
-    ax.set_xlabel("sequence coverage", fontsize=SMALL)
-    ax.set_ylabel("fraction of precursors", fontsize=SMALL)
-    ax.set_xlim(0, 1)
-    ax.xaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
-    ax.yaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
-    ax.legend(frameon=False, fontsize=SMALL, loc="upper left", handlelength=1.0, labelspacing=0.2)
-    ax.tick_params(labelsize=SMALL)
-
-
-FILL = "#F4F5F7"
-
-ARROW = {"arrowstyle": "-|>", "color": INK, "linewidth": LW["medium"], "mutation_scale": 4, "shrinkA": 0, "shrinkB": 0}
-
-SQUARE = 2.3
-
-COLUMN_SQUARE = 2.9
-
-REJECTED_ALPHA = 0.3
-
-
-def _box(  # noqa: PLR0913
-    ax: plt.Axes,
-    x0: float,
-    y0: float,
-    w: float,
-    h: float,
-    edge: str,
-    face: str = "white",
-    lw: float | None = None,
-    zorder: int = 2,
-) -> None:
-    ax.add_patch(
-        FancyBboxPatch(
-            (x0, y0),
-            w,
-            h,
-            boxstyle="round,pad=0.004",
-            facecolor=face,
-            edgecolor=edge,
-            linewidth=lw or LW["medium"],
-            mutation_aspect=ASPECT,
-            zorder=zorder,
-        )
+def draw_evidence(axes: dict, fragments: pd.DataFrame, xic: pd.DataFrame, receipt: dict) -> None:
+    """Arrange the DIA extraction using the shared fragment drawing."""
+    mirror, ppm, chromatograms = (axes[name] for name in ("mirror", "ppm", "xic"))
+    spectra.draw_mirror(mirror, fragments)
+    mirror.set(
+        xlim=(0, 1.08 * fragments.mz.max()), ylim=(-1.4, 2.0), yticks=[-1, -0.5, 0, 0.5, 1], ylabel="intensity (a.u.)"
     )
+    mirror.tick_params(labelbottom=False)
+    mirror.set_title(f"unassigned peptide, MPNST HLA-I\nPEP {receipt['pep']:.0e}; r = {receipt['mirror_pearson']:.2f}")
+    mirror.annotate("DIA", (0.02, 0.98), xycoords="axes fraction", ha="left", va="top")
+    mirror.annotate("AlphaPeptDeep predicted", (0.98, 0.03), xycoords="axes fraction", ha="right", va="bottom")
+    spectra.draw_mass_errors(ppm, fragments.rename(columns={"mz": "library_mz"}))
+    ppm.set(xlim=mirror.get_xlim(), ylim=(-10, 10), yticks=[-5, 0, 5], xlabel="m/z", ylabel="ppm")
+    spectra.draw_chromatograms(chromatograms, xic, fragments.rename(columns={"mz": "library_mz"}))
 
 
-def _arrow(ax: plt.Axes, x0: float, y0: float, x1: float, y1: float) -> None:
-    ax.annotate("", (x1, y1), (x0, y0), arrowprops=ARROW, zorder=5)
-
-
-def _square(  # noqa: PLR0913
-    ax: plt.Axes, x: float, y: float, color: str, alpha: float = 1.0, edge: str = "none", size: float = SQUARE
-) -> None:
-    ax.plot(
-        [x],
-        [y],
-        marker="s",
-        markersize=size,
-        markerfacecolor=color,
-        markeredgecolor=edge,
-        markeredgewidth=0.7,
-        alpha=alpha,
-        zorder=4,
-        linestyle="none",
+def _layout(fig: plt.Figure, axes: dict[str, plt.Axes], legend: plt.Artist) -> tuple[dict, tuple, dict]:
+    """Axes boxes, legend centre and letter positions in points that fit the measured decorations."""
+    dec = {name: layout.decorations_pt(axes[name]) for name in AXES_NAMES if name != "a"}
+    left_dec, top_dec, right_dec, bottom_dec = (
+        {name: values[index] for name, values in dec.items()} for index in range(4)
     )
+    lead = layout.letter_lead(fig)
+    _, legend_top_edge, _, legend_bottom_edge = layout.extent_pt(fig, [legend])
+    legend_h = legend_bottom_edge - legend_top_edge
 
+    def most(values: dict, names: str) -> float:
+        return max(values[name] for name in names.split())
 
-def _row(ax: plt.Axes, xs: np.ndarray, y: float, colors: list[str], alphas: list[float] | None = None) -> None:
-    alphas = alphas or [1.0] * len(xs)
-    for x, color, alpha in zip(xs, colors, alphas, strict=True):
-        _square(ax, x, y, color, alpha)
-
-
-def panel_a_entrapment(ax: plt.Axes) -> None:
-    """Mix, search blind, cut, count."""
-    ax.set_axis_off()
-    ax.set_xlim(0, 1)
-    ax.set_ylim(0, 1)
-
-    xs = np.linspace(0.06, 0.165, 6)
-    _row(ax, xs, 0.66, [BLUE] * 6)
-    _row(ax, xs, 0.36, [RED] * 6)
-    ax.text(xs.mean(), 0.76, "candidate peptides", fontsize=SMALL, color=BLUE, ha="center", va="bottom")
-    ax.text(
-        xs.mean(),
-        0.26,
-        "entrapment peptides\nabsent by construction",
-        fontsize=SMALL,
-        color=RED,
-        ha="center",
-        va="top",
-        linespacing=1.0,
+    row2_title = ROW1_PT + layout.ROW_GAP_PT + lead
+    fixed = (
+        row2_title
+        + most(top_dec, "b c")
+        + most(bottom_dec, "b c h")
+        + layout.ROW_GAP_PT
+        + lead
+        + most(top_dec, "d e")
+        + most(bottom_dec, "d e")
+        + layout.LEGEND_GAP_PT
+        + legend_h
+        + layout.ROW_GAP_PT
+        + lead
+        + top_dec["mirror"]
+        + MIRROR_PT
+        + MIRROR_PPM_GAP_PT
+        + PPM_PT
+        + most(bottom_dec, "ppm xic")
     )
-    ax.text(xs.mean(), 0.51, "+", fontsize=plot_settings.font_sizes["large"], color=INK, ha="center", va="center")
-    _arrow(ax, 0.19, 0.51, 0.225, 0.51)
+    side = (PAGE_H_PT - fixed) / 2
+    tile2_top = row2_title + most(top_dec, "b c")
+    row3_title = tile2_top + side + most(bottom_dec, "b c h") + layout.ROW_GAP_PT + lead
+    tile3_top = row3_title + most(top_dec, "d e")
+    legend_top = tile3_top + side + most(bottom_dec, "d e") + layout.LEGEND_GAP_PT
+    row4_title = legend_top + legend_h + layout.ROW_GAP_PT + lead
+    mirror_top = row4_title + top_dec["mirror"]
+    f_bottom = PAGE_H_PT - most(bottom_dec, "ppm xic")
 
-    bx0, bw = 0.23, 0.115
-    _box(ax, bx0, 0.28, bw, 0.46, INK, face=FILL, lw=LW["small"])
-    ax.text(bx0 + bw / 2, 0.78, "search engine", fontsize=SMALL, color=INK, ha="center", va="bottom")
-    inner = np.linspace(bx0 + 0.016, bx0 + bw - 0.016, 6)
-    _row(ax, inner, 0.60, [MUTED] * 6)
-    _row(ax, inner, 0.42, [MUTED] * 6)
-    _arrow(ax, bx0 + bw + 0.004, 0.51, 0.385, 0.51)
+    left_spine = most(left_dec, "b d mirror ppm")
+    tile_left = LEFT_COLUMN_PT - most(right_dec, "c e") - side
+    xic_left = LEFT_COLUMN_PT - right_dec["xic"] - XIC_PT
+    mirror_right = xic_left - left_dec["xic"] - F_GAP_PT - most(right_dec, "mirror ppm")
+    right_column = LEFT_COLUMN_PT + COLUMN_GAP_PT
+    right_left = right_column + most(left_dec, "g h i j")
+    right_width = PAGE_W_PT - most(right_dec, "g h i j") - right_left
 
-    n_acc, n_rej = 11, 5
-    ranked = np.linspace(0.40, 0.72, n_acc + n_rej)
-    colors = [BLUE] * n_acc + [RED, BLUE, RED, RED, RED]
-    colors[6] = RED
-    alphas = [1.0] * n_acc + [REJECTED_ALPHA] * n_rej
-    _row(ax, ranked, 0.51, colors, alphas)
-    cut = (ranked[n_acc - 1] + ranked[n_acc]) / 2
-    ax.plot([cut, cut], [0.40, 0.64], color=INK, linewidth=LW["small"], linestyle="--", zorder=4)
-    ax.text(cut, 0.68, "FDR threshold", fontsize=SMALL, color=INK, ha="center", va="bottom")
-    ax.annotate(
-        "",
-        (ranked[-1], 0.36),
-        (ranked[0], 0.36),
-        arrowprops={"arrowstyle": "-|>", "color": MUTED, "linewidth": LW["small"], "mutation_scale": 3},
-    )
-    ax.text(ranked.mean(), 0.31, "search engine score", fontsize=SMALL, color=MUTED, ha="center", va="top")
-    _arrow(ax, 0.745, 0.51, 0.78, 0.51)
-
-    cx = 0.80
-    ys = np.linspace(0.12, 0.88, n_acc)
-    for y in ys[:-1]:
-        _square(ax, cx, y, BLUE, size=COLUMN_SQUARE)
-    _square(ax, cx, ys[-1], RED, size=COLUMN_SQUARE)
-    ax.text(cx - 0.014, ys[-1], "provably wrong", fontsize=SMALL, color=RED, ha="right", va="center")
-    bx = cx + 0.014
-    ax.plot(
-        [bx, bx + 0.008, bx + 0.008, bx],
-        [ys[-1] - 0.035, ys[-1] - 0.035, ys[-1] + 0.035, ys[-1] + 0.035],
-        color=INK,
-        linewidth=LW["small"],
-        zorder=4,
-    )
-    ax.text(bx + 0.016, ys[-1], "estimated FDP", fontsize=SMALL, color=INK, va="center")
-
-
-def _pdf(fig: plt.Figure) -> pymupdf.Document:
-    buffer = BytesIO()
-    fig.savefig(buffer, format="pdf", dpi=plot_settings.resolution["dpi"])
-    plt.close(fig)
-    return pymupdf.open(stream=buffer.getvalue(), filetype="pdf")
+    boxes = {
+        "a": (0, 0, LEFT_COLUMN_PT, ROW1_PT),
+        "b": (left_spine, tile2_top, side, side),
+        "c": (tile_left, tile2_top, side, side),
+        "d": (left_spine, tile3_top, side, side),
+        "e": (tile_left, tile3_top, side, side),
+        "mirror": (left_spine, mirror_top, mirror_right - left_spine, MIRROR_PT),
+        "ppm": (left_spine, f_bottom - PPM_PT, mirror_right - left_spine, PPM_PT),
+        "xic": (xic_left, mirror_top, XIC_PT, f_bottom - mirror_top),
+    }
+    # Each right-column axes runs from its row's title line down to the gap above the next
+    # title, so the gaps of that column match although the left column has the legend row.
+    next_row = layout.ROW_GAP_PT + lead
+    right_rows = {
+        "g": (lead, ROW1_PT),
+        "h": (row2_title, row3_title - next_row),
+        "i": (row3_title, row4_title - next_row),
+        "j": (row4_title, PAGE_H_PT),
+    }
+    for name, (title, bottom) in right_rows.items():
+        top = title + top_dec[name]
+        boxes[name] = (right_left, top, right_width, bottom - bottom_dec[name] - top)
+    legend_centre = ((left_spine + tile_left + side) / 2, legend_top + legend_h / 2)
+    letters = dict.fromkeys("abdf", 0.0) | dict.fromkeys("ce", tile_left - most(left_dec, "c e"))
+    letters |= dict.fromkeys("ghij", right_column)
+    return boxes, legend_centre, letters
 
 
-def main(  # noqa: PLR0915
+def main(
     calibration: Path = typer.Option(ENTRAPMENT_DIR / "analysis/panel_bcde_calibration.csv"),
     mpnst_dir: Path = typer.Option(MPNST_DIR),
-    out_dir: Path = typer.Option(ENTRAPMENT_DIR / "figures"),
+    out_dir: Path = typer.Option(Path("results/trustability")),
 ) -> None:
-    """Write trustability_figure.pdf and its PNG preview."""
-    plt.rcdefaults()
-    out_dir.mkdir(parents=True, exist_ok=True)
+    """Write trustability_figure.pdf and its 300 dpi PNG preview."""
+    apply_panel_style()
     sweep = pd.read_csv(calibration)
-    fig = plt.figure(figsize=(PAGE_W_MM / 25.4, PAGE_H_MM / 25.4))
-    grid = fig.add_gridspec(
-        7,
-        6,
-        left=0.065,
-        right=0.99,
-        bottom=0.05,
-        top=0.965,
-        hspace=0.0,
-        wspace=0.55,
-        height_ratios=[0.72, 0.52, 1, 0.50, 1, 0.58, 1.4],
+    fragments = pd.read_csv(mpnst_dir / "panel_f_dia_fragments.csv").rename(
+        columns={"library_mz": "mz", "observed_intensity": "intensity"}
     )
-    # Retain the clipped 100% tick at the manuscript page boundary.
-    coverage = fig.add_subplot(grid[0, 4:6])
-    coverage.set_xlim(0, 1)
-    coverage.xaxis.set_major_formatter(lambda value, _: f"{value:.0%}")
-    coverage.tick_params(labelsize=SMALL)
-    design = fig.add_subplot(grid[0, :4])
-    panel_a_entrapment(design)
-    axes = {}
-    for letter, cell, arm, evidence_filter in (
-        ("b", grid[2, 0:2], "foreign", "none"),
-        ("c", grid[2, 2:4], "shuffled", "none"),
-        ("d", grid[4, 0:2], "foreign", "accept_list"),
-        ("e", grid[4, 2:4], "shuffled", "accept_list"),
-    ):
-        ax = fig.add_subplot(cell)
-        estimators = ["lower_bound", "combined", "paired"] if arm == "shuffled" else ["lower_bound", "combined"]
-        calibration_tile(ax, sweep, arm, estimators, evidence_filter, "q_cut")
-        title = f"{arm} entrapment" + (", per-peptide filter" if evidence_filter == "accept_list" else "")
-        ax.set_title(title, fontsize=SMALL, color=INK)
-        axes[letter] = ax
+    fragments[["series", "number", "charge"]] = [spectra.parse_fragment_label(label) for label in fragments.fragment]
+    xic = pd.read_csv(mpnst_dir / "panel_f_dia_xic.csv")
+    receipt = json.loads((mpnst_dir / "panel_f_dia_evidence_receipt.json").read_text())
+
+    fig = plt.figure(figsize=(PAGE_W_PT / 72, PAGE_H_PT / 72), dpi=DPI)
+    axes = {name: fig.add_axes([0, 0, 0.1, 0.1]) for name in AXES_NAMES if name != "ppm"}
+    axes["ppm"] = fig.add_axes([0, 0, 0.1, 0.1], sharex=axes["mirror"])
+    for letter, (arm, estimators, evidence_filter) in zip("bcde", CALIBRATION_TILES, strict=True):
+        calibration_tile(axes[letter], sweep, arm, list(estimators), evidence_filter, "q_cut")
+        axes[letter].set_title(tile_title(arm, evidence_filter, PER_PEPTIDE_FILTER))
+    panel_g_sequence_coverage(axes["g"], mpnst_dir)
+    panel_h_rt(axes["h"], mpnst_dir)
+    panel_i_fragment_agreement(axes["i"], mpnst_dir)
+    panel_j_cv(axes["j"], mpnst_dir)
+    draw_evidence(axes, fragments, xic, receipt)
+    legend = estimator_legend(fig, (0.5, 0.5))
+
+    def place() -> list[float]:
+        boxes, legend_centre, _ = _layout(fig, axes, legend)
+        for name, box in boxes.items():
+            axes[name].set_position(layout.page_rect(fig, *box))
+        legend.set_bbox_to_anchor(layout.page_point(fig, *legend_centre), transform=fig.transFigure)
+        return list(chain.from_iterable(boxes.values()))
+
+    layout.settle_layout(fig, place)
     fig.canvas.draw()
-    boxes = {letter: ax.get_position() for letter, ax in axes.items()}
-    f_top = grid[6, 0:4].get_position(fig).y1
-    fig.legend(
-        handles=[
-            Line2D([], [], color=color, linestyle=ls, linewidth=1.2, label=label)
-            for color, ls, label in ESTIMATOR_STYLE.values()
-        ],
-        ncol=3,
-        loc="center",
-        bbox_to_anchor=((boxes["d"].x0 + boxes["e"].x1) / 2, f_top + 0.52 * (boxes["d"].y0 - f_top)),
-        frameon=False,
-        fontsize=SMALL,
-        handlelength=1.8,
-        columnspacing=1.6,
+    _, _, letters = _layout(fig, axes, legend)
+    tile_gap = layout.extent_pt(fig, [axes["c"], axes["e"]])[0] - layout.extent_pt(fig, [axes["b"], axes["d"]])[2]
+    if tile_gap < TILE_GAP_PT:
+        raise ValueError(f"the b-d and c-e tiles are only {tile_gap:.1f} pt apart")
+    panel_a_entrapment(axes["a"], LEFT_COLUMN_PT, ROW1_PT)
+    fig.canvas.draw()
+    spectra.draw_sequence_coverage(axes["mirror"], receipt["sequence"], fragments, (0.5, 0.86))
+    spectra.draw_fragment_labels(
+        axes["mirror"], fragments, {"b2": -3, "y1": -6, "b3": -2, "y2": 6, "y3": 4, "b5": -2, "y4": 4, "y7": 6}
     )
-    for letter, box in boxes.items():
-        fig.text(
-            box.x0 - 0.042,
-            box.y1 + 0.012,
-            letter,
-            fontsize=plot_settings.panel_label["size"],
-            fontweight=plot_settings.panel_label["weight"],
-            ha="left",
-            va="bottom",
-        )
-    fig.text(
-        boxes["b"].x0 - 0.042,
-        f_top + 0.012,
-        "f",
-        fontsize=plot_settings.panel_label["size"],
-        fontweight=plot_settings.panel_label["weight"],
-        ha="left",
-        va="bottom",
-    )
-    doc = _pdf(fig)
-    page = doc[0]
-    font_dir = Path(mpl.get_data_path()) / "fonts/ttf"
-    page.insert_font(fontname="dvb", fontfile=str(font_dir / "DejaVuSans-Bold.ttf"))
-    page.insert_text((43.3, 10.3), "a", fontname="dvb", fontsize=plot_settings.panel_label["size"])
-    page.insert_font(fontname="dv", fontfile=str(font_dir / "DejaVuSans.ttf"))
-    page.insert_text((93.0, 344.5), "novel peptide, MPNST HLA-I", fontname="dv", fontsize=SMALL, color=to_rgb(INK))
-
-    # Preserve the manuscript's DejaVu face and PDF placement geometry.
-    assert_manuscript_font()
-    plt.rcParams.update(MANUSCRIPT_RCPARAMS)
-    plt.rcParams["font.family"] = "DejaVu Sans"
-    height, width = 481.889764, 518.740157 - 336.0
-    column = plt.figure(figsize=(width / 72, height / 72))
-    for letter, draw, title, extent, letter_top in (
-        ("g", panel_g_sequence_coverage, "sequence coverage, MPNST HLA-I", (373.7, 16.9, 513.6, 72.4), -0.1),
-        ("h", panel_h_rt, "retention time, MPNST HLA-I", (373.7, 112.5, 513.6, 189.5), 95.6),
-        (
-            "i",
-            panel_i_fragment_agreement,
-            "fragment intensity agreement, MPNST HLA-I",
-            (373.7, 228.1, 513.6, 305.2),
-            211.2,
-        ),
-        ("j", panel_j_cv, "quantification CV, repeat injections", (373.7, 349.9, 513.6, 457.8), 333.0),
-    ):
-        x0, top, x1, bottom = extent
-        ax = column.add_axes([(x0 - 336.0) / width, 1 - bottom / height, (x1 - x0) / width, (bottom - top) / height])
-        draw(ax, mpnst_dir)
-        ax.set_title(title, fontsize=SMALL, color=INK)
-        column.text(
-            (351.9 - 336.0) / width,
-            1 - (letter_top + 12.7) / height,
-            letter,
-            fontsize=plot_settings.panel_label["size"],
-            fontweight=plot_settings.panel_label["weight"],
-            ha="left",
-            va="baseline",
-        )
-    page.draw_rect(pymupdf.Rect(336.0, 0, page.rect.x1, page.rect.y1), color=None, fill=(1, 1, 1))
-    page.show_pdf_page(pymupdf.Rect(336.0, 0, page.rect.x1, page.rect.y1), _pdf(column), 0)
-
-    evidence = plt.figure(figsize=(269 / 72, 149 / 72))
-    grid = evidence.add_gridspec(
-        2,
-        3,
-        left=0.105,
-        right=0.995,
-        bottom=0.135,
-        top=0.975,
-        height_ratios=[3, 1],
-        width_ratios=[2.1, 1, 0.21],
-        hspace=0.10,
-        wspace=0.34,
-    )
-    mirror = evidence.add_subplot(grid[0, 0])
-    panel_f_mirror(mirror, mpnst_dir)
-    mirror.set_xlabel("")
-    mirror.tick_params(labelbottom=False)
-    panel_f_ppm(evidence.add_subplot(grid[1, 0]), mpnst_dir, mirror.get_xlim())
-    panel_f_xic(evidence.add_subplot(grid[:, 1]), mpnst_dir, legend=True)
-    page.draw_rect(pymupdf.Rect(30.0, 346.5, 336.0, page.rect.y1), color=None, fill=(1, 1, 1))
-    page.show_pdf_page(pymupdf.Rect(50.0, 346.5, 319.0, 481.9), _pdf(evidence), 0)
-    doc.save(out_dir / "trustability_figure.pdf", garbage=3, deflate=True)
-    page.get_pixmap(dpi=DPI).save(out_dir / "trustability_figure.png")
-    doc.close()
+    for row, reference in LETTER_ROWS:
+        baseline = layout.title_baseline_pt(axes[reference])
+        for letter in row:
+            layout.panel_letter(fig, letters[letter], baseline, letter)
+    layout.save_artwork(fig, out_dir / "trustability_figure.pdf")
+    plt.close(fig)
 
 
 if __name__ == "__main__":

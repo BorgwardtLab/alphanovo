@@ -105,7 +105,9 @@ receipt, the mzML symlink, the FragPipe workflow, manifest and sbatch script, an
 job through the cluster's login node. The run directory contains the files needed to reproduce
 the search.
 `analyze` writes `dda_qsweep.csv` under the output root, and `panels` renders the four
-calibration tiles in the Figure 3b-e style through `experiments/entrapment/calibration.py`.
+calibration tiles through `experiments/entrapment/calibration.py`, using the shared
+Figure 6 style and measured layout. The drawing command defaults to the ignored
+`results/entrapment_dda/`; use `--out-dir` to choose another destination.
 
 ## Shared estimators and calibration plots
 

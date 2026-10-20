@@ -45,7 +45,9 @@ def test_tile_annotates_mean_estimates_at_the_working_level_in_ascending_order(a
 
 def test_tile_draws_the_diagonal_the_working_point_and_one_mean_curve_per_estimator(ax, sweep) -> None:
     calibration_tile(ax, sweep, "shuffled", ["combined", "paired"], "none", "fdr_level")
-    assert len(ax.lines) == 2 + 2
+    assert list(ax.lines[2].get_xdata()) == [0.5, 1.0, 2.0]
+    assert list(ax.lines[2].get_ydata()) == [1.0, 2.0, 4.0]
+    assert list(ax.lines[3].get_ydata()) == [0.75, 1.5, 3.0]
 
 
 def test_tile_axes_are_square_percent_axes(ax, sweep) -> None:

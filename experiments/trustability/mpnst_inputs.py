@@ -31,6 +31,7 @@ POPULATION_SIDE = {"Canonical": "canonical", "Noncanonical": "appended"}
 REPORT_COLUMNS = [
     "Run",
     "Stripped.Sequence",
+    "Modified.Sequence",
     "Precursor.Charge",
     "Q.Value",
     "PEP",

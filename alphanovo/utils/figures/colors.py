@@ -14,6 +14,8 @@ NA_COLOR = to_rgba("lightgrey")
 BLUE = "#3682BA"
 ORANGE = "#EE6445"
 ION_COLORS = {"b": BLUE, "y": ORANGE}
+TEAL = "#5CB7AA"
+RED = "#9E0142"
 RESIDUE_CLASS_HEX = {
     "acidic": "#e94745",
     "polar uncharged": "#6bbe51",
