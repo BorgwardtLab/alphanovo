@@ -284,13 +284,12 @@ def _draw_ranked_screen(ax: Axes, screen: pd.DataFrame) -> pd.DataFrame:
     binder = screen.is_binder
     for mask, color in ((~binder, MUTED), (binder, BLUE)):
         ax.scatter(screen.loc[mask, "rank"], screen.loc[mask, "weighted_log2fc"], s=3, c=[color], linewidths=0)
-    peptidein = screen.peptidein
-    named = screen[peptidein.ne("") | screen.peptide.eq(EXAMPLE_PEPTIDE)].sort_values("rank")
-    labels = peptidein[named.index].where(named.peptide.ne(EXAMPLE_PEPTIDE), "ABL1 intORF")
+    labels = {"YLDPAQQNL": "ZNF731P", EXAMPLE_PEPTIDE: "ABL1 intORF"}
+    named = screen[screen.peptide.isin(labels)].sort_values("rank")
     _rings(ax, named["rank"], named.weighted_log2fc)
-    for i, (row, label) in enumerate(zip(named.itertuples(), labels, strict=True)):
+    for i, row in enumerate(named.itertuples()):
         ax.annotate(
-            f"{row.peptide}\n{label}",
+            f"{row.peptide}\n{labels[row.peptide]}",
             (row.rank, row.weighted_log2fc),
             xytext=(0.58, 0.60 - i * 0.24),
             textcoords="axes fraction",
@@ -339,7 +338,7 @@ def _draw_replicate_screen(ax: Axes, screen: pd.DataFrame, named: pd.DataFrame) 
         xlim=limits, ylim=limits, xticks=[-1, 0, 2, 4], yticks=[-1, 0, 2, 4], xlabel="replicate 1", ylabel="replicate 2"
     )
     _rings(ax, named.replicate_1, named.replicate_2)
-    positions = {"SLHHGPVAPL": (0.06, 0.84), "ILMKEQLML": (0.03, 0.66), "ILWPVEITL": (0.96, 0.12)}
+    positions = {"YLDPAQQNL": (0.03, 0.80), EXAMPLE_PEPTIDE: (0.96, 0.12)}
     for row in named.itertuples():
         above = row.peptide != EXAMPLE_PEPTIDE
         ax.annotate(
