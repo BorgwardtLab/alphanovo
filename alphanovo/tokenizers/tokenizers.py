@@ -5,6 +5,7 @@ It transforms biochemical constants into a token-based representation suitable
 for neural network models.
 """
 
+from itertools import takewhile
 from typing import ClassVar, cast
 
 import torch
@@ -557,6 +558,49 @@ class Alphabet:
             ]  # TODO (types): seq can be int when indices is list[int], but _decode expects Tensor
         return _decode(indices)  # TODO: stick to one method signature, e.g. by adding ,{"missing_columns": []}
 
+    def detokenize(self, indices: list[int], *, remove_modifications: bool = False) -> str:
+        """
+        Decode one token list up to its first EOS, skipping CLS and padding tokens.
+
+        Gives the same string as ``decode`` on ``torch.tensor(indices)`` with
+        ``remove_special_tokens=True`` and the same ``remove_modifications``, without building tensors.
+
+        Parameters
+        ----------
+        indices : list[int]
+            Token indices of one peptide.
+        remove_modifications : bool, optional
+            Replace modified residues with their unmodified residues and drop the other
+            modification tokens, by default False.
+
+        Returns
+        -------
+        str
+            The decoded peptide sequence.
+
+        Examples
+        --------
+        >>> from alphanovo.tokenizers import Alphabet
+        >>> alphabet = Alphabet()
+        >>> tokens = [alphabet.cls_idx, *alphabet.encode("ACDM", "Oxidation@M", "4"), alphabet.eos_idx]
+        >>> alphabet.detokenize(tokens)
+        'ACD[Oxidation@M]'
+        >>> alphabet.detokenize(tokens, remove_modifications=True)
+        'ACDM'
+        """
+        tokens = self._strip_special_tokens(indices)
+        if remove_modifications:
+            tokens = [self.mod_to_unmod_idx.get(idx, idx) for idx in tokens]
+            tokens = [idx for idx in tokens if idx not in self.unmapped_modification_indices]
+        return "".join(self.idx_to_tok[idx] for idx in tokens)
+
+    def _strip_special_tokens(self, indices: list[int]) -> list[int]:
+        return [
+            idx
+            for idx in takewhile(lambda idx: idx != self.eos_idx, indices)
+            if idx not in (self.cls_idx, self.padding_idx)
+        ]
+
     def tokens_to_mod_annotations(self, indices: torch.Tensor | list[int]) -> tuple[str, str, str]:
         """
         Convert a sequence of token indices into (sequence, mods, mod_sites).
@@ -573,23 +617,14 @@ class Alphabet:
             A tuple with the unmodified amino acid sequence, the semicolon-delimited
             modification names, and the corresponding modification sites.
         """
-        if not torch.is_tensor(indices):
-            tokens = torch.tensor(indices, dtype=torch.long)
-        else:
-            tokens = indices.clone().detach()
-
-        stripped = self.remove_special_tokens(tokens)
-        if isinstance(stripped, list):
-            if not stripped:
-                return "", "", ""
-            stripped = torch.cat(stripped)
+        tokens = self._strip_special_tokens(indices.tolist() if torch.is_tensor(indices) else indices)
 
         position = 0
         mods: list[str] = []
         mod_sites: list[str] = []
 
-        for idx in stripped.tolist():
-            token_str = self.idx_to_tok[int(idx)]
+        for idx in tokens:
+            token_str = self.idx_to_tok[idx]
             if "@" in token_str:
                 mod_name = token_str.strip("[]")
                 location = mod_name.rsplit("@", 1)[-1]
@@ -613,13 +648,7 @@ class Alphabet:
                 continue
             position += 1
 
-        sequence = self.decode(tokens, remove_special_tokens=True, remove_modifications=True)
-
-        return (
-            sequence if isinstance(sequence, str) else "",
-            ";".join(mods),
-            ";".join(mod_sites),
-        )
+        return self.detokenize(tokens, remove_modifications=True), ";".join(mods), ";".join(mod_sites)
 
     def trim_after_eos(self, tokens: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """

@@ -4,20 +4,23 @@
 from pathlib import Path
 
 import hydra
-import torch
 from loguru import logger
 from omegaconf import DictConfig, OmegaConf
 from pyprojroot import here
 
 import alphanovo.utils.resolvers  # noqa: F401 (register OmegaConf resolvers)
+from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
 from alphanovo.utils.data import (
-    PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
-from alphanovo.utils.prediction_speclib_writer import _attach_sequence_with_bags, export_predictions_as_speclib
+from alphanovo.utils.prediction_speclib_writer import (
+    _attach_sequence_with_bags,
+    compute_sequence_with_bags,
+    export_predictions_as_speclib,
+)
 
 
 def _validate_config(config: DictConfig) -> None:
@@ -76,25 +79,28 @@ def main(config: DictConfig) -> None:
     alphabet = model_controller.model.alphabet
 
     results.predictions[PREDICTION_COLUMN_PEPTIDE_MODIFIED] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True)
+        alphabet.detokenize
     )
     results.predictions[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED] = results.predictions["peptide_prediction"].apply(
-        lambda x: alphabet.decode(torch.tensor(x), remove_special_tokens=True, remove_modifications=True)
+        lambda x: alphabet.detokenize(x, remove_modifications=True)
     )
 
-    # Export speclib first (if enabled) to compute sequence_with_bags
+    if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
+        raise RuntimeError("Test dataset is not initialized.")
+    test_dataset = model_controller.datamodule.test_dataset
+
     if config.inference.save_speclib:
-        if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
-            raise RuntimeError("Test dataset is not initialized; cannot export SpecLib.")
         speclib_path = Path(config.inference.output_path) / f"{results.name}.hdf"
-        _, enriched = export_predictions_as_speclib(
+        export_predictions_as_speclib(
             results=results,
             alphabet=alphabet,
-            dataset=model_controller.datamodule.test_dataset,
+            dataset=test_dataset,
             output_path=speclib_path,
         )
-        if enriched is not None and PREDICTION_COLUMN_BAGS in enriched.precursor_df.columns:
-            results.predictions = _attach_sequence_with_bags(results.predictions, enriched.precursor_df)
+
+    if isinstance(test_dataset, InMemoryDataset):
+        sequence_with_bags = compute_sequence_with_bags(results=results, alphabet=alphabet, dataset=test_dataset)
+        results.predictions = _attach_sequence_with_bags(results.predictions, sequence_with_bags)
 
     results.save(Path(config.inference.output_path))
 

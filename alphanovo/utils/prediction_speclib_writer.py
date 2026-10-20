@@ -16,22 +16,27 @@ The `export_predictions_as_speclib()` function converts flat to dense via `add_d
 to compute fragment coverage, then exports results back to flat format for storage.
 """
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
-import torch
-from alphabase.peptide.fragment import get_charged_frag_types
-from alphabase.spectral_library.annotate import add_dense_lib
+from alphabase.peptide.fragment import UNANNOTATED_TYPE, filter_valid_charged_frag_types, get_charged_frag_types
+from alphabase.spectral_library.annotate import _build_theoretical_flatlib, add_dense_lib, annotate_spectrum
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
 from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.anchor_bag import compute_anchor_bag_for_library
+from alphanovo.utils.anchor_bag import (
+    PartiallyResolvedSequence,
+    build_anchor_bag,
+    compute_anchor_bag_for_library,
+    resolved_mask_from_bonds,
+)
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
 
 
@@ -41,39 +46,24 @@ class FragmentConfig:
 
     Attributes:
         base_fragment_types: Fragment ion types to include (e.g., ['b', 'y']).
-                            If None, defaults to alphabase standard types.
         max_fragment_charge: Maximum charge state for fragment ions (default: 2).
     """
 
-    base_fragment_types: Sequence[str] | None = None
+    base_fragment_types: Sequence[str] = (
+        "a",
+        "x",
+        "b",
+        "y",
+        "c",
+        "z",
+        "b_NH3",
+        "y_NH3",
+        "b_H2O",
+        "y_H2O",
+        "c_lossH",
+        "z_addH",
+    )
     max_fragment_charge: int = 2
-
-
-def _ensure_tensor(tokens: Iterable[int] | torch.Tensor) -> torch.Tensor:
-    """Convert token sequence to a detached tensor.
-
-    Parameters
-    ----------
-    tokens : Iterable[int] | torch.Tensor
-        Token IDs as iterable or tensor.
-
-    Returns
-    -------
-    torch.Tensor
-        Detached tensor of token IDs (long when built from a non-tensor
-        iterable; input dtype preserved for tensor inputs).
-
-    Examples
-    --------
-    >>> import torch
-    >>> _ensure_tensor([1, 2, 3])
-    tensor([1, 2, 3])
-    >>> _ensure_tensor(torch.tensor([4, 5])).tolist()
-    [4, 5]
-    """
-    if torch.is_tensor(tokens):
-        return tokens.clone().detach()
-    return torch.tensor(list(tokens), dtype=torch.long)
 
 
 def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -169,10 +159,7 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
     predictions = results.predictions.copy()
     predictions[["spec_idx", "beam_rank"]] = predictions[["spec_idx", "beam_rank"]].astype(int)
 
-    def _annotations(row_tokens: Iterable[int] | torch.Tensor) -> tuple[str, str, str]:
-        return alphabet.tokens_to_mod_annotations(_ensure_tensor(row_tokens))
-
-    annotations = predictions["peptide_prediction"].apply(_annotations)
+    annotations = predictions["peptide_prediction"].map(alphabet.tokens_to_mod_annotations)
     annotations_list = annotations.tolist()
     sequences, mods, mod_sites = zip(*annotations_list, strict=False) if annotations_list else ([], [], [])
 
@@ -458,12 +445,8 @@ def _build_enriched_library(
     else:
         flatlib._protein_df = pd.DataFrame()
 
-    base_fragment_types = fragment_config.base_fragment_types
     charged_frag_types = get_charged_frag_types(
-        list(base_fragment_types)
-        if base_fragment_types is not None
-        else ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
-        fragment_config.max_fragment_charge,
+        list(fragment_config.base_fragment_types), fragment_config.max_fragment_charge
     )
     enriched = add_dense_lib(flatlib, charged_frag_types)
 
@@ -498,9 +481,106 @@ def _build_enriched_library(
     return enriched
 
 
-def _attach_sequence_with_bags(predictions: pd.DataFrame, enriched: pd.DataFrame) -> pd.DataFrame:
-    bags = enriched.set_index(["spec_idx", "beam_rank"])[PREDICTION_COLUMN_BAGS]
+def _attach_sequence_with_bags(predictions: pd.DataFrame, sequence_with_bags: pd.DataFrame) -> pd.DataFrame:
+    bags = sequence_with_bags.set_index(["spec_idx", "beam_rank"])[PREDICTION_COLUMN_BAGS]
     return predictions.join(bags, on=["spec_idx", "beam_rank"], validate="one_to_one")
+
+
+def _bags_from_bond_coverage(sequence: str, bond_coverage: np.ndarray) -> str:
+    resolved_mask = resolved_mask_from_bonds(bond_coverage)
+    elements = build_anchor_bag(sequence, resolved_mask, bond_coverage)
+    return PartiallyResolvedSequence(elements, sequence, bond_coverage, resolved_mask).to_string()
+
+
+def compute_sequence_with_bags(
+    *,
+    results: Results,
+    alphabet: Alphabet,
+    dataset: InMemoryDataset,
+    fragment_config: FragmentConfig | None = None,
+) -> pd.DataFrame:
+    """Compute ``sequence_with_bags`` for every prediction without building the dense library.
+
+    Each candidate's observed peaks are annotated against its theoretical fragments with
+    alphabase's ``annotate_spectrum``, as in ``add_dense_lib``. A cleavage site is observed when
+    one of its fragment cells ends with a positive intensity, each cell keeping the intensity of
+    the last peak annotated to it, which is how alphabase fills the dense intensity matrix that
+    ``export_predictions_as_speclib`` reads. Both functions therefore give the same strings.
+
+    Parameters
+    ----------
+    results : Results
+        Results whose predictions hold ``spec_idx``, ``beam_rank`` and ``peptide_prediction``.
+    alphabet : Alphabet
+        Alphabet for decoding the predicted tokens.
+    dataset : InMemoryDataset
+        Dataset holding the observed spectra.
+    fragment_config : FragmentConfig | None, optional
+        Fragment ion types, by default ``FragmentConfig()``.
+
+    Returns
+    -------
+    pd.DataFrame
+        ``spec_idx``, ``beam_rank`` and ``sequence_with_bags`` for every prediction with a
+        non-empty sequence of at most 50 residues.
+    """
+    fragment_config = fragment_config or FragmentConfig()
+    predictions = _prepare_predictions_table(results, alphabet)
+    if predictions is None:
+        return pd.DataFrame(columns=["spec_idx", "beam_rank", PREDICTION_COLUMN_BAGS])
+    source_precursor, source_fragment = _prepare_source_tables(dataset.speclib_flat)
+    joined = _attach_source_metadata(predictions, source_precursor)
+
+    template = SpecLibFlat()
+    template._precursor_df = joined[["sequence", "mods", "mod_sites", "charge", "nAA"]].reset_index(drop=True)
+    charged_frag_types = get_charged_frag_types(
+        list(fragment_config.base_fragment_types), fragment_config.max_fragment_charge
+    )
+    theoretical = _build_theoretical_flatlib(template, filter_valid_charged_frag_types(charged_frag_types))
+    fragment_columns = [
+        theoretical.fragment_df[column].to_numpy()
+        for column in ("mz", "type", "loss_type", "charge", "number", "position")
+    ]
+    observed_mz = source_fragment["mz"].to_numpy()
+
+    n_sites = joined["nAA"].to_numpy() - 1
+    site_stops = np.cumsum(n_sites)
+    site_starts = site_stops - n_sites
+    annotations = []
+    for site_start, peak_start, peak_stop, fragment_start, fragment_stop in zip(
+        site_starts,
+        joined["source_flat_frag_start_idx"],
+        joined["source_flat_frag_stop_idx"],
+        theoretical.precursor_df["flat_frag_start_idx"],
+        theoretical.precursor_df["flat_frag_stop_idx"],
+        strict=True,
+    ):
+        types, loss_types, charges, _, positions, _ = annotate_spectrum(
+            observed_mz[peak_start:peak_stop],
+            *(column[fragment_start:fragment_stop] for column in fragment_columns),
+        )
+        annotated = np.flatnonzero(types != UNANNOTATED_TYPE)
+        annotations.append(
+            (
+                site_start + positions[annotated],
+                types[annotated],
+                loss_types[annotated],
+                charges[annotated],
+                peak_start + annotated,
+            )
+        )
+    sites, types, loss_types, charges, peaks = (np.concatenate(column) for column in zip(*annotations, strict=True))
+
+    cells = pd.DataFrame({"site": sites, "type": types, "loss_type": loss_types, "charge": charges})
+    last_write = ~cells.duplicated(keep="last").to_numpy()
+    bond_coverage = np.zeros(site_stops[-1], dtype=bool)
+    bond_coverage[sites[last_write & (source_fragment["intensity"].to_numpy()[peaks] > 0)]] = True
+
+    bags = [
+        _bags_from_bond_coverage(sequence, bond_coverage[start:stop])
+        for sequence, start, stop in zip(joined["sequence"], site_starts, site_stops, strict=True)
+    ]
+    return joined[["spec_idx", "beam_rank"]].assign(**{PREDICTION_COLUMN_BAGS: bags})
 
 
 def export_predictions_as_speclib(

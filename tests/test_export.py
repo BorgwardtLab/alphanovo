@@ -1,13 +1,18 @@
 from pathlib import Path
 
+import numpy as np
 import pandas as pd
 import pytest
 import torch
 from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.dataset import InMemoryDataset
-from alphanovo.utils.data import Results
-from alphanovo.utils.prediction_speclib_writer import _attach_sequence_with_bags, export_predictions_as_speclib
+from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
+from alphanovo.utils.prediction_speclib_writer import (
+    _attach_sequence_with_bags,
+    compute_sequence_with_bags,
+    export_predictions_as_speclib,
+)
 
 
 @pytest.fixture
@@ -222,3 +227,43 @@ def test_attach_sequence_with_bags_distinguishes_beams_for_same_spectrum():
         "[AAA]A[GLPPP]",
         "[AA]AAA[PPV]P",
     ]
+
+
+def test_compute_sequence_with_bags_matches_exported_library(tmp_path, alphabet, encode_tokens):
+    dataset = InMemoryDataset(str(Path(__file__).resolve().parent / "test_data" / "Apis_mellifera.hdf"))
+    fragments = dataset.speclib_flat.fragment_df
+    repeated = np.arange(1, len(fragments), 3)
+    fragments.loc[repeated, "mz"] = fragments["mz"].to_numpy()[repeated - 1]
+    fragments.loc[repeated, "intensity"] = 0.0
+    predictions_df = pd.DataFrame(
+        [
+            {
+                "spec_idx": precursor["spec_idx"],
+                "beam_rank": beam_rank,
+                "peptide_prediction": [alphabet.cls_idx, *encode_tokens(*candidate), alphabet.eos_idx],
+                "score": 0.9,
+                "prec_charge": precursor["charge"],
+                "prec_mz": precursor["precursor_mz"],
+            }
+            for precursor in dataset.speclib_flat.precursor_df.to_dict("records")
+            for beam_rank, candidate in enumerate(
+                [
+                    (precursor["sequence"], precursor["mods"], precursor["mod_sites"]),
+                    (precursor["sequence"][::-1], "", ""),
+                ]
+            )
+        ]
+    )
+    results = Results(metrics=None, predictions=predictions_df, name="test_bags")
+
+    _, enriched = export_predictions_as_speclib(
+        results=results, alphabet=alphabet, dataset=dataset, output_path=tmp_path / "test_bags.hdf"
+    )
+    sequence_with_bags = compute_sequence_with_bags(results=results, alphabet=alphabet, dataset=dataset)
+
+    assert enriched is not None
+    expected = enriched.precursor_df.set_index(["spec_idx", "beam_rank"])[PREDICTION_COLUMN_BAGS].sort_index()
+    computed = sequence_with_bags.set_index(["spec_idx", "beam_rank"])[PREDICTION_COLUMN_BAGS].sort_index()
+    assert len(computed) == len(predictions_df)
+    assert computed.str.contains("[", regex=False).any()
+    assert computed.equals(expected)
