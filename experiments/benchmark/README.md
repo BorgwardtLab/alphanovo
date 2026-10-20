@@ -9,7 +9,10 @@ sequencing workflow.
 This repository contains shared input preparation, saved-output adapters,
 scoring, uncertainty estimation, figure producers and AlphaNovo inference.
 Baseline environments, setup recipes, launchers, execution helpers and their tests
-are maintained in the [shared baseline runtime](#baseline-execution-source).
+are maintained in the private [baseline source repository](https://github.com/BorgwardtLab/alphanovo_baselines).
+Its [GitHub CI](https://github.com/BorgwardtLab/alphanovo_baselines/actions/workflows/tests.yml)
+checks the integration tests, current RNoVA CPU fixtures and every upstream pin and patch.
+Installed campaign snapshots remain on shared storage as described below.
 Reproduction also requires the inputs, checkpoints, licensed predictors and
 generated intermediate products on shared storage.
 
@@ -171,24 +174,19 @@ HLA HDFs from the corresponding acquisition-backed references before exporting
 MGFs. The input staging commands are invoked by the
 native benchmark launchers; scoring continues to read the labelled references.
 
-The prepared species/HLA isolation-window generation is in shared storage at
-`/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/plans/figure2_window_20261018T073853Z`.
-Its `inputs/completion.json` records the new native HDFs and window metadata
-sources. After scoring and uncertainty estimation, resume publication with:
+The reviewed species/HLA and PTM products are indexed in
+[the acquisition campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md).
+Its `results/{species,ptm,hla}/figure_data/` views bind validated reference exports,
+scoring and uncertainty products. Selected artwork lives under `figures/`;
+source bindings, original failed and successful receipts, and rebuild commands
+remain under `review/` and `runs/`.
 
-```bash
-bash /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/plans/figure2_digest_recovery_20261018T103557Z/render_v4/run_figure2.sh
-```
-
-The current publication excludes RNoVA results produced with scientific pipeline
-modifications and omits checkpoints inapplicable to the species/HLA comparison.
-The launcher reuses completed scoring and uncertainty products and rebuilds fresh
-plot data with the declared model selection.
-
-This generation covers the species/HLA comparison. The separate PTM generation
-is documented in
-[the shared PTM plan](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/plans/ptm_window_ppm_20261018T094513Z/README.md).
-It uses window mode except for the eleven selected Heymann acquisition
+The species/HLA comparison includes the admitted RNoVA condition and omits
+checkpoints inapplicable to this comparison. Historical RNoVA predictions using
+scientific pipeline modifications remain excluded. Both comparisons reuse native
+predictions with named reference chemistry and source-backbone uncertainty
+identities. The PTM comparison
+uses window mode except for the eleven selected Heymann acquisition
 sources, which use 50 ppm mode while their missing isolation widths remain unresolved.
 Routing follows the exact source allowlist, including within mixed-source strata.
 
@@ -330,8 +328,22 @@ capability, and task completion determine each model's inclusion in a panel.
 
 ### Baseline execution source
 
-Use each model's native adapter and declared settings. Baseline setup and execution
-are maintained in the
+Use each model's native adapter and declared settings. The private
+[BorgwardtLab/alphanovo_baselines](https://github.com/BorgwardtLab/alphanovo_baselines)
+repository stores each upstream commit as a submodule, its local patches, and one
+shared integration tree with environments and tests. Weights, data and installed
+runtimes remain external artifacts. RNoVA stores the pristine author source and
+helpers used by the current reported workflow. Superseded local RNoVA patch
+variants are omitted.
+
+The [RN acquisition campaign archive](https://github.com/BorgwardtLab/alphanovo_baselines/tree/main/campaigns/acquisition/rnova)
+stores the code and configurations used for native decoding, recovery, scoring,
+result integration, figure rebuilding and monitoring. Its source manifest and
+scientific-source reconstruction bindings identify the exact deployed code.
+Predictions, checkpoints, installed environments and execution receipts remain
+external artifacts on the pool.
+
+The deployed campaign snapshot remains available in the
 [shared source release](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_runtime/20261016T115324Z/README.md):
 
 ```bash
@@ -716,44 +728,47 @@ environment in the producer map.
 
 ## Exported outputs and checks
 
-Existing shared publication and launcher paths below retain their original names
-for provenance. Use their frozen source snapshots when reproducing those bundles;
-new renders use the descriptive names above.
+The acquisition campaign keeps a stable root at
+`/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/`.
+Its [README](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md) links to the selected outputs:
 
-The current isolation-window species/HLA benchmark composite bundle is under
-`/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/figure2_window_20261018T073853Z/publication_author_pipeline_memoized/`:
-[PDF](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/figure2_window_20261018T073853Z/publication_author_pipeline_memoized/fig2.pdf),
-[PNG](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/figure2_window_20261018T073853Z/publication_author_pipeline_memoized/fig2.png),
-and [producers and regeneration command](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/figure2_window_20261018T073853Z/publication_author_pipeline_memoized/README.md).
-It includes species/HLA baseline results for nine applicable variants. PTM-only
-checkpoints are omitted from this figure. RNoVA is
-unavailable under the unchanged author protocol; selected historical predictions
-used scientific pipeline modifications and are excluded. The earlier
-`figure2_acquisition_20261016T193500Z/publication/` ppm bundle is historical.
-The September release under `figure_data/benchmark/validation_holdout/repair_20260916T221101Z_full/`
-and the top-level `figure_data/benchmark/fig2.pdf` are historical copies.
+- Species/HLA composite: [PDF](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/figures/species_hla/benchmark_composite.pdf)
+  and [PNG](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/figures/species_hla/benchmark_composite.png).
+  The centered integrated legend stacks RF above CT and MD above RN; this
+  composite has no separate legend file.
+- PTM figures: [figure family](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/figures/ptm/), including the
+  [primary recall/precision comparison](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/figures/ptm/main/rows/head_to_head/ptm_holdout_v083_rows_head_to_head.pdf).
+- [Review findings, Misha's feedback and validation evidence](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/review/index.md).
 
-The completed PTM window/ppm bundle is under
-`/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/ptm_window_ppm_20261018T094513Z/publication/`:
-[all figures](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/ptm_window_ppm_20261018T094513Z/publication/index.md),
-[primary recall/precision comparison](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/ptm_window_ppm_20261018T094513Z/publication/main/rows/head_to_head/ptm_holdout_v083_rows_head_to_head.pdf),
-and [inputs, qualifications and regeneration command](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/product_generations/ptm_window_ppm_20261018T094513Z/publication/README.md).
-Metrics cover 13 methods across all 75 PTM strata; figures show the 11 current
-variants, with 58 strata in the primary display and all 75 in the complete display.
-All 140,343 reference spectrum entries remain (one spectrum appearance within
-one stratum), including 708 unavailable because their acquisition charge is unknown.
-RNoVA is unavailable under the unchanged author protocol; historical results
-using formula-table extensions are excluded.
+Selected metrics, peptide-spectrum matches, bootstrap results and plot data live
+under `results/`; figures under `figures/`; current configuration and references
+under `config/` and `inputs/`; native execution and rendering records under
+`runs/`. Closed campaigns live in `runs/history/`. Original execution receipts
+retain their original bytes and paths; relocation attestations bind their current
+locations. Current path-dependent manifests are explicitly reissued.
 
-The default suite root for shared dependencies and older campaigns is
+The species/HLA composite includes ten applicable variants. PTM-only checkpoints
+are omitted. The PTM metrics cover 14 methods across 75 strata; the figures show
+12 current variants, with 58 strata in the primary display and all 75 in the
+complete display. All 140,343 reference spectrum entries remain (one spectrum
+appearance within one stratum), including 708 unavailable because their
+acquisition charge is unknown.
+
+RNoVA is complete for 75 native populations: 70 HLA acquisitions, four species
+inputs and the PTM discovery pool. The [current result catalog](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/results/rnova.json)
+binds all three scored families and their validated figure inputs. Reported
+predictions come from 57 full-H100 populations and 18 L40S populations; none use
+MIG output. Compatible completed predictions were reused after exact input,
+candidate, source and completion checks. The documented frozen-UniMod lookup
+patch resolves named tokens without changing discovery, candidate bytes or the
+author formula table. Native stage-six FDR was not applied. Original chemistry
+failures and canceled partial attempts remain preserved with their receipts.
+
+Shared dependencies and older campaigns remain under
 `/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/`.
-Its older campaign outputs are under `repair_campaigns/`; the current
-acquisition-input campaign and publications use `suite_20261015_acquisition/`
-as linked above. Each product generation keeps its own configuration, metrics,
-caches, and producer records. The separate
-`figure_data/benchmark/ptm_holdout/` release is historical. Each generation's
-availability and producer records describe its recorded results. Older execution
-details are available in Git history.
+The earlier `figure_data/benchmark/` and `figure_data/benchmark/ptm_holdout/`
+releases are historical. Existing runtime prefixes and superseded source copies
+are removed only after their replacements pass end-to-end verification.
 
 For source changes, run `make test` and the relevant native/CLI smoke checks;
 GPU-dependent tests use `make test-cluster`. For a publication refresh, run the
