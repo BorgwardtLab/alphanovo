@@ -1,4 +1,4 @@
-"""Subset existing nine-species-v2 predictions through a validated row manifest."""
+"""Subset existing Nine Species predictions through a validated spectrum manifest."""
 
 import re
 from dataclasses import dataclass

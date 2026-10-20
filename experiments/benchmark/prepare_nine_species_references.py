@@ -24,7 +24,8 @@ from experiments.benchmark.scoring_validation import annotation_masses
 from external_model_evals.peptide import parse_prediction
 
 _LABELS = {"library/precursor_df/" + name for name in ("sequence", "mods", "mod_sites", "nAA")}
-_MODIFICATION = re.compile(r"\[[^]]*\]|\([^)]*\)|[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
+_BRACKETED = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+_MODIFICATION = re.compile(rf"{_BRACKETED}|\([^)]*\)|[+-]?(?:\d+(?:\.\d*)?|\.\d+)")
 _RESIDUES = re.compile(r"[ACDEFGHIKLMNPQRSTVWY]+")
 _CHUNK = 65_536
 
@@ -65,8 +66,8 @@ def _blocks(path: Path) -> Iterator[list[str]]:  # noqa: C901 - preserve source 
 
 
 def _backbone(raw: str) -> str:
-    text = re.sub(r"^(\[[^]]+\](?:\[[^]]+\])*)-", r"\1", raw)
-    text = re.sub(r"-(\[[^]]+\](?:\[[^]]+\])*)$", r"\1", text)
+    text = re.sub(rf"^((?:{_BRACKETED})+)-", r"\1", raw)
+    text = re.sub(rf"-((?:{_BRACKETED})+)$", r"\1", text)
     sequence = _MODIFICATION.sub("", text)
     if _RESIDUES.fullmatch(sequence) is None:
         raise ValueError(f"unsupported original reference syntax: {raw!r}")

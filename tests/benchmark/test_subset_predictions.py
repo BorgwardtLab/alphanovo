@@ -7,10 +7,10 @@ import pytest
 
 from alphanovo.tokenizers import Alphabet
 from alphanovo.utils.metrics import MassPrecisionRecallBatched
-from experiments.benchmark import subset_v2_predictions
+from experiments.benchmark import subset_predictions
 from experiments.benchmark.registry import ModelSpec
 from experiments.benchmark.score_alphanovo_subset import compute_prediction_metrics, prepare_alphanovo_pair
-from experiments.benchmark.subset_v2_predictions import (
+from experiments.benchmark.subset_predictions import (
     ADAPTERS,
     CANONICAL_NINE_SPECIES,
     subset_prediction_cell,
@@ -185,7 +185,7 @@ def test_alphanovo_rejects_invalid_acquisition_charge(tmp_path: Path, charge):
     output = tmp_path / "output.csv"
 
     with pytest.raises(ValueError, match="explicit nonnegative integral acquisition charges"):
-        subset_v2_predictions.subset_alphanovo(source, output, manifest)
+        subset_predictions.subset_alphanovo(source, output, manifest)
 
     assert not output.exists()
 
@@ -195,7 +195,7 @@ def test_alphanovo_requires_explicit_acquisition_charge(tmp_path: Path):
     pd.DataFrame({"spec_idx": [0], "beam_rank": [0]}).to_csv(source, index=False)
 
     with pytest.raises(ValueError, match="missing acquisition charge"):
-        subset_v2_predictions.subset_alphanovo(source, tmp_path / "output.csv", _manifest().drop(columns="charge"))
+        subset_predictions.subset_alphanovo(source, tmp_path / "output.csv", _manifest().drop(columns="charge"))
 
 
 @pytest.mark.parametrize("invalid_index", [4, 40])
@@ -208,7 +208,7 @@ def test_alphanovo_rejects_non_native_ids_after_charge_filtering(
     pd.DataFrame({"spec_idx": [invalid_index], "beam_rank": [0]}).to_csv(source, index=False)
 
     with pytest.raises(ValueError, match="absent from manifest native HDF indices"):
-        subset_v2_predictions.subset_alphanovo(source, tmp_path / "output.csv", alphanovo_charge_manifest)
+        subset_predictions.subset_alphanovo(source, tmp_path / "output.csv", alphanovo_charge_manifest)
 
 
 def test_alphanovo_rejects_duplicate_hdf_identity_after_charge_filtering(
@@ -220,7 +220,7 @@ def test_alphanovo_rejects_duplicate_hdf_identity_after_charge_filtering(
     alphanovo_charge_manifest.loc[4, "hdf_spec_idx"] = 90
 
     with pytest.raises(ValueError, match="ambiguous manifest hdf_spec_idx"):
-        subset_v2_predictions.subset_alphanovo(source, tmp_path / "output.csv", alphanovo_charge_manifest)
+        subset_predictions.subset_alphanovo(source, tmp_path / "output.csv", alphanovo_charge_manifest)
 
 
 @pytest.mark.parametrize("last_hdf_row", [4, 6])
@@ -234,7 +234,7 @@ def test_alphanovo_rejects_ambiguous_hdf_order_when_mapping_native_charge_subset
     alphanovo_charge_manifest.loc[5, "hdf_row"] = last_hdf_row
 
     with pytest.raises(ValueError, match="HDF rows must be dense zero-based spectrum positions"):
-        subset_v2_predictions.subset_alphanovo(source, tmp_path / "output.csv", alphanovo_charge_manifest)
+        subset_predictions.subset_alphanovo(source, tmp_path / "output.csv", alphanovo_charge_manifest)
 
 
 @pytest.mark.parametrize("model_name", ["AdaNovo", "Casanovo"])
@@ -256,7 +256,7 @@ def test_mztab_subsets_charge_known_source_ordinals_without_losing_unavailable_r
         subset_prediction_cell(_model(model_name, "mztab"), source, tmp_path / "out", alphanovo_charge_manifest)
     )
 
-    _, header, rows = subset_v2_predictions._read_mztab(tmp_path / "out/Apis-mellifera.mztab")
+    _, header, rows = subset_predictions._read_mztab(tmp_path / "out/Apis-mellifera.mztab")
     assert [row[header.index("sequence")] for row in rows] == ["A", "E", "G"]
     assert [row[header.index("spectra_ref")] for row in rows] == [f"ms_run[1]:index={index}" for index in range(3)]
     assert audit[["source_rows", "retained_rows", "written_rows", "missing_rows"]].tolist() == [4, 4, 3, 1]
@@ -279,7 +279,7 @@ def test_mztab_subset_keeps_all_unavailable_target_spectra_in_coverage_audit(
         subset_prediction_cell(_model(model_name, "mztab"), source, tmp_path / "out", alphanovo_charge_manifest)
     )
 
-    _, header, predictions = subset_v2_predictions._read_mztab(tmp_path / "out/Apis-mellifera.mztab")
+    _, header, predictions = subset_predictions._read_mztab(tmp_path / "out/Apis-mellifera.mztab")
     assert header == ["PSH", "sequence", "spectra_ref"]
     assert predictions == []
     assert audit[["source_rows", "retained_rows", "written_rows", "missing_rows"]].tolist() == [4, 2, 0, 2]
@@ -401,7 +401,7 @@ def test_modanovo_derived_predictions_score_against_the_full_target_reference(
     audit = _audit(subset_prediction_cell(_model("ModaNovo", "mztab"), source, tmp_path / "out", manifest))
 
     prediction_path = tmp_path / "out/Apis-mellifera.mztab"
-    _, columns, predictions = subset_v2_predictions._read_mztab(prediction_path)
+    _, columns, predictions = subset_predictions._read_mztab(prediction_path)
     retained = manifest.loc[manifest["retained"]]
     target_titles = (
         ["Index=0", "Index=1", "Index=2"]
@@ -502,7 +502,7 @@ def test_modanovo_subsets_by_title_when_a_source_prediction_is_missing(tmp_path:
     manifest.loc[2, "title"] = "controller scan=101"
     audit = _audit(subset_prediction_cell(_model("ModaNovo", "mztab"), source, tmp_path / "out", manifest))
 
-    _, header, rows = subset_v2_predictions._read_mztab(tmp_path / "out" / "Apis-mellifera.mztab")
+    _, header, rows = subset_predictions._read_mztab(tmp_path / "out" / "Apis-mellifera.mztab")
     columns = {name: index for index, name in enumerate(header)}
     assert [row[columns["sequence"]] for row in rows] == ["FIRST", "LAST"]
     assert [row[columns["idx"]] for row in rows] == ["0", "1"]

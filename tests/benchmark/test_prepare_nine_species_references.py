@@ -7,8 +7,9 @@ import numpy as np
 import pytest
 
 from alphanovo.utils.converters.modification_parser import ModificationParser
+from alphanovo.utils.converters.speclib_to_mgf import format_sequence_with_mods
 from experiments.benchmark import prepare_nine_species_references as projection
-from experiments.benchmark.deleak_v2 import build_keep_manifest
+from experiments.benchmark.deleak import build_keep_manifest
 
 
 def digest(path):
@@ -163,6 +164,31 @@ def test_literal_projection_preserves_composite_delta_and_exact_backbone():
         "explicit_literal_delta",
     )
     assert ModificationParser.parse_modifications(scoring) == (sequence, [mods], [0], count)
+
+
+@pytest.mark.parametrize("stereochemistry", ["1R,3S,5R", "1S,3S,5S"])
+def test_projection_preserves_exported_nested_modification_names(stereochemistry):
+    annotation = f"Pro->({stereochemistry})-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P"
+    label = format_sequence_with_mods("IPAI", annotation, "2")
+
+    scoring, sequence, mods, sites, count, policy = projection.project_label(label)
+
+    assert (scoring, sequence, mods, sites, count, policy) == (
+        label,
+        "IPAI",
+        annotation,
+        "2",
+        4,
+        "strict_original",
+    )
+    for arbitrary in ("I[arbitrary[3.1.0]label]PAI", "[arbitrary[3.1.0]label]-IPAI", "IPAI-[arbitrary[3.1.0]label]"):
+        assert projection._backbone(arbitrary) == "IPAI"
+
+
+@pytest.mark.parametrize("label", ["IP[name[3.1.0]AI", "IP[name[3.1.0]]AI]"])
+def test_projection_rejects_unbalanced_nested_modification_names(label):
+    with pytest.raises(ValueError, match="unsupported original reference syntax"):
+        projection.project_label(label)
 
 
 def test_rejected_projection_cannot_normalize_away_isoleucine(monkeypatch):

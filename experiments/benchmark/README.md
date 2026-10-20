@@ -258,7 +258,7 @@ an evidence gap. Build the configured caches with `build_training_exclusions bui
 in a scheduled job, then build the registered subset:
 
 ```bash
-uv run python -m experiments.benchmark.deleak_v2 build-registered nine_species_deleaked
+uv run python -m experiments.benchmark.deleak build-registered nine_species_deleaked
 ```
 
 The `build-registered` command takes paths and model applicability from the
@@ -590,7 +590,7 @@ bundling runs only after all panel producers succeed. PTM finalization accepts
 Training-exclusion corpora and their split/member selection live in
 `config/training_exclusions.yaml`, linked from the benchmark dataset registry.
 Build them with `python -m experiments.benchmark.build_training_exclusions`;
-strict sequence isolation uses `deleak_v2 build-strict-sequence-isolation`.
+strict sequence isolation uses `deleak build-strict-sequence-isolation`.
 
 The acquisition-input rerun is recorded in the
 [shared campaign](/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/README.md).

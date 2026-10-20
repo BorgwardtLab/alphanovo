@@ -1,4 +1,4 @@
-"""Build a de-leaked nine-species-v2 benchmark subset.
+"""Build a de-leaked Nine Species benchmark subset.
 
 Rebuild exclusion manifests and curated cells after changing peptide normalization;
 existing materialized cohorts do not inherit the I/L overlap filter.
@@ -23,11 +23,12 @@ from alphanovo.utils.converters.modification_parser import ModificationParser
 from experiments.benchmark.precursor_inputs import validate_reference_hdf
 from experiments.benchmark.reference_subsets import subset_reference_hdf
 from experiments.benchmark.registry import CFG, load_datasets, load_models
-from experiments.benchmark.subset_v2_predictions import subset_prediction_cell
+from experiments.benchmark.subset_predictions import subset_prediction_cell
 
-_MODIFICATION = re.compile(r"\[[^]]*\]|\([^)]*\)|[+-]?\d+(?:\.\d+)?")
-_N_TERMINAL_SEPARATOR = re.compile(r"^((?:\[[^][]+\])+)-(?=[A-Za-z])")
-_C_TERMINAL_SEPARATOR = re.compile(r"-((?:\[[^][]+\])+)$")
+_BRACKETED = r"\[(?:[^\[\]]|\[[^\[\]]*\])*\]"
+_MODIFICATION = re.compile(rf"{_BRACKETED}|\([^)]*\)|[+-]?\d+(?:\.\d+)?")
+_N_TERMINAL_SEPARATOR = re.compile(rf"^((?:{_BRACKETED})+)-(?=[A-Za-z])")
+_C_TERMINAL_SEPARATOR = re.compile(rf"-((?:{_BRACKETED})+)$")
 TRAINING_EXCLUSIONS_CONFIG = CFG / yaml.safe_load((CFG / "datasets.yaml").read_text())["training_exclusions"]
 _EXCLUSION_CONFIG = yaml.safe_load(TRAINING_EXCLUSIONS_CONFIG.read_text())
 CAPPED20_EXCLUSION_FILE = Path(_EXCLUSION_CONFIG["canonical_caches"]["capped20"])
@@ -49,7 +50,7 @@ MANIFEST_COLUMNS = [
     "retention_time",
     "retained",
 ]
-app = typer.Typer(add_completion=False, help="Build the de-leaked nine-species-v2 benchmark cell.")
+app = typer.Typer(add_completion=False, help="Build the de-leaked Nine Species benchmark subset.")
 
 
 def bare_sequence(sequence: str) -> str:

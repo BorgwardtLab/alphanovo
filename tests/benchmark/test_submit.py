@@ -86,7 +86,7 @@ def test_derived_workflow_runs_only_applicable_prediction_subsets(tmp_path, monk
     assert len(calls) == expected_count
     if expected_count:
         assert calls[0][:5] == (
-            "experiments.benchmark.deleak_v2",
+            "experiments.benchmark.deleak",
             "subset-predictions",
             model,
             str(tmp_path / "predictions" / model / "nine_species"),

@@ -4,12 +4,12 @@
 its format, training/validation split selection, peptide column, affected models
 and provenance. Parquet inputs project only the peptide column; annotated MGF
 inputs extract ``SEQ=`` labels. Bare sequences use the same I/L normalization as
-``deleak_v2``; each cache has a path-and-count provenance manifest.
+``deleak``; each cache has a path-and-count provenance manifest.
 
 Run ``uv run python -m experiments.benchmark.build_training_exclusions build``
 to build the configured default sources. Select a source with ``--only NAME``
 or another configuration with ``--config PATH``. Build the curated benchmark with
-``experiments.benchmark.deleak_v2 build-strict-sequence-isolation``.
+``experiments.benchmark.deleak build-strict-sequence-isolation``.
 """
 
 import io
@@ -29,8 +29,8 @@ from huggingface_hub import HfFileSystem
 from loguru import logger
 from pyarrow import csv as pacsv
 
-from experiments.benchmark import deleak_v2
-from experiments.benchmark.deleak_v2 import bare_sequence
+from experiments.benchmark import deleak
+from experiments.benchmark.deleak import bare_sequence
 from experiments.benchmark.registry import CFG, load_datasets
 
 
@@ -39,7 +39,7 @@ def _bare(value: object) -> str:
 
     ProForma writes terminal modifications with a ``-`` linker (e.g.
     ``[+42.011]-PEPTIDE``); the linker survives modification stripping and would
-    otherwise be rejected by :func:`deleak_v2.bare_sequence`. Bare benchmark and
+    otherwise be rejected by :func:`deleak.bare_sequence`. Bare benchmark and
     MassIVE-KB peptides never contain ``-``, so removing it is safe.
     """
     return bare_sequence(str(value).replace("-", ""))
@@ -279,7 +279,7 @@ def _collect_casanovo_multienzyme(spec: dict, zip_path: Path | None = None) -> t
 
 @app.command("build")
 def build(
-    config_path: Path = typer.Option(deleak_v2.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
+    config_path: Path = typer.Option(deleak.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
     out_dir: Path | None = typer.Option(None, "--out-dir", help="Override the configured cache directory."),
     only: list[str] | None = typer.Option(None, "--only", help="Restrict to named sources (repeatable)."),
 ) -> None:
@@ -323,7 +323,7 @@ def build(
 
 @app.command("casanovo-multienzyme")
 def casanovo_multienzyme(
-    config_path: Path = typer.Option(deleak_v2.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
+    config_path: Path = typer.Option(deleak.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
     out_dir: Path | None = typer.Option(None, "--out-dir", help="Override the configured cache directory."),
     zip_path: Path | None = typer.Option(None, "--zip", help="Local mgf_data.zip (avoids Zenodo range throttling)."),
 ) -> None:
@@ -361,7 +361,7 @@ def _species_bare_sequences(hdf_path: Path) -> list[str]:
 
 @app.command("audit")
 def audit(
-    config_path: Path = typer.Option(deleak_v2.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
+    config_path: Path = typer.Option(deleak.TRAINING_EXCLUSIONS_CONFIG, "--config", help="Training-source YAML."),
     datasets_yaml: Path = typer.Option(CFG / "datasets.yaml", "--datasets", help="Dataset registry."),
     cells: list[str] | None = typer.Option(None, "--cell", help="Benchmarks to audit (repeatable)."),
     out_csv: Path | None = typer.Option(None, "--out", help="Override the configured audit destination."),
@@ -386,9 +386,9 @@ def audit(
     if out_csv is None:
         out_csv = Path(config["output_dir"]) / "strict_sequence_overlap_audit.csv"
     canonical = [Path(config["canonical_caches"][name]) for name in ("capped20", "massivekb")]
-    current = deleak_v2.load_exclusion_union(canonical, config_path=config_path)
-    strict_sequence = deleak_v2.load_strict_sequence_exclusion_union(
-        deleak_v2.strict_sequence_exclusion_sources(config_path=config_path),
+    current = deleak.load_exclusion_union(canonical, config_path=config_path)
+    strict_sequence = deleak.load_strict_sequence_exclusion_union(
+        deleak.strict_sequence_exclusion_sources(config_path=config_path),
         config_path=config_path,
     )
     logger.info(f"current union={len(current)} strict sequence isolation union={len(strict_sequence)} peptides")

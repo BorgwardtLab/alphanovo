@@ -9,8 +9,9 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from experiments.benchmark import deleak_v2
-from experiments.benchmark.deleak_v2 import (
+from alphanovo.utils.converters.speclib_to_mgf import format_sequence_with_mods
+from experiments.benchmark import deleak
+from experiments.benchmark.deleak import (
     MANIFEST_COLUMNS,
     _load_exclusion_union,
     _parse_mgf_block,
@@ -32,8 +33,8 @@ def _canonical_exclusions(monkeypatch, tmp_path, *, capped20="PEPTIDE\n", massiv
     massive_path = exclusion_dir / "training_sequences_massive.txt"
     capped20_path.write_text(capped20)
     massive_path.write_text(massive)
-    monkeypatch.setattr(deleak_v2, "CAPPED20_EXCLUSION_FILE", capped20_path)
-    monkeypatch.setattr(deleak_v2, "MASSIVEKB_EXCLUSION_FILE", massive_path)
+    monkeypatch.setattr(deleak, "CAPPED20_EXCLUSION_FILE", capped20_path)
+    monkeypatch.setattr(deleak, "MASSIVEKB_EXCLUSION_FILE", massive_path)
     return [capped20_path, massive_path]
 
 
@@ -178,7 +179,7 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
         if Path(destination) == interrupt_after:
             raise RuntimeError(f"interrupted after {interrupted_member} publication")
 
-    monkeypatch.setattr(deleak_v2.os, "replace", interrupt_publication)
+    monkeypatch.setattr(deleak.os, "replace", interrupt_publication)
     with pytest.raises(RuntimeError, match=f"interrupted after {interrupted_member}"):
         extract_massivekb_sequences(source_dir, output_path)
 
@@ -188,7 +189,7 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
     assert not marker_path.exists()
 
     _write_training_shard(source_path, ["SECOND"])
-    monkeypatch.setattr(deleak_v2.os, "replace", real_replace)
+    monkeypatch.setattr(deleak.os, "replace", real_replace)
     metadata = extract_massivekb_sequences(source_dir, output_path)
 
     assert output_path.read_text() == "SECOND\n"
@@ -204,6 +205,8 @@ def test_extract_massivekb_sequences_recovers_after_interrupted_member_publicati
     [
         ("+42.011PEP[+79.966]TIDE", "PEPTLDE"),
         ("PEPTLDE", "PEPTLDE"),
+        ("[arbitrary[3.1.0]label]-IPAI", "LPAL"),
+        ("IPAI-[arbitrary[3.1.0]label]", "LPAL"),
         ("[MassShift:-17.027000]-DILK", "DLLK"),
         ("[+42.011]-PEPTIDE", "PEPTLDE"),
         ("PEPTIDE-[MassShift:+17.000]", "PEPTLDE"),
@@ -225,6 +228,36 @@ def test_bare_sequence_normalizes_residues_and_rejects_unsupported_syntax(sequen
             bare_sequence(sequence)
     else:
         assert bare_sequence(sequence) == expected
+
+
+@pytest.mark.parametrize("stereochemistry", ["1R,3S,5R", "1S,3S,5S"])
+def test_deleak_identity_accepts_exported_nested_modification_names(stereochemistry):
+    annotation = f"Pro->({stereochemistry})-2-Azabicyclo[3.1.0]hexane-3-carboxylic_acid@P"
+    label = format_sequence_with_mods("IPAI", annotation, "2")
+    block = f"""BEGIN IONS
+TITLE=Index=27
+SCANS=27
+SEQ={label}
+PEPMASS=500.25
+CHARGE=2+
+RTINSECONDS=12.5
+100.0 10.0
+END IONS
+""".splitlines(keepends=True)
+
+    fields = _parse_mgf_block(block, 27)
+
+    assert fields["accepted"]
+    assert fields["sequence"] == label
+    assert fields["parsed_sequence"] == "IPAI"
+    assert fields["bare_sequence"] == "LPAL"
+    assert bare_sequence(label) == bare_sequence("L[arbitrary[3.1.0]label]PAL")
+
+
+@pytest.mark.parametrize("label", ["IP[name[3.1.0]AI", "IP[name[3.1.0]]AI]"])
+def test_deleak_identity_rejects_unbalanced_nested_names(label):
+    with pytest.raises(ValueError, match="unsupported peptide syntax"):
+        bare_sequence(label)
 
 
 def test_parse_mgf_block_accepts_declared_terminal_mass_shift_without_inventing_chemistry():
@@ -593,7 +626,7 @@ def _strict_sequence_exclusions(monkeypatch, tmp_path, names=("proteometools", "
         entries.append({"name": name, "output": str(cache)})
     manifest_file = training_sources_dir / "manifest.json"
     manifest_file.write_text(json.dumps(entries))
-    monkeypatch.setattr(deleak_v2, "STRICT_SEQUENCE_MANIFEST_FILE", manifest_file)
+    monkeypatch.setattr(deleak, "STRICT_SEQUENCE_MANIFEST_FILE", manifest_file)
     return canonical + [training_sources_dir / f"{name}.txt" for name in names]
 
 
@@ -625,7 +658,7 @@ def test_build_cli_materializes_configured_exclusion_policy(
             yaml.safe_dump(
                 {
                     "canonical_caches": {"capped20": str(sources[0]), "massivekb": str(sources[1])},
-                    "output_dir": str(deleak_v2.STRICT_SEQUENCE_MANIFEST_FILE.parent),
+                    "output_dir": str(deleak.STRICT_SEQUENCE_MANIFEST_FILE.parent),
                 }
             )
         )
@@ -637,8 +670,8 @@ def test_build_cli_materializes_configured_exclusion_policy(
     metadata_dir = tmp_path / "manifests" / benchmark
     assert (metadata_dir / "species.csv").is_file()
     metadata = json.loads((metadata_dir / "metadata.json").read_text())
-    assert {deleak_v2._canonical_path(Path(path)) for path in metadata["exclusion_paths"]} == {
-        deleak_v2._canonical_path(path) for path in sources
+    assert {deleak._canonical_path(Path(path)) for path in metadata["exclusion_paths"]} == {
+        deleak._canonical_path(path) for path in sources
     }
     assert metadata["retained"] == retained
     assert metadata["outputs"]["species"]["retained"] == retained
@@ -651,7 +684,7 @@ def test_curated_cell_rejects_manifest_built_from_different_exclusion_sources(tm
         source_mgf_dir,
         source_hdf_dir,
         sources,
-        exclusion_loader=deleak_v2.load_strict_sequence_exclusion_union,
+        exclusion_loader=deleak.load_strict_sequence_exclusion_union,
     )
     out_mgf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "mgf"
     out_hdf_dir = tmp_path / "curated" / "nine_v2_deleaked" / "hdf"
@@ -673,7 +706,7 @@ def test_curated_cell_rejects_manifest_built_from_different_exclusion_sources(tm
 def registered_benchmark(tmp_path, monkeypatch, benchmark_inputs):
     mgf_dir, hdf_dir = benchmark_inputs
     source_mgf = mgf_dir / "species.mgf"
-    source_blocks = list(deleak_v2._iter_mgf_blocks(source_mgf))
+    source_blocks = list(deleak._iter_mgf_blocks(source_mgf))
     source_mgf.write_text("".join(line for block in (source_blocks[0], source_blocks[2]) for line in block))
     canonical = _canonical_exclusions(monkeypatch, tmp_path, capped20="")
     caches = tmp_path / "training_sources"

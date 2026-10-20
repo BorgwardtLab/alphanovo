@@ -9,7 +9,7 @@ options:
 command:
 - python
 - -m
-- experiments.benchmark.deleak_v2
+- experiments.benchmark.deleak
 - extract-massivekb
 - ${options.source}
 - ${options.output}

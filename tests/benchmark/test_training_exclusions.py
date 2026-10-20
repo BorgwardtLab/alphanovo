@@ -11,7 +11,7 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from experiments.benchmark import build_training_exclusions, deleak_v2
+from experiments.benchmark import build_training_exclusions, deleak
 from experiments.benchmark.build_training_exclusions import (
     _bare,
     _collect_mgf_corpus,
@@ -127,13 +127,13 @@ def test_strict_sequence_sources_follow_dataset_config(exclusion_config, model_n
     if missing:
         manifest.unlink()
         with pytest.raises(FileNotFoundError, match="strict sequence isolation manifest"):
-            deleak_v2.strict_sequence_exclusion_sources(model_names, config_path=config_path)
+            deleak.strict_sequence_exclusion_sources(model_names, config_path=config_path)
         return
-    sources = deleak_v2.strict_sequence_exclusion_sources(model_names, config_path=config_path)
+    sources = deleak.strict_sequence_exclusion_sources(model_names, config_path=config_path)
     assert {Path(path) for path in config["canonical_caches"].values()}.issubset(sources)
     assert len(sources) == (4 if model_names is None else 3)
     assert (
-        deleak_v2.load_strict_sequence_exclusion_union(sources, model_names=model_names, config_path=config_path)
+        deleak.load_strict_sequence_exclusion_union(sources, model_names=model_names, config_path=config_path)
         == expected
     )
 

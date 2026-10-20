@@ -8,7 +8,7 @@ import pandas as pd
 import typer
 
 from experiments.benchmark.registry import CFG, ModelSpec, load_models
-from experiments.benchmark.subset_v2_predictions import AUDIT_COLUMNS, subset_prediction_cell
+from experiments.benchmark.subset_predictions import AUDIT_COLUMNS, subset_prediction_cell
 
 SOURCE_CELL = "five_leaked"
 TARGET_CELL = "five_deleaked"

@@ -101,7 +101,7 @@ def derive_subsets(
     for dataset in selected:
         assert dataset.source_cell is not None
         _run(
-            "experiments.benchmark.deleak_v2",
+            "experiments.benchmark.deleak",
             "subset-predictions",
             model,
             str(suite / "predictions" / model / dataset.source_cell),

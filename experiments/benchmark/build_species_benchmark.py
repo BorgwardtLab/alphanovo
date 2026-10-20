@@ -34,7 +34,7 @@ from pyteomics import mgf
 
 from alphanovo.tokenizers.tokenizers import Alphabet
 from alphanovo.utils.converters.speclib_to_mgf import format_sequence_with_mods
-from experiments.benchmark.deleak_v2 import bare_sequence
+from experiments.benchmark.deleak import bare_sequence
 from experiments.benchmark.preprocess import hdf_rows
 from scripts.preprocessing.convert_hdf_arrow import arrow_to_hdf
 

@@ -2,7 +2,7 @@
 
 The target HDFs define which spectra belong to the evaluated cohort. For a
 deleaked cohort, upstream preparation removes spectra whose reference peptides
-match the exclusion sequences. ``subset_v2_predictions`` then selects the
+match the exclusion sequences. ``subset_predictions`` then selects the
 corresponding saved predictions using a manifest of retained spectra.
 
 This scorer accepts those filtered CSVs or fresh predictions for the cohort,
