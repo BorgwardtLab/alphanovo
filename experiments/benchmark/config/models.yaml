@@ -8,7 +8,7 @@ models:
     env: null
     # The joint bidirectional decoder is the standard model. One checkpoint for every cell, so an
     # HLA number and a species number describe one decoder.
-    checkpoint: /fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt
+    checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
     checkpoint_overrides:
       nine_species: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
       nine_species_deleaked: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/alphanovo/joint_bidirectional_epoch08.ckpt
@@ -166,7 +166,7 @@ models:
     env: helixnovo
     prediction_column: prediction
     pixi_as_is: true
-    checkpoint: /fs/pool/pool-hartout/benchmark/helixnovo2/runtime/pi-helixnovo2_massivekb.sanitized.ckpt
+    checkpoint: /fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/models/pihelixnovo2/pi-helixnovo2_massivekb.sanitized.ckpt
     # --runtime-python must name the interpreter of the helixnovo pixi env this
     # command is running in. $CONDA_PREFIX is that prefix directly; the older
     # "$PIXI_PROJECT_ROOT/.pixi/envs/default/bin/python" spelling assumed one pixi

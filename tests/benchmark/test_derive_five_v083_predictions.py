@@ -98,7 +98,10 @@ def test_registry_uses_shared_acquisition_inputs_and_selected_checkpoint():
     assert cell.mgf_dir == observed_root / "mgf"
 
     base = models["AlphaNovo"]
-    selected = "/fs/pool/pool-mann-projects/Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt"
+    selected = (
+        "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/"
+        "models/alphanovo/joint_bidirectional_epoch08.ckpt"
+    )
     assert base.checkpoint == selected
     for cell in ("five_deleaked", "five_leaked"):
         assert base.checkpoint_for(cell) == selected, cell

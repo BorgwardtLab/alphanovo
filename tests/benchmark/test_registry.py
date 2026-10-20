@@ -60,8 +60,11 @@ def test_model_cell_references_are_registered() -> None:
 def test_models_present_with_alphanovo_first():
     models = load_models(CFG / "models.yaml")
     alphanovo = models["AlphaNovo"]
-    joint = "Lebedev/dark/checkpoints/joint_bidirectional_epoch08.ckpt"
-    assert alphanovo.checkpoint.endswith(joint)
+    joint = (
+        "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20261015_acquisition/"
+        "models/alphanovo/joint_bidirectional_epoch08.ckpt"
+    )
+    assert alphanovo.checkpoint == joint
     # The pinned checkout lives beside the suite's run inputs, not in the repo's worktrees/: merging
     # PR #292 deleted the branch and took its worktree with it, and the commit outlives both.
     joint_source = "/fs/pool/pool-mann-borgwardt/alphanovo/benchmark_suite/suite_20260628/src/alphanovo_jbd_3b9fc6a4f"
