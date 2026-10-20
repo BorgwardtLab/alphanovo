@@ -12,7 +12,7 @@ from matplotlib.patches import FancyBboxPatch, Rectangle
 from scipy.stats import gaussian_kde
 
 from alphanovo.utils.figures import layout, spectra
-from alphanovo.utils.figures.colors import BLUE, INK, MUTED, RED
+from alphanovo.utils.figures.colors import BLUE, INK, MUTED, MUTED_CMAP, RED
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import apply_panel_style
 from experiments.entrapment.calibration import (
@@ -256,13 +256,13 @@ def panel_h_rt(ax: plt.Axes, data_dir: Path) -> None:
         canonical.library_rt,
         canonical.rt,
         gridsize=44,
-        cmap="Greys",
+        cmap=MUTED_CMAP,
         bins="log",
         mincnt=1,
         linewidths=0,
         rasterized=True,
     )
-    ax.plot(noncanonical.library_rt, noncanonical.rt, ".", color=BLUE, markersize=0.7, alpha=0.35, rasterized=True)
+    ax.plot(noncanonical.library_rt, noncanonical.rt, ".", color=BLUE, markersize=0.7, rasterized=True)
     ax.set_xlabel("predicted RT (library units)")
     ax.set_ylabel("observed RT (min)")
     for offset, (subset, color, label) in enumerate(
