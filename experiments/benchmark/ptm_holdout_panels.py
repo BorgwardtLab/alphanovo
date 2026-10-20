@@ -59,6 +59,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
     draw_order,
     model_color,
     save_figure_formats,
+    save_legend_handles,
 )
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -162,10 +163,6 @@ TICK_LABEL_PT = plot_settings.font_sizes["small"]
 #: Breathing room under the longest tick label, between the label stack and whatever sits below it.
 TICK_PAD_PT = 10.0
 
-
-#: Figure-fraction gap between the legend strip and the axes above which the title sits. Small
-#: because the strip itself is measured; this only keeps the two artists from touching.
-_LEGEND_GAP = 0.02
 
 #: Bars per panel. Measured, not guessed: 47 strata on a 183 mm canvas ran the `count_backdrop`
 #: labels together ("1.16k1.16k1.15k1.14k"), and the fix is fewer bars, never smaller text -- 5 pt
@@ -1074,36 +1071,86 @@ def validate_legend_height(fig: plt.Figure, reserved_height_pt: float) -> None:
             raise ValueError("legend groups overlap")
 
 
-def add_legend(  # noqa: PLR0913 - figure, data, keys, intervals and both reservations are independent
-    fig: plt.Figure,
+def save_panel_legend(  # noqa: PLR0913 - data, model roster, destination and support encoding are independent
     frame: pd.DataFrame,
     keys: list[str],
-    reserve_below: float = 0.0,
-    reserve_left: float = 0.0,
+    out_dir: Path,
+    name: str,
     intervals: pd.DataFrame | None = None,
-) -> None:
-    """Draw model and capability legends below the axes and reserve their height.
-
-    Measure the legends before adjusting the layout to clear the plot labels.
+    *,
+    support_types: bool = True,
+) -> Path:
+    """Export one standalone model/status key for the selected figure family.
 
     Parameters
     ----------
-    fig : plt.Figure
-        Figure to draw into; its axes should already be populated.
     frame : pd.DataFrame
-        Panel data, used to annotate models that are missing strata.
+        Complete family population across its metrics and pages.
     keys : list[str]
-        `panel_style` model keys actually plotted, in any order.
-    reserve_below : float, optional
-        Extra figure-fraction band to keep clear beneath the axes, for the availability strip.
-    reserve_left : float, optional
-        Extra figure-fraction band to keep clear at the left, for the strip's row labels.
-    intervals : pd.DataFrame or None, optional
-        Bootstrap metadata used to label unavailable intervals.
+        Actually plotted model keys.
+    out_dir : Path
+        Destination directory.
+    name : str
+        Output basename without an extension.
+    intervals : pd.DataFrame or None
+        Bootstrap availability used in model labels.
+    support_types : bool
+        Include decoder-support markers when the panels encode them.
+
+    Returns
+    -------
+    Path
+        Written PNG path, accompanied by editable PDF.
     """
-    height_pt = draw_panel_legends(fig, frame, keys, intervals)
-    strip = height_pt / (fig.get_figheight() * POINTS_PER_INCH)
-    fig.tight_layout(rect=(reserve_left, strip + _LEGEND_GAP + reserve_below, 1.0, 1.0))
+    assert keys, "a figure-family key requires plotted models"
+    handles, labels = panel_legend_entries(frame, keys, intervals)
+    if support_types:
+        support_handles, support_labels = capability_legend_entries()
+        handles = [*handles, *support_handles]
+        labels.extend(support_labels)
+    assert len(handles) == len(labels)
+    for handle, label in zip(handles, labels, strict=True):
+        handle.set_label(label)
+    return save_legend_handles(handles, out_dir, name)
+
+
+def _draw_standalone_panel(
+    frame: pd.DataFrame,
+    metric: str,
+    strata: list[str],
+    intervals: pd.DataFrame | None,
+    caption: str,
+) -> tuple[plt.Figure, list[str]]:
+    """Draw a data panel with full modification labels and no embedded key."""
+    assert strata, "a standalone panel requires modification strata"
+    width = COL_W if len(strata) <= 12 else DBL_W
+    explanation = "supported-modification sequencing / discovery; overlapping strata; bars=N spectra; B=backbones"
+    single_width, single_height = _text_extents_pt([explanation], plot_settings.axes["label_size"], 0.0)[0]
+    if single_width > width * POINTS_PER_INCH:
+        explanation = "supported-modification sequencing / discovery;\noverlapping strata; bars=N spectra; B=backbones"
+    explanation_height = measure_text_height_pt(explanation, plot_settings.axes["label_size"], 0.0)
+    explanation_extra_in = max(0.0, explanation_height - single_height) / POINTS_PER_INCH
+    band_in = measure_tick_band_pt(stratum_labels(frame, strata)) / POINTS_PER_INCH
+    grid_rows, _ = availability_rows(frame, strata, metric)
+    grid_h = grid_rows_height_in(len(grid_rows))
+    height = COL_W * 0.80 + grid_h + band_in + explanation_extra_in
+    if height > plot_settings.max_figure_height_mm / 25.4:
+        raise ValueError(f"{caption}: measured labels and capability grid exceed the artwork height ceiling")
+    fig, (ax, gax) = plt.subplots(
+        2,
+        1,
+        figsize=(width, height),
+        height_ratios=[COL_W * 0.80, max(grid_h, 1e-3)],
+        sharex=True,
+    )
+    keys = draw_metric(ax, frame, metric, strata, intervals=intervals)
+    ax.set_title(caption)
+    ax.set_ylabel(METRICS[metric][1])
+    draw_availability(gax, frame, strata, metric)
+    gax.set_xlabel(explanation)
+    fig.tight_layout()
+    assert not fig.legends
+    return fig, keys
 
 
 def write_panel_evidence(frame: pd.DataFrame, out_dir: Path) -> None:
@@ -1148,88 +1195,42 @@ def render(
         DEFAULT_MIN_PSMS, help="Display floor: strata thinner than this are scored but not drawn"
     ),
 ) -> None:
-    """Emit one unlettered panel per (family, metric), each carrying its own legend."""
+    """Emit unlettered data panels and one standalone model/status key per family."""
     apply_panel_style()
     frame, _ = load_panel_data(runtag, cell_root, min_psms)
     intervals = load_intervals(runtag)
     out_dir.mkdir(parents=True, exist_ok=True)
     write_panel_evidence(frame, out_dir)
 
-    plotted: set[str] = set()
     written: list[Path] = []
     for family in ("head_to_head", "capability"):
-        family_label = _FAMILY_TITLE[family]
         strata = ordered_strata(frame, family)
         if not strata:
             logger.warning(f"{family}: no strata, skipping")
             continue
-        # `count_backdrop` labels every bar and offers no opt-out, by design: an unlabelled bar
-        # makes the reader guess whether a point sits on 300 spectra or 5,000. Past ~24 bars on a
-        # double-width canvas those labels collide and become unreadable, which defeats the rule as
-        # surely as omitting them. Split into chunks rather than shrink the text below the 5 pt floor.
         chunks = [strata[i : i + MAX_STRATA_PER_PANEL] for i in range(0, len(strata), MAX_STRATA_PER_PANEL)]
+        family_models: set[str] = set()
         for part, chunk in enumerate(chunks, start=1):
-            width = COL_W if len(chunk) <= 12 else DBL_W
-            explanation = (
-                "supported-modification sequencing / discovery; overlapping strata; bars=N spectra; B=backbones"
-            )
-            single_width, single_height = _text_extents_pt([explanation], plot_settings.axes["label_size"], 0.0)[0]
-            if single_width > width * POINTS_PER_INCH:
-                explanation = (
-                    "supported-modification sequencing / discovery;\noverlapping strata; bars=N spectra; B=backbones"
-                )
-            explanation_height = measure_text_height_pt(explanation, plot_settings.axes["label_size"], 0.0)
-            explanation_extra_in = max(0.0, explanation_height - single_height) / POINTS_PER_INCH
             suffix = "" if len(chunks) == 1 else f"_part{part}"
-            # The rotated name stack is the tallest thing on the panel and its height is set by the
-            # data, not by the layout: 61 characters of `Pro->` substitution is 107 pt at 5 pt.
-            # Measure it and buy the canvas that much more height, so the axes keep the height they
-            # were authored at. Left to `tight_layout` inside a fixed figsize, the band comes out of
-            # the data area instead, and the panel that shows the longest names is the one squashed.
-            band_in = measure_tick_band_pt(stratum_labels(frame, chunk)) / POINTS_PER_INCH
-            for metric, (title, ylabel) in METRICS.items():
-                # The capability grid is a real axes, so the canvas grows to hold it rather than the
-                # panel being squeezed. Its height is the row count plus the grid title.
-                grid_rows, _ = availability_rows(frame, chunk, metric)
-                grid_h = grid_rows_height_in(len(grid_rows))
-                height = COL_W * 0.80 + grid_h + band_in + explanation_extra_in
-                if height > plot_settings.max_figure_height_mm / 25.4:
-                    raise ValueError(
-                        f"{family} {metric}{suffix}: {height * 25.4:.1f} mm exceeds the "
-                        f"{plot_settings.max_figure_height_mm:.0f} mm artwork ceiling; the "
-                        f"{band_in * POINTS_PER_INCH:.0f} pt name stack does not fit beneath a "
-                        f"{COL_W * 0.80 * POINTS_PER_INCH:.0f} pt panel plus a "
-                        f"{grid_h * POINTS_PER_INCH:.0f} pt capability grid. Lower "
-                        f"MAX_STRATA_PER_PANEL so a chunk excludes the longest names, or move this "
-                        f"family to the row-per-modification layout in ptm_holdout_rows."
-                    )
-                fig, (ax, gax) = plt.subplots(
-                    2,
-                    1,
-                    figsize=(width, height),
-                    height_ratios=[COL_W * 0.80, max(grid_h, 1e-3)],
-                    sharex=True,
-                )
-                keys = draw_metric(ax, frame, metric, chunk, intervals=intervals)
-                plotted.update(keys)
+            for metric, (title, _ylabel) in METRICS.items():
                 span = "" if len(chunks) == 1 else f" ({part} of {len(chunks)})"
-                ax.set_title(f"{title} \u2014 {family_label}; {len(chunk)} modifications{span}")
-                ax.set_ylabel(ylabel)
-                draw_availability(gax, frame, chunk, metric)
-                gax.set_xlabel(explanation)
-                add_legend(fig, frame[frame.stratum.isin(chunk)], keys, intervals=intervals)
+                caption = f"{title} — {_FAMILY_TITLE[family]}; {len(chunk)} modifications{span}"
+                fig, keys = _draw_standalone_panel(frame, metric, chunk, intervals, caption)
+                family_models.update(keys)
                 fig.canvas.draw()
                 validate_stroke_widths(fig)
                 validate_text_sizes(list(fig.findobj(Text)))
-                written.append(
-                    save_figure_formats(
-                        fig,
-                        out_dir,
-                        f"ptm_holdout_v083_{family}_{metric}{suffix}",
-                        savefig_kwargs={"bbox_inches": fig.bbox_inches},
-                    )
-                )
+                written.append(save_figure_formats(fig, out_dir, f"ptm_holdout_v083_{family}_{metric}{suffix}"))
                 plt.close(fig)
+        written.append(
+            save_panel_legend(
+                frame[frame.stratum.isin(strata)],
+                list(family_models),
+                out_dir,
+                f"ptm_holdout_v083_{family}_legend",
+                intervals,
+            )
+        )
 
     logger.info(f"wrote {len(written)} panels to {out_dir}")
 

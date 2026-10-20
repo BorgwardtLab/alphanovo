@@ -231,12 +231,61 @@ def test_recovery_counts_orders_models_over_one_shared_search_set() -> None:
     assert counts["reference_backbone_recall"].tolist() == pytest.approx([1 / 3, 2 / 3])
 
 
-def test_length_panel_rejects_unversioned_metrics(tmp_path: Path) -> None:
-    pd.DataFrame([{"len_bin": "<=12", "peptide_recall": 1.0, "peptide_precision": 1.0}]).to_csv(
-        tmp_path / "eval_alphanovo_per_length.csv", index=False
+@pytest.fixture
+def current_hla2_spectra():
+    return pd.DataFrame(
+        {
+            "pep_gt": ["A" * 9] * 3 + ["A" * 26],
+            "nAA": [9, 9, 9, 26],
+            "emitted": [True, True, False, True],
+            "novor_match": [True, False, False, True],
+            "n_targ_aa": [9, 9, 9, 26],
+            "n_pred_aa": [9, 9, 0, 26],
+            "n_match_aa": [9, 0, 0, 26],
+            "mass_valid": [True, True, False, True],
+            "valid": [True, True, False, True],
+            "score": [0.9, 0.8, float("nan"), 0.7],
+        }
     )
-    with pytest.raises(ValueError, match="PTM-aware"):
-        make_pxd6939_length_recall._load("alphanovo", str(tmp_path))
+
+
+def test_length_panel_recomputes_current_metrics_despite_stale_table(tmp_path, monkeypatch, current_hla2_spectra):
+    stale = tmp_path / "eval_alphanovo_per_length.csv"
+    pd.DataFrame(
+        [
+            {
+                "len_bin": "<=12",
+                "peptide_recall": 1.0,
+                "peptide_precision": 1.0,
+                "n_labeled": 999,
+                "metric_endpoint": "ptm_aware_novor",
+            }
+        ]
+    ).to_csv(stale, index=False)
+    stale_bytes = stale.read_bytes()
+    monkeypatch.setattr(
+        make_pxd6939_length_recall.novor, "load_scored_frames", lambda *_args: {"alphanovo": current_hla2_spectra}
+    )
+
+    counts, recovery, metrics = make_pxd6939_length_recall._load_scored_frames("current_reference", ["alphanovo"])
+
+    assert counts.to_dict() == {"<=12": 3, ">25": 1}
+    current = metrics["alphanovo"].set_index("len_bin")
+    assert current.loc["<=12", "peptide_recall"] == pytest.approx(1 / 3)
+    assert current.loc["<=12", "peptide_precision"] == 0.5
+    assert recovery.loc["alphanovo", "gt_peptides"] == 2
+    assert recovery.loc["alphanovo", "correctly_assigned_unique_peptides"] == 2
+    assert stale.read_bytes() == stale_bytes
+
+
+def test_length_panel_requires_shared_reference_length_counts(monkeypatch, current_hla2_spectra):
+    monkeypatch.setattr(
+        make_pxd6939_length_recall.novor,
+        "load_scored_frames",
+        lambda *_args: {"first": current_hla2_spectra, "second": current_hla2_spectra.iloc[1:]},
+    )
+    with pytest.raises(ValueError, match="labelled-spectrum length denominators"):
+        make_pxd6939_length_recall._load_scored_frames("current_reference", ["first", "second"])
 
 
 def test_full_search_truth_vetoes_heldout_scans_and_peptides_from_excluded_runs() -> None:

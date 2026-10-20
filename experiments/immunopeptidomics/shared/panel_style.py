@@ -26,6 +26,12 @@ from pathlib import Path
 
 import matplotlib as mpl
 import matplotlib.pyplot as plt
+import numpy as np
+from matplotlib.artist import Artist
+from matplotlib.collections import PathCollection
+from matplotlib.text import Text
+from matplotlib.transforms import Bbox
+from mpl_toolkits.mplot3d import Axes3D
 
 from alphanovo.utils.figures.bands import validate_stroke_widths
 from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
@@ -99,16 +105,32 @@ GT_COLOR = "#333333"  # ground truth / reference is always neutral dark grey.
 BACKDROP_COLOR = "#e4e4e4"  # pale grey for count backdrops; never collides with a model colour.
 
 
+def canonical_model_name(key: str) -> str:
+    """Return the registry identity for a model's native HLA artifact key.
+
+    Parameters
+    ----------
+    key : str
+        Registered HLA model key.
+
+    Returns
+    -------
+    str
+        Canonical model name used by the shared figure palette and benchmark registry.
+    """
+    return _CONFIG_KEY[key]
+
+
 def model_color(key: str) -> str:
     """Repo Paul-Tol colour for a model key (or GT grey)."""
     if key in ("GT", "gt"):
         return GT_COLOR
-    return MODEL_COLORS[_CONFIG_KEY[key]]
+    return MODEL_COLORS[canonical_model_name(key)]
 
 
 def model_marker(key: str) -> str:
     """Repo marker glyph for a model key."""
-    return MODEL_MARKERS[_CONFIG_KEY[key]]
+    return MODEL_MARKERS[canonical_model_name(key)]
 
 
 def models_with_eval(dataset: str, *, deleaked: bool) -> list[str]:
@@ -169,7 +191,7 @@ def apply_panel_style() -> None:
             "legend.labelspacing": 0.25,
             "figure.dpi": 200,
             "savefig.dpi": DPI,
-            "savefig.bbox": "tight",
+            "savefig.bbox": None,
             "savefig.pad_inches": 0.02,
             "ps.fonttype": 42,
         }
@@ -197,6 +219,24 @@ def best_grid(n: int) -> tuple[int, int]:
             best = (key, nrow, ncol)
     assert best is not None
     return best[1], best[2]
+
+
+def compact_facet_rows(fig: plt.Figure) -> None:
+    """Measure facet artists with a physical row clearance and no relative gap.
+
+    Parameters
+    ----------
+    fig : matplotlib.figure.Figure
+        Facet grid using constrained layout. Titles, tick labels and figure labels
+        determine their own bands when the layout engine draws the figure.
+    """
+    engine = fig.get_layout_engine()
+    assert engine is not None, "facet rows require constrained layout"
+    for axis in fig.axes:
+        specification = axis.get_subplotspec()
+        assert specification is not None, "facet axes require a grid specification"
+        specification.get_gridspec().update(hspace=0.0)
+    engine.set(hspace=0.0, h_pad=plot_settings.linewidths["large"] / 72)
 
 
 def height_stacks(items: Sequence[object], per_row_in: float, ncols: int, extra_in: float = 0.0) -> list[list]:
@@ -362,8 +402,8 @@ def save_figure_formats(
 ) -> Path:
     """Atomically save one figure as vector PDF and PNG.
 
-    Written through a sibling temp file and renamed so parallel panel producers
-    cannot expose a partially written PDF or PNG to readers.
+    Preserve the authored canvas and reject content outside it before writing.
+    Write through sibling temp files so readers never see a partial export.
 
     Parameters
     ----------
@@ -381,22 +421,88 @@ def save_figure_formats(
     Path
         Written PNG path; a vector PDF is written beside it.
     """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    kwargs = savefig_kwargs or {}
-    fig.canvas.draw()
-    validate_stroke_widths(fig)
-    for ext in ("pdf", "png"):
-        final = out_dir / f"{name}.{ext}"
-        fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=f".{name}.", suffix=f".{ext}")
-        os.close(fd)
-        try:
-            fig.savefig(tmp, format=ext, **kwargs)
-            os.chmod(tmp, TILE_MODE)
-            os.replace(tmp, final)
-        except BaseException:
-            Path(tmp).unlink(missing_ok=True)
-            raise
+    kwargs = dict(savefig_kwargs or {})
+    bbox = kwargs.pop("bbox_inches", None)
+    if bbox is not None and (isinstance(bbox, str) or not np.allclose(bbox.extents, fig.bbox_inches.extents)):
+        raise ValueError("figure exports must preserve the authored canvas")
+    original_dpi = fig.dpi
+    export_dpi = kwargs.get("dpi", mpl.rcParams["savefig.dpi"])
+    if export_dpi == "figure":
+        export_dpi = original_dpi
+    try:
+        fig.set_dpi(export_dpi)
+        fig.canvas.draw()
+        validate_stroke_widths(fig)
+        validate_canvas(fig)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        with mpl.rc_context({"savefig.bbox": None}):
+            for ext in ("pdf", "png"):
+                final = out_dir / f"{name}.{ext}"
+                fd, tmp = tempfile.mkstemp(dir=out_dir, prefix=f".{name}.", suffix=f".{ext}")
+                os.close(fd)
+                try:
+                    fig.savefig(tmp, format=ext, **kwargs)
+                    os.chmod(tmp, TILE_MODE)
+                    os.replace(tmp, final)
+                except BaseException:
+                    Path(tmp).unlink(missing_ok=True)
+                    raise
+    finally:
+        fig.set_dpi(original_dpi)
     return out_dir / f"{name}.png"
+
+
+def validate_canvas(fig: plt.Figure) -> None:
+    """Reject an oversized canvas or rendered content that extends outside it.
+
+    Parameters
+    ----------
+    fig : plt.Figure
+        Drawn figure, at the export resolution. Artist bounds respect their
+        clipping paths, so out-of-view data and ticks do not count as overflow.
+
+    Raises
+    ------
+    AssertionError
+        If the canvas exceeds the manuscript limits or visible content escapes
+        its bounds beyond raster rounding tolerance.
+    """
+    width, height = fig.get_size_inches()
+    assert width * 25.4 <= plot_settings.preset_sizes["double"] + 1e-6, "figure exceeds maximum width"
+    assert height * 25.4 <= plot_settings.max_figure_height_mm + 1e-6, "figure exceeds maximum height"
+    renderer = fig.canvas.get_renderer()
+    artists = [artist for artist in fig.get_children() if artist is not fig.patch and artist not in fig.axes]
+    for ax in fig.axes:
+        if ax.get_visible():
+            artists.extend(artist for artist in ax.get_children() if artist is not ax.patch)
+            if isinstance(ax, Axes3D):
+                artists.extend(axis.pane for axis in (ax.xaxis, ax.yaxis, ax.zaxis))
+    for artist in artists:
+        if not artist.get_visible() or (isinstance(artist, Text) and not artist.get_text()):
+            continue
+        if isinstance(artist, PathCollection):
+            offsets = artist.get_offset_transform().transform(artist.get_offsets())
+            if not len(offsets):
+                continue
+            radius = np.sqrt(artist.get_sizes().max(initial=0)) * fig.dpi / 72 / 2
+            bounds = Bbox.from_extents(
+                *offsets.min(axis=0) - radius,
+                *offsets.max(axis=0) + radius,
+            )
+            if artist.get_clip_on() and artist.get_clip_box() is not None:
+                bounds = Bbox.intersection(bounds, artist.get_clip_box())
+        else:
+            bounds = artist.get_tightbbox(renderer)
+        if bounds is None or not np.isfinite(bounds.extents).all():
+            continue
+        assert all(
+            (
+                bounds.x0 >= -0.5,
+                bounds.y0 >= -0.5,
+                bounds.x1 <= fig.bbox.width + 0.5,
+                bounds.y1 <= fig.bbox.height + 0.5,
+            )
+        ), f"{type(artist).__name__} overflows the {width:.3f} x {height:.3f} in canvas: {bounds.extents / fig.dpi} in"
 
 
 def save_tile(fig: plt.Figure, name: str, subdir: str = "") -> Path:
@@ -462,18 +568,35 @@ def save_legend_panel(
     Path
         The written PNG path; a vector PDF is written beside it.
     """
-    keys = list(keys)
-    # save_tile writes with bbox="tight", which adds pad_inches on each side after this measurement, so
-    # the fit has to be judged against the budget minus that padding or the file lands just over.
-    budget = DBL_W - 2 * float(mpl.rcParams["savefig.pad_inches"])
-    candidates = [ncol] if ncol else list(range(len(keys), 0, -1))
+    out_dir = PANELS_DIR / subdir if subdir else PANELS_DIR
+    return save_legend_handles(model_handles(keys, markers=markers), out_dir, name, ncol=ncol)
+
+
+def save_legend_handles(handles: Sequence[Artist], out_dir: Path, name: str, *, ncol: int = 0) -> Path:
+    """Save a compact standalone key matching the data panels' proxy artists.
+
+    Parameters
+    ----------
+    handles : Sequence[Artist]
+        Labelled legend proxies in reading order.
+    out_dir : Path
+        Destination directory.
+    name : str
+        Output basename without an extension.
+    ncol : int
+        Requested column count; zero selects the widest fitting layout.
+
+    Returns
+    -------
+    Path
+        Written PNG path, accompanied by an editable PDF.
+    """
+    assert handles, "a standalone legend needs at least one handle"
+    assert 0 <= ncol <= len(handles), "legend columns must fit the handle count"
+    budget = plot_settings.preset_sizes["double"] / 25.4
+    candidates = [ncol] if ncol else list(range(len(handles), 0, -1))
     for columns in candidates:
-        handles = model_handles(keys, markers=markers)
-        fig = plt.figure(figsize=(COL_W, COL_W))
-        # borderpad=0 because the canvas is shrunk onto the legend's own extent below: matplotlib's
-        # default 0.4 borderpad sits INSIDE that extent, so `bbox_inches="tight"` cannot reach it and
-        # every legend panel shipped ~35% dead height (57 px tall for 37 px of ink). labelspacing and
-        # handleheight do the same for the gaps between rows of a wrapped legend.
+        fig = plt.figure(figsize=(COL_W, COL_W), dpi=DPI)
         legend = fig.legend(
             handles,
             [h.get_label() for h in handles],
@@ -484,16 +607,14 @@ def save_legend_panel(
             labelspacing=0.2,
             handleheight=0.6,
         )
-        # Shrink the canvas onto the legend itself. `savefig(bbox_inches="tight")` cannot rescue a
-        # figure-level legend that overflows the canvas, and a legend panel with dead margin is a
-        # nuisance to place by hand.
         fig.canvas.draw()
         extent = legend.get_window_extent().transformed(fig.dpi_scale_trans.inverted())
-        if extent.width <= budget or columns == candidates[-1]:
-            fig.set_size_inches(extent.width, extent.height)
+        width = (math.ceil(extent.width * DPI) + 1) / DPI
+        if width <= budget:
+            fig.set_size_inches(width, (math.ceil(extent.height * DPI) + 1) / DPI)
             legend.set_bbox_to_anchor((0.5, 0.5), transform=fig.transFigure)
-            path = save_tile(fig, name, subdir)
+            path = save_figure_formats(fig, out_dir, name)
             plt.close(fig)
             return path
         plt.close(fig)
-    raise AssertionError("unreachable: the single-column layout is always accepted")
+    raise ValueError("legend does not fit the manuscript width")

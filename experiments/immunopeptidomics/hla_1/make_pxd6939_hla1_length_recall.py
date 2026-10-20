@@ -45,11 +45,17 @@ from experiments.immunopeptidomics.shared.deleak import (
     variant,
 )
 from experiments.immunopeptidomics.shared.input_evidence import load_input_spectra
-from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
+from experiments.immunopeptidomics.shared.logo import (
+    draw_mirror_logo,
+    set_mirror_population_title,
+    shared_mirror_ylim,
+)
+from experiments.immunopeptidomics.shared.motifs import MirrorPopulation
 from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
     MODEL_ORDER,
     apply_panel_style,
+    compact_facet_rows,
     count_backdrop,
     draw_order,
     model_color,
@@ -183,10 +189,18 @@ def _save_top_locus_mirror(gt: str, name: str, suffix: str) -> Path:
             genotypes,
             input_spectra=inputs,
         )
+    return _save_top_locus_populations(populations, name, suffix)
+
+
+def _save_top_locus_populations(populations: dict[str, MirrorPopulation], name: str, suffix: str) -> Path:
+    """Export full-width locus facets with measured title and tick clearance."""
+    assert len(populations) == 3, "top-locus motifs require one population per HLA-I locus"
     paired = [(p.paired_search, p.paired_prediction) for p in populations.values()]
     scale_pairs = paired if any(up for up, _ in paired) else [(p.search, p.prediction) for p in populations.values()]
     logo_ylim = shared_mirror_ylim(scale_pairs, isoleucine_as_leucine=True)
-    fig, axes = plt.subplots(1, len(populations), figsize=(COL_W, COL_W * 0.48), sharey=True)
+    height = len(populations) * hla1_motifs.FACET_HEIGHT_IN + hla1_motifs.FOOTER_IN
+    fig, axes = plt.subplots(len(populations), 1, figsize=(COL_W, height), sharey=True, layout="constrained")
+    compact_facet_rows(fig)
     for index, (allele, population) in enumerate(populations.items()):
         ax = axes[index]
         stats = draw_mirror_logo(
@@ -198,11 +212,7 @@ def _save_top_locus_mirror(gt: str, name: str, suffix: str) -> Path:
             isoleucine_as_leucine=True,
             population_counts=population.counts,
         )
-        ax.set_title(
-            f"{allele}  paired $\\rho$={stats['similarity']:.2f}",
-            fontsize=plot_settings.axes["label_size"],
-            pad=2,
-        )
+        set_mirror_population_title(ax, allele, stats["similarity"], population.counts)
         if index == 0:
             ax.set_ylabel("Bits")
         logger.info(
@@ -212,7 +222,6 @@ def _save_top_locus_mirror(gt: str, name: str, suffix: str) -> Path:
         "peptide position · predictor-conditioned plausibility, not correctness",
         fontsize=plot_settings.axes["label_size"],
     )
-    fig.tight_layout()
     path = save_tile(fig, f"{name}_motif_mirror_top{suffix}")
     path.with_name(f"{path.stem}_populations.json").write_text(
         json.dumps({allele: p.counts for allele, p in populations.items()}, indent=2) + "\n"

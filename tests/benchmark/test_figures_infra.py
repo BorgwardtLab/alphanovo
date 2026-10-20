@@ -15,7 +15,12 @@ from alphanovo.utils.figures.config import MODEL_COLORS, MODEL_MARKERS
 from alphanovo.utils.figures.defaults import plot_settings
 from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.fonts import MANUSCRIPT_FONT_FAMILY
-from experiments.immunopeptidomics.shared.panel_style import MODEL_ORDER, count_backdrop, model_color
+from experiments.immunopeptidomics.shared.panel_style import (
+    MODEL_ORDER,
+    canonical_model_name,
+    count_backdrop,
+    model_color,
+)
 
 
 def test_all_models_have_colors():
@@ -65,6 +70,13 @@ def test_hla_panels_resolve_the_same_registry_as_benchmark_panels():
 
     assert hla_palette == {baseline_hex(name) for name in CANONICAL_NAMES}
     assert len(hla_palette) == len(MODEL_ORDER), "two HLA models resolve to the same colour"
+
+
+def test_hla_artifact_keys_map_directly_to_canonical_model_identities():
+    names = [canonical_model_name(key) for key in MODEL_ORDER]
+    assert set(names) == set(CANONICAL_NAMES)
+    assert len(names) == len(set(names))
+    assert canonical_model_name("primenovoptm") == "PrimeNovo-PTM"
 
 
 def test_presets_expose_natures_published_column_widths():

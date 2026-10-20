@@ -1,17 +1,21 @@
-"""Invariants of the PTM-holdout tick labels and the lettered composite's page budget.
+"""Invariants of the PTM-holdout tick labels and the unlettered composite's page budget.
 
 Every defect these cover shipped once and was caught by looking at the PNG, not by a test: five
 different modifications printed as an identical ``...@Any_N-term``, a row's tick stack running
 through the next row's title, and names still ending in an ellipsis after the collision was fixed.
 """
 
+from pathlib import Path
+
 import matplotlib as mpl
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
 import pytest
+from PIL import Image
 
 from experiments.benchmark import ptm_holdout_composite as composite
+from experiments.benchmark import ptm_holdout_panels as panels
 from experiments.benchmark.ptm_holdout_panels import (
     _capability_series,
     _decoder_modification_labels,
@@ -263,22 +267,87 @@ def test_non_estimable_bounds_are_unavailable_not_point_intervals():
         _interval_bounds(intervals, "alphanovo", "pep_recall", ["rare"], np.array([0.1]))
 
 
+def test_standalone_ptm_data_and_model_status_key_are_separate(tmp_path: Path) -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "panel_key": key,
+                "stratum": stratum,
+                "modification": modification,
+                "short_metric": metric,
+                "value": 0.5,
+                "psms_emitted": 500,
+            }
+            for key in ("alphanovo", "modanovo")
+            for stratum, modification in (("oxidation_m", "Oxidation@M"), ("nitro_y", "Nitro@Y"))
+            for metric in panels.METRICS
+        ]
+    )
+    with plt.rc_context():
+        panels.apply_panel_style()
+        figure, keys = panels._draw_standalone_panel(
+            frame, "pep_recall", ["oxidation_m", "nitro_y"], None, "Peptide mass recall"
+        )
+        assert set(keys) == {"alphanovo", "modanovo"}
+        assert not figure.legends
+        assert all(axis.get_legend() is None for axis in figure.axes)
+        assert {text.get_text() for axis in figure.axes for text in axis.texts} >= {"500"}
+        path = panels.save_figure_formats(figure, tmp_path, "data")
+        with Image.open(path) as image:
+            np.testing.assert_allclose(image.size, figure.get_size_inches() * 300, atol=1)
+        plt.close(figure)
+        legend_path = panels.save_panel_legend(frame, keys, tmp_path, "key")
+        with Image.open(legend_path) as image:
+            pixels = np.asarray(image)
+            ys, xs = np.where(pixels[:, :, :3].min(axis=2) < 240)
+            assert (xs.max() - xs.min() + 1) / image.width >= 0.92
+            assert (ys.max() - ys.min() + 1) / image.height >= 0.92
+
+
+def test_assembled_ptm_page_has_no_letter_artists(tmp_path: Path) -> None:
+    frame = pd.DataFrame(
+        [
+            {
+                "panel_key": "alphanovo",
+                "stratum": stratum,
+                "modification": modification,
+                "short_metric": metric,
+                "value": 0.5,
+                "psms_emitted": 500,
+            }
+            for stratum, modification in (("nitro_y", "Nitro@Y"), ("nitro_s", "Nitro@S"), ("nitro_t", "Nitro@T"))
+            for metric in panels.METRICS
+        ]
+    )
+    with plt.rc_context():
+        panels.apply_panel_style()
+        rows = composite.row_specs(frame, per_row=1, family="capability")
+        assert [stratum for strata, _ in rows for stratum in strata] == panels.ordered_strata(frame, "capability")
+        bands = [panels.measure_tick_band_pt(panels.stratum_labels(frame, strata)) for strata, _ in rows]
+        title_band = composite.measure_title_band_pt([rows[0][1]])
+        legend_height = composite._measure_legend_height_pt(frame, None, performance_only=True)
+        figure, _, _ = composite._draw_page(
+            frame,
+            None,
+            rows,
+            bands,
+            list(panels.METRICS),
+            title_band,
+            [],
+            performance_only=True,
+            legend_height_pt=legend_height,
+        )
+        assert not any(text.get_gid() and text.get_gid().startswith("panel-label-") for text in figure.texts)
+        assert not any(text.get_text() in tuple("abcdefghijklmnopqrstuvwxyz") for text in figure.texts)
+        composite.save_figure_formats(figure, tmp_path, "unlettered")
+        titles = [axis.get_title() for axis in figure.axes if axis.get_title()]
+        assert len(titles) == 6
+        assert all("AlphaNovo" in title for title in titles)
+        plt.close(figure)
+
+
 class TestPageBudget:
     """The page is sized and populated in one pass, and refuses to exceed the artwork ceiling."""
-
-    def test_rows_are_lettered_in_reading_order(self) -> None:
-        frame = pd.DataFrame(
-            {
-                "stratum": ["oxidation_m", "tmt6plex_k", "nitro_y"],
-                "modification": ["Oxidation@M", "TMT6plex@K", "Nitro@Y"],
-                "psms_emitted": [5000, 4000, 3000],
-                "short_metric": ["pep_recall"] * 3,
-                "panel_key": ["alphanovo"] * 3,
-            }
-        )
-        letters = [letter for letter, _, _ in composite.row_specs(frame)]
-        assert letters == sorted(letters)
-        assert letters[0] == "a"
 
     @pytest.mark.parametrize(
         ("models", "caption"),
@@ -295,7 +364,7 @@ class TestPageBudget:
             }
         )
 
-        assert composite.row_specs(frame, family="capability")[0][2] == caption
+        assert composite.row_specs(frame, family="capability")[0][1] == caption
 
     def test_short_rows_share_one_page(self) -> None:
         assert composite.paginate([40.0, 40.0], 13.0, 19.0) == [[0, 1]]

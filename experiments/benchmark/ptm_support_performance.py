@@ -36,6 +36,7 @@ from experiments.immunopeptidomics.shared.panel_style import (
     apply_panel_style,
     model_color,
     save_figure_formats,
+    save_legend_handles,
 )
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -184,22 +185,14 @@ def _draw_relationships(
         ax.set_ylim(0.0, 1.0)
         ax.grid(color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
     axes[0].set_ylabel(ylabel)
-    fig.legend(
-        [_model_handle(model)],
-        [MODEL_DISPLAY.get(model, model)],
-        loc="lower center",
-        bbox_to_anchor=(0.5, 0.01),
-        frameon=False,
-        borderpad=0.0,
-    )
     fig.text(
         0.5,
-        0.09,
+        0.02,
         "descriptive association only; overlapping strata are not independent observations",
         ha="center",
         fontsize=plot_settings.font_sizes["small"],
     )
-    fig.tight_layout(rect=(0.0, 0.17, 1.0, 1.0))
+    fig.tight_layout(rect=(0.0, 0.08, 1.0, 1.0))
     return fig
 
 
@@ -227,8 +220,7 @@ def _draw_three_dimensional(data: pd.DataFrame, model: str, metric: str) -> plt.
     ax.set_zlim(0.0, 1.0)
     ax.set_box_aspect((1.35, 1.0, 0.85))
     ax.view_init(elev=24, azim=-56)
-    ax.set_position([0.03, 0.15, 0.84, 0.78])
-    ax.legend(handles=[_model_handle(model)], loc="upper left", frameon=False, borderpad=0.0)
+    ax.set_position([0.01, 0.15, 0.84, 0.78])
     metric_label = fig.text(
         0.965,
         0.52,
@@ -241,11 +233,12 @@ def _draw_three_dimensional(data: pd.DataFrame, model: str, metric: str) -> plt.
     fig.canvas.draw()
     renderer = fig.canvas.get_renderer()
     clearance_px = plot_settings.linewidths["large"] * fig.dpi / POINTS_PER_INCH
-    text_boxes = [
+    content_boxes = [
         text.get_window_extent(renderer) for text in fig.findobj(Text) if text.get_visible() and text.get_text()
     ]
-    bottom_px = min(box.y0 for box in text_boxes) - clearance_px
-    height_px = max(box.y1 for box in text_boxes) + clearance_px - bottom_px
+    content_boxes.extend(axis.pane.get_window_extent(renderer) for axis in (ax.xaxis, ax.yaxis, ax.zaxis))
+    bottom_px = min(box.y0 for box in content_boxes) - clearance_px
+    height_px = max(box.y1 for box in content_boxes) + clearance_px - bottom_px
     axis_box = ax.get_window_extent(renderer).frozen()
     metric_y_px = metric_label.get_position()[1] * fig.bbox.height
     # Compact the measured label bands while preserving physical axes and projection geometry.
@@ -272,7 +265,7 @@ def render(  # noqa: PLR0913 - run, metrics, support census, selection and desti
     min_psms: int = typer.Option(DEFAULT_MIN_PSMS, help="Display floor shared with the PTM performance figure"),
     out_dir: Path = typer.Option(DEFAULT_OUT, help="Destination directory"),
 ) -> None:
-    """Write the support table, two-dimensional relationships and three-dimensional scatter."""
+    """Write support data, relationship panels and their standalone model key."""
     apply_panel_style()
     data = _relationship_frame(runtag, cell_root, training_support, model, metric, min_psms)
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -281,6 +274,7 @@ def render(  # noqa: PLR0913 - run, metrics, support census, selection and desti
     statistics = _correlation_tests(data)
     statistics_path = out_dir / f"{stem}_statistics.csv"
     statistics.to_csv(statistics_path, index=False)
+    legend_path = save_legend_handles([_model_handle(model)], out_dir, f"{stem}_legend")
 
     relationship_fig = _draw_relationships(data, statistics, model, metric)
     relationship_fig.canvas.draw()
@@ -290,7 +284,6 @@ def render(  # noqa: PLR0913 - run, metrics, support census, selection and desti
         relationship_fig,
         out_dir,
         f"{stem}_relationships",
-        savefig_kwargs={"bbox_inches": relationship_fig.bbox_inches},
     )
     plt.close(relationship_fig)
 
@@ -302,13 +295,12 @@ def render(  # noqa: PLR0913 - run, metrics, support census, selection and desti
         three_d_fig,
         out_dir,
         f"{stem}_3d",
-        savefig_kwargs={"bbox_inches": three_d_fig.bbox_inches},
     )
     plt.close(three_d_fig)
 
     logger.info(
         f"wrote {len(data)} modification strata for {MODEL_DISPLAY.get(model, model)}: "
-        f"{relationship_path}, {three_d_path}, {statistics_path}"
+        f"{relationship_path}, {three_d_path}, {legend_path}, {statistics_path}"
     )
 
 

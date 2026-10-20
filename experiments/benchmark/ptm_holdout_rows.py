@@ -40,6 +40,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     measure_name_column_pt,
     measure_panel_legend_height_pt,
     ordered_strata,
+    save_panel_legend,
     stratum_labels,
     validate_legend_height,
     write_panel_evidence,
@@ -94,6 +95,13 @@ def rows(
     legend_frame = frame[frame.stratum.isin(strata)]
     legend_height_pt = measure_panel_legend_height_pt(
         PAGE_W_PT, legend_frame, list(legend_frame.panel_key.unique()), intervals
+    )
+    save_panel_legend(
+        legend_frame,
+        list(legend_frame.panel_key.unique()),
+        out_dir,
+        f"ptm_holdout_v083_rows_{family}_legend",
+        intervals,
     )
 
     # Rows are a fixed pitch, so how many fit a page is arithmetic, not a guess. Chunk to that and

@@ -12,7 +12,9 @@ registry sets reference and prediction directories; input inventories record the
   misses across the frozen labelled cohort.
 - `make_pxd6939_hla1_motif_mirror.py` compares search and de novo motifs on independently retained
   and paired populations. The figure renderer imports this producer directly. Motif agreement
-  describes binding-predictor plausibility; sequencing correctness is scored separately.
+  describes binding-predictor plausibility; sequencing correctness is scored separately. Top-locus
+  mirrors use vertical facets. Atlas columns account for rendered titles and y-axis labels, and
+  oversized atlases split into height-bounded stacks with one population receipt for every allele.
 - `make_pxd6939_hla1_allele_length_recall.py` supplies allele attribution and facet layout to the
   motif producer. It has no separate plotting command.
 

@@ -673,7 +673,9 @@ requires it. Refresh HLA normalization separately with
 `uv run --no-sync python -m experiments.immunopeptidomics.shared.warm_prediction_cache --refresh`
 when those inputs or adapters change. `ALPHANOVO_BENCHMARK_OUTPUT_DIR` controls
 renderer and repair-publication destinations, backups, and records. New renders emit
-`benchmark_composite.pdf` and `benchmark_composite.png`; manuscript numbering is
+`benchmark_composite.pdf` and `benchmark_composite.png`, with one centered model
+legend inside the composite. RF stacks above CT, and MD stacks above RN.
+There is no separate model-legend export. Manuscript numbering is
 assigned in LaTeX. Renamed data caches rebuild on the first render. Relative paths
 resolve from the repository root in repair workers.
 
@@ -701,6 +703,10 @@ Use installed Arimo and the shared plotting style. Outputs retain editable vecto
 text, 5–7 pt lettering, 0.25–1 pt strokes, at most 183 × 170 mm, and 300-dpi PNGs.
 Panels retain sample-size and rate-denominator labels. Oversized race plots
 paginate without dropping strata; export the full page set and companions.
+Standalone PTM data panels share one separate `_legend` artifact per family.
+PTM row and composite producers also export their model/status key separately
+for assembly, while retaining the legend band in assembled pages. Standalone
+panels and assembled pages are unlettered.
 
 `repair_products reproduce --bundle PATH/producer_map.json --out-dir outputs/reproduction`
 reruns catalog/motif producers using the bundle's saved inference outputs. It

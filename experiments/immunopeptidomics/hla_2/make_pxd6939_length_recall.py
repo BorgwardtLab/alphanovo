@@ -1,8 +1,8 @@
 """PXD006939 HLA-II de novo peptide recall and precision as a function of peptide length.
 
 Class-II ligands are a ragged 9-25mer ladder and de novo models characteristically degrade on the long
-peptides; a single overall number hides that. Reads the per-length eval tables written by ``eval_model.py``
-(``eval_{model}_per_length.csv``) and draws PTM-aware peptide recall and precision as standalone panels,
+peptides; a single overall number hides that. Recomputes same-spectrum PTM-aware matches from
+the selected references and saved predictions, then draws recall and precision as standalone panels,
 beside same-spectrum PTM-aware search recovery counts and the three best-powered alleles' motif mirrors.
 Every panel and the shared model legend are written separately; panel letters are added during assembly.
 
@@ -11,7 +11,7 @@ Recall is ``PTM-aware matches / n_labeled`` (a skipped spectrum counts as a miss
 Both are binned on the ground-truth peptide length, so the two
 panels share an x-axis and a denominator population. Models that predict on every spectrum have
 ``coverage == 1`` and therefore identical recall and precision; the panels separate only for models that
-decline to predict (CasaNovo's min-peaks filter, RNovA's FDR gate). Pale bars behind both panels are the
+decline to predict (Casanovo's min-peaks filter, RNoVA's FDR gate). Pale bars behind both panels are the
 labelled-spectrum population of each bin, so a swing on a thin bin cannot be mistaken for one that matters.
 
 ``--deleaked`` recomputes recall, precision, search recovery, and motifs on the strict
@@ -21,7 +21,6 @@ MetaPTCM v0.8.3 construction-time holdout.
     uv run python -m experiments.immunopeptidomics.hla_2.make_pxd6939_length_recall --deleaked
 """
 
-import json
 from pathlib import Path
 
 import matplotlib.pyplot as plt
@@ -31,20 +30,16 @@ from loguru import logger
 
 from alphanovo.utils.figures.defaults import plot_settings
 from experiments.immunopeptidomics.hla_2.make_pxd6939_hla2_motif_mirror import (
-    CONTEXT_LABEL_ALIGNMENT_BY_ALLELE,
-    CONTEXT_LABEL_X_BY_ALLELE,
-    FLANK_RESIDUES,
-    MOTIF_POSITION_LABELS,
+    _save_motif_atlas,
     top_allele_populations,
 )
-from experiments.immunopeptidomics.shared import novor
+from experiments.immunopeptidomics.shared import novor, panel_style
 from experiments.immunopeptidomics.shared.deleak import (
     BENCHMARKS,
     shared_rawbases,
     variant,
 )
 from experiments.immunopeptidomics.shared.input_evidence import load_input_spectra
-from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
 from experiments.immunopeptidomics.shared.panel_style import (
     COL_W,
     DBL_W,
@@ -85,32 +80,6 @@ def panel_models(*, deleaked: bool) -> list[str]:
 app = typer.Typer(add_completion=False, help=__doc__)
 
 
-def _load(model_key: str, eval_dir: str) -> pd.DataFrame | None:
-    """Load a PTM-aware per-length eval table, rejecting obsolete endpoints.
-
-    Parameters
-    ----------
-    model_key : str
-        Model key, e.g. ``"alphanovo"``.
-    eval_dir : str
-        Directory holding the ``eval_{model}_per_length.csv`` tables of the selected variant.
-
-    Returns
-    -------
-    pd.DataFrame | None
-        Table ordered by length bin, or ``None`` when the model has no eval table on disk.
-    """
-    path = f"{eval_dir}/eval_{model_key}_per_length.csv"
-    try:
-        d = pd.read_csv(path)
-    except FileNotFoundError:
-        return None
-    if "metric_endpoint" not in d or not d["metric_endpoint"].eq("ptm_aware_novor").all():
-        raise ValueError(f"{path}: expected PTM-aware Novor metrics; regenerate evaluation")
-    d["len_bin"] = pd.Categorical(d["len_bin"], categories=LEN_ORDER, ordered=True)
-    return d.sort_values("len_bin")
-
-
 def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title: str, counts: pd.Series) -> None:
     """Plot one metric against length bin, one line per model, over the bin-population backdrop."""
     count_backdrop(ax, counts.to_numpy())
@@ -131,11 +100,33 @@ def _draw(ax: plt.Axes, frames: dict[str, pd.DataFrame], metric_col: str, title:
     ax.grid(axis="y", color="#dddddd", linewidth=plot_settings.linewidths["small"], zorder=0)
 
 
-def _load_scored_frames(gt: str, keys: list[str]) -> pd.DataFrame:
-    """Load PTM-aware reference-backbone recovery for the frozen cohort."""
-    recovery = recovery_counts(novor.load_scored_frames("hla2_pxd6939", gt, keys))
-    logger.info(f"loaded PTM-aware peptide recovery for {len(recovery)} models")
-    return recovery
+def _load_scored_frames(gt: str, keys: list[str]) -> tuple[pd.Series, pd.DataFrame, dict[str, pd.DataFrame]]:
+    """Recompute length metrics and backbone recovery from the same selected spectra."""
+    scored_by_model = novor.load_scored_frames("hla2_pxd6939", gt, keys)
+    if not scored_by_model:
+        raise ValueError("HLA-II length panels require at least one model")
+    counts = None
+    metric_frames = {}
+    for key, spectra in scored_by_model.items():
+        length_bins = pd.cut(spectra["nAA"], [0, 12, 15, 18, 21, 25, float("inf")], labels=LEN_ORDER)
+        summaries = [
+            {"len_bin": length_bin, **novor.summarize(group)}
+            for length_bin, group in spectra.groupby(length_bins, observed=True)
+        ]
+        metrics = pd.DataFrame(summaries)
+        metrics["len_bin"] = pd.Categorical(metrics["len_bin"], categories=LEN_ORDER, ordered=True)
+        metrics = metrics.sort_values("len_bin")
+        model_counts = metrics.set_index("len_bin")["n_labeled"]
+        assert int(model_counts.sum()) == len(spectra), "length bins must retain every labelled spectrum"
+        if counts is None:
+            counts = model_counts
+        elif not model_counts.equals(counts):
+            raise ValueError(f"HLA-II models do not share labelled-spectrum length denominators: {key}")
+        metric_frames[key] = metrics
+    assert counts is not None
+    recovery = recovery_counts(scored_by_model)
+    logger.info(f"loaded current PTM-aware length metrics and peptide recovery for {len(recovery)} models")
+    return counts, recovery, metric_frames
 
 
 def _save_length_panels(frames: dict[str, pd.DataFrame], counts: pd.Series, name: str, suffix: str) -> list[Path]:
@@ -158,49 +149,10 @@ def _save_top_mirrors(gt: str, name: str, suffix: str) -> Path:
     runs = shared_rawbases(benchmark)
     inputs = load_input_spectra(benchmark.pred_dirs["alphanovo"], gt, benchmark.cohort_path)
     populations = top_allele_populations(gt, input_spectra=inputs, cohort_rawbases=runs)
-    paired = [(p.paired_search, p.paired_prediction) for p in populations.values()]
-    scale_pairs = paired if any(up for up, _ in paired) else [(p.search, p.prediction) for p in populations.values()]
-    logo_ylim = shared_mirror_ylim(scale_pairs, isoleucine_as_leucine=True)
-    fig, axes = plt.subplots(
-        1,
-        len(populations),
-        figsize=(COL_W, COL_W * 0.48),
-        sharey=True,
-        squeeze=False,
-    )
-    for index, (allele, population) in enumerate(populations.items()):
-        ax = axes[0, index]
-        stats = draw_mirror_logo(
-            ax,
-            population.paired_search,
-            population.paired_prediction,
-            open_groove=True,
-            core_start=FLANK_RESIDUES,
-            position_labels=MOTIF_POSITION_LABELS,
-            context_x=CONTEXT_LABEL_X_BY_ALLELE.get(allele),
-            context_alignment=CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(allele, "center"),
-            ylim=logo_ylim,
-            tick_fs=plot_settings.axes["tick_size"],
-            isoleucine_as_leucine=True,
-            population_counts=population.counts,
-        )
-        ax.set_title(
-            f"{allele}  paired $\\rho$={stats['similarity']:.2f}",
-            fontsize=plot_settings.axes["label_size"],
-            pad=2,
-        )
-        if index == 0:
-            ax.set_ylabel("Bits")
-    fig.supxlabel(
-        "Flanks ±3 · predicted core 1-9\nPredictor-conditioned plausibility, not correctness",
-        fontsize=plot_settings.axes["label_size"],
-    )
-    fig.tight_layout()
-    path = save_tile(fig, f"{name}_motif_mirror_top{suffix}")
-    path.with_name(f"{path.stem}_populations.json").write_text(
-        json.dumps({allele: p.counts for allele, p in populations.items()}, indent=2) + "\n"
-    )
-    plt.close(fig)
+    stem = f"{name}_motif_mirror_top{suffix}"
+    _save_motif_atlas(populations, COL_W, panel_style.PANELS_DIR, stem)
+    path = panel_style.PANELS_DIR / f"{stem}.png"
+    assert path.is_file(), "the top-allele motifs must fit one bounded stack"
     return path
 
 
@@ -212,13 +164,9 @@ def main(
 ) -> None:
     """Render the HLA-II length, recovery, and motif panels as standalone tiles."""
     apply_panel_style()
-    gt, eval_dir, suffix = variant("hla2_pxd6939", deleaked=deleaked)
+    gt, _, suffix = variant("hla2_pxd6939", deleaked=deleaked)
     keys = panel_models(deleaked=deleaked)
-    metric_frames = {key: frame for key in keys if (frame := _load(key, eval_dir)) is not None}
-    if not metric_frames:
-        raise FileNotFoundError(f"no eval_*_per_length.csv under {eval_dir}")
-    counts = pd.concat(metric_frames.values()).groupby("len_bin", observed=True)["n_labeled"].max()
-    recovery = _load_scored_frames(gt, list(metric_frames))
+    counts, recovery, metric_frames = _load_scored_frames(gt, keys)
 
     written = _save_length_panels(metric_frames, counts, name, suffix)
     written.append(save_recovery_panel(recovery, name, suffix))

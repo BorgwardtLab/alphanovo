@@ -47,11 +47,13 @@ from experiments.immunopeptidomics.shared.logo import (
     draw_mirror_logo,
     set_mirror_population_title,
     shared_mirror_ylim,
+    style_axes,
 )
 from experiments.immunopeptidomics.shared.motifs import MirrorPopulation, join_mirror_predictions
 from experiments.immunopeptidomics.shared.panel_style import (
     PANELS_DIR,
     apply_panel_style,
+    compact_facet_rows,
     height_stacks,
     save_figure_formats,
 )
@@ -222,12 +224,6 @@ def main(  # noqa: PLR0913
         facets = [best_powered_allele(lab, binders, genotypes, available)]
 
     fig_w = width_in or plot_settings.preset_sizes[width_preset] / 25.4
-    rows = facet_rows(facets, layout, max(1, int(fig_w // MIN_CELL_WIDTH_IN)))
-    # Nature allows 170 mm of figure height so a legend still fits on the page. A tall atlas is split into
-    # stacks rather than placed oversized and scaled down during assembly, because scaling a 6 pt label takes
-    # it under the 5 pt floor. Rows -- not alleles -- are the unit, so a ragged locus row stays intact.
-    stacks = height_stacks(rows, FACET_HEIGHT_IN, 1, extra_in=FOOTER_IN)
-
     # Sequences first, so the bits ceiling comes from the data: class-I motifs are anchor-dominated and peak
     # near 2-3 bits, where `draw_mirror_logo`'s 4.4 default leaves half of every facet empty. One shared
     # ceiling keeps glyph heights comparable across alleles, and computing it over every facet stops it from
@@ -242,24 +238,55 @@ def main(  # noqa: PLR0913
         )
     )
     populations = {a: mirror_population(lab, preds, binders, a, genotypes, input_spectra=inputs) for a in facets}
+    _save_motif_atlas(populations, fig_w, out_dir, f"{name}{suffix}", layout)
+
+
+def _minimum_motif_cell_width(populations: dict[str, MirrorPopulation], ylim: float) -> float:
+    """Measure title ink and the y-axis gutter before choosing facet columns."""
+    probe, axis = plt.subplots()
+    try:
+        axis.set_yticks([-ylim, -ylim / 2, 0, ylim / 2, ylim])
+        axis.set_yticklabels([f"{abs(value):.2f}" for value in (-ylim, -ylim / 2, 0, ylim / 2, ylim)])
+        axis.set_ylabel("Bits", fontsize=plot_settings.axes["label_size"])
+        style_axes(axis)
+        widths = []
+        for allele, population in populations.items():
+            set_mirror_population_title(axis, allele, 1.0, population.counts)
+            probe.canvas.draw()
+            widths.append(axis.title.get_window_extent().width / probe.dpi)
+        clearance = 2 * plot_settings.linewidths["large"] / 72
+        gutter = axis.yaxis.get_tightbbox(probe.canvas.get_renderer()).width / probe.dpi
+        return max(MIN_CELL_WIDTH_IN, max(widths) + gutter + clearance)
+    finally:
+        plt.close(probe)
+
+
+def _save_motif_atlas(
+    populations: dict[str, MirrorPopulation], fig_w: float, out_dir: Path, basename: str, layout: str
+) -> None:
+    """Export paired facets using measured title widths and bounded row stacks."""
+    assert populations, "a motif atlas needs at least one allele"
+    facets = list(populations)
     seqs = {a: (p.paired_search, p.paired_prediction) for a, p in populations.items()}
     scale_pairs = (
         seqs.values()
         if any(p.paired_search for p in populations.values())
         else ((p.search, p.prediction) for p in populations.values())
     )
-    logo_ylim = shared_mirror_ylim(scale_pairs)
+    logo_ylim = shared_mirror_ylim(scale_pairs, isoleucine_as_leucine=True)
+    cell_width = _minimum_motif_cell_width(populations, logo_ylim)
+    rows = facet_rows(facets, layout, max(1, int(fig_w // cell_width)))
+    stacks = height_stacks(rows, FACET_HEIGHT_IN, 1, extra_in=FOOTER_IN)
 
-    basename = f"{name}{suffix}"
     out_dir.mkdir(parents=True, exist_ok=True)
     receipts = {}
 
     for index, stack in enumerate(stacks, start=1):
         nrow, ncol = len(stack), max(len(r) for r in stack)
         fig_h = nrow * FACET_HEIGHT_IN + FOOTER_IN
-        fig, axm = create_figure(
-            nrows=nrow, ncols=ncol, figsize=(fig_w, fig_h), gridspec_kwargs={"hspace": 0.45, "wspace": 0.24}
-        )
+        fig, axm = create_figure(nrows=nrow, ncols=ncol, figsize=(fig_w, fig_h), gridspec_kwargs={"wspace": 0})
+        compact_facet_rows(fig)
+        fig.get_layout_engine().set(wspace=0, w_pad=plot_settings.linewidths["large"] / 72)
 
         for row in stack:
             for col in range(ncol):

@@ -8,6 +8,7 @@ from experiments.benchmark.compositing import render_benchmark
 from experiments.benchmark.plotting import MODEL_ORDER
 from experiments.benchmark.registry import DatasetCell, load_models
 from experiments.benchmark.report import expected_grid, merge_expected_results, reconcile_direct_intervals
+from experiments.immunopeptidomics.shared import panel_style
 
 
 @pytest.fixture
@@ -99,5 +100,53 @@ def test_figure_motifs_move_population_counts_out_of_logo_axes():
 
 
 def test_figure_legend_capacity_covers_every_retained_model():
-    retained = [model for model in MODEL_ORDER if render_benchmark._keep_model(model)]
+    registry = load_models(Path(render_benchmark.__file__).parents[1] / "config/models.yaml")
+    retained = render_benchmark._benchmark_models(registry)
     assert len(retained) <= 2 * render_benchmark.LEGEND_COLUMNS
+
+
+def test_composite_legend_is_centered_and_stacks_refinenovo_above_contranovo():
+    registry = load_models(Path(render_benchmark.__file__).parents[1] / "config/models.yaml")
+    applicable = render_benchmark._benchmark_models(registry)
+    models = [model for model in MODEL_ORDER if model in applicable and model != "RNoVA"]
+    with plt.rc_context():
+        panel_style.apply_panel_style()
+        fig = plt.figure(figsize=(render_benchmark.PANEL_WIDTH_PT / 72, render_benchmark.PAGE_HEIGHT_PT / 72))
+        try:
+            legend = render_benchmark._draw_model_legend(fig, models)
+            fig.canvas.draw()
+            renderer = fig.canvas.get_renderer()
+            texts = {text.get_text(): text for text in legend.get_texts()}
+            assert list(texts) == [render_benchmark._model_legend_label(model) for model in models]
+            legend_box = legend.get_window_extent(renderer)
+            assert (legend_box.x0 + legend_box.x1) / 2 == pytest.approx(fig.bbox.width / 2)
+            assert 0 <= legend_box.x0 < legend_box.x1 <= fig.bbox.width
+            boxes = {
+                model: texts[render_benchmark._model_legend_label(model)].get_window_extent(renderer)
+                for model in ("RefineNovo", "ContraNovo", "ModaNovo")
+            }
+            assert boxes["RefineNovo"].x0 == pytest.approx(boxes["ContraNovo"].x0)
+            assert boxes["RefineNovo"].y0 >= boxes["ContraNovo"].y1
+            assert boxes["ModaNovo"].x0 > max(boxes[model].x1 for model in ("RefineNovo", "ContraNovo"))
+            assert boxes["ModaNovo"].y0 == pytest.approx(boxes["RefineNovo"].y0)
+        finally:
+            plt.close(fig)
+
+
+def test_recovery_abbreviations_use_registry_identity_instead_of_display_spelling():
+    assert render_benchmark._recovery_model_abbreviations(["primenovo", "helixnovo2", "primenovoptm"]) == tuple(
+        render_benchmark.MODEL_ABBREVIATIONS[name] for name in ("PiPrimeNovo", "PiHelixNovo2", "PrimeNovo-PTM")
+    )
+
+
+def test_composite_accepts_semantic_labels_and_rejects_embedded_panel_letters():
+    fig = plt.figure()
+    try:
+        fig.text(0.1, 0.8, "HLA-I")
+        fig.text(0.1, 0.4, "HLA-II")
+        render_benchmark._validate_unlettered_panels(fig)
+        fig.text(0.1, 0.9, "a")
+        with pytest.raises(AssertionError, match="panel letters must be applied during assembly"):
+            render_benchmark._validate_unlettered_panels(fig)
+    finally:
+        plt.close(fig)

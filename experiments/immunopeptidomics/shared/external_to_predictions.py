@@ -188,7 +188,7 @@ def parse_modanovo(mztab_path: str) -> pd.DataFrame:
 
 
 def write_predictions_direct(df: pd.DataFrame, out_dir: str) -> int:
-    """Write per-rawbase predictions when spec_idx is already resolved (Modanovo)."""
+    """Write per-rawbase predictions when spec_idx is already resolved (ModaNovo)."""
     os.makedirs(out_dir, exist_ok=True)
     total = 0
     for rawbase, g in df.groupby("rawbase"):

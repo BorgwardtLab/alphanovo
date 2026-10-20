@@ -56,6 +56,8 @@ from experiments.immunopeptidomics.shared.motifs import AMINO_ACIDS, MirrorPopul
 from experiments.immunopeptidomics.shared.panel_style import (
     PANELS_DIR,
     apply_panel_style,
+    compact_facet_rows,
+    height_stacks,
     save_figure_formats,
 )
 
@@ -80,9 +82,6 @@ CONTEXT_LABEL_ALIGNMENT_BY_ALLELE = {"DRB1*11:01": "right"}
 FOOTER_IN = 0.42
 MIN_BINDING_CORE_WIDTH_IN = 1.15
 MIN_CELL_WIDTH_IN = MIN_BINDING_CORE_WIDTH_IN * len(MOTIF_POSITION_LABELS) / BINDING_CORE_LENGTH
-MAX_ROWS = 5
-GRID_HSPACE = 0.30
-FIGURE_H_PAD_IN = 0.07
 _CoreLookups = dict[tuple[str, str], dict[str, str]]
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -370,8 +369,92 @@ def top_allele_populations(
     }
 
 
+def _save_motif_atlas(populations: dict[str, MirrorPopulation], fig_w: float, out_dir: Path, out_name: str) -> None:
+    """Export width-aware bounded stacks and one combined population receipt."""
+    seqs = {a: (p.paired_search, p.paired_prediction) for a, p in populations.items()}
+    scale_pairs = (
+        seqs.values()
+        if any(p.paired_search for p in populations.values())
+        else ((p.search, p.prediction) for p in populations.values())
+    )
+    logo_ylim = shared_mirror_ylim(scale_pairs, isoleucine_as_leucine=True)
+    receipts = {}
+
+    facets = list(populations)
+    # A facet narrower than this cannot hold a 15-glyph aligned logo legibly.
+    max_cols = max(1, int(fig_w // MIN_CELL_WIDTH_IN))
+    assert facets, "a motif atlas requires at least one allele"
+    rows = [facets[start : start + max_cols] for start in range(0, len(facets), max_cols)]
+    stacks = height_stacks(rows, FACET_HEIGHT_IN, 1, extra_in=FOOTER_IN)
+    for index, stack in enumerate(stacks, start=1):
+        nrow, ncol = len(stack), max(len(row) for row in stack)
+        fig_h = nrow * FACET_HEIGHT_IN + FOOTER_IN
+        fig, axm = create_figure(
+            nrows=nrow,
+            ncols=ncol,
+            figsize=(fig_w, fig_h),
+            gridspec_kwargs={"wspace": 0.24},
+        )
+        compact_facet_rows(fig)
+
+        for row in stack:
+            for col in range(ncol):
+                ax = stylize(axm.next())
+                if col >= len(row):
+                    ax.set_visible(False)
+                    continue
+                allele = row[col]
+                up, down = seqs[allele]
+                stats = draw_mirror_logo(
+                    ax,
+                    up,
+                    down,
+                    open_groove=True,
+                    core_start=FLANK_RESIDUES,
+                    position_labels=MOTIF_POSITION_LABELS,
+                    context_x=CONTEXT_LABEL_X_BY_ALLELE.get(allele),
+                    context_alignment=CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(allele, "center"),
+                    ylim=logo_ylim,
+                    tick_fs=plot_settings.axes["tick_size"],
+                    isoleucine_as_leucine=True,
+                    population_counts=populations[allele].counts,
+                )
+                receipts[allele] = {
+                    **populations[allele].counts,
+                    "paired_similarity": stats["similarity"] if populations[allele].paired_search else None,
+                }
+                set_mirror_population_title(
+                    ax,
+                    allele,
+                    stats["similarity"],
+                    populations[allele].counts,
+                )
+                if col == 0:
+                    ax.set_ylabel("Bits", fontsize=plot_settings.axes["label_size"])
+                logger.info(
+                    f"{allele}: search={int(stats['n_up']):,} de novo={int(stats['n_down']):,} "
+                    f"rho={stats['similarity']:.3f}"
+                )
+
+        fig.supxlabel(
+            "Flanks ±3 · predicted core 1-9\nPredictor-conditioned plausibility, not correctness",
+            fontsize=plot_settings.axes["label_size"],
+        )
+        stem = out_name if len(stacks) == 1 else f"{out_name}_stack{index}"
+        save_figure_formats(
+            fig,
+            out_dir,
+            stem,
+            savefig_kwargs={"dpi": plot_settings.resolution["dpi"]},
+        )
+        plt.close(fig)
+        n_facets = sum(len(row) for row in stack)
+        print(f"saved {stem}.{{pdf,png}} to {out_dir} ({n_facets} alleles, {fig_w:.2f}x{fig_h:.2f} in)")
+    (out_dir / f"{out_name}_populations.json").write_text(json.dumps(receipts, indent=2) + "\n")
+
+
 @app.command()
-def main(  # noqa: PLR0913, PLR0915 - explicit CLI and one paired-population rendering pipeline
+def main(  # noqa: PLR0913 - explicit CLI and one paired-population rendering pipeline
     alleles: str = typer.Option(
         "", "--alleles", help="Comma-separated alleles, or 'ALL'. Empty picks the three best-powered alleles."
     ),
@@ -422,82 +505,8 @@ def main(  # noqa: PLR0913, PLR0915 - explicit CLI and one paired-population ren
         )
     )
     populations = {a: mirror_population(gt, preds, core_lookups, a, input_spectra=inputs) for a in facets}
-    seqs = {a: (p.paired_search, p.paired_prediction) for a, p in populations.items()}
-    scale_pairs = (
-        seqs.values()
-        if any(p.paired_search for p in populations.values())
-        else ((p.search, p.prediction) for p in populations.values())
-    )
-    logo_ylim = shared_mirror_ylim(scale_pairs)
-    receipts = {}
-
     fig_w = width_in or plot_settings.preset_sizes[width_preset] / 25.4
-    # A facet narrower than this cannot hold a 15-glyph aligned logo legibly.
-    max_cols = max(1, int(fig_w // MIN_CELL_WIDTH_IN))
-    # Wider flank-aware facets reduce the available column count. The row cap and facet height keep the
-    # all-allele atlas inside the page envelope without shrinking its binding core relative to class I.
-    ncol = min(max_cols, -(-len(facets) // MAX_ROWS))
-    nrow = -(-len(facets) // ncol)
-    fig_h = nrow * FACET_HEIGHT_IN + FOOTER_IN
-    fig, axm = create_figure(
-        nrows=nrow, ncols=ncol, figsize=(fig_w, fig_h), gridspec_kwargs={"hspace": GRID_HSPACE, "wspace": 0.24}
-    )
-    layout_engine = fig.get_layout_engine()
-    if layout_engine is None:
-        raise RuntimeError("HLA-II motif layout requires constrained layout")
-    layout_engine.set(h_pad=FIGURE_H_PAD_IN)
-
-    for i in range(nrow * ncol):
-        ax = stylize(axm.next())
-        if i >= len(facets):
-            ax.set_visible(False)
-            continue
-        allele = facets[i]
-        up, down = seqs[allele]
-        stats = draw_mirror_logo(
-            ax,
-            up,
-            down,
-            open_groove=True,
-            core_start=FLANK_RESIDUES,
-            position_labels=MOTIF_POSITION_LABELS,
-            context_x=CONTEXT_LABEL_X_BY_ALLELE.get(allele),
-            context_alignment=CONTEXT_LABEL_ALIGNMENT_BY_ALLELE.get(allele, "center"),
-            ylim=logo_ylim,
-            tick_fs=plot_settings.axes["tick_size"],
-            isoleucine_as_leucine=True,
-            population_counts=populations[allele].counts,
-        )
-        receipts[allele] = {
-            **populations[allele].counts,
-            "paired_similarity": stats["similarity"] if populations[allele].paired_search else None,
-        }
-        set_mirror_population_title(
-            ax,
-            allele,
-            stats["similarity"],
-            populations[allele].counts,
-        )
-        if i % ncol == 0:
-            ax.set_ylabel("Bits", fontsize=plot_settings.axes["label_size"])
-        logger.info(
-            f"{allele}: search={int(stats['n_up']):,} de novo={int(stats['n_down']):,} rho={stats['similarity']:.3f}"
-        )
-
-    fig.supxlabel(
-        "Flanks ±3 · predicted core 1-9\nPredictor-conditioned plausibility, not correctness",
-        fontsize=plot_settings.axes["label_size"],
-    )
-
-    save_figure_formats(
-        fig,
-        out_dir,
-        out_name,
-        savefig_kwargs={"dpi": plot_settings.resolution["dpi"]},
-    )
-    (out_dir / f"{out_name}_populations.json").write_text(json.dumps(receipts, indent=2) + "\n")
-    plt.close(fig)
-    print(f"saved {out_name}.{{pdf,png}} to {out_dir} ({len(facets)} alleles, {fig_w:.2f}x{fig_h:.2f} in)")
+    _save_motif_atlas(populations, fig_w, out_dir, out_name)
 
 
 if __name__ == "__main__":

@@ -1,10 +1,4 @@
-"""Assemble the PTM-holdout panels into one lettered supplementary figure.
-
-Assembly is deliberately a separate module from `ptm_holdout_panels`. Panel scripts emit one
-unlettered panel per file so each piece stays independently placeable, resizable and re-orderable;
-a panel that carries its own letter is wrong the moment it is re-ordered or dropped. The composite
-is the one place allowed to letter, and it does so in code via
-`alphanovo.utils.figures.layout.draw_panel_label`, which exists for exactly this step.
+"""Assemble unlettered PTM-holdout panels into supplementary figure pages.
 
 The composite is layered on the panels, never a replacement: the standalone files remain the source
 of record, and every row here is drawn by the same `draw_metric` they use, so the two can never
@@ -32,7 +26,7 @@ from matplotlib.text import Text
 
 from alphanovo.utils.figures.bands import validate_stroke_widths, validate_text_sizes
 from alphanovo.utils.figures.defaults import MAX_FIGURE_HEIGHT_MM, plot_settings
-from alphanovo.utils.figures.layout import POINTS_PER_INCH, add_axes_pt, draw_panel_label
+from alphanovo.utils.figures.layout import POINTS_PER_INCH, add_axes_pt
 from experiments.benchmark.ptm_holdout_panels import (
     DEFAULT_MIN_PSMS,
     MAX_STRATA_PER_PANEL,
@@ -49,6 +43,7 @@ from experiments.benchmark.ptm_holdout_panels import (
     measure_tick_overhang_pt,
     model_dot_handles,
     ordered_strata,
+    save_panel_legend,
     stratum_labels,
     validate_legend_height,
     write_panel_evidence,
@@ -83,15 +78,10 @@ BOTTOM_PT = 16.0
 #: Long modification tokens use stable neutral aliases on the axes. The full chemistry stays in the
 #: in-figure alias key, so compacting the grid never turns a name into an ambiguous ellipsis.
 
-#: Strip holding the rotated y label, and the one holding the panel letter beside it. One line of
-#: 6 pt text on its side and one 8 pt letter: these are typography, not data, so they are constants.
-#: What is NOT constant is the space between them and the axis -- a 45-degree label anchored at the
-#: first bar runs left as far as it runs down, and `Acetyl@Any_N-term` printed straight through the
-#: y label until that run was reserved.
+#: Preserve the axis placement and shared y-label gutter across assembled pages.
 Y_LABEL_W_PT = 14.0
 CAPABILITY_COMPARISON_MODELS = frozenset({"alphanovo", "rnova"})
-LETTER_W_PT = 16.0
-_LABEL_GID = "panel-label-"
+LEFT_EDGE_PT = 16.0
 
 #: Clear separation between metric columns, on top of the strips each column reserves for its own
 #: y label and tick overhang. Cells share their y scale and their stratum order, so this only has
@@ -178,7 +168,7 @@ def measure_title_band_pt(captions: list[str]) -> float:
     """Return the band above each axis that its title needs, including matplotlib's title pad.
 
     A row gap holds the next row's title, so it cannot be smaller than one. Sizing this as
-    breathing room instead ran row a's longest tick label through row b's title.
+    breathing room instead ran a tick label through the next row's title.
     """
     tallest = measure_text_height_pt(max(captions, key=len), plot_settings.axes["title_size"], 0)
     return tallest + mpl.rcParams["axes.titlepad"]
@@ -243,11 +233,8 @@ def row_height_pt(
 
 def row_specs(
     frame: pd.DataFrame, per_row: int = MAX_STRATA_PER_PANEL, family: str = "all"
-) -> list[tuple[str, list[str], str]]:
-    """Return ``(letter, strata, caption)`` per row: head-to-head first, then capability chunks.
-
-    Letters are assigned in reading order here and nowhere else, so adding a row renumbers the
-    rest automatically instead of leaving a stale hand-written label behind.
+) -> list[tuple[list[str], str]]:
+    """Return ``(strata, caption)`` per row: head-to-head first, then capability chunks.
 
     Parameters
     ----------
@@ -259,13 +246,13 @@ def row_specs(
 
     Returns
     -------
-    list of (str, list[str], str)
-        Letter, strata and caption per row.
+    list of (list[str], str)
+        Strata and caption per row.
     """
-    rows: list[tuple[str, list[str], str]] = []
+    rows: list[tuple[list[str], str]] = []
     head = ordered_strata(frame, "head_to_head") if family in {"all", "head_to_head"} else []
     if head:
-        rows.append(("a", head, f"Multiple fixed-vocabulary modifications ({len(head)})"))
+        rows.append((head, f"Multiple fixed-vocabulary modifications ({len(head)})"))
 
     capability = ordered_strata(frame, "capability") if family in {"all", "capability"} else []
     chunks = [capability[index : index + per_row] for index in range(0, len(capability), per_row)]
@@ -274,9 +261,8 @@ def row_specs(
         MODEL_DISPLAY[key] for key in MODEL_ORDER if key in available & CAPABILITY_COMPARISON_MODELS
     )
     for position, chunk in enumerate(chunks):
-        letter = chr(ord("a") + len(rows))
         part = f", {position + 1}/{len(chunks)}" if len(chunks) > 1 else ""
-        rows.append((letter, chunk, f"{comparison}{part} ({len(chunk)} mods)"))
+        rows.append((chunk, f"{comparison}{part} ({len(chunk)} mods)"))
     return rows
 
 
@@ -301,7 +287,7 @@ def horizontal_layout(labels_per_row: list[list[str]], n_columns: int) -> tuple[
 
 def _boxes_pt(overhang_pt: float, n_columns: int) -> tuple[float, float, float]:
     """Left margin, column gap and axis width implied by one overhang reservation."""
-    left_pt = LETTER_W_PT + Y_LABEL_W_PT + overhang_pt
+    left_pt = LEFT_EDGE_PT + Y_LABEL_W_PT + overhang_pt
     gap_pt = Y_LABEL_W_PT + COLUMN_SEP_PT + overhang_pt
     axis_w_pt = (PAGE_W_PT - left_pt - RIGHT_PT - gap_pt * (n_columns - 1)) / n_columns
     return left_pt, gap_pt, axis_w_pt
@@ -348,7 +334,7 @@ def _measure_legend_height_pt(frame: pd.DataFrame, intervals: pd.DataFrame | Non
 def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases set independent geometry
     frame: pd.DataFrame,
     intervals: pd.DataFrame | None,
-    page_rows: list[tuple[str, list[str], str]],
+    page_rows: list[tuple[list[str], str]],
     bands: list[float],
     columns: list[str],
     title_band_pt: float,
@@ -357,7 +343,7 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     performance_only: bool,
     legend_height_pt: float,
 ) -> tuple[plt.Figure, float, set[str]]:
-    """Draw one page of lettered rows and return it with its height and the models plotted.
+    """Draw one page of unlettered rows and return it with its height and the models plotted.
 
     Each row is a title band, a plot, and its own measured tick band, stacked downward from the top
     margin. Rows are NOT a uniform pitch: the band belongs to the labels that row actually draws.
@@ -371,14 +357,14 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
     fig = plt.figure(figsize=(PAGE_W_PT / POINTS_PER_INCH, page_h_pt / POINTS_PER_INCH))
     # Columns share the row's strata, so the x axis and its tick band are paid for once per row no
     # matter how many metrics are shown. Width, not height, is what a second column costs.
-    labels_per_row = [stratum_labels(frame, strata) for _, strata, _ in page_rows]
+    labels_per_row = [stratum_labels(frame, strata) for strata, _ in page_rows]
     left_pt, gap_pt, axis_w_pt = horizontal_layout(labels_per_row, len(columns))
-    overhang_pt = left_pt - LETTER_W_PT - Y_LABEL_W_PT
+    overhang_pt = left_pt - LEFT_EDGE_PT - Y_LABEL_W_PT
     plotted: set[str] = set()
     metric_drawer = draw_metric_performance if performance_only else draw_metric
 
     top_pt = page_h_pt - TOP_PT
-    for (letter, strata, caption), band_pt in zip(page_rows, bands, strict=True):
+    for (strata, caption), band_pt in zip(page_rows, bands, strict=True):
         y_pt = top_pt - title_band_pt - row_h_pt
         for column, name in enumerate(columns):
             x_pt = left_pt + column * (axis_w_pt + gap_pt)
@@ -397,13 +383,6 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
             ax.tick_params(axis="y", labelsize=plot_settings.axes["tick_size"])
             if column:
                 ax.set_ylabel("")
-        draw_panel_label(
-            fig,
-            letter,
-            left_pt - overhang_pt - Y_LABEL_W_PT - LETTER_W_PT / 2,
-            y_pt + row_h_pt,
-            gid=f"{_LABEL_GID}{letter}",
-        )
         top_pt = y_pt - band_pt
 
     # One shared y label per COLUMN rather than one per axes. Every row plots the same quantity, and
@@ -424,7 +403,7 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
         )
 
     _draw_alias_key(fig, page_h_pt, alias_entries, legend_height_pt)
-    page_strata = [stratum for _, strata, _ in page_rows for stratum in strata]
+    page_strata = [stratum for strata, _ in page_rows for stratum in strata]
     legend_frame = frame[frame.stratum.isin(page_strata)]
     if performance_only:
         _draw_performance_legend(fig, legend_frame, list(plotted), intervals, BOTTOM_PT - 4.0)
@@ -452,16 +431,12 @@ def _draw_page(  # noqa: PLR0913 - data, rows, bands, columns, title and aliases
 
 
 def _validate_text_layout(fig: plt.Figure) -> None:
-    """Reject title collisions, panel-letter collisions, and text outside the canvas."""
+    """Reject title collisions and text outside the canvas."""
     renderer = fig.canvas.get_renderer()
     titles = [axis.title for axis in fig.axes if axis.title.get_text()]
     for left, right in combinations(titles, 2):
         if left.get_window_extent(renderer).overlaps(right.get_window_extent(renderer)):
             raise ValueError(f"axis titles overlap: {left.get_text()!r} / {right.get_text()!r}")
-    panel_labels = [text for text in fig.findobj(Text) if text.get_gid() and text.get_gid().startswith(_LABEL_GID)]
-    for label in panel_labels:
-        if any(label.get_window_extent(renderer).overlaps(title.get_window_extent(renderer)) for title in titles):
-            raise ValueError(f"panel label {label.get_text()!r} overlaps an axis title")
     canvas = fig.bbox
     outside = []
     for text in fig.findobj(Text):
@@ -490,7 +465,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         DEFAULT_MIN_PSMS, help="Display floor: strata thinner than this are scored but not drawn"
     ),
 ) -> None:
-    """Emit lettered PDF/PNG pages stacking every stratum of the cell.
+    """Emit unlettered PDF/PNG pages stacking every stratum of the cell.
 
     With ``--metric both`` the two reported metrics sit side by side in one figure, sharing the
     stratum rows: column 1 is recall, column 2 precision. That is the layout the metrics deserve --
@@ -508,18 +483,26 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
     if not rows:
         raise ValueError("no strata to composite")
 
-    plotted_strata = [stratum for _, row_strata, _ in rows for stratum in row_strata]
+    plotted_strata = [stratum for row_strata, _ in rows for stratum in row_strata]
     aliases = _alias_entries(frame, plotted_strata)
     plot_frame = _aliased_frame(frame)
     if family == "capability":
         plot_frame = plot_frame[plot_frame.panel_key.isin(CAPABILITY_COMPARISON_MODELS)].copy()
-    bands = [measure_tick_band_pt(stratum_labels(plot_frame, strata)) for _, strata, _ in rows]
-    title_band_pt = measure_title_band_pt([caption for _, _, caption in rows])
+    bands = [measure_tick_band_pt(stratum_labels(plot_frame, strata)) for strata, _ in rows]
+    title_band_pt = measure_title_band_pt([caption for _, caption in rows])
     legend_frame = plot_frame.loc[plot_frame.stratum.isin(plotted_strata)]
     legend_height_pt = _measure_legend_height_pt(legend_frame, intervals, performance_only=family == "capability")
     pages = paginate(bands, title_band_pt, legend_height_pt, _alias_key_height_pt(aliases))
     metric_slug = "recall_precision" if metric == "both" else metric
     stem = f"ptm_holdout_v083_composite_{metric_slug}" + ("" if family == "all" else f"_{family}")
+    save_panel_legend(
+        legend_frame,
+        list(legend_frame.panel_key.unique()),
+        out_dir,
+        f"{stem}_legend",
+        intervals,
+        support_types=family != "capability",
+    )
 
     for number, indices in enumerate(pages, start=1):
         fig, page_h_pt, _ = _draw_page(
@@ -536,7 +519,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         fig.canvas.draw()
         validate_legend_height(fig, legend_height_pt)
         validate_stroke_widths(fig)
-        validate_text_sizes(list(fig.findobj(Text)), panel_label_gid_prefix=_LABEL_GID)
+        validate_text_sizes(list(fig.findobj(Text)))
         _validate_text_layout(fig)
 
         out_dir.mkdir(parents=True, exist_ok=True)
@@ -544,7 +527,7 @@ def composite(  # noqa: PLR0913 - runtag, cell, metric, family, destination and 
         written = save_figure_formats(fig, out_dir, f"{stem}{suffix}", savefig_kwargs={"bbox_inches": fig.bbox_inches})
         plt.close(fig)
         logger.info(
-            f"composited {len(indices)} rows, {sum(len(rows[index][1]) for index in indices)} strata, "
+            f"composited {len(indices)} rows, {sum(len(rows[index][0]) for index in indices)} strata, "
             f"183.0 x {page_h_pt / POINTS_PER_INCH * 25.4:.1f} mm -> {written}"
         )
 

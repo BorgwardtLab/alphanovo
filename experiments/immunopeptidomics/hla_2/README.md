@@ -35,10 +35,13 @@ Predictions, reference tables and run outputs are stored under `$IMMUNO/pxd6939_
 
 - `make_pxd6939_length_recall.py`: PTM-aware length recall/precision, reference-backbone recovery,
   top-allele motif mirrors, and the model legend. `--deleaked` selects the strict MetaPTCM v0.8.3
-  construction-time holdout.
+  construction-time holdout. Top-allele mirrors use vertical facets so each aligned core and its
+  observed flanks retain a full column of width.
 - `make_pxd6939_hla2_motif_mirror.py`: paired search/de novo motif mirrors using a frozen cohort and
   independent input-spectrum manifest. The predicted nine-residue binding core retains three measured
   flanking residues on each side. Missing predictions, nonbinders, and unusable cores remain counted.
+  Atlases that exceed the journal height limit split into numbered `_stack1`, `_stack2`, … files;
+  one `_populations.json` receipt covers every selected allele. Exports retain their authored canvas.
 - `materialize_nmii_cores.py`: per-DRB1 NetMHCIIpan %Rank_EL/core regeneration, with `build` and `merge`
   commands; `hla/alleles-ii` uses `drb1_alleles_pxd6939.txt` for its array.
 
@@ -71,3 +74,6 @@ All finalizers accept `-- --cohort PATH` or `COHORT_PATH`; otherwise they use th
 `input_cohort.json`. `hla/reeval` retains the class-II full-reference model subset; `hla/eval`
 evaluates the complete registered full/heldout matrix. Resource and input overrides are described
 in the [parent workflow guide](../README.md#scheduled-commands).
+
+Motif atlases use constrained layout to measure their title and tick bands. Rows
+retain a physical stroke-width clearance without a relative empty grid band.

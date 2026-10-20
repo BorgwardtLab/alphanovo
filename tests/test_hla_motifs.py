@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from experiments.immunopeptidomics.shared import motifs
+from experiments.immunopeptidomics.shared import logo, motifs
 
 A_IDX = motifs.AA_TO_IDX["A"]
 C_IDX = motifs.AA_TO_IDX["C"]
@@ -46,3 +46,18 @@ def test_jsd_is_base_two_distance_in_unit_interval() -> None:
 def test_ic_weighted_similarity_position_mismatch_raises() -> None:
     with pytest.raises(ValueError, match="position mismatch"):
         motifs.ic_weighted_similarity(np.zeros((9, 20)), np.zeros((8, 20)))
+
+
+def test_mirror_ceiling_folds_il_before_the_visible_glyph_cutoff() -> None:
+    residues = [residue for residue in motifs.AMINO_ACIDS if residue not in "IL"]
+    sequences = ["I" * 9] * 27 + ["L" * 9] * 27 + [residue * 9 for residue in residues for _ in range(7)]
+    frequencies = np.array([27, 27, *([7] * len(residues))]) / len(sequences)
+    unfurled_information = np.log2(20) + np.sum(frequencies * np.log2(frequencies))
+    assert 27 / len(sequences) * unfurled_information < logo.MIN_LETTER_HEIGHT_BITS
+    heights, _, _ = logo._aligned_sequences_to_heights(sequences, 9)
+    assert heights["L"].eq(0).all()
+    assert heights["I"].gt(logo.MIN_LETTER_HEIGHT_BITS).all()
+    ordinary = logo.shared_mirror_ylim([(sequences, sequences)])
+    displayed = logo.shared_mirror_ylim([(sequences, sequences)], isoleucine_as_leucine=True)
+    assert ordinary == displayed
+    assert displayed == pytest.approx(heights["I"].max())

@@ -24,6 +24,8 @@ from matplotlib.axes import Axes
 from matplotlib.container import ErrorbarContainer
 from matplotlib.figure import Figure
 from matplotlib.font_manager import FontProperties, findfont
+from matplotlib.legend import Legend
+from matplotlib.lines import Line2D
 from matplotlib.text import Text
 from matplotlib.ticker import PercentFormatter
 from matplotlib.transforms import Bbox
@@ -43,7 +45,6 @@ from alphanovo.utils.figures.figure import create_figure
 from alphanovo.utils.figures.fonts import MANUSCRIPT_FONT_FAMILY
 from alphanovo.utils.figures.layout import (
     add_axes_pt,
-    draw_panel_label,
     set_axes_rect_pt,
     set_axis_xlabel_bottom,
     set_text_bottom,
@@ -94,7 +95,10 @@ from experiments.immunopeptidomics.shared.deleak import (
 )
 from experiments.immunopeptidomics.shared.input_evidence import load_input_spectra
 from experiments.immunopeptidomics.shared.logo import draw_mirror_logo, shared_mirror_ylim
-from experiments.immunopeptidomics.shared.panel_style import MODEL_DISPLAY, apply_panel_style
+from experiments.immunopeptidomics.shared.panel_style import (
+    apply_panel_style,
+    canonical_model_name,
+)
 from experiments.immunopeptidomics.shared.search_recovery import draw_recovery_counts, recovery_counts
 
 app = typer.Typer(add_completion=False, help=__doc__)
@@ -117,7 +121,7 @@ DEFAULT_OUTPUT = Path("/fs/pool/pool-mann-borgwardt/alphanovo/figure_data/benchm
 OUTPUT = Path(os.environ.get(BENCHMARK_OUTPUT_DIR_ENV, DEFAULT_OUTPUT.parent)) / "benchmark_composite.pdf"
 FIGURE_DATA_CACHE_ROOT = OUTPUT.parent / "cache"
 FIGURE_DATA_CACHE_MANIFEST = FIGURE_DATA_CACHE_ROOT / "benchmark_composite_data.json"
-FIGURE_DATA_CACHE_SCHEMA_VERSION = 8
+FIGURE_DATA_CACHE_SCHEMA_VERSION = 9
 DATASET = "five_deleaked"
 NO_ENRICHMENT_TITLE = "Tryptic, no enrichment"
 PANEL_COLUMNS = 6
@@ -201,16 +205,14 @@ HLA_ROW_LABEL_WEIGHT = "bold"
 HLA_AXES_BOTTOM_PT = 17.0
 HLA_AXES_HEIGHT_PT = HLA_STANDARD_CELL_WIDTH_PT
 HLA_AXIS_TITLE_BAND_PT = 19.0
-HLA_PANEL_LABEL_BAND_PT = 10.0
-HLA_ROW_HEIGHT_PT = HLA_AXES_BOTTOM_PT + HLA_AXES_HEIGHT_PT + HLA_AXIS_TITLE_BAND_PT + HLA_PANEL_LABEL_BAND_PT
+HLA_ROW_HEIGHT_PT = HLA_AXES_BOTTOM_PT + HLA_AXES_HEIGHT_PT + HLA_AXIS_TITLE_BAND_PT
 HLA_ROW_GAP_PT = 7.0
 BENCHMARK_HLA_GAP_PT = 4.0
 MOTIFS_PER_CLASS = 2
 CELL_TICK_LABEL_SIZE_PT = FIGURE_TEXT_SIZE_PT
 HLA_TITLE_SIZE_PT = FIGURE_TEXT_SIZE_PT
 PERFORMANCE_MARKER_SIZE_PT = 3.0
-LEGEND_COLUMNS = 6
-LEGEND_WIDTH_FRACTION = 0.75
+LEGEND_COLUMNS = 5
 LEGEND_HEIGHT_PT = 13.0
 LEGEND_BOTTOM_PAD_PT = 1.5
 LEGEND_HLA_GAP_PT = 13.0
@@ -223,19 +225,6 @@ HLA1_NON_TRYPTIC_CONTRAST_ALLELE = "B*15:01"
 BENCHMARK_BAR_METRICS = ("pep_recall", "pep_precision")
 BOOTSTRAP_CI_ATOL = np.finfo(np.float64).eps
 HLA_KINDS = ("hla1", "hla2")
-COMPOSITE_GROUP_LABELS = tuple("abcdefgh")
-COMPOSITE_GROUP_LABEL_GID_PREFIX = "composite-group-label-"
-COMPOSITE_GROUP_LABEL_WEIGHT = "black"
-COMPOSITE_GROUP_LABEL_TOP_PAD_PT = float(plot_settings.panel_label["size"])
-COMPOSITE_GROUP_LABEL_LEFT_PT = 2.0
-COMPOSITE_GROUP_LABEL_BEFORE_GROUP_PT = 20.0
-COMPOSITE_MOTIF_LABEL_BEFORE_GROUP_PT = 16.0
-COMPOSITE_RECOVERY_LABEL_BEFORE_GROUP_PT = 4.0
-COMPOSITE_HLA_GROUP_LABEL_OFFSETS_PT = (
-    COMPOSITE_RECOVERY_LABEL_BEFORE_GROUP_PT,
-    0.0,
-    COMPOSITE_MOTIF_LABEL_BEFORE_GROUP_PT,
-)
 MANUSCRIPT_BOLD_WEIGHT = 700
 
 
@@ -979,7 +968,7 @@ def _model_abbreviations(models: Sequence[str]) -> tuple[str, ...]:
 
 
 def _recovery_model_abbreviations(models: Sequence[str]) -> tuple[str, ...]:
-    canonical_names = tuple(MODEL_DISPLAY[model].replace("π-", "Pi").replace(" ", "") for model in models)
+    canonical_names = tuple(canonical_model_name(model) for model in models)
     return _model_abbreviations(canonical_names)
 
 
@@ -1063,30 +1052,24 @@ def _draw_curve_group(axes: AxesGrid, data: BenchmarkData) -> None:
                 )
 
 
-def _draw_benchmark(fig: Figure, axes: AxesGrid, data: BenchmarkData) -> float:
-    cell_width = _position_benchmark_axes(axes)
-    _draw_bar_group(axes, data)
-    _draw_curve_group(axes, data)
-    legend_models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
-    handles = model_legend_handles(legend_models)
+def _benchmark_legend_handles(models: Sequence[str]) -> list[Line2D]:
+    handles = model_legend_handles(models)
     if len(handles) > 2 * LEGEND_COLUMNS:
         raise ValueError(f"{len(handles)} models exceed the two-row legend capacity")
     for handle in handles:
         handle.set_markersize(PERFORMANCE_MARKER_SIZE_PT)
-    for model, handle in zip(legend_models, handles, strict=True):
+    for model, handle in zip(models, handles, strict=True):
         handle.set_label(_model_legend_label(model))
-    legend_width = (PANEL_WIDTH_PT - ATLAS_LEFT_PT - ATLAS_RIGHT_PT) * LEGEND_WIDTH_FRACTION
-    legend_left = ATLAS_LEFT_PT
+    return handles
+
+
+def _draw_model_legend(fig: Figure, models: Sequence[str]) -> Legend:
+    handles = _benchmark_legend_handles(models)
+    assert handles, "the benchmark legend requires at least one model"
     legend = fig.legend(
         handles=handles,
-        loc="lower left",
-        bbox_to_anchor=(
-            legend_left / PANEL_WIDTH_PT,
-            LEGEND_BOTTOM_PAD_PT / PAGE_HEIGHT_PT,
-            legend_width / PANEL_WIDTH_PT,
-            LEGEND_HEIGHT_PT / PAGE_HEIGHT_PT,
-        ),
-        mode="expand",
+        loc="lower center",
+        bbox_to_anchor=(0.5, LEGEND_BOTTOM_PAD_PT / PAGE_HEIGHT_PT),
         frameon=False,
         ncol=min(LEGEND_COLUMNS, len(handles)),
         fontsize=FIGURE_TEXT_SIZE_PT,
@@ -1100,6 +1083,15 @@ def _draw_benchmark(fig: Figure, axes: AxesGrid, data: BenchmarkData) -> float:
     for text in legend.get_texts():
         if text.get_text() == _model_legend_label("AlphaNovo"):
             text.set_fontweight("bold")
+    return legend
+
+
+def _draw_benchmark(fig: Figure, axes: AxesGrid, data: BenchmarkData) -> float:
+    cell_width = _position_benchmark_axes(axes)
+    _draw_bar_group(axes, data)
+    _draw_curve_group(axes, data)
+    legend_models = bars._lookups(data.direct, data.table, DATASET, "pep_recall")[0]
+    _draw_model_legend(fig, legend_models)
     bar_titles = [axes[0][index].get_title() for index in range(3)]
     curve_titles = [axes[0][index].get_title() for index in range(3, 6)]
     expected_titles = [_benchmark_header(column, data.totals[index])[0] for index, column in enumerate(data.columns)]
@@ -1314,76 +1306,6 @@ def _draw_hla_row_labels(
         text.set_gid(f"{HLA_ROW_LABEL_GID_PREFIX}{kind}")
 
 
-def _composite_group_label_specs(
-    benchmark_axes: AxesGrid,
-    hla_rows: Sequence[HlaAxes],
-) -> tuple[tuple[str, float, float, tuple[Axes, ...]], ...]:
-    if len(hla_rows) != len(HLA_KINDS):
-        raise ValueError(f"expected {len(HLA_KINDS)} HLA rows, got {len(hla_rows)}")
-    benchmark_top = PAGE_HEIGHT_PT - COMPOSITE_GROUP_LABEL_TOP_PAD_PT
-    specs = [
-        (
-            COMPOSITE_GROUP_LABELS[0],
-            COMPOSITE_GROUP_LABEL_LEFT_PT,
-            benchmark_top,
-            tuple(benchmark_axes[0][:3]),
-        ),
-        (
-            COMPOSITE_GROUP_LABELS[1],
-            benchmark_axes[0][3].get_position().x0 * PANEL_WIDTH_PT - COMPOSITE_GROUP_LABEL_BEFORE_GROUP_PT,
-            benchmark_top,
-            tuple(benchmark_axes[0][3:]),
-        ),
-    ]
-    hla_group_labels = (COMPOSITE_GROUP_LABELS[2:5], COMPOSITE_GROUP_LABELS[5:8])
-    for kind, labels, row in zip(HLA_KINDS, hla_group_labels, hla_rows, strict=True):
-        title_top = row.recall.get_position().y1 * PAGE_HEIGHT_PT + HLA_AXIS_TITLE_BAND_PT + HLA_PANEL_LABEL_BAND_PT
-        groups = (
-            (row.recovery,),
-            (row.recall, row.precision),
-            row.motifs,
-        )
-        group_lefts = tuple(
-            group[0].get_position().x0 * PANEL_WIDTH_PT - offset
-            for group, offset in zip(groups, COMPOSITE_HLA_GROUP_LABEL_OFFSETS_PT, strict=True)
-        )
-        if kind == "hla2":
-            group_lefts = (*group_lefts[:-1], group_lefts[-1] + HLA2_FLANK_WIDTH_PT)
-        for label, group, group_left in zip(labels, groups, group_lefts, strict=True):
-            specs.append(
-                (
-                    label,
-                    group_left,
-                    title_top,
-                    tuple(group),
-                )
-            )
-    label_rows = (specs[:2], specs[2:5], specs[5:8])
-    for row in label_rows:
-        row_tops = [spec[2] for spec in row]
-        if not np.allclose(row_tops, row_tops[0], atol=1e-12, rtol=0):
-            raise AssertionError(f"group labels are not aligned within their row: {row_tops}")
-    hla_columns = np.array([[spec[1] for spec in specs[2:5]], [spec[1] for spec in specs[5:8]]])
-    if not np.allclose(hla_columns[0], hla_columns[1], atol=1e-12, rtol=0):
-        raise AssertionError(f"HLA group label columns are not aligned: {hla_columns.tolist()}")
-    if tuple(label for label, _x, _y, _axes in specs) != COMPOSITE_GROUP_LABELS:
-        raise AssertionError(f"composite group labels are incomplete: {specs}")
-    return tuple(specs)
-
-
-def _draw_composite_group_labels(
-    fig: Figure,
-    benchmark_axes: AxesGrid,
-    hla_rows: Sequence[HlaAxes],
-    bold_font: FontProperties,
-) -> None:
-    for label, x, y, _axes in _composite_group_label_specs(benchmark_axes, hla_rows):
-        text = draw_panel_label(fig, label, x, y, gid=f"{COMPOSITE_GROUP_LABEL_GID_PREFIX}{label}")
-        text.set_fontproperties(bold_font)
-        text.set_fontsize(plot_settings.panel_label["size"])
-        text.set_fontweight(COMPOSITE_GROUP_LABEL_WEIGHT)
-
-
 def _gid_texts(fig: Figure) -> dict[str, Text]:
     texts: dict[str, Text] = {}
     for text in fig.texts:
@@ -1525,7 +1447,11 @@ def _validate_hla_xlabels(fig: Figure, kind: str, row: HlaAxes, motif_label: Tex
 
 def _validate_bottom_legend_clearance(fig: Figure, row: HlaAxes, motif_label: Text) -> None:
     renderer = fig.canvas.get_renderer()
-    legend_top = max(legend.get_window_extent(renderer).y1 for legend in fig.legends)
+    assert len(fig.legends) == 1, "the composite requires one shared model legend"
+    legend_box = fig.legends[0].get_window_extent(renderer)
+    if abs((legend_box.x0 + legend_box.x1) / 2 - fig.bbox.width / 2) > 0.5:
+        raise AssertionError("the shared model legend is not centered on the composite")
+    legend_top = legend_box.y1
     label_bottom = min(text.get_window_extent(renderer).y0 for text in _hla_aligned_xlabels(row, motif_label))
     minimum_gap_pixels = LEGEND_LABEL_CLEARANCE_PT * fig.dpi / 72.0
     if label_bottom < legend_top + minimum_gap_pixels:
@@ -1597,37 +1523,16 @@ def _validate_hla_row_labels(fig: Figure, hla_rows: Sequence[HlaAxes]) -> None:
             raise AssertionError(f"{kind} row label leaves the fixed canvas")
 
 
-def _validate_composite_group_labels(
-    fig: Figure,
-    benchmark_axes: AxesGrid,
-    hla_rows: Sequence[HlaAxes],
-) -> None:
-    renderer = fig.canvas.get_renderer()
-    labels = {
-        text.get_gid().removeprefix(COMPOSITE_GROUP_LABEL_GID_PREFIX): text
+def _validate_unlettered_panels(fig: Figure) -> None:
+    letters = [
+        text.get_text()
         for text in fig.texts
-        if text.get_gid() and text.get_gid().startswith(COMPOSITE_GROUP_LABEL_GID_PREFIX)
-    }
-    if set(labels) != set(COMPOSITE_GROUP_LABELS):
-        raise AssertionError(f"composite group labels are incomplete: {sorted(labels)}")
-    title_axes = [axis for row in benchmark_axes for axis in row if axis.get_title()] + [
-        axis for row in hla_rows for axis in _hla_row_axes(row)
+        if text.get_visible()
+        and text.get_text().strip() in "abcdefghijklmnopqrstuvwxyz"
+        and len(text.get_text().strip()) == 1
     ]
-    for label, x, y, _group_axes in _composite_group_label_specs(benchmark_axes, hla_rows):
-        text = labels[label]
-        if text.get_text() != label:
-            raise AssertionError(f"group label {label} renders as {text.get_text()!r}")
-        anchor = fig.transFigure.transform(text.get_position())
-        expected_anchor = fig.transFigure.transform((x / PANEL_WIDTH_PT, y / PAGE_HEIGHT_PT))
-        if not np.allclose(anchor, expected_anchor, atol=1e-6, rtol=0):
-            raise AssertionError(f"group label {label} is misplaced: {anchor} != {expected_anchor}")
-        if not np.isclose(text.get_fontsize(), plot_settings.panel_label["size"]):
-            raise AssertionError(f"group label {label} has the wrong font size: {text.get_fontsize()}")
-        if text.get_fontweight() != COMPOSITE_GROUP_LABEL_WEIGHT:
-            raise AssertionError(f"group label {label} has the wrong weight: {text.get_fontweight()}")
-        label_box = text.get_window_extent(renderer)
-        if any(label_box.overlaps(axis.title.get_window_extent(renderer)) for axis in title_axes):
-            raise AssertionError(f"group label {label} overlaps an axis title")
+    if letters:
+        raise AssertionError(f"panel letters must be applied during assembly: {letters}")
 
 
 def _validate_model_labels(texts: Sequence[Text]) -> None:
@@ -1663,8 +1568,6 @@ def _validate_harmonized_text_sizes(
     wrong_sizes = []
     for text in texts:
         gid = text.get_gid()
-        if gid and gid.startswith(COMPOSITE_GROUP_LABEL_GID_PREFIX):
-            continue
         if gid and gid.startswith(BENCHMARK_SPECIES_GID_PREFIX):
             expected = BENCHMARK_SPECIES_SIZE_PT
         elif id(text) in annotation_ids:
@@ -1943,7 +1846,7 @@ def _validate_figure(
     _validate_xaxis_label_sizes(fig)
     _validate_bar_model_labels(fig, benchmark_axes)
     _validate_recovery_model_labels(fig, hla_rows)
-    _validate_composite_group_labels(fig, benchmark_axes, hla_rows)
+    _validate_unlettered_panels(fig)
     texts = [
         text for text in fig.findobj(match=Text) if text.get_visible() and text.get_text() and text.get_text().strip()
     ]
@@ -1982,7 +1885,7 @@ def main(
         help="Rebuild the validated plot-data cache before rendering.",
     ),
 ) -> None:
-    """Render the species/HLA benchmark composite from validated benchmark and native HLA evidence.
+    """Render the validated species/HLA composite with its centered model legend.
 
     Parameters
     ----------
@@ -2018,7 +1921,6 @@ def main(
             _align_hla_xlabels(fig, hla_rows)
             _align_benchmark_headers(fig, benchmark_axes)
             _draw_hla_row_labels(fig, hla_rows, bold_font)
-            _draw_composite_group_labels(fig, benchmark_axes, hla_rows, bold_font)
             normalize_tick_label_sizes(fig, CELL_TICK_LABEL_SIZE_PT)
             _align_bar_model_labels(fig, benchmark_axes)
             _align_recovery_model_labels(fig, hla_rows)
