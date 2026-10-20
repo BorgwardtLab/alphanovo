@@ -87,7 +87,11 @@ cropping does not filter spectra or recompute performance.
 `histogram_coordinate_audit.py` proves that the original model-input coordinate
 equals the recorded window midpoint within 1e-9 Th. Its producer verifies the
 original HDF scalar metadata against `selection.json` and binds the exact
-histogram CSV. The portable receipt lets the renderer verify this relabelling
+histogram CSV. It recomputes every Th bin for reference offsets and both window
+edges from the source spectra, including their complete denominators. A ppm
+histogram or a different bin population cannot certify the coordinate labels.
+Regenerate older receipts that lack this source-bin proof. The portable receipt
+lets the renderer verify this relabelling
 without accessing the HDFs. Generate it at a fresh destination when preparing
 new inputs, then pass that path with `--coordinate-audit-path`:
 

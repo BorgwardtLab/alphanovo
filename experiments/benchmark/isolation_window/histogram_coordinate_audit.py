@@ -10,6 +10,7 @@ import h5py
 import numpy as np
 import pandas as pd
 
+from experiments.benchmark.isolation_window.reference_histograms import HistogramUnit, reference_offsets
 from experiments.benchmark.isolation_window.scan_geometry import _metadata_hash, _physical_identity
 
 MAX_TOLERANCE_TH = 1e-9
@@ -19,6 +20,7 @@ COORDINATE_COLUMNS = (
     "isolation_window_lower_offset",
     "isolation_window_upper_offset",
 )
+AUDITED_QUANTITIES = ("reference_minus_input", "window_lower_edge", "window_upper_edge")
 
 
 def _sha256(path: Path) -> str:
@@ -64,6 +66,47 @@ def _histogram_counts(histogram: pd.DataFrame, dataset: str) -> int:
     if reference.empty or len(denominators) != 1 or reference["count"].sum() != denominators[0]:
         raise ValueError(f"Histogram must retain the complete reference-spectrum population: {dataset}")
     return int(denominators[0])
+
+
+def _histogram_bins(histogram: pd.DataFrame, dataset: str, quantity: str) -> tuple[np.ndarray, np.ndarray]:
+    distribution = histogram.loc[histogram.dataset.eq(dataset) & histogram.quantity.eq(quantity)].sort_values(
+        "bin_left"
+    )
+    if distribution.empty:
+        raise ValueError(f"Missing source histogram distribution: {dataset}:{quantity}")
+    values = distribution[["bin_left", "bin_right", "count", "n_spectra"]].to_numpy(dtype=float)
+    if not np.isfinite(values).all():
+        raise ValueError(f"Histogram bins and spectrum counts must be finite: {dataset}:{quantity}")
+    left, right, counts, totals = values.T
+    if (right <= left).any() or not np.array_equal(right[:-1], left[1:]):
+        raise ValueError(f"Histogram requires contiguous, nonoverlapping bins: {dataset}:{quantity}")
+    n_spectra = _histogram_counts(histogram, dataset)
+    if (
+        (counts < 0).any()
+        or not np.equal(counts, np.floor(counts)).all()
+        or not np.equal(totals, n_spectra).all()
+        or counts.sum() != n_spectra
+    ):
+        raise ValueError(f"Histogram must retain the complete reference-spectrum population: {dataset}:{quantity}")
+    edges = np.concatenate((left, right[-1:]))
+    assert len(edges) == len(counts) + 1
+    assert np.all(np.diff(edges) > 0)
+    return edges, counts.astype(np.int64)
+
+
+def _validate_source_histograms(histogram: pd.DataFrame, dataset: str, frame: pd.DataFrame) -> None:
+    offsets = reference_offsets(frame.assign(dataset=dataset), precursor_mass_tol=0.0, unit=HistogramUnit.th)
+    shared_edges = None
+    for quantity in AUDITED_QUANTITIES:
+        edges, counts = _histogram_bins(histogram, dataset, quantity)
+        if shared_edges is not None and not np.array_equal(edges, shared_edges):
+            raise ValueError(f"Source histogram distributions require common bin edges: {dataset}")
+        expected, _ = np.histogram(offsets[quantity].to_numpy(), bins=edges)
+        if not np.array_equal(counts, expected) or expected.sum() != len(frame):
+            raise ValueError(f"Histogram counts differ from original source coordinates in Th: {dataset}:{quantity}")
+        shared_edges = edges
+    assert shared_edges is not None
+    assert len(offsets) == len(frame)
 
 
 def _validate_tolerance(tolerance: float) -> None:
@@ -134,6 +177,7 @@ def export_coordinate_audit(
         maximum = float(np.max(np.abs(difference)))
         if maximum > tolerance_th:
             raise ValueError(f"Saved histogram coordinate is not centred on the recorded window midpoint: {dataset}")
+        _validate_source_histograms(histogram, dataset, frame)
         measurements.append(
             {
                 "dataset": dataset,
@@ -150,6 +194,7 @@ def export_coordinate_audit(
         "selection_sha256": hashlib.sha256(selection_bytes).hexdigest(),
         "histogram_sha256": hashlib.sha256(histogram_bytes).hexdigest(),
         "datasets": names,
+        "histogram_quantities": list(AUDITED_QUANTITIES),
         "tolerance_th": tolerance_th,
         "midpoint_definition": "isolation_window_target_mz + (isolation_window_upper_offset - isolation_window_lower_offset) / 2",
         "saved_coordinate": "reference theoretical m/z - historical model-input m/z",
@@ -185,6 +230,8 @@ def load_coordinate_audit(
         unchanged histograms within the explicitly measured tolerance.
     """
     report = json.loads(audit_path.read_bytes())
+    if "histogram_quantities" not in report or report["histogram_quantities"] != list(AUDITED_QUANTITIES):
+        raise ValueError("Regenerate the coordinate audit with original source histogram validation.")
     if report["datasets"] != _datasets(datasets):
         raise ValueError("Displayed datasets differ from the coordinate audit.")
     if report["selection_sha256"] != _sha256(selection_path) or report["histogram_sha256"] != _sha256(histogram_path):
@@ -199,6 +246,8 @@ def load_coordinate_audit(
         raise ValueError("Coordinate measurements must match every displayed dataset exactly once.")
     for measurement in report["measurements"]:
         dataset = measurement["dataset"]
+        for quantity in AUDITED_QUANTITIES:
+            _histogram_bins(histogram, dataset, quantity)
         if (
             measurement["source_metadata_sha256"] != sources[dataset]["metadata_sha256"]
             or measurement["n_spectra"] != sources[dataset]["n_spectra"]
