@@ -549,7 +549,6 @@ training, initialization, augmentation, and selection history. Its metadata reco
 validation-based checkpoint selection. Test-set independence remains unverified,
 including for PXD006939, because the available peptide-exclusion rules and
 training-corpus census cannot be linked completely to those weights.
-`--require-held-out` still requires the missing checkpoint history.
 
 Native decoding settings differ by model. AlphaNovo uses the acquisition-backed
 window constraints and source-specific ppm exception described above. Binding
