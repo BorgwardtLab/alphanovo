@@ -17,6 +17,4 @@ min_peptide_len: 6
 compute_metrics: false
 
 output_path: null
-# Also write <name>.hdf (alphabase SpecLibFlat with the candidate spectra). The predictions CSV
-# always carries sequence_with_bags for HDF inputs; this flag only controls the HDF export.
 save_speclib: true
