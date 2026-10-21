@@ -49,7 +49,7 @@ def main() -> None:
         conf_array = np.exp(conf_tensor.numpy())
         tokens = tokenize_sequences(sequences, mods, mod_sites)
         df["peptide_prediction_detokenized_demodified"] = [
-            alphabet.decode(t, remove_special_tokens=True, remove_modifications=True) for t in tokens
+            alphabet.detokenize(t.tolist(), remove_modifications=True) for t in tokens
         ]
         df["tokens"] = tokens
         df["confidence"] = conf_array

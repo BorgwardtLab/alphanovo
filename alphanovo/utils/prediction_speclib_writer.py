@@ -88,11 +88,12 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     return source_precursor, speclib_flat.fragment_df
 
 
-def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataFrame | None:
+def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataFrame:
     """Convert predictions to alphabase format with sequence/mods/mod_sites columns.
 
     Decodes token predictions to sequence strings and extracts modification
-    annotations. Filters out empty sequences and those exceeding alphabase limits.
+    annotations. Drops empty sequences and those exceeding alphabase's length limit,
+    so the result can be empty.
 
     Parameters
     ----------
@@ -103,8 +104,8 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
 
     Returns
     -------
-    pd.DataFrame | None
-        DataFrame with sequence, mods, mod_sites, nAA columns added, or None if all empty.
+    pd.DataFrame
+        DataFrame with sequence, mods, mod_sites, nAA columns added.
 
     Examples
     --------
@@ -156,10 +157,6 @@ def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataF
         dropped = predictions.loc[dropped_mask, "spec_idx"].nunique()
         logger.warning(f"Dropping {dropped} predictions with empty decoded sequences before SpecLib export.")
         predictions = predictions.loc[~dropped_mask].copy()
-
-    if predictions.empty:
-        logger.warning("All decoded sequences are empty; skipping SpecLib export.")
-        return None
     return predictions
 
 
@@ -466,8 +463,6 @@ def compute_sequence_with_bags(*, results: Results, alphabet: Alphabet, speclib_
         ``_prepare_predictions_table`` keeps.
     """
     predictions = _prepare_predictions_table(results, alphabet)
-    if predictions is None:
-        return pd.DataFrame(columns=["spec_idx", "beam_rank", PREDICTION_COLUMN_BAGS])
     source_precursor, source_fragment = _prepare_source_tables(speclib_flat)
     candidates = _attach_source_metadata(predictions, source_precursor)[
         [
@@ -537,14 +532,12 @@ def export_predictions_as_speclib(
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    if results.predictions.empty:
-        logger.warning("No predictions available; skipping SpecLib export.")
+    predictions = _prepare_predictions_table(results, alphabet)
+    if predictions.empty:
+        logger.warning("No predictions with a decoded sequence; skipping SpecLib export.")
         return
 
     source_precursor, source_fragment = _prepare_source_tables(speclib_flat)
-    predictions = _prepare_predictions_table(results, alphabet)
-    if predictions is None:
-        return
 
     joined = _attach_source_metadata(predictions, source_precursor)
     joined, fragment_df = _reindex_fragment_data(joined, source_precursor, source_fragment)

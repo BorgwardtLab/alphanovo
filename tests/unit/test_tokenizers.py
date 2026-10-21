@@ -357,15 +357,34 @@ class TestAlphabetDecoding:
         assert len(result) == 7
         assert all(len(c) == 1 for c in result)
 
-    def test_decode_remove_modifications(self, alphabet, test_peptide_base):
-        """Test decoding with modification removal."""
-        # Encode a modified sequence
-        encoded = alphabet.encode(test_peptide_base, "Oxidation@M", "5")
-        indices = torch.tensor(encoded)
-        result = alphabet.decode(indices, remove_modifications=True)
-        # Should have modifications stripped
-        assert "[" not in result
-        assert "@" not in result
+    def test_detokenize_remove_modifications(self, alphabet):
+        encoded = alphabet.encode("PEPTMDE", "Oxidation@M", "5")
+        assert alphabet.detokenize(encoded) == "PEPT[Oxidation@M]DE"
+        assert alphabet.detokenize(encoded, remove_modifications=True) == "PEPTMDE"
+
+    def test_detokenize_stops_at_first_eos(self, alphabet):
+        tokens = [
+            alphabet.cls_idx,
+            *alphabet.encode("PEP", "", ""),
+            alphabet.eos_idx,
+            *alphabet.encode("TIDE", "", ""),
+            alphabet.eos_idx,
+        ]
+        assert alphabet.detokenize(tokens) == "PEP"
+
+    def test_detokenize_drops_padding_inside_sequence(self, alphabet):
+        tokens = [
+            alphabet.cls_idx,
+            *alphabet.encode("PE", "", ""),
+            alphabet.padding_idx,
+            *alphabet.encode("P", "", ""),
+            alphabet.eos_idx,
+        ]
+        assert alphabet.detokenize(tokens) == "PEP"
+
+    def test_detokenize_without_eos_keeps_everything(self, alphabet):
+        tokens = [alphabet.cls_idx, *alphabet.encode("PEPTIDE", "", ""), alphabet.padding_idx, alphabet.padding_idx]
+        assert alphabet.detokenize(tokens) == "PEPTIDE"
 
     def test_decode_to_mass_equivalent(self, alphabet):
         """Test decoding to mass equivalent tokens."""

@@ -519,7 +519,6 @@ class Alphabet:
         to_mass_equivalent: bool = False,
         remove_special_tokens: bool = False,
         to_single_char: bool = False,
-        remove_modifications: bool = False,
     ) -> str | list[str]:
         """
         Decode token indices back to a peptide sequence.
@@ -532,8 +531,6 @@ class Alphabet:
                 sequence. Defaults to False.
             to_single_char: Whether to convert tokens to their single character
                 equivalents. Defaults to False.
-            remove_modifications: Whether to remove modifications from the decoded
-                sequence. Defaults to False.
 
         Returns
         -------
@@ -544,8 +541,6 @@ class Alphabet:
             indices = cast("torch.Tensor", self.remove_special_tokens(indices))
         if to_mass_equivalent:
             indices = self._decode_to_mass_equivalent(indices)
-        if remove_modifications:
-            indices = self._remove_modified_residues(indices)
 
         def _decode(indices: torch.Tensor) -> str:
             if to_single_char:
@@ -562,8 +557,7 @@ class Alphabet:
         """
         Decode one token list up to its first EOS, skipping CLS and padding tokens.
 
-        Gives the same string as ``decode`` on ``torch.tensor(indices)`` with
-        ``remove_special_tokens=True`` and the same ``remove_modifications``, without building tensors.
+        Tokens after the first EOS are ignored; CLS and padding tokens anywhere are dropped.
 
         Parameters
         ----------
@@ -747,22 +741,6 @@ class Alphabet:
         seq_mask = mask.squeeze(0)
         keep = seq_mask & (seq != self.cls_idx) & (seq != self.padding_idx) & (seq != self.eos_idx)
         return seq[keep]
-
-    def _remove_modified_residues(self, indices: torch.Tensor) -> torch.Tensor:
-        """
-        This function does two things:
-        1. it swaps modified residues for their unmodified counterparts
-        2. it removes any modification token that does not have a corresponding unmodified residue
-        """
-        stripped_indices = indices.clone()
-        for mod_idx, unmod_idx in self.mod_to_unmod_idx.items():
-            stripped_indices[stripped_indices == mod_idx] = unmod_idx
-
-        mask = torch.ones_like(stripped_indices, dtype=torch.bool)
-        for idx in self.unmapped_modification_indices:
-            mask = mask & (stripped_indices != idx)
-
-        return stripped_indices[mask]
 
     def pad_to_length(
         self,
