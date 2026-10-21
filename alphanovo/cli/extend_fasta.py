@@ -159,7 +159,14 @@ def _load_filtered_peptides(
     rows_passed_score = len(df)
 
     if options.require_full_coverage:
-        df = df[~df[PREDICTION_COLUMN_BAGS].astype(str).str.contains(r"\[", regex=True, na=False)]
+        bags_column = df[PREDICTION_COLUMN_BAGS]
+        missing_bags = bags_column.isna() | (bags_column.astype(str).str.strip() == "")
+        if missing_bags.any():
+            logger.warning(
+                f"Dropping {int(missing_bags.sum())} predictions without {PREDICTION_COLUMN_BAGS}; "
+                "coverage cannot be established for them."
+            )
+        df = df[~missing_bags & ~bags_column.astype(str).str.contains("[", regex=False)]
     rows_passed_coverage = len(df)
 
     peptides = [normalize_peptide_sequence(peptide) for peptide in df[PREDICTION_COLUMN_PEPTIDE_UNMODIFIED].astype(str)]

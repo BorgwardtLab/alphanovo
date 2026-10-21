@@ -1,9 +1,9 @@
 from pathlib import Path
 
-import numpy as np
 import pandas as pd
 import pytest
 import torch
+from alphabase.peptide.fragment import create_fragment_mz_dataframe
 from alphabase.spectral_library.flat import SpecLibFlat
 
 from alphanovo.dataset.dataset import InMemoryDataset
@@ -171,12 +171,16 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
         }
     )
     results = Results(metrics=None, predictions=predictions_df, name="test_export")
+    sequence_with_bags = compute_sequence_with_bags(
+        results=results, alphabet=alphabet, speclib_flat=dataset.speclib_flat
+    )
+    results.predictions = _attach_sequence_with_bags(results.predictions, sequence_with_bags)
 
     output_path = tmp_path / "test_export.hdf"
     export_predictions_as_speclib(
         results=results,
         alphabet=alphabet,
-        dataset=dataset,
+        speclib_flat=dataset.speclib_flat,
         output_path=output_path,
     )
 
@@ -198,7 +202,9 @@ def test_export_predictions_as_speclib_preserves_beam_identity(tmp_path, alphabe
     assert by_beam.loc[1, "mod_sites"] == ""
     assert prec_df["source_spec_idx"].eq(spec_idx).all()
     assert prec_df["score"].notna().all()
-    assert prec_df["sequence_with_bags"].str.len().gt(0).all()
+    assert by_beam["sequence_with_bags"].to_dict() == (
+        results.predictions.set_index("beam_rank")[PREDICTION_COLUMN_BAGS].to_dict()
+    )
     assert "sequence_coverage" in prec_df.columns
     assert "sequence_gini" in prec_df.columns
     assert exported.fragment_df.shape[0] > 0
@@ -229,41 +235,62 @@ def test_attach_sequence_with_bags_distinguishes_beams_for_same_spectrum():
     ]
 
 
-def test_compute_sequence_with_bags_matches_exported_library(tmp_path, alphabet, encode_tokens):
-    dataset = InMemoryDataset(str(Path(__file__).resolve().parent / "test_data" / "Apis_mellifera.hdf"))
-    fragments = dataset.speclib_flat.fragment_df
-    repeated = np.arange(1, len(fragments), 3)
-    fragments.loc[repeated, "mz"] = fragments["mz"].to_numpy()[repeated - 1]
-    fragments.loc[repeated, "intensity"] = 0.0
-    predictions_df = pd.DataFrame(
-        [
-            {
-                "spec_idx": precursor["spec_idx"],
-                "beam_rank": beam_rank,
-                "peptide_prediction": [alphabet.cls_idx, *encode_tokens(*candidate), alphabet.eos_idx],
-                "score": 0.9,
-                "prec_charge": precursor["charge"],
-                "prec_mz": precursor["precursor_mz"],
-            }
-            for precursor in dataset.speclib_flat.precursor_df.to_dict("records")
-            for beam_rank, candidate in enumerate(
-                [
-                    (precursor["sequence"], precursor["mods"], precursor["mod_sites"]),
-                    (precursor["sequence"][::-1], "", ""),
-                ]
-            )
-        ]
-    )
-    results = Results(metrics=None, predictions=predictions_df, name="test_bags")
+@pytest.fixture
+def peptidek_fragment_mz():
+    """Singly charged b and y fragment m/z of PEPTIDEK, keyed by (ion type, number)."""
+    precursor_df = pd.DataFrame({"sequence": ["PEPTIDEK"], "mods": [""], "mod_sites": [""], "charge": [2], "nAA": [8]})
+    fragment_mz = create_fragment_mz_dataframe(precursor_df, ["b_z1", "y_z1"])
+    return {
+        (ion, number): float(fragment_mz[f"{ion}_z1"].iloc[number - 1 if ion == "b" else 8 - 1 - number])
+        for ion in ("b", "y")
+        for number in range(1, 8)
+    }
 
-    _, enriched = export_predictions_as_speclib(
-        results=results, alphabet=alphabet, dataset=dataset, output_path=tmp_path / "test_bags.hdf"
-    )
-    sequence_with_bags = compute_sequence_with_bags(results=results, alphabet=alphabet, dataset=dataset)
 
-    assert enriched is not None
-    expected = enriched.precursor_df.set_index(["spec_idx", "beam_rank"])[PREDICTION_COLUMN_BAGS].sort_index()
-    computed = sequence_with_bags.set_index(["spec_idx", "beam_rank"])[PREDICTION_COLUMN_BAGS].sort_index()
-    assert len(computed) == len(predictions_df)
-    assert computed.str.contains("[", regex=False).any()
-    assert computed.equals(expected)
+def test_compute_sequence_with_bags_marks_sites_with_positive_annotated_peaks(
+    alphabet, encode_tokens, peptidek_fragment_mz
+):
+    # Spectrum 7 holds b1, b2, y2, y1 of PEPTIDEK (sites 0, 1, 5, 6), y3 with zero intensity (site 4 stays
+    # unobserved), a zero-intensity repeat of b1 after the positive peak (site 0 stays observed) and one
+    # unannotated peak. Spectrum 8 has no peaks.
+    mz = [
+        peptidek_fragment_mz[("b", 1)],
+        peptidek_fragment_mz[("b", 1)],
+        peptidek_fragment_mz[("b", 2)],
+        peptidek_fragment_mz[("y", 3)],
+        peptidek_fragment_mz[("y", 2)],
+        peptidek_fragment_mz[("y", 1)],
+        1234.5678,
+    ]
+    intensity = [100.0, 0.0, 50.0, 0.0, 80.0, 60.0, 10.0]
+    speclib = SpecLibFlat()
+    speclib._precursor_df = pd.DataFrame(
+        {
+            "spec_idx": [7, 8],
+            "flat_frag_start_idx": [0, len(mz)],
+            "flat_frag_stop_idx": [len(mz), len(mz)],
+            "precursor_mz": [466.7, 466.7],
+            "charge": [2, 2],
+        }
+    )
+    speclib._fragment_df = pd.DataFrame({"mz": mz, "intensity": intensity})
+    predictions = pd.DataFrame(
+        {
+            "spec_idx": [7, 7, 8],
+            "beam_rank": [0, 1, 0],
+            "peptide_prediction": [
+                [alphabet.cls_idx, *encode_tokens("PEPTIDEK"), alphabet.eos_idx],
+                [alphabet.cls_idx, *encode_tokens("GGGGGGGG"), alphabet.eos_idx],
+                [alphabet.cls_idx, *encode_tokens("PEPTIDEK"), alphabet.eos_idx],
+            ],
+            "score": [0.9, 0.8, 0.7],
+            "prec_charge": [2, 2, 2],
+            "prec_mz": [466.7, 466.7, 466.7],
+        }
+    )
+    results = Results(metrics=None, predictions=predictions, name="bags")
+
+    bags = compute_sequence_with_bags(results=results, alphabet=alphabet, speclib_flat=speclib)
+
+    assert bags[["spec_idx", "beam_rank"]].to_numpy().tolist() == [[7, 0], [7, 1], [8, 0]]
+    assert bags[PREDICTION_COLUMN_BAGS].tolist() == ["PE[DIPT]EK", "[GGGGGGGG]", "[DEEIKPPT]"]

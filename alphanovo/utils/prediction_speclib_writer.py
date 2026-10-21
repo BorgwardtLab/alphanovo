@@ -1,69 +1,41 @@
-"""Export de novo predictions as spectral libraries with fragment coverage analysis.
+"""Cleavage-site coverage of de novo predictions and spectral-library export.
 
-Dense vs Flat Spectral Libraries
---------------------------------
-This module works with two spectral library representations from alphabase:
-
-- **Flat (SpecLibFlat)**: Sparse storage where each observed fragment is a separate row
-  with columns (precursor_idx, fragment_type, mz, intensity). Memory-efficient for
-  sparse spectra, used for I/O and storage.
-
-- **Dense**: Matrix representation of shape (nAA-1, n_fragment_types) per precursor.
-  Created by `add_dense_lib()`, enables vectorized fragment coverage analysis.
-  Used internally for computing anchor-bag representations.
-
-The `export_predictions_as_speclib()` function converts flat to dense via `add_dense_lib()`
-to compute fragment coverage, then exports results back to flat format for storage.
+``compute_sequence_with_bags`` annotates each candidate's observed peaks against its theoretical
+fragments and derives the anchor-bag string (``sequence_with_bags``) that ``extend_fasta`` reads.
+``export_predictions_as_speclib`` writes the candidates with their spectra as an alphabase
+SpecLibFlat HDF with dense fragment matrices and precursor metrics; the file carries
+``sequence_with_bags`` when the predictions already hold the column.
 """
 
-from collections.abc import Sequence
-from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
-from alphabase.peptide.fragment import UNANNOTATED_TYPE, filter_valid_charged_frag_types, get_charged_frag_types
-from alphabase.spectral_library.annotate import _build_theoretical_flatlib, add_dense_lib, annotate_spectrum
+from alphabase.peptide.fragment import (
+    UNANNOTATED_TYPE,
+    create_fragment_mz_dataframe,
+    filter_valid_charged_frag_types,
+    flatten_fragments,
+    get_charged_frag_types,
+    init_fragment_by_precursor_dataframe,
+)
+from alphabase.spectral_library.annotate import add_dense_lib, annotate_spectrum
 from alphabase.spectral_library.flat import SpecLibFlat
 from loguru import logger
 
 from alphanovo.constants import MODIFICATION_ALIASES, normalize_mod_names
-from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.tokenizers import Alphabet
-from alphanovo.utils.anchor_bag import (
-    PartiallyResolvedSequence,
-    build_anchor_bag,
-    compute_anchor_bag_for_library,
-    resolved_mask_from_bonds,
-)
+from alphanovo.utils.anchor_bag import compute_anchor_bag
 from alphanovo.utils.data import PREDICTION_COLUMN_BAGS, Results
 
-
-@dataclass(slots=True)
-class FragmentConfig:
-    """Configuration for fragment ion types in spectral library export.
-
-    Attributes:
-        base_fragment_types: Fragment ion types to include (e.g., ['b', 'y']).
-        max_fragment_charge: Maximum charge state for fragment ions (default: 2).
-    """
-
-    base_fragment_types: Sequence[str] = (
-        "a",
-        "x",
-        "b",
-        "y",
-        "c",
-        "z",
-        "b_NH3",
-        "y_NH3",
-        "b_H2O",
-        "y_H2O",
-        "c_lossH",
-        "z_addH",
+FRAGMENT_MATCH_PPM = 20.0
+CHARGED_FRAG_TYPES = filter_valid_charged_frag_types(
+    get_charged_frag_types(
+        ["a", "x", "b", "y", "c", "z", "b_NH3", "y_NH3", "b_H2O", "y_H2O", "c_lossH", "z_addH"],
+        max_frag_charge=2,
     )
-    max_fragment_charge: int = 2
+)
 
 
 def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.DataFrame]:
@@ -77,7 +49,7 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     Returns
     -------
     tuple[pd.DataFrame, pd.DataFrame]
-        Tuple of (precursor_df indexed by spec_idx, fragment_df copy).
+        Tuple of (precursor_df indexed by spec_idx, the source fragment_df).
 
     Examples
     --------
@@ -97,7 +69,7 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     >>> len(frag_df)
     10
     """
-    source_precursor = speclib_flat.precursor_df.copy()
+    source_precursor = speclib_flat.precursor_df
     if "spec_idx" not in source_precursor.columns:
         raise KeyError("Source precursor DataFrame is missing 'spec_idx'.")
 
@@ -113,8 +85,7 @@ def _prepare_source_tables(speclib_flat: SpecLibFlat) -> tuple[pd.DataFrame, pd.
     source_precursor = source_precursor[precursor_columns].drop_duplicates(subset="spec_idx")
     source_precursor.set_index("spec_idx", inplace=True)
     source_precursor.index = source_precursor.index.astype(int)
-    source_fragment = speclib_flat.fragment_df.copy()
-    return source_precursor, source_fragment
+    return source_precursor, speclib_flat.fragment_df
 
 
 def _prepare_predictions_table(results: Results, alphabet: Alphabet) -> pd.DataFrame | None:
@@ -407,13 +378,12 @@ def _build_enriched_library(
     precursor_df: pd.DataFrame,
     fragment_df: pd.DataFrame,
     speclib_flat: SpecLibFlat,
-    fragment_config: FragmentConfig,
 ) -> SpecLibFlat:
-    """Build SpecLibFlat with dense fragment annotation and anchor-bag coverage.
+    """Build SpecLibFlat with dense fragment matrices and precursor metrics.
 
-    Creates a new SpecLibFlat from precursor/fragment data, adds dense fragment
-    matrices via alphabase's add_dense_lib(), and computes anchor-bag sequence
-    representations from fragment coverage.
+    Creates a new SpecLibFlat from precursor/fragment data and adds dense fragment
+    matrices via alphabase's add_dense_lib(). Every other column of ``precursor_df``
+    is carried into the precursor table.
 
     Parameters
     ----------
@@ -423,19 +393,11 @@ def _build_enriched_library(
         Contiguous fragment DataFrame.
     speclib_flat : SpecLibFlat
         Original SpecLibFlat (for protein_df if available).
-    fragment_config : FragmentConfig
-        Fragment ion type configuration.
 
     Returns
     -------
     SpecLibFlat
-        Enriched SpecLibFlat with sequence_with_bags column added.
-
-    Examples
-    --------
-    >>> enriched = _build_enriched_library(prec_df, frag_df, src, cfg)  # doctest: +SKIP
-    >>> 'sequence_with_bags' in enriched.precursor_df.columns  # doctest: +SKIP
-    True
+        Enriched SpecLibFlat with dense matrices and ``frag_start_idx``/``frag_stop_idx``.
     """
     flatlib = SpecLibFlat()
     flatlib._precursor_df = precursor_df.copy()
@@ -445,10 +407,7 @@ def _build_enriched_library(
     else:
         flatlib._protein_df = pd.DataFrame()
 
-    charged_frag_types = get_charged_frag_types(
-        list(fragment_config.base_fragment_types), fragment_config.max_fragment_charge
-    )
-    enriched = add_dense_lib(flatlib, charged_frag_types)
+    enriched = add_dense_lib(flatlib, CHARGED_FRAG_TYPES)
 
     candidate_metadata = ["source_spec_idx", "beam_rank"]
     enriched_precursor = enriched.precursor_df.drop(columns=candidate_metadata, errors="ignore")
@@ -474,10 +433,6 @@ def _build_enriched_library(
     enriched._precursor_df = enriched_precursor
     if not hasattr(enriched, "_protein_df"):
         enriched._protein_df = getattr(flatlib, "_protein_df", pd.DataFrame())
-
-    anchor_bags = compute_anchor_bag_for_library(enriched)
-    enriched._precursor_df[PREDICTION_COLUMN_BAGS] = [ab.to_string() for ab in anchor_bags]
-
     return enriched
 
 
@@ -486,147 +441,117 @@ def _attach_sequence_with_bags(predictions: pd.DataFrame, sequence_with_bags: pd
     return predictions.join(bags, on=["spec_idx", "beam_rank"], validate="one_to_one")
 
 
-def _bags_from_bond_coverage(sequence: str, bond_coverage: np.ndarray) -> str:
-    resolved_mask = resolved_mask_from_bonds(bond_coverage)
-    elements = build_anchor_bag(sequence, resolved_mask, bond_coverage)
-    return PartiallyResolvedSequence(elements, sequence, bond_coverage, resolved_mask).to_string()
+def compute_sequence_with_bags(*, results: Results, alphabet: Alphabet, speclib_flat: SpecLibFlat) -> pd.DataFrame:
+    """Derive ``sequence_with_bags`` for every prediction from its spectrum.
 
-
-def compute_sequence_with_bags(
-    *,
-    results: Results,
-    alphabet: Alphabet,
-    dataset: InMemoryDataset,
-    fragment_config: FragmentConfig | None = None,
-) -> pd.DataFrame:
-    """Compute ``sequence_with_bags`` for every prediction without building the dense library.
-
-    Each candidate's observed peaks are annotated against its theoretical fragments with
-    alphabase's ``annotate_spectrum``, as in ``add_dense_lib``. A cleavage site is observed when
-    one of its fragment cells ends with a positive intensity, each cell keeping the intensity of
-    the last peak annotated to it, which is how alphabase fills the dense intensity matrix that
-    ``export_predictions_as_speclib`` reads. Both functions therefore give the same strings.
+    Each candidate's observed peaks are matched to its theoretical fragments
+    (``CHARGED_FRAG_TYPES``) within ``FRAGMENT_MATCH_PPM``. A cleavage site counts as
+    observed when any peak with positive intensity matches one of its fragments; the
+    anchor-bag string then keeps the residues between unobserved sites as a bag.
 
     Parameters
     ----------
     results : Results
-        Results whose predictions hold ``spec_idx``, ``beam_rank`` and ``peptide_prediction``.
+        Results whose predictions hold ``spec_idx``, ``beam_rank``, ``peptide_prediction``,
+        ``prec_charge`` and ``prec_mz``.
     alphabet : Alphabet
         Alphabet for decoding the predicted tokens.
-    dataset : InMemoryDataset
-        Dataset holding the observed spectra.
-    fragment_config : FragmentConfig | None, optional
-        Fragment ion types, by default ``FragmentConfig()``.
+    speclib_flat : SpecLibFlat
+        Observed spectra; ``precursor_df`` maps ``spec_idx`` to peak ranges in ``fragment_df``.
 
     Returns
     -------
     pd.DataFrame
-        ``spec_idx``, ``beam_rank`` and ``sequence_with_bags`` for every prediction with a
-        non-empty sequence of at most 50 residues.
+        ``spec_idx``, ``beam_rank`` and ``sequence_with_bags`` for every prediction that
+        ``_prepare_predictions_table`` keeps.
     """
-    fragment_config = fragment_config or FragmentConfig()
     predictions = _prepare_predictions_table(results, alphabet)
     if predictions is None:
         return pd.DataFrame(columns=["spec_idx", "beam_rank", PREDICTION_COLUMN_BAGS])
-    source_precursor, source_fragment = _prepare_source_tables(dataset.speclib_flat)
-    joined = _attach_source_metadata(predictions, source_precursor)
+    source_precursor, source_fragment = _prepare_source_tables(speclib_flat)
+    candidates = _attach_source_metadata(predictions, source_precursor)[
+        [
+            "spec_idx",
+            "beam_rank",
+            "sequence",
+            "mods",
+            "mod_sites",
+            "charge",
+            "nAA",
+            "source_flat_frag_start_idx",
+            "source_flat_frag_stop_idx",
+        ]
+    ].reset_index(drop=True)
 
-    template = SpecLibFlat()
-    template._precursor_df = joined[["sequence", "mods", "mod_sites", "charge", "nAA"]].reset_index(drop=True)
-    charged_frag_types = get_charged_frag_types(
-        list(fragment_config.base_fragment_types), fragment_config.max_fragment_charge
+    theoretical_mz = init_fragment_by_precursor_dataframe(candidates, CHARGED_FRAG_TYPES)
+    theoretical_mz = create_fragment_mz_dataframe(
+        candidates, CHARGED_FRAG_TYPES, reference_fragment_df=theoretical_mz, inplace_in_reference=True
     )
-    theoretical = _build_theoretical_flatlib(template, filter_valid_charged_frag_types(charged_frag_types))
-    fragment_columns = [
-        theoretical.fragment_df[column].to_numpy()
-        for column in ("mz", "type", "loss_type", "charge", "number", "position")
-    ]
+    candidates, theoretical = flatten_fragments(candidates, theoretical_mz, pd.DataFrame())
+    fragment = {column: theoretical[column].to_numpy() for column in theoretical.columns}
     observed_mz = source_fragment["mz"].to_numpy()
+    observed_intensity = source_fragment["intensity"].to_numpy()
 
-    n_sites = joined["nAA"].to_numpy() - 1
-    site_stops = np.cumsum(n_sites)
-    site_starts = site_stops - n_sites
-    annotations = []
-    for site_start, peak_start, peak_stop, fragment_start, fragment_stop in zip(
-        site_starts,
-        joined["source_flat_frag_start_idx"],
-        joined["source_flat_frag_stop_idx"],
-        theoretical.precursor_df["flat_frag_start_idx"],
-        theoretical.precursor_df["flat_frag_stop_idx"],
-        strict=True,
-    ):
-        types, loss_types, charges, _, positions, _ = annotate_spectrum(
-            observed_mz[peak_start:peak_stop],
-            *(column[fragment_start:fragment_stop] for column in fragment_columns),
+    bags = []
+    for candidate in candidates.itertuples(index=False):
+        peaks = slice(candidate.source_flat_frag_start_idx, candidate.source_flat_frag_stop_idx)
+        fragments = slice(candidate.flat_frag_start_idx, candidate.flat_frag_stop_idx)
+        types, _, _, _, positions, _ = annotate_spectrum(
+            spectrum_mz=observed_mz[peaks],
+            fragment_mz=fragment["mz"][fragments],
+            fragment_type=fragment["type"][fragments],
+            fragment_loss_type=fragment["loss_type"][fragments],
+            fragment_charge=fragment["charge"][fragments],
+            fragment_number=fragment["number"][fragments],
+            fragment_position=fragment["position"][fragments],
+            mass_error_ppm=FRAGMENT_MATCH_PPM,
         )
-        annotated = np.flatnonzero(types != UNANNOTATED_TYPE)
-        annotations.append(
-            (
-                site_start + positions[annotated],
-                types[annotated],
-                loss_types[annotated],
-                charges[annotated],
-                peak_start + annotated,
-            )
-        )
-    sites, types, loss_types, charges, peaks = (np.concatenate(column) for column in zip(*annotations, strict=True))
-
-    cells = pd.DataFrame({"site": sites, "type": types, "loss_type": loss_types, "charge": charges})
-    last_write = ~cells.duplicated(keep="last").to_numpy()
-    bond_coverage = np.zeros(site_stops[-1], dtype=bool)
-    bond_coverage[sites[last_write & (source_fragment["intensity"].to_numpy()[peaks] > 0)]] = True
-
-    bags = [
-        _bags_from_bond_coverage(sequence, bond_coverage[start:stop])
-        for sequence, start, stop in zip(joined["sequence"], site_starts, site_stops, strict=True)
-    ]
-    return joined[["spec_idx", "beam_rank"]].assign(**{PREDICTION_COLUMN_BAGS: bags})
+        observed = (types != UNANNOTATED_TYPE) & (observed_intensity[peaks] > 0)
+        bond_coverage = np.zeros(candidate.nAA - 1, dtype=bool)
+        bond_coverage[positions[observed]] = True
+        bags.append(compute_anchor_bag(candidate.sequence, bond_coverage).to_string())
+    return candidates[["spec_idx", "beam_rank"]].assign(**{PREDICTION_COLUMN_BAGS: bags})
 
 
 def export_predictions_as_speclib(
     *,
     results: Results,
     alphabet: Alphabet,
-    dataset: InMemoryDataset,
+    speclib_flat: SpecLibFlat,
     output_path: Path,
-    fragment_config: FragmentConfig | None = None,
-) -> tuple[Path, SpecLibFlat | None]:
-    """Export AlphaNovo predictions as an alphabase SpecLibFlat HDF file.
+) -> None:
+    """Export AlphaNovo predictions with their spectra as an alphabase SpecLibFlat HDF file.
 
-    Returns:
-        Tuple of (output_path, enriched_speclib). The enriched_speclib contains
-        sequence_with_bags column and can be used to propagate this to other outputs.
+    Parameters
+    ----------
+    results : Results
+        Results whose predictions hold ``spec_idx``, ``beam_rank``, ``peptide_prediction``,
+        ``prec_charge`` and ``prec_mz``; every other column is written to the precursor table.
+    alphabet : Alphabet
+        Alphabet for decoding the predicted tokens.
+    speclib_flat : SpecLibFlat
+        Observed spectra; ``precursor_df`` maps ``spec_idx`` to peak ranges in ``fragment_df``.
+    output_path : Path
+        Destination ``.hdf`` file.
     """
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     if results.predictions.empty:
         logger.warning("No predictions available; skipping SpecLib export.")
-        return output_path, None
+        return
 
-    fragment_config = fragment_config or FragmentConfig()
-
-    speclib_flat = dataset.speclib_flat
-    if speclib_flat is None:
-        raise ValueError("InMemoryDataset does not expose a SpecLibFlat instance.")
     source_precursor, source_fragment = _prepare_source_tables(speclib_flat)
-
     predictions = _prepare_predictions_table(results, alphabet)
     if predictions is None:
-        return output_path, None
+        return
 
     joined = _attach_source_metadata(predictions, source_precursor)
     joined, fragment_df = _reindex_fragment_data(joined, source_precursor, source_fragment)
     joined = _finalize_precursor_table(joined)
 
-    enriched = _build_enriched_library(
-        joined,
-        fragment_df,
-        speclib_flat,
-        fragment_config,
-    )
+    enriched = _build_enriched_library(joined, fragment_df, speclib_flat)
     enriched.save_hdf(str(output_path))
     logger.info(
         f"Saved SpecLib with {len(enriched.precursor_df)} precursors and {len(enriched.fragment_df)} fragments to {output_path}"
     )
-    return output_path, enriched

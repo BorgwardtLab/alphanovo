@@ -13,6 +13,7 @@ from alphanovo.dataset.dataset import InMemoryDataset
 from alphanovo.model.distributed import teardown_distributed
 from alphanovo.runtime import ModelController
 from alphanovo.utils.data import (
+    PREDICTION_COLUMN_BAGS,
     PREDICTION_COLUMN_PEPTIDE_MODIFIED,
     PREDICTION_COLUMN_PEPTIDE_UNMODIFIED,
 )
@@ -89,18 +90,27 @@ def main(config: DictConfig) -> None:
         raise RuntimeError("Test dataset is not initialized.")
     test_dataset = model_controller.datamodule.test_dataset
 
-    if config.inference.save_speclib:
-        speclib_path = Path(config.inference.output_path) / f"{results.name}.hdf"
-        export_predictions_as_speclib(
-            results=results,
-            alphabet=alphabet,
-            dataset=test_dataset,
-            output_path=speclib_path,
-        )
-
     if isinstance(test_dataset, InMemoryDataset):
-        sequence_with_bags = compute_sequence_with_bags(results=results, alphabet=alphabet, dataset=test_dataset)
+        sequence_with_bags = compute_sequence_with_bags(
+            results=results, alphabet=alphabet, speclib_flat=test_dataset.speclib_flat
+        )
         results.predictions = _attach_sequence_with_bags(results.predictions, sequence_with_bags)
+        if config.inference.save_speclib:
+            export_predictions_as_speclib(
+                results=results,
+                alphabet=alphabet,
+                speclib_flat=test_dataset.speclib_flat,
+                output_path=Path(config.inference.output_path) / f"{results.name}.hdf",
+            )
+    elif config.inference.save_speclib:
+        raise TypeError(
+            f"inference.save_speclib needs the spectra in memory (HDF input); got {type(test_dataset).__name__}."
+        )
+    else:
+        logger.warning(
+            f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} is not computed; "
+            "extend_fasta --require-full-coverage cannot use this output."
+        )
 
     results.save(Path(config.inference.output_path))
 
