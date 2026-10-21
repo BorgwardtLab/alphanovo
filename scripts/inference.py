@@ -86,6 +86,9 @@ def main(config: DictConfig) -> None:
         lambda x: alphabet.detokenize(x, remove_modifications=True)
     )
 
+    output_path = Path(config.inference.output_path)
+    results.save(output_path)
+
     if model_controller.datamodule is None or model_controller.datamodule.test_dataset is None:
         raise RuntimeError("Test dataset is not initialized.")
     test_dataset = model_controller.datamodule.test_dataset
@@ -93,12 +96,13 @@ def main(config: DictConfig) -> None:
     if isinstance(test_dataset, InMemoryDataset):
         annotations = annotate_predictions(results=results, alphabet=alphabet, speclib_flat=test_dataset.speclib_flat)
         results.predictions = attach_annotations(results.predictions, annotations)
+        results.save(output_path)
         if config.inference.save_speclib:
             export_predictions_as_speclib(
                 results=results,
                 alphabet=alphabet,
                 speclib_flat=test_dataset.speclib_flat,
-                output_path=Path(config.inference.output_path) / f"{results.name}.hdf",
+                output_path=output_path / f"{results.name}.hdf",
             )
     elif config.inference.save_speclib:
         raise TypeError(
@@ -109,8 +113,6 @@ def main(config: DictConfig) -> None:
             f"{type(test_dataset).__name__} keeps no spectrum table, so {PREDICTION_COLUMN_BAGS} and the precursor "
             "metrics are not computed; extend_fasta --require-full-coverage cannot use this output."
         )
-
-    results.save(Path(config.inference.output_path))
 
 
 if __name__ == "__main__":
